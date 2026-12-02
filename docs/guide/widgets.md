@@ -4,8 +4,8 @@
 
 The focused agent view shows service and runner summaries below the terminal. Select a summary to
 open its terminal. When Cargo reports a diagnostic, **View failure** reveals it in place and keeps
-the agent selected. In split view the same information appears in the pane header. Recognized Codex
-and Claude sessions have distinct tab marks alongside their session names.
+the agent selected. In split view the same information appears in the pane header. Terminal tabs
+show the session name and a status icon when a status is available.
 
 Add the **Cargo Test** or **Cargo Check** templates in **Settings → Custom widgets** to run
 Cargo from the bottom bar. Use **Unpin** to hide a widget from the bar. To save an editable
@@ -48,7 +48,7 @@ When an agent asks for input, its workspace is highlighted in amber with a **Nee
 
 Open **Settings → Custom widgets → New widget** to start from a blank widget or an
 editable template. The built-in templates include Git Worktree, Cargo Test, Cargo
-Check, Clippy, Dev Server, Docker Compose, and Custom Status. Use **Run test**
+Check, Clippy, Dev Server, Docker Compose, and Custom Status. Use **Preview widget**
 to check the result, then pin the widget to the bottom bar or leave it in Settings.
 Use **On click** in the widget editor to choose between opening details and running
 an action directly from the bottom bar. Open **View widget details** in Custom widgets
@@ -62,13 +62,15 @@ Choose the click action separately. **Save as template** saves the style, source
 actions together for reuse.
 
 Set an icon, a `#RRGGBB` accent, density, preferred width, surface, or status presentation.
-The appearance editor shows a local sample as you edit. **Run test** evaluates live data.
+The appearance editor shows a local sample as you edit. **Preview widget** evaluates live data.
 A preferred width is measured in logical pixels and can shrink with the bottom bar. The accent
 styles borders and controls.
 Status presentation applies to standalone LEDs and Status elements. They use the theme's
 status colors and keep their text available to assistive technology in light-only mode.
 
-Use **Elements** in the widget editor to build an ordered row from these parts.
+Use **Elements** in the widget editor to build an ordered row. Add the type you need,
+then use **Previous element** and **Next element** to move through the row. The browser also
+offers **Show all elements** for editing several elements from one view.
 
 | Element | What it shows |
 | --- | --- |
@@ -83,7 +85,9 @@ and run its actions in **Custom widgets**. Templates store the row in `display.e
 Each button in the row runs its named action. Clicking the rest of the widget opens its details.
 
 The **Advanced** editor accepts the full widget definition, including multiple
-sources, highlight rules, icons, and actions. Set `display.style` to `badge`, `button`,
+sources, highlight rules, icons, and actions. In the browser, choose **Edit full definition**
+to work in one JSON document. Choose **Apply draft** to bring JSON changes into the widget
+editor, then save the widget. Set `display.style` to `badge`, `button`,
 or `led` and `display.primary_action` to a named action ID. Set `run_in_runner` on a
 command action to run its arguments in a terminal.
 
@@ -109,7 +113,7 @@ setup and future updates to teammates. Preview an import before applying it. Rep
 updates retain local changes and offer a choice when the same field changed on
 both sides. Live terminals stay open.
 
-The CLI and desktop save workbench changes through the daemon. Reopening the UI
+The CLI, desktop, and browser save workbench changes through the daemon. Reopening the UI
 or restarting the daemon restores settings for saved workspace registrations.
 Explicitly closing a workspace removes the registration. Export its configuration
 first if you want to use it after registering that directory again. Save the

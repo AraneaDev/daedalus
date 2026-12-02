@@ -140,6 +140,7 @@ async function main() {
       await page.screenshot({ path: join(capture, "daedalus-workbench-wide.png"), fullPage: true });
       await page.setViewportSize({ width: 320, height: 720 });
       await page.screenshot({ path: join(capture, "daedalus-workbench-narrow.png"), fullPage: true });
+      await page.setViewportSize({ width: 1440, height: 900 });
     }
     await page.getByRole("button", { name: "Agent 2", exact: true }).click();
     assert.equal(await page.locator("#pane-id").textContent(), remaining);
@@ -191,7 +192,7 @@ async function main() {
     await page.waitForFunction((old) => document.getElementById("pane-id").textContent !== old, active);
     assert.equal(await page.getByLabel("Terminal input").inputValue(), "");
     await page.keyboard.press("Escape");
-    await exerciseWave2(page, baseUrl.origin, token, newId, shell);
+    await exerciseWorkspaceFeatures(page, baseUrl.origin, token, newId, shell);
     await exerciseGoalPlan(page, browser, launchUrl, newId, shell, pageErrors);
     await exerciseNamedSessions(page, browser, launchUrl, shell, pageErrors);
     assert.deepEqual(pageErrors, []);
@@ -297,7 +298,7 @@ async function exerciseNamedSessions(page, browser, launchUrl, shell, pageErrors
   }
 }
 
-async function exerciseWave2(page, origin, token, workspace, shell) {
+async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) {
   const sessionId = randomUUID();
   async function read(action, fields) {
     const response = await fetch(origin + "/api/v2/actions/" + action, {
@@ -318,13 +319,29 @@ async function exerciseWave2(page, origin, token, workspace, shell) {
   const before = (await read("settings.get", { workspace_id: workspace })).Workbench;
   assert.equal(before.document.name, "Saved from browser");
 
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await settings.getByRole("button", { name: "Launch presets", exact: true }).click();
+    const heading = settings.getByRole("heading", { name: "Launch presets", exact: true });
+    assert(await heading.evaluate((node) =>
+      getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/launch.svg")));
+    await settings.getByRole("button", { name: "Add command", exact: true }).click();
+    await settings.getByRole("textbox", { name: "Assignment name", exact: true }).fill("Unit tests");
+    await settings.getByRole("textbox", { name: "Executable", exact: true }).fill("cargo");
+    await settings.getByRole("button", { name: "Add argument", exact: true }).click();
+    await settings.getByRole("textbox", { name: "Argument 1", exact: true }).fill("test");
+    await settings.screenshot({ path: join(capture, "browser-launch-presets.png") });
+    await settings.getByRole("button", { name: "Close", exact: true }).click();
+    await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  }
   await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
   await settings.getByRole("button", { name: "New widget" }).click();
   const widget = page.getByRole("dialog", { name: "New widget" });
   await widget.getByLabel("Widget name").fill("Browser widget");
   await widget.getByLabel("Pin to workspace").check();
+  if (capture) await widget.screenshot({ path: join(capture, "browser-widget-editor.png") });
   await widget.getByRole("button", { name: "Elements", exact: true }).click();
-  await widget.getByRole("button", { name: "Add element" }).click();
+  await widget.getByRole("button", { name: "Add label", exact: true }).click();
   await widget.getByLabel("Label text").fill("Browser marker");
   await widget.getByRole("button", { name: "Save widget" }).click();
   await settings.getByRole("heading", { name: "Browser widget" }).waitFor({ timeout: 10000 });

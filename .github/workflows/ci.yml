@@ -91,7 +91,7 @@ jobs:
         with:
           node-version: '24'
       - name: Install native desktop dependencies
-        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y pkg-config libxkbcommon-dev libwayland-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev xvfb xauth libxkbcommon-x11-0 mesa-vulkan-drivers python3-xlib at-spi2-core dbus-daemon dbus-bin zenity
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y pkg-config libxkbcommon-dev libwayland-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev xvfb xauth libxkbcommon-x11-0 mesa-vulkan-drivers python3-xlib at-spi2-core dbus-daemon dbus-bin zenity xdotool imagemagick x11-utils curl jq
       - name: Install Playwright Chromium
         run: |
           npm install --prefix "$RUNNER_TEMP/browser" playwright@1.62.1
@@ -100,7 +100,31 @@ jobs:
         run: |
           export CARGO_TARGET_DIR=target
           export DAEDALUS_PLAYWRIGHT_MODULE="$RUNNER_TEMP/browser/node_modules/playwright"
+          export DAEDALUS_BROWSER_CAPTURE_DIR="$RUNNER_TEMP/workbench-screenshots/browser"
+          mkdir -p -- "$DAEDALUS_BROWSER_CAPTURE_DIR"
           scripts/check-workbench-parity.sh
+      - name: Capture the desktop showcase
+        timeout-minutes: 3
+        run: |
+          xvfb-run -a -s '-screen 0 2560x1440x24 -nolisten tcp' dbus-run-session -- \
+            bash scripts/screenshot-showcase.sh "$PWD/target/debug" "$RUNNER_TEMP/workbench-screenshots/desktop"
+      - name: Verify the screenshot set
+        working-directory: ${{ runner.temp }}/workbench-screenshots
+        run: |
+          for screenshot in \
+            desktop/{workbench-2560,agent-coordination,add-agent,workspace-settings,pane-widgets,custom-widgets,widget-editor,widget-appearance}.png \
+            browser/{daedalus-workbench-wide,daedalus-workbench-narrow,browser-local-approval,browser-launch-presets,browser-widget-editor}.png; do
+            format=$(identify -regard-warnings -format '%m' "$screenshot")
+            if [[ "$format" != PNG ]]; then
+              echo "Expected a PNG capture at $screenshot." >&2
+              exit 1
+            fi
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: workbench-screenshots
+          path: ${{ runner.temp }}/workbench-screenshots
+          if-no-files-found: error
 
   source-quality:
     runs-on: ubuntu-latest

@@ -4,6 +4,8 @@ set -euo pipefail
 
 bin=$1
 out=$2
+test_helpers=$(cd -- "$(dirname -- "$0")/tests" && pwd)
+export PYTHONPATH="$test_helpers${PYTHONPATH:+:$PYTHONPATH}"
 width=2560
 height=1440
 scratch=$(mktemp -d)
@@ -22,6 +24,7 @@ export WINIT_X11_SCALE_FACTOR=1.5
 unset WAYLAND_DISPLAY DAEDALUS_AUTH_TOKEN
 mkdir -p "$out" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" "$scratch/orbit-services"
 chmod 700 "$XDG_RUNTIME_DIR"
+python3 -B -c 'from workbench import enable_accessibility; enable_accessibility()'
 cd "$scratch/orbit-services"
 
 git init -q -b feature/healthcheck
@@ -356,6 +359,28 @@ click() {
     xdotool mousemove --window "$window" "$1" "$2" click 1
     xdotool mousemove "$((width - 1))" "$((height - 1))"
 }
+settings_control() {
+    python3 -B - "$@" <<'PY_SETTINGS'
+import sys
+from workbench import Accessibility, until
+
+label, *actions = sys.argv[1:]
+a11y = Accessibility()
+tree = until("accessible showcase window", a11y.window)
+if actions:
+    def activate():
+        for node in a11y.find_all(tree, label):
+            if a11y.center(node, button=True):
+                return "boolean true" in a11y.call(
+                    node, "org.a11y.atspi.Action.DoAction", "int32:0"
+                )
+        return False
+
+    until(f"activate {label}", activate)
+else:
+    until(label, lambda: a11y.find(tree, label))
+PY_SETTINGS
+}
 capture_settings() {
     local settings_width=1224
     local settings_height=$2
@@ -380,15 +405,20 @@ capture add-agent 570x328+995+556
 xdotool key Escape
 sleep .2
 xdotool key ctrl+shift+s
-# Keep the Settings sidebar and all controls in frame at a height suited to each page.
+# Verify each page through its accessible controls before taking the image.
+settings_control "Save and launch selected"
 capture_settings workspace-settings 840
-click 173 216
+settings_control "Pane widgets" activate
+settings_control "Save widgets"
 capture_settings pane-widgets 720
-click 173 279
+settings_control "Custom widgets" activate
+settings_control "Edit Worktree"
 capture_settings custom-widgets 780
-click 603 513
+settings_control "Edit Worktree" activate
+settings_control "Widget name"
 capture_settings widget-editor 1020
-click 603 765
+settings_control "Appearance" activate
+settings_control "Width (px)"
 capture_settings widget-appearance 852
 
 install -m644 "$scratch/"*.png "$out/"
