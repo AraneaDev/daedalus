@@ -902,6 +902,7 @@ async function openWidgetEditor(kind, item, definition = item?.definition, isCur
   updateEditorMode();
   byId("widget-pinned-label").hidden = kind === "template";
   byId("widget-template-field").hidden = kind !== "widget";
+  byId("save-template-from-widget").hidden = kind !== "widget";
   byId("preview-widget-editor").disabled = !editorState.workspace;
   byId("preview-widget-editor").title = editorState.workspace ? "" : "Open a workspace to preview a widget.";
   populateEditor(item, definition);
@@ -1259,6 +1260,42 @@ function editorDefinition() {
     },
   };
 }
+on("save-template-from-widget", "click", (event) => {
+  const editor = editorState;
+  if (editor?.kind !== "widget") return;
+  const widgetId = byId("widget-id");
+  // A new library template has its own ID.
+  widgetId.required = false;
+  const valid = byId("widget-form").reportValidity();
+  widgetId.required = true;
+  if (!valid) return;
+
+  const generation = workspaceGeneration;
+  const isCurrent = () => editorState === editor && byId("widget-editor").open &&
+    editor.workspace === workspaceId && generation === workspaceGeneration;
+  const status = byId("widget-editor-status");
+  const reconnectMessage = "The daemon reconnected. Save as template again to use the current library.";
+  void inDialog("widget-editor", "widget-editor-status", event.currentTarget, async () => {
+    try {
+      const name = valueOf("widget-name").trim();
+      if (!name) throw new Error("Enter a template name.");
+      const template = { id: "template-" + crypto.randomUUID(), name, definition: editorDefinition() };
+      const connection = currentLibraryConnection();
+      const baseline = connection.library ?? await readLibrary(connection);
+      if (!isCurrent()) return;
+      if (!baseline) throw new Error(reconnectMessage);
+      const { library, conflict } = await updateLibrary(connection, baseline.revision,
+        [...baseline.templates, template], reconnectMessage);
+      if (!isCurrent()) return;
+      editor.templateConnection = connection;
+      renderWidgetTemplateChoices(editor, library.templates, widgetTemplateSelect.value, "No templates available");
+      status.textContent = conflict ? "Template library changed. Save as template again to retry." : "Template saved.";
+    } catch (error) {
+      if (isCurrent()) throw error;
+    }
+  }, "Saving template…");
+});
+
 on("preview-widget-editor", "click", (event) => {
   if (!byId("widget-form").reportValidity()) return;
   void inDialog("widget-editor", "widget-editor-status", event.currentTarget, async () => {

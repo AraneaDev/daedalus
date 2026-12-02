@@ -802,6 +802,8 @@
             <label class="workspace-composer-field widget-definition-wide"><span>Open URL</span><input id="widget-open-url" type="url"></label>
             <label class="workspace-composer-field widget-definition-wide"><span id="widget-on-click-label">On click</span><select id="widget-on-click" aria-labelledby="widget-on-click-label"></select></label>
           </div>
+          <button type="button" class="dialog-icon" data-icon="save" id="save-template-from-widget"
+            data-agent-action="widget.template.update" hidden>Save as template</button>
         </section>
         <section id="widget-editor-appearance" data-widget-page="appearance" hidden>
           <h3 class="dialog-icon" data-icon="sun">Appearance</h3>
@@ -851,7 +853,7 @@
         </section>
       </div>
       <footer id="widget-editor-footer">
-        <p id="widget-editor-status" role="status"></p>
+        <p id="widget-editor-status" role="status" tabindex="-1"></p>
         <div id="widget-preview-result"></div>
         <div class="dialog-actions">
           <button id="back-widget-editor" type="button" class="dialog-icon" data-icon="chevron-left">Back to Settings</button>

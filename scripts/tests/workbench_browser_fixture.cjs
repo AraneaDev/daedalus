@@ -4606,6 +4606,113 @@ test("loading another widget template during Save preserves the newer draft", as
   assert.deepEqual(widget.definition.sources, sources("ci.custom"));
 });
 
+test("Save as template copies the widget draft and retains it through a library conflict", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  const existing = { id: "shared", name: "Shared template", definition: { display: {} } };
+  const { page, state, calls } = await start(t, userWorkspace, (_, state) => {
+    state.library.templates = [existing];
+    state.beforeActionReply = (data) => data.action === "widget.template.update" ? held : undefined;
+  });
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "New widget", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "New widget" });
+  const button = editor.getByRole("button", { name: "Save as template", exact: true });
+  const status = editor.getByRole("status");
+  const template = editor.getByRole("combobox", { name: "Template", exact: true });
+  await template.locator('option[value="shared"]').waitFor({ state: "attached" });
+  assert((await button.boundingBox()).height >= 44);
+  await button.press("Enter");
+  assert(!calls.some(({ request }) => request.action === "widget.template.update"));
+
+  const name = editor.getByLabel("Widget name");
+  await name.fill("Reviewed draft");
+  await editor.getByLabel("Published status key").fill("ci.health");
+  await editor.getByLabel("Pin to workspace").check();
+  await editor.getByRole("button", { name: "Advanced", exact: true }).click();
+  const id = editor.getByLabel("Widget ID");
+  await id.fill("");
+  await editor.getByRole("button", { name: "Definition", exact: true }).click();
+
+  const concurrent = { id: "concurrent", name: "New from another window", definition: { display: {} } };
+  state.library = { revision: 3, templates: [existing, concurrent] };
+  await page.route("**/api/v2/actions/widget.template.update", async (route) => {
+    assert.equal(route.request().postDataJSON().request.revision, 2);
+    await route.fulfill({ json: { cursor: fixture.cursor, result: rpc("WidgetLibraryConflict", state.library) } });
+  }, { times: 1 });
+  await button.press("Enter");
+  await status.getByText("Template library changed", { exact: false }).waitFor();
+  assert.equal(await name.inputValue(), "Reviewed draft");
+  assert(await button.evaluate((node) => node === document.activeElement));
+  assert.equal(await template.inputValue(), "");
+
+  await button.press("Enter");
+  await poll(() => calls.some(({ request }) => request.action === "widget.template.update"));
+  await name.fill("Later edit");
+  release();
+  await status.getByText("Template saved.", { exact: true }).waitFor();
+  assert(await editor.isVisible());
+  assert.equal(await name.inputValue(), "Later edit");
+  assert(await name.evaluate((node) => node === document.activeElement));
+  assert.equal(await id.inputValue(), "");
+  assert.equal(await template.inputValue(), "");
+  assert(await editor.getByLabel("Pin to workspace").isChecked());
+  const writes = calls.filter(({ request }) => /^(settings.update|widget.create|widget.update|widget.template.update)$/.test(request.action));
+  assert.equal(writes.length, 1);
+  const { revision, templates } = writes[0].request;
+  assert.equal(revision, 3);
+  assert.deepEqual(templates.slice(0, 2), [existing, concurrent]);
+  const saved = templates[2];
+  assert(/^template-[a-f0-9-]+$/.test(saved.id));
+  assert.equal(saved.name, "Reviewed draft");
+  assert.deepEqual(saved.definition.sources, [{ id: "main", kind: "published", key: "ci.health" }]);
+  assert.deepEqual(Object.keys(saved).sort(), ["definition", "id", "name"]);
+  assert.deepEqual(state.settings.document.widgets, []);
+});
+
+test("Save as template retries against the current library after reconnect", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  const { page, state, calls } = await start(t);
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "New widget", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "New widget" });
+  const button = editor.getByRole("button", { name: "Save as template", exact: true });
+  const name = editor.getByLabel("Widget name");
+  await name.fill("Keep my draft");
+  let pending = false;
+  await page.route("**/api/v2/actions/widget.template.update", async (route) => {
+    const { request } = route.request().postDataJSON();
+    assert.equal(request.revision, 2);
+    pending = true;
+    await held;
+    await route.fulfill({ json: {
+      cursor: fixture.cursor, result: rpc("WidgetLibrary", { revision: 3, templates: request.templates }),
+    } });
+  }, { times: 1 });
+  await button.press("Enter");
+  await poll(() => pending);
+  const current = { id: "current", name: "Current library template", definition: { display: {} } };
+  state.daemonCursor = { ...fixture.cursor, epoch: "77777777-7777-4777-8777-777777777777" };
+  state.library = { revision: 1, templates: [current] };
+  await page.evaluate(() => refreshAll());
+  release();
+  await editor.getByRole("status").getByText("The daemon reconnected.", { exact: false }).waitFor();
+  assert.equal(await name.inputValue(), "Keep my draft");
+  await button.press("Enter");
+  await editor.getByRole("status").getByText("Template saved.", { exact: true }).waitFor();
+  const { request } = calls.find(({ request }) => request.action === "widget.template.update");
+  assert.equal(request.revision, 1);
+  assert.deepEqual(request.templates.map(({ name }) => name), [current.name, "Keep my draft"]);
+});
+
 test("widget Definition retains advanced source metadata and compound definitions", async (t) => {
   const command = {
     id: "cargo", kind: "command", command: { argv: ["cargo", "check", "one two", ""], env: ["RUST_LOG"], timeout_seconds: 30 },
