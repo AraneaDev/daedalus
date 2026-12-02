@@ -7,8 +7,8 @@ use crate::layout::overlays::{
     close_modal_confirm_rect, close_modal_control_rect, close_modal_dirty_banner_rect,
     close_modal_force_rect, close_modal_metrics, close_modal_worktree_rect,
     close_workspace_modal_rect, modal_choice_box, search_case_box, search_controls,
-    search_query_rect, worktree_button_rects, worktree_content_scale, worktree_input_rect,
-    worktree_modal_rect,
+    search_query_rect, worktree_branch_intents, worktree_button_rects, worktree_content_scale,
+    worktree_discovery_panel, worktree_input_rect, worktree_modal_rect,
 };
 use crate::settings::{Control, OutputRow};
 use crate::state::{ActiveOverlay, AgentPreset, AppState, ConnectionState};
@@ -567,9 +567,49 @@ impl OverlayQuads<'_> {
             border_w,
             6.0 * s,
         );
-        push_focus_underline(quads, input_rect, scale, theme.text_muted);
+        let worktree = &state.worktree_modal;
+        if !worktree.intent_focused {
+            push_focus_underline(quads, input_rect, scale, theme.text_muted);
+        }
+        for (intent, rect) in crate::state::WorktreeModalState::BRANCH_INTENTS
+            .into_iter()
+            .zip(worktree_branch_intents(modal, s))
+        {
+            let selected = worktree.branch_intent() == intent;
+            let radio = Rect::new(
+                rect.x + 5. * scale,
+                rect.y + (rect.height - 14. * scale) / 2.,
+                14. * scale,
+                14. * scale,
+            );
+            let ring = if selected {
+                theme.border_focused
+            } else {
+                theme.text_muted
+            };
+            quads.push(QuadInstance::new(radio, ring).rounded(7. * scale, border_w, 0.));
+            if selected {
+                let dot = Rect::new(
+                    radio.x + 3. * scale,
+                    radio.y + 3. * scale,
+                    8. * scale,
+                    8. * scale,
+                );
+                quads.push(QuadInstance::new(dot, ring).rounded(4. * scale, 0., 0.));
+                if worktree.intent_focused {
+                    push_focus_underline(quads, rect, scale, theme.text_muted);
+                }
+            }
+        }
         if state.worktree_discovery_supported {
-            let worktree = &state.worktree_modal;
+            push_control(
+                quads,
+                worktree_discovery_panel(modal, s),
+                theme.picker_bg,
+                theme.border_unfocused,
+                border_w,
+                5. * s,
+            );
             let browse = worktree.worktrees.len() > 1;
             let page = worktree.selected_worktree().is_some() || worktree.discovery_error.is_some();
             let [previous, item, next] =

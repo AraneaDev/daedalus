@@ -1,11 +1,12 @@
 use super::{
     BRANCH_TEXT, TerminalControls, VALIDATION, bounds, named, text_run, worktree_controls,
 };
-use accesskit::{Action, Invalid, Live, Node, NodeId, Role, TextPosition, TextSelection};
+use accesskit::{Action, Invalid, Live, Node, NodeId, Role, TextPosition, TextSelection, Toggled};
 use daedalus_ui::layout::overlays::{
-    worktree_button_rects, worktree_discovery_rects, worktree_input_rect, worktree_modal_rect,
+    worktree_branch_intents, worktree_button_rects, worktree_discovery_rects, worktree_input_rect,
+    worktree_modal_rect,
 };
-use daedalus_ui::state::AppState;
+use daedalus_ui::state::{AppState, WorktreeModalState};
 
 pub(super) fn append_fields(
     state: &AppState,
@@ -32,12 +33,39 @@ pub(super) fn append_fields(
     nodes.push((BRANCH_TEXT, run));
     field.set_required();
     field.add_action(Action::SetValue);
+    field.add_action(Action::Focus);
     if state.worktree_modal.missing_branch() {
         field.set_invalid(Invalid::True);
         field.set_error_message(VALIDATION);
     }
     node.push_child(branch);
     nodes.push((branch, field));
+    let worktree = &state.worktree_modal;
+    let mut focus = branch;
+    for (index, (intent, rect)) in WorktreeModalState::BRANCH_INTENTS
+        .into_iter()
+        .zip(worktree_branch_intents(modal, scale))
+        .enumerate()
+    {
+        let id = NodeId(branch.0 + 6 + index as u64);
+        let selected = worktree.branch_intent() == intent;
+        let mut option = named(
+            Role::RadioButton,
+            WorktreeModalState::branch_intent_label(intent),
+        );
+        option.set_bounds(bounds(rect));
+        option.set_toggled(if selected {
+            Toggled::True
+        } else {
+            Toggled::False
+        });
+        option.add_action(Action::Click);
+        node.push_child(id);
+        nodes.push((id, option));
+        if worktree.intent_focused && selected {
+            focus = id;
+        }
+    }
     if state.worktree_discovery_supported {
         let worktree = &state.worktree_modal;
         let connected = state.connection == daedalus_ui::state::ConnectionState::Connected;
@@ -113,5 +141,5 @@ pub(super) fn append_fields(
         node.push_child(VALIDATION);
         nodes.push((VALIDATION, alert));
     }
-    branch
+    focus
 }

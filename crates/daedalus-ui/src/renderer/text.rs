@@ -8,6 +8,7 @@ mod settings;
 mod setup_review;
 mod workspace_form;
 mod workspace_toolbar;
+mod worktree;
 
 use std::collections::{HashMap, HashSet};
 use unicode_segmentation::UnicodeSegmentation;

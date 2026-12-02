@@ -86,6 +86,9 @@ pub enum UiAction {
     WorktreeModalText(String),
     WorktreeModalSetText(String),
     WorktreeModalBackspace,
+    WorktreeSelectBranch(daedalus_proto::actions_v2::BranchIntent),
+    WorktreeFocusBranch(Option<bool>),
+    WorktreeMoveBranch(i8),
     WorktreeModalConfirm,
     WorktreeModalCancel,
     WorktreeCycle(i8),
@@ -178,6 +181,9 @@ impl KeyRepeatGuard {
                 | UiAction::PickerAdd
                 | UiAction::PickerConfirm
                 | UiAction::PickerCancel
+                | UiAction::WorktreeSelectBranch(_)
+                | UiAction::WorktreeFocusBranch(_)
+                | UiAction::WorktreeMoveBranch(_)
                 | UiAction::WorktreeModalConfirm
                 | UiAction::WorktreeModalCancel
                 | UiAction::WorktreeOpenExisting

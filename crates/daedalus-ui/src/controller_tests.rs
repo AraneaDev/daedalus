@@ -3100,8 +3100,23 @@ fn worktree_fallback_uses_folder_suggestion() {
     w.app.handle_ui_action(UiAction::WorktreeModalConfirm);
     assert!(matches!(
         w.command(),
-        UiCommand::CreateWorktreeWorkspace { repo_dir, branch, .. }
-            if repo_dir == std::path::Path::new("/home/dev") && branch == "topic"
+        UiCommand::CreateWorktreeWorkspace { repo_dir, branch, intent, .. }
+            if repo_dir == std::path::Path::new("/home/dev")
+                && branch == "topic"
+                && intent.is_none()
+    ));
+    w.app.handle_ui_action(UiAction::ToggleWorktreeModal);
+    w.app
+        .handle_ui_action(UiAction::WorktreeModalSetText("main".into()));
+    w.app.handle_ui_action(UiAction::WorktreeFocusBranch(None));
+    w.app.handle_ui_action(UiAction::WorktreeMoveBranch(1));
+    w.app
+        .handle_ui_action(UiAction::WorktreeModalText("a".into()));
+    w.app.handle_ui_action(UiAction::WorktreeModalConfirm);
+    assert!(matches!(
+        w.command(),
+        UiCommand::CreateWorktreeWorkspace { branch, intent, .. }
+            if branch == "main" && intent == Some(daedalus_proto::actions_v2::BranchIntent::Existing)
     ));
 }
 

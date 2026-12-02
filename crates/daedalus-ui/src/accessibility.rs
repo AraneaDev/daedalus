@@ -58,7 +58,7 @@ const BRANCH_TEXT: NodeId = NodeId(13);
 
 fn worktree_controls(state: &AppState) -> (NodeId, NodeId, NodeId) {
     // Queued platform actions from a prior dialog must not affect its successor.
-    let first = 100 + state.worktree_modal.session() * 6;
+    let first = 100 + state.worktree_modal.session() * 8;
     (NodeId(first), NodeId(first + 1), NodeId(first + 2))
 }
 
@@ -140,6 +140,16 @@ pub(super) fn action(
             filter_modal_text(value, false)?
         };
         return Some(UiAction::WorktreeModalSetText(text));
+    }
+    if request.action == Action::Focus && request.target_node == branch {
+        return Some(UiAction::WorktreeFocusBranch(Some(false)));
+    }
+    if request.action == Action::Click
+        && let Some(index @ 6..=7) = request.target_node.0.checked_sub(branch.0)
+    {
+        return Some(UiAction::WorktreeSelectBranch(
+            daedalus_ui::state::WorktreeModalState::BRANCH_INTENTS[(index - 6) as usize],
+        ));
     }
     if request.action == Action::Click
         && state.worktree_discovery_supported
@@ -1286,13 +1296,31 @@ mod tests {
         let mut state = AppState::new();
         state.worktree_modal.open();
         state.connection = ConnectionState::Connected;
-        let (_, cancel, create) = worktree_controls(&state);
+        let (branch, cancel, create) = worktree_controls(&state);
+        let existing = NodeId(branch.0 + 7);
         let click = |target_node| ActionRequest {
             action: Action::Click,
             target_node,
             target_tree: TreeId::ROOT,
             data: None,
         };
+        let existing_intent = daedalus_proto::actions_v2::BranchIntent::Existing;
+        assert_eq!(
+            action(&state, &click(existing)),
+            Some(UiAction::WorktreeSelectBranch(existing_intent))
+        );
+        state.worktree_modal.intent = Some(existing_intent);
+        state.worktree_modal.intent_focused = true;
+        let selection = tree(&state);
+        assert_eq!(selection.focus, existing);
+        let radio = &selection
+            .nodes
+            .iter()
+            .find(|node| node.0 == existing)
+            .unwrap()
+            .1;
+        assert_eq!(radio.role(), Role::RadioButton);
+        assert_eq!(radio.toggled(), Some(accesskit::Toggled::True));
         let disabled = tree(&state);
         let button = &disabled.nodes.iter().find(|n| n.0 == create).unwrap().1;
         assert!(button.is_disabled());
@@ -1323,6 +1351,7 @@ mod tests {
         assert_eq!(action(&state, &click(cancel)), None);
         state.worktree_modal.open();
         assert_eq!(action(&state, &click(cancel)), None);
+        assert_eq!(action(&state, &click(existing)), None);
     }
     #[test]
     fn branch_field_tracks_focus_value_bounds_and_validation() {

@@ -7,9 +7,8 @@ pub use super::picker::{
 };
 
 const WORKTREE_MODAL_LOGICAL_WIDTH: f32 = 420.0;
-const WORKTREE_MODAL_LOGICAL_HEIGHT: f32 = 226.0;
-const WORKTREE_INPUT_LOGICAL_HEIGHT: f32 = 36.0;
-const WORKTREE_PAD_LOGICAL: f32 = 20.0;
+const WORKTREE_MODAL_LOGICAL_HEIGHT: f32 = 298.;
+const WORKTREE_PAD_LOGICAL: f32 = 17.;
 
 const SEARCH_BAR_LOGICAL_WIDTH: f32 = 340.0;
 const SEARCH_BAR_LOGICAL_HEIGHT: f32 = FIELD_HEIGHT + BUTTON_HEIGHT;
@@ -48,7 +47,9 @@ pub fn worktree_button_rects(modal: Rect, scale_factor: f32) -> (Rect, Rect) {
     let s = worktree_content_scale(modal, scale_factor);
     let pad = (WORKTREE_PAD_LOGICAL * s).min(modal.width * 0.1);
     let gap = (8.0 * s).min(modal.width * 0.1);
-    let width = ((modal.width - 2.0 * pad - gap) * 0.5).min(140.0 * s);
+    let width = ((modal.width - 2.0 * pad - gap) * 0.5)
+        .max(0.)
+        .min(144. * s);
     let height = super::BUTTON_HEIGHT * s;
     let y = modal.bottom() - 16.0 * s - height;
     (
@@ -63,24 +64,42 @@ pub fn worktree_input_rect(modal: Rect, scale_factor: f32) -> Rect {
     let pad = (WORKTREE_PAD_LOGICAL * s).min(modal.width * 0.1);
     let x = modal.x + pad;
     let w = (modal.width - 2.0 * pad).max(0.0);
-    let y = modal.y + (MODAL_HEADER_HEIGHT + 38.0) * s;
-    Rect::new(x, y, w, WORKTREE_INPUT_LOGICAL_HEIGHT * s)
+    let y = modal.y + (MODAL_HEADER_HEIGHT + 33.) * s;
+    Rect::new(x, y, w, FIELD_HEIGHT * s)
+}
+
+pub fn worktree_branch_intents(modal: Rect, scale: f32) -> [Rect; 2] {
+    let input = worktree_input_rect(modal, scale);
+    let s = worktree_content_scale(modal, scale);
+    let y = input.bottom() + 24. * s;
+    let width = input.width / 2.;
+    [
+        Rect::new(input.x, y, width, BUTTON_HEIGHT * s),
+        Rect::new(input.x + width, y, width, BUTTON_HEIGHT * s),
+    ]
+}
+
+pub(crate) fn worktree_discovery_panel(modal: Rect, scale: f32) -> Rect {
+    let input = worktree_input_rect(modal, scale);
+    let s = worktree_content_scale(modal, scale);
+    Rect::new(input.x, input.bottom() + 58. * s, input.width, 72. * s)
 }
 
 pub fn worktree_discovery_rects(modal: Rect, scale: f32) -> [Rect; 3] {
-    let input = worktree_input_rect(modal, scale);
+    let panel = worktree_discovery_panel(modal, scale);
     let s = worktree_content_scale(modal, scale);
-    let button = (32. * s).min(input.width * 0.16);
-    let y = input.bottom() + 10. * s;
+    let inset = (8. * s).min(panel.width * 0.1);
+    let button = (29. * s).min(panel.width * 0.16);
+    let y = panel.bottom() - (8. + BUTTON_HEIGHT) * s;
     [
-        Rect::new(input.x, y, button, 30. * s),
+        Rect::new(panel.x + inset, y, button, BUTTON_HEIGHT * s),
         Rect::new(
-            input.x + button,
+            panel.x + inset + button,
             y,
-            (input.width - 2. * button).max(0.),
-            30. * s,
+            (panel.width - 2. * (inset + button)).max(0.),
+            BUTTON_HEIGHT * s,
         ),
-        Rect::new(input.right() - button, y, button, 30. * s),
+        Rect::new(panel.right() - inset - button, y, button, BUTTON_HEIGHT * s),
     ]
 }
 

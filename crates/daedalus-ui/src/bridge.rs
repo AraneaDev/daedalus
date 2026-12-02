@@ -294,6 +294,7 @@ pub enum UiCommand {
     CreateWorktreeWorkspace {
         repo_dir: PathBuf,
         branch: String,
+        intent: Option<daedalus_proto::actions_v2::BranchIntent>,
         default_agent: AgentPreset,
     },
     ClosePane(PaneId),
@@ -1276,6 +1277,7 @@ async fn handle_command(
         UiCommand::CreateWorktreeWorkspace {
             repo_dir,
             branch,
+            intent,
             default_agent,
         } => {
             create_worktree_and_populate_workspace(
@@ -1283,9 +1285,9 @@ async fn handle_command(
                 sink,
                 repo_dir,
                 branch,
+                intent,
                 default_agent,
-                DEFAULT_PANE_COLS,
-                DEFAULT_PANE_ROWS,
+                (DEFAULT_PANE_COLS, DEFAULT_PANE_ROWS),
             )
             .await?;
         }

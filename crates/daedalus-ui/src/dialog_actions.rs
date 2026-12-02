@@ -150,12 +150,14 @@ impl DaedalusApp {
             return;
         };
         let Some(branch) = self.state.worktree_modal.branch_for_submit() else {
+            self.state.worktree_modal.intent_focused = false;
             self.request_redraw();
             return;
         };
         if self.send_command(UiCommand::CreateWorktreeWorkspace {
             repo_dir,
             branch,
+            intent: self.state.worktree_modal.intent,
             default_agent: self.config.default_agent,
         }) {
             self.state.worktree_modal.close();
@@ -714,7 +716,9 @@ impl DaedalusApp {
                 self.request_redraw();
             }
             UiAction::WorktreeModalText(text) => {
-                self.state.worktree_modal.push_text(&text);
+                if !self.state.worktree_modal.intent_focused {
+                    self.state.worktree_modal.push_text(&text);
+                }
                 self.request_redraw();
             }
             UiAction::WorktreeModalSetText(text) => {
@@ -722,8 +726,30 @@ impl DaedalusApp {
                 self.request_redraw();
             }
             UiAction::WorktreeModalBackspace => {
-                self.state.worktree_modal.pop_char();
+                if !self.state.worktree_modal.intent_focused {
+                    self.state.worktree_modal.pop_char();
+                }
                 self.request_redraw();
+            }
+            UiAction::WorktreeSelectBranch(intent) => {
+                self.state.worktree_modal.intent = Some(intent);
+                self.state.worktree_modal.intent_focused = true;
+                self.request_redraw();
+            }
+            UiAction::WorktreeFocusBranch(focus_intent) => {
+                let modal = &mut self.state.worktree_modal;
+                modal.intent_focused = focus_intent.unwrap_or(!modal.intent_focused);
+                self.request_redraw();
+            }
+            UiAction::WorktreeMoveBranch(direction) => {
+                let modal = &mut self.state.worktree_modal;
+                if modal.intent_focused {
+                    modal.intent = Some(
+                        daedalus_ui::state::WorktreeModalState::BRANCH_INTENTS
+                            [usize::from(direction > 0)],
+                    );
+                    self.request_redraw();
+                }
             }
             UiAction::WorktreeModalConfirm => self.submit_worktree_modal(),
             UiAction::WorktreeModalCancel => {

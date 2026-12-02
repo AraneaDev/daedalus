@@ -933,10 +933,18 @@ async fn daemon_bridge_delivers_agent_state_changed_and_closes_worktree_with_rem
     .await
     .expect("timed out waiting for UiEvent::AgentStateChanged");
 
-    // Create a git worktree workspace through DaemonBridge, then close it with remove_worktree: true.
+    assert!(
+        std::process::Command::new("git")
+            .current_dir(&repo_dir)
+            .args(["branch", "feat/bridge-cleanup"])
+            .status()
+            .unwrap()
+            .success()
+    );
     bridge.send(UiCommand::CreateWorktreeWorkspace {
         repo_dir,
         branch: "feat/bridge-cleanup".to_string(),
+        intent: Some(daedalus_proto::actions_v2::BranchIntent::Existing),
         default_agent: AgentPreset::Shell,
     });
 

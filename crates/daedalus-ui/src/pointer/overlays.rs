@@ -121,6 +121,21 @@ fn handle_overlay_click(
         }
     } else if overlay == Some(ActiveOverlay::Worktree) {
         let modal = worktree_modal_rect(width, height, scale);
+        use daedalus_ui::layout::overlays::{worktree_branch_intents, worktree_input_rect};
+        use daedalus_ui::state::WorktreeModalState;
+        if worktree_input_rect(modal, scale).contains(x, y) {
+            return Some(OverlayClick::Action(UiAction::WorktreeFocusBranch(Some(
+                false,
+            ))));
+        }
+        for (intent, rect) in WorktreeModalState::BRANCH_INTENTS
+            .into_iter()
+            .zip(worktree_branch_intents(modal, scale))
+        {
+            if rect.contains(x, y) {
+                return Some(OverlayClick::Action(UiAction::WorktreeSelectBranch(intent)));
+            }
+        }
         if state.worktree_discovery_supported
             && state.connection == daedalus_ui::state::ConnectionState::Connected
         {

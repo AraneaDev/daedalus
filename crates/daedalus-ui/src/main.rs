@@ -731,6 +731,9 @@ impl DaedalusApp {
             | UiAction::WorktreeModalText(_)
             | UiAction::WorktreeModalSetText(_)
             | UiAction::WorktreeModalBackspace
+            | UiAction::WorktreeSelectBranch(_)
+            | UiAction::WorktreeFocusBranch(_)
+            | UiAction::WorktreeMoveBranch(_)
             | UiAction::WorktreeModalConfirm
             | UiAction::WorktreeModalCancel
             | UiAction::WorktreeCycle(_)

@@ -1,5 +1,6 @@
 use super::{AgentPreset, WorkspaceView, remove_last_grapheme};
 use crate::input::UiAction;
+use daedalus_proto::actions_v2::BranchIntent;
 use daedalus_proto::{Assignment, CustomAction, PaneId, WorkspaceId};
 
 #[derive(Debug, Default)]
@@ -360,6 +361,8 @@ pub struct WorktreeModalState {
     session: u64,
     pub open: bool,
     pub branch_input: String,
+    pub intent: Option<BranchIntent>,
+    pub intent_focused: bool,
     pub repository: Option<std::path::PathBuf>,
     show_missing_branch: bool,
     pub worktrees: Vec<daedalus_proto::GitWorktreeInfo>,
@@ -369,6 +372,19 @@ pub struct WorktreeModalState {
 }
 
 impl WorktreeModalState {
+    pub const BRANCH_INTENTS: [BranchIntent; 2] = [BranchIntent::Create, BranchIntent::Existing];
+
+    pub fn branch_intent(&self) -> BranchIntent {
+        self.intent.unwrap_or(BranchIntent::Create)
+    }
+
+    pub fn branch_intent_label(intent: BranchIntent) -> &'static str {
+        match intent {
+            BranchIntent::Create => "Create a new branch",
+            BranchIntent::Existing => "Use an existing branch",
+        }
+    }
+
     pub fn session(&self) -> u64 {
         self.session
     }
@@ -378,6 +394,8 @@ impl WorktreeModalState {
         self.open = true;
         self.branch_input.clear();
         self.show_missing_branch = false;
+        self.intent = None;
+        self.intent_focused = false;
         self.worktrees.clear();
         self.discovery_pending = false;
         self.discovery_error = None;
