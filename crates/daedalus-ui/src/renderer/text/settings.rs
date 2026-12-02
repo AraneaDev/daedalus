@@ -783,8 +783,6 @@ impl TextRenderer {
                     navigation_icons.push((icon, r, color));
                     continue;
                 }
-                Control::DiagnosticPrev => Some(WorkbenchIcon::ChevronLeft),
-                Control::DiagnosticNext => Some(WorkbenchIcon::ChevronRight),
                 Control::DiagnosticTheme => Some(WorkbenchIcon::Sun),
                 Control::StatusPage => Some(WorkbenchIcon::Activity),
                 Control::CustomApplyDefinition | Control::CustomApplyImport => {

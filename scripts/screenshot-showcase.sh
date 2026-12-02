@@ -380,6 +380,7 @@ click() {
 }
 settings_control() {
     python3 -B - "$@" <<'PY_SETTINGS'
+import subprocess
 import sys
 from workbench import Accessibility, until
 
@@ -397,6 +398,14 @@ if actions == ["focus"]:
     until(f"keyboard focus on {label}", lambda: any(a11y.focused(node) for node in a11y.find_all(tree, label)))
 elif actions == ["focused"]:
     until(f"keyboard focus on {label}", lambda: any(a11y.focused(node) for node in a11y.find_all(tree, label)))
+elif actions == ["scroll"]:
+    def reveal():
+        if a11y.find(tree, label):
+            return True
+        subprocess.run(["xdotool", "key", "Down"], check=True)
+        return False
+
+    until(f"scroll to {label}", reveal)
 elif actions:
     def activate():
         for node in a11y.find_all(tree, label):
@@ -524,6 +533,12 @@ capture_settings workspace-settings-close 960 1446
 settings_control "Preferences" activate
 settings_control "Open recent actions by default"
 capture_settings workspace-preferences 840
+xdotool windowsize --sync "$window" 1224 740
+settings_control "Diagnostics" activate
+settings_control "Recent workspace activity" scroll
+xdotool key Down
+capture diagnostics-scroll 1224x740+0+0
+xdotool windowsize --sync "$window" 1224 840
 settings_control "Pane widgets" activate
 settings_control "Save widgets"
 capture_settings pane-widgets 720

@@ -6,7 +6,6 @@ use daedalus_proto::{
 };
 use uuid::Uuid;
 
-const LINES_PER_PAGE: usize = 6;
 fn status_level_label(level: StatusLevel) -> &'static str {
     match level {
         StatusLevel::Info => "Info",
@@ -56,7 +55,6 @@ pub struct Diagnostics {
     pub lines: Vec<String>,
     sections: Vec<(usize, DiagnosticSection)>,
     pub theme: ThemeName,
-    page: usize,
     source: String,
     label: String,
     detail: String,
@@ -74,7 +72,6 @@ impl Default for Diagnostics {
             lines: Vec::new(),
             sections: Vec::new(),
             theme: ThemeName::default(),
-            page: 0,
             source: "desktop.manual".into(),
             label: String::new(),
             detail: String::new(),
@@ -265,9 +262,6 @@ impl SettingsDialog {
                 panel.lines.extend(lines);
             }
         }
-        panel.page = panel
-            .page
-            .min(panel.lines.len().saturating_sub(1) / LINES_PER_PAGE);
     }
 
     pub fn diagnostic_report_text(&self) -> String {
@@ -304,27 +298,20 @@ impl SettingsDialog {
     pub(super) fn diagnostic_rows(&self, pages: Vec<Control>) -> Vec<Vec<Control>> {
         use Control::*;
         let panel = &self.diagnostics;
-        let start = panel.page * LINES_PER_PAGE;
-        let count = panel.lines.len().saturating_sub(start).min(LINES_PER_PAGE);
         let mut rows = vec![
             pages,
             vec![DiagnosticRefresh, DiagnosticCopy],
             vec![DiagnosticTheme, StatusPage],
         ];
-        let mut last_section = None;
-        for index in start..start + count {
-            let section = panel
-                .sections
-                .partition_point(|(offset, _)| *offset <= index)
-                - 1;
-            if last_section != Some(section) {
+        let mut sections = panel.sections.iter().copied().enumerate().peekable();
+        for index in 0..panel.lines.len() {
+            if let Some((section, (start, _))) = sections.peek().copied()
+                && start == index
+            {
                 rows.push(vec![DiagnosticHeading(section)]);
-                last_section = Some(section);
+                sections.next();
             }
             rows.push(vec![DiagnosticLine(index)]);
-        }
-        if panel.lines.len() > LINES_PER_PAGE {
-            rows.push(vec![DiagnosticPrev, DiagnosticNext]);
         }
         rows.push(vec![Cancel]);
         rows
@@ -383,8 +370,6 @@ impl SettingsDialog {
             DiagnosticRefresh => "Refresh diagnostics".into(),
             DiagnosticCopy => "Copy diagnostics".into(),
             DiagnosticTheme => format!("Theme · {}", self.diagnostics.theme),
-            DiagnosticPrev => "Previous page".into(),
-            DiagnosticNext => "Next page".into(),
             StatusPage => "Workspace status".into(),
             StatusBack => "Back".into(),
             StatusExternalHeading | StatusAgentHeading | StatusSourcesHeading => {
@@ -482,8 +467,6 @@ impl SettingsDialog {
             }
             ClearListedStatus(index) => index < panel.statuses.len(),
             ClearAllStatusSources => !panel.statuses.is_empty(),
-            DiagnosticPrev => panel.page > 0,
-            DiagnosticNext => (panel.page + 1) * LINES_PER_PAGE < panel.lines.len(),
             DiagnosticCopy => !panel.lines.is_empty(),
             AgentStateChoice => panel.agent.is_some(),
             SetAgentStatus => panel.agent.is_some() && !panel.needs_agent_choice,
@@ -498,14 +481,6 @@ impl SettingsDialog {
             DiagnosticRefresh => return SettingsAction::RefreshDiagnostics,
             DiagnosticCopy => return SettingsAction::CopyDiagnostics,
             DiagnosticTheme => return SettingsAction::NextTheme,
-            DiagnosticPrev => {
-                panel.page = panel.page.saturating_sub(1);
-                return SettingsAction::None;
-            }
-            DiagnosticNext => {
-                panel.page += 1;
-                return SettingsAction::None;
-            }
             StatusLevelChoice | StatusAgentPane | AgentStateChoice => {
                 self.toggle_picker(control);
                 return SettingsAction::None;

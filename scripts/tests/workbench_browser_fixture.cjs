@@ -65,7 +65,7 @@ const mutates = new Set([
 ]);
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-async function start(t, workspace = userWorkspace, configurePage) {
+async function start(t, workspace = userWorkspace, configurePage, browserOptions = {}) {
   const calls = [];
   const document = { version: 1, name: "Fixture project", layout: { split_view: false, splits: {} }, assignments: [], templates: [], widgets: [] };
   const state = {
@@ -651,7 +651,7 @@ async function start(t, workspace = userWorkspace, configurePage) {
       }
     }
   });
-  browser = await chromium.launch({ executablePath: process.env.DAEDALUS_CHROMIUM, headless: true });
+  browser = await chromium.launch({ executablePath: process.env.DAEDALUS_CHROMIUM, headless: true, ...browserOptions });
   page = await browser.newPage({ viewport: { width: 320, height: 720 } });
   page.setDefaultTimeout(3000);
   const errors = [];
@@ -1344,6 +1344,21 @@ test("Diagnostics stays in Workspace settings and discards a read after leaving 
   await diagnostics.getByText("Workbench revision · 42", { exact: true }).waitFor();
   await settings.getByRole("button", { name: "Cancel", exact: true }).press("Enter");
   await page.waitForFunction(() => document.activeElement?.id === "open-commands");
+});
+
+test("Workspace Diagnostics reaches recent activity through the Settings scrollbar", async (t) => {
+  const { page } = await start(t, userWorkspace, undefined, { ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.setViewportSize({ width: 900, height: 420 });
+  const dialog = await openDiagnostics(page);
+  const report = dialog.getByRole("region", { name: "Diagnostics report", exact: true });
+  const activity = report.getByRole("heading", { name: "Recent workspace activity", exact: true });
+  const content = dialog.locator("#settings-content");
+  await activity.scrollIntoViewIfNeeded();
+  assert(await content.evaluate((node) => node.scrollTop > 0));
+  assert(await dialog.getByRole("button", { name: "Diagnostics", exact: true }).isVisible());
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-diagnostics-scroll.png") });
 });
 
 test("Diagnostics refreshes in place and copies only the current structured report", async (t) => {
@@ -9556,7 +9571,7 @@ test("Agent Board uses a dedicated centered shell and a responsive desktop inspe
 });
 
 test("Agent Board scrolls the task list independently of its inspector", async (t) => {
-  const { page, state } = await start(t);
+  const { page, state } = await start(t, userWorkspace, undefined, { ignoreDefaultArgs: ["--hide-scrollbars"] });
   await page.emulateMedia({ colorScheme: "dark" });
   state.board.proposals = Array.from({ length: 18 }, (_, i) => ({
     id: "88888888-8888-4888-8888-" + String(i).padStart(12, "0"), from: "lead", to: "reviewer",

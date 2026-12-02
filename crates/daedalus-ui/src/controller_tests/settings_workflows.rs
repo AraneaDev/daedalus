@@ -2948,7 +2948,7 @@ fn diagnostics_error_stays_in_the_originating_settings_visit() {
 }
 
 #[test]
-fn diagnostics_reject_stale_reports_and_paginate_attributed_activity() {
+fn diagnostics_reject_stale_reports_and_scroll_to_attributed_activity() {
     use daedalus_proto::actions::ActionOrigin;
     use daedalus_proto::actions_v2::{
         ActionEvent, BoardSummary, EventCursor, EventPage, SessionInspection, WorkspaceInspection,
@@ -3038,8 +3038,6 @@ fn diagnostics_reject_stale_reports_and_paginate_attributed_activity() {
             .iter()
             .any(|line| line == "No workbench activity has been recorded.")
     );
-    assert!(!settings.enabled(Control::DiagnosticPrev));
-    assert!(settings.enabled(Control::DiagnosticNext));
     let headings = |settings: &daedalus_ui::settings::SettingsDialog| {
         settings
             .control_order()
@@ -3047,7 +3045,10 @@ fn diagnostics_reject_stale_reports_and_paginate_attributed_activity() {
             .map(|control| settings.label(control))
             .collect::<Vec<_>>()
     };
-    assert_eq!(headings(settings), ["Workspace", "Daemon session"]);
+    assert_eq!(
+        headings(settings),
+        ["Workspace", "Daemon session", "Recent workspace activity"]
+    );
     let copied = settings.diagnostic_report_text();
     assert!(copied.starts_with("Workspace\n"));
     assert!(copied.contains("\n\nDaemon session\n"));
@@ -3075,18 +3076,44 @@ fn diagnostics_reject_stale_reports_and_paginate_attributed_activity() {
             }],
         }),
     });
-    apply_control(&mut w, Control::DiagnosticNext);
-    let settings = &w.app.state.settings;
-    assert!(settings.control_order().any(|control| matches!(control, Control::DiagnosticLine(index)
-        if settings.label(Control::DiagnosticLine(index)) == "status.publish · Authenticated automation")));
-    assert!(settings.enabled(Control::DiagnosticPrev));
-    assert!(!settings.enabled(Control::DiagnosticNext));
-    assert_eq!(
-        headings(settings),
-        ["Daemon session", "Recent workspace activity"]
+    let settings = &mut w.app.state.settings;
+    let activity = settings
+        .control_order()
+        .find(|&control| {
+            matches!(control, Control::DiagnosticLine(_))
+                && settings.label(control) == "status.publish · Authenticated automation"
+        })
+        .expect("attributed activity is in the continuous report");
+    let (width, height, dpi) = (900., 420., 1.);
+    let modal = settings.modal_rect(width, height, dpi);
+    let initial = settings.layout(modal, dpi);
+    assert!(initial.scrollbar.is_some());
+    assert!(
+        !initial
+            .controls
+            .iter()
+            .any(|&(control, _)| control == activity)
     );
-    apply_control(&mut w, Control::DiagnosticPrev);
-    assert!(!w.app.state.settings.enabled(Control::DiagnosticPrev));
+
+    assert!(settings.scroll_output_key(&Key::Named(NamedKey::End), width, height, dpi));
+    let end = settings.layout(modal, dpi);
+    assert!(end.controls.iter().any(|&(control, _)| control == activity));
+    assert!(
+        end.controls
+            .iter()
+            .any(|&(control, _)| control == Control::Cancel)
+    );
+
+    settings.scroll_at(1, width, height, dpi);
+    assert!(settings.layout(modal, dpi).scrollbar.unwrap().1.y < end.scrollbar.unwrap().1.y);
+    assert!(settings.scroll_output_key(&Key::Named(NamedKey::Home), width, height, dpi));
+    let top = settings.layout(modal, dpi);
+    assert_eq!(top.scrollbar, initial.scrollbar);
+    assert!(
+        top.controls
+            .iter()
+            .any(|&(control, _)| control == Control::DiagnosticRefresh)
+    );
 
     let before = w.app.ui_config.theme;
     apply_control(&mut w, Control::DiagnosticTheme);

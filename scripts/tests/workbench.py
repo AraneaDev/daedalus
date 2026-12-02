@@ -666,12 +666,22 @@ def exercise_workspace_status(ui, cli):
     ui.click_control("Refresh diagnostics")
     ui.wait_control("Workbench revision · ", prefix=True)
     ui.wait_control("Agent board · 0 participants, 0 proposals, 0 tasks")
-    ui.click_control("Next page")
-    ui.wait_control("Daemon session")
-    ui.wait_control("Session origin · Daemon RPC")
-    session = ui.wait_control("Session ID · ", prefix=True)
+
+    def reveal_session(label, *, prefix=False):
+        def visible():
+            node = ui.find(label, prefix=prefix)
+            if node is None:
+                ui.key("Down")
+            return node
+
+        return until(f"scroll to {label}", visible)
+
+    reveal_session("Daemon session")
+    reveal_session("Session origin · Daemon RPC")
+    session = reveal_session("Session ID · ", prefix=True)
     identity = ui.a11y.property(session, "Name")
     assert re.fullmatch(r"Session ID · [0-9a-f-]{36}", identity), identity
+    ui.key("Home")
     ui.click_control("Workspace status")
     ui.wait_focus("Source")
     ui.click_control("Back")

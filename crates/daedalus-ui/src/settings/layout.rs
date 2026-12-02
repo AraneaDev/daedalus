@@ -846,7 +846,7 @@ impl SettingsDialog {
             return false;
         };
         let report = self.is_widget_report();
-        if !self.is_standalone_output() && !report {
+        if !self.is_standalone_output() && !report && !self.is_diagnostics_page() {
             return false;
         }
         let modal = self.modal_rect(w, h, dpi);

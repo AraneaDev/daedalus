@@ -89,8 +89,6 @@ pub enum Control {
     DiagnosticTheme,
     DiagnosticHeading(usize),
     DiagnosticLine(usize),
-    DiagnosticPrev,
-    DiagnosticNext,
     StatusPage,
     StatusBack,
     StatusExternalHeading,
