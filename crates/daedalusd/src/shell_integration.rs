@@ -602,7 +602,6 @@ prompt | Out-Null
 
         const PROMPT_END: &[u8] = b"\x1b]133;B\x07";
         const PASTE_ENABLED: &[u8] = b"\x1b[?2004h";
-        const ZLE_REPLIED: &[u8] = b"\x1b]777;daedalus-test-zle-ready\x07";
         let mut steps: Vec<ShellStep> = vec![
             (&[(PROMPT_END, 1)], b"false\n"),
             (&[(PROMPT_END, 2)], b"\n"),
@@ -618,10 +617,9 @@ prompt | Out-Null
             steps.push((&[(PROMPT_END, 4)], b"\x03"));
             steps.push((&[(PROMPT_END, 5), (PASTE_ENABLED, 5)], b""));
         } else {
-            // zsh prints the prompt before ZLE is ready. A bound key confirms
-            // that ZLE accepts input before sending the idle interrupt.
-            steps.push((&[(PASTE_ENABLED, 4)], b"\x18\x18"));
-            steps.push((&[(ZLE_REPLIED, 1)], b"\x03"));
+            // Queue an edit and ZLE's send-break key together. A readiness
+            // widget can acknowledge before it returns, racing with SIGINT.
+            steps.push((&[(PASTE_ENABLED, 4)], b"false\x07"));
             steps.push((&[(PROMPT_END, 5)], b""));
         }
         let (events, _) = run_interactive_shell(shell, rc, &steps);
@@ -670,11 +668,7 @@ if [[ -n "${DAEDALUS_TEST_ZSH_MODULE_PATH:-}" ]]; then
 fi
 zle_bracketed_paste=($'\e[?2004h' $'\e[?2004l')
 bindkey -e
-__daedalus_test_zle_ready() {
-    printf '\033]777;daedalus-test-zle-ready\007'
-}
-zle -N __daedalus_test_zle_ready
-bindkey '^X^X' __daedalus_test_zle_ready
+bindkey '^G' send-break
 "#,
         );
     }
