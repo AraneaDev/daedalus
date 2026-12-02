@@ -486,11 +486,13 @@ impl WorkspaceLayout {
         self.launch_button = Some(Rect::new(right - width, header.y, width, header.height));
     }
 
-    pub fn workspace_disclosure(&self, scale: f32, has_active_workspace: bool) -> Option<Rect> {
+    pub fn workspace_disclosure(&self, scale: f32) -> Option<Rect> {
         let mut header = self.sidebar_toggle?;
         let arrows = self.sidebar_content.as_ref().and_then(|list| list.arrows);
         let right = arrows.map_or(header.right(), |(up, _)| up.x);
-        let settings = (has_active_workspace && self.workspace_toolbar(scale).is_none())
+        let settings = self
+            .workspace_toolbar(scale)
+            .is_none()
             .then(|| settings_button(header, arrows, scale));
         let right = [
             self.layout_button,
@@ -1564,9 +1566,7 @@ pub fn hit_test(
             SidebarContent::plain(workspace_count, rect, layout.sidebar_first, scale_factor)
         });
     let list = layout.sidebar_content.as_deref().or(fallback.as_ref());
-    if let Some(target) =
-        workbench_controls_target(layout, list, workspace_count, scale_factor, point)
-    {
+    if let Some(target) = workbench_controls_target(layout, list, scale_factor, point) {
         return target;
     }
     if layout.sidebar.is_some_and(|sidebar| sidebar.contains(x, y)) {
@@ -1631,7 +1631,6 @@ fn footer_target(
 fn workbench_controls_target(
     layout: &WorkspaceLayout,
     list: Option<&SidebarContent>,
-    workspace_count: usize,
     scale_factor: f32,
     (x, y): (f32, f32),
 ) -> Option<HitTarget> {
@@ -1661,8 +1660,7 @@ fn workbench_controls_target(
     {
         return Some(HitTarget::RunTests);
     }
-    if workspace_count > 0
-        && layout.workspace_toolbar(scale_factor).is_none()
+    if layout.workspace_toolbar(scale_factor).is_none()
         && layout.sidebar_toggle.is_some_and(|rect| {
             settings_button(rect, list.and_then(|l| l.arrows), scale_factor).contains(x, y)
         })

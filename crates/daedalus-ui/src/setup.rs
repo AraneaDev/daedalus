@@ -69,6 +69,9 @@ impl DaedalusApp {
     }
 
     pub(super) fn offer_first_workspace(&mut self) {
+        if self.state.settings.is_local_preferences() {
+            return;
+        }
         if std::mem::replace(&mut self.setup.first_list_seen, true) {
             return;
         }

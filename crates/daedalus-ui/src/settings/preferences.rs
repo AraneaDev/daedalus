@@ -1,0 +1,114 @@
+use super::{Control, Page, SettingsAction, SettingsDialog};
+use crate::config::{DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE};
+use crate::state::AgentPreset;
+use crate::theme::{ThemeName, ThemePreference};
+
+#[derive(Clone, Debug)]
+pub struct ProfilePreferences {
+    pub theme: ThemePreference,
+    pub agent: AgentPreset,
+    pub agent_override: Option<AgentPreset>,
+    pub font_size: String,
+}
+
+impl Default for ProfilePreferences {
+    fn default() -> Self {
+        Self {
+            theme: ThemePreference::default(),
+            agent: AgentPreset::Shell,
+            agent_override: None,
+            font_size: DEFAULT_FONT_SIZE.to_string(),
+        }
+    }
+}
+
+pub(super) fn preference_theme_choices() -> impl Iterator<Item = Control> {
+    std::iter::once(ThemePreference::System)
+        .chain(ThemeName::ALL.into_iter().map(ThemePreference::Preset))
+        .map(Control::ChoosePreferenceTheme)
+}
+
+fn agent_name(preset: AgentPreset) -> &'static str {
+    match preset {
+        AgentPreset::Agy => "Antigravity",
+        AgentPreset::Claude => "Claude",
+        AgentPreset::Codex => "Codex",
+        AgentPreset::Shell => "Shell",
+    }
+}
+
+impl SettingsDialog {
+    pub fn begin_local_preferences(&mut self) {
+        self.begin(Vec::new());
+        self.local_preferences_only = true;
+        self.page = Page::Preferences;
+        self.focus = Control::PreferenceTheme;
+    }
+
+    pub fn is_local_preferences(&self) -> bool {
+        self.open && self.local_preferences_only
+    }
+
+    pub(crate) fn is_preferences_page(&self) -> bool {
+        self.page == Page::Preferences
+    }
+
+    pub(super) fn preference_rows(&self, pages: Vec<Control>) -> Vec<Vec<Control>> {
+        let mut rows = vec![pages];
+        for trigger in [Control::PreferenceTheme, Control::PreferenceAgent] {
+            rows.push(vec![trigger]);
+            self.append_picker_options(&mut rows, trigger);
+        }
+        rows.extend([
+            vec![Control::PreferenceFont],
+            vec![Control::ApplyPreferenceFont],
+        ]);
+        rows
+    }
+
+    pub(super) fn preference_label(&self, control: Control) -> Option<String> {
+        let prefs = &self.profile_preferences;
+        Some(match control {
+            Control::PreferencesPage => "Preferences".into(),
+            Control::PreferenceTheme => format!("Theme · {}", prefs.theme.label()),
+            Control::ChoosePreferenceTheme(theme) => theme.label().into(),
+            Control::PreferenceAgent => format!(
+                "Default agent for new workspaces · {}",
+                agent_name(prefs.agent)
+            ),
+            Control::ChoosePreferenceAgent(preset) => agent_name(preset).into(),
+            Control::PreferenceFont => format!("Terminal font size   {}", prefs.font_size),
+            Control::ApplyPreferenceFont => "Apply font size".into(),
+            _ => return None,
+        })
+    }
+
+    pub(super) fn preference_control(&mut self, control: Control) -> SettingsAction {
+        match control {
+            Control::PreferenceTheme | Control::PreferenceAgent => {
+                self.toggle_picker(control);
+            }
+            Control::ChoosePreferenceTheme(theme) => {
+                self.finish_picker_choice(Control::PreferenceTheme);
+                return SettingsAction::SetPreferenceTheme(theme);
+            }
+            Control::ChoosePreferenceAgent(preset) => {
+                self.finish_picker_choice(Control::PreferenceAgent);
+                return SettingsAction::SetPreferenceAgent(preset);
+            }
+            Control::ApplyPreferenceFont => {
+                let size = self.profile_preferences.font_size.trim().parse::<f32>();
+                if let Ok(size) = size
+                    && (MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&size)
+                {
+                    return SettingsAction::SetPreferenceFont(size);
+                }
+                self.error = Some("Enter a font size from 8 to 32 px.".into());
+                self.invalid_field = Some(Control::PreferenceFont);
+                self.set_focus(Control::PreferenceFont);
+            }
+            _ => {}
+        }
+        SettingsAction::None
+    }
+}

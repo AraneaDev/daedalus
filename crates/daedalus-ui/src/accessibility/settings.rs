@@ -217,6 +217,7 @@ pub(super) fn fields(
                         control,
                         Control::DiagnosticsPage
                             | Control::WorkspacePage
+                            | Control::PreferencesPage
                             | Control::AssignmentsPage
                             | Control::WidgetsPage
                             | Control::CustomWidgetsPage

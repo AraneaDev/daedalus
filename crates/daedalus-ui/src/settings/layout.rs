@@ -91,13 +91,21 @@ impl SettingsDialog {
         } else {
             MARGIN
         };
-        let stacked_form_fields = (self.is_assignments_page() || self.is_workspace_page())
-            && modal.width / dpi - MARGIN - content_inset < 360.;
+        let min_inline_width = if self.is_preferences_page() {
+            420.
+        } else {
+            360.
+        };
+        let stacked_form_fields =
+            (self.is_assignments_page() || self.is_workspace_page() || self.is_preferences_page())
+                && modal.width / dpi - MARGIN - content_inset < min_inline_width;
         let rows = self.rows();
         let (navigation, content) = rows.split_first().expect("settings navigation");
         let nav_gap = 7.;
         let nav_columns = if compact_nav {
-            2
+            ((modal.width / dpi - 2. * MARGIN + nav_gap) / (123. + nav_gap))
+                .floor()
+                .max(2.) as usize
         } else {
             ((modal.width / dpi - 2. * MARGIN + nav_gap) / (NAV_COLUMN_WIDTH + nav_gap))
                 .floor()
@@ -114,7 +122,9 @@ impl SettingsDialog {
         } else {
             0.
         };
-        let guidance_height = if self.is_workspace_page() {
+        let guidance_height = if self.is_workspace_page()
+            || (self.is_preferences_page() && self.profile_preferences.agent_override.is_none())
+        {
             0.
         } else {
             GUIDANCE
@@ -141,6 +151,19 @@ impl SettingsDialog {
             (None, actions.as_slice())
         };
         let recovery_height = if recovery.is_some() { ROW } else { 0. };
+        let show_preference_option = self.is_preferences_page() && self.picker_trigger().is_some();
+        let min_rail_height = if wide {
+            header
+                + 2. * MARGIN
+                + navigation.len() as f32 * ROW
+                + if navigation.contains(&Control::AgentDispatch) {
+                    12.
+                } else {
+                    0.
+                }
+        } else {
+            0.
+        };
         let min_height = section_y
             + SECTION_TITLE
             + guidance_height
@@ -148,8 +171,11 @@ impl SettingsDialog {
             + preview_height
             + FOOTER
             + recovery_height
-            + row_height;
-        let unit = dpi.min(modal.height / min_height).min(modal.width / 320.);
+            + row_height
+            + if show_preference_option { ROW } else { 0. };
+        let unit = dpi
+            .min(modal.height / min_height.max(min_rail_height))
+            .min(modal.width / 320.);
         let title = Rect::new(
             modal.x + MARGIN * unit,
             modal.y,
@@ -215,6 +241,9 @@ impl SettingsDialog {
                             | Control::Argument(_)
                             | Control::WorkspaceName
                             | Control::WorkspaceSplitWidth
+                            | Control::PreferenceTheme
+                            | Control::PreferenceAgent
+                            | Control::PreferenceFont
                     )
                 )
             {
@@ -252,7 +281,13 @@ impl SettingsDialog {
             .position(|controls| controls.contains(&self.focus))
         {
             let mut required_end = row + 1;
-            if matches!(
+            if show_preference_option
+                && content.get(required_end).is_some_and(|controls| {
+                    controls.first().and_then(|control| control.picker()) == Some(self.focus)
+                })
+            {
+                required_end += 1;
+            } else if matches!(
                 self.focus,
                 Control::RunnerDuration | Control::RunnerWarnings
             ) && self.picker_trigger() == Some(self.focus)
@@ -412,6 +447,8 @@ impl SettingsDialog {
             width.min(424. * unit)
         } else if actions.contains(&Control::StatusBack) {
             width.min(256. * unit)
+        } else if actions == [Control::ApplyPreferenceFont] {
+            width.min(158. * unit)
         } else if has_navigation {
             width
         } else {
@@ -664,8 +701,12 @@ impl SettingsDialog {
         {
             self.focus = previous_focus;
         } else {
-            if let Some(trigger @ (Control::Role | Control::ExecutablePreset)) =
-                self.picker_trigger()
+            if let Some(
+                trigger @ (Control::Role
+                | Control::ExecutablePreset
+                | Control::PreferenceTheme
+                | Control::PreferenceAgent),
+            ) = self.picker_trigger()
                 && let Some((control, _)) = visible
                     .iter()
                     .find(|(control, _)| control.picker() == Some(trigger))

@@ -335,7 +335,10 @@ fn terminal_copy_and_paste_use_the_real_clipboard_and_focused_pane() {
 
 #[test]
 fn standard_theme_switch_is_available_without_workspace_and_persists_from_toolbar() {
-    use daedalus_ui::{layout::WorkspaceControl, theme::ThemeName};
+    use daedalus_ui::{
+        layout::WorkspaceControl,
+        theme::{ThemeName, ThemePreference},
+    };
 
     let mut workbench = Workbench::new();
     let app = &mut workbench.app;
@@ -347,7 +350,10 @@ fn standard_theme_switch_is_available_without_workspace_and_persists_from_toolba
     assert_eq!(app.state.palette_len(), 1);
     app.handle_ui_action(UiAction::ActionPaletteConfirm);
     assert_eq!(app.ui_config.theme, ThemeName::DaedalusLight);
-    assert_eq!(app.preferences.theme(), Some(ThemeName::DaedalusLight));
+    assert_eq!(
+        app.preferences.theme(),
+        Some(ThemePreference::Preset(ThemeName::DaedalusLight))
+    );
 
     app.next_theme();
     assert_eq!(app.ui_config.theme, ThemeName::CatppuccinMocha);
@@ -360,5 +366,8 @@ fn standard_theme_switch_is_available_without_workspace_and_persists_from_toolba
     assert_eq!(control.label(&app.state), "Switch to dark theme");
     click(app, toolbar.rect(control));
     assert_eq!(app.ui_config.theme, ThemeName::DaedalusDark);
-    assert_eq!(app.preferences.theme(), Some(ThemeName::DaedalusDark));
+    assert_eq!(
+        app.preferences.theme(),
+        Some(ThemePreference::Preset(ThemeName::DaedalusDark))
+    );
 }

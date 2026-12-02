@@ -1,4 +1,5 @@
 use super::{Control, Page, PaneWidgetPreset, PresetExecutable, SettingsDialog};
+use crate::state::AgentPreset;
 use daedalus_proto::{AgentState, PaneRole, StatusLevel};
 
 const PANE_WIDGET_CHOICES: [Option<bool>; 3] = [None, Some(true), Some(false)];
@@ -19,6 +20,8 @@ const AGENT_STATES: [AgentState; 4] = [
 impl Control {
     pub fn picker(self) -> Option<Self> {
         Some(match self {
+            Self::PreferenceTheme | Self::ChoosePreferenceTheme(_) => Self::PreferenceTheme,
+            Self::PreferenceAgent | Self::ChoosePreferenceAgent(_) => Self::PreferenceAgent,
             Self::Role | Self::ChooseRole(_) => Self::Role,
             Self::ExecutablePreset | Self::ChooseExecutablePreset(_) => Self::ExecutablePreset,
             Self::PaneWidgetVisibility(role) | Self::ChoosePaneWidgetVisibility(role, _) => {
@@ -39,6 +42,7 @@ impl Control {
 impl SettingsDialog {
     pub(super) fn picker_trigger(&self) -> Option<Control> {
         self.open_picker.filter(|control| match control {
+            Control::PreferenceTheme | Control::PreferenceAgent => self.is_preferences_page(),
             Control::Role | Control::ExecutablePreset => self.page == Page::Assignments,
             Control::PaneWidgetVisibility(_)
             | Control::ServicePreset
@@ -73,6 +77,16 @@ impl SettingsDialog {
 
     fn picker_options(&self, trigger: Control) -> Vec<Control> {
         match trigger {
+            Control::PreferenceTheme => super::preferences::preference_theme_choices().collect(),
+            Control::PreferenceAgent => [
+                AgentPreset::Shell,
+                AgentPreset::Codex,
+                AgentPreset::Claude,
+                AgentPreset::Agy,
+            ]
+            .into_iter()
+            .map(Control::ChoosePreferenceAgent)
+            .collect(),
             Control::Role => [PaneRole::Agent, PaneRole::Service, PaneRole::Runner]
                 .into_iter()
                 .map(Control::ChooseRole)
@@ -145,6 +159,8 @@ impl SettingsDialog {
     pub fn picker_option_selected(&self, control: Control) -> Option<bool> {
         let panel = &self.diagnostics;
         Some(match control {
+            Control::ChoosePreferenceTheme(theme) => self.profile_preferences.theme == theme,
+            Control::ChoosePreferenceAgent(preset) => self.profile_preferences.agent == preset,
             Control::ChooseRole(role) => self.assignments.selected_role() == Some(role),
             Control::ChooseExecutablePreset(preset) => self.selected_executable_preset() == preset,
             Control::ChoosePaneWidgetVisibility(role, value) => {

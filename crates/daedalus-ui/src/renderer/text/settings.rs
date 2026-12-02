@@ -9,6 +9,7 @@ use crate::settings::{Control, OutputRow};
 fn navigation_icon(control: Control) -> Option<WorkbenchIcon> {
     Some(match control {
         Control::WorkspacePage => WorkbenchIcon::Folder,
+        Control::PreferencesPage => WorkbenchIcon::Settings,
         Control::AssignmentsPage => WorkbenchIcon::Launch,
         Control::WidgetsPage => WorkbenchIcon::Split,
         Control::CustomWidgetsPage | Control::CustomElements => WorkbenchIcon::Board,
@@ -31,6 +32,7 @@ impl TextRenderer {
         let assignments = dialog.is_assignments_page();
         let assignment_caption_width = 136. * scale;
         let status_caption_width = (124. * scale).min(layout.section.width * 0.44);
+        let preference_caption_width = (236. * scale).min(layout.section.width * 0.64);
         let widget_editor = dialog.widget_editor_page().is_some();
         let runner_output = dialog.is_runner_output();
         let output = dialog.is_standalone_output();
@@ -449,6 +451,8 @@ impl TextRenderer {
                     assignment_caption_width
                 } else if dialog.is_workspace_page() {
                     (182. * scale).min(r.width * 0.53)
+                } else if dialog.is_preferences_page() {
+                    preference_caption_width
                 } else if dialog.is_pane_widgets_page() {
                     pane_widget_caption_width
                 } else if dialog.is_status_page() {
@@ -598,8 +602,13 @@ impl TextRenderer {
                 c,
                 Control::StatusLevelChoice | Control::StatusAgentPane | Control::AgentStateChoice
             );
+            let aligned_preferences =
+                matches!(c, Control::PreferenceTheme | Control::PreferenceAgent);
             let arrow_space = if picker.is_some() { 22. * scale } else { 0. };
-            if (pane_caption.is_some() || aligned_assignment || aligned_status)
+            if (pane_caption.is_some()
+                || aligned_assignment
+                || aligned_status
+                || aligned_preferences)
                 && let Some((caption, value)) = label.split_once(" · ")
             {
                 let caption_width = if stacked_caption.is_some() {
@@ -608,6 +617,8 @@ impl TextRenderer {
                     assignment_caption_width
                 } else if aligned_status {
                     status_caption_width
+                } else if aligned_preferences {
+                    preference_caption_width
                 } else {
                     pane_widget_caption_width
                 };
@@ -748,7 +759,9 @@ impl TextRenderer {
                     Some(WorkbenchIcon::ChevronLeft)
                 }
                 Control::Next => Some(WorkbenchIcon::ChevronRight),
-                Control::PublishStatus | Control::SetAgentStatus => Some(WorkbenchIcon::Check),
+                Control::PublishStatus | Control::SetAgentStatus | Control::ApplyPreferenceFont => {
+                    Some(WorkbenchIcon::Check)
+                }
                 Control::ClearStatus => Some(WorkbenchIcon::Close),
                 Control::CustomPreview => Some(WorkbenchIcon::Search),
                 Control::CustomReloadDefinition | Control::WorkspaceLoadCurrent => {

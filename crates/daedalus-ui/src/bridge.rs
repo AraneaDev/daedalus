@@ -59,6 +59,10 @@ pub trait UiEventSink: Send + Sync + 'static {
     fn active_workspace_hint(&self) -> Option<WorkspaceId> {
         None
     }
+
+    fn default_agent_hint(&self) -> Option<AgentPreset> {
+        None
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -35,8 +35,7 @@ impl WorkspaceControls {
         let sidebar = geometry
             .and_then(|(layout, scale)| layout.sidebar_content.as_ref().map(|list| (list, scale)));
         if let Some((layout, scale)) = geometry
-            && let Some(rect) =
-                layout.workspace_disclosure(scale, state.active_workspace_id.is_some())
+            && let Some(rect) = layout.workspace_disclosure(scale)
         {
             let mut toggle = named(Role::Button, "Workspaces");
             toggle.set_bounds(bounds(rect));
@@ -47,6 +46,19 @@ impl WorkspaceControls {
             toggle.add_action(Action::Click);
             root.push_child(TOGGLE_WORKSPACES);
             nodes.push((TOGGLE_WORKSPACES, toggle));
+        }
+        if state.active_workspace_id.is_none() {
+            append_button(
+                root,
+                nodes,
+                super::OPEN_SETTINGS,
+                "Workspace settings",
+                geometry.and_then(|(layout, scale)| {
+                    let header = layout.sidebar_toggle?;
+                    let arrows = layout.sidebar_content.as_ref().and_then(|list| list.arrows);
+                    Some(daedalus_ui::layout::settings_button(header, arrows, scale))
+                }),
+            );
         }
         if !state.workspaces.is_empty() {
             let mut list = named(Role::ListBox, "Workspaces");

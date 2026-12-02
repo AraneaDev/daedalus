@@ -193,6 +193,7 @@ fn settings_navigation_draws_shared_icons_before_its_labels() {
             (Control::WidgetsPage, WorkbenchIcon::Split),
             (Control::CustomWidgetsPage, WorkbenchIcon::Board),
             (Control::DiagnosticsPage, WorkbenchIcon::Activity),
+            (Control::PreferencesPage, WorkbenchIcon::Settings),
             (Control::AgentDispatch, WorkbenchIcon::Board),
         ],
     );
@@ -833,6 +834,78 @@ fn workspace_settings_fit_labeled_fields_at_compact_and_wide_widths() {
             );
         }
     }
+}
+
+#[test]
+fn preferences_keep_the_rail_and_open_choices_within_short_viewports() {
+    let mut frame = Frame::new();
+    frame.state.settings.begin(vec![]);
+    frame.state.settings.custom_supported = true;
+    for (width, height) in [(320., 430.), (1100., 330.)] {
+        let dialog = &mut frame.state.settings;
+        dialog.activate(Control::PreferencesPage);
+        dialog.activate(Control::PreferenceAgent);
+        let modal = dialog.modal_rect(width, height, 1.);
+        let layout = dialog.layout(modal, 1.);
+        assert!(layout.controls.iter().any(|(control, rect)| *control
+            == Control::ChoosePreferenceAgent(crate::state::AgentPreset::Shell)
+            && rect.bottom() <= layout.hint.y));
+        assert!(
+            layout
+                .controls
+                .iter()
+                .filter(|(control, _)| control.is_settings_navigation())
+                .all(|(_, rect)| rect.bottom() <= modal.bottom())
+        );
+        dialog.activate(Control::PreferenceAgent);
+        dialog.set_focus(Control::PreferenceAgent);
+        let labels = frame.labels(width, height);
+        assert!(
+            labels
+                .iter()
+                .any(|label| label == "Default agent for new workspaces")
+        );
+    }
+
+    let dialog = &mut frame.state.settings;
+    dialog.activate(Control::PreferenceAgent);
+    let (width, height) = (320., 430.);
+    let modal = dialog.modal_rect(width, height, 1.);
+    let choice = Control::ChoosePreferenceAgent(crate::state::AgentPreset::Claude);
+    for _ in 0..4 {
+        assert_eq!(dialog.picker_expanded(Control::PreferenceAgent), Some(true));
+        if dialog
+            .layout(modal, 1.)
+            .controls
+            .iter()
+            .any(|(control, _)| *control == choice)
+        {
+            break;
+        }
+        dialog.scroll_at(-1, width, height, 1.);
+    }
+    let rect = dialog
+        .layout(modal, 1.)
+        .controls
+        .iter()
+        .find(|(control, _)| *control == choice)
+        .unwrap()
+        .1;
+    assert!(matches!(
+        dialog.click(
+            rect.x + rect.width * 0.5,
+            rect.y + rect.height * 0.5,
+            width,
+            height,
+            1.
+        ),
+        crate::settings::SettingsAction::SetPreferenceAgent(crate::state::AgentPreset::Claude)
+    ));
+
+    frame.state.settings.profile_preferences.theme =
+        crate::theme::ThemePreference::Preset(crate::theme::ThemeName::CatppuccinMocha);
+    let labels = frame.labels(420., 700.);
+    assert!(labels.iter().any(|label| label == "Catppuccin Mocha"));
 }
 
 #[test]

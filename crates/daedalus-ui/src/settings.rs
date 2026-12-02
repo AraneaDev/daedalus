@@ -1,6 +1,7 @@
 use crate::{
     assignments::Assignment, widget_editor::WidgetEditor, workspace_widgets::WorkspaceWidgets,
 };
+use crate::{state::AgentPreset, theme::ThemePreference};
 use daedalus_proto::workbench::{
     WidgetDensity, WidgetStatusPresentation, WidgetStyle, WidgetSurface,
 };
@@ -25,7 +26,9 @@ mod layout;
 pub use layout::{PaneWidgetGroupLayout, SettingsLayout};
 mod pane_widgets;
 pub use pane_widgets::{PaneWidgetGroup, PaneWidgetPreset};
+mod preferences;
 mod workspace;
+pub use preferences::ProfilePreferences;
 
 #[derive(Debug)]
 pub enum SettingsAction {
@@ -43,6 +46,9 @@ pub enum SettingsAction {
     CopyDiagnostics,
     ForwardRunnerFailure(WorkspaceId, PaneId),
     NextTheme,
+    SetPreferenceTheme(ThemePreference),
+    SetPreferenceAgent(AgentPreset),
+    SetPreferenceFont(f32),
     ClearPublishedStatus(WorkspaceId, Option<String>),
     Workbench {
         operation: crate::bridge::WorkbenchOperation,
@@ -63,6 +69,13 @@ pub enum Control {
     WorkspaceSplit,
     WorkspaceSplitWidth,
     WorkspaceLoadCurrent,
+    PreferencesPage,
+    PreferenceTheme,
+    ChoosePreferenceTheme(ThemePreference),
+    PreferenceAgent,
+    ChoosePreferenceAgent(AgentPreset),
+    PreferenceFont,
+    ApplyPreferenceFont,
     AssignmentsPage,
     WidgetsPage,
     CustomWidgetsPage,
@@ -230,6 +243,7 @@ impl Control {
         matches!(
             self,
             WorkspacePage
+                | PreferencesPage
                 | AssignmentsPage
                 | WidgetsPage
                 | CustomWidgetsPage
@@ -248,7 +262,11 @@ impl Control {
     pub(crate) fn primary(self) -> bool {
         matches!(
             self,
-            Save | CustomSave | CustomApplyImport | CustomApplyDefinition | ForwardOutput
+            Save | CustomSave
+                | CustomApplyImport
+                | CustomApplyDefinition
+                | ForwardOutput
+                | ApplyPreferenceFont
         )
     }
     pub fn status_heading(self) -> Option<&'static str> {
@@ -268,6 +286,7 @@ impl Control {
         Some(match self {
             WorkspaceName => "Workspace name".into(),
             WorkspaceSplitWidth => "Agent column width (%)".into(),
+            PreferenceFont => "Terminal font size".into(),
             Name => "Name".into(),
             Executable => "Executable".into(),
             Argument(i) => format!("Argument {}", i + 1),
@@ -305,6 +324,7 @@ impl Control {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Page {
     Workspace,
+    Preferences,
     #[default]
     Assignments,
     PaneWidgets,
@@ -334,6 +354,8 @@ pub struct SettingsDialog {
     preset_launch: preset_launch::PresetLaunch,
     pending_pane_widgets: Option<(WorkspaceId, u64)>,
     workspace_draft: workspace::WorkspaceDraft,
+    pub profile_preferences: ProfilePreferences,
+    local_preferences_only: bool,
     pending_status: Option<diagnostics::PendingStatusUpdate>,
     page: Page,
     open_picker: Option<Control>,
@@ -476,6 +498,9 @@ impl SettingsDialog {
                 CustomAdvanced,
             ]);
         }
+        if self.local_preferences_only {
+            return self.preference_rows(vec![PreferencesPage]);
+        }
         let mut pages = Vec::new();
         if self.custom_supported {
             pages.push(WorkspacePage);
@@ -484,8 +509,9 @@ impl SettingsDialog {
         if self.custom_supported {
             pages.push(CustomWidgetsPage);
         }
-        pages.extend([DiagnosticsPage, AgentDispatch]);
+        pages.extend([DiagnosticsPage, PreferencesPage, AgentDispatch]);
         match self.page {
+            Page::Preferences => self.preference_rows(pages),
             Page::Workspace => {
                 let mut actions = vec![Cancel, Save];
                 if self.workspace_draft.conflict {
@@ -595,6 +621,9 @@ impl SettingsDialog {
     }
 
     pub fn label(&self, c: Control) -> String {
+        if let Some(label) = self.preference_label(c) {
+            return label;
+        }
         if c == ForwardOutput {
             return "Forward failure".into();
         }
@@ -783,6 +812,8 @@ impl SettingsDialog {
             "Pane widgets".into()
         } else if self.is_workspace_page() {
             "Workspace".into()
+        } else if self.is_preferences_page() {
+            "Preferences".into()
         } else {
             "Launch presets".into()
         }
@@ -927,6 +958,11 @@ impl SettingsDialog {
             };
         }
         match self.page {
+            Page::Preferences if self.profile_preferences.agent_override.is_some() => [
+                "This session uses the --agent override.",
+                "The saved default applies on a future launch.",
+            ],
+            Page::Preferences => ["", ""],
             Page::Workspace => ["", ""],
             Page::Assignments if self.assignments.is_empty() => {
                 ["Add a command or agent preset.", ""]
@@ -1001,7 +1037,17 @@ impl SettingsDialog {
         }
         if c.is_settings_navigation() {
             return (c != WorkspacePage || self.custom_supported)
+                && (!self.local_preferences_only || c == PreferencesPage)
                 && c.is_widget_editor_navigation() == self.widget_editor_page().is_some();
+        }
+        if self.is_preferences_page() {
+            return match c {
+                PreferenceTheme | PreferenceAgent | PreferenceFont | ApplyPreferenceFont => true,
+                ChoosePreferenceTheme(_) | ChoosePreferenceAgent(_) => {
+                    self.picker_trigger() == c.picker()
+                }
+                _ => false,
+            };
         }
         if self.is_workspace_page() {
             return match c {
@@ -1032,6 +1078,9 @@ impl SettingsDialog {
             return None;
         }
         match self.page {
+            Page::Preferences => {
+                (self.focus == PreferenceFont).then_some(&mut self.profile_preferences.font_size)
+            }
             Page::Workspace => {
                 self.workspace_draft.saved = false;
                 match self.focus {
@@ -1089,6 +1138,9 @@ impl SettingsDialog {
     }
 
     pub fn value(&self, control: Control) -> Option<&str> {
+        if self.is_preferences_page() {
+            return (control == PreferenceFont).then_some(&self.profile_preferences.font_size);
+        }
         if self.is_workspace_page() {
             return match control {
                 WorkspaceName => Some(&self.workspace_draft.name),
@@ -1205,6 +1257,7 @@ impl SettingsDialog {
         }
         match c {
             WorkspacePage => self.page = Page::Workspace,
+            PreferencesPage => self.page = Page::Preferences,
             AssignmentsPage => self.page = Page::Assignments,
             WidgetsPage => self.page = Page::PaneWidgets,
             CustomWidgetsPage => self.page = Page::CustomWidgets,
@@ -1234,6 +1287,7 @@ impl SettingsDialog {
             }
             _ => {
                 return match self.page {
+                    Page::Preferences => self.preference_control(c),
                     Page::Workspace => match c {
                         WorkspaceSplit => {
                             self.workspace_draft.split = !self.workspace_draft.split;
@@ -1259,6 +1313,7 @@ impl SettingsDialog {
             return page;
         }
         match self.page {
+            Page::Preferences => PreferencesPage,
             Page::Workspace => WorkspacePage,
             Page::Assignments => AssignmentsPage,
             Page::PaneWidgets => WidgetsPage,
@@ -1309,6 +1364,11 @@ impl SettingsDialog {
                     && matches!(self.focus, WorkspaceName | WorkspaceSplitWidth) =>
             {
                 return self.activate(Save);
+            }
+            Key::Named(NamedKey::Enter)
+                if self.is_preferences_page() && self.focus == PreferenceFont =>
+            {
+                return self.activate(ApplyPreferenceFont);
             }
             Key::Named(NamedKey::Enter) => return self.activate(self.focus),
             Key::Named(direction @ (NamedKey::ArrowDown | NamedKey::ArrowUp))
@@ -1416,6 +1476,7 @@ impl SettingsDialog {
                     "a" => self.select_all = true,
                     "s" => {
                         let save = match self.page {
+                            Page::Preferences => ApplyPreferenceFont,
                             Page::CustomWidgets if self.custom.advanced => CustomApplyDefinition,
                             Page::CustomWidgets if self.custom.draft.is_some() => CustomSave,
                             Page::CustomWidgets => return SettingsAction::None,

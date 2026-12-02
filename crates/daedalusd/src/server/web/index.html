@@ -577,29 +577,39 @@
       <button id="load-settings-current" type="button" hidden>Load current settings</button>
     </div>
     <div id="settings-content">
-      <section id="settings-preferences" aria-label="Browser preferences" hidden>
-        <h3 class="dialog-icon" data-icon="settings">Browser preferences</h3>
-        <label for="preference-theme">Theme</label>
-        <select id="preference-theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
-        <label for="preference-agent">Default agent for new workspaces</label>
-        <select id="preference-agent"><option value="shell">Shell</option><option value="codex">Codex</option><option value="claude">Claude</option><option value="agy">Antigravity</option></select>
-        <label for="preference-font">Terminal font size</label>
-        <input id="preference-font" type="range" min="11" max="22" value="13">
-        <output id="preference-font-value" for="preference-font">13 px</output>
-        <label class="checkbox"><input id="preference-details" type="checkbox"> Open workspace details by default</label>
-        <label class="checkbox"><input id="preference-activity" type="checkbox"> Open recent actions by default</label>
+      <section id="settings-preferences" aria-label="Preferences" hidden>
+        <h3 class="dialog-icon" data-icon="settings">Preferences</h3>
+        <div id="settings-preference-fields">
+          <div class="settings-field">
+            <label for="preference-theme">Theme</label>
+            <select id="preference-theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
+          </div>
+          <div class="settings-field">
+            <label for="preference-agent">Default agent for new workspaces</label>
+            <select id="preference-agent"><option value="shell">Shell</option><option value="codex">Codex</option><option value="claude">Claude</option><option value="agy">Antigravity</option></select>
+          </div>
+          <div class="settings-field">
+            <label for="preference-font">Terminal font size</label>
+            <div class="preference-font-control">
+              <input id="preference-font" type="range" min="11" max="22" value="13">
+              <output id="preference-font-value" for="preference-font">13 px</output>
+            </div>
+          </div>
+          <label class="checkbox"><input id="preference-details" type="checkbox"> Open workspace details by default</label>
+          <label class="checkbox"><input id="preference-activity" type="checkbox"> Open recent actions by default</label>
+        </div>
       </section>
       <section id="settings-shared" aria-label="Shared workspace settings" hidden>
         <form id="shared-settings-form" data-agent-action="settings.update">
           <section data-settings-draft="shared">
             <h3 class="dialog-icon" data-icon="folder">Workspace</h3>
             <div id="settings-workspace-fields">
-              <div class="workspace-field">
+              <div class="settings-field">
                 <label for="settings-workspace-name">Workspace name</label>
                 <input id="settings-workspace-name" type="text" required>
               </div>
               <label class="checkbox"><input id="settings-split-view" type="checkbox"> Split terminal view</label>
-              <div class="workspace-field">
+              <div class="settings-field">
                 <label for="settings-split-width">Agent column width (%)</label>
                 <input id="settings-split-width" type="number" min="15" max="85" step="0.1" value="55" required>
               </div>

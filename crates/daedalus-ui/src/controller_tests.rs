@@ -301,6 +301,7 @@ impl Workbench {
             UiConfig::default(),
             None,
             &root.path().join("config.toml"),
+            None,
         );
         let (tx, commands) = channel();
         app.bridge = Some(Box::new(move |cmd| tx.send(cmd).is_ok()));
@@ -1377,15 +1378,9 @@ fn workspace_toast_waits_for_a_dialog_to_close_and_then_expires() {
 fn disconnected_state_clears_pending_commands_and_keeps_actionable_feedback_visible() {
     let mut w = Workbench::new();
     w.app.handle_ui_action(UiAction::WorkspaceSettings);
-    assert!(
-        w.app
-            .state
-            .toast
-            .as_ref()
-            .unwrap()
-            .0
-            .contains("Create a workspace")
-    );
+    assert!(w.app.state.settings.is_local_preferences());
+    w.app
+        .handle_settings_action(daedalus_ui::settings::SettingsAction::Cancel);
     w.app.handle_ui_action(UiAction::OpenCloseWorkspaceModal);
     assert!(w.app.state.toast.as_ref().unwrap().1);
     w.app.handle_ui_action(UiAction::OpenNextFailedRun);

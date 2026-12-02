@@ -90,7 +90,7 @@ pub(super) fn action(
             {
                 return Some(UiAction::OpenWorkspaceActions);
             }
-            OPEN_SETTINGS if state.active_workspace().is_some() => {
+            OPEN_SETTINGS => {
                 return Some(UiAction::WorkspaceSettings);
             }
             node if state.workspace_list_loaded => {
@@ -727,7 +727,7 @@ mod tests {
                 .iter()
                 .find(|(_, node)| node.role() == Role::Button && node.label() == Some("Workspaces"))
                 .unwrap();
-            let rect = layout.workspace_disclosure(1., true).unwrap();
+            let rect = layout.workspace_disclosure(1.).unwrap();
             assert_eq!(node.bounds(), Some(bounds(rect)));
             assert_eq!(node.is_expanded(), Some(visible));
             assert_eq!(rect.right(), layout.run_tests_button.unwrap().x);

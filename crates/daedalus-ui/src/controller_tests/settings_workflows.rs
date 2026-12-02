@@ -15,6 +15,67 @@ fn workbench_snapshot(revision: u64) -> daedalus_proto::workbench::WorkbenchStat
 }
 
 #[test]
+fn local_preferences_work_without_a_workspace_and_restore_on_restart() {
+    use daedalus_ui::theme::{ThemeName, ThemePreference};
+
+    let mut w = Workbench::new();
+    w.app.open_workspace_settings();
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(Vec::new()));
+    let settings = &w.app.state.settings;
+    assert!(settings.open);
+    assert_eq!(settings.heading(), "Preferences");
+    assert!(
+        !settings
+            .control_order()
+            .any(|control| control == Control::WorkspacePage)
+    );
+    apply_control(&mut w, Control::PreferenceTheme);
+    apply_control(
+        &mut w,
+        Control::ChoosePreferenceTheme(ThemePreference::System),
+    );
+    w.app.follow_system_theme(Some(winit::window::Theme::Light));
+    assert_eq!(w.app.ui_config.theme, ThemeName::DaedalusLight);
+    apply_control(&mut w, Control::PreferenceAgent);
+    apply_control(&mut w, Control::ChoosePreferenceAgent(AgentPreset::Claude));
+    w.app
+        .state
+        .settings
+        .set_value(Control::PreferenceFont, "16.5");
+    apply_control(&mut w, Control::ApplyPreferenceFont);
+    assert_eq!(w.app.config.default_agent, AgentPreset::Claude);
+    assert_eq!(
+        *w.app.bridge_default_agent.lock().unwrap(),
+        AgentPreset::Claude
+    );
+    assert_eq!(w.app.ui_config.font_size, 16.5);
+
+    let profile = w.root.path().join("config.toml");
+    let mut config = w.app.config.clone();
+    config.default_agent = AgentPreset::Codex;
+    let restored = DaedalusApp::new(config.clone(), UiConfig::default(), None, &profile, None);
+    assert_eq!(restored.theme_preference, ThemePreference::System);
+    assert_eq!(restored.config.default_agent, AgentPreset::Claude);
+    assert_eq!(restored.ui_config.font_size, 16.5);
+    let mut locked = DaedalusApp::new(
+        config,
+        UiConfig::default(),
+        None,
+        &profile,
+        Some(AgentPreset::Shell),
+    );
+    assert_eq!(locked.config.default_agent, AgentPreset::Shell);
+    assert_eq!(locked.ui_config.default_agent, AgentPreset::Claude);
+    locked.set_default_agent_preference(AgentPreset::Agy);
+    assert_eq!(locked.config.default_agent, AgentPreset::Shell);
+    assert_eq!(
+        *locked.bridge_default_agent.lock().unwrap(),
+        AgentPreset::Shell
+    );
+}
+
+#[test]
 fn rail_sharing_opens_the_existing_settings_for_the_visible_workspace() {
     use accesskit::{Action, ActionRequest, Role, TreeId};
 

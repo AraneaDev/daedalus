@@ -58,7 +58,9 @@ impl AppState {
                 self.focus_available_session();
             }
         } else {
-            self.settings.open = false;
+            if !self.settings.is_local_preferences() {
+                self.settings.open = false;
+            }
             self.failure_recipients = None;
             self.action_palette.close();
             self.agent_board.scope.retire();

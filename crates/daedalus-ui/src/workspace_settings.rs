@@ -89,7 +89,12 @@ impl DaedalusApp {
             return;
         }
         let Some(ws) = self.state.active_workspace() else {
-            self.show_toast("Create a workspace to configure its terminals", false);
+            self.state.close_search();
+            self.state.action_palette.close();
+            self.state.picker.close();
+            self.state.settings.begin_local_preferences();
+            self.initialize_preferences_dialog();
+            self.request_redraw();
             return;
         };
         let id = ws.id;
@@ -112,6 +117,7 @@ impl DaedalusApp {
                     .begin_with_setup_baseline(entries, baseline);
                 self.state.settings.widget_workspace = Some(id);
                 self.state.settings.diagnostics.theme = self.ui_config.theme;
+                self.initialize_preferences_dialog();
                 self.state.settings.cargo_shortcuts_available =
                     self.state.workbench_capable || self.state.cargo_shortcuts_available();
                 self.prepare_workbench_settings(id);
@@ -186,6 +192,7 @@ impl DaedalusApp {
                 return;
             }
             SettingsAction::Cancel => {
+                let local_preferences = self.state.settings.is_local_preferences();
                 self.state.focused_output_opener = self.state.settings.output_opener.take();
                 if self.state.focused_output_opener.is_some() {
                     self.state.focused_divider = None;
@@ -193,6 +200,9 @@ impl DaedalusApp {
                     self.state.agent_board.focused = None;
                 }
                 self.state.settings.open = false;
+                if local_preferences && self.state.workspace_list_loaded {
+                    self.offer_first_workspace();
+                }
                 self.request_redraw();
                 return;
             }
@@ -224,6 +234,20 @@ impl DaedalusApp {
             }
             SettingsAction::NextTheme => {
                 self.next_theme();
+                return;
+            }
+            SettingsAction::SetPreferenceTheme(preference) => {
+                self.set_theme_preference(preference);
+                return;
+            }
+            SettingsAction::SetPreferenceAgent(preset) => {
+                self.set_default_agent_preference(preset);
+                self.request_redraw();
+                return;
+            }
+            SettingsAction::SetPreferenceFont(size) => {
+                self.set_terminal_font_preference(size);
+                self.request_redraw();
                 return;
             }
             SettingsAction::Save(entries) => (entries, Vec::new()),

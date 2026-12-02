@@ -120,6 +120,8 @@ struct Args {
 enum AppEvent {
     Daemon(UiEvent),
     Accessibility(accesskit_winit::Event),
+    #[cfg(target_os = "linux")]
+    SystemTheme(Option<winit::window::Theme>),
 }
 
 impl From<accesskit_winit::Event> for AppEvent {
@@ -131,6 +133,7 @@ impl From<accesskit_winit::Event> for AppEvent {
 struct EventLoopProxySink {
     proxy: EventLoopProxy<AppEvent>,
     active_workspace: Arc<std::sync::Mutex<Option<WorkspaceId>>>,
+    default_agent: Arc<std::sync::Mutex<AgentPreset>>,
 }
 
 impl UiEventSink for EventLoopProxySink {
@@ -144,11 +147,18 @@ impl UiEventSink for EventLoopProxySink {
             .lock()
             .expect("active workspace synchronization")
     }
+
+    fn default_agent_hint(&self) -> Option<AgentPreset> {
+        self.default_agent.lock().ok().map(|value| *value)
+    }
 }
 
 struct DaedalusApp {
     config: BridgeConfig,
     ui_config: UiConfig,
+    default_agent_override: Option<AgentPreset>,
+    theme_preference: daedalus_ui::theme::ThemePreference,
+    system_theme: Option<winit::window::Theme>,
     project_setups: daedalus_ui::project_setups::ProjectSetups,
     widget_directory: PathBuf,
     watched_workbench: Option<WorkspaceId>,
@@ -175,6 +185,7 @@ struct DaedalusApp {
     last_accessibility_tree: Option<accesskit::TreeUpdate>,
     bridge: Option<Box<dyn Fn(UiCommand) -> bool>>,
     bridge_active_workspace: Arc<std::sync::Mutex<Option<WorkspaceId>>>,
+    bridge_default_agent: Arc<std::sync::Mutex<AgentPreset>>,
     deferred_snapshot_needed: std::collections::HashSet<PaneId>,
     live_snapshot_retries: std::collections::HashMap<PaneId, daemon_events::LiveSnapshotRetry>,
     anchored_scrollback_supported: bool,
@@ -220,15 +231,23 @@ fn play_notification_ping() {
 
 impl DaedalusApp {
     fn new(
-        config: BridgeConfig,
+        mut config: BridgeConfig,
         mut ui_config: UiConfig,
         proxy: Option<EventLoopProxy<AppEvent>>,
         profile: &std::path::Path,
+        default_agent_override: Option<AgentPreset>,
     ) -> Self {
         let preferences =
             daedalus_ui::view_preferences::ViewPreferences::new(profile, &config.socket_path);
-        if let Some(theme) = preferences.theme() {
-            ui_config.theme = theme;
+        let theme_preference = preferences
+            .theme()
+            .unwrap_or(daedalus_ui::theme::ThemePreference::Preset(ui_config.theme));
+        ui_config.theme = theme_preference.resolve(None);
+        ui_config.default_agent = preferences.default_agent().unwrap_or(config.default_agent);
+        config.default_agent = default_agent_override.unwrap_or(ui_config.default_agent);
+        let bridge_default_agent = Arc::new(std::sync::Mutex::new(config.default_agent));
+        if let Some(size) = preferences.terminal_font_size() {
+            ui_config.font_size = size;
         }
         let mut state = AppState::new();
         state.reduced_motion = ui_config.reduced_motion;
@@ -258,6 +277,9 @@ impl DaedalusApp {
             occluded: false,
             config,
             ui_config,
+            default_agent_override,
+            theme_preference,
+            system_theme: None,
             proxy,
             window: None,
             renderer: None,
@@ -267,6 +289,7 @@ impl DaedalusApp {
             last_accessibility_tree: None,
             bridge: None,
             bridge_active_workspace: Default::default(),
+            bridge_default_agent,
             deferred_snapshot_needed: Default::default(),
             live_snapshot_retries: Default::default(),
             anchored_scrollback_supported: false,
@@ -1304,7 +1327,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let ui_config = UiConfig::load(args.config.as_deref());
-    let default_agent = args.agent.unwrap_or(ui_config.default_agent);
+    let default_agent = ui_config.default_agent;
     let socket_path = args.socket.unwrap_or_else(default_socket_path);
     let remote_host = socket_path
         .to_str()
@@ -1334,6 +1357,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &args
             .config
             .unwrap_or_else(daedalus_proto::default_config_file_path),
+        args.agent,
     );
     app.state.remote_host = remote_host;
     event_loop.run_app(&mut app)?;
@@ -1359,6 +1383,7 @@ mod tests {
             UiConfig::default(),
             None,
             &profile.path().join("config.toml"),
+            None,
         );
         let metrics = ViewportMetrics {
             size: (1200, 720).into(),

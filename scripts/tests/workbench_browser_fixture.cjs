@@ -4371,7 +4371,7 @@ test("settings and widget editor navigation and headings keep shared icons and v
   };
   const widgetIcons = { Definition: "output", Appearance: "sun", Elements: "board", Advanced: "settings" };
   const settingsHeadings = {
-    Diagnostics: "Diagnostics and activity", Preferences: "Browser preferences", Templates: "Widget templates",
+    Diagnostics: "Diagnostics and activity", Templates: "Widget templates",
   };
   const checkIcon = async (control, label, icon) => {
     assert.equal(await control.innerText(), label);
@@ -4432,6 +4432,43 @@ test("settings and widget editor navigation and headings keep shared icons and v
   }
   await page.setViewportSize({ width: 1100, height: 800 });
   await check(editor, widgetRail, widgetIcons);
+});
+
+test("Preferences keeps labels and controls aligned at phone and desktop widths", async (t) => {
+  const { page } = await start(t);
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Preferences", exact: true }).click();
+  const theme = settings.getByRole("combobox", { name: "Theme", exact: true });
+  const agent = settings.getByRole("combobox", { name: "Default agent for new workspaces" });
+  const font = settings.getByRole("slider", { name: "Terminal font size" });
+  for (const [width, compact] of [[320, true], [1100, false]]) {
+    await page.setViewportSize({ width, height: 720 });
+    const measurements = await Promise.all([theme, agent, font].map((control) =>
+      control.evaluate((input) => {
+        const label = input.labels[0].getBoundingClientRect();
+        const field = input.getBoundingClientRect();
+        return { x: field.x, stacked: label.bottom <= field.top, inline: label.right <= field.left };
+      })));
+    assert(measurements.every(({stacked, inline}) => compact ? stacked : inline), `${width}px`);
+    if (!compact) assert(measurements.every(({x}) => Math.abs(x - measurements[0].x) <= 1));
+    assert(await font.evaluate((input) => {
+      const readout = input.parentElement.querySelector("output");
+      const range = document.createRange();
+      range.selectNodeContents(readout);
+      return range.getClientRects().length === 1 && getComputedStyle(input).accentColor !== "auto";
+    }));
+  }
+  await theme.selectOption("light");
+  await agent.selectOption("claude");
+  await font.press("End");
+  assert.equal(await settings.locator("#preference-font-value").textContent(), "22 px");
+  await page.reload();
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  await settings.getByRole("button", { name: "Preferences", exact: true }).click();
+  assert.equal(await theme.inputValue(), "light");
+  assert.equal(await agent.inputValue(), "claude");
+  assert.equal(await font.inputValue(), "22");
 });
 
 test("Workspace settings stack labels on phones and align fields at wider widths", async (t) => {
@@ -5195,7 +5232,7 @@ test("a delayed Sharing preview cannot publish after leaving its settings sectio
   await settings.getByRole("button", { name: "Preview import" }).click();
   await poll(() => pending);
   await settings.getByRole("button", { name: "Preferences", exact: true }).click();
-  await settings.getByRole("heading", { name: "Browser preferences" }).waitFor();
+  await settings.getByRole("heading", { name: "Preferences" }).waitFor();
   const late = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
   release();
   await afterBrowserReply(page, await late);

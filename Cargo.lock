@@ -988,6 +988,7 @@ dependencies = [
  "uuid",
  "wgpu",
  "winit",
+ "zbus",
 ]
 
 [[package]]

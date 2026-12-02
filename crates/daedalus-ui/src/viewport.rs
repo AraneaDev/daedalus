@@ -488,6 +488,7 @@ mod tests {
             UiConfig::default(),
             None,
             &profile.join("profile.toml"),
+            None,
         );
         let workspace = WorkspaceId::new();
         app.state.active_workspace_id = Some(workspace);

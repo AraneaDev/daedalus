@@ -73,7 +73,11 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
         ));
         window.set_ime_allowed(true);
 
-        let theme = Theme::from_preset(self.ui_config.theme);
+        self.system_theme = window.theme();
+        let theme_name = self.theme_preference.resolve(self.system_theme);
+        self.ui_config.theme = theme_name;
+        self.state.settings.diagnostics.theme = theme_name;
+        let theme = Theme::from_preset(theme_name);
         let renderer = match GpuRenderer::new(
             Arc::clone(&window),
             theme,
@@ -91,7 +95,10 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
         let sink = Arc::new(EventLoopProxySink {
             proxy: proxy.clone(),
             active_workspace: Arc::clone(&self.bridge_active_workspace),
+            default_agent: Arc::clone(&self.bridge_default_agent),
         });
+        #[cfg(target_os = "linux")]
+        super::preferences::portal::watch_system_theme(proxy.clone());
         let bridge = DaemonBridge::start(self.config.clone(), sink);
 
         window.set_visible(true);
@@ -106,6 +113,11 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: AppEvent) {
         let event = match event {
             AppEvent::Daemon(event) => event,
+            #[cfg(target_os = "linux")]
+            AppEvent::SystemTheme(theme) => {
+                self.follow_system_theme(theme);
+                return;
+            }
             AppEvent::Accessibility(event) => {
                 if self
                     .window
@@ -248,6 +260,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
             WindowEvent::ModifiersChanged(new_mods) => {
                 self.modifiers = new_mods.state();
             }
+            WindowEvent::ThemeChanged(theme) => self.follow_system_theme(Some(theme)),
             WindowEvent::Occluded(hidden) => {
                 self.occluded = hidden;
                 self.sync_history_visit();

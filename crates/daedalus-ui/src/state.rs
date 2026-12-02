@@ -563,7 +563,9 @@ impl AppState {
         self.focus_available_session();
         self.failure_recipients = None;
         self.recap.select(Some(id));
-        self.settings.open = false;
+        if !self.settings.is_local_preferences() {
+            self.settings.open = false;
+        }
         self.action_palette.close();
         self.close_search();
     }
@@ -676,7 +678,7 @@ impl AppState {
         [
             (NewWorkspace, true),
             (NewWorktree, connected && workspace),
-            (WorkspaceSettings, workspace),
+            (WorkspaceSettings, true),
             (WorkspaceActions, connected && workspace),
             (WorkspaceSessions, connected && workspace),
             (NextWorkspace, self.workspaces.len() > 1),

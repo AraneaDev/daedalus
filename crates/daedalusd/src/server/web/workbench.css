@@ -1108,13 +1108,18 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 }
 #settings-preset-navigation button:focus-visible { outline-offset: -1px; }
 #saved-assignment-settings { container: launch-presets settings-fields / inline-size; }
-#settings-workspace-fields {
-  container: settings-fields / inline-size; --settings-field-caption: 182px;
+#settings-workspace-fields, #settings-preference-fields {
+  container: settings-fields / inline-size;
   display: grid; gap: 6px;
 }
-#settings-workspace-fields .checkbox { margin: 0; min-height: 36px; }
+#settings-workspace-fields { --settings-field-caption: 182px; }
+#settings-preference-fields { --settings-field-caption: 236px; }
+:is(#settings-workspace-fields, #settings-preference-fields) .checkbox { margin: 0; min-height: 36px; }
+.preference-font-control { display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: 34px; }
+.preference-font-control input { min-width: 0; flex: 1; margin: 0; accent-color: var(--accent); }
+.preference-font-control output { flex: none; min-inline-size: 5ch; color: var(--muted); text-align: end; white-space: nowrap; }
 @media (max-width: 780px), (pointer: coarse) {
-  #settings-workspace-fields .checkbox { min-height: 44px; }
+  :is(#settings-workspace-fields, #settings-preference-fields) .checkbox, .preference-font-control { min-height: 44px; }
 }
 #settings-preset-create {
   display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1296,9 +1301,9 @@ dialog fieldset > .checkbox, #workspace-close-form > .checkbox { display: flex; 
 .assignment-argument textarea { min-height: 2rem; resize: vertical; }
 .assignment-argument button { margin-block-end: var(--space-1); }
 #assignment-settings > fieldset { display: grid; gap: 6px; border: 0; margin: var(--space-2) 0 0; padding: 0; }
-:is(#assignment-settings .assignment-field, #settings-workspace-fields .workspace-field) { display: contents; }
+:is(#assignment-settings .assignment-field, #settings-content .settings-field) { display: contents; }
 @container settings-fields (width < 360px) {
-  :is(#assignment-settings .assignment-field, #settings-workspace-fields .workspace-field) > label {
+  :is(#assignment-settings .assignment-field, #settings-content .settings-field) > label {
     display: block; margin-block-start: var(--space-1); color: var(--muted); font-size: 12px;
   }
 }
@@ -1315,17 +1320,17 @@ dialog fieldset > .checkbox, #workspace-close-form > .checkbox { display: flex; 
 #assignment-settings .assignment-argument button { margin: 0; }
 #assignment-settings .assignment-remove { justify-content: center; }
 @container settings-fields (width >= 360px) {
-  :is(#assignment-settings .assignment-field, #settings-workspace-fields .workspace-field) {
+  :is(#assignment-settings .assignment-field, #settings-content .settings-field) {
     display: grid; grid-template-columns: var(--settings-field-caption, 136px) minmax(0, 1fr); align-items: start;
     min-width: 0; padding-inline: 10px; border: 1px solid var(--control-line);
     border-radius: var(--radius); background: var(--well);
   }
-  #assignment-settings .assignment-field:has(select) { background: var(--header); }
-  :is(#assignment-settings .assignment-field, #settings-workspace-fields .workspace-field):has(:focus-visible) { border-color: var(--focus); }
-  :is(#assignment-settings .assignment-field, #settings-workspace-fields .workspace-field) > label {
+  :is(#assignment-settings .assignment-field, #settings-content .settings-field):has(select) { background: var(--header); }
+  :is(#assignment-settings .assignment-field, #settings-content .settings-field):has(:focus-visible) { border-color: var(--focus); }
+  :is(#assignment-settings .assignment-field, #settings-content .settings-field) > label {
     grid-column: auto; margin: 0; padding-block-start: var(--space-2); color: var(--muted);
   }
-  :is(#assignment-settings .assignment-field, #settings-workspace-fields .workspace-field) > :is(input, select, textarea) {
+  :is(#assignment-settings .assignment-field, #settings-content .settings-field) > :is(input, select, textarea) {
     border: 0; padding-inline-start: 0; margin: 0; min-height: 34px;
     background-color: transparent; outline: none;
   }
@@ -1339,7 +1344,7 @@ dialog fieldset > .checkbox, #workspace-close-form > .checkbox { display: flex; 
   }
 }
 @media (forced-colors: active) {
-  :is(#assignment-settings .assignment-field, #settings-workspace-fields .workspace-field):has(:focus-visible) {
+  :is(#assignment-settings .assignment-field, #settings-content .settings-field):has(:focus-visible) {
     outline: 1px solid Highlight; outline-offset: -1px;
   }
 }

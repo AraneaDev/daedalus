@@ -69,9 +69,7 @@ pub(super) fn collect_prepared_quads(
                 theme.border_unfocused,
             ));
         }
-        let settings = (layout.workspace_toolbar(s).is_none()
-            && state.active_workspace_id.is_some())
-        .then(|| {
+        let settings = layout.workspace_toolbar(s).is_none().then(|| {
             crate::layout::settings_button(toggle, cards.and_then(|cards| cards.list.arrows), s)
         });
         let primary = layout.run_tests_button.or(layout.launch_button);

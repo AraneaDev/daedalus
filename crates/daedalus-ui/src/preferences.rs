@@ -1,6 +1,10 @@
 use super::DaedalusApp;
-use daedalus_ui::theme::{Theme, ThemeName};
+use daedalus_ui::state::AgentPreset;
+use daedalus_ui::theme::{Theme, ThemeName, ThemePreference};
 use daedalus_ui::view_preferences::WorkspaceViewPreferences;
+
+#[cfg(target_os = "linux")]
+pub(super) mod portal;
 
 impl DaedalusApp {
     pub(super) fn save_workspace_view(&self, edit: impl FnOnce(&mut WorkspaceViewPreferences)) {
@@ -20,11 +24,64 @@ impl DaedalusApp {
             .iter()
             .position(|theme| *theme == self.ui_config.theme)
             .unwrap_or(0);
-        self.apply_theme(presets[(index + 1) % presets.len()]);
+        self.set_theme_preference(ThemePreference::Preset(
+            presets[(index + 1) % presets.len()],
+        ));
     }
 
     pub(super) fn toggle_standard_theme(&mut self) {
-        self.apply_theme(self.ui_config.theme.standard_toggle_target());
+        self.set_theme_preference(ThemePreference::Preset(
+            self.ui_config.theme.standard_toggle_target(),
+        ));
+    }
+
+    pub(super) fn set_theme_preference(&mut self, preference: ThemePreference) {
+        self.theme_preference = preference;
+        self.state.settings.profile_preferences.theme = preference;
+        self.apply_theme(preference.resolve(self.system_theme));
+        if let Err(error) = self.preferences.save_theme(preference) {
+            self.state.settings.error = Some(format!(
+                "Theme changed for this session. Could not save it: {error}"
+            ));
+        }
+    }
+
+    pub(super) fn follow_system_theme(&mut self, system: Option<winit::window::Theme>) {
+        self.system_theme = system;
+        if self.theme_preference == ThemePreference::System {
+            self.apply_theme(self.theme_preference.resolve(system));
+        }
+    }
+
+    pub(super) fn initialize_preferences_dialog(&mut self) {
+        self.state.settings.profile_preferences = daedalus_ui::settings::ProfilePreferences {
+            theme: self.theme_preference,
+            agent: self.ui_config.default_agent,
+            agent_override: self.default_agent_override,
+            font_size: self.ui_config.font_size.to_string(),
+        };
+    }
+
+    pub(super) fn set_default_agent_preference(&mut self, preset: AgentPreset) {
+        self.ui_config.default_agent = preset;
+        self.config.default_agent = self.default_agent_override.unwrap_or(preset);
+        if let Ok(mut default_agent) = self.bridge_default_agent.lock() {
+            *default_agent = self.config.default_agent;
+        }
+        self.state.settings.profile_preferences.agent = preset;
+        if let Err(error) = self.preferences.save_default_agent(preset) {
+            self.state.settings.error = Some(format!("Could not save the default agent: {error}"));
+        }
+    }
+
+    pub(super) fn set_terminal_font_preference(&mut self, size: f32) {
+        self.ui_config.font_size = size;
+        self.state.settings.profile_preferences.font_size = size.to_string();
+        self.set_font_size(size);
+        if let Err(error) = self.preferences.save_terminal_font_size(size) {
+            self.state.settings.error =
+                Some(format!("Could not save the terminal font size: {error}"));
+        }
     }
 
     fn apply_theme(&mut self, theme: ThemeName) {
@@ -35,11 +92,6 @@ impl DaedalusApp {
         }
         for pane in self.state.panes.values_mut() {
             pane.mark_all_visible_dirty();
-        }
-        if let Err(error) = self.preferences.save_theme(theme) {
-            self.state.settings.error = Some(format!(
-                "Theme changed for this session. Could not save it: {error}"
-            ));
         }
         self.request_redraw();
     }

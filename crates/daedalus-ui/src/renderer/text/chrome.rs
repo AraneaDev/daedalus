@@ -287,25 +287,19 @@ impl TextRenderer {
         let s = self.scale_factor;
 
         let arrows = cards.and_then(|cards| cards.list.arrows);
-        if let (Some(header), Some(toggle)) = (
-            layout.sidebar_toggle,
-            layout.workspace_disclosure(s, state.active_workspace_id.is_some()),
-        ) {
+        if let (Some(header), Some(toggle)) =
+            (layout.sidebar_toggle, layout.workspace_disclosure(s))
+        {
+            if layout.workspace_toolbar(s).is_none() {
+                let button = crate::layout::settings_button(header, arrows, s);
+                self.sidebar_glyph(
+                    WorkbenchIcon::Settings,
+                    button,
+                    button.x + (button.width - 14. * s) / 2.,
+                    theme.text_primary,
+                );
+            }
             if state.active_workspace_id.is_some() {
-                if layout.workspace_toolbar(s).is_none() {
-                    let button = crate::layout::settings_button(header, arrows, s);
-                    self.push_chrome_button(ChromeLineSpec {
-                        text: "Settings",
-                        bounds: button,
-                        left: button.x + 3. * s,
-                        top: button.y + (button.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
-                        max_w: button.width - 6. * s,
-                        font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
-                        line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
-                        color: theme.text_primary,
-                        bold: false,
-                    });
-                }
                 let primary = layout.run_tests_button.or(layout.launch_button);
                 for (target, label) in [
                     (layout.launch_button, "Launch"),
