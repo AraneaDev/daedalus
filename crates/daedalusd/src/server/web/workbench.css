@@ -867,25 +867,25 @@ dialog > :is(header, h2) {
 dialog > h2, dialog > h2.dialog-icon { display: flex; align-items: center; }
 dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; overflow-wrap: anywhere; }
 dialog > header { padding-inline: var(--space-3); }
-dialog > header > button.dialog-icon {
+:is(dialog > header > button.dialog-icon, #failure-form .dialog-icon-only) {
   position: relative; flex: none; justify-content: center;
   inline-size: var(--button-min-height); min-height: var(--button-min-height);
   padding: 0; border: 0; background: transparent; color: var(--muted);
 }
-dialog > header > button.dialog-icon:is(:hover, :focus-visible) {
+:is(dialog > header > button.dialog-icon, #failure-form .dialog-icon-only):is(:hover, :focus-visible) {
   color: var(--text); box-shadow: none;
 }
-dialog > header > button.dialog-icon:focus-visible::after {
+:is(dialog > header > button.dialog-icon, #failure-form .dialog-icon-only):focus-visible::after {
   content: ""; position: absolute; inset: calc(50% + 9px) auto auto 50%;
   width: 10px; height: 1px; transform: translateX(-50%); background: currentColor;
 }
 @media (forced-colors: active) {
-  dialog > header > button.dialog-icon:focus-visible::after {
+  :is(dialog > header > button.dialog-icon, #failure-form .dialog-icon-only):focus-visible::after {
     forced-color-adjust: none; background: ButtonText;
   }
 }
 @media (max-width: 780px), (pointer: coarse) {
-  dialog > header > button.dialog-icon { inline-size: var(--control-touch-height); min-height: var(--control-touch-height); }
+  :is(dialog > header > button.dialog-icon, #failure-form .dialog-icon-only) { inline-size: var(--control-touch-height); min-height: var(--control-touch-height); }
 }
 @media (min-width: 781px) and (pointer: fine) {
   :where(dialog) :is(input:not([type="checkbox"], [type="radio"]), select, textarea) {
@@ -1626,13 +1626,13 @@ dialog fieldset > .checkbox, #workspace-close-form > .checkbox { display: flex; 
   margin-block-start: var(--space-2); padding-block-start: var(--space-2); border-top: 1px solid var(--line);
 }
 #failure-form .dialog-actions { margin: 0; gap: var(--space-2); }
-#failure-form .dialog-actions button { justify-content: center; min-height: 36px; }
+#failure-form .dialog-actions button { justify-content: center; min-height: var(--button-min-height); }
 #failure-form .dialog-actions #forward-failure { min-width: 132px; }
 button.dialog-icon-only {
-  flex: 0 0 auto; justify-content: center; inline-size: 36px; min-block-size: 36px; padding: 0;
+  flex: 0 0 auto; justify-content: center; inline-size: var(--button-height); min-block-size: var(--button-height); padding: 0;
 }
 @media (max-width: 780px), (pointer: coarse) {
-  button.dialog-icon-only { inline-size: 44px; min-block-size: 44px; }
+  button.dialog-icon-only { inline-size: var(--control-touch-height); min-block-size: var(--control-touch-height); }
 }
 #failure-form > [role="status"] { grid-column: 1 / -1; margin: 0; color: var(--muted); }
 @media (max-width: 560px) {
@@ -2272,12 +2272,13 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
   max-block-size: min(36dvh, 12em); overflow: auto;
 }
 @media (min-width: 781px) and (not (pointer: coarse)) {
-  :is(#client-local-approval, #workspace-close-dialog, #confirm-close) button { min-height: 30px; padding-block: 0; font-size: 13px; }
+  :is(#client-local-approval, #workspace-close-dialog, #confirm-close) button { min-height: var(--button-height); padding-block: 0; font-size: 13px; }
   #workspace-close-options > .checkbox { min-height: 32px; }
 }
 @media (max-width: 780px), (pointer: coarse) {
+  #client-local-approval > .controls button,
   :is(#workspace-close-form, #confirm-close) > .dialog-actions button,
-  #workspace-close-options > .checkbox { min-height: 44px; }
+  #workspace-close-options > .checkbox { min-height: var(--control-touch-height); }
 }
 
 .plan-board:not(:empty) { display: grid; gap: var(--space-2); margin-block-end: var(--space-4); }

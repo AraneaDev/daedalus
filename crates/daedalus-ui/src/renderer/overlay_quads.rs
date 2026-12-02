@@ -367,9 +367,7 @@ impl OverlayQuads<'_> {
                 continue;
             }
             if control == Control::CloseSettings
-                || (control == Control::Cancel
-                    && state.settings.is_standalone_output()
-                    && !state.settings.is_runner_output())
+                || (control == Control::Cancel && state.settings.is_standalone_output())
             {
                 if state.settings.focus == control {
                     let underline = Rect::new(
@@ -379,12 +377,6 @@ impl OverlayQuads<'_> {
                         unit,
                     );
                     quads.push(QuadInstance::new(underline, theme.text_primary));
-                }
-                continue;
-            }
-            if control == Control::Cancel && state.settings.is_runner_output() {
-                if state.settings.focus == control {
-                    push_focus_underline(quads, rect, unit, theme.text_muted);
                 }
                 continue;
             }

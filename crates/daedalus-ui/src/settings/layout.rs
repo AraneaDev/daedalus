@@ -10,6 +10,8 @@ use daedalus_proto::workbench::{WidgetDisplay, WidgetResult};
 use std::collections::HashMap;
 use winit::keyboard::{Key, NamedKey};
 
+const MIN_FULL_SCALE_WIDTH: f32 = 296.;
+const FULL_SCALE_COMPACT_HEIGHT: f32 = 480.;
 const MAX_WIDTH: f32 = 940.;
 const MAX_HEIGHT: f32 = 710.;
 const MARGIN: f32 = 18.;
@@ -334,9 +336,14 @@ impl SettingsDialog {
             + recovery_height
             + row_height
             + if show_first_picker_option { ROW } else { 0. };
+        // Keep navigation and actions stable in short, narrow windows as pages change.
+        // Taller compact windows can use the normal control size.
+        let width_scale = (modal.width / 320.).max(
+            (modal.height / FULL_SCALE_COMPACT_HEIGHT).min(modal.width / MIN_FULL_SCALE_WIDTH),
+        );
         let unit = dpi
             .min(modal.height / min_height.max(navigation.min_height()))
-            .min(modal.width / 320.);
+            .min(width_scale);
         let title = Rect::new(
             modal.x + MARGIN * unit,
             modal.y,
@@ -1251,7 +1258,7 @@ fn push_row(
     let available = width - (count - 1.) * gap;
     let launch_width = 132. * unit;
     let (fixed_control, fixed_width) = if row.contains(&ForwardOutput) && row.contains(&Cancel) {
-        (Some(Cancel), 36. * unit)
+        (Some(Cancel), crate::layout::BUTTON_HEIGHT * unit)
     } else if matches!(row, [CustomElementTarget, GoToWidgetElement]) {
         (Some(GoToWidgetElement), 80. * unit)
     } else if matches!(row, [CustomElementPosition, ToggleAllWidgetElements]) {

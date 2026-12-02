@@ -385,6 +385,11 @@ mod tests {
             let force = close_modal_force_rect(modal, &state, scale).unwrap();
             let cancel = close_modal_cancel_rect(modal, scale);
             let confirm = close_modal_confirm_rect(modal, scale);
+            assert!(cancel.height <= 29. * scale);
+            if height == 720. {
+                assert_eq!(cancel.height, 29.);
+            }
+            assert_eq!(confirm.height, cancel.height);
             assert!(compose.bottom() <= worktree.y && worktree.bottom() <= force.y);
             assert!(force.bottom() <= cancel.y && cancel.right() < confirm.x);
             for (target, key) in [

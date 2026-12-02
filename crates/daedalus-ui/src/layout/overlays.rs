@@ -167,7 +167,7 @@ pub(crate) fn close_modal_metrics(modal: Rect, scale_factor: f32) -> CloseModalM
     let requested = sanitize_scale(scale_factor);
     let compact = modal.height < CLOSE_MODAL_LOGICAL_HEIGHT * requested - 0.01
         || modal.width < 310.0 * requested;
-    let scale = requested.min(modal.height / 170.0).min(modal.width / 235.0);
+    let scale = requested.min(modal.height / 174.0).min(modal.width / 235.0);
     CloseModalMetrics {
         compact,
         scale,
@@ -288,11 +288,7 @@ pub fn close_modal_cancel_rect(modal: Rect, scale_factor: f32) -> Rect {
     let pad = metrics.pad * s;
     let gap = 10.0 * s;
     let btn_w = ((modal.width - 2.0 * pad - gap) * 0.5).max(0.0);
-    let btn_h = if metrics.compact {
-        26.0
-    } else {
-        super::BUTTON_HEIGHT
-    } * s;
+    let btn_h = BUTTON_HEIGHT * s;
     let y = modal.bottom() - btn_h - if metrics.compact { 4.0 } else { 28.0 } * s;
     Rect::new(modal.x + pad, y, btn_w, btn_h)
 }

@@ -2016,6 +2016,29 @@ mod tests {
     }
 
     #[test]
+    fn settings_keeps_standard_control_sizes_in_a_tall_compact_window() {
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(Vec::new());
+        dialog.custom_supported = true;
+        dialog.activate(WorkspacePage);
+        let modal = dialog.modal_rect(320., 640., 1.);
+        let layout = dialog.layout(modal, 1.);
+        let size = |control| {
+            layout
+                .controls
+                .iter()
+                .find(|(candidate, _)| *candidate == control)
+                .unwrap()
+                .1
+                .height
+        };
+        assert_eq!(layout.unit, 1.);
+        assert_eq!(size(WorkspacePage), crate::layout::BUTTON_HEIGHT);
+        assert_eq!(size(CloseSettings), crate::layout::BUTTON_HEIGHT);
+        assert_eq!(size(WorkspaceName), crate::layout::FIELD_HEIGHT);
+    }
+
+    #[test]
     fn pane_widget_actions_have_room_for_full_labels_on_a_wide_view() {
         let mut dialog = SettingsDialog::default();
         dialog.begin(Vec::new());
@@ -2088,6 +2111,15 @@ mod tests {
         assert_eq!(dialog.first_row, 1);
         dialog.scroll_at(1, width, height, dpi);
         assert_eq!(dialog.first_row, 0);
+        let close = start
+            .controls
+            .iter()
+            .find(|(control, _)| *control == Cancel)
+            .unwrap()
+            .1;
+        let size = crate::layout::BUTTON_HEIGHT * start.unit;
+        assert_eq!((close.width, close.height), (size, size));
+        assert_eq!(footer(&start).height, size);
         let forward = footer(&start);
         assert!(matches!(
             dialog.click(forward.x + 1., forward.y + 1., width, height, dpi),

@@ -3891,6 +3891,9 @@ test("worktree retry uses explicit branch intent and dirty removal requires conf
   await page.getByRole("button", { name: "Workspace actions" }).click();
   await page.getByRole("button", { name: "Close workspace" }).click();
   const close = page.getByRole("dialog", { name: "Close workspace?" });
+  for (const action of ["Cancel", "Close workspace"]) {
+    assert.equal((await close.getByRole("button", { name: action, exact: true }).boundingBox()).height, 29);
+  }
   const teardown = close.getByLabel("Stop Compose services");
   assert.equal(await close.locator("#close-workspace-branch").textContent(), "feature");
   const warning = close.getByText("Worktree has uncommitted changes", { exact: true });
@@ -4096,14 +4099,22 @@ test("a delayed rail failure inspection leaves a newer Agent Board in control", 
 });
 
 test("runner traces are forwarded to the chosen agent and diagnostics show authenticated origin", async (t) => {
-  const { page, calls } = await start(t);
+  const { page, calls } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme: "dark" }));
+  await page.setViewportSize({ width: 1100, height: 640 });
   await page.getByRole("button", { name: "Runner" }).click();
   await page.getByRole("button", { name: "Terminal actions" }).click();
-  await page.getByRole("button", { name: "Inspect runner failure" }).click();
+  await page.getByRole("button", { name: "Inspect runner failure" }).press("Enter");
   const failure = page.getByRole("dialog", { name: "Runner failure" });
   await failure.getByText("Expected marker was absent", { exact: false }).waitFor();
   const dismiss = failure.locator("form").getByRole("button", { name: "Close", exact: true });
   assert.equal(await dismiss.count(), 1);
+  const forward = failure.getByRole("button", { name: "Forward failure" });
+  const closeBounds = await dismiss.boundingBox();
+  assert.equal(closeBounds.width, 29);
+  assert.equal(closeBounds.height, 29);
+  assert.equal((await forward.boundingBox()).height, 29);
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-runner-failure-controls.png") });
   assert.equal(await failure.getByRole("heading", { name: "Runner failure", exact: true }).getAttribute("data-icon"), "warning");
   assert.equal(await dismiss.getAttribute("data-icon"), "close");
   assert.equal(await failure.getByRole("button", { name: "Forward failure" }).getAttribute("data-icon"), "forward");
@@ -4120,7 +4131,8 @@ test("runner traces are forwarded to the chosen agent and diagnostics show authe
       output.getBoundingClientRect().right === body.getBoundingClientRect().right;
   }));
   await page.setViewportSize({ width: 320, height: 400 });
-  assert((await dismiss.boundingBox()).height >= 44);
+  assert.equal((await dismiss.boundingBox()).height, 44);
+  assert.equal((await forward.boundingBox()).height, 44);
   assert(await failure.evaluate((node) => {
     const body = node.querySelector(".tool-output-content");
     const action = node.querySelector("#forward-failure");

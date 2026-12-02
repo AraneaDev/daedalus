@@ -842,7 +842,7 @@ fn runner_output_groups_metadata_and_output_in_compact_rows() {
         .find(|(control, _)| *control == Control::Cancel)
         .unwrap()
         .1;
-    assert!(close.width <= 44.);
+    assert_eq!((close.width, close.height), (29., 29.));
     assert_eq!(settings.label(Control::Cancel), "Close");
     assert_eq!(settings.focus, Control::Cancel);
     let overlay = &quads[base as usize..];
@@ -852,14 +852,9 @@ fn runner_output_groups_metadata_and_output_in_compact_rows() {
             .any(|quad| quad.rect == [close.x, close.y, close.width, close.height])
     );
     assert!(overlay.iter().any(|quad| {
-        let [x, y, width, height] = quad.rect;
-        x > close.x
-            && x + width < close.right()
-            && y + height == close.bottom()
-            && width > height
-            && height == 1.
+        quad.rect == [close.x + 9.5, close.y + 23.5, 10., 1.]
             && quad.style[1] == 0.
-            && quad.color == theme.text_muted.to_array()
+            && quad.color == theme.text_primary.to_array()
     }));
     for (control, rect) in &layout.controls {
         if matches!(control, Control::CustomDetail(0..=3)) {
