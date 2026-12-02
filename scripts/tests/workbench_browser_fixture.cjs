@@ -10117,11 +10117,25 @@ test("Agent Board keeps Back visible while reading a long task brief", async (t)
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   const opener = board.getByRole("button", { name: task.goal, exact: true });
+  await opener.waitFor();
+  await board.getByRole("button", { name: "Refresh board", exact: true }).click();
+  await board.getByText("Board refreshed.", { exact: true }).waitFor();
   await opener.click();
+  const actionCenters = await board.locator("#board-header-actions button:visible").evaluateAll((buttons) =>
+    buttons.map((button) => {
+      const bounds = button.getBoundingClientRect();
+      return bounds.y + bounds.height / 2;
+    }));
+  assert.equal(actionCenters.length, 3);
+  assert(Math.max(...actionCenters) - Math.min(...actionCenters) < 1, "compact board actions share one line when they fit");
   const details = board.getByRole("region", { name: "Task details", exact: true });
   const back = details.getByRole("button", { name: "Back to Tasks", exact: true });
   const approve = details.getByRole("button", { name: "Approve task", exact: true });
   assert((await approve.boundingBox()).y > 480);
+  assert(await page.evaluate(() => {
+    const pageBounds = document.scrollingElement;
+    return pageBounds.scrollHeight === pageBounds.clientHeight;
+  }), "the inspector should use only one scrollbar when its header fits");
   const backTop = (await back.boundingBox()).y;
   const inlineBounds = await details.boundingBox();
   await page.mouse.move(inlineBounds.x + inlineBounds.width / 2, inlineBounds.y + 110);
@@ -10143,6 +10157,23 @@ test("Agent Board keeps Back visible while reading a long task brief", async (t)
   await back.click();
   await details.waitFor({ state: "hidden" });
   assert(await opener.evaluate((node) => node === document.activeElement));
+  await opener.click();
+  const navigation = board.getByRole("navigation", { name: "Agent Board destinations", exact: true });
+  const participants = navigation.getByRole("button", { name: "Participants", exact: true });
+  assert(await participants.isVisible());
+  await participants.click();
+  await details.waitFor({ state: "hidden" });
+  assert.equal(await participants.getAttribute("aria-current"), "true");
+  assert(await participants.evaluate((node) => node === document.activeElement));
+
+  await navigation.getByRole("button", { name: "Tasks", exact: true }).click();
+  await page.setViewportSize({ width: 376, height: 194 });
+  await opener.click();
+  await back.scrollIntoViewIfNeeded();
+  const shortBack = await back.boundingBox();
+  assert(shortBack.y >= 0 && shortBack.y + shortBack.height <= 194);
+  await back.click();
+  await details.waitFor({ state: "hidden" });
 });
 
 test("Agent Board task rows identify recipients when goals match", async (t) => {

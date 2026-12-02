@@ -2610,6 +2610,15 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 }
 @media (max-width: 859px) {
   #board-content[data-panel] #board-destinations { display: none; }
+  #agent-board:has(> #board-content[data-panel="inspector"]) {
+    display: flex; flex-direction: column; block-size: 100dvh;
+  }
+  #board-content[data-panel="inspector"] {
+    flex: 1 1 0; min-block-size: 8rem; grid-template-rows: minmax(0, 1fr);
+  }
+  #board-content[data-panel="inspector"] > :is(#board-detail, #board-result-detail) {
+    align-self: stretch; min-block-size: 0; max-block-size: 100%;
+  }
 }
 @media (max-width: 630px) {
   .board-context-row { grid-template-columns: minmax(0, 1fr) auto; }
@@ -2625,6 +2634,9 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   .board-heading-row:has(#board-draft-controls:not([hidden])) #back-to-terminals { min-width: 0; }
   #board-workspace-select { grid-row: 2; grid-column: 1 / -1; max-width: 100%; }
   #board-header-actions .primary { min-width: 0; }
+  #agent-board:has(> #board-content[data-panel="inspector"]) #board-header-actions button {
+    padding-inline: var(--space-1);
+  }
   #board-sections button[data-board-section]::before { display: none; }
 }
 @media (max-width: 400px) {

@@ -2089,14 +2089,17 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             }
         }
     };
+    let compact_details =
+        !wide && panel.details.is_some() && board_editor.is_none() && goal_editor.is_none();
+    let roomy_context = capacity >= if compact_details { 9 } else { 7 };
     let show_refresh = !workspace_picker && current && (panel.supported || panel.plans_supported);
     let context_refresh = show_refresh
-        && capacity >= 7
+        && roomy_context
         && panel.supported
         && panel.snapshot.is_some()
         && (panel.editor.is_none() || split_goal)
         && panel.plans.view.is_none()
-        && (panel.details.is_none() || wide);
+        && (panel.details.is_none() || wide || compact_details);
     let header_refresh = show_refresh && !context_refresh;
     let stacked_refresh = header_refresh && w < 460. * scale && capacity >= 7;
     let refresh_span = if header_refresh && !stacked_refresh {
@@ -2315,7 +2318,10 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         let actions_span = 134. * scale * actions.len() as f32;
         let stacked_actions =
             !actions.is_empty() && (narrow_context || w < 380. * scale + actions_span);
-        if board_editor.is_none() && (panel.details.is_none() || wide) && capacity >= 7 {
+        let context_fits = roomy_context
+            && (!compact_details
+                || capacity.saturating_sub(top) >= 4 + usize::from(stacked_actions));
+        if board_editor.is_none() && context_fits {
             let status_span = if stacked_actions { w } else { w - actions_span };
             let policy_span = if narrow_context {
                 (128. * scale).min(status_span / 2.)
@@ -2387,8 +2393,13 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                 None,
             );
             top += 1;
-        } else if board_editor.is_none() && panel.details.is_none() {
-            rows.push(navigation);
+        } else if board_editor.is_none() && (panel.details.is_none() || compact_details) {
+            if compact_details && capacity.saturating_sub(top) >= 3 {
+                push(navigation, row_y(top), row_height, x, w, None);
+                top += 1;
+            } else {
+                rows.push(navigation);
+            }
             rows.push(status);
             if !actions.is_empty() {
                 rows.push(actions);

@@ -2786,6 +2786,95 @@ fn agent_board_keeps_the_selected_task_beside_its_inspector_on_wide_windows() {
 }
 
 #[test]
+fn compact_task_inspector_keeps_board_controls_and_can_switch_sections() {
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::agent_board::{Appearance, EditorKind, Tab, layout};
+    use daedalus_ui::layout::Rect;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Compact inspection");
+    let id = ws.id;
+    let lead = ws.panes[0].id;
+    let task = Task {
+        id: uuid::Uuid::new_v4(),
+        from: "lead".into(),
+        to: "reviewer".into(),
+        goal: "Review deployment".into(),
+        done_when: "Check each deployment note in the release log. ".repeat(35),
+        artifacts: vec![],
+        claimed: false,
+    };
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            orchestrator: Some("lead".into()),
+            participants: vec![Participant {
+                name: "lead".into(),
+                pane: lead,
+                online: true,
+            }],
+            proposals: vec![task.clone()],
+            ..Default::default()
+        },
+    );
+    w.app.activate_agent_board(Action::TaskDetails(task.id));
+
+    for height in [480., 218.] {
+        let board = layout(&w.app.state, Rect::new(0., 0., 376., height), 1.);
+        let inspector = board.inspector.unwrap();
+        let scroll = board.inspector_scroll.as_ref().unwrap();
+        assert!(scroll.viewport.height >= 32.);
+        assert!(scroll.scrollbar.is_some());
+        for tab in [Tab::Tasks, Tab::Participants, Tab::Inbox, Tab::Activity] {
+            let item = board
+                .items
+                .iter()
+                .find(|item| item.action == Some(Action::Tab(tab)))
+                .expect("board section stays reachable from task details");
+            assert!(item.visible_rect().bottom() <= inspector.y);
+            assert_eq!(item.appearance == Appearance::Selected, tab == Tab::Tasks);
+        }
+        let dispatch = Action::Edit(EditorKind::Dispatch);
+        assert!(
+            board
+                .items
+                .iter()
+                .any(|item| item.action == Some(dispatch.clone()))
+                || scroll.actions.contains(&dispatch)
+        );
+        assert!(
+            board
+                .items
+                .iter()
+                .any(|item| item.action == Some(Action::CloseDetails))
+        );
+        assert!(
+            !board
+                .items
+                .iter()
+                .any(|item| item.action == Some(Action::TaskDetails(task.id)))
+        );
+    }
+
+    let section = Action::Tab(Tab::Participants);
+    w.app.focus_agent_board(section.clone());
+    w.app.activate_agent_board(section.clone());
+    assert_eq!(w.app.state.agent_board.tab, Tab::Participants);
+    assert_eq!(w.app.state.agent_board.focused, Some(section));
+    assert!(w.app.state.agent_board.details.is_none());
+    let board = layout(&w.app.state, Rect::new(0., 0., 376., 480.), 1.);
+    assert!(board.inspector.is_none());
+    assert!(
+        board
+            .items
+            .iter()
+            .any(|item| matches!(item.action, Some(Action::Mode(_))))
+    );
+}
+
+#[test]
 fn task_inspector_scrolls_long_briefs_and_keeps_back_visible() {
     use daedalus_ui::agent_board::Appearance;
     use winit::event::MouseScrollDelta;

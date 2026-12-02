@@ -599,6 +599,8 @@ settings_control "Refresh board" activate
 settings_control "Review the full release log" activate
 settings_control "Task details"
 xdotool windowsize --sync "$window" 564 720
+settings_control "Participants"
+settings_control "Propose task"
 settings_control "Back" focus
 xdotool key Home
 xdotool mousemove --window "$window" 282 410 click 5
