@@ -97,9 +97,8 @@ try {
     $env:DAEDALUS_SOCKET = Wait-Smoke 'the installed daemon endpoint' {
         if ($daemon.HasExited) { throw 'The installed daemon exited during startup.' }
         $text = Get-Content -LiteralPath $daemonLog -Raw -ErrorAction SilentlyContinue
-        if ($text -match 'daedalusd listening[^\r\n]*(tcp://127\.0\.0\.1:[1-9][0-9]*)') {
-            $Matches[1]
-        }
+        $endpoint = [regex]::Match(($text -join "`n"), 'daedalusd listening[^\r\n]*(tcp://127\.0\.0\.1:[1-9][0-9]*)')
+        if ($endpoint.Success) { $endpoint.Groups[1].Value }
     }
 
     $env:DAEDALUS_AUTH_TOKEN = 'invalid-smoke-token'
