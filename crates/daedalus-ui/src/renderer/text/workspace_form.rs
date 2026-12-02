@@ -125,6 +125,7 @@ impl TextRenderer {
                 theme.text_primary
             };
             let icon = match control {
+                Control::Cancel => Some(WorkbenchIcon::Close),
                 Control::CreateOnly => Some(WorkbenchIcon::Folder),
                 Control::Save => Some(WorkbenchIcon::Clipboard),
                 _ => None,

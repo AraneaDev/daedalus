@@ -7418,7 +7418,7 @@ test("Agent Board registration is above the roster and opens a compact editor on
   await reviewer.waitFor();
   assert.equal(await board.getByLabel("Participant name").count(), 0);
   assert((await entry.boundingBox()).y < (await reviewer.boundingBox()).y);
-  assert((await entry.boundingBox()).height >= 44);
+  assert.equal((await entry.boundingBox()).height, 29);
   assert(await participants.evaluate((node) => node.scrollWidth <= node.clientWidth));
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   if (capture) {
@@ -8895,6 +8895,107 @@ test("split divider geometry and writes stay with their workspace during a confl
   await width(65);
 });
 
+test("Workbench buttons inherit a shared size, icon, and keyboard focus", async (t) => {
+  const { page } = await start(t);
+  const metrics = await page.evaluate(() => {
+    const button = document.createElement("button");
+    button.append("Default button");
+    document.body.append(button);
+    button.focus();
+    const style = getComputedStyle(button);
+    const result = {
+      height: button.offsetHeight, icon: getComputedStyle(button, "::before").maskImage,
+      focus: style.boxShadow, outline: style.outlineStyle,
+    };
+    button.remove();
+    return result;
+  });
+  assert.equal(metrics.height, 29);
+  assert(metrics.icon.includes("/workbench-icons/chevron-right.svg"));
+  assert.equal(metrics.outline, "none");
+  assert.notEqual(metrics.focus, "none");
+});
+
+test("Agent Board buttons look compact with mouse and touch", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, state } = await start(t, workspace);
+  state.board.participants = [
+    { name: "away", pane: "offline-pane", online: false },
+    { name: "lead", pane: fixture.pane, online: true },
+  ];
+  state.board.orchestrator = "lead";
+  await page.setViewportSize({ width: 480, height: 640 });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Participants", exact: true }).click();
+  const policy = board.getByRole("group", { name: "Approval policy", exact: true });
+  const required = policy.getByRole("button", { name: "Require approval", exact: true });
+  const direct = policy.getByRole("button", { name: "Direct dispatch", exact: true });
+  await required.waitFor();
+  await direct.press("Enter");
+  const controls = [required, direct, policy.getByRole("button", { name: "Save approval mode" }),
+    board.getByRole("button", { name: "Register participant · Agent 2", exact: true }),
+    board.getByRole("button", { name: "Open inbox · lead", exact: true }),
+    board.getByRole("button", { name: "View tasks for lead, 0 assignments", exact: true }),
+    board.getByRole("button", { name: "Reconnect participant · away", exact: true }),
+    board.getByRole("button", { name: "Remove participant lead", exact: true }),
+    board.getByRole("button", { name: "Back to terminals", exact: true })];
+  const [requiredBox, directBox] = await Promise.all([required.boundingBox(), direct.boundingBox()]);
+  assert(requiredBox.width <= 136 && directBox.width <= 136);
+  assert.deepEqual(await Promise.all(controls.map(async (button) => (await button.boundingBox()).height)),
+    controls.map(() => 29));
+  const expectedIcons = [[required, "check"], [direct, "forward"], [controls[3], "add"],
+    [controls[4], "chevron-right"], [controls[5], "tasks"], [controls[6], "refresh"]];
+  for (const [control, icon] of expectedIcons) {
+    assert(await control.evaluate((button, glyph) =>
+      getComputedStyle(button, "::before").maskImage.includes(`/workbench-icons/${glyph}.svg`), icon));
+  }
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.screenshot({ path: join(capture, "browser-agent-board-compact-actions.png") });
+  }
+  await controls[3].press("Enter");
+  const editor = board.getByRole("region", { name: "Register participant", exact: true });
+  const register = editor.getByRole("button", { name: "Register participant", exact: true });
+  const cancel = editor.getByRole("button", { name: "Cancel", exact: true });
+  const boardControls = board.getByRole("button", { name: "Board controls", exact: true });
+  for (const control of [register, cancel, boardControls]) assert.equal((await control.boundingBox()).height, 29);
+  assert.equal((await boardControls.boundingBox()).width, 36);
+  if (capture) {
+    await editor.getByLabel("Participant name").fill("review-worker");
+    await page.screenshot({ path: join(capture, "browser-agent-board-compact-editor-actions.png") });
+  }
+  await cancel.press("Enter");
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  await page.waitForFunction(() => matchMedia("(pointer: coarse)").matches);
+  const assertCompactOnTouch = async (control) => {
+    const { target, surface, outline, background } = await control.evaluate((button) => {
+      const style = getComputedStyle(button);
+      return { target: button.getBoundingClientRect().height, surface: getComputedStyle(button, "::after").height,
+        outline: style.outlineStyle, background: style.backgroundColor };
+    });
+    assert(target >= 44 && parseFloat(surface) >= 26 && parseFloat(surface) <= 29);
+    assert.deepEqual([outline, background], ["none", "rgba(0, 0, 0, 0)"]);
+  };
+  for (const control of controls) await assertCompactOnTouch(control);
+  assert.equal(await required.getAttribute("aria-current"), "true");
+  assert.equal(await direct.getAttribute("aria-pressed"), "true");
+  const requiredStroke = await required.evaluate((button) => getComputedStyle(button, "::after").borderTopColor);
+  const draftStroke = await direct.evaluate((button) => getComputedStyle(button, "::after").borderTopColor);
+  assert.notEqual(requiredStroke, draftStroke);
+  await controls[3].press("Enter");
+  for (const control of [register, cancel, boardControls]) await assertCompactOnTouch(control);
+  assert.equal((await boardControls.boundingBox()).width, 44);
+  await boardControls.press("ArrowDown");
+  assert(await boardControls.evaluate((button) => {
+    const face = getComputedStyle(button, "::after");
+    return parseFloat(face.width) + parseFloat(face.borderLeftWidth) + parseFloat(face.borderRightWidth) === 36 &&
+      face.boxShadow !== "none";
+  }));
+});
+
 test("Agent Board approval policy buttons do not overwrite a changed baseline", async (t) => {
   const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
   const { page, calls, state } = await start(t, workspace, undefined, { deviceScaleFactor: 1.5 });
@@ -10216,8 +10317,8 @@ test("Agent Board lists participants and removes them after rejection or cancell
     await page.setViewportSize({ width, height: 900 });
     for (const policy of await board.locator(".board-policy-choices button").all()) {
       const { width: policyWidth, height } = await policy.boundingBox();
-      assert(policyWidth >= 140 && policyWidth <= 152);
-      if (width === 320) assert(height >= 44);
+      assert.equal(policyWidth, 136);
+      assert.equal(height, 29);
     }
     const buttons = await workerActions.evaluateAll((nodes) => nodes.map((node) => {
       const { x, y, width, height } = node.getBoundingClientRect();
@@ -10230,7 +10331,7 @@ test("Agent Board lists participants and removes them after rejection or cancell
       assert.equal(button.x, buttons[index % columns].x);
       assert.equal(button.y, buttons[index - index % columns].y);
       if (index >= columns) assert(button.y > buttons[index - columns].y);
-      if (width === 320) assert(button.height >= 44);
+      assert.equal(button.height, 29);
     }
     const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
     if (capture && width === 320) await board.screenshot({ path: join(capture, "browser-agent-participant-actions-phone.png") });
@@ -10665,7 +10766,7 @@ test("Agent Board goal drafts show the selection while editing in place", async 
   await page.setViewportSize({ width: 320, height: 240 });
   await draft.getByRole("checkbox", { name: "reviewer", exact: true }).scrollIntoViewIfNeeded();
   const mobileBack = await draft.getByRole("button", { name: "Back", exact: true }).boundingBox();
-  assert(mobileBack.height >= 44 && mobileBack.y >= 0 && mobileBack.y + mobileBack.height <= 240);
+  assert(mobileBack.height === 29 && mobileBack.y >= 0 && mobileBack.y + mobileBack.height <= 240);
 
   await page.setViewportSize({ width: 960, height: 600 });
   await board.getByRole("button", { name: "Workspace plans", exact: true }).click();
@@ -11601,7 +11702,7 @@ test("Agent Board Activity retains a blocked result after the original brief exp
   const boardTitle = board.getByRole("heading", { name: "Agent Board", exact: true });
   assert((await boardTitle.boundingBox()).height < 30, "the phone title stays on one line");
   const controlBounds = await controls.boundingBox();
-  assert(controlBounds.width >= 44 && controlBounds.height >= 44);
+  assert.deepEqual([controlBounds.width, controlBounds.height], [36, 29]);
   await board.getByRole("button", { name: "Refresh board", exact: true }).click();
   assert.equal(await draft.getByLabel("Goal").inputValue(), "Restore access");
   await controls.press("Enter");

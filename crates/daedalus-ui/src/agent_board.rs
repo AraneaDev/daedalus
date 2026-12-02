@@ -2022,7 +2022,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     } else {
         3.
     };
-    let row_height = (32. * scale)
+    let row_height = ((crate::layout::BUTTON_HEIGHT + 3.) * scale)
         .min((bounds.height - pad * 2.) / minimum_rows)
         .max(1.);
     let capacity = ((bounds.height - pad * 2.) / row_height).floor().max(1.) as usize;
@@ -2685,8 +2685,11 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         if matches!(line, [(_, _, Some(Action::RefreshActivity))]) {
             return span.min(176. * scale);
         }
+        if matches!(line.first(), Some((_, _, Some(Action::Mode(_))))) {
+            return span.min(line.len() as f32 * (136. + BOARD_ITEM_GAP) * scale);
+        }
         if matches!(line, [(_, _, Some(Action::SaveMode))]) {
-            return span.min((176. + BOARD_ITEM_GAP) * scale);
+            return span.min((160. + BOARD_ITEM_GAP) * scale);
         }
         if matches!(line, [(_, _, Some(Action::TaskFilter | Action::Filter(_)))]) {
             return span.min(320. * scale);
@@ -2701,8 +2704,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                         _,
                         _,
                         Some(
-                            Action::Mode(_)
-                                | Action::Request(Request::List | Request::Leave { .. })
+                            Action::Request(Request::List | Request::Leave { .. })
                                 | Action::Inbox(_)
                                 | Action::ParticipantTasks(_)
                                 | Action::Lead(_)

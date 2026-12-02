@@ -1161,6 +1161,13 @@ fn approval_policy_is_reviewed_before_desktop_saves_it() {
     w.app
         .activate_agent_board(Action::Mode(ApprovalMode::AutoStart));
     assert!(w.idle(), "choosing a mode must not write it");
+    for item in rendered_board(&w).items {
+        match item.action {
+            Some(Action::Mode(_)) => assert_eq!(item.rect.width, 136.),
+            Some(Action::SaveMode) => assert_eq!(item.rect.width, 160.),
+            _ => {}
+        }
+    }
     let save = save_action(&w).unwrap();
     assert_eq!(
         w.app.state.agent_board.snapshot.as_ref().unwrap().mode,
@@ -4467,7 +4474,7 @@ fn participant_actions_wrap_without_stretching_or_squeezing_buttons() {
                 .unwrap()
         };
         let policy = button(Action::Mode(ApprovalMode::RequireApproval));
-        assert!((140. ..=152.).contains(&policy.rect.width));
+        assert_eq!(policy.rect.width, 136.);
         let refresh = button(Action::Request(Request::List));
         assert_eq!(refresh.rect.width, if width <= 630. { 44. } else { 36. });
         assert_eq!(refresh.rect.height, 29.);

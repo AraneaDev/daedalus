@@ -780,7 +780,6 @@ function renderRegistrationEntries(view, workspace) {
     const control = button("Register participant", () => openRegistration(view, pane), "agent.join", "add");
     control.setAttribute("aria-label", "Register participant · " + name);
     control.dataset.focusKey = pane;
-    control.classList.add("board-compact-action");
     row.append(element("span", name), control);
     return row;
   }), "button", fallback);
@@ -1280,7 +1279,6 @@ function describeAgentEvent(event) {
 function inboxOpener(view, name, fromParticipants = false) {
   const open = button("Open inbox", () => openInbox(view, name, fromParticipants), "agent.inbox", "chevron-right");
   open.setAttribute("aria-label", "Open inbox · " + name);
-  if (!fromParticipants) open.classList.add("board-compact-action");
   return open;
 }
 

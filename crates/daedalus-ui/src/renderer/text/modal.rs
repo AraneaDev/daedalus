@@ -585,11 +585,12 @@ impl TextRenderer {
 
         let (cancel, create) = worktree_button_rects(modal, dpi);
         let enabled = state.can_create_worktree();
+        let connected = state.connection == crate::state::ConnectionState::Connected;
         for (rect, label, color) in [
             (cancel, "Cancel", theme.text_primary),
             (
                 create,
-                if state.connection != crate::state::ConnectionState::Connected {
+                if !connected {
                     "Waiting for daemon"
                 } else if create.width >= 110.0 * s {
                     "Create worktree"
@@ -603,7 +604,11 @@ impl TextRenderer {
                 },
             ),
         ] {
-            if rect == create {
+            if rect == cancel {
+                self.modal_icon_button(label, rect, WorkbenchIcon::Close, s, color);
+                continue;
+            }
+            if connected {
                 self.modal_icon_button(label, rect, WorkbenchIcon::Branch, s, color);
                 continue;
             }

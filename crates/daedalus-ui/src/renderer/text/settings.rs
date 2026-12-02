@@ -1153,6 +1153,9 @@ impl TextRenderer {
             item.left += icon_span * 0.5;
             let icon_rect = Rect::new(item.left - icon_span, rect.y, 14. * unit, rect.height);
             self.modal_icon(icon, icon_rect, 14. * unit, color);
+        } else if 14. * unit <= rect.width && 14. * unit <= rect.height {
+            self.modal_icon(icon, rect, 14. * unit, color);
+            return;
         }
         self.modal_items.push(item);
     }

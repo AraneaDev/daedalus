@@ -912,6 +912,7 @@ impl SettingsDialog {
                 unit,
             );
         }
+        let footer_start = controls.len();
         push_row(
             &mut controls,
             actions,
@@ -920,6 +921,10 @@ impl SettingsDialog {
             actions_width,
             unit,
         );
+
+        for (_, rect) in &mut controls[footer_start..] {
+            *rect = crate::layout::button_in(*rect, unit);
+        }
 
         let scrollbar = (max_first_row > 0).then(|| {
             let track = Rect::new(

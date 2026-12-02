@@ -60,7 +60,16 @@ impl SetupReview {
                     Control::Check => (0.355, 0.875, 0.245, 0.09),
                     Control::Open => (0.62, 0.875, 0.345, 0.09),
                 };
-                (control, region(modal, x, y, width, height))
+                let slot = region(modal, x, y, width, height);
+                let rect = if matches!(
+                    control,
+                    Control::Back | Control::Cancel | Control::Check | Control::Open
+                ) {
+                    crate::layout::button_in(slot, modal.height / 500.)
+                } else {
+                    slot
+                };
+                (control, rect)
             })
             .collect()
     }

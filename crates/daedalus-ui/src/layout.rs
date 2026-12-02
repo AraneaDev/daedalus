@@ -81,6 +81,17 @@ impl Rect {
     }
 }
 
+pub(crate) const BUTTON_HEIGHT: f32 = 29.;
+
+pub(crate) fn button_in(slot: Rect, scale: f32) -> Rect {
+    let height = slot.height.min(BUTTON_HEIGHT * scale);
+    Rect {
+        y: slot.y + (slot.height - height) / 2.,
+        height,
+        ..slot
+    }
+}
+
 pub(crate) const SCROLLBAR_GUTTER: f32 = 10.;
 
 pub(crate) fn vertical_scrollbar(

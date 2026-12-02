@@ -24,7 +24,6 @@ const CLOSE_MODAL_HEADER_LOGICAL_HEIGHT: f32 = 38.0;
 const CLOSE_MODAL_PAD_LOGICAL: f32 = 16.0;
 const CLOSE_MODAL_ROW_LOGICAL_HEIGHT: f32 = 26.0;
 const CLOSE_MODAL_ROW_LOGICAL_GAP: f32 = 6.0;
-const CLOSE_MODAL_BTN_LOGICAL_HEIGHT: f32 = 30.0;
 
 pub(crate) fn sanitize_scale(scale_factor: f32) -> f32 {
     if scale_factor.is_finite() && scale_factor > 0.0 {
@@ -139,7 +138,7 @@ pub fn worktree_button_rects(modal: Rect, scale_factor: f32) -> (Rect, Rect) {
     let pad = (WORKTREE_PAD_LOGICAL * s).min(modal.width * 0.1);
     let gap = (8.0 * s).min(modal.width * 0.1);
     let width = ((modal.width - 2.0 * pad - gap) * 0.5).min(140.0 * s);
-    let height = 34.0 * s;
+    let height = super::BUTTON_HEIGHT * s;
     let y = modal.bottom() - 16.0 * s - height;
     (
         Rect::new(modal.right() - pad - 2.0 * width - gap, y, width, height),
@@ -356,7 +355,7 @@ pub fn close_modal_cancel_rect(modal: Rect, scale_factor: f32) -> Rect {
     let btn_h = if metrics.compact {
         26.0
     } else {
-        CLOSE_MODAL_BTN_LOGICAL_HEIGHT
+        super::BUTTON_HEIGHT
     } * s;
     let y = modal.bottom() - btn_h - if metrics.compact { 4.0 } else { 28.0 } * s;
     Rect::new(modal.x + pad, y, btn_w, btn_h)

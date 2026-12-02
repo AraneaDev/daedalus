@@ -165,6 +165,9 @@ impl WorkspaceForm {
             region(footer, 0.25, ACTION_ROW_TOP, 0.27, 0.17),
             region(footer, 0.55, ACTION_ROW_TOP, 0.41, 0.17),
         ]);
-        fields.chain(rows).chain(actions).collect()
+        fields
+            .chain(rows)
+            .chain(actions.map(|(control, slot)| (control, crate::layout::button_in(slot, unit))))
+            .collect()
     }
 }

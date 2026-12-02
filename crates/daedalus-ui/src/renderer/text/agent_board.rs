@@ -146,6 +146,14 @@ impl TextRenderer {
             }
             _ => (13., theme.text_primary, false),
         };
+        let font = if matches!(
+            item.action,
+            Some(Action::Mode(_) | Action::SaveMode | Action::Toggle)
+        ) {
+            12.
+        } else {
+            font
+        };
         let line = match item.appearance {
             Appearance::MessageBody => 18.,
             Appearance::InboxMeta | Appearance::BriefLine => INBOX_META_LINE_HEIGHT,
@@ -163,7 +171,13 @@ impl TextRenderer {
             );
         let padding = if compact_navigation {
             2.
-        } else if is_navigation || compact_header_action {
+        } else if is_navigation
+            || compact_header_action
+            || matches!(
+                item.action,
+                Some(Action::Mode(_) | Action::SaveMode | Action::Toggle)
+            )
+        {
             4.
         } else if matches!(item.action, Some(Action::Attention(_)))
             || item.appearance == Appearance::DisabledAttention
@@ -246,7 +260,6 @@ impl TextRenderer {
             return;
         }
         match item.action {
-            Some(Action::Tab(_)) if board_width <= 460. * s => self.push_chrome_button(spec),
             Some(Action::Tab(tab)) => self.board_tab_label(spec, tab, theme),
             Some(Action::ParticipantTasks(_)) => self.board_tab_label(spec, Tab::Tasks, theme),
             Some(Action::GoToParticipants) => self.board_tab_label(spec, Tab::Participants, theme),
@@ -298,7 +311,14 @@ impl TextRenderer {
             Some(Action::Inbox(_)) => {
                 self.board_editor_label(spec, WorkbenchIcon::ChevronRight, true);
             }
+            Some(Action::Mode(daedalus_proto::agent_bus::ApprovalMode::RequireApproval)) => {
+                self.board_editor_label(spec, WorkbenchIcon::Check, true);
+            }
+            Some(Action::Mode(daedalus_proto::agent_bus::ApprovalMode::AutoStart)) => {
+                self.board_editor_label(spec, WorkbenchIcon::Forward, true);
+            }
             Some(Action::SaveMode) => self.board_editor_label(spec, WorkbenchIcon::Save, true),
+            Some(Action::Toggle) => self.board_editor_label(spec, WorkbenchIcon::ChevronLeft, true),
             Some(Action::RefreshInbox(_) | Action::RefreshActivity) => {
                 self.board_editor_label(spec, WorkbenchIcon::Refresh, true);
             }
@@ -496,6 +516,15 @@ impl TextRenderer {
                 spec.color,
             );
             item.left = left + span;
+        } else if centered && size <= spec.bounds.width && size <= spec.bounds.height {
+            self.workspace_glyph(
+                icon,
+                spec.bounds.x + (spec.bounds.width - size) / 2.,
+                spec.bounds.y + (spec.bounds.height - size) / 2.,
+                size,
+                spec.color,
+            );
+            return;
         }
         self.chrome_items.push(item);
     }
@@ -710,15 +739,16 @@ impl TextRenderer {
             .layout_runs()
             .next()
             .map_or(0., |run| run.line_w);
-        if label_width <= 0.
-            || label_width + icon_span > spec.max_w
-            || icon_size > spec.bounds.height
-        {
-            self.push_chrome_button(spec);
+        let show_label = label_width > 0. && label_width + icon_span <= spec.max_w;
+        if icon_size > spec.bounds.height || icon_size > spec.bounds.width {
             return;
         }
-
-        let icon_x = (spec.bounds.x + (spec.bounds.width - label_width - icon_span) / 2.).round();
+        let content_width = if show_label {
+            label_width + icon_span
+        } else {
+            icon_size
+        };
+        let icon_x = (spec.bounds.x + (spec.bounds.width - content_width) / 2.).round();
         let icon_y = (spec.bounds.y + (spec.bounds.height - icon_size) / 2.).round();
         self.board_icon_quads
             .extend(tab_icon(tab).iter().map(|&[x, y, width, height]| {
@@ -731,7 +761,9 @@ impl TextRenderer {
                 )
             }));
         item.left = (icon_x + icon_span).round();
-        self.chrome_items.push(item);
+        if show_label {
+            self.chrome_items.push(item);
+        }
     }
 }
 
@@ -873,7 +905,7 @@ mod tests {
     }
 
     #[test]
-    fn report_heading_and_footer_draw_shared_icons_when_the_labels_fit() {
+    fn report_buttons_keep_their_icons_when_the_labels_do_not_fit() {
         use daedalus_proto::agent_bus::Board;
 
         let (device, queue) = wgpu::Device::noop(&Default::default());
@@ -934,10 +966,11 @@ mod tests {
             [
                 WorkbenchIcon::Output as u16,
                 WorkbenchIcon::ChevronLeft as u16,
-                WorkbenchIcon::Save as u16
+                WorkbenchIcon::Save as u16,
+                WorkbenchIcon::Save as u16,
             ]
         );
-        assert_eq!(renderer.chrome_items.len(), 4);
+        assert_eq!(renderer.chrome_items.len(), 3);
     }
 
     #[test]
@@ -975,6 +1008,18 @@ mod tests {
                 Action::Edit(EditorKind::Join(daedalus_proto::PaneId::new())),
                 Appearance::Button,
             ),
+            (
+                136.,
+                "Require approval",
+                Action::Mode(daedalus_proto::agent_bus::ApprovalMode::RequireApproval),
+                Appearance::Selected,
+            ),
+            (
+                160.,
+                "Save approval mode",
+                Action::SaveMode,
+                Appearance::Button,
+            ),
         ] {
             renderer.board_label(
                 &Item {
@@ -1001,6 +1046,8 @@ mod tests {
                 WorkbenchIcon::Forward as u16,
                 WorkbenchIcon::Add as u16,
                 WorkbenchIcon::Add as u16,
+                WorkbenchIcon::Check as u16,
+                WorkbenchIcon::Save as u16,
             ]
         );
         let labels: Vec<_> = renderer
@@ -1008,7 +1055,16 @@ mod tests {
             .iter()
             .map(|item| item.buffer.layout_runs().next().unwrap().text)
             .collect();
-        assert_eq!(labels, ["Propose task", "New goal", "Register participant"]);
+        assert_eq!(
+            labels,
+            [
+                "Propose task",
+                "New goal",
+                "Register participant",
+                "Require approval",
+                "Save approval mode"
+            ]
+        );
     }
 
     #[test]
@@ -1084,7 +1140,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_board_tab_centers_muted_glyph_with_label_and_hides_it_when_space_is_tight() {
+    fn agent_board_tab_keeps_its_centered_icon_when_the_label_does_not_fit() {
         let (device, queue) = wgpu::Device::noop(&Default::default());
         let mut renderer = TextRenderer::new(
             &device,
@@ -1120,19 +1176,14 @@ mod tests {
         let icon_left = first_x - 3.;
         assert!(((icon_left + label.left + width) / 2. - tab.rect.width / 2.).abs() <= 1.);
 
-        renderer.board_icon_quads.clear();
-        tab.rect.width = (width + 12.).ceil();
-        renderer.board_label(&tab, &state, &theme, 500.);
-        let label = &renderer.chrome_items[1];
-        assert!((label.left - (tab.rect.width - width) / 2.).abs() <= 1.);
-        assert!(renderer.board_icon_quads.is_empty());
-
-        tab.rect.width = 87.;
-        renderer.board_label(&tab, &state, &theme, 320.);
-        let compact = &renderer.chrome_items[2];
-        let line = compact.buffer.layout_runs().next().unwrap();
-        assert_eq!(line.glyphs.last().unwrap().end, tab.label.len());
-        assert!(line.line_w <= tab.rect.width - 4.);
-        assert!(renderer.board_icon_quads.is_empty());
+        for (tab_width, board_width) in [((width + 12.).ceil(), 500.), (64., 320.)] {
+            renderer.board_icon_quads.clear();
+            tab.rect.width = tab_width;
+            renderer.board_label(&tab, &state, &theme, board_width);
+            assert_eq!(renderer.chrome_items.len(), 1);
+            assert_eq!(renderer.board_icon_quads.len(), 6);
+            let icon_left = renderer.board_icon_quads[0].rect[0] - 3.;
+            assert!((icon_left + TAB_ICON_SIZE / 2. - tab_width / 2.).abs() <= 1.);
+        }
     }
 }
