@@ -1107,12 +1107,16 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
   justify-content: center; min-width: 0; padding-inline: var(--space-1); gap: var(--space-1); white-space: normal;
 }
 #settings-preset-navigation button:focus-visible { outline-offset: -1px; }
+#saved-assignment-settings { container: launch-presets / inline-size; }
 #settings-preset-create {
   display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--space-1); margin: 0; padding: 0; border: 0; min-inline-size: 0;
 }
-#settings-preset-create button { justify-content: center; }
-@media (max-width: 360px) {
+#settings-preset-create button {
+  justify-content: center; gap: var(--space-1); padding-inline: var(--space-1); white-space: nowrap;
+}
+#settings-preset-create button:focus-visible { outline-offset: -1px; }
+@container launch-presets (width < 428px) {
   #settings-preset-create { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 #settings-save { border-color: color-mix(in srgb, var(--accent) 42%, var(--control-line)); font-weight: 400; }

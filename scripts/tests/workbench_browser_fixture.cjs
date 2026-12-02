@@ -6768,6 +6768,18 @@ test("Launch presets create editable Agent and command drafts with the same phon
     getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/launch.svg")));
   const shortcuts = settings.getByRole("group", { name: "Add launch preset" });
   assert.equal(await shortcuts.count(), 1);
+  for (const [width, rows] of [[320, 2], [400, 2], [500, 1], [1100, 1]]) {
+    await page.setViewportSize({ width, height: 640 });
+    const buttons = await shortcuts.getByRole("button").evaluateAll((buttons) => buttons.map((button) => {
+      const range = document.createRange();
+      range.selectNodeContents(button);
+      return { top: button.getBoundingClientRect().top, lines: range.getClientRects().length,
+        fits: button.scrollWidth <= button.clientWidth + 1 };
+    }));
+    assert.equal(new Set(buttons.map(({ top }) => top)).size, rows, `${width}px`);
+    assert(buttons.every(({ lines, fits }) => lines === 1 && fits), `${width}px`);
+  }
+  await page.setViewportSize({ width: 320, height: 480 });
   const name = settings.getByRole("textbox", { name: "Assignment name", exact: true });
   const role = settings.getByRole("combobox", { name: "Role", exact: true });
   const executable = settings.getByRole("textbox", { name: "Executable", exact: true });

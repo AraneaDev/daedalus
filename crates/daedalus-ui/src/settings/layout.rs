@@ -158,22 +158,28 @@ impl SettingsDialog {
         let top = content_top + preview.map_or(0., |_| PREVIEW * unit);
         let footer_top = modal.bottom() - (FOOTER + recovery_height) * unit;
 
+        let split_preset_shortcuts = self.is_assignments_page() && width / unit < 428.;
         let stack_pane_widgets = self.is_pane_widgets_page() && width / unit < 420.;
         let stack_status_actions = self.is_status_page() && width / unit < 560.;
-        let stacked_rows = (stack_pane_widgets || stack_status_actions).then(|| {
-            content
-                .iter()
-                .flat_map(|row| match row.as_slice() {
-                    [first, second]
-                        if (stack_pane_widgets && first.pane_widget_group().is_some())
-                            || (stack_status_actions && *first == Control::AgentStateChoice) =>
-                    {
-                        vec![vec![*first], vec![*second]]
-                    }
-                    _ => vec![row.clone()],
-                })
-                .collect::<Vec<_>>()
-        });
+        let stacked_rows = (split_preset_shortcuts || stack_pane_widgets || stack_status_actions)
+            .then(|| {
+                content
+                    .iter()
+                    .flat_map(|row| match row.as_slice() {
+                        [Control::Add, ..] if split_preset_shortcuts => {
+                            row.chunks(2).map(<[_]>::to_vec).collect()
+                        }
+                        [first, second]
+                            if (stack_pane_widgets && first.pane_widget_group().is_some())
+                                || (stack_status_actions
+                                    && *first == Control::AgentStateChoice) =>
+                        {
+                            vec![vec![*first], vec![*second]]
+                        }
+                        _ => vec![row.clone()],
+                    })
+                    .collect::<Vec<_>>()
+            });
         let content = stacked_rows.as_deref().unwrap_or(content);
         let inline_output = self.inline_widget_output().is_some();
         let available = (footer_top - top) / unit;

@@ -665,6 +665,59 @@ fn compact_launch_presets_fit_guidance_and_the_launch_button() {
 }
 
 #[test]
+fn launch_preset_shortcuts_keep_their_full_labels_and_icons_on_narrow_windows() {
+    use crate::renderer::workbench_icons::WorkbenchIcon;
+
+    let mut frame = Frame::new();
+    frame.state.settings.begin(vec![]);
+    let shortcuts = [
+        (Control::Add, "Command"),
+        (Control::Agy, "Agy"),
+        (Control::Claude, "Claude"),
+        (Control::Codex, "Codex"),
+    ];
+    for (width, compact) in [(320., true), (400., true), (500., false), (1100., false)] {
+        frame.labels(width, 600.);
+        let dialog = &frame.state.settings;
+        let layout = dialog.layout(dialog.modal_rect(width, 600., 1.), 1.);
+        let bounds = shortcuts.map(|(control, label)| {
+            let rect = layout
+                .controls
+                .iter()
+                .find(|(item, _)| *item == control)
+                .unwrap()
+                .1;
+            let text = frame
+                .renderer
+                .modal_items
+                .iter()
+                .find(|item| {
+                    item.buffer.lines[0].text() == label && rect.contains(item.left, item.top)
+                })
+                .unwrap();
+            let run = text.buffer.layout_runs().next().unwrap();
+            assert_eq!(
+                run.glyphs.last().unwrap().end,
+                label.len(),
+                "{label} at {width}px"
+            );
+            assert!(
+                frame.renderer.modal_glyphs.iter().any(|glyph| {
+                    glyph.id == WorkbenchIcon::Add as u16
+                        && rect.contains(glyph.left, glyph.top)
+                        && glyph.left + glyph.width < text.left
+                }),
+                "missing icon for {label} at {width}px"
+            );
+            rect
+        });
+        assert_eq!(bounds[0].y, bounds[1].y);
+        assert_eq!(bounds[2].y, bounds[3].y);
+        assert_eq!(bounds[2].y > bounds[0].y, compact);
+    }
+}
+
+#[test]
 fn wide_launch_preset_values_use_the_same_column() {
     let mut frame = Frame::new();
     frame.state.settings.begin(vec![]);
