@@ -162,6 +162,12 @@ byId("shared-settings-form").addEventListener("invalid", (event) => {
   const panel = event.target.closest("[data-settings-draft]");
   const firstInvalid = event.currentTarget.querySelector(":is(input, select, textarea):invalid");
   if (event.target !== firstInvalid) return;
+  if (widgetJsonChanged()) {
+    event.preventDefault();
+    showUnappliedWidgetJson();
+    return;
+  }
+  if (event.target.closest("#widget-definition-fields") && widgetJsonBaseline !== null) setFullWidgetDefinition(null);
   if (panel?.hidden) showSettingsSection(panel.dataset.settingsDraft);
   const assignment = event.target.closest("#assignment-settings > fieldset");
   if (assignment?.hidden) selectSettingsAssignment(assignment);
@@ -847,9 +853,32 @@ function emptyDefinition() {
   return { sources: [], rules: [], actions: [], display: { summary: [], details: [], elements: [] } };
 }
 const widgetDefinitionEdits = new Set();
+const widgetDefinitionJson = byId("widget-definition-json");
+const unappliedWidgetJson = "Apply the definition to the draft or discard JSON edits first.";
+let widgetJsonBaseline = null;
+
+function widgetJsonChanged() {
+  return widgetJsonBaseline !== null && widgetDefinitionJson.value !== widgetJsonBaseline;
+}
+function setFullWidgetDefinition(text) {
+  widgetJsonBaseline = text;
+  widgetDefinitionJson.value = text ?? "";
+  widgetDefinitionJson.removeAttribute("aria-invalid");
+  byId("widget-full-definition").hidden = text === null;
+  byId("widget-definition-fields").hidden = text !== null;
+}
+function showUnappliedWidgetJson() {
+  byId("widget-editor-status").textContent = unappliedWidgetJson;
+  widgetDefinitionJson.focus();
+}
 const widgetFieldEditors = [["summary", "widget-bar-fields"], ["details", "widget-detail-fields"]];
 
 function showWidgetEditorPage(page) {
+  if (page !== "advanced" && widgetJsonChanged()) {
+    showUnappliedWidgetJson();
+    return;
+  }
+  if (page !== "advanced" && widgetJsonBaseline !== null) setFullWidgetDefinition(null);
   if (page === "advanced") {
     try { commitWidgetDefinitionEdits(); }
     catch (error) {
@@ -900,7 +929,7 @@ async function openWidgetEditor(kind, item, definition = item?.definition, isCur
     kind, item, existing, originalId: existing ? item.id : null,
     workspace: browserSettings.workspace, revision: baseline?.revision, conflict: null, connection,
     document: kind === "widget" ? baseline.document : null,
-    templateId: item?.template ?? null, templateVersion: 0,
+    templateId: item?.template ?? null, definitionVersion: 0,
     urlActionId: crypto.randomUUID(),
   };
   updateEditorMode();
@@ -959,7 +988,7 @@ on("load-widget-template", "click", () => {
   const template = editor.templateOptions.get(selected);
   if (selected && !template) return;
   editor.templateId = template?.id ?? null;
-  editor.templateVersion++;
+  editor.definitionVersion++;
   editor.appliedTemplate = null;
   if (template) {
     populateEditor({
@@ -981,12 +1010,14 @@ function updateEditorMode() {
   byId("widget-id").readOnly = existing;
 }
 function populateEditor(item, defined) {
-  const definition = defined ?? emptyDefinition();
-  const { display = {}, sources = [], rules = [], actions = [] } = definition;
-  const appearance = display.appearance ?? {};
   setValue("widget-id", item?.id ?? (editorState.kind === "template" ? "template-" : "widget-") + crypto.randomUUID());
   setValue("widget-name", item?.name ?? "");
   byId("widget-pinned").checked = Boolean(item?.pinned);
+  setFullWidgetDefinition(null);
+  populateWidgetDefinition(defined ?? emptyDefinition());
+}
+function populateWidgetDefinition({ display = {}, sources = [], rules = [], actions = [] }) {
+  const appearance = display.appearance ?? {};
   widgetAppearanceOption("style").value = display.style ?? "badge";
   setValue("widget-icon", display.icon);
   setValue("widget-primary-action", display.primary_action);
@@ -1350,6 +1381,10 @@ function readJsonArray(id, label) {
   throw new Error(label + " must be a JSON array.");
 }
 function editorDefinition() {
+  if (widgetJsonChanged()) {
+    widgetDefinitionJson.focus();
+    throw new Error(unappliedWidgetJson);
+  }
   commitWidgetDefinitionEdits();
   return {
     sources: readJsonArray("widget-sources", "Sources"),
@@ -1364,6 +1399,89 @@ function editorDefinition() {
     },
   };
 }
+function readFullWidgetDefinition() {
+  let definition;
+  try { definition = parseWorkbenchJson(widgetDefinitionJson.value); }
+  catch { throw new Error("Enter valid widget definition JSON."); }
+  const object = (value) => value && typeof value === "object" && !Array.isArray(value);
+  if (!object(definition)) throw new Error("Enter a widget definition JSON object.");
+  const { display = {}, sources = [], rules = [], actions = [] } = definition;
+  if (!object(display) || (display.appearance !== undefined && !object(display.appearance))) {
+    throw new Error("Display and Appearance must be JSON objects.");
+  }
+  const { appearance = {}, summary = [], details = [], elements = [] } = display;
+  for (const [value, keys] of [
+    [definition, ["sources", "display", "rules", "actions"]],
+    [display, ["icon", "style", "primary_action", "summary", "details", "elements", "appearance"]],
+    [appearance, ["accent", "width", "density", "surface", "status"]],
+  ]) {
+    const unknown = Object.keys(value).find((key) => !keys.includes(key));
+    if (unknown) throw new Error("Unrecognized definition field: " + unknown + ".");
+  }
+  for (const [label, items] of Object.entries({ Sources: sources, Rules: rules, Actions: actions, Summary: summary, Details: details, Elements: elements })) {
+    if (!Array.isArray(items) || !items.every(object)) throw new Error(label + " must be a JSON array of objects.");
+  }
+  for (const [options, value] of [["style", display.style], ["density", appearance.density],
+    ["surface", appearance.surface], ["status-option", appearance.status]]) {
+    if (value !== undefined && ![...widgetAppearanceOption(options)].some((input) => input.value === value)) {
+      throw new Error("Select a supported " + options.replace("-", " ") + " in the definition.");
+    }
+  }
+  if ([display.icon, display.primary_action, appearance.accent].some((value) => value != null && typeof value !== "string")) {
+    throw new Error("Icon, primary action, and accent must be text.");
+  }
+  if (appearance.width != null && (!Number.isInteger(appearance.width) || appearance.width < 110 || appearance.width > 1024)) {
+    throw new Error("Preferred width must be an integer from 110 to 1024.");
+  }
+  const required = { label: ["text"], status: [], counter: ["source", "field"], progress: ["source", "field"], button: ["action"] };
+  for (const [index, entry] of elements.entries()) {
+    if (!widgetElementOptions.some(([kind]) => kind === entry.kind) ||
+      required[entry.kind].some((key) => typeof entry[key] !== "string") ||
+      (entry.label != null && typeof entry.label !== "string")) {
+      throw new Error("Check the kind and text fields of element " + (index + 1) + ".");
+    }
+    if (entry.kind === "progress") readProgressMaximum(String(entry.max ?? 100));
+  }
+  return definition;
+}
+on("edit-full-widget-definition", "click", () => {
+  const status = byId("widget-editor-status");
+  try {
+    setFullWidgetDefinition(stringifyWorkbenchJson(editorDefinition(), 2));
+    status.textContent = "";
+    widgetDefinitionJson.focus();
+  } catch (error) {
+    status.textContent = error.message;
+  }
+});
+function closeFullWidgetDefinition() {
+  setFullWidgetDefinition(null);
+  byId("edit-full-widget-definition").focus();
+}
+on("discard-widget-definition", "click", () => {
+  closeFullWidgetDefinition();
+  byId("widget-editor-status").textContent = "JSON edits discarded.";
+});
+on("apply-widget-definition", "click", () => {
+  const status = byId("widget-editor-status");
+  try {
+    populateWidgetDefinition(readFullWidgetDefinition());
+    editorState.definitionVersion++;
+    closeFullWidgetDefinition();
+    byId("widget-preview-result").replaceChildren();
+    status.textContent = "Definition applied to the draft.";
+  } catch (error) {
+    widgetDefinitionJson.setAttribute("aria-invalid", "true");
+    status.textContent = error.message;
+    widgetDefinitionJson.focus();
+  }
+});
+on("widget-definition-json", "input", () => widgetDefinitionJson.removeAttribute("aria-invalid"));
+on("widget-editor", "cancel", (event) => {
+  if (!widgetJsonChanged()) return;
+  event.preventDefault();
+  showUnappliedWidgetJson();
+});
 on("save-template-from-widget", "click", (event) => {
   const editor = editorState;
   if (editor?.kind !== "widget") return;
@@ -1407,8 +1525,8 @@ on("preview-widget-editor", "click", (event) => {
     const name = valueOf("widget-name").trim();
     const definition = editorDefinition();
     const editor = editorState;
-    const version = editor.templateVersion;
-    const isCurrent = () => editorState === editor && editor.templateVersion === version && byId("widget-editor").open;
+    const version = editor.definitionVersion;
+    const isCurrent = () => editorState === editor && editor.definitionVersion === version && byId("widget-editor").open;
     const result = await actionRpc("widget.preview", { workspace_id: editor.workspace, name, definition }, "WidgetResult")
       .catch((error) => { if (isCurrent()) throw error; });
     if (isCurrent()) {
@@ -1426,13 +1544,14 @@ function returnToSettings() {
   }
 }
 on("back-widget-editor", "click", () => {
-  if (!byId("widget-editor").dataset.busy) returnToSettings();
+  if (widgetJsonChanged()) showUnappliedWidgetJson();
+  else if (!byId("widget-editor").dataset.busy) returnToSettings();
 });
 function editorDraft() {
   // Keep the form's raw values so incomplete JSON and partially typed numbers survive a save.
-  return JSON.stringify([editorState.templateId,
+  return JSON.stringify([editorState.templateId, widgetJsonChanged() ? widgetDefinitionJson.value : null,
     ...[...byId("widget-form").querySelectorAll("input, select, textarea")]
-      .filter((field) => field !== widgetTemplateSelect && field !== widgetElementSelect)
+      .filter((field) => field !== widgetTemplateSelect && field !== widgetElementSelect && field !== widgetDefinitionJson)
       .map((field) => ["checkbox", "radio"].includes(field.type) ? field.checked : [field.value, field.validity.badInput]),
   ]);
 }

@@ -4862,6 +4862,76 @@ test("Save as template retries against the current library after reconnect", asy
   assert.deepEqual(request.templates.map(({ name }) => name), [current.name, "Keep my draft"]);
 });
 
+test("widget Advanced applies or discards complete JSON without losing the existing fields", async (t) => {
+  const { page, calls } = await start(t);
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "New widget", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "New widget" });
+  await editor.getByLabel("Widget name").fill("Advanced health");
+  await editor.getByLabel("Published status key").fill("ci.health");
+  await editor.getByLabel("Pin to workspace").check();
+  await editor.getByRole("button", { name: "Advanced", exact: true }).press("Enter");
+  await editor.getByLabel("Widget ID").fill("advanced-health");
+  const openJson = editor.getByRole("button", { name: "Edit full definition", exact: true });
+  await openJson.press("Enter");
+  const json = editor.getByRole("textbox", { name: "Widget definition (JSON)", exact: true });
+  const apply = editor.getByRole("button", { name: "Apply draft", exact: true });
+  const discard = editor.getByRole("button", { name: "Discard JSON edits", exact: true });
+  assert(await json.evaluate((node) => node === document.activeElement));
+  assert((await apply.boundingBox()).height >= 44);
+  const [applyBounds, discardBounds] = await Promise.all([apply.boundingBox(), discard.boundingBox()]);
+  assert(Math.abs(applyBounds.y - discardBounds.y) <= 1);
+  const original = JSON.parse(await json.inputValue());
+  assert.equal(original.sources[0].key, "ci.health");
+  await page.setViewportSize({ width: 320, height: 360 });
+  await json.fill("{ invalid");
+  await apply.press("Enter");
+  assert.equal(await json.inputValue(), "{ invalid");
+  assert(await json.evaluate((node) => node === document.activeElement));
+  assert(await json.evaluate((node) => {
+    const rect = node.getBoundingClientRect();
+    return rect.top < innerHeight && rect.bottom > 0 && node.closest("dialog").scrollWidth <= node.closest("dialog").clientWidth + 1;
+  }));
+  await page.setViewportSize({ width: 320, height: 720 });
+  await editor.getByRole("button", { name: "Appearance", exact: true }).press("Enter");
+  assert(await json.isVisible());
+  await editor.getByRole("button", { name: "Save widget", exact: true }).press("Enter");
+  assert(!calls.some(({ request }) => request.action === "widget.create"));
+  await json.press("Escape");
+  assert(await json.isVisible());
+  assert.equal(await json.inputValue(), "{ invalid");
+  await json.fill('{"display":{"elements":[null]}}');
+  await apply.press("Enter");
+  await editor.getByRole("status").getByText("Elements must be a JSON array of objects.").waitFor();
+  assert.equal(await json.getAttribute("aria-invalid"), "true");
+  await discard.press("Enter");
+  assert(await openJson.isVisible());
+  await openJson.press("Enter");
+  assert.deepEqual(JSON.parse(await json.inputValue()), original);
+
+  const changed = {
+    ...original,
+    display: { ...original.display, elements: [{ kind: "progress", source: "main", field: "count", max: "REPLACE_MAX" }] },
+  };
+  await json.fill(JSON.stringify(changed).replace('"REPLACE_MAX"', "9007199254740993"));
+  await apply.press("Enter");
+  assert.equal(await editor.getByLabel("Widget ID").inputValue(), "advanced-health");
+  await editor.getByRole("button", { name: "Elements", exact: true }).press("Enter");
+  assert.equal(await editor.getByLabel("Maximum").inputValue(), "9007199254740993");
+  await editor.getByLabel("Maximum").fill("75");
+  await editor.getByRole("button", { name: "Save widget", exact: true }).press("Enter");
+  await settings.getByText("Widget saved.", { exact: true }).waitFor();
+  const { widget, revision } = calls.find(({ request }) => request.action === "widget.create").request;
+  assert.equal(revision, 3);
+  assert.equal(widget.id, "advanced-health");
+  assert.equal(widget.name, "Advanced health");
+  assert.equal(widget.pinned, true);
+  assert.equal(widget.definition.display.elements[0].max, 75);
+});
+
 test("widget Definition retains advanced source metadata and compound definitions", async (t) => {
   const command = {
     id: "cargo", kind: "command", command: { argv: ["cargo", "check", "one two", ""], env: ["RUST_LOG"], timeout_seconds: 30 },

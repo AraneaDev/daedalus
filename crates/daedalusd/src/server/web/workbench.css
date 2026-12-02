@@ -1099,6 +1099,19 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
   #widget-editor-definition .workspace-composer-field { grid-template-columns: min(152px, 50%) minmax(0, 1fr); }
   #widget-editor-definition #widget-template-field .workspace-composer-field { grid-template-columns: auto minmax(0, 1fr); }
 }
+#widget-definition-fields, #widget-full-definition, .widget-advanced-ids { display: grid; gap: 6px; min-width: 0; }
+#widget-definition-fields > button { justify-self: start; }
+#widget-editor-advanced :is(button, input) { min-height: 36px; }
+#widget-editor-advanced textarea { min-width: 0; resize: vertical; font-family: var(--mono); }
+#widget-full-definition textarea { min-height: 180px; }
+#widget-full-definition .controls { justify-content: flex-end; }
+@media (min-width: 840px) {
+  .widget-advanced-ids { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 780px), (pointer: coarse) {
+  #widget-editor-advanced :is(button, input) { min-height: 44px; }
+  #widget-full-definition .controls > button { flex: 1 1 0; justify-content: center; padding-inline: var(--space-1); }
+}
 #widget-arguments, #widget-bar-fields, #widget-detail-fields { font-family: var(--mono); }
 #widget-editor .widget-definition-grid {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px;
@@ -1152,7 +1165,7 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 @media (max-width: 520px) {
   #widget-editor .widget-definition-grid { grid-template-columns: minmax(0, 1fr); }
 }
-@media (max-width: 743px) and (min-height: 360px) {
+@media (max-width: 743px) and (min-height: 520px) {
   #widget-editor[open] {
     display: flex; flex-direction: column; max-height: calc(100dvh - 24px); overflow: hidden;
   }
