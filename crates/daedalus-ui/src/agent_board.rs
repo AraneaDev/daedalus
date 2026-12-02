@@ -1915,6 +1915,17 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         let extra = if more_participants_space { 0.3 } else { 0. };
         let trailing_width = match line.as_slice() {
             [_, (_, _, Some(Action::CloseDetails))] => Some(112. * scale),
+            [
+                (_, Appearance::Title, None),
+                (
+                    _,
+                    _,
+                    Some(
+                        Action::Plan(PlanAction::Close | PlanAction::Open(_))
+                        | Action::AttentionBack,
+                    ),
+                ),
+            ] => Some(88. * scale),
             [_, (_, _, Some(Action::CancelEdit))] if goal_editor.is_some() => Some(88. * scale),
             [_, (_, _, Some(Action::RefreshInbox(_)))] => Some(132. * scale),
             [_, (_, _, Some(Action::Inbox(_)))] if panel.tab == Tab::Inbox => Some(148. * scale),

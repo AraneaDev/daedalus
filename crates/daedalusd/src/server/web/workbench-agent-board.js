@@ -49,7 +49,7 @@ function showAgentBoard(focus = true) {
     workspace: workspaceId, generation: workspaceGeneration, pane: paneId, state: null,
     inbox: new Map(), inboxSelection: readBrowserPreference("inbox." + workspaceId, ""),
     timeline: emptyEventPage(), timelineResults: new Map(), filter: "", details: null, resultDetail: null, operation: null,
-    plans: null, planError: "", planSelection: planSelection(workspaceId),
+    plans: null, planError: "", planOverview: false, planSelection: planSelection(workspaceId),
   };
   if (stopSplitDrag()) drawSplitValues(currentSplitValues());
   byId("terminals-view").hidden = true;
@@ -110,6 +110,7 @@ function boardDestination(view) {
   return boardDestinations.find((control) => control.dataset.boardSection === view.section);
 }
 function selectBoardSection(view, section, load = true) {
+  if (view.planOverview && (view.section !== section || section === "tasks")) setPlanOverview(view, false, false);
   if (view.section !== section) {
     closeBoardOperation(view, false);
     closeTaskDetails(view, false);
@@ -300,7 +301,7 @@ async function writeBoard(view, action, fields, success, operation = null) {
       return;
     }
     if (!isCurrentBoard(view)) return;
-    if (action === "agent.claim" && reply.task && section === "tasks" && sameSelection()) {
+    if (action === "agent.claim" && reply.task && section === "tasks" && !view.planOverview && sameSelection()) {
       showTaskDetails(view, reply.task.id);
     }
     if (view.section === "inbox") void readInbox(view);
@@ -577,6 +578,14 @@ function updateBoardPanel() {
     delete content.dataset.panel;
   }
   byId("board-draft-controls").hidden = content.dataset.panel !== "editor" || Boolean(boardView.operation?.goalDraft);
+  const overview = boardView.planOverview && !boardView.operation;
+  byId("agent-board").toggleAttribute("data-plan-overview", overview);
+  const refresh = byId("reload-board");
+  const back = byId("back-to-terminals");
+  if (overview && refresh.nextElementSibling !== back) back.before(refresh);
+  else if (!overview && refresh.parentElement.id !== "board-header-actions") {
+    byId("board-header-actions").prepend(refresh);
+  }
 }
 function showTaskDetails(view, id, attentionOrigin = null) {
   if (!isCurrentBoard(view) || !taskById(view, id)) return;
@@ -897,11 +906,12 @@ function closeBoardOperation(view, focus = true) {
   renderGoalEntry(view);
   if (view.state) renderTaskDetails(view);
   renderResultDetails(view);
-  if (focus && operation.attentionOrigin) focusAttention(view, operation.attentionOrigin);
+  if (focus && operation.attentionOrigin && !view.planOverview) focusAttention(view, operation.attentionOrigin);
   else if (focus) {
     const origin = operation.origin;
-    (origin?.isConnected && origin.getClientRects().length && !origin.disabled
-      ? origin : view.resultDetail !== null ? byId("board-result-heading") : boardDestination(view))?.focus();
+    const fallback = view.planOverview ? byId("board-plan-overview") :
+      view.resultDetail !== null ? byId("board-result-heading") : boardDestination(view);
+    (origin?.isConnected && origin.getClientRects().length && !origin.disabled ? origin : fallback)?.focus();
   }
 }
 function updateBoardOperationOptions(view) {
@@ -1354,6 +1364,7 @@ document.addEventListener("keydown", (event) => {
   else if (view.resultDetail !== null) closeResultDetails(view);
   else if (view.details) closeTaskDetails(view);
   else if (view.attentionPlan && view.section === "tasks") closeAttentionPlan(view);
+  else if (view.planOverview && view.section === "tasks") setPlanOverview(view, false);
   else leaveAgentBoard();
 });
 document.addEventListener("workbench:events", ({ detail }) => {

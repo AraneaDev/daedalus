@@ -340,18 +340,46 @@ function renderPlan(view, plan, active) {
   return card;
 }
 
+function setPlanOverview(view, open, focus = true) {
+  if (!isCurrentBoard(view)) return;
+  if (open) {
+    closeTaskDetails(view, false);
+    closeResultDetails(view, false);
+  }
+  view.planOverview = open;
+  view.attentionPlan = null;
+  view.planSelection.expandedPlan = null;
+  view.planSelection.expandedTask = null;
+  renderPlanBoard(view);
+  updateBoardPanel();
+  if (focus) byId("board-plan-overview")?.focus();
+}
+
 function renderPlanBoard(view) {
   renderAttention(view);
-  const { plans, planError } = view;
+  const { plans, planError, planOverview } = view;
   const { expandedPlan, expandedTask, showPlanHistory } = view.planSelection;
   renderGoalEntry(view);
   updateBoardOperationOptions(view);
   const panel = byId("board-plan");
-  stableList(panel, JSON.stringify([plans, planError, expandedPlan, expandedTask, showPlanHistory, view.goalHandoff,
+  panel.toggleAttribute("data-overview", planOverview);
+  stableList(panel, JSON.stringify([plans, planError, planOverview, expandedPlan, expandedTask, showPlanHistory, view.goalHandoff,
     activeWorkspace?.panes.map(({ id }) => id)]), () => {
     if (!plans) return [element("p", planError ? "Goal plans unavailable · " + planError : "Loading goal plan…")];
-    const nodes = plans.active ? [renderPlan(view, plans.active, true)] : [];
-    if (planError) nodes.unshift(element("p", "Could not refresh goal plans · " + planError));
+    const overview = button(planOverview ? "Back" : "Workspace plans",
+      () => setPlanOverview(view, !planOverview), null, planOverview ? "chevron-left" : "board");
+    overview.id = "board-plan-overview";
+    overview.dataset.focusKey = "plan-overview";
+    const nodes = [];
+    if (planOverview) {
+      const header = element("header");
+      header.className = "plan-detail-bar";
+      overview.setAttribute("aria-label", "Back to tasks");
+      header.append(element("h2", "Workspace plans"), overview);
+      nodes.push(header);
+    } else nodes.push(overview);
+    if (planError) nodes.push(element("p", "Could not refresh goal plans · " + planError));
+    if (plans.active) nodes.push(renderPlan(view, plans.active, true));
     for (const hold of plans.write_holds) {
       const current = plans.active?.tasks.some(({ spec, attempts, status }) => spec.access === "write" &&
         ["running", "interrupted"].includes(status) && attempts.at(-1)?.pane === hold.pane);
@@ -366,7 +394,9 @@ function renderPlanBoard(view) {
         openStopConfirmation(view, hold.pane), "agent.plan.apply"));
       nodes.push(notice);
     }
-    if (plans.history.length) {
+    if (plans.history.length && planOverview) {
+      nodes.push(element("h2", "Recent goals"), ...plans.history.map((plan) => renderPlan(view, plan, false)));
+    } else if (plans.history.length) {
       const history = button(showPlanHistory ? "Hide plan history" : "Plan history", () => {
         view.planSelection.showPlanHistory = !showPlanHistory;
         renderPlanBoard(view);
@@ -375,6 +405,11 @@ function renderPlanBoard(view) {
       history.setAttribute("aria-expanded", String(showPlanHistory));
       nodes.push(history);
       if (showPlanHistory) nodes.push(...plans.history.map((plan) => renderPlan(view, plan, false)));
+    }
+    if (planOverview && !planError && !plans.active && !plans.history.length && !plans.write_holds.length) {
+      const empty = element("p", "No goals yet.");
+      empty.className = "plan-meta";
+      nodes.push(empty);
     }
     return nodes;
   }, "button, summary, #board-goal-handoff");

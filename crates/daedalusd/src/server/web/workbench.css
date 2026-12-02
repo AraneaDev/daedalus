@@ -2283,6 +2283,27 @@ body:has(#agent-board:not([hidden])) > .layout > main {
 #agent-board .plan-board > button { justify-self: stretch; }
 #agent-board .plan-overview { padding: 8px; background: var(--board-panel); }
 #board-plan:has(.plan-overview[data-expanded]) ~ :is(.board-task-filter, #board-task-list) { display: none; }
+#board-plan[data-overview] ~ :is(.board-task-filter, #board-claim-controls, #board-task-list),
+#board-tasks:has(> #board-plan[data-overview]) > #board-attention { display: none; }
+#board-plan[data-overview] > :is(h2, p) { padding-inline: 9px; }
+#board-plan-overview { justify-content: center; }
+#agent-board[data-plan-overview] :is(#board-context, #board-guidance, #board-sections, #board-new-goal-status) {
+  display: none;
+}
+#agent-board[data-plan-overview] #board-plan[data-overview] > .plan-detail-bar h2 { font-size: 16px; }
+@media (max-width: 400px) {
+  #agent-board[data-plan-overview] .board-heading-row { flex-wrap: wrap; gap: 4px; }
+  #agent-board[data-plan-overview] #back-to-terminals { min-width: 0; }
+}
+
+#board-plan[data-overview] > .plan-detail-bar {
+  position: sticky; inset-block-start: 0; z-index: 1; background: var(--well);
+  grid-template-columns: minmax(0, 1fr) min(88px, 50%);
+  margin: 0; border: 0; padding: 0 0 0 9px;
+}
+#board-destinations:has(#board-plan[data-overview]) { scroll-padding-block-start: 38px; }
+
+
 #agent-board .plan-overview[data-expanded] {
   border: 0; border-radius: 0; background: transparent;
 }

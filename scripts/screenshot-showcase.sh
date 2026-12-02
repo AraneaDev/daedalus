@@ -534,6 +534,10 @@ xdotool key Home
 xdotool key --repeat 6 shift+Right
 capture agent-board-draft-selection 1440x900+0+0
 xdotool key Escape
+settings_control "Workspace plans" activate
+settings_control "No goals yet."
+capture agent-board-plans-empty 1440x900+0+0
+xdotool key Escape
 xdotool key ctrl+shift+g
 xdotool windowsize "$window" "$width" "$height"
 xdotool key ctrl+shift+p

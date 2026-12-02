@@ -3,7 +3,7 @@ use crate::agent_board::{
     Action, Appearance, BOARD_CONTEXT_FONT_SIZE, BOARD_CONTEXT_LINE_HEIGHT,
     BOARD_EXPLANATION_FONT_SIZE, BOARD_EXPLANATION_LINE_HEIGHT, BOARD_TEXT_INSET,
     COMPACT_NAVIGATION_WIDTH, Editor, EditorKind, Field, INBOX_META_LINE_HEIGHT, INBOX_META_SIZE,
-    Item, PlanAction, Tab,
+    Item, PlanAction, PlanView, Tab,
 };
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::renderer::{QuadInstance, approval_style};
@@ -220,6 +220,14 @@ impl TextRenderer {
             Some(Action::Tab(tab)) => self.board_tab_label(spec, tab, theme),
             Some(Action::ParticipantTasks(_)) => self.board_tab_label(spec, Tab::Tasks, theme),
             Some(Action::Lead(_)) => self.board_editor_label(spec, WorkbenchIcon::Check, true),
+            Some(Action::Plan(PlanAction::Open(PlanView::Overview)))
+                if item.label == "Workspace plans" =>
+            {
+                self.board_editor_label(spec, WorkbenchIcon::Board, true);
+            }
+            Some(Action::Plan(PlanAction::Close)) => {
+                self.board_editor_label(spec, WorkbenchIcon::ChevronLeft, true);
+            }
             Some(Action::Focus(_)) if state.agent_board.tab == Tab::Participants => {
                 self.board_editor_label(spec, WorkbenchIcon::Launch, true);
             }

@@ -179,17 +179,13 @@ pub(super) fn compact_rows(panel: &AgentBoard, width: usize) -> Rows {
                 )
             }
         });
-    let summary = summary.unwrap_or_else(|| {
-        if plans.board.is_some() {
-            "Workspace plans".into()
-        } else {
-            plans
-                .error
-                .clone()
-                .unwrap_or_else(|| "Loading workspace plans…".into())
-        }
-    });
-    let mut rows = vec![vec![label(summary, Appearance::Section)]];
+    let mut rows = Vec::new();
+    if let Some(summary) = summary {
+        rows.push(vec![label(summary, Appearance::Section)]);
+    } else if plans.board.is_none() {
+        let status = plans.error.as_deref().unwrap_or("Loading workspace plans…");
+        append_wrapped(&mut rows, status, width);
+    }
     if plans.board.is_some()
         && !plans.write_error
         && let Some(error) = &plans.error
@@ -197,7 +193,7 @@ pub(super) fn compact_rows(panel: &AgentBoard, width: usize) -> Rows {
         append_wrapped(&mut rows, &format!("Goal plans · {error}"), width);
     }
     rows.push(vec![button(
-        "Plans",
+        "Workspace plans",
         Action::Plan(PlanAction::Open(PlanView::Overview)),
     )]);
     rows
@@ -298,6 +294,9 @@ fn overview(list: &mut List, panel: &AgentBoard, board: &agent_plan::Board) {
         );
     }
     let holds = cancelled_writer_holds(board);
+    if board.active.is_none() && board.history.is_empty() && holds.clone().next().is_none() {
+        list.text("No goals yet.", Appearance::Muted);
+    }
     if holds.clone().next().is_some() {
         list.text("Write task recovery", Appearance::Section);
         for hold in holds {

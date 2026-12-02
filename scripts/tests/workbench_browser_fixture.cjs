@@ -9654,6 +9654,69 @@ test("Agent Board uses a dedicated centered shell and a responsive desktop inspe
   assert.deepEqual(errors, []);
 });
 
+test("Agent Board opens Workspace plans and returns to the task list", async (t) => {
+  const { page, state, calls } = await start(t, userWorkspace, undefined, { deviceScaleFactor: 1.5 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.setViewportSize({ width: 320, height: 780 });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const plans = board.getByRole("button", { name: "Workspace plans", exact: true });
+  const filter = board.getByLabel("Participant filter");
+  await plans.focus();
+  await page.keyboard.press("Enter");
+  await board.getByText("No goals yet.", { exact: true }).waitFor();
+  await board.getByRole("heading", { name: "Workspace plans", exact: true }).waitFor();
+  const back = board.getByRole("button", { name: "Back to tasks", exact: true });
+  assert.equal(await back.evaluate((node) => node === document.activeElement), true);
+  assert.equal(await filter.isVisible(), false);
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.setViewportSize({ width: 960, height: 600 });
+    await page.screenshot({ path: join(capture, "browser-agent-board-plans-empty.png") });
+    await page.setViewportSize({ width: 320, height: 780 });
+  }
+
+  state.plans.history = Array.from({ length: 16 }, (_, index) => ({
+    id: "88888888-8888-4888-8888-" + String(index).padStart(12, "0"), lead: "lead", team: [],
+    goal: "Verify rollout " + (index + 1), status: "completed", revision: 1, tasks: [],
+  }));
+  const refresh = board.getByRole("button", { name: "Refresh board", exact: true });
+  await refresh.click();
+  const last = board.getByRole("heading", { name: "Verify rollout 16", exact: true });
+  await last.scrollIntoViewIfNeeded();
+  const viewport = board.locator("#board-destinations");
+  assert(await viewport.evaluate((node) => node.scrollTop > 0));
+  const frame = await viewport.boundingBox();
+  const backBounds = await back.boundingBox();
+  assert(backBounds.y >= frame.y && backBounds.y + backBounds.height <= frame.y + frame.height);
+  await page.keyboard.press("Escape");
+  assert.equal(await back.count(), 0);
+  assert.equal(await plans.evaluate((node) => node === document.activeElement), true);
+  assert(await filter.isVisible());
+  assert(await board.getByRole("button", { name: "Plan history", exact: true }).isVisible());
+
+  state.board.orchestrator = "lead";
+  state.board.participants = [{ name: "lead", pane: fixture.pane, online: true }];
+  state.board.tasks = [{
+    id: "99999999-9999-4999-8999-999999999999", from: "lead", to: "lead",
+    goal: "Review evidence", done_when: "Rollout is verified", artifacts: [], claimed: false,
+  }];
+  let releaseClaim;
+  const claimPending = new Promise((resolve) => { releaseClaim = resolve; });
+  t.after(() => releaseClaim());
+  state.agentAfterRequest = ({ action }) => action === "agent.claim" ? claimPending : undefined;
+  await refresh.click();
+  await board.getByRole("button", { name: "Claim next · lead", exact: true }).click();
+  await poll(() => calls.some(({ request }) => request.action === "agent.claim"));
+  await plans.click();
+  releaseClaim();
+  await board.getByText("Claimed Review evidence.", { exact: true }).waitFor();
+  await page.waitForFunction(() => !document.getElementById("agent-board").hasAttribute("aria-busy"));
+  assert.equal(await back.evaluate((node) => node === document.activeElement), true);
+  assert.equal(await board.getByRole("region", { name: "Task details", exact: true }).isVisible(), false);
+});
+
 test("Agent Board goal drafts show the selection while editing in place", async (t) => {
   const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
   const { page } = await start(t, workspace, (_, state) => {
@@ -9722,6 +9785,17 @@ test("Agent Board goal drafts show the selection while editing in place", async 
   await draft.getByRole("checkbox", { name: "reviewer", exact: true }).scrollIntoViewIfNeeded();
   const mobileBack = await draft.getByRole("button", { name: "Back", exact: true }).boundingBox();
   assert(mobileBack.height >= 44 && mobileBack.y >= 0 && mobileBack.y + mobileBack.height <= 240);
+
+  await page.setViewportSize({ width: 960, height: 600 });
+  await board.getByRole("button", { name: "Workspace plans", exact: true }).click();
+  assert.equal(await goal.inputValue(), "Verify the platform build");
+  const plansBack = board.getByRole("button", { name: "Back to tasks", exact: true });
+  await plansBack.click();
+  assert.equal(await goal.inputValue(), "Verify the platform build");
+  await board.getByRole("button", { name: "Workspace plans", exact: true }).click();
+  await page.keyboard.press("Escape");
+  assert.equal(await draft.isVisible(), false);
+  assert.equal(await plansBack.evaluate((node) => node === document.activeElement), true);
 });
 
 test("Agent Board scrolls the task list independently of its inspector", async (t) => {

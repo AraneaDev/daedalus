@@ -411,6 +411,12 @@ fn reconnect_discards_retired_reads_and_preserves_new_goal_choices() {
     let standalone = board_request(&w, id, Request::Board);
     board_reply(&mut w, id, standalone, Ok(Board::default()));
     assert!(shown(&w, "Workspace plans"));
+    open(&mut w, PlanView::Overview);
+    assert!(shown(&w, "No goals yet."));
+    assert!(rendered_board(&w).items.iter().any(|item| {
+        item.action == Some(Action::Plan(PlanAction::Close)) && item.rect.width <= 88.
+    }));
+    click(&mut w, Action::Plan(PlanAction::Close));
     click(&mut w, Action::Plan(PlanAction::NewGoal));
     let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
     w.app.commit_text("Verify reconnect".into());
