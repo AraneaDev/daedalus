@@ -69,8 +69,8 @@ actions together for reuse.
 
 Set an icon, a `#RRGGBB` accent, density, preferred width, surface, or status presentation.
 The appearance editor shows a local sample as you edit. **Preview widget** evaluates live data.
-A preferred width is measured in logical pixels and can shrink with the bottom bar. The accent
-styles borders and controls.
+A preferred width is measured in logical pixels and can shrink with the bottom bar. **Automatic**
+uses a soft fill, **Flat** leaves the background clear, and **Outline** draws an accent border.
 Status presentation applies to standalone widgets and Status elements. Standalone widgets
 keep the widget name or primary action visible as status changes. Status lights use the theme's
 status colors and keep their text available to assistive technology in light-only mode. In narrow

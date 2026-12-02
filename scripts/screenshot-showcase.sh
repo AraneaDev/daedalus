@@ -154,7 +154,6 @@ name = "Worktree"
 pinned = true
 [widgets.definition.display.appearance]
 accent = "#88B8FF"
-surface = "outline"
 status = "light"
 [[widgets.definition.sources]]
 id = "git"
@@ -189,7 +188,6 @@ pinned = true
 icon = "✓"
 [widgets.definition.display.appearance]
 accent = "#B6A3F7"
-surface = "outline"
 status = "light"
 [[widgets.definition.sources]]
 id = "board"
@@ -244,7 +242,6 @@ name = "Release checklist"
 pinned = true
 [widgets.definition.display.appearance]
 accent = "#F4C27C"
-surface = "outline"
 status = "light"
 [[widgets.definition.sources]]
 id = "checklist"

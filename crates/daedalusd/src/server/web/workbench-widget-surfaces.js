@@ -210,7 +210,6 @@ function createWidgetSurfaces({
     card.dataset.density = appearance.density ?? "standard";
     if (/^#[0-9a-f]{6}$/i.test(appearance.accent ?? "")) {
       card.style.setProperty("--widget-accent", appearance.accent);
-      card.dataset.customAccent = "true";
     }
     if (appearance.width) {
       card.style.setProperty("--widget-width", appearance.width + "px");

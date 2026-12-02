@@ -1860,9 +1860,13 @@ fn styled_footer_renders_a_button_and_a_labeled_led() {
         1.,
         (8., 19.),
     );
-    assert!(quads.iter().any(|quad| quad.rect == [8., 771., 200., 24.]
-        && quad.color == theme.border_focused.with_alpha(0.24).to_array()
-        && quad.style[1] == 1.));
+    let mut button_quads = quads
+        .iter()
+        .filter(|quad| quad.rect == [8., 771., 200., 24.]);
+    assert!(button_quads.clone().any(|quad| quad.color
+        == theme.border_focused.with_alpha(0.035).to_array()
+        && quad.style[1] == 0.));
+    assert!(button_quads.all(|quad| quad.style[1] == 0.));
     assert!(quads.iter().any(|quad| quad.rect == [223., 780., 6., 6.]
         && quad.color == theme.status_ok.to_array()
         && quad.style[0] == 3.));
@@ -2027,7 +2031,10 @@ fn composed_footer_paints_ordered_text_and_a_progress_fill() {
     let action = row.cells[4].bounds;
     assert!(quads.iter().any(|quad| quad.rect
         == [action.x, action.y + 2., action.width, action.height - 4.]
-        && quad.color == theme.border_focused.with_alpha(0.40).to_array()
+        && quad.color == theme.border_focused.with_alpha(0.035).to_array()
+        && quad.style[1] == 0.));
+    assert!(!quads.iter().any(|quad| quad.rect
+        == [action.x, action.y + 2., action.width, action.height - 4.]
         && quad.style[1] > 0.));
     let counter = row.cells[2].bounds;
     assert!(quads.iter().any(|quad| quad.rect
@@ -2361,12 +2368,23 @@ fn widget_appearance_styles_footer_controls_and_preserves_status_meaning() {
     );
     let button = row.cells[2].bounds;
     let button_surface = Rect::new(button.x, button.y + 2., button.width, button.height - 4.);
-    for (bounds, opacity) in [(build, 1.), (button_surface, 0.40)] {
-        assert!(quads.iter().any(|quad| quad.rect
-            == [bounds.x, bounds.y, bounds.width, bounds.height]
-            && quad.color == Rgba(accent).with_alpha(opacity).to_array()
-            && quad.style[1] > 0.));
-    }
+    assert!(quads.iter().any(
+        |quad| quad.rect == [build.x, build.y, build.width, build.height]
+            && quad.color == accent
+            && quad.style[1] > 0.
+    ));
+    assert!(
+        quads
+            .iter()
+            .filter(|quad| quad.rect
+                == [
+                    button_surface.x,
+                    button_surface.y,
+                    button_surface.width,
+                    button_surface.height
+                ])
+            .all(|quad| quad.style[1] == 0.)
+    );
     assert_eq!(
         quads
             .iter()

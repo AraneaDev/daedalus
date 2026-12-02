@@ -1,4 +1,4 @@
-use super::{AppState, Rgba, Theme, push_control, quads::QuadInstance};
+use super::{AppState, Rgba, Theme, quads::QuadInstance};
 use crate::layout::Rect;
 use crate::layout::footer::{
     STATUS_DOT_SIZE_LOGICAL, WidgetFooterCellKind, WidgetFooterRow, widget_text_inset,
@@ -139,14 +139,10 @@ impl<'a> FooterWidget<'a> {
         let (fill, edge) = match surface {
             WidgetSurface::Flat => (None, None),
             WidgetSurface::Outline => (None, Some(accent)),
-            WidgetSurface::Automatic if self.style() == WidgetStyle::Button => (
-                Some(accent.with_alpha(0.035)),
-                Some(accent.with_alpha(if custom_accent.is_some() { 0.30 } else { 0.24 })),
-            ),
-            WidgetSurface::Automatic => (
-                Some(theme.text_primary.with_alpha(0.012)),
-                custom_accent.map(|accent| accent.with_alpha(0.20)),
-            ),
+            WidgetSurface::Automatic if self.style() == WidgetStyle::Button => {
+                (Some(accent.with_alpha(0.035)), None)
+            }
+            WidgetSurface::Automatic => (Some(theme.text_primary.with_alpha(0.012)), None),
         };
         if let Some(fill) = fill {
             quads.push(QuadInstance::new(bounds, fill).rounded(radius, 0., 0.));
@@ -194,13 +190,8 @@ fn paint_cells(
             bounds.height - 4. * scale,
         );
         match cell.kind {
-            WidgetFooterCellKind::Button => push_control(
-                quads,
-                control,
-                accent.with_alpha(0.035),
-                accent.with_alpha(0.40),
-                scale,
-                4. * scale,
+            WidgetFooterCellKind::Button => quads.push(
+                QuadInstance::new(control, accent.with_alpha(0.035)).rounded(4. * scale, 0., 0.),
             ),
             WidgetFooterCellKind::Counter => quads.push(
                 QuadInstance::new(control, theme.text_primary.with_alpha(0.012)).rounded(

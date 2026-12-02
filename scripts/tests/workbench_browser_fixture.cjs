@@ -4083,6 +4083,8 @@ test("custom widget strip and preview honor appearance and keep configured actio
   assert(await checksCard.evaluate((node) => node.offsetWidth >= 364));
   assert(await checksCard.getByRole("button", { name: "Run tests" }).evaluate((node) => node.offsetWidth >= 46));
   assert.equal(await checksCard.evaluate((node) => getComputedStyle(node).outlineWidth), "1px");
+  assert.equal(await checksCard.getByRole("button", { name: "Run tests" }).evaluate((node) =>
+    getComputedStyle(node, "::before").borderTopWidth), "0px");
   assert.equal(await checksCard.evaluate((node) => node.style.getPropertyValue("--widget-accent")), "#B6A3F7");
   assert.deepEqual(await checksCard.locator(":scope > *").evaluateAll((nodes) =>
     nodes.filter((node) => !node.hidden && !node.classList.contains("sr-only")).map((node) => node.textContent.trim())),
@@ -4100,6 +4102,7 @@ test("custom widget strip and preview honor appearance and keep configured actio
   assert(await logs.getByRole("button").evaluate((node) => node.parentElement.dataset.layout === "standalone" &&
     node.offsetWidth === node.parentElement.clientWidth && node.offsetHeight === 24 &&
     getComputedStyle(node).borderTopWidth === "0px"));
+  assert.equal(await logs.evaluate((node) => getComputedStyle(node).outlineStyle), "none");
   assert.equal(await logs.getByRole("button").textContent(), "Open logs");
   assert.equal(await logs.getByText("Status · Open logs").count(), 0);
   assert.equal(await strip.getByText("Error · Needs review").count(), 1);
