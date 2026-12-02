@@ -896,6 +896,17 @@ impl TextRenderer {
                 {
                     self.chrome_items.push(item);
                 }
+            } else if badge.kind == BadgeKind::FailedRun {
+                self.sidebar_glyph(
+                    WorkbenchIcon::ChevronRight,
+                    badge.rect,
+                    badge.rect.x + 3. * s,
+                    badge.color,
+                );
+                let mut spec = sidebar_badge_line(badge, s);
+                spec.left = badge.rect.x + 20. * s;
+                spec.max_w = (badge.rect.right() - spec.left - 3. * s).max(0.);
+                self.push_chrome_line(spec);
             } else {
                 self.push_chrome_button(sidebar_badge_line(badge, s));
             }
@@ -1570,7 +1581,7 @@ mod tests {
             let card = &cards.cards[0];
             let badge = &card.badges[0];
             assert_eq!(badge.kind, BadgeKind::FailedRun);
-            assert_eq!(badge.label, "Failed →");
+            assert_eq!(badge.label, "Failed");
             assert_eq!(badge.color, theme.status_err);
             assert!(!badge.bold);
             assert_eq!(sidebar_badge_line(badge, scale).font_size_logical, 11.);

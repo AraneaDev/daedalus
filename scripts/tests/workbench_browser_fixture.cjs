@@ -8454,7 +8454,8 @@ test("the rail exposes Sharing and reports detected tools and manifest statuses"
   const rail = page.getByRole("navigation", { name: "Workspaces" });
   const sharing = rail.getByRole("button", { name: "Sharing", exact: true });
   assert.equal(await sharing.getAttribute("data-icon"), "sharing");
-  assert.equal((await rail.getByRole("button", { name: "New workspace" }).boundingBox()).height, 24);
+  assert.equal((await rail.getByRole("button", { name: "New workspace" }).boundingBox()).height, 29);
+  assert.equal((await sharing.boundingBox()).height, 29);
   assert.equal((await sharing.boundingBox()).y, (await rail.getByRole("button", { name: "New Git worktree" }).boundingBox()).y);
   assert((await sharing.boundingBox()).y < (await rail.getByRole("heading", { name: "Workspace services" }).boundingBox()).y);
   const details = rail.getByText("Workspace details", { exact: true });
@@ -8465,7 +8466,8 @@ test("the rail exposes Sharing and reports detected tools and manifest statuses"
   assert(await workspaceInfo.getByText("OK · build · Passed · 12 tests", { exact: true }).isVisible());
   assert(await workspaceInfo.getByText("lint · No report", { exact: true }).isVisible());
   await page.setViewportSize({ width: 320, height: 720 });
-  assert((await sharing.boundingBox()).height >= 44);
+  const shareTarget = await sharing.boundingBox();
+  assert(shareTarget.width >= 44 && shareTarget.height >= 44);
   assert((await details.boundingBox()).height >= 44);
   await sharing.press("Enter");
   await page.getByRole("heading", { name: "Workspace sharing", exact: true }).waitFor();
@@ -8496,15 +8498,25 @@ test("workspace chrome offers branch context, a collapsible rail and local Focus
     });
     return [header.height, layout.top, branch.top === name.top, buttonSizes];
   });
-  assert.deepEqual(chrome, [40, 40, true, [[32, 30], [32, 30], [120, 30], [32, 30], [32, 30]]]);
+  assert.deepEqual(chrome, [40, 40, true, [[32, 29], [32, 29], [120, 29], [32, 29], [32, 29]]]);
   const railFrame = rail.locator("..");
   assert.equal((await railFrame.boundingBox()).width, 240);
   const focusRail = await railFrame.boundingBox();
   assert.equal((await page.locator(".rail-header").boundingBox()).height, 32);
   assert.equal((await toggle.locator("span").boundingBox()).x - focusRail.x, 26);
   assert.equal(await toggle.getAttribute("title"), "Workspaces");
-  for (const name of ["Add terminal", "Sharing", "Activity", "Refresh"]) {
-    assert(await rail.getByRole("button", { name, exact: true }).isVisible());
+  for (const [name, icon] of [["Add terminal", "add"], ["Sharing", "sharing"], ["Activity", "activity"], ["Refresh", "refresh"]]) {
+    const control = rail.getByRole("button", { name, exact: true });
+    assert.equal((await control.boundingBox()).height, 29);
+    assert(await control.evaluate((node, icon) =>
+      getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/" + icon + ".svg"), icon));
+  }
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.setViewportSize({ width: 900, height: 720 });
+    await page.screenshot({ path: join(capture, "browser-workspace-chrome.png") });
+    await page.setViewportSize({ width: 1440, height: 900 });
   }
   await rail.getByText("Workspace details", { exact: true }).click();
   assert(await rail.getByText("Folder · /fixture/project", { exact: true }).isVisible());

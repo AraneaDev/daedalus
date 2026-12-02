@@ -5,7 +5,9 @@ use super::{
     sidebar_branch_badge_rect, sidebar_docker_pill_rect, sidebar_external_badge_rect,
     status_dot_color, workspace_branch_badge,
 };
-use crate::layout::{Rect, SIDEBAR_ROW_LOGICAL_HEIGHT, sidebar_failed_run_rect};
+use crate::layout::{
+    Rect, SIDEBAR_ROW_LOGICAL_HEIGHT, sidebar_failed_run_rect, sidebar_workspace_close_rect,
+};
 use crate::sidebar_content::{
     SidebarContent, SidebarRow, WORKSPACE_LOCATION_HEIGHT, WORKSPACE_PUBLISHER_BADGE_HEIGHT,
     WorkspaceLocation, workspace_card_height, workspace_publisher_statuses, workspace_rail_status,
@@ -193,7 +195,7 @@ impl Card {
         } else {
             state
                 .sidebar_failed_runner(ws)
-                .map(|_| (BadgeKind::FailedRun, "Failed →", theme.status_err))
+                .map(|_| (BadgeKind::FailedRun, "Failed", theme.status_err))
         };
         if let Some((kind, label, color)) = runner_badge {
             let bounds = sidebar_failed_run_rect(rect, s);
@@ -211,7 +213,12 @@ impl Card {
             return card;
         }
         if let Some((label, _)) = workspace_branch_badge(ws) {
-            let rect = sidebar_branch_badge_rect(card.rect, s);
+            let mut rect = sidebar_branch_badge_rect(card.rect, s);
+            let first_action = card.badges.first().map_or_else(
+                || sidebar_workspace_close_rect(card.rect, s),
+                |badge| badge.rect,
+            );
+            rect.width = rect.width.min((first_action.x - rect.x - 4. * s).max(0.));
             let columns = (rect.width / (6.6 * s)) as usize;
             let label = super::text::truncate_left_with_ellipsis(&label, columns);
             card.badges.push(Badge {
