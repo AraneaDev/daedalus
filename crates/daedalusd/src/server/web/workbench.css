@@ -2323,6 +2323,8 @@ body:has(#agent-board:not([hidden])) > .layout > main {
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
   align-items: center; gap: 4px; min-height: 29px; padding-inline-start: 9px;
 }
+#board-context:has(> #board-lead:empty):not(:has(#reload-board)) { display: none; }
+#board-context > :is(#board-lead, #board-approval):empty { display: none; }
 #board-lead { font-size: 14px; }
 #board-approval, .board-meta { color: var(--muted); }
 #board-header-actions { gap: 4px; justify-content: flex-end; }
@@ -2342,6 +2344,9 @@ body:has(#agent-board:not([hidden])) > .layout > main {
   inset-block-start: calc(100% + var(--space-1)); inset-inline-start: 0;
   padding: var(--space-1) var(--space-2); white-space: nowrap; pointer-events: none;
   color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+}
+#refresh-participants:focus-visible > .board-refresh-tooltip {
+  inset-block-start: 50%; inset-inline-start: calc(100% + var(--space-1)); transform: translateY(-50%);
 }
 @media (min-width: 631px) {
   #board-heading:has(+ #reload-board) { flex: 0 1 auto; }

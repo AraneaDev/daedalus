@@ -304,18 +304,19 @@ fn chrome_tooltip(
     }
     use crate::agent_board::Action as BoardAction;
     let refresh = [
-        (BoardAction::CheckBoard, "Refresh board"),
+        (BoardAction::CheckBoard, "Refresh board", false),
         (
             BoardAction::Request(daedalus_proto::agent_bus::Request::List),
             "Refresh participants",
+            true,
         ),
     ]
     .into_iter()
-    .find(|(action, _)| {
+    .find(|(action, _, _)| {
         state.agent_board.hovered_action.as_ref() == Some(action)
             || state.agent_board.focused.as_ref() == Some(action)
     });
-    let (label, button, header) = if let Some(tool) = state.hovered_terminal_tool {
+    let (label, button, header, inline) = if let Some(tool) = state.hovered_terminal_tool {
         let (_, button) = layout
             .terminal_tools
             .iter()
@@ -324,6 +325,7 @@ fn chrome_tooltip(
             tool.label(),
             *button,
             layout.pane(state.focused_role)?.header,
+            false,
         )
     } else if state.hovered_sidebar_sharing {
         let (_, button) = layout.sidebar_sharing?;
@@ -332,8 +334,9 @@ fn chrome_tooltip(
             "Sharing",
             button,
             Rect::new(sidebar.x, button.y, sidebar.width, button.height),
+            false,
         )
-    } else if let Some((action, label)) = refresh {
+    } else if let Some((action, label, inline)) = refresh {
         let board = layout.agent_board.as_ref()?;
         let button = board
             .items
@@ -344,6 +347,7 @@ fn chrome_tooltip(
             label,
             button,
             Rect::new(board.bounds.x, button.y, board.bounds.width, button.height),
+            inline,
         )
     } else {
         let control = state.hovered_workspace_control?;
@@ -352,11 +356,23 @@ fn chrome_tooltip(
         if control == crate::layout::WorkspaceControl::AgentBoard && toolbar.board_labeled {
             return None;
         }
-        (control.label(state), toolbar.rect(control), header)
+        (control.label(state), toolbar.rect(control), header, false)
     };
     let preferred_width = (label.len() as f32 * 7. + 20.) * scale;
     let width = preferred_width.min(header.width);
     let height = if width < preferred_width { 44. } else { 25. } * scale;
+    let after_button = button.right() + 4. * scale;
+    if inline && after_button + width <= header.right() {
+        return Some((
+            label,
+            Rect::new(
+                after_button,
+                button.y + (button.height - height) / 2.,
+                width,
+                height,
+            ),
+        ));
+    }
     let left = (button.x + (button.width - width) / 2.).clamp(header.x, header.right() - width);
     Some((
         label,

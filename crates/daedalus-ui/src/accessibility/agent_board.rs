@@ -192,10 +192,18 @@ pub(super) fn append(
                 child.set_description(format!("To {recipient}"));
             }
             if let Some(action) = &item.action {
-                if *action == Action::CheckBoard
-                    && (!state.agent_board.can_refresh_board()
-                        || state.connection != ConnectionState::Connected)
-                {
+                let disabled = match action {
+                    Action::CheckBoard => {
+                        !state.agent_board.can_refresh_board()
+                            || state.connection != ConnectionState::Connected
+                    }
+                    Action::Request(Request::List) => {
+                        state.agent_board.participant_refresh_pending()
+                            || state.connection != ConnectionState::Connected
+                    }
+                    _ => false,
+                };
+                if disabled {
                     child.set_disabled();
                 } else {
                     child.add_action(AccessAction::Click);

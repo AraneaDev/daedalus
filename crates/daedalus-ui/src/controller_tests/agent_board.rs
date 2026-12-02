@@ -750,7 +750,14 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
         panic!("refreshing participants did not list the board");
     };
     assert_eq!(workspace_id, id);
-    w.app.receive_agent_board(id, ticket, Ok(board.clone()));
+    w.app.receive_agent_detail(
+        id,
+        ticket,
+        Reply::Members {
+            orchestrator: board.orchestrator.clone(),
+            participants: board.participants.clone(),
+        },
+    );
 
     click(&mut w.app, "Tasks · 1");
     let panel = &w.app.state.agent_board;
@@ -1051,6 +1058,83 @@ fn board_refresh_feedback_updates_one_live_region_without_moving_focus() {
         1.,
     );
     assert!(short.list_scroll.unwrap().viewport.height > 0.);
+}
+
+#[test]
+fn desktop_roster_refresh_works_without_a_board_snapshot() {
+    use daedalus_proto::agent_bus::{Participant, Reply};
+    use daedalus_ui::agent_board::Tab;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Unavailable board");
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.state.agent_board.supported = true;
+    w.app.open_agent_board();
+    w.app.poll_agent_board(Instant::now());
+    let read = board_request(&w, id, Request::Board);
+    board_reply(&mut w, id, read, Err("Board unavailable".into()));
+    assert!(
+        rendered_board(&w)
+            .items
+            .iter()
+            .any(|item| item.action == Some(Action::Tab(Tab::Participants)))
+    );
+    w.app.activate_agent_board(Action::Tab(Tab::Participants));
+    let refresh = Action::Request(Request::List);
+    assert!(
+        rendered_board(&w)
+            .items
+            .iter()
+            .any(|item| item.action.as_ref() == Some(&refresh))
+    );
+    w.app.focus_agent_board(refresh.clone());
+    w.app.activate_agent_board(refresh.clone());
+    let roster = board_request(&w, id, Request::List);
+    w.app.activate_agent_board(refresh.clone());
+    assert!(w.idle());
+    board_reply(&mut w, id, roster, Err("Roster unavailable".into()));
+    let shown = |w: &Workbench, label| {
+        rendered_board(w)
+            .items
+            .iter()
+            .any(|item| item.label == label)
+    };
+    assert!(shown(
+        &w,
+        "Could not refresh participants. Roster unavailable"
+    ));
+    w.app.activate_agent_board(refresh.clone());
+    let retry = board_request(&w, id, Request::List);
+    board_detail(
+        &mut w,
+        id,
+        retry,
+        Reply::Members {
+            orchestrator: Some("lead".into()),
+            participants: vec![Participant {
+                name: "lead".into(),
+                pane,
+                online: true,
+            }],
+        },
+    );
+    let board = &w.app.state.agent_board;
+    assert!(board.pending.is_none());
+    assert!(board.snapshot.is_none());
+    assert_eq!(board.focused, Some(refresh));
+    assert!(shown(&w, "Participants refreshed."));
+    assert!(shown(&w, "Board unavailable"));
+    assert!(shown(&w, "lead · Online · Orchestrator"));
+    assert!(!shown(&w, "Direct dispatch"));
+    assert!(!shown(&w, "Open inbox"));
+    assert!(w.idle(), "the roster read must not start another fetch");
+    w.app.activate_agent_board(Action::CheckBoard);
+    let restored = board_request(&w, id, Request::Board);
+    board_reply(&mut w, id, restored, Ok(Board::default()));
+    assert!(shown(&w, "Direct dispatch"));
+    assert!(!shown(&w, "Board unavailable"));
 }
 
 #[test]

@@ -76,6 +76,7 @@ function showAgentBoard(focus = true) {
   renderDispatchEntry(view);
   for (const id of ["join-agent", "send-agent-message", "refresh-inbox"]) byId(id).disabled = true;
   byId("send-agent-message").hidden = true;
+  byId("agent-join-form").hidden = true;
   byId("reload-board").removeAttribute("aria-disabled");
   byId("refresh-participants").removeAttribute("aria-disabled");
   participantsStatus("");
@@ -852,6 +853,7 @@ function renderParticipantCards(view, { participants, orchestrator }) {
 }
 function renderMembers(view) {
   const { participants } = view.state;
+  byId("agent-join-form").hidden = false;
   renderApprovalPolicy(view);
   renderParticipantCards(view, view.state);
   renderJoinPicker(view);
@@ -892,6 +894,7 @@ function participantRemovalBlocker(view, name) {
 const boardPolicyOptions = [...document.querySelectorAll("[data-board-policy]")];
 function renderApprovalPolicy(view) {
   const current = view.state?.mode;
+  byId("board-policy").hidden = !current;
   if (view.policyDraft?.mode === current) view.policyDraft = null;
   const draft = view.policyDraft;
   const save = byId("save-approval-mode");

@@ -10876,7 +10876,8 @@ test("Agent Board manual refresh preserves focus and coalesces repeated activati
 });
 
 test("Agent Board refreshes Participants independently when the board read fails", async (t) => {
-  const { page, state, calls } = await start(t);
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, state, calls } = await start(t, workspace, undefined, { deviceScaleFactor: 1.5 });
   let release;
   const held = new Promise((resolve) => { release = resolve; });
   t.after(release);
@@ -10885,7 +10886,10 @@ test("Agent Board refreshes Participants independently when the board read fails
     if (action === "agent.list") return held;
   };
   state.board.orchestrator = "lead";
-  state.board.participants = [{ name: "lead", pane: fixture.pane, online: true }];
+  state.board.participants = [
+    { name: "lead", pane: fixture.pane, online: true },
+    { name: "reviewer", pane: secondPane, online: true },
+  ];
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   const boardFailure = board.getByText("Fixture board unavailable", { exact: true });
@@ -10916,16 +10920,30 @@ test("Agent Board refreshes Participants independently when the board read fails
   await refresh.press("Enter");
   await status.getByText("Participants refreshed.", { exact: true }).waitFor();
   await participants.getByRole("heading", { name: "lead", exact: true }).waitFor();
+  await participants.getByRole("heading", { name: "reviewer", exact: true }).waitFor();
   await participants.getByText("Online · Orchestrator", { exact: true }).waitFor();
   assert(await boardFailure.isVisible());
+  assert.equal(await participants.getByRole("group", { name: "Approval policy", exact: true }).count(), 0);
+  assert.equal(await participants.getByRole("button", { name: "Register participant", exact: true }).count(), 0);
   assert(await refresh.evaluate((button) => button === document.activeElement));
   assert.deepEqual(actions("agent.list"), [
     { action: "agent.list", workspace_id: fixture.workspace },
     { action: "agent.list", workspace_id: fixture.workspace },
   ]);
   assert.equal(actions("agent.board").length, boardReads);
+  const tooltip = await refresh.locator(".board-refresh-tooltip").boundingBox();
+  assert(tooltip.y + tooltip.height <= (await status.boundingBox()).y);
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
-  if (capture) await board.screenshot({ path: join(capture, "browser-agent-board-participants-refresh.png") });
+  if (capture) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: join(capture, "browser-agent-board-participants-refresh.png") });
+  }
+  state.agentBeforeRequest = undefined;
+  await board.getByRole("button", { name: "Refresh board", exact: true }).click();
+  await participants.getByRole("group", { name: "Approval policy", exact: true }).waitFor();
+  await participants.getByRole("button", { name: "Register participant", exact: true }).waitFor();
+  await boardFailure.waitFor({ state: "hidden" });
 });
 
 test("Agent Board Activity distinguishes loading, failure, and an empty result", async (t) => {

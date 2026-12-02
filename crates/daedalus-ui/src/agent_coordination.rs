@@ -3,7 +3,8 @@ use daedalus_proto::WorkspaceId;
 use daedalus_proto::agent_bus::{Board, Event, EventPage, Outcome, Reply, Request};
 use daedalus_ui::agent_board::plans::back_action;
 use daedalus_ui::agent_board::{
-    self, Action, BoardLayout, Details, Editor, EditorKind, Field, PlanAction, Tab,
+    self, Action, BoardLayout, Details, Editor, EditorKind, Field, ParticipantRoster, PlanAction,
+    Tab,
 };
 use daedalus_ui::bridge::{AgentBoardCheck, UiCommand};
 use daedalus_ui::input::SearchMove;
@@ -173,6 +174,9 @@ impl DaedalusApp {
         {
             return;
         }
+        if request == Request::List && panel.participant_refresh_pending() {
+            return;
+        }
         if panel.pending.is_some() {
             if request != Request::Board {
                 if panel.deferred.is_none() {
@@ -263,6 +267,27 @@ impl DaedalusApp {
             return;
         }
         match reply {
+            Reply::Members {
+                participants,
+                orchestrator,
+            } if panel.active_request == Some(Request::List) => {
+                let snapshot = match panel.snapshot.clone() {
+                    Some(mut board) => {
+                        board.participants = participants;
+                        board.orchestrator = orchestrator;
+                        Some(board)
+                    }
+                    None => {
+                        panel.participant_roster = Some(ParticipantRoster {
+                            participants,
+                            orchestrator,
+                        });
+                        None
+                    }
+                };
+                self.complete_agent_board(workspace, ticket, Ok(snapshot));
+                return;
+            }
             Reply::Inbox { tasks, messages } => {
                 if let Some(Request::Inbox { name, .. }) = &panel.active_request
                     && panel.inbox_member.as_ref() == Some(name)
@@ -314,6 +339,15 @@ impl DaedalusApp {
         ticket: Uuid,
         result: Result<Board, String>,
     ) {
+        self.complete_agent_board(workspace, ticket, result.map(Some));
+    }
+
+    fn complete_agent_board(
+        &mut self,
+        workspace: WorkspaceId,
+        ticket: Uuid,
+        result: Result<Option<Board>, String>,
+    ) {
         let visible = agent_board::is_visible(&self.state);
         let panel = &mut self.state.agent_board;
         if panel.workspace != Some(workspace)
@@ -325,6 +359,8 @@ impl DaedalusApp {
         }
         panel.pending = None;
         let active = panel.active_request.take();
+        let listing = active == Some(Request::List);
+        let listing_succeeded = listing && result.is_ok();
         // A timeline reply arrives before its accompanying board snapshot.
         let timeline_missing = matches!(active, Some(Request::Timeline { .. }))
             && std::mem::take(&mut panel.timeline_loading);
@@ -339,12 +375,13 @@ impl DaedalusApp {
         let queued_policy =
             panel.approval_draft.is_some() && matches!(next, Some(Request::SetApprovalMode { .. }));
         let mut removed_inbox = None;
-        let roster_ready = result.is_ok();
+        let roster_ready = matches!(&result, Ok(Some(_)));
         let failed_refresh = confirmed && result.is_err();
         let succeeded =
             confirmed || result.is_ok() && active.as_ref().is_some_and(agent_board::is_write);
         match result {
-            Ok(board) => {
+            Ok(Some(board)) => {
+                panel.participant_roster = None;
                 if panel
                     .approval_draft
                     .is_some_and(|draft| draft.mode == board.mode)
@@ -462,10 +499,15 @@ impl DaedalusApp {
                         panel.activity_refresh_pending = true;
                     }
                 }
-                if checked || !panel.needs_review {
+                if !listing && (checked || !panel.needs_review) {
                     panel.error = None;
                     panel.needs_review = false;
                 }
+            }
+            Ok(None) => {}
+            Err(error) if listing => {
+                panel.participant_notice =
+                    Some((format!("Could not refresh participants. {error}"), true));
             }
             Err(error) if timeline_missing => {
                 panel.timeline_error = Some(error);
@@ -490,6 +532,9 @@ impl DaedalusApp {
                 panel.needs_review |=
                     confirmed || active.as_ref().is_some_and(agent_board::is_write);
             }
+        }
+        if listing_succeeded {
+            panel.participant_notice = Some(("Participants refreshed.".into(), false));
         }
         if succeeded {
             if !failed_refresh {

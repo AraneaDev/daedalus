@@ -980,6 +980,9 @@ def exercise_agent_board(ui, cli):
     ui.wait_control("Proposal rejected", prefix=True)
     ui.click_control("Participants")
     ui.click_control("Direct dispatch")
+    ui.wait_control("Save approval mode")
+    assert agent("board")["mode"] == "require_approval"
+    ui.click_control("Save approval mode")
     until("direct dispatch mode", lambda: agent("board")["mode"] == "auto_start")
     ui.click_control("Tasks")
     cancelled = dispatch("Dispatch task", "review cancelled work")
@@ -1005,6 +1008,7 @@ def exercise_agent_board(ui, cli):
     ui.wait_control("check the release notes")
     ui.click_control("Participants")
     ui.click_control("Refresh participants")
+    ui.wait_control("Participants refreshed.")
     ui.click_control("Leave participant", index=participants.index(worker))
     until(
         "participant left the board", lambda: len(agent("board")["participants"]) == 1

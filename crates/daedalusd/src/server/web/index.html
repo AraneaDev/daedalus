@@ -229,7 +229,7 @@
               <div id="board-task-list"></div>
             </section>
             <section id="board-participants" aria-label="Participants" hidden>
-              <div class="board-policy" role="group" aria-labelledby="board-policy-heading">
+              <div id="board-policy" class="board-policy" role="group" aria-labelledby="board-policy-heading" hidden>
                 <h2 id="board-policy-heading">Approval policy</h2>
                 <div class="board-policy-choices">
                   <button type="button" data-board-policy="require_approval" aria-pressed="false" disabled>Require approval</button>
@@ -243,7 +243,7 @@
               </button>
               <p id="participants-status" class="board-meta" role="status" aria-live="polite"></p>
               <div id="board-agent-list"></div>
-              <form id="agent-join-form" data-agent-action="agent.join">
+              <form id="agent-join-form" data-agent-action="agent.join" hidden>
                 <h2 class="dialog-icon" data-icon="add">Register participant</h2>
                 <p id="join-agent-hint"></p>
                 <label for="join-agent-name">Participant name</label>

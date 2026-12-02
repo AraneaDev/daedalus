@@ -1,5 +1,7 @@
 use crate::{layout::Rect, state::AppState};
-use daedalus_proto::agent_bus::{ApprovalMode, Board, Event, EventKind, Outcome, Request, Task};
+use daedalus_proto::agent_bus::{
+    ApprovalMode, Board, Event, EventKind, Outcome, Participant, Request, Task,
+};
 use daedalus_proto::{PaneId, PaneRole, WorkspaceId};
 use glyphon::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping};
 use std::cell::RefCell;
@@ -140,6 +142,12 @@ pub struct ApprovalDraft {
     pub reviewed: ApprovalMode,
 }
 
+#[derive(Debug)]
+pub struct ParticipantRoster {
+    pub orchestrator: Option<String>,
+    pub participants: Vec<Participant>,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct WorkspaceScope(Arc<AtomicBool>);
 
@@ -169,6 +177,8 @@ pub struct AgentBoard {
     pub hovered_action: Option<Action>,
     pub attention_return: Option<AttentionTarget>,
     pub snapshot: Option<Board>,
+    pub participant_roster: Option<ParticipantRoster>,
+    pub participant_notice: Option<(String, bool)>,
     pub approval_draft: Option<ApprovalDraft>,
     pub pending: Option<Uuid>,
     pub deferred: Option<Request>,
@@ -204,6 +214,10 @@ pub struct AgentBoard {
 }
 
 impl AgentBoard {
+    pub fn participant_refresh_pending(&self) -> bool {
+        self.active_request == Some(Request::List) || self.deferred == Some(Request::List)
+    }
+
     pub fn discard_approval_draft(&mut self) {
         if self.approval_draft.take().is_some()
             && matches!(self.deferred, Some(Request::SetApprovalMode { .. }))
@@ -800,6 +814,60 @@ pub fn pane_name(state: &AppState, pane: PaneId) -> String {
 
 const PARTICIPANT_ACTION_SPAN: f32 = 152.;
 
+fn navigation_row(tab: Tab) -> Vec<Cell> {
+    [
+        (Tab::Tasks, "Tasks"),
+        (Tab::Participants, "Participants"),
+        (Tab::Inbox, "Inbox"),
+        (Tab::Activity, "Activity"),
+    ]
+    .into_iter()
+    .map(|(destination, text)| {
+        control(
+            text,
+            Action::Tab(destination),
+            if tab == destination {
+                Appearance::Selected
+            } else {
+                Appearance::Button
+            },
+        )
+    })
+    .collect()
+}
+
+fn participant_refresh_rows(panel: &AgentBoard) -> Rows {
+    let mut rows = vec![vec![button(
+        "Refresh participants",
+        Action::Request(Request::List),
+    )]];
+    let feedback = if panel.participant_refresh_pending() {
+        Some(("Refreshing participants…", false))
+    } else {
+        panel
+            .participant_notice
+            .as_ref()
+            .map(|(text, failed)| (text.as_str(), *failed))
+    };
+    if let Some((text, failed)) = feedback {
+        rows.push(vec![label(text, Appearance::ActivityStatus { failed })]);
+    }
+    rows
+}
+
+fn participant_heading(member: &Participant, orchestrator: Option<&str>) -> Vec<Cell> {
+    let presence = if member.online { "Online" } else { "Offline" };
+    let role = if orchestrator == Some(member.name.as_str()) {
+        " · Orchestrator"
+    } else {
+        ""
+    };
+    vec![label(
+        format!("{} · {presence}{role}", member.name),
+        Appearance::Section,
+    )]
+}
+
 fn participants_rows(state: &AppState, board: &Board, columns: usize) -> Rows {
     let draft = state.agent_board.approval_draft;
     let mut rows = vec![
@@ -824,10 +892,7 @@ fn participants_rows(state: &AppState, board: &Board, columns: usize) -> Rows {
     if draft.is_some() {
         rows.push(vec![button("Save approval mode", Action::SaveMode)]);
     }
-    rows.push(vec![button(
-        "Refresh participants",
-        Action::Request(Request::List),
-    )]);
+    rows.extend(participant_refresh_rows(&state.agent_board));
     for pane in eligible_panes(state, board, None) {
         rows.push(vec![
             label(pane_name(state, pane), Appearance::Section),
@@ -841,14 +906,7 @@ fn participants_rows(state: &AppState, board: &Board, columns: usize) -> Rows {
         )]);
     }
     for member in &board.participants {
-        rows.push(vec![label(
-            format!(
-                "{} · {}",
-                member.name,
-                if member.online { "Online" } else { "Offline" }
-            ),
-            Appearance::Section,
-        )]);
+        rows.push(participant_heading(member, board.orchestrator.as_deref()));
         let assignments = board
             .tasks
             .iter()
@@ -2337,25 +2395,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                 Appearance::Primary,
             ));
         }
-        let navigation = [
-            (Tab::Tasks, "Tasks"),
-            (Tab::Participants, "Participants"),
-            (Tab::Inbox, "Inbox"),
-            (Tab::Activity, "Activity"),
-        ]
-        .into_iter()
-        .map(|(tab, text)| {
-            control(
-                text,
-                Action::Tab(tab),
-                if panel.tab == tab {
-                    Appearance::Selected
-                } else {
-                    Appearance::Button
-                },
-            )
-        })
-        .collect();
+        let navigation = navigation_row(panel.tab);
         let mut guidance = (!lead_online
             && panel.tab != Tab::Participants
             && panel.editor.is_none()
@@ -2568,6 +2608,37 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                         header_y,
                     ));
                 }
+            }
+        }
+    } else if current && panel.supported && goal_editor.is_none() {
+        if capacity.saturating_sub(top) >= 3 {
+            push(
+                navigation_row(panel.tab),
+                row_y(top),
+                row_height,
+                x,
+                w,
+                None,
+            );
+            top += 1;
+        } else {
+            rows.push(navigation_row(panel.tab));
+        }
+        if panel.tab == Tab::Participants {
+            rows.extend(participant_refresh_rows(panel));
+            if let Some(roster) = &panel.participant_roster {
+                if roster.participants.is_empty() {
+                    rows.push(vec![label(
+                        "No participants are registered.",
+                        Appearance::Muted,
+                    )]);
+                }
+                rows.extend(
+                    roster
+                        .participants
+                        .iter()
+                        .map(|member| participant_heading(member, roster.orchestrator.as_deref())),
+                );
             }
         }
     }
