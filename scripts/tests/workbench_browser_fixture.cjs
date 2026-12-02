@@ -4044,7 +4044,7 @@ test("custom widget strip and preview honor appearance and keep configured actio
     icon: "✓", appearance: { accent: "#B6A3F7", surface: "outline", density: "compact", width: 364, status: "light_and_text" },
     elements: [{ kind: "label", text: "Checks" }, status, counter, button],
   });
-  const values = { build: { passed: 3, verified: 7 } };
+  const values = { build: { passed: "3", verified: "7.5", pending: "0x10" } };
   const results = [
     { id: "checks", result: { label: "Tests passing", level: "ok", details: [], element_values: values } },
     { id: "service", result: { label: "Ready", level: "info", details: [] } },
@@ -4109,8 +4109,8 @@ test("custom widget strip and preview honor appearance and keep configured actio
   const release = strip.locator("article").filter({ hasText: "Release checklist" });
   assert.equal(await release.evaluate((node) => getComputedStyle(node).backgroundColor), "rgba(0, 0, 0, 0)");
   assert.equal(await release.evaluate((node) => getComputedStyle(node).borderTopWidth), "0px");
-  await release.getByText("Verified: 7/10").waitFor();
-  assert.equal(await release.getByRole("progressbar", { name: "Verified" }).evaluate((node) => node.value / node.max), .7);
+  await release.getByText("Verified: 7.5/10").waitFor();
+  assert.equal(await release.getByRole("progressbar", { name: "Verified" }).evaluate((node) => node.value / node.max), .75);
   const pendingMetric = release.locator(".widget-strip-progress").filter({ hasText: "Pending:" });
   assert(await pendingMetric.getByText("—", { exact: true }).isVisible());
   assert.equal(await pendingMetric.getByText("—", { exact: true }).getAttribute("aria-hidden"), "true");

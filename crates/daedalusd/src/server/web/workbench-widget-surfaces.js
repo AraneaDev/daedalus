@@ -383,10 +383,15 @@ function createWidgetSurfaces({
     metric.className = "widget-strip-metric";
     const isProgress = entry.kind === "progress";
     const maximum = Number(entry.max);
-    const showProgress = isProgress && value != null && Number.isFinite(Number(value)) && maximum > 0;
+    const validMaximum = Number.isFinite(maximum) && maximum > 0;
+    const progressText = isProgress ? String(value ?? "").trim() : "";
+    // Number() alone also accepts blank strings and non-decimal prefixes.
+    const progressValue = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(progressText)
+      ? Number(progressText) : NaN;
+    const showProgress = Number.isFinite(progressValue) && validMaximum;
     const unavailable = value == null || (isProgress && !showProgress);
     const text = element("p", label + ": ");
-    const reading = element("span", unavailable ? "—" : showProgress ? value + "/" + entry.max : value);
+    const reading = element("span", unavailable ? "—" : showProgress ? progressText + "/" + entry.max : value);
     reading.className = "widget-strip-value";
     text.append(reading);
     if (unavailable) {
@@ -400,8 +405,8 @@ function createWidgetSurfaces({
       sizeWidgetCell(metric, label + ": " + entry.max + "/" + entry.max, 66);
       metric.classList.add("widget-strip-progress");
       const progress = element("progress");
-      progress.max = maximum > 0 ? maximum : 1;
-      progress.value = showProgress ? Math.max(0, Math.min(maximum, Number(value))) : 0;
+      progress.max = validMaximum ? maximum : 1;
+      progress.value = showProgress ? Math.max(0, Math.min(maximum, progressValue)) : 0;
       if (showProgress) progress.setAttribute("aria-label", label);
       else progress.setAttribute("aria-hidden", "true");
       metric.append(progress);

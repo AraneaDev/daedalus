@@ -249,7 +249,7 @@ status = "light"
 [[widgets.definition.sources]]
 id = "checklist"
 kind = "command"
-command = { argv = ["printf", '{"verified":7}'] }
+command = { argv = ["printf", '{"verified":7.5,"pending":"0x10"}'] }
 output = { kind = "json" }
 [[widgets.definition.display.elements]]
 kind = "label"

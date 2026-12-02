@@ -156,6 +156,9 @@ Both `widget create` and `widget edit` accept `--style badge|button|led`.
 Use `--elements` with a JSON array to set the ordered row from the CLI. Use `[]` to
 clear it. Counter and progress elements use the widget's source and field IDs, and
 button elements use its action IDs. Set `max` to the value at full completion for a progress bar.
+Progress readings can be whole numbers or decimals. The bar stops at zero or `max` for readings
+outside that range, while the text shows the reported value. Blank or invalid decimal readings
+display as unavailable.
 
 ```sh
 daedalus-ctl widget edit demo-runner --elements \

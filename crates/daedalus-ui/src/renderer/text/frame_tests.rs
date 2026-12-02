@@ -1950,7 +1950,11 @@ fn composed_footer_paints_ordered_text_and_a_progress_fill() {
             details: Vec::new(),
             element_values: [(
                 "build".into(),
-                [("failed".into(), "3".into()), ("passed".into(), "5".into())].into(),
+                [
+                    ("failed".into(), "3".into()),
+                    ("passed".into(), "5.5".into()),
+                ]
+                .into(),
             )]
             .into(),
         },
@@ -1984,7 +1988,7 @@ fn composed_footer_paints_ordered_text_and_a_progress_fill() {
             "✓ Build pipeline",
             "Warning · Checks pending",
             "Failures: 3",
-            "Passed: 5/20",
+            "Passed: 5.5/20",
             "Open logs"
         ]
     );
@@ -2041,7 +2045,7 @@ fn composed_footer_paints_ordered_text_and_a_progress_fill() {
         progress.contains(x, y)
             && quad.color == theme.border_focused.with_alpha(0.62).to_array()
             && width > 0.
-            && (width * 4. - (progress.width - (x - progress.x) * 2.)).abs() < 0.1
+            && (width - (progress.width - (x - progress.x) * 2.) * (5.5 / 20.)).abs() < 0.1
     }));
 }
 
@@ -2401,7 +2405,12 @@ fn widget_appearance_styles_footer_controls_and_preserves_status_meaning() {
 
     let action = row.cells[2].bounds;
     frame.state.widget_results[0].result.label = "A refreshed report with a longer label".into();
-    frame.state.widget_results[0].result.element_values.clear();
+    frame.state.widget_results[0]
+        .result
+        .element_values
+        .get_mut("build")
+        .unwrap()
+        .insert("passed".into(), "0x10".into());
     let document = &frame.state.workbench.as_ref().unwrap().1.document;
     frame.layout.set_widget_footer(
         Rect::new(0., 766., 1200., 34.),
@@ -2409,8 +2418,7 @@ fn widget_appearance_styles_footer_controls_and_preserves_status_meaning() {
         &frame.state.widget_results,
         1.,
     );
-    assert_eq!(
-        frame.layout.widget_row(Some(0)).unwrap().cells[2].bounds,
-        action
-    );
+    let row = frame.layout.widget_row(Some(0)).unwrap();
+    assert_eq!(row.cells[1].text, "Passed: Unavailable");
+    assert_eq!(row.cells[2].bounds, action);
 }

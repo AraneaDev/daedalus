@@ -222,7 +222,8 @@ fn paint_cells(
                         .rounded(radius, 0., 0.),
                 );
                 if let Some(value) = value.filter(|_| max > 0) {
-                    let width = track.width * (value.min(max) as f32 / max as f32);
+                    let max = max as f64;
+                    let width = track.width * (value.clamp(0., max) / max) as f32;
                     if width > 0. {
                         let filled = Rect { width, ..track };
                         quads.push(QuadInstance::new(filled, accent.with_alpha(0.62)).rounded(

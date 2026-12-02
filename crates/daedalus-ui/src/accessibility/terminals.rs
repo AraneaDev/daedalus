@@ -879,19 +879,23 @@ fn agent_header_bounds(layout: &WorkspaceLayout) -> Option<Rect> {
 
 fn widget_cell_node(rect: Rect, text: &str, kind: WidgetFooterCellKind) -> Node {
     let mut node = match kind {
-        WidgetFooterCellKind::Text | WidgetFooterCellKind::Counter => {
+        WidgetFooterCellKind::Text
+        | WidgetFooterCellKind::Counter
+        | WidgetFooterCellKind::Progress { value: None, .. } => {
             let mut label = Node::new(Role::Label);
             label.set_value(text);
             label
         }
         WidgetFooterCellKind::Status(_) => named(Role::Status, text),
-        WidgetFooterCellKind::Progress { value, max } => {
+        WidgetFooterCellKind::Progress {
+            value: Some(value),
+            max,
+        } => {
             let mut progress = named(Role::ProgressIndicator, text);
-            if let Some(value) = value {
-                progress.set_numeric_value(value.min(max) as f64);
-                progress.set_min_numeric_value(0.);
-                progress.set_max_numeric_value(max as f64);
-            }
+            let max = max as f64;
+            progress.set_numeric_value(value.clamp(0., max));
+            progress.set_min_numeric_value(0.);
+            progress.set_max_numeric_value(max);
             progress
         }
         WidgetFooterCellKind::Button => {

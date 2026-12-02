@@ -23,12 +23,12 @@ pub(crate) fn widget_status_text_inset(inset: f32) -> f32 {
     2. * inset + STATUS_DOT_SIZE_LOGICAL
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum WidgetFooterCellKind {
     Text,
     Counter,
     Status(Option<StatusLevel>),
-    Progress { value: Option<u64>, max: u64 },
+    Progress { value: Option<f64>, max: u64 },
     Button,
 }
 
@@ -224,15 +224,20 @@ impl CellContent {
                 )
             }
             WidgetElement::Progress { field, max } => {
-                let value = result
+                let reading = result
                     .and_then(|result| result.element_value(field))
-                    .and_then(|value| value.parse::<u64>().ok())
-                    .filter(|_| *max > 0);
+                    .unwrap_or_default()
+                    .trim();
+                let value = reading
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|value| value.is_finite() && *max > 0);
                 let label = field.label.as_deref().unwrap_or(&field.field);
-                let text = value.map_or_else(
-                    || format!("{label}: {UNAVAILABLE}"),
-                    |value| format!("{label}: {value}/{max}"),
-                );
+                let text = if value.is_some() {
+                    format!("{label}: {reading}/{max}")
+                } else {
+                    format!("{label}: {UNAVAILABLE}")
+                };
                 let value_width = text_width(&format!(": {max}/{max}"));
                 (
                     text,
