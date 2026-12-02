@@ -2735,6 +2735,85 @@ fn managed_plan(
 }
 
 #[test]
+fn participant_actions_wrap_without_stretching_or_squeezing_buttons() {
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::agent_board::{Tab, layout};
+    use daedalus_ui::layout::Rect;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Participant actions");
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            participants: vec![Participant {
+                name: "builder".into(),
+                pane,
+                online: true,
+            }],
+            ..Default::default()
+        },
+    );
+    w.app.state.agent_board.tab = Tab::Participants;
+    let actions = [
+        Action::Inbox("builder".into()),
+        Action::ParticipantTasks("builder".into()),
+        Action::Lead("builder".into()),
+        Action::Focus(pane),
+        Action::Request(Request::Leave {
+            name: "builder".into(),
+        }),
+    ];
+    for (width, columns) in [(320., 2), (1120., 5)] {
+        let board = layout(&w.app.state, Rect::new(0., 0., width, 760.), 1.);
+        for action in [
+            Action::Mode(ApprovalMode::RequireApproval),
+            Action::Request(Request::List),
+        ] {
+            let item = board
+                .items
+                .iter()
+                .find(|item| item.action.as_ref() == Some(&action))
+                .unwrap();
+            assert!(
+                (140. ..=152.).contains(&item.rect.width),
+                "{} width: {}",
+                item.label,
+                item.rect.width
+            );
+        }
+        let controls = board
+            .items
+            .iter()
+            .filter(|item| {
+                item.action
+                    .as_ref()
+                    .is_some_and(|action| actions.contains(action))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(controls.len(), actions.len());
+        for (index, (item, action)) in controls.iter().zip(&actions).enumerate() {
+            assert_eq!(item.action.as_ref(), Some(action));
+            assert!(
+                (140. ..=152.).contains(&item.rect.width),
+                "{} width: {}",
+                item.label,
+                item.rect.width
+            );
+            let row = index / columns;
+            assert_eq!(item.rect.y, controls[row * columns].rect.y);
+            assert_eq!(item.rect.x, controls[index % columns].rect.x);
+            if row > 0 {
+                assert!(item.rect.y > controls[(row - 1) * columns].rect.y);
+            }
+        }
+    }
+}
+
+#[test]
 fn active_goal_blocks_participant_removal_even_without_standalone_assignments() {
     use daedalus_proto::{
         agent_bus::Participant,

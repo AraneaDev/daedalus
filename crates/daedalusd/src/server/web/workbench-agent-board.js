@@ -696,24 +696,24 @@ function renderMembers(view) {
             void writeBoard(view, "agent.select_orchestrator", () => {
               requireBoard(member(view, name)?.online, "This participant is offline.");
               return { name };
-            }, () => "Orchestrator selected."), "agent.select_orchestrator");
+            }, () => "Orchestrator selected."), "agent.select_orchestrator", "check");
           lead.setAttribute("aria-label", "Make " + name + " orchestrator");
           controls.append(lead);
         }
-        const terminal = button("Open terminal", () => leaveAgentBoard(pane), "terminal.snapshot");
+        const terminal = button("Open terminal", () => leaveAgentBoard(pane), "terminal.snapshot", "launch");
         terminal.setAttribute("aria-label", "Focus " + name + " terminal");
         controls.append(terminal);
       } else {
-        const reconnect = button("Reconnect participant", () => openReconnect(view, entry), "agent.join");
+        const reconnect = button("Reconnect", () => openReconnect(view, entry), "agent.join", "refresh");
         reconnect.setAttribute("aria-label", "Reconnect participant · " + name);
         controls.append(reconnect);
       }
-      const leave = button("Leave participant", () => void writeBoard(view, "agent.leave", () => {
+      const leave = button("Remove", () => void writeBoard(view, "agent.leave", () => {
         requireBoard(member(view, name), "This participant is no longer registered.");
         const blocker = participantRemovalBlocker(view, name);
         requireBoard(!blocker, blocker);
         return { name };
-      }, () => "Participant removed."), "agent.leave");
+      }, () => "Participant removed."), "agent.leave", "close");
       leave.setAttribute("aria-label", "Remove participant " + name);
       const blocker = participantRemovalBlocker(view, name);
       leave.disabled = Boolean(blocker);

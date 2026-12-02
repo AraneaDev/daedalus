@@ -424,6 +424,8 @@ capture agent-coordination 1560x820+0+0
 settings_control "Participants" activate
 settings_control "Tasks · 2"
 capture agent-board-participants 1560x820+0+0
+xdotool windowsize --sync "$window" 480 900
+capture agent-board-participants-compact 480x900+0+0
 xdotool key ctrl+shift+g
 xdotool windowsize "$window" "$width" "$height"
 xdotool key ctrl+shift+p

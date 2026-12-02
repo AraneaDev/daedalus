@@ -9035,6 +9035,31 @@ test("Agent Board lists participants and removes them after rejection or cancell
   const remove = board.getByRole("button", { name: "Remove participant worker" });
   await remove.waitFor();
   assert(await remove.isDisabled());
+  const workerActions = board.locator('[data-focus-group="worker"] .controls button');
+  for (const [width, columns] of [[320, 2], [1440, 5]]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const policy of await board.locator(".board-policy-choices button").all()) {
+      const { width: policyWidth, height } = await policy.boundingBox();
+      assert(policyWidth >= 140 && policyWidth <= 152);
+      if (width === 320) assert(height >= 44);
+    }
+    const buttons = await workerActions.evaluateAll((nodes) => nodes.map((node) => {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      return { x, y, width, height, icon: node.dataset.icon };
+    }));
+    assert.equal(buttons.length, 5);
+    assert.deepEqual(buttons.map(({ icon }) => icon), ["chevron-right", "tasks", "check", "launch", "close"]);
+    for (const [index, button] of buttons.entries()) {
+      assert(button.width >= 140 && button.width <= 152, `action width at ${width}: ${button.width}`);
+      assert.equal(button.x, buttons[index % columns].x);
+      assert.equal(button.y, buttons[index - index % columns].y);
+      if (index >= columns) assert(button.y > buttons[index - columns].y);
+      if (width === 320) assert(button.height >= 44);
+    }
+    const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+    if (capture && width === 320) await board.screenshot({ path: join(capture, "browser-agent-participant-actions-phone.png") });
+  }
+  await page.setViewportSize({ width: 375, height: 800 });
   const workerTasks = board.getByRole("button", { name: "View tasks for worker, 2 assignments" });
   assert.equal(await workerTasks.textContent(), "Tasks · 2");
   await workerTasks.press("Enter");

@@ -5,7 +5,7 @@ use crate::agent_board::{
 };
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::renderer::{QuadInstance, approval_style};
-use daedalus_proto::agent_bus::Outcome;
+use daedalus_proto::agent_bus::{Outcome, Request};
 use std::sync::LazyLock;
 
 const TAB_ICON_SIZE: f32 = 12.;
@@ -139,6 +139,40 @@ impl TextRenderer {
         match item.action {
             Some(Action::Tab(tab)) => self.board_tab_label(spec, tab, theme),
             Some(Action::ParticipantTasks(_)) => self.board_tab_label(spec, Tab::Tasks, theme),
+            Some(Action::Lead(_)) => self.board_editor_label(spec, WorkbenchIcon::Check, true),
+            Some(Action::Focus(_)) if state.agent_board.tab == Tab::Participants => {
+                self.board_editor_label(spec, WorkbenchIcon::Launch, true);
+            }
+            Some(Action::Edit(EditorKind::Reconnect(_)))
+                if state.agent_board.tab == Tab::Participants =>
+            {
+                self.board_editor_label(
+                    ChromeLineSpec {
+                        text: "Reconnect",
+                        ..spec
+                    },
+                    WorkbenchIcon::Refresh,
+                    true,
+                );
+            }
+            Some(Action::Request(Request::List)) => self.board_editor_label(
+                ChromeLineSpec {
+                    text: "Refresh list",
+                    ..spec
+                },
+                WorkbenchIcon::Refresh,
+                true,
+            ),
+            Some(Action::Request(Request::Leave { .. })) => {
+                self.board_editor_label(
+                    ChromeLineSpec {
+                        text: "Remove",
+                        ..spec
+                    },
+                    WorkbenchIcon::Close,
+                    true,
+                );
+            }
             Some(Action::CheckBoard) if rect.width < 60. * s => {
                 let size = (14. * s).min(rect.width).min(rect.height);
                 self.workspace_glyph(

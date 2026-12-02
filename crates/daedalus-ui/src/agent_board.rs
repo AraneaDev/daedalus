@@ -587,7 +587,9 @@ pub fn pane_name(state: &AppState, pane: PaneId) -> String {
         .unwrap_or_else(|| pane.to_string())
 }
 
-fn participants_rows(state: &AppState, board: &Board, width: usize) -> Rows {
+const PARTICIPANT_ACTION_SPAN: f32 = 152.;
+
+fn participants_rows(state: &AppState, board: &Board, width: usize, columns: usize) -> Rows {
     let active_goal = state
         .agent_board
         .plans
@@ -642,14 +644,13 @@ fn participants_rows(state: &AppState, board: &Board, width: usize) -> Rows {
             .chain(&board.proposals)
             .filter(|task| task.to == member.name)
             .count();
-        rows.push(vec![
+        let mut actions = vec![
             button("Open inbox", Action::Inbox(member.name.clone())),
             button(
                 format!("Tasks · {assignments}"),
                 Action::ParticipantTasks(member.name.clone()),
             ),
-        ]);
-        let mut actions = Vec::new();
+        ];
         if member.online {
             if board.orchestrator.as_ref() != Some(&member.name) {
                 actions.push(button(
@@ -681,7 +682,9 @@ fn participants_rows(state: &AppState, board: &Board, width: usize) -> Rows {
                 }),
             ));
         }
-        rows.push(actions);
+        while !actions.is_empty() {
+            rows.push(actions.drain(..actions.len().min(columns)).collect());
+        }
         if let Some(reason) = removal_blocker {
             append_wrapped_as(&mut rows, reason, width, Appearance::Muted);
         }
@@ -1630,7 +1633,10 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                         tasks.extend(task_rows(panel, snapshot, wide && panel.details.is_none()));
                         tasks
                     }
-                    Tab::Participants => participants_rows(state, snapshot, width),
+                    Tab::Participants => {
+                        let columns = (w / (PARTICIPANT_ACTION_SPAN * scale)).floor().max(1.);
+                        participants_rows(state, snapshot, width, columns as usize)
+                    }
                     Tab::Inbox => {
                         let span = if wide && panel.details.is_some() {
                             list_span
@@ -1768,6 +1774,26 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     }
     let span = if details.is_some() { list_span } else { w };
     for (index, line) in rows.into_iter().skip(first).take(visible).enumerate() {
+        let span = if panel.tab == Tab::Participants
+            && panel.editor.is_none()
+            && panel.plans.view.is_none()
+            && matches!(
+                line.first().and_then(|cell| cell.2.as_ref()),
+                Some(
+                    Action::Mode(_)
+                        | Action::Request(Request::List)
+                        | Action::Inbox(_)
+                        | Action::ParticipantTasks(_)
+                        | Action::Lead(_)
+                        | Action::Focus(_)
+                        | Action::Edit(EditorKind::Reconnect(_))
+                        | Action::Request(Request::Leave { .. })
+                )
+            ) {
+            span.min(line.len() as f32 * PARTICIPANT_ACTION_SPAN * scale)
+        } else {
+            span
+        };
         push(line, row_y(top + index), row_height, x, span);
     }
     let inspector = details.map(|details| {
