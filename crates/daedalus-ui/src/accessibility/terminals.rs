@@ -327,7 +327,20 @@ impl TerminalControls {
                     .1;
                 Some((rect, layout.widget_row(Some(index))))
             }) {
-                control.set_bounds(bounds(rect));
+                let mut control_rect = rect;
+                let details = layout
+                    .and_then(|layout| layout.widget_details_rect(index))
+                    .map(|details| {
+                        let id = NodeId(node.0 + 2);
+                        let mut button =
+                            named(Role::Button, format!("Details for {}", widget.name));
+                        button.set_bounds(bounds(details));
+                        button.add_action(Action::Click);
+                        nodes.push((id, button));
+                        control_rect.width = details.x - rect.x;
+                        id
+                    });
+                control.set_bounds(bounds(control_rect));
                 if let Some(row) = row {
                     let mut group = named(Role::Group, &widget.name);
                     group.set_bounds(bounds(rect));
@@ -350,9 +363,18 @@ impl TerminalControls {
                             widget_cell_node(cell.bounds, &cell.text, cell.kind),
                         ));
                     }
+                    if let Some(details) = details {
+                        group.push_child(details);
+                    }
                     let group_id = NodeId(node.0 + 1);
                     root.push_child(group_id);
                     nodes.push((group_id, group));
+                    continue;
+                }
+                if let Some(details) = details {
+                    root.push_child(node);
+                    nodes.push((node, control));
+                    root.push_child(details);
                     continue;
                 }
             }
@@ -401,6 +423,11 @@ impl TerminalControls {
             HitTarget::CustomWidget(Some(index)) => {
                 let widget = stored.document.widgets.get(index)?;
                 self.widgets.get(&(*workspace, widget.id.clone())).copied()
+            }
+            HitTarget::WidgetDetails(index) => {
+                let widget = stored.document.widgets.get(index)?;
+                let node = self.widgets.get(&(*workspace, widget.id.clone()))?;
+                Some(NodeId(node.0 + 2))
             }
             HitTarget::WidgetElementAction { widget, element } => {
                 let instance = stored.document.widgets.get(widget)?;
@@ -752,6 +779,9 @@ impl TerminalControls {
                         .is_some_and(|cell| cell.kind == WidgetFooterCellKind::Button)
                 })
             }
+            HitTarget::WidgetDetails(widget) => live_layout()
+                .and_then(|layout| layout.widget_details_rect(widget))
+                .is_some(),
             HitTarget::CustomWidget(None) => live_layout().is_some_and(|layout| {
                 layout
                     .widget_buttons
@@ -835,11 +865,17 @@ impl TerminalControls {
         if request.action == Action::Click
             && let Some((workspace, stored)) = &state.workbench
             && Some(*workspace) == state.active_workspace_id
-            && let Some(index) = stored.document.widgets.iter().position(|widget| {
-                self.widgets.get(&(*workspace, widget.id.clone())) == Some(&request.target_node)
-            })
         {
-            return Some(HitTarget::CustomWidget(Some(index)));
+            for (index, widget) in stored.document.widgets.iter().enumerate() {
+                if let Some(node) = self.widgets.get(&(*workspace, widget.id.clone())) {
+                    if *node == request.target_node {
+                        return Some(HitTarget::CustomWidget(Some(index)));
+                    }
+                    if widget.pinned && NodeId(node.0 + 2) == request.target_node {
+                        return Some(HitTarget::WidgetDetails(index));
+                    }
+                }
+            }
         }
         if state
             .pane_id_for_role(daedalus_proto::PaneRole::Runner)

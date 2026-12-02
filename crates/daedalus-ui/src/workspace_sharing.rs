@@ -482,6 +482,23 @@ impl DaedalusApp {
         }
         self.state.settings.open_custom_page();
         self.state.settings.focus = daedalus_ui::settings::Control::CustomNew;
+        if let Some((workspace, state)) = &self.state.workbench
+            && self.state.active_workspace_id == Some(*workspace)
+            && (index.is_none()
+                || index.is_some_and(|index| {
+                    state
+                        .document
+                        .widgets
+                        .get(index)
+                        .is_some_and(|widget| widget.pinned)
+                }))
+        {
+            self.state.settings.output_opener =
+                Some(daedalus_ui::state::OutputOpener::WidgetDetails {
+                    workspace: *workspace,
+                    widget: index.map(|index| state.document.widgets[index].id.clone()),
+                });
+        }
         if let Some(index) = index {
             self.show_widget_details(index);
         }

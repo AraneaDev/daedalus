@@ -29,16 +29,18 @@ function createWidgetSurfaces({
   byId("settings").addEventListener("close", syncWidgetActionProgress);
   outputDialog.addEventListener("close", () => {
     if (outputDialog.open || !pinnedOutputOrigin) return;
-    const active = document.activeElement;
-    if (pinned.contains(active) && pinned.scrollHeight > pinned.clientHeight) {
-      const top = pinned.getBoundingClientRect().top + pinned.clientTop;
-      const bottom = top + pinned.clientHeight;
-      const rect = active.getBoundingClientRect();
-      if (rect.top < top) pinned.scrollTop += rect.top - top;
-      else if (rect.bottom > bottom) pinned.scrollTop += rect.bottom - bottom;
-    }
+    revealPinnedControl(document.activeElement);
     pinnedOutputOrigin = null;
   });
+
+  function revealPinnedControl(control) {
+    if (!pinned.contains(control) || pinned.scrollHeight <= pinned.clientHeight) return;
+    const top = pinned.getBoundingClientRect().top + pinned.clientTop;
+    const bottom = top + pinned.clientHeight;
+    const rect = control.getBoundingClientRect();
+    if (rect.top < top) pinned.scrollTop += rect.top - top;
+    else if (rect.bottom > bottom) pinned.scrollTop += rect.bottom - bottom;
+  }
 
   function showActionPending(control) {
     if (pendingActions.has(control.dataset.widgetActionWorkspace)) control.setAttribute("aria-disabled", "true");
@@ -100,12 +102,20 @@ function createWidgetSurfaces({
     settings.addEventListener("close", () => {
       const focused = document.activeElement;
       if (workspace !== workspaceId || generation !== workspaceGeneration ||
-          (focused !== document.body && !settings.contains(focused)) ||
-          dialogs.some((dialog) => dialog.open) || !pinned.getClientRects().length) return;
-      const card = pinnedCards().find((candidate) => !candidate.hidden && candidate.dataset.focusGroup === focusGroup);
-      const replacement = card?.querySelector(".widget-strip-detail:not([hidden])");
-      const fallback = more.hidden ? pinned.querySelector("article:not([hidden]) button") ?? pinned : more;
-      (replacement ?? fallback).focus({ preventScroll: true });
+          (focused !== document.body && focused !== origin && !settings.contains(focused)) ||
+          dialogs.some((dialog) => dialog.open)) return;
+      const terminal = byId("terminal-capture");
+      let target = terminal.getClientRects().length && paneId ? terminal : byId("toggle-workspaces");
+      if (pinned.getClientRects().length) {
+        const card = pinnedCards().find((candidate) => candidate.dataset.focusGroup === focusGroup);
+        if (card && !card.hidden) {
+          target = card.querySelector(".widget-strip-detail:not([hidden])") ?? target;
+        } else if (!more.hidden) {
+          target = more;
+        }
+      }
+      target.focus({ preventScroll: true });
+      revealPinnedControl(target);
     }, { once: true });
     void openWidgetSettings(widgetId, origin);
   }
@@ -229,7 +239,7 @@ function createWidgetSurfaces({
       card.dataset.layout = "standalone";
       card.append(chip);
       if (result?.details?.length && (primary || !openDetails)) {
-        const details = openDetails ? widgetStripDetails(name, openDetails) : renderWidgetDetails(result.details);
+        const details = openDetails ? widgetStripDetails(name, openDetails, true) : renderWidgetDetails(result.details);
         details.classList.add("widget-chip-details");
         card.append(details);
       }
@@ -290,8 +300,8 @@ function createWidgetSurfaces({
     }
     if (display.primary_action) addWidgetAction(display.primary_action, null);
     if (openDetails && elements.length) {
-      const details = widgetStripDetails(name, openDetails);
-      sizeWidgetCell(details, "Details", 46);
+      const details = widgetStripDetails(name, openDetails, true);
+      sizeWidgetCell(details, "", 26);
       card.append(details);
       const inset = { compact: 4, spacious: 9 }[card.dataset.density] ?? 6;
       const gap = { compact: 2, spacious: 5 }[card.dataset.density] ?? 3;
@@ -344,10 +354,15 @@ function createWidgetSurfaces({
     chip.append(status);
   }
 
-  function widgetStripDetails(name, openDetails) {
+  function widgetStripDetails(name, openDetails, iconOnly = false) {
     const control = button("Details", (event) => openDetails(event.currentTarget));
     control.className = "widget-strip-detail";
-    control.setAttribute("aria-label", "Details for " + name);
+    const label = "Details for " + name;
+    control.setAttribute("aria-label", label);
+    if (iconOnly) {
+      control.classList.add("widget-strip-detail-icon");
+      control.title = label;
+    }
     control.setAttribute("aria-haspopup", "dialog");
     return control;
   }

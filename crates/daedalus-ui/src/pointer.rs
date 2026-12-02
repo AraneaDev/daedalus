@@ -182,6 +182,9 @@ impl DaedalusApp {
                                     )
                                 })
                         })
+                        .chain(layout.widget_details.iter().map(|(widget, rect)| {
+                            (HitTarget::WidgetDetails(*widget), *rect)
+                        }))
                         .collect();
                     Some(PaintedWidgetFooter {
                         workspace: *workspace,
@@ -258,7 +261,10 @@ impl DaedalusApp {
                 Some((footer.workspace, footer.revision, *hit))
             });
         match (painted, target) {
-            (Some((id, revision, hit)), HitTarget::WidgetElementAction { .. }) => {
+            (
+                Some((id, revision, hit)),
+                HitTarget::WidgetElementAction { .. } | HitTarget::WidgetDetails(_),
+            ) => {
                 hit == target
                     && self
                         .state
@@ -268,7 +274,8 @@ impl DaedalusApp {
                             id == *current_id && revision == current.revision
                         })
             }
-            (None, HitTarget::WidgetElementAction { .. }) | (Some(_), _) => false,
+            (None, HitTarget::WidgetElementAction { .. } | HitTarget::WidgetDetails(_))
+            | (Some(_), _) => false,
             _ => true,
         }
     }
@@ -356,6 +363,7 @@ impl DaedalusApp {
             HitTarget::OpenAgentBoard => self.activate_agent_board(Action::Toggle),
             HitTarget::ToggleTheme => self.handle_ui_action(UiAction::ToggleStandardTheme),
             HitTarget::CustomWidget(index) => self.activate_widget(index),
+            HitTarget::WidgetDetails(widget) => self.open_widget_details(Some(widget)),
             HitTarget::WidgetElementAction { widget, element } => {
                 self.activate_widget_element(widget, element)
             }
@@ -577,6 +585,7 @@ impl DaedalusApp {
                     && matches!(
                         hit.target,
                         HitTarget::CustomWidget(_)
+                            | HitTarget::WidgetDetails(_)
                             | HitTarget::WidgetElementAction { .. }
                             | HitTarget::SidebarFailedRun(_)
                     ) =>

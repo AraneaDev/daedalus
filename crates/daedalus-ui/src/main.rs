@@ -1150,6 +1150,7 @@ impl DaedalusApp {
                 self.open_agent_picker();
             }
             HitTarget::CustomWidget(index) => self.activate_widget(index),
+            HitTarget::WidgetDetails(widget) => self.open_widget_details(Some(widget)),
             HitTarget::WidgetElementAction { widget, element } => {
                 self.activate_widget_element(widget, element)
             }

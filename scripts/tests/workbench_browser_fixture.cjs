@@ -4099,6 +4099,8 @@ test("custom widget strip and preview honor appearance and keep configured actio
   assert.equal(await checksCard.getByRole("button", { name: "Run tests" }).evaluate((node) =>
     getComputedStyle(node, "::before").borderTopWidth), "0px");
   assert.equal(await checksCard.evaluate((node) => node.style.getPropertyValue("--widget-accent")), "#B6A3F7");
+  const checksDetails = checksCard.getByRole("button", { name: "Details for Checks" });
+  assert(await checksDetails.evaluate((node) => getComputedStyle(node, "::before").maskImage.includes("output.svg")));
   assert.deepEqual(await checksCard.locator(":scope > *").evaluateAll((nodes) =>
     nodes.filter((node) => !node.hidden && !node.classList.contains("sr-only")).map((node) => node.textContent.trim())),
   ["✓ Checks", "OK · Tests passing", "Passed: 3", "Run tests", "Details"]);
@@ -4154,8 +4156,8 @@ test("custom widget strip and preview honor appearance and keep configured actio
   const report = detailSettings.getByRole("article").filter({
     has: page.getByRole("heading", { name: "Validate config", exact: true }),
   });
-  await report.getByText("Details", { exact: true }).click();
-  await report.getByText("Config paths").waitFor();
+  await report.getByText("Config paths").waitFor({ timeout: 5000 });
+  if (capture) await report.screenshot({ path: join(capture, "browser-footer-widget-details.png") });
   assert(!calls.some(({ request }) => request.action === "widget.activate"));
   await page.keyboard.press("Escape");
   await detailSettings.waitFor({ state: "hidden" });
@@ -4448,6 +4450,7 @@ test("pinned widget readout opens its result and restores a refreshed shortcut",
   const selected = settings.getByRole("group", { name: "Choose widget" }).getByRole("button", { name: widget.name, exact: true });
   await settings.getByRole("article").getByRole("heading", { name: widget.name, exact: true }).waitFor();
   assert.equal(await selected.getAttribute("aria-current"), "true");
+  await settings.getByText("Listening", { exact: true }).waitFor();
   label = "Healthy after refresh " + "long reported status ".repeat(20);
   await page.evaluate(() => refreshWorkspaceSurface(workspaceId, true));
   assert(!(await original.evaluate((node) => node.isConnected)));

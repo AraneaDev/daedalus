@@ -279,7 +279,7 @@ status = "text"
 [[widgets.definition.sources]]
 id = "config"
 kind = "command"
-command = { argv = ["printf", '{"label":"Configuration needs review","level":"error","details":[]}'] }
+command = { argv = ["printf", '{"label":"Configuration needs review","level":"error","details":[["Check","Config paths"]]}'] }
 output = { kind = "widget_result" }
 [[widgets.definition.actions]]
 id = "validate"
@@ -418,6 +418,11 @@ capture footer-widgets "${width}x60+0+$((height - 60))"
 compact_width=1110
 xdotool windowsize --sync "$window" "$compact_width" "$height"
 capture compact-footer-widgets "${compact_width}x60+0+$((height - 60))"
+xdotool windowsize --sync "$window" "$width" "$height"
+settings_control "Details for Validate config" activate
+settings_control "Refresh widget"
+capture_settings footer-widget-details 740
+xdotool key Escape
 xdotool windowsize --sync "$window" "$width" "$height"
 settings_control "Workspace details" activate
 settings_control "Recent actions" activate

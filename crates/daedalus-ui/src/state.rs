@@ -28,6 +28,10 @@ pub use widgets::WidgetActionOrigin;
 #[derive(Clone, Debug)]
 pub enum OutputOpener {
     Widget(WidgetActionOrigin),
+    WidgetDetails {
+        workspace: WorkspaceId,
+        widget: Option<String>,
+    },
     FailedRun {
         workspace: WorkspaceId,
         pane: PaneId,
@@ -1145,6 +1149,9 @@ impl AppState {
         use crate::layout::HitTarget;
         match self.focused_output_opener.as_ref()? {
             OutputOpener::Widget(_) => self.widget_focus_target(layout),
+            OutputOpener::WidgetDetails { workspace, widget } => {
+                self.widget_details_focus_target(layout, *workspace, widget.as_deref())
+            }
             OutputOpener::FailedRun {
                 workspace,
                 pane,

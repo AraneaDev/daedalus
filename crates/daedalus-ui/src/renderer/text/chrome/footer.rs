@@ -31,7 +31,16 @@ impl TextRenderer {
                 bold: false,
             });
         }
-        for &(index, bounds) in &layout.widget_buttons {
+        for &(index, mut bounds) in &layout.widget_buttons {
+            if let Some(details) = index.and_then(|widget| layout.widget_details_rect(widget)) {
+                self.modal_icon(
+                    super::WorkbenchIcon::Output,
+                    details,
+                    14. * s,
+                    theme.text_muted,
+                );
+                bounds.width = details.x - bounds.x;
+            }
             if let Some(row) = layout.widget_row(index) {
                 let items = self.widget_row_text(row, theme, s);
                 self.chrome_items.extend(items);

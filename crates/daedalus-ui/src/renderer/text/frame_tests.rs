@@ -2218,7 +2218,8 @@ fn footer_width_preferences_leave_room_for_composed_content_and_overflow() {
     assert!(roomy.widget_buttons[1].1.width > 110.);
     assert!(roomy.widget_row(Some(1)).is_some());
 
-    let crowded = layout_at(460.);
+    // Keep room for the entire composition, including the report shortcut.
+    let crowded = layout_at(480.);
     assert_eq!(crowded.widget_buttons.len(), 3);
     assert!(crowded.widget_buttons[0].1.width < 500.);
     assert_eq!(
@@ -2230,11 +2231,14 @@ fn footer_width_preferences_leave_room_for_composed_content_and_overflow() {
         roomy.widget_row(Some(1)).unwrap().cells[0].bounds.width
     );
     assert!(crowded.widget_buttons[2].1.width >= 110.);
-    assert!(crowded.widget_buttons[2].1.right() < 460.);
+    assert!(crowded.widget_buttons[2].1.right() < 480.);
+    let details = crowded.widget_details_rect(1).unwrap();
+    assert!(crowded.widget_row(Some(1)).unwrap().cells[0].bounds.right() <= details.x);
 
     let compact = layout_at(360.);
     assert_eq!(compact.widget_buttons[1].0, Some(1));
     assert!(compact.widget_row(Some(1)).is_none());
+    assert!(compact.widget_details_rect(1).is_none());
 
     let narrow = layout_at(340.);
     assert_eq!(narrow.widget_buttons.len(), 2);
@@ -2424,7 +2428,9 @@ fn widget_appearance_styles_footer_controls_and_preserves_status_meaning() {
     }));
     let progress = row.cells[1].bounds;
     assert!(progress.width > build.width * 0.5);
-    assert_eq!(button.right(), build.right() - 2.);
+    let details = frame.layout.widget_details_rect(0).unwrap();
+    assert_eq!(button.right(), details.x - 2.);
+    assert_eq!(details.right(), build.right());
     assert!(quads.iter().any(|quad| {
         let [x, y, _, height] = quad.rect;
         x == progress.x + 4.

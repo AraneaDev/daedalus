@@ -1780,8 +1780,8 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 .widget-strip-chip .widget-status-priority > .widget-status-detail { white-space: pre; }
 .widget-strip-item[data-style="button"] .widget-strip-chip .widget-strip-label { color: var(--accent); }
 .widget-chip-details { flex: none; padding-inline: var(--widget-cell-inset); }
-button.widget-chip-details { width: 26px; padding: 0; font-size: 0; }
-button.widget-chip-details::before {
+.widget-strip-detail-icon { width: 26px; padding: 0; font-size: 0; }
+.widget-strip-detail-icon::before {
   content: ""; display: inline-block; width: 14px; height: 14px; vertical-align: middle;
   background: currentColor; mask: url("/workbench-icons/output.svg") center / contain no-repeat;
 }
@@ -1849,7 +1849,7 @@ button.widget-chip-details::before {
   .widget-strip-item:not([data-preferred-width]) > .widget-strip-cell { inline-size: auto; }
   #pinned-widgets .widget-strip-item[data-layout="composed"][data-preferred-width] { inline-size: max(240px, var(--widget-width)); }
   #pinned-widgets .widget-strip-item[data-layout="standalone"]:has(.widget-chip-details) { min-inline-size: min(170px, 100%); }
-  button.widget-chip-details { min-width: 44px; }
+  .widget-strip-detail-icon { min-width: 44px; }
 }
 #settings:has(#settings-sharing:not([hidden])) > #settings-notice { display: none; }
 #settings-sharing { font-size: 13px; }

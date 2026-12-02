@@ -55,8 +55,9 @@ to check the result, then pin the widget to the bottom bar or leave it in Settin
 In **Custom widgets**, select a saved widget and use **Move earlier** or **Move later**
 to change its position in the list and, when pinned, on the bottom bar.
 Use **On click** in the widget editor to choose between opening details and running
-an action directly from the bottom bar. Open **View widget details** in Custom widgets
-to inspect status and other actions for a button widget. The Cargo Test and Cargo Check
+an action directly from the bottom bar. When a button widget has a report, use its
+**Details** icon beside the primary action to read it. **View widget details** in
+Custom widgets also shows status and other actions. The Cargo Test and Cargo Check
 templates start a runner terminal when clicked.
 An action on the bottom bar shows a short status notice or opens **Widget output** for a
 detailed result, such as a Git patch. Scroll or page through longer output. In **Custom widgets**,

@@ -271,6 +271,7 @@ pub struct WorkspaceLayout {
     pub widget_bar: Option<Rect>,
     pub widget_buttons: Vec<(Option<usize>, Rect)>,
     pub widget_rows: Vec<footer::WidgetFooterRow>,
+    pub widget_details: Vec<(usize, Rect)>,
     pub failed_run_buttons: Vec<(WorkspaceId, Rect)>,
     pub sidebar_sharing: Option<(WorkspaceId, Rect)>,
     pub sidebar_first: usize,
@@ -885,6 +886,7 @@ pub enum HitTarget {
     ToggleTheme,
     Widget(PaneRole),
     CustomWidget(Option<usize>),
+    WidgetDetails(usize),
     WidgetElementAction { widget: usize, element: usize },
     SessionTab(PaneRole),
     SelectSession(PaneId),
@@ -1378,6 +1380,7 @@ pub fn compute_split_layout(input: &LayoutInput, splits: &PaneSplits) -> Workspa
         widget_bar: None,
         widget_buttons: Vec::new(),
         widget_rows: Vec::new(),
+        widget_details: Vec::new(),
         compact_recap: canvas.compact_recap,
         close_tab: None,
         named_tabs: Vec::new(),
@@ -1609,6 +1612,13 @@ fn footer_target(
                 element,
             });
         }
+    }
+    if let Some((widget, _)) = layout
+        .widget_details
+        .iter()
+        .find(|(_, rect)| rect.contains(x, y))
+    {
+        return Some(HitTarget::WidgetDetails(*widget));
     }
     if let Some((index, _)) = layout
         .widget_buttons

@@ -134,6 +134,7 @@ function showSettingsSection(section) {
   const changed = browserSettings.section !== section;
   if (changed) {
     browserSettings.sectionGeneration++;
+    if (section !== "widgets") browserSettings.widgetReportToReveal = null;
     if (browserSettings.section === "sharing") clearSharingReview();
   }
   browserSettings.section = section;
@@ -228,6 +229,7 @@ async function showSettings(section, opener) {
   if (browserSettings.workspace !== workspace) browserSettings.widgetSelection = null;
   Object.assign(browserSettings, {
     workspace, view, baseline: null, conflict: null, launch: null, assignmentId: null, showAllAssignments: false,
+    widgetReportToReveal: null,
   });
   byId("settings-save").disabled = true;
   syncSettingsLaunchControls();
@@ -262,6 +264,7 @@ function openWidgetSettings(widgetId, origin) {
   const opening = showSettings("widgets", origin);
   if (widgetId) {
     browserSettings.widgetSelection = widgetId;
+    browserSettings.widgetReportToReveal = widgetId;
     renderWidgetSettings();
   }
   return opening;
@@ -811,7 +814,10 @@ function renderWidgetSettings() {
   const choices = widgets.map(({ id, name }) => [id, name]);
   stableList(picker, JSON.stringify(choices), () => choices.map(([id, name]) => {
     const choice = button(name, () => {
-      if (browserSettings.widgetSelection !== id) settingsStatus("");
+      if (browserSettings.widgetSelection !== id) {
+        browserSettings.widgetReportToReveal = null;
+        settingsStatus("");
+      }
       browserSettings.widgetSelection = id;
       renderWidgetSettings();
     });
@@ -914,6 +920,13 @@ function renderWidgetSettings() {
     if (details) details.open = Boolean(open);
     return [...update.childNodes];
   }, "summary", parent.querySelector('[data-agent-action="widget.refresh"]:enabled') ?? picker.children[selected]);
+  if (browserSettings.widgetReportToReveal === widget.id && currentWidgetSettingsView()) {
+    const details = result.querySelector("details");
+    if (details) {
+      details.open = true;
+      browserSettings.widgetReportToReveal = null;
+    }
+  }
 }
 
 function widgetOperation(action, fields, trigger, message) {

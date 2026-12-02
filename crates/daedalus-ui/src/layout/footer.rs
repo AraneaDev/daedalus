@@ -8,6 +8,7 @@ use unicode_width::UnicodeWidthStr;
 
 pub(crate) const STATUS_DOT_SIZE_LOGICAL: f32 = 8.;
 const WIDGET_BUTTON_MAX_LOGICAL_WIDTH: f32 = 190.;
+const DETAILS_WIDTH: f32 = 26.;
 const CHROME_GLYPH_LOGICAL_WIDTH: f32 = 9.;
 const UNAVAILABLE: &str = "Unavailable";
 
@@ -214,6 +215,7 @@ struct FooterSlot {
     width: f32,
     preferred_width: Option<f32>,
     row: Option<RowContent>,
+    details: bool,
 }
 
 impl FooterSlot {
@@ -456,6 +458,7 @@ fn allocate_footer_slots(
             width: minimum,
             preferred_width: None,
             row: None,
+            details: false,
         };
         if let Some(definition) = document.widget_definition(widget) {
             slot.preferred_width = definition
@@ -468,13 +471,17 @@ fn allocate_footer_slots(
                 .find(|report| report.id == widget.id)
                 .map(|report| &report.result);
             if let Some(row) = RowContent::build(&widget.name, definition, result) {
-                let width = row.width(scale).max(minimum);
+                let width = (row.width(scale) + DETAILS_WIDTH * scale).max(minimum);
                 let extra = width - minimum;
                 if extra <= spare {
                     spare -= extra;
                     slot.width = width;
                     slot.row = Some(row);
+                    slot.details = true;
                 }
+            } else {
+                slot.details = definition.primary_action().is_some()
+                    && result.is_some_and(|result| !result.details.is_empty());
             }
         }
         slots.push(slot);
@@ -485,6 +492,7 @@ fn allocate_footer_slots(
             width: minimum,
             preferred_width: None,
             row: None,
+            details: false,
         });
     }
 
@@ -511,6 +519,13 @@ impl WorkspaceLayout {
         self.widget_rows.iter().find(|row| row.widget == index)
     }
 
+    pub fn widget_details_rect(&self, widget: usize) -> Option<Rect> {
+        self.widget_details
+            .iter()
+            .find(|(index, _)| *index == widget)
+            .map(|(_, rect)| *rect)
+    }
+
     pub fn set_widget_footer(
         &mut self,
         bar: Rect,
@@ -520,6 +535,7 @@ impl WorkspaceLayout {
     ) {
         self.widget_buttons.clear();
         self.widget_rows.clear();
+        self.widget_details.clear();
         let pinned: Vec<_> = document
             .widgets
             .iter()
@@ -538,8 +554,19 @@ impl WorkspaceLayout {
         for slot in slots {
             let bounds = Rect::new(x, bar.y + gap, slot.width, bar.height - gap * 2.);
             self.widget_buttons.push((slot.widget, bounds));
-            if let (Some(widget), Some(row)) = (slot.widget, slot.row) {
-                self.widget_rows.push(row.into_row(widget, bounds, scale));
+            if let Some(widget) = slot.widget {
+                let mut content = bounds;
+                if slot.details {
+                    let width = DETAILS_WIDTH * scale;
+                    content.width -= width;
+                    self.widget_details.push((
+                        widget,
+                        Rect::new(content.right(), bounds.y, width, bounds.height),
+                    ));
+                }
+                if let Some(row) = slot.row {
+                    self.widget_rows.push(row.into_row(widget, content, scale));
+                }
             }
             x += slot.width + gap;
         }

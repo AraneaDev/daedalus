@@ -733,6 +733,102 @@ fn footer_widget_summaries_announce_severity_without_opening_a_dialog() {
 }
 
 #[test]
+fn footer_details_open_a_report_without_invoking_the_primary_action() {
+    let mut w = Workbench::new();
+    let ws = workspace("Widget report");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .handle_daemon_event(UiEvent::WorkbenchCapability(true));
+    let mut state = widgets(&[true]);
+    let definition = state.document.widgets[0].definition.as_mut().unwrap();
+    definition.display.primary_action = Some(definition.actions[0].id.clone());
+    w.app.state.workbench = Some((id, state));
+    let result = WidgetResult {
+        label: "Checks completed".into(),
+        level: StatusLevel::Ok,
+        details: vec![("Output".into(), "Report contents".into())],
+        element_values: Default::default(),
+    };
+    w.app.state.widget_results = vec![WidgetSnapshot {
+        id: "widget-0".into(),
+        result: result.clone(),
+    }];
+    let metrics = metrics(1120, 720, 1);
+    let mut controls = accessibility::TerminalControls::default();
+    let layout = w.app.layout_for(metrics);
+    let tree = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        1120.,
+        720.,
+        1.,
+        &mut controls,
+        None,
+        Some(&layout),
+    );
+    let (details_id, details) = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| {
+            node.role() == Role::Button && node.label() == Some("Details for Widget 0")
+        })
+        .expect("widget report has a separate Details button");
+    let action = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| {
+            node.role() == Role::Button && node.label() == Some("Open runner terminal")
+        })
+        .unwrap()
+        .1
+        .bounds()
+        .unwrap();
+    assert!(action.x1 <= details.bounds().unwrap().x0);
+    let (x, y) = center(layout.widget_details_rect(0).unwrap());
+    assert_eq!(
+        hit_test(&layout, 1, 1., 8., 16., x, y),
+        HitTarget::WidgetDetails(0)
+    );
+    let request = ActionRequest {
+        action: Action::Click,
+        target_node: *details_id,
+        target_tree: TreeId::ROOT,
+        data: None,
+    };
+    let target = controls
+        .action_with_layout(&w.app.state, &request, || Some(w.app.layout_for(metrics)))
+        .unwrap();
+    w.app.activate_session(target);
+    assert_eq!(w.app.state.settings.custom.preview, Some(result));
+    assert!(
+        !w.commands
+            .try_iter()
+            .any(|command| matches!(command, UiCommand::Workbench {
+        request, ..
+    } if matches!(*request, ClientMessage::ActivateWidget { .. })))
+    );
+    w.app
+        .handle_settings_action(daedalus_ui::settings::SettingsAction::Cancel);
+    assert_eq!(
+        w.app
+            .state
+            .output_focus_target(&w.app.layout_for(metrics))
+            .map(|(hit, _)| hit),
+        Some(target)
+    );
+
+    w.app.state.widget_results.clear();
+    let updated = w.app.layout_for(metrics);
+    assert!(updated.widget_details_rect(0).is_none());
+    assert!(w.app.state.output_focus_target(&updated).is_none());
+    assert!(
+        controls
+            .action_with_layout(&w.app.state, &request, || Some(updated))
+            .is_none()
+    );
+}
+
+#[test]
 fn footer_output_is_cleared_when_the_displayed_widget_changes() {
     let mut w = Workbench::new();
     let ws = workspace("Revised widget");
