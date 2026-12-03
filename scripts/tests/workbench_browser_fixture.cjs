@@ -10431,6 +10431,25 @@ test("template instantiation keeps the reference and separates displayed and oth
   assert.equal(await inlineOutput.locator("pre").textContent(), "First line\nSecond line");
   assert(await declared.evaluate((node) => node === document.activeElement));
   assert(!await result.isVisible());
+
+  await page.evaluate(() => refreshWorkspaceSurface(workspaceId, true));
+  await settings.getByText("OK · Healthy", { exact: true }).waitFor();
+  assert.equal(await inlineOutput.locator("pre").textContent(), "First line\nSecond line");
+  const refresh = settings.getByRole("button", { name: "Refresh result" });
+  await page.route("**/api/v2/actions/widget.refresh", (route) => route.fulfill({ json: {
+    cursor: fixture.cursor, result: rpc("WidgetResults", []),
+  } }), { times: 1 });
+  await refresh.press("Enter");
+  await settings.getByText("The widget returned no result. Refresh again to retry.", { exact: true }).waitFor();
+  assert.equal(await inlineOutput.locator("pre").textContent(), "First line\nSecond line");
+  assert(await refresh.evaluate((node) => node === document.activeElement));
+
+  await refresh.press("Enter");
+  await settings.getByText("Widget result refreshed.", { exact: true }).waitFor();
+  await settings.getByText("OK · Checks just refreshed", { exact: true }).waitFor();
+  assert(!await inlineOutput.isVisible());
+  assert(!await settings.getByText("Warning · Checked changes", { exact: true }).isVisible());
+  assert(await refresh.evaluate((node) => node === document.activeElement));
   await settings.getByRole("button", { name: "Close", exact: true }).click();
   const pinned = page.getByRole("region", { name: "Pinned widgets" });
   const text = await pinned.textContent();

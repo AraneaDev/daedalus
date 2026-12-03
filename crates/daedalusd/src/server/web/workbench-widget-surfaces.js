@@ -61,13 +61,15 @@ function createWidgetSurfaces({
     return control;
   }
 
+  function clearSettingsActionOutput() {
+    settingsOutputOwner = null;
+    settingsOutput.hidden = true;
+    settingsResultStatus.replaceChildren();
+    settingsResultBody.replaceChildren();
+  }
+
   function syncWidgetActionProgress() {
-    if (settingsOutputOwner && !settingsOutputOwner()) {
-      settingsOutputOwner = null;
-      settingsOutput.hidden = true;
-      settingsResultStatus.replaceChildren();
-      settingsResultBody.replaceChildren();
-    }
+    if (settingsOutputOwner && !settingsOutputOwner()) clearSettingsActionOutput();
     const active = pendingActions.get(workspaceId);
     const running = Boolean(active?.isCurrent());
     for (const [id, visible] of [
@@ -701,5 +703,8 @@ function createWidgetSurfaces({
     }
   }
 
-  return { renderCargoShortcuts, renderPinnedWidgets, renderPaneSummary, renderWidgetStripItem, reportMetrics, invokeWidget, bindActionWorkspace, syncWidgetActionProgress };
+  return {
+    renderCargoShortcuts, renderPinnedWidgets, renderPaneSummary, renderWidgetStripItem, reportMetrics,
+    invokeWidget, bindActionWorkspace, clearSettingsActionOutput, syncWidgetActionProgress,
+  };
 }

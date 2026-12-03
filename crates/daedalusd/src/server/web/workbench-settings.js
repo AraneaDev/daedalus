@@ -907,9 +907,12 @@ function renderWidgetSettings() {
         try {
           const results = await actionRpc("widget.refresh", { workspace_id: workspace, widget: widget.id }, "WidgetResults");
           const updated = adoptWidgetResults(read, results, false);
-          if (stillSelected()) settingsStatus(updated
-            ? "Widget result refreshed."
-            : "Widget definitions changed. Refresh the widget list first.");
+          if (stillSelected()) {
+            if (updated) widgetSurfaces.clearSettingsActionOutput();
+            settingsStatus(updated
+              ? "Widget result refreshed."
+              : "Widget definitions changed. Refresh the widget list first.");
+          }
         } catch (error) {
           if (stillSelected()) throw error;
         } finally {
@@ -2298,6 +2301,9 @@ function adoptWidgetResults(read, snapshots, replace) {
   }
   renderWorkspaceSurfaces();
   if (currentWidgetSettingsView()) renderWidgetSettings();
+  if (read.target !== null && !incoming.has(read.target)) {
+    throw new Error("The widget returned no result. Refresh again to retry.");
+  }
   return true;
 }
 async function readWidgetResults(workspace, state) {
