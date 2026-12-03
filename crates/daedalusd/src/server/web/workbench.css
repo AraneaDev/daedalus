@@ -2559,7 +2559,7 @@ body:has(#agent-board:not([hidden])) > .layout > main {
 }
 #board-status[data-error]:not(:empty) { color: var(--danger); border-inline-start-color: var(--danger); }
 #refresh-timeline { justify-self: start; inline-size: min(176px, 100%); justify-content: center; }
-:is(#timeline-status, #participants-status)[data-error] { color: var(--danger); }
+:is(#inbox-status, #timeline-status, #participants-status)[data-error] { color: var(--danger); }
 #board-content { display: grid; align-items: start; gap: 24px; }
 #board-destinations { min-width: 0; }
 .board-task-filter { position: relative; width: min(316px, 100%); }

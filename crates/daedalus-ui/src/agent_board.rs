@@ -136,6 +136,13 @@ pub struct Inbox {
     pub events: Vec<Event>,
     pub cursor: u64,
     pub gap: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InboxReceipt {
+    Applied,
+    Discarded,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,6 +198,8 @@ pub struct AgentBoard {
     pub suspended_goal: Option<Editor>,
     pub inbox_member: Option<String>,
     pub inbox_load_pending: bool,
+    pub inbox_receipt: Option<InboxReceipt>,
+    pub inbox_roster_refresh: bool,
     pub inbox_selections: HashMap<WorkspaceId, String>,
     pub inboxes: HashMap<String, Inbox>,
     pub timeline: Vec<Event>,
@@ -261,8 +270,28 @@ impl AgentBoard {
 
     pub fn schedule_inbox_read(&mut self) -> Option<Request> {
         let request = self.inbox_request()?;
+        if self
+            .inbox_member
+            .as_ref()
+            .is_some_and(|name| self.reading_inbox(name))
+        {
+            self.inbox_load_pending = false;
+            return None;
+        }
         self.inbox_load_pending = true;
         self.pending.is_none().then_some(request)
+    }
+
+    fn reading_inbox(&self, name: &str) -> bool {
+        self.inbox_receipt.is_none()
+            && matches!(&self.active_request, Some(Request::Inbox { name: pending, .. }) if pending == name)
+    }
+
+    pub fn fail_inbox(&mut self, name: &str, error: &str) {
+        self.inbox_load_pending = false;
+        self.inbox_roster_refresh = true;
+        self.inboxes.entry(name.into()).or_default().error =
+            Some(format!("Could not refresh inbox. {error}"));
     }
 
     pub fn participant_removal_blocker(&self, name: &str) -> Option<ParticipantRemovalBlocker> {
@@ -401,7 +430,7 @@ pub enum Appearance {
     Section,
     Context,
     Explanation,
-    ActivityStatus { failed: bool },
+    SectionStatus { failed: bool },
     BoardFeedback { failed: bool },
     DisabledRemove(ParticipantRemovalBlocker),
     InboxMeta,
@@ -760,7 +789,7 @@ fn participant_refresh_rows(panel: &AgentBoard) -> Rows {
             .map(|(text, failed)| (text.as_str(), *failed))
     };
     if let Some((text, failed)) = feedback {
-        rows.push(vec![label(text, Appearance::ActivityStatus { failed })]);
+        rows.push(vec![label(text, Appearance::SectionStatus { failed })]);
     }
     rows
 }
@@ -965,7 +994,7 @@ struct BoardLabelLayout {
     geometry: Option<(f32, f32)>,
     labels: HashMap<String, InboxLabel>,
     context: Option<WrappedLabel>,
-    activity_status: Option<WrappedLabel>,
+    section_status: Option<WrappedLabel>,
     explanations: HashMap<String, Option<WrappedLabel>>,
 }
 
@@ -988,7 +1017,7 @@ thread_local! {
         geometry: None,
         labels: HashMap::new(),
         context: None,
-        activity_status: None,
+        section_status: None,
         explanations: HashMap::new(),
     });
 }
@@ -1000,7 +1029,7 @@ fn wrapped_label_lines(text: &str, width: f32, scale: f32, appearance: Appearanc
         let BoardLabelLayout {
             fonts,
             context,
-            activity_status,
+            section_status,
             explanations,
             ..
         } = layout;
@@ -1011,8 +1040,8 @@ fn wrapped_label_lines(text: &str, width: f32, scale: f32, appearance: Appearanc
                 BOARD_CONTEXT_FONT_SIZE,
                 BOARD_CONTEXT_LINE_HEIGHT,
             ),
-            Appearance::ActivityStatus { .. } | Appearance::BoardFeedback { .. } => (
-                activity_status,
+            Appearance::SectionStatus { .. } | Appearance::BoardFeedback { .. } => (
+                section_status,
                 BOARD_EXPLANATION_FONT_SIZE,
                 BOARD_EXPLANATION_LINE_HEIGHT,
             ),
@@ -1230,7 +1259,20 @@ fn inbox_rows(panel: &AgentBoard, board: &Board, width: usize, span: f32, scale:
             label(format!("Inbox for {name}"), Appearance::Section),
             button("Refresh inbox", Action::RefreshInbox(name.clone())),
         ]);
-        if let Some(inbox) = panel.inboxes.get(name) {
+        let inbox = panel.inboxes.get(name);
+        let loading = panel.inbox_load_pending || panel.reading_inbox(name);
+        if loading {
+            rows.push(vec![label(
+                "Loading inbox…",
+                Appearance::SectionStatus { failed: false },
+            )]);
+        } else if let Some(error) = inbox.and_then(|inbox| inbox.error.as_deref()) {
+            rows.push(vec![label(
+                error,
+                Appearance::SectionStatus { failed: true },
+            )]);
+        }
+        if let Some(inbox) = inbox {
             let count = inbox.events.len();
             let summary = if inbox.gap {
                 "Older inbox entries are unavailable.".into()
@@ -1241,7 +1283,12 @@ fn inbox_rows(panel: &AgentBoard, board: &Board, width: usize, span: f32, scale:
             } else {
                 format!("{count} messages")
             };
-            rows.push(vec![label(summary, Appearance::InboxMeta)]);
+            if !loading && inbox.error.is_none() {
+                rows.push(vec![label(
+                    summary,
+                    Appearance::SectionStatus { failed: false },
+                )]);
+            }
             let label_width = (span - (BOARD_ITEM_GAP + 2. * BOARD_TEXT_INSET) * scale).max(1.);
             BOARD_LABEL_LAYOUT.with_borrow_mut(|layout| {
                 layout.prepare(label_width, scale);
@@ -1282,17 +1329,11 @@ fn inbox_rows(panel: &AgentBoard, board: &Board, width: usize, span: f32, scale:
                 // Keep measurements for the current Inbox, including retained authors.
                 layout.retain_visible_labels();
             });
-        } else {
-            let loading = panel.inbox_load_pending
-                || matches!(&panel.active_request, Some(Request::Inbox { name: pending, .. }) if pending == name);
-            if loading {
-                rows.push(vec![label("Loading inbox…", Appearance::Muted)]);
-            } else if panel.error.is_none() {
-                rows.push(vec![label(
-                    "Inbox unavailable. Use Refresh inbox to try again.",
-                    Appearance::Muted,
-                )]);
-            }
+        } else if !loading {
+            rows.push(vec![label(
+                "Inbox unavailable. Use Refresh inbox to try again.",
+                Appearance::SectionStatus { failed: true },
+            )]);
         }
     }
     rows
@@ -1335,7 +1376,7 @@ fn activity_rows(panel: &AgentBoard, board: &Board, width: usize) -> Rows {
         None
     };
     if let Some((text, failed)) = status {
-        rows.push(vec![label(text, Appearance::ActivityStatus { failed })]);
+        rows.push(vec![label(text, Appearance::SectionStatus { failed })]);
     }
     event_rows(&mut rows, events, width, true);
     rows

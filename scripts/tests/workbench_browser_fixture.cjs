@@ -11736,6 +11736,61 @@ test("Agent Board opening an Inbox reveals the thread below a long roster", asyn
   }
 });
 
+test("Agent Board Inbox shows retry feedback beside the cached thread", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, state, calls } = await start(t, workspace, (page) => page.emulateMedia({ colorScheme: "dark" }));
+  await page.setViewportSize({ width: 320, height: 640 });
+  state.board.orchestrator = "lead";
+  state.board.participants = [
+    { name: "builder", pane: fixture.pane, online: true },
+    { name: "lead", pane: secondPane, online: true },
+  ];
+  state.board.recent = [
+    { sequence: 1, kind: "message", from: "lead", to: "builder", text: "The build is ready." },
+  ];
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Inbox", exact: true }).press("Enter");
+  const inbox = board.getByRole("region", { name: "Inbox", exact: true });
+  const status = inbox.getByRole("status");
+  const refresh = inbox.getByRole("button", { name: "Refresh inbox", exact: true });
+  const message = inbox.getByText("The build is ready.", { exact: true });
+  await message.waitFor();
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(() => release());
+  state.agentBeforeRequest = ({ action }) => action === "agent.inbox" ? held : undefined;
+  const count = () => calls.filter(({ request }) => request.action === "agent.inbox").length;
+  const previous = count();
+  await refresh.press("Enter");
+  await poll(() => count() === previous + 1);
+  await status.getByText("Loading inbox…", { exact: true }).waitFor();
+  await refresh.press("Enter");
+  assert.equal(count(), previous + 1);
+  assert(await message.isVisible());
+
+  release("Fixture inbox unavailable.");
+  await status.getByText("Could not refresh inbox. Fixture inbox unavailable.", { exact: true }).waitFor();
+  assert.equal(await status.getAttribute("data-error"), "");
+  assert.equal(await board.locator("#board-status").getByText("Fixture inbox unavailable.").count(), 0);
+  assert(await message.isVisible());
+  assert(await refresh.evaluate((node) => node === document.activeElement));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: join(capture, "browser-inbox-refresh-failed.png") });
+  }
+
+  state.agentBeforeRequest = null;
+  state.board.recent.push({ sequence: 2, kind: "message", from: "lead", to: "builder", text: "Please review the log." });
+  await refresh.press("Enter");
+  await inbox.getByText("Please review the log.", { exact: true }).waitFor();
+  await status.getByText("2 messages", { exact: true }).waitFor();
+  assert.equal(await status.getAttribute("data-error"), null);
+  assert(await message.isVisible());
+  assert(await refresh.evaluate((node) => node === document.activeElement));
+});
+
 test("Agent Board Inbox follows roster changes at phone width", async (t) => {
   const { page, state, calls } = await start(t);
   const preference = "daedalus.browser.inbox." + fixture.workspace;
@@ -11807,7 +11862,8 @@ test("Agent Board scopes late Inbox and mutation replies across participants and
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   await board.getByRole("button", { name: "Inbox", exact: true }).click();
-  await board.getByText(/Loading lead/).waitFor();
+  await board.getByRole("heading", { name: "Inbox for lead", exact: true }).waitFor();
+  await board.getByText("Loading inbox…", { exact: true }).waitFor();
   const recipient = board.getByRole("region", { name: "Inbox", exact: true })
     .getByRole("button", { name: "Open inbox · worker", exact: true });
   await recipient.press("Enter");

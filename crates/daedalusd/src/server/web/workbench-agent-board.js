@@ -1332,12 +1332,15 @@ function renderInbox(view) {
   stableList(byId("inbox-tasks"), JSON.stringify(tasks), () => tasks.map(({ goal, claimed }) =>
     element("li", (claimed ? "In progress" : "Queued") + " · " + goal)));
   const status = byId("inbox-status");
+  const loading = view.inboxRequest?.name === view.inboxSelection;
+  const error = !loading && inbox?.error;
   const message = !view.inboxSelection ? "No participants are registered." :
-    view.inboxRequest?.name === view.inboxSelection ? "Loading " + view.inboxSelection + "’s inbox…" :
-      inbox?.error ? inbox.error :
+    loading ? "Loading inbox…" :
+      error ? error :
         inbox?.page.gap ? "Older inbox entries are unavailable." :
           !events.length && !tasks.length ? "No messages or tasks in this inbox." :
             events.length + (events.length === 1 ? " message" : " messages");
+  status.toggleAttribute("data-error", Boolean(error));
   if (status.textContent !== message) status.textContent = message;
 }
 async function readInbox(view) {
@@ -1365,7 +1368,7 @@ async function readInbox(view) {
     }
     view.inbox.set(name, { page, tasks });
   } catch (error) {
-    if (current()) view.inbox.set(name, { page, tasks, error: error.message });
+    if (current()) view.inbox.set(name, { page, tasks, error: "Could not refresh inbox. " + error.message });
   } finally {
     if (current()) {
       view.inboxRequest = null;

@@ -3,8 +3,8 @@ use daedalus_proto::WorkspaceId;
 use daedalus_proto::agent_bus::{Board, Event, EventPage, Outcome, Reply, Request};
 use daedalus_ui::agent_board::plans::back_action;
 use daedalus_ui::agent_board::{
-    self, Action, BoardLayout, Details, Editor, EditorKind, Field, ParticipantRoster, PlanAction,
-    Tab,
+    self, Action, BoardLayout, Details, Editor, EditorKind, Field, InboxReceipt, ParticipantRoster,
+    PlanAction, Tab,
 };
 use daedalus_ui::bridge::{AgentBoardCheck, UiCommand};
 use daedalus_ui::input::SearchMove;
@@ -104,7 +104,11 @@ impl DaedalusApp {
                 Tab::Activity => Request::Timeline {
                     after: panel.timeline_cursor,
                 },
-                Tab::Inbox if panel.snapshot.is_some() && panel.error.is_none() => {
+                Tab::Inbox
+                    if panel.snapshot.is_some()
+                        && panel.error.is_none()
+                        && !panel.inbox_roster_refresh =>
+                {
                     panel.inbox_request().unwrap_or(Request::Board)
                 }
                 _ => Request::Board,
@@ -147,11 +151,22 @@ impl DaedalusApp {
         let Some(workspace_id) = self.state.active_workspace_id else {
             return;
         };
-        if self.state.connection != ConnectionState::Connected
-            || panel.workspace != Some(workspace_id)
-            || !panel.scope.is_current()
-            || !panel.supported
-        {
+        if panel.workspace != Some(workspace_id) || !panel.scope.is_current() || !panel.supported {
+            return;
+        }
+        let current_inbox = match &request {
+            Request::Inbox { name, .. }
+                if panel.tab == Tab::Inbox && panel.inbox_member.as_ref() == Some(name) =>
+            {
+                Some(name.clone())
+            }
+            _ => None,
+        };
+        if self.state.connection != ConnectionState::Connected {
+            if let Some(name) = current_inbox {
+                panel.fail_inbox(&name, "The connection is unavailable.");
+                self.request_redraw();
+            }
             return;
         }
         if let Request::Leave { name } = &request
@@ -192,11 +207,10 @@ impl DaedalusApp {
             return;
         }
         let ticket = Uuid::new_v4();
-        let current_inbox = matches!(&request, Request::Inbox { name, .. }
-            if panel.tab == Tab::Inbox && panel.inbox_member.as_ref() == Some(name));
         let current_activity = panel.tab == Tab::Activity && timeline;
         panel.pending = Some(ticket);
         panel.active_request = Some(request.clone());
+        panel.inbox_receipt = None;
         panel.confirmed = false;
         if agent_board::is_write(&request) {
             panel.refresh_queued = false;
@@ -241,9 +255,14 @@ impl DaedalusApp {
                 self.state.agent_board.timeline_error =
                     Some("Could not check for new events.".into());
             }
+            if let Some(name) = current_inbox {
+                self.state
+                    .agent_board
+                    .fail_inbox(&name, "The connection is unavailable.");
+            }
         } else {
             self.state.agent_board.timeline_loading = timeline;
-            if current_inbox {
+            if current_inbox.is_some() {
                 self.state.agent_board.inbox_load_pending = false;
             }
             if current_activity {
@@ -289,13 +308,17 @@ impl DaedalusApp {
                 return;
             }
             Reply::Inbox { tasks, messages } => {
-                if let Some(Request::Inbox { name, .. }) = &panel.active_request
-                    && panel.inbox_member.as_ref() == Some(name)
-                {
-                    let inbox = panel.inboxes.entry(name.clone()).or_default();
-                    inbox.tasks = tasks;
-                    inbox.gap |= messages.gap;
-                    inbox.cursor = merge_events(&mut inbox.events, messages);
+                if let Some(Request::Inbox { name, .. }) = &panel.active_request {
+                    panel.inbox_receipt = Some(if panel.inbox_member.as_ref() == Some(name) {
+                        let inbox = panel.inboxes.entry(name.clone()).or_default();
+                        inbox.tasks = tasks;
+                        inbox.gap |= messages.gap;
+                        inbox.cursor = merge_events(&mut inbox.events, messages);
+                        inbox.error = None;
+                        InboxReceipt::Applied
+                    } else {
+                        InboxReceipt::Discarded
+                    });
                 }
             }
             Reply::Timeline { page }
@@ -359,6 +382,11 @@ impl DaedalusApp {
         }
         panel.pending = None;
         let active = panel.active_request.take();
+        let inbox_receipt = panel.inbox_receipt.take();
+        let active_inbox = match &active {
+            Some(Request::Inbox { name, .. }) => Some(name),
+            _ => None,
+        };
         let listing = active == Some(Request::List);
         let listing_succeeded = listing && result.is_ok();
         // A timeline reply arrives before its accompanying board snapshot.
@@ -382,6 +410,7 @@ impl DaedalusApp {
         match result {
             Ok(Some(board)) => {
                 panel.participant_roster = None;
+                panel.inbox_roster_refresh = false;
                 if panel
                     .approval_draft
                     .is_some_and(|draft| draft.mode == board.mode)
@@ -455,7 +484,9 @@ impl DaedalusApp {
                         *after < panel.timeline_cursor && panel.timeline_cursor < latest
                     }
                     Some(Request::Inbox { name, after })
-                        if panel.tab == Tab::Inbox && panel.inbox_member.as_ref() == Some(name) =>
+                        if inbox_receipt == Some(InboxReceipt::Applied)
+                            && panel.tab == Tab::Inbox
+                            && panel.inbox_member.as_ref() == Some(name) =>
                     {
                         panel
                             .inboxes
@@ -469,6 +500,13 @@ impl DaedalusApp {
                 }
                 let first_snapshot = panel.snapshot.is_none();
                 panel.snapshot = Some(board);
+                if inbox_receipt.is_none()
+                    && let Some(name) = active_inbox
+                    && panel.tab == Tab::Inbox
+                    && panel.inbox_member.as_ref() == Some(name)
+                {
+                    panel.fail_inbox(name, "Unexpected inbox response.");
+                }
                 panel.sync_participant_removal_focus();
                 if panel.select_default_inbox() || first_snapshot && panel.tab == Tab::Inbox {
                     panel.inbox_load_pending = panel.inbox_member.is_some();
@@ -512,14 +550,28 @@ impl DaedalusApp {
             Err(error) if timeline_missing => {
                 panel.timeline_error = Some(error);
             }
-            Err(_)
-                if matches!(&active, Some(Request::Inbox { name, .. })
-                if panel.tab != Tab::Inbox || panel.inbox_member.as_ref() != Some(name)) => {}
-            Err(error) => {
-                if matches!(active, Some(Request::Inbox { .. })) {
-                    // The selected participant may have left since the last roster read.
-                    panel.refresh_at = Some(Instant::now());
+            Err(error) if active_inbox.is_some() => {
+                if let Some(name) = active_inbox
+                    && panel.tab == Tab::Inbox
+                    && panel.inbox_member.as_ref() == Some(name)
+                {
+                    match inbox_receipt {
+                        Some(InboxReceipt::Applied) => {
+                            panel.error =
+                                Some(format!("Inbox refreshed. Could not refresh board. {error}"));
+                        }
+                        Some(InboxReceipt::Discarded) => {
+                            panel.error = Some(format!("Could not refresh board. {error}"));
+                        }
+                        None => {
+                            // The participant may have left since the last roster read.
+                            panel.fail_inbox(name, &error);
+                            panel.refresh_at = Some(Instant::now());
+                        }
+                    }
                 }
+            }
+            Err(error) => {
                 panel.error = Some(if confirmed {
                     format!(
                         "Operation succeeded. Refresh the board to see the latest state. {error}"

@@ -130,7 +130,7 @@ fn board_body_row_height(line: &[Cell], standard: f32, scale: f32, width: f32) -
             (
                 text,
                 appearance @ (Appearance::Explanation
-                | Appearance::ActivityStatus { .. }
+                | Appearance::SectionStatus { .. }
                 | Appearance::BoardFeedback { .. }),
                 None,
             ),

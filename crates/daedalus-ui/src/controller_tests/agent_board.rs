@@ -1379,7 +1379,7 @@ fn activity_distinguishes_loading_empty_and_failed_refreshes() {
 
 #[test]
 fn inbox_restores_a_saved_selection_and_loads_a_fallback_after_removal() {
-    use daedalus_proto::agent_bus::Participant;
+    use daedalus_proto::agent_bus::{EventPage, Participant, Reply};
     use daedalus_ui::agent_board::Tab;
     use daedalus_ui::view_preferences::WorkspaceViewPreferences;
 
@@ -1414,6 +1414,20 @@ fn inbox_restores_a_saved_selection_and_loads_a_fallback_after_removal() {
         name: name.into(),
         after: 0,
     };
+    let empty_inbox = |w: &mut Workbench, ticket| {
+        w.app.receive_agent_detail(
+            id,
+            ticket,
+            Reply::Inbox {
+                tasks: vec![],
+                messages: EventPage {
+                    events: vec![],
+                    cursor: 0,
+                    gap: false,
+                },
+            },
+        );
+    };
     let reviewer = board_request(&w, id, inbox("reviewer"));
     w.app.state.agent_board.focused = Some(Action::RefreshInbox("reviewer".into()));
     snapshot.participants.pop();
@@ -1436,6 +1450,7 @@ fn inbox_restores_a_saved_selection_and_loads_a_fallback_after_removal() {
     );
     assert_eq!(w.app.preferences.workspace(id).board_inbox, None);
     let builder = board_request(&w, id, inbox("builder"));
+    empty_inbox(&mut w, builder);
     board_reply(&mut w, id, builder, Ok(snapshot));
     assert!(
         w.idle(),
@@ -1446,6 +1461,7 @@ fn inbox_restores_a_saved_selection_and_loads_a_fallback_after_removal() {
     let refresh = board_request(&w, id, inbox("builder"));
     w.app.activate_agent_board(Action::RefreshActivity);
     w.app.activate_agent_board(Action::Tab(Tab::Inbox));
+    empty_inbox(&mut w, refresh);
     board_reply(
         &mut w,
         id,
@@ -1462,6 +1478,12 @@ fn inbox_restores_a_saved_selection_and_loads_a_fallback_after_removal() {
     let activity = board_request(&w, id, Request::Timeline { after: 0 });
     let snapshot = w.app.state.agent_board.snapshot.clone().unwrap();
     board_reply(&mut w, id, activity, Ok(snapshot));
+    assert!(
+        w.idle(),
+        "reselecting the same Inbox retains the completed read"
+    );
+    w.app
+        .activate_agent_board(Action::RefreshInbox("builder".into()));
     let refresh = board_request(&w, id, inbox("builder"));
     w.app.state.agent_board.focused = Some(Action::RefreshInbox("builder".into()));
     board_reply(&mut w, id, refresh, Ok(Board::default()));
@@ -2194,25 +2216,26 @@ fn opening_a_member_inbox_reveals_its_thread_below_a_long_roster() {
 
 #[test]
 fn failed_inbox_stops_loading_and_can_be_retried() {
-    use daedalus_proto::agent_bus::Participant;
+    use daedalus_proto::agent_bus::{Event, EventKind, EventPage, Participant, Reply};
+    use daedalus_ui::agent_board::Appearance;
 
     let mut w = Workbench::new();
     let ws = workspace("Inbox retry");
     let id = ws.id;
     let pane = ws.panes[0].id;
     w.app.state.set_workspaces(vec![ws]);
-    show_board(
-        &mut w,
-        id,
-        Board {
-            participants: vec![Participant {
-                name: "builder".into(),
+    let board = Board {
+        participants: ["builder", "reviewer"]
+            .into_iter()
+            .map(|name| Participant {
+                name: name.into(),
                 pane,
                 online: true,
-            }],
-            ..Board::default()
-        },
-    );
+            })
+            .collect(),
+        ..Board::default()
+    };
+    show_board(&mut w, id, board.clone());
     let request = Request::Inbox {
         name: "builder".into(),
         after: 0,
@@ -2227,13 +2250,107 @@ fn failed_inbox_stops_loading_and_can_be_retried() {
     };
     assert!(displayed(&w, "Loading inbox…"));
     board_reply(&mut w, id, ticket, Err("Fixture inbox unavailable".into()));
-    assert!(displayed(&w, "Fixture inbox unavailable"));
+    let error = "Could not refresh inbox. Fixture inbox unavailable";
+    assert!(displayed(&w, error));
+    assert!(w.app.state.agent_board.error.is_none());
+    assert!(rendered_board(&w).items.iter().any(|item| {
+        item.label == error && item.appearance == Appearance::SectionStatus { failed: true }
+    }));
     assert!(!displayed(&w, "Loading inbox…"));
     assert!(displayed(&w, "Refresh inbox"));
     w.app
         .activate_agent_board(Action::RefreshInbox("builder".into()));
-    board_request(&w, id, request);
+    let ticket = board_request(&w, id, request);
     assert!(displayed(&w, "Loading inbox…"));
+    w.app.activate_agent_board(Action::Inbox("reviewer".into()));
+    w.app.activate_agent_board(Action::Inbox("builder".into()));
+    let inbox_reply = |sequence, text: &str| Reply::Inbox {
+        tasks: vec![],
+        messages: EventPage {
+            events: vec![Event {
+                sequence,
+                kind: EventKind::Message {
+                    from: "lead".into(),
+                    to: "builder".into(),
+                    text: text.into(),
+                },
+            }],
+            cursor: sequence,
+            gap: false,
+        },
+    };
+    w.app
+        .receive_agent_detail(id, ticket, inbox_reply(1, "The build is ready."));
+    assert!(!displayed(&w, "Loading inbox…"));
+    board_reply(&mut w, id, ticket, Ok(board));
+    assert!(
+        w.idle(),
+        "reselecting the active inbox must not leave a queued read"
+    );
+    assert!(displayed(&w, "The build is ready."));
+    assert!(displayed(&w, "1 message"));
+
+    let request = Request::Inbox {
+        name: "builder".into(),
+        after: 1,
+    };
+    for _ in 0..2 {
+        w.app
+            .activate_agent_board(Action::RefreshInbox("builder".into()));
+    }
+    let ticket = board_request(&w, id, request.clone());
+    assert!(displayed(&w, "Loading inbox…"));
+    assert!(displayed(&w, "The build is ready."));
+    board_reply(&mut w, id, ticket, Err("Fixture inbox unavailable".into()));
+    assert!(w.idle(), "repeated refresh must not queue another read");
+    assert!(displayed(&w, error));
+    assert!(displayed(&w, "The build is ready."));
+
+    w.app
+        .activate_agent_board(Action::RefreshInbox("builder".into()));
+    let ticket = board_request(&w, id, request);
+    w.app
+        .receive_agent_detail(id, ticket, inbox_reply(2, "Please review the log."));
+    board_reply(&mut w, id, ticket, Err("Roster unavailable".into()));
+    assert!(displayed(&w, "2 messages"));
+    assert!(displayed(&w, "Please review the log."));
+    assert!(!displayed(&w, error));
+    assert_eq!(
+        w.app.state.agent_board.error.as_deref(),
+        Some("Inbox refreshed. Could not refresh board. Roster unavailable")
+    );
+
+    w.app
+        .activate_agent_board(Action::RefreshInbox("builder".into()));
+    let ticket = board_request(
+        &w,
+        id,
+        Request::Inbox {
+            name: "builder".into(),
+            after: 2,
+        },
+    );
+    w.app.activate_agent_board(Action::Inbox("reviewer".into()));
+    w.app
+        .receive_agent_detail(id, ticket, inbox_reply(3, "Unselected reply"));
+    w.app.activate_agent_board(Action::Inbox("builder".into()));
+    board_reply(&mut w, id, ticket, Err("Roster unavailable".into()));
+    assert!(!displayed(&w, "Unselected reply"));
+    assert!(displayed(&w, "Please review the log."));
+    assert_eq!(
+        w.app.state.agent_board.error.as_deref(),
+        Some("Could not refresh board. Roster unavailable")
+    );
+    w.app.state.connection = daedalus_ui::state::ConnectionState::Reconnecting;
+    w.app
+        .activate_agent_board(Action::RefreshInbox("builder".into()));
+    assert!(displayed(
+        &w,
+        "Could not refresh inbox. The connection is unavailable."
+    ));
+    assert!(!displayed(&w, "Loading inbox…"));
+    assert!(displayed(&w, "Please review the log."));
+    assert!(w.idle());
 }
 
 #[test]

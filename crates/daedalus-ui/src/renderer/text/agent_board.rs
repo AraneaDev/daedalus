@@ -115,13 +115,13 @@ impl TextRenderer {
             Appearance::Context => (BOARD_CONTEXT_FONT_SIZE, theme.text_primary, false),
             Appearance::AttentionReason
             | Appearance::Explanation
-            | Appearance::ActivityStatus { failed: false } => {
+            | Appearance::SectionStatus { failed: false } => {
                 (BOARD_EXPLANATION_FONT_SIZE, theme.text_muted, false)
             }
             Appearance::BoardFeedback { failed: false } => {
                 (BOARD_EXPLANATION_FONT_SIZE, theme.text_primary, false)
             }
-            Appearance::ActivityStatus { failed: true }
+            Appearance::SectionStatus { failed: true }
             | Appearance::BoardFeedback { failed: true } => {
                 (BOARD_EXPLANATION_FONT_SIZE, theme.status_err, false)
             }
@@ -160,7 +160,7 @@ impl TextRenderer {
             Appearance::Context | Appearance::AttentionTitle => BOARD_CONTEXT_LINE_HEIGHT,
             Appearance::AttentionReason
             | Appearance::Explanation
-            | Appearance::ActivityStatus { .. }
+            | Appearance::SectionStatus { .. }
             | Appearance::BoardFeedback { .. } => BOARD_EXPLANATION_LINE_HEIGHT,
             _ => font * 1.35,
         };
@@ -341,7 +341,7 @@ impl TextRenderer {
                 item.appearance,
                 Appearance::Context
                     | Appearance::Explanation
-                    | Appearance::ActivityStatus { .. }
+                    | Appearance::SectionStatus { .. }
                     | Appearance::BoardFeedback { .. }
             ) =>
             {
