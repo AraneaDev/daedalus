@@ -156,33 +156,48 @@ impl OverlayQuads<'_> {
         let border_w = self.border_w;
         let (screen_w, screen_h) = screen;
         let modal = crate::setup_review::modal_rect(screen_w, screen_h, s);
-        let scale = s.min(modal.width / 400.).min(modal.height / 405.);
-        push_modal_frame(
-            quads,
-            modal,
-            screen,
-            theme,
-            border_w,
-            crate::setup_review::header_rect(modal, s).height,
-        );
-        for (control, rect) in state.setup_review.controls(modal) {
-            if control == crate::setup_review::Control::Tool
-                && !state.setup_review.busy
-                && !state.setup_review.enabled(control)
-            {
+        let review = &state.setup_review;
+        let layout = review.layout(modal, s);
+        push_modal_frame(quads, modal, screen, theme, border_w, layout.header.height);
+        for &(control, rect) in &layout.controls {
+            let Some(visible) = layout.visible_control(control, rect) else {
+                continue;
+            };
+            use crate::setup_review::Control;
+            if control == Control::Tool && !review.busy && !review.enabled(control) {
                 continue;
             }
-            let fill = if control == crate::setup_review::Control::Open
-                && state.setup_review.enabled(control)
-            {
+            let primary = control == Control::Open && review.enabled(control);
+            let fill = if primary {
                 selection_background(theme)
+            } else if matches!(control, Control::Command(_)) {
+                theme.bg_pane
             } else {
                 theme.bg_header
             };
-            push_control(quads, rect, fill, theme.border_unfocused, border_w, 4.0 * s);
-            if state.setup_review.focus == control {
-                push_focus_underline(quads, rect, scale, theme.text_muted);
+            push_control(
+                quads,
+                visible,
+                fill,
+                theme.border_unfocused,
+                border_w,
+                4.0 * s,
+            );
+            if review.focus == control
+                && (!control.in_body() || rect.bottom() <= layout.body.bottom())
+            {
+                push_focus_underline(quads, visible, layout.unit, theme.text_muted);
             }
+        }
+        let footer_border = Rect::new(
+            layout.footer.x,
+            layout.footer.y - 4. * layout.unit,
+            layout.footer.width,
+            border_w,
+        );
+        quads.push(QuadInstance::new(footer_border, theme.border_unfocused));
+        if let Some((track, thumb)) = layout.scrollbar {
+            super::frame_quads::paint_scrollbar(quads, track, thumb, theme, layout.unit);
         }
     }
 

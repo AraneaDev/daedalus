@@ -1850,7 +1850,8 @@ pub(crate) mod tests {
             &state,
             state
                 .setup_review
-                .controls(crate::setup_review::modal_rect(w, h, 1.))
+                .layout(crate::setup_review::modal_rect(w, h, 1.), 1.)
+                .controls
                 .into_iter()
                 .filter(|(c, _)| {
                     *c != crate::setup_review::Control::Tool || state.setup_review.enabled(*c)
@@ -1860,7 +1861,8 @@ pub(crate) mod tests {
         );
         let (_, open) = state
             .setup_review
-            .controls(crate::setup_review::modal_rect(w, h, 1.))
+            .layout(crate::setup_review::modal_rect(w, h, 1.), 1.)
+            .controls
             .into_iter()
             .find(|(control, _)| *control == crate::setup_review::Control::Open)
             .unwrap();

@@ -379,12 +379,22 @@
       </div>
       <div class="dialog-actions">
         <button id="review-back" type="button" class="dialog-icon" data-icon="chevron-left">Back</button>
-        <button type="button" data-close>Cancel</button>
-        <button id="check-tools" type="button" data-agent-action="setup.inspect" class="dialog-icon" data-icon="search">Check executables</button>
-        <button id="load-baseline" type="button" hidden class="dialog-icon" data-icon="history">Load current setup</button>
-        <button id="retry-launches" type="button" data-agent-action="setup.launch_reviewed" hidden class="dialog-icon" data-icon="launch">Retry failed launches</button>
-        <button id="launch-saved" type="button" data-agent-action="setup.launch_reviewed" hidden class="dialog-icon" data-icon="launch">Launch saved selections</button>
-        <button id="save-and-launch" type="submit" class="dialog-icon primary" data-agent-action="setup.save_and_launch" data-icon="launch">Save and launch</button>
+        <button type="button" class="dialog-icon" data-icon="close" data-close>Cancel</button>
+        <button id="check-tools" type="button" data-agent-action="setup.inspect" class="dialog-icon" data-icon="search" aria-label="Check executables">
+          <span class="review-action-full">Check executables</span><span class="review-action-compact" aria-hidden="true">Check</span>
+        </button>
+        <button id="load-baseline" type="button" hidden class="dialog-icon" data-icon="history" aria-label="Load current setup">
+          <span class="review-action-full">Load current setup</span><span class="review-action-compact" aria-hidden="true">Load current</span>
+        </button>
+        <button id="retry-launches" type="button" data-agent-action="setup.launch_reviewed" hidden class="dialog-icon" data-icon="launch" aria-label="Retry failed launches">
+          <span class="review-action-full">Retry failed launches</span><span class="review-action-compact" aria-hidden="true">Retry</span>
+        </button>
+        <button id="launch-saved" type="button" data-agent-action="setup.launch_reviewed" hidden class="dialog-icon" data-icon="launch" aria-label="Launch saved selections">
+          <span class="review-action-full">Launch saved selections</span><span class="review-action-compact" aria-hidden="true">Launch saved</span>
+        </button>
+        <button id="save-and-launch" type="submit" class="dialog-icon primary" data-agent-action="setup.save_and_launch" data-icon="launch" aria-label="Save and launch (open workspace)">
+          <span class="review-action-full">Save and launch</span><span class="review-action-compact" aria-hidden="true">Open</span>
+        </button>
       </div>
     </form>
   </dialog>

@@ -27,6 +27,7 @@ pub(super) fn append(
             &mut node,
             nodes,
             daedalus_ui::setup_review::modal_rect(width, height, scale),
+            scale,
         ),
         SETTINGS => settings::fields(
             state,

@@ -22,6 +22,60 @@ mod widget_library;
 mod widget_viewport;
 
 #[test]
+fn setup_review_wheel_does_not_retarget_a_click_in_the_painted_form() {
+    use daedalus_ui::setup_review::Control;
+    let mut w = Workbench::new();
+    w.app.state.setup_review.begin(
+        "Demo".into(),
+        "/repo".into(),
+        SetupInspection {
+            host: "dev".into(),
+            platform: "linux".into(),
+            commands: vec![],
+            available: vec!["codex".into()],
+            dependency_install: None,
+        },
+    );
+    let metrics = ViewportMetrics {
+        size: (320, 420).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let modal = metrics.setup_review_modal();
+    let bounds = |w: &Workbench, control| {
+        w.app
+            .state
+            .setup_review
+            .layout(modal, 1.)
+            .controls
+            .into_iter()
+            .find_map(|(candidate, rect)| (candidate == control).then_some(rect))
+            .unwrap()
+    };
+    let service = bounds(&w, Control::Command(1));
+    let tests = bounds(&w, Control::Command(2));
+    w.app.pointer.position = (
+        service.x + service.width / 2.,
+        service.y + service.height / 2.,
+    );
+    w.app.record_painted_setup_controls(metrics);
+    w.app.scroll_at(
+        Some(metrics),
+        winit::event::MouseScrollDelta::PixelDelta(winit::dpi::PhysicalPosition::new(
+            0.0,
+            f64::from(service.y - tests.y),
+        )),
+    );
+    let (x, y) = w.app.pointer.position;
+    assert!(bounds(&w, Control::Command(2)).contains(x, y));
+    w.app.click_at(metrics);
+    assert_eq!(w.app.state.setup_review.focus, Control::Open);
+    w.app.record_painted_setup_controls(metrics);
+    w.app.click_at(metrics);
+    assert_eq!(w.app.state.setup_review.focus, Control::Command(2));
+}
+
+#[test]
 fn widget_editor_builds_previews_and_saves_a_daemon_definition() {
     use daedalus_proto::workbench::{
         CommandOutput, WidgetAction, WidgetResult, WidgetSource, WorkbenchState, WorkspaceDocument,

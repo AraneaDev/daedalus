@@ -31,9 +31,11 @@ pub(super) fn fields(
     dialog: &mut Node,
     nodes: &mut Vec<(NodeId, Node)>,
     modal: Rect,
+    dpi: f32,
 ) -> NodeId {
     dialog.set_bounds(bounds(modal));
-    for (c, rect) in review.controls(modal) {
+    let layout = review.layout(modal, dpi);
+    for &(c, rect) in &layout.controls {
         let node_id = id(review, c);
         let mut node = match c {
             Control::Command(i) => {
@@ -61,12 +63,17 @@ pub(super) fn fields(
         };
         if review.enabled(c) {
             node.add_action(Action::Focus);
+            if c.in_body() {
+                node.add_action(Action::ScrollIntoView);
+            }
         } else {
             node.set_disabled();
             node.remove_action(Action::Click);
             node.remove_action(Action::SetValue);
         }
-        node.set_bounds(bounds(rect));
+        if let Some(visible) = layout.visible_control(c, rect) {
+            node.set_bounds(bounds(visible));
+        }
         dialog.push_child(node_id);
         nodes.push((node_id, node));
     }
@@ -74,6 +81,7 @@ pub(super) fn fields(
         let status_id = NodeId(id(review, Control::Open).0 + 40);
         let mut status = named(Role::Status, &review.feedback);
         status.set_live(Live::Polite);
+        status.set_bounds(bounds(layout.feedback));
         dialog.push_child(status_id);
         nodes.push((status_id, status));
     }
@@ -84,39 +92,114 @@ pub(super) fn fields(
     }
 }
 
-pub(crate) fn setup_action(state: &mut AppState, request: &ActionRequest) -> Option<SetupAction> {
+pub(crate) fn setup_action(
+    state: &mut AppState,
+    request: &ActionRequest,
+    viewport: Option<(Rect, f32)>,
+) -> Option<SetupAction> {
     if request.target_tree != TreeId::ROOT
         || state.active_overlay() != Some(ActiveOverlay::SetupReview)
     {
         return None;
     }
     let review = &mut state.setup_review;
-    let (control, _) = review
-        .controls(Rect::new(0., 0., 1., 1.))
+    let control = review
+        .ordered_controls()
         .into_iter()
-        .find(|(c, _)| id(review, *c) == request.target_node && review.enabled(*c))?;
-    match request.action {
-        Action::Focus => review.set_focus(control),
-        Action::Click if !matches!(control, Control::Command(_)) => {
-            return Some(review.activate(control));
+        .find(|c| id(review, *c) == request.target_node && review.enabled(*c))?;
+    let action = match request.action {
+        Action::Focus => {
+            review.set_focus(control);
+            SetupAction::None
         }
+        Action::ScrollIntoView if control.in_body() => SetupAction::None,
+        Action::Click if !matches!(control, Control::Command(_)) => review.activate(control),
         Action::SetValue => {
-            if let (Control::Command(i), Some(ActionData::Value(value))) = (control, &request.data)
-            {
-                review.set_value(i, value);
-            } else {
+            let (Control::Command(i), Some(ActionData::Value(value))) = (control, &request.data)
+            else {
                 return None;
-            }
+            };
+            review.set_value(i, value);
+            SetupAction::None
         }
         _ => return None,
+    };
+    if let Some((modal, dpi)) = viewport {
+        review.reveal_control(&review.layout(modal, dpi), control);
     }
-    Some(SetupAction::None)
+    Some(action)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use daedalus_proto::{PaneRole, SetupInspection};
+
+    #[test]
+    fn focus_and_scroll_requests_reveal_compact_setup_fields() {
+        let mut state = AppState::new();
+        state.setup_review.begin(
+            "App".into(),
+            "/app".into(),
+            SetupInspection {
+                commands: vec![(PaneRole::Agent, vec!["codex".into()])],
+                available: vec!["codex".into()],
+                host: "daemon".into(),
+                platform: "linux".into(),
+                dependency_install: None,
+            },
+        );
+        let modal = daedalus_ui::setup_review::modal_rect(320., 280., 1.);
+        let runner = id(&state.setup_review, Control::Command(2));
+        let tree = |state: &AppState| {
+            let mut dialog = named(Role::Dialog, "Review setup");
+            let mut nodes = Vec::new();
+            let focus = fields(&state.setup_review, &mut dialog, &mut nodes, modal, 1.);
+            let get = |id| {
+                nodes
+                    .iter()
+                    .find(|(candidate, _)| *candidate == id)
+                    .unwrap()
+                    .1
+                    .clone()
+            };
+            (
+                focus,
+                get(runner),
+                get(id(&state.setup_review, Control::Open)),
+            )
+        };
+        let (initial_focus, runner_node, open) = tree(&state);
+        assert!(runner_node.bounds().is_none());
+        assert!(runner_node.supports_action(Action::ScrollIntoView));
+        for action in [Action::ScrollIntoView, Action::Focus] {
+            assert_eq!(
+                setup_action(
+                    &mut state,
+                    &ActionRequest {
+                        target_tree: TreeId::ROOT,
+                        target_node: runner,
+                        action,
+                        data: None,
+                    },
+                    Some((modal, 1.))
+                ),
+                Some(SetupAction::None),
+            );
+            let (focus, runner_node, open_node) = tree(&state);
+            assert_eq!(open_node.label(), Some("Open workspace"));
+            assert_eq!(open_node.bounds(), open.bounds());
+            assert!(runner_node.bounds().is_some());
+            assert_eq!(
+                focus,
+                if action == Action::Focus {
+                    runner
+                } else {
+                    initial_focus
+                }
+            );
+        }
+    }
 
     #[test]
     fn screen_reader_can_edit_role_commands_and_stale_install_requests_are_ignored() {
@@ -139,6 +222,7 @@ mod tests {
             &mut dialog,
             &mut nodes,
             Rect::new(0., 0., 640., 500.),
+            1.,
         );
         assert_eq!(focus, id(&state.setup_review, Control::Open));
         let field = id(&state.setup_review, Control::Command(0));
@@ -152,7 +236,7 @@ mod tests {
             data: None,
         };
         assert!(matches!(
-            setup_action(&mut state, &install),
+            setup_action(&mut state, &install, None),
             Some(SetupAction::Install(_))
         ));
         let edit = ActionRequest {
@@ -161,8 +245,11 @@ mod tests {
             action: Action::SetValue,
             data: Some(ActionData::Value("claude".into())),
         };
-        assert_eq!(setup_action(&mut state, &edit), Some(SetupAction::None));
+        assert_eq!(
+            setup_action(&mut state, &edit, None),
+            Some(SetupAction::None)
+        );
         assert_eq!(state.setup_review.command(0), "claude");
-        assert_eq!(setup_action(&mut state, &install), None);
+        assert_eq!(setup_action(&mut state, &install, None), None);
     }
 }

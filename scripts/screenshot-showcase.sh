@@ -702,7 +702,7 @@ settings_control "Back to Settings" activate
 settings_control "Custom widgets" activate
 xdotool windowsize --sync "$window" 1380 852
 settings_control "+ New widget" activate
-settings_control "Template · No template" activate
+settings_control "Template" activate
 settings_control "Git Worktree"
 capture_settings widget-template-menu 852 1380
 settings_control "Git Worktree" activate

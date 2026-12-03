@@ -309,18 +309,63 @@ esac
     return project, env
 
 
+def capture_window(ui, directory, name):
+    time.sleep(0.15)
+    subprocess.run(
+        ["import", "-window", hex(ui.window.id), Path(directory) / name],
+        check=True,
+        timeout=5,
+    )
+
+
+def capture_setup_review(ui, directory):
+    original = ui.window.get_geometry()
+    ui.window.configure(x=0, y=0, width=320, height=420)
+    ui.screen.sync()
+
+    labels = ("Back", "Cancel", "Check executables", "Open workspace")
+
+    def compact_footer():
+        centers = [ui.control_center(label) for label in labels]
+        if all(centers):
+            back, cancel, check, launch = centers
+            if (
+                back[0] == check[0] < cancel[0] == launch[0]
+                and back[1] == cancel[1] < check[1] == launch[1] < 420
+            ):
+                return centers
+        return None
+
+    try:
+        footer = until("compact Setup Review footer", compact_footer)
+        command = ui.control_center("Coding agent command", button=False)
+        assert command is not None, "the compact draft starts at the coding agent"
+        capture_window(ui, directory, "desktop-setup-review.png")
+        xtest.fake_input(ui.screen, X.MotionNotify, x=160, y=180)
+        for event in (X.ButtonPress, X.ButtonRelease):
+            xtest.fake_input(ui.screen, event, 5)
+        ui.screen.sync()
+        until(
+            "scroll Setup Review draft",
+            lambda: ui.control_center("Coding agent command", button=False) != command,
+        )
+        assert compact_footer() == footer, "scrolling the draft moved its footer"
+        capture_window(ui, directory, "desktop-setup-review-scrolled.png")
+    finally:
+        ui.window.configure(
+            x=original.x, y=original.y, width=original.width, height=original.height
+        )
+        ui.screen.sync()
+
+
 def exercise(binaries, scratch, screen):
     project, env = fixture(scratch)
     screenshots = os.environ.get("DAEDALUS_WIDGET_SCREENSHOTS")
+    desktop_captures = os.environ.get("DAEDALUS_DESKTOP_CAPTURE_DIR")
 
     def capture(ui, name):
         if screenshots:
-            time.sleep(0.15)
-            subprocess.run(
-                ["import", "-window", hex(ui.window.id), Path(screenshots) / name],
-                check=True,
-                timeout=5,
-            )
+            capture_window(ui, screenshots, name)
 
     def cli(*args):
         return subprocess.run(
@@ -356,6 +401,8 @@ def exercise(binaries, scratch, screen):
             ui.wait_control(project_name_field)
             ui.key("Return")
             ui.wait_control("Review setup")
+            if desktop_captures:
+                capture_setup_review(ui, desktop_captures)
             ui.click_control("Install here")
             until(
                 "tool installation", lambda: os.access(scratch / "bin/codex", os.X_OK)
@@ -432,10 +479,19 @@ def exercise(binaries, scratch, screen):
             ui.shortcut("s")
             ui.click_control("Custom widgets")
             ui.click_control("+ New widget")
-            ui.click_control("Template · No template")
+            ui.click_control("Template")
             ui.click_control("Git Worktree")
             ui.click_control("Load template")
-            ui.wait_control("Template · Git Worktree")
+            name = ui.wait_control("Widget name")
+            until(
+                "Git Worktree template loads into the editor",
+                lambda: (
+                    'string "Git Worktree"'
+                    in ui.a11y.call(
+                        name, "org.a11y.atspi.Text.GetText", "int32:0", "int32:-1"
+                    )
+                ),
+            )
             capture(ui, "widget-editor.png")
             ui.click_control("Appearance")
             ui.click_control("Spacious")
@@ -447,6 +503,8 @@ def exercise(binaries, scratch, screen):
                     "Git Worktree" in cli("widget", "list", "--dir", project).stdout
                 ),
             )
+            # The daemon writes before the editor receives its save acknowledgement.
+            ui.wait_control("Close")
             if screenshots:
                 export = cli(
                     "workspace",
@@ -462,6 +520,7 @@ def exercise(binaries, scratch, screen):
                 ui.wait_control("Apply workspace")
                 capture(ui, "workspace-import.png")
             ui.key("Escape")
+            ui.wait_control("Run tests")
             created = cli("widget", "list", "--dir", project, "--json")
             assert created.returncode == 0, created.stderr
             git_widget = next(

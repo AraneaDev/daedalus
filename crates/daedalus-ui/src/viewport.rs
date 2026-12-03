@@ -35,6 +35,16 @@ enum ResizeState {
     Retry,
 }
 
+impl ViewportMetrics {
+    pub(super) fn setup_review_modal(&self) -> Rect {
+        daedalus_ui::setup_review::modal_rect(
+            self.size.width as f32,
+            self.size.height as f32,
+            self.scale_factor,
+        )
+    }
+}
+
 impl DaedalusApp {
     pub(super) fn claim_focused_terminal_size(&mut self) {
         self.state.focused_divider = None;

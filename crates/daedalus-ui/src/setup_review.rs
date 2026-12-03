@@ -6,8 +6,7 @@ use crate::layout::Rect;
 pub use crate::layout::relative_rect as region;
 use crate::setup_tools::{guide_url, install_command};
 use command_line::CommandLine;
-pub(crate) use controls::header_rect;
-pub use controls::modal_rect;
+pub use controls::{SetupReviewLayout, modal_rect};
 use daedalus_proto::{PaneRole, SetupInspection};
 use fields::CommandFields;
 use std::path::PathBuf;
@@ -62,6 +61,7 @@ pub struct SetupReview {
     checked: Vec<String>,
     tool_revision: u64,
     revision: u64,
+    body_scroll: f32,
 }
 
 impl SetupReview {
@@ -291,9 +291,16 @@ impl SetupReview {
     }
 
     pub fn click(&mut self, x: f32, y: f32, w: f32, h: f32, scale: f32) -> SetupAction {
-        self.controls(modal_rect(w, h, scale))
-            .into_iter()
-            .find(|(_, r)| r.contains(x, y))
+        let layout = self.layout(modal_rect(w, h, scale), scale);
+        layout
+            .controls
+            .iter()
+            .copied()
+            .find(|(control, rect)| {
+                layout
+                    .visible_control(*control, *rect)
+                    .is_some_and(|visible| visible.contains(x, y))
+            })
             .map_or(SetupAction::None, |(c, _)| self.activate(c))
     }
 
@@ -344,6 +351,133 @@ mod tests {
             platform: "linux".into(),
             dependency_install: Some(vec!["npm".into(), "ci".into()]),
         }
+    }
+
+    #[test]
+    fn setup_review_actions_use_two_standard_rows_in_compact_windows() {
+        let mut review = SetupReview::default();
+        review.begin("demo".into(), "/repo".into(), inspection());
+        for (width, height, dpi) in [(320., 420., 1.), (480., 720., 1.5), (480., 420., 1.)] {
+            let modal = modal_rect(width, height, dpi);
+            let layout = review.layout(modal, dpi);
+            let actions = &layout.controls[layout.controls.len() - 4..];
+            assert!(layout.compact);
+            assert_eq!(
+                actions
+                    .iter()
+                    .map(|(control, _)| *control)
+                    .collect::<Vec<_>>(),
+                [
+                    Control::Back,
+                    Control::Cancel,
+                    Control::Check,
+                    Control::Open
+                ]
+            );
+            let [(_, back), (_, cancel), (_, check), (_, open)] = actions else {
+                panic!("expected four footer actions");
+            };
+            for (_, rect) in actions {
+                assert_eq!(rect.height, crate::layout::BUTTON_HEIGHT * dpi);
+                assert!(rect.y >= layout.feedback.bottom());
+                assert!(rect.bottom() <= modal.bottom());
+                assert_eq!(rect.width, back.width);
+            }
+            assert_eq!(back.y, cancel.y);
+            assert_eq!(check.y, open.y);
+            assert_eq!(back.x, check.x);
+            assert_eq!(cancel.x, open.x);
+            assert!(back.bottom() < check.y);
+            assert_eq!(
+                review.click(open.x + 1., open.y + 1., width, height, dpi),
+                SetupAction::Open
+            );
+        }
+        let wide = review.layout(modal_rect(900., 650., 1.), 1.);
+        assert!(!wide.compact);
+        assert!(
+            wide.controls
+                .iter()
+                .filter(|(control, _)| !control.in_body())
+                .all(|(_, rect)| rect.y == wide.footer.y)
+        );
+    }
+
+    #[test]
+    fn short_setup_review_scrolls_the_body_and_reveals_focused_fields() {
+        let mut review = SetupReview::default();
+        review.begin("demo".into(), "/repo".into(), inspection());
+        let (width, height, dpi) = (320., 280., 1.);
+        let modal = modal_rect(width, height, dpi);
+        let initial = review.layout(modal, dpi);
+        let rect = |layout: &SetupReviewLayout, control| {
+            layout
+                .controls
+                .iter()
+                .find(|(c, _)| *c == control)
+                .unwrap()
+                .1
+        };
+        let runner = Control::Command(2);
+        let first = Control::Command(0);
+        assert!(initial.scrollbar.is_some());
+        assert!(
+            initial
+                .visible_control(runner, rect(&initial, runner))
+                .is_none()
+        );
+        assert_eq!(
+            review.key(&Key::Named(NamedKey::Tab), ModifiersState::empty()),
+            SetupAction::None
+        );
+        assert_eq!(review.focus, first);
+        for _ in 0..4 {
+            review.key(&Key::Named(NamedKey::Tab), ModifiersState::empty());
+            let layout = review.layout(modal, dpi);
+            review.reveal_control(&layout, review.focus);
+            let layout = review.layout(modal, dpi);
+            let bounds = rect(&layout, review.focus);
+            let visible = layout.visible_control(review.focus, bounds).unwrap();
+            assert!((bounds.height - visible.height).abs() < 0.001);
+        }
+        assert_eq!(review.focus, runner);
+        let scrolled = review.layout(modal, dpi);
+        assert!(
+            scrolled
+                .visible_control(first, rect(&scrolled, first))
+                .is_none()
+        );
+        assert_eq!(scrolled.header, initial.header);
+        assert_eq!(scrolled.feedback, initial.feedback);
+        assert_eq!(scrolled.footer, initial.footer);
+        assert_eq!(
+            rect(&scrolled, Control::Open),
+            rect(&initial, Control::Open)
+        );
+        let y = scrolled.body.y + 1.;
+        let x = scrolled.body.x + 1.;
+        review.click(x, y, width, height, dpi);
+        assert_ne!(
+            review.focus, first,
+            "a clipped field cannot receive a click"
+        );
+        review.scroll_body_to_fraction(&scrolled, 1.);
+        let bottom = review.layout(modal, dpi);
+        let dependency = Control::Dependencies;
+        let bounds = rect(&bottom, dependency);
+        assert!(bottom.visible_control(dependency, bounds).is_some());
+        assert_eq!(
+            review.click(
+                bounds.x + bounds.width / 2.,
+                bounds.y + bounds.height / 2.,
+                width,
+                height,
+                dpi
+            ),
+            SetupAction::Install(vec!["npm".into(), "ci".into()])
+        );
+        assert!(review.scroll_body(&bottom, -28.));
+        assert!(rect(&review.layout(modal, dpi), dependency).y > bounds.y);
     }
 
     #[test]
@@ -485,7 +619,8 @@ mod tests {
             (Control::Check, SetupAction::Check),
         ] {
             let (_, rect) = review
-                .controls(m)
+                .layout(m, 1.)
+                .controls
                 .into_iter()
                 .find(|(c, _)| *c == control)
                 .unwrap();

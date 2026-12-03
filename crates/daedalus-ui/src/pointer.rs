@@ -35,6 +35,7 @@ pub(super) struct PointerState {
     divider_drag: Option<DividerDrag>,
     board_scroll_drag: Option<(BoardScrollRegion, f32)>,
     settings_scroll_drag: Option<(u64, f32)>,
+    setup_scroll_drag: Option<(u64, f32)>,
     recent_scroll_drag: Option<(u64, f32)>,
     worktree_scroll_drag: Option<(u64, f32)>,
     sidebar_scroll_drag: Option<(Option<WorkspaceId>, f32)>,
@@ -44,6 +45,7 @@ pub(super) struct PointerState {
     terminal_hover: Option<(PaneId, u16, u16)>,
     painted_widget_footer: Option<PaintedWidgetFooter>,
     painted_settings_controls: Option<PaintedSettingsControls>,
+    painted_setup_controls: Option<PaintedSetupControls>,
     pub(super) painted_agent_board: Option<(WorkspaceId, daedalus_ui::agent_board::BoardLayout)>,
 }
 
@@ -60,10 +62,22 @@ struct PaintedWidgetFooter {
     buttons: Vec<(HitTarget, Rect)>,
 }
 
-struct PaintedSettingsControls {
-    workspace: Option<WorkspaceId>,
-    revision: u64,
-    buttons: Vec<(daedalus_ui::settings::Control, Rect)>,
+type PaintedSettingsControls =
+    PaintedControls<daedalus_ui::settings::Control, (Option<WorkspaceId>, u64)>;
+type PaintedSetupControls = PaintedControls<daedalus_ui::setup_review::Control, (u64, u64)>;
+
+struct PaintedControls<C, E> {
+    epoch: E,
+    controls: Vec<(C, Rect)>,
+}
+
+impl<C: Copy, E: Copy> PaintedControls<C, E> {
+    fn hit(&self, (x, y): (f32, f32)) -> Option<(E, C)> {
+        self.controls
+            .iter()
+            .find(|(_, bounds)| bounds.contains(x, y))
+            .map(|(control, _)| (self.epoch, *control))
+    }
 }
 
 struct PointerHit {
@@ -97,6 +111,7 @@ impl PointerState {
         self.divider_drag = None;
         self.drag_anchor = None;
         self.settings_scroll_drag = None;
+        self.setup_scroll_drag = None;
         self.recent_scroll_drag = None;
         self.worktree_scroll_drag = None;
         self.sidebar_scroll_drag = None;
@@ -161,34 +176,64 @@ impl DaedalusApp {
                     )
             })
             .collect();
-        Some(PaintedSettingsControls {
-            workspace: settings.widget_workspace,
-            revision: settings.revision(),
-            buttons,
+        Some(PaintedControls {
+            epoch: (settings.widget_workspace, settings.revision()),
+            controls: buttons,
         })
     }
 
     fn confirm_painted_settings_control(&self, metrics: ViewportMetrics) -> bool {
-        let (x, y) = self.pointer.position;
-        let hit = |frame: &PaintedSettingsControls| {
-            frame
-                .buttons
-                .iter()
-                .find(|(_, bounds)| bounds.contains(x, y))
-                .map(|(control, _)| (frame.workspace, frame.revision, *control))
-        };
-        let painted = self
-            .pointer
-            .painted_settings_controls
-            .as_ref()
-            .and_then(hit);
-        let current = self
-            .guarded_settings_controls(metrics)
-            .as_ref()
-            .and_then(hit);
+        self.confirm_painted_overlay_control(
+            self.pointer.painted_settings_controls.as_ref(),
+            self.guarded_settings_controls(metrics),
+        )
+    }
+
+    pub(super) fn record_painted_setup_controls(&mut self, metrics: ViewportMetrics) {
+        self.pointer.painted_setup_controls = self.guarded_setup_controls(metrics);
+    }
+
+    fn guarded_setup_controls(&self, metrics: ViewportMetrics) -> Option<PaintedSetupControls> {
+        if self.state.active_overlay() != Some(ActiveOverlay::SetupReview) {
+            return None;
+        }
+        let review = &self.state.setup_review;
+        let layout = review.layout(metrics.setup_review_modal(), metrics.scale_factor);
+        let controls = layout
+            .controls
+            .iter()
+            .filter_map(|&(control, rect)| {
+                review
+                    .enabled(control)
+                    .then(|| layout.visible_control(control, rect))
+                    .flatten()
+                    .map(|visible| (control, visible))
+            })
+            .collect();
+        Some(PaintedControls {
+            epoch: (review.revision(), review.tool_revision()),
+            controls,
+        })
+    }
+
+    fn confirm_painted_setup_control(&self, metrics: ViewportMetrics) -> bool {
+        self.confirm_painted_overlay_control(
+            self.pointer.painted_setup_controls.as_ref(),
+            self.guarded_setup_controls(metrics),
+        )
+    }
+
+    fn confirm_painted_overlay_control<C: Copy + PartialEq, E: Copy + PartialEq>(
+        &self,
+        painted: Option<&PaintedControls<C, E>>,
+        current: Option<PaintedControls<C, E>>,
+    ) -> bool {
         // Test rigs without a window compute a fresh layout for their synthetic clicks.
-        self.window.is_none() && self.pointer.painted_settings_controls.is_none()
-            || painted == current
+        if self.window.is_none() && painted.is_none() {
+            return true;
+        }
+        let hit = |snapshot: &PaintedControls<C, E>| snapshot.hit(self.pointer.position);
+        painted.and_then(hit) == current.as_ref().and_then(hit)
     }
 
     pub(super) fn record_painted_widget_footer(&mut self, layout: &WorkspaceLayout) {
@@ -241,6 +286,7 @@ impl DaedalusApp {
     pub(super) fn click_at(&mut self, metrics: ViewportMetrics) {
         self.pointer.retire_selection_gestures(&self.state);
         if self.drag_settings_scrollbar(metrics, None)
+            || self.drag_setup_scrollbar(metrics, None)
             || self.drag_recent_scrollbar(metrics, None)
             || self.drag_worktree_scrollbar(metrics, None)
             || self.dispatch_overlay_click(metrics)
@@ -673,6 +719,13 @@ impl DaedalusApp {
             return;
         }
         self.pointer.settings_scroll_drag = None;
+        if let Some(drag) = self.pointer.setup_scroll_drag
+            && let Some(metrics) = metrics
+            && self.drag_setup_scrollbar(metrics, Some(drag))
+        {
+            return;
+        }
+        self.pointer.setup_scroll_drag = None;
         if let Some(drag) = self.pointer.recent_scroll_drag
             && let Some(metrics) = metrics
             && self.drag_recent_scrollbar(metrics, Some(drag))
@@ -792,6 +845,32 @@ impl DaedalusApp {
         }
         self.pointer.settings_scroll_drag = Some((settings.revision(), grab));
         self.request_redraw();
+        true
+    }
+
+    fn drag_setup_scrollbar(&mut self, metrics: ViewportMetrics, drag: Option<(u64, f32)>) -> bool {
+        if self.state.active_overlay() != Some(ActiveOverlay::SetupReview)
+            || drag.is_some_and(|(revision, _)| revision != self.state.setup_review.revision())
+        {
+            return false;
+        }
+        let review = &mut self.state.setup_review;
+        let dpi = metrics.scale_factor;
+        let layout = review.layout(metrics.setup_review_modal(), dpi);
+        let Some((track, thumb)) = layout.scrollbar else {
+            return false;
+        };
+        let (x, y) = self.pointer.position;
+        if drag.is_none() && !layout.scrollbar_hit(x, y) {
+            return false;
+        }
+        let (grab, fraction) = scrollbar_motion(track, thumb, y, drag.map(|(_, grab)| grab));
+        self.pointer.setup_scroll_drag = Some((review.revision(), grab));
+        if let Some(fraction) = fraction
+            && review.scroll_body_to_fraction(&layout, fraction)
+        {
+            self.request_redraw();
+        }
         true
     }
 

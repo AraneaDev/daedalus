@@ -212,7 +212,7 @@ function assignmentArguments(parent, id, label, values = [], { onChange, compact
     append("").focus();
     updateLabels();
     onChange?.();
-  }, undefined, compact ? "add" : undefined);
+  }, undefined, "add");
   function updateLabels() {
     rows.forEach((row, index) => {
       row.label.textContent = label() + (index + 1);
@@ -236,7 +236,7 @@ function assignmentArguments(parent, id, label, values = [], { onChange, compact
       (rows[index]?.input ?? rows.at(-1)?.input ?? add).focus();
       updateLabels();
       onChange?.();
-    }, undefined, compact ? "close" : undefined);
+    }, undefined, "close");
     if (compact) remove.classList.add("dialog-icon-only");
     row.append(remove);
     list.append(row);
@@ -298,7 +298,7 @@ function addAssignment(assignment = {}, launch = false) {
     field.remove();
     byId("add-assignment").focus();
     updateSetupTools();
-  });
+  }, undefined, "close");
   argumentsEditor.append(remove);
   field.append(legend, command, identity, argumentsEditor);
   function updateRole() {
@@ -402,7 +402,7 @@ function installButton(label, argv) {
       setPane(pane.id);
       byId("review-status").textContent = "Installer started in a terminal. Close this review to see its output, then review saved setup and check again.";
     });
-  }, "setup.install");
+  }, "setup.install", "launch");
   return node;
 }
 

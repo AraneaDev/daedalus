@@ -1795,9 +1795,26 @@ test("setup review keeps actions visible above a long touch draft", async (t) =>
   await review.waitFor();
   if (capture) await page.screenshot({ path: join(capture, "browser-setup-review.png") });
   assert(await primary.evaluate(hit));
-  assert.deepEqual(await footer.getByRole("button").allTextContents(), ["Back", "Cancel", "Check executables", "Save and launch"]);
-  assert.equal(await footer.getByRole("button").evaluateAll((buttons) =>
-    new Set(buttons.map((button) => button.offsetTop)).size), 2);
+  const actions = footer.getByRole("button");
+  const controls = await actions.evaluateAll((buttons) => buttons.map((button) => {
+    const { x, y, width, height } = button.getBoundingClientRect();
+    const face = getComputedStyle(button, "::after");
+    const paintedHeight = Number.parseFloat(face.height) + Number.parseFloat(face.borderTopWidth) +
+      Number.parseFloat(face.borderBottomWidth);
+    return { label: button.innerText, x, y, width, height, paintedHeight };
+  }));
+  assert.deepEqual(controls.map(({ label }) => label), ["Back", "Cancel", "Check", "Open"]);
+  assert.deepEqual(controls.map(({ y }) => y), [controls[0].y, controls[0].y, controls[2].y, controls[2].y]);
+  assert(controls[2].y > controls[0].y && controls[1].x > controls[0].x);
+  assert(controls.every(({ width, height, paintedHeight }) =>
+    width === controls[0].width && height === 44 && paintedHeight === 29), JSON.stringify(controls));
+  const names = ["Back", "Cancel", "Check executables", "Save and launch (open workspace)"];
+  assert(names.every((name, index) => name.toLowerCase().includes(controls[index].label.toLowerCase())));
+  await footer.getByRole("button", { name: names[0], exact: true }).focus();
+  for (const name of names.slice(1)) {
+    await page.keyboard.press("Tab");
+    assert(await footer.getByRole("button", { name, exact: true }).evaluate((node) => node === document.activeElement));
+  }
   const heading = review.getByRole("heading", { name: "Review setup" });
   const headingBox = await heading.boundingBox();
   const reviewBox = await review.boundingBox();
@@ -1811,10 +1828,14 @@ test("setup review keeps actions visible above a long touch draft", async (t) =>
     return node.scrollTop > 0;
   }));
   assert.equal((await heading.boundingBox()).y, before);
+  assert.equal((await primary.boundingBox()).y, controls[3].y);
   assert(await primary.evaluate(hit));
+  if (capture) await page.screenshot({ path: join(capture, "browser-setup-review-scrolled.png") });
   assert(await review.evaluate((node) => node.scrollWidth <= node.clientWidth));
 
   await page.setViewportSize({ width: 1100, height: 640 });
+  assert.deepEqual(await actions.allInnerTexts(), ["Back", "Cancel", "Check executables", "Save and launch"]);
+  assert.equal(await actions.evaluateAll((buttons) => new Set(buttons.map((button) => button.offsetTop)).size), 1);
   const visibleControls = review.locator("button:visible, input:not([type=checkbox]), select, textarea, .review-assignment-command .checkbox");
   assert(await visibleControls.evaluateAll((nodes) => nodes.every((node) => node.offsetHeight >= 44)));
   await page.setViewportSize({ width: 320, height: 280 });

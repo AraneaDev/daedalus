@@ -1273,6 +1273,19 @@ impl DaedalusApp {
                     self.wheel_scroll = WheelScroll::default();
                 }
             }
+            ActiveOverlay::SetupReview => {
+                let Some(metrics) = metrics else { return };
+                let (x, y) = self.pointer.position;
+                let review = &mut self.state.setup_review;
+                let layout = review.layout(metrics.setup_review_modal(), scale);
+                let delta = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => -y * 36. * scale,
+                    MouseScrollDelta::PixelDelta(position) => -position.y as f32,
+                };
+                if layout.body.contains(x, y) && review.scroll_body(&layout, delta) {
+                    self.request_redraw();
+                }
+            }
             ActiveOverlay::WorkspaceForm => {
                 let Some(metrics) = metrics else { return };
                 let (x, y) = self.pointer.position;

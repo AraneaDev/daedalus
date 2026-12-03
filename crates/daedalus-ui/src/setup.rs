@@ -198,6 +198,25 @@ impl DaedalusApp {
     }
 
     pub(super) fn setup_key(&mut self, key: &Key) {
+        use winit::keyboard::NamedKey;
+        if let Key::Named(direction @ (NamedKey::PageUp | NamedKey::PageDown)) = key {
+            if let Some(metrics) = self.viewport_metrics() {
+                let review = &mut self.state.setup_review;
+                let layout = review.layout(metrics.setup_review_modal(), metrics.scale_factor);
+                let travel = (layout.body.height - 24. * layout.unit).max(0.);
+                let delta = if *direction == NamedKey::PageUp {
+                    -travel
+                } else {
+                    travel
+                };
+                if review.scroll_body(&layout, delta) {
+                    self.request_redraw();
+                }
+            }
+            return;
+        }
+        let review = &self.state.setup_review;
+        let before = (review.focus, review.tool_revision());
         if self.form_paste_key(key) {
             if let Some(text) = self.form_clipboard() {
                 self.state.setup_review.insert_text(&text);
@@ -206,7 +225,21 @@ impl DaedalusApp {
             let action = self.state.setup_review.key(key, self.modifiers);
             self.handle_setup_action(action);
         }
+        let review = &self.state.setup_review;
+        if before != (review.focus, review.tool_revision()) {
+            self.reveal_setup_focus();
+        }
         self.request_redraw();
+    }
+
+    pub(super) fn reveal_setup_focus(&mut self) {
+        if self.state.active_overlay() == Some(daedalus_ui::state::ActiveOverlay::SetupReview)
+            && let Some(metrics) = self.viewport_metrics()
+        {
+            let review = &mut self.state.setup_review;
+            let layout = review.layout(metrics.setup_review_modal(), metrics.scale_factor);
+            review.reveal_control(&layout, review.focus);
+        }
     }
 
     pub(super) fn handle_setup_action(&mut self, action: SetupAction) {
