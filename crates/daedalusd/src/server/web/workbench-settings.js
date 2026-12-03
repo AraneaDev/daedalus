@@ -372,9 +372,12 @@ on("settings-toggle-presets", "click", () => {
 });
 
 function syncSettingsLaunchControls() {
-  const unavailable = !browserSettings.baseline || Boolean(byId("settings").dataset.busy);
+  const busy = Boolean(byId("settings").dataset.busy);
+  const conflict = Boolean(browserSettings.conflict);
+  const unavailable = !browserSettings.baseline || busy;
+  if (!busy || conflict) byId("settings-save").disabled = !browserSettings.baseline || conflict;
   byId("settings-preset-create").disabled = unavailable;
-  byId("settings-save-launch").disabled = unavailable || !browserSettings.assignmentId;
+  byId("settings-save-launch").disabled = unavailable || conflict || !browserSettings.assignmentId;
 }
 
 function addSettingsAssignment(assignment = {}) {
@@ -594,11 +597,16 @@ function buildSettingsDraft() {
   return { document, launch };
 }
 
+function offerCurrentSettings(state) {
+  browserSettings.conflict = state;
+  byId("load-settings-current").hidden = false;
+  syncSettingsLaunchControls();
+}
+
 function adoptSettingsReply(result, owner, conflictMessage) {
   if (result.WorkbenchConflict) {
-    browserSettings.conflict = result.WorkbenchConflict;
+    offerCurrentSettings(result.WorkbenchConflict);
     recordSettings(owner, result.WorkbenchConflict);
-    byId("load-settings-current").hidden = false;
     settingsStatus(conflictMessage);
     return null;
   }
@@ -672,8 +680,8 @@ on("shared-settings-form", "submit", (event) => {
     }
   }).finally(() => {
     syncSettingsLaunchControls();
-    if (launchSection && recoverLaunchFocus) {
-      restorePresetActionFocus(inSection, origin);
+    if (browserSettings.conflict || (launchSection && recoverLaunchFocus)) {
+      restoreSettingsActionFocus(inSection, origin);
     } else if (!launchSection && origin === event.submitter && inSection() && document.activeElement === document.body) {
       origin.focus({ preventScroll: true });
     }
@@ -690,7 +698,7 @@ function canFocusPreset(inSection, origin) {
   return inSection() && (document.activeElement === document.body || document.activeElement === origin);
 }
 
-function restorePresetActionFocus(inSection, origin) {
+function restoreSettingsActionFocus(inSection, origin) {
   if (byId("settings").dataset.busy || !canFocusPreset(inSection, origin)) return;
   for (const id of ["load-settings-current", "settings-retry-launch"]) {
     const recovery = byId(id);
@@ -715,8 +723,7 @@ function showSettingsSaved(focusSelection) {
 async function showSettingsLaunchResult(target, result, focusSelection) {
   if (!result.committed) {
     clearSettingsLaunch();
-    browserSettings.conflict = await loadSettingsState(target);
-    byId("load-settings-current").hidden = false;
+    offerCurrentSettings(await loadSettingsState(target));
     settingsStatus("Launch assignments changed. Load the current settings and review which to start.");
     return;
   }
@@ -748,7 +755,7 @@ on("settings-retry-launch", "click", (event) => {
     });
     await refreshWorkspace(true);
     await showSettingsLaunchResult(target, result, canFocusPreset(inSection, trigger));
-  }).finally(() => restorePresetActionFocus(inSection, trigger));
+  }).finally(() => restoreSettingsActionFocus(inSection, trigger));
 });
 
 const widgetLevels = { info: "Status", ok: "OK", warn: "Warning", error: "Error" };
@@ -1015,8 +1022,7 @@ on("load-widget-results", "click", (event) => {
       recordSettings(target, state);
       const reviewed = cachedSettingsState(target);
       if (reviewed.revision !== browserSettings.baseline.revision) {
-        browserSettings.conflict = reviewed;
-        byId("load-settings-current").hidden = false;
+        offerCurrentSettings(reviewed);
         settingsStatus("Workspace settings changed. Load current settings to review the new widgets.");
         return;
       }

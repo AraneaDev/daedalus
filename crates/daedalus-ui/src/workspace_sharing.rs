@@ -1,6 +1,7 @@
 use super::DaedalusApp;
 use daedalus_proto::{ClientMessage, ResponsePayload, WorkspaceId};
 use daedalus_ui::bridge::{UiCommand, WorkbenchOperation};
+use daedalus_ui::layout::footer::widget_footer_action;
 use daedalus_ui::state::ConnectionState;
 use daedalus_ui::widget_editor::WidgetSaveOutcome;
 use std::time::{Duration, Instant};
@@ -517,14 +518,8 @@ impl DaedalusApp {
                 .get(index)
                 .filter(|widget| widget.pinned)?;
             let definition = state.document.widget_definition(widget)?;
-            let action = match element {
-                Some(index) => Some(definition.element_action(index)?.id.clone()),
-                None if definition.display.elements.is_empty() => {
-                    definition.primary_action()?;
-                    None
-                }
-                None => return None,
-            };
+            let (_, action_id) = widget_footer_action(definition, element)?;
+            let action = action_id.map(str::to_owned);
             Some((*id, state.revision, widget.id.clone(), action))
         });
         let Some((id, revision, widget, action)) = button else {

@@ -1503,6 +1503,9 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
   #widget-editor-footer { border-top: 1px solid var(--line); }
   #widget-editor-footer .dialog-actions { margin-top: var(--space-2); }
 }
+@media (max-width: 743px) and (max-height: 480px) and (pointer: coarse) {
+  #widget-preview-result { max-height: min(20dvh, 3rem); }
+}
 @media (min-width: 744px) {
   #settings[open] {
     display: grid; grid-template-columns: 186px minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr) auto;

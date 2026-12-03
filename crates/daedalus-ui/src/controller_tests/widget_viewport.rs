@@ -575,6 +575,11 @@ fn inline_widget_button_sends_its_named_action_and_group_click_opens_details() {
         .iter()
         .find(|(_, node)| node.label() == Some("View diff"))
         .unwrap();
+    assert!(
+        tree.nodes.iter().any(|(_, node)| {
+            node.label() == Some("Open runner terminal") && node.is_disabled()
+        })
+    );
     assert!(button.is_disabled());
     assert!(!button.supports_action(Action::Click));
     assert!(
@@ -632,6 +637,35 @@ fn inline_widget_button_sends_its_named_action_and_group_click_opens_details() {
     );
     let cancel = settings.activate(Control::Cancel);
     w.app.handle_settings_action(cancel);
+
+    let viewport = metrics(1000, 660, 1);
+    let layout = w.app.layout_for(viewport);
+    let row = layout.widget_row(Some(0)).unwrap();
+    let primary = &row.cells[2];
+    assert_eq!(primary.text, "Open runner terminal");
+    w.app.record_painted_widget_footer(&layout);
+    click(&mut w.app, viewport, primary.bounds);
+    let UiCommand::Workbench {
+        operation, request, ..
+    } = w.command()
+    else {
+        panic!("expected a primary widget action");
+    };
+    assert!(matches!(request.as_ref(),
+        ClientMessage::ActivateWidget { widget, action: None, revision: 1, .. }
+        if widget == "widget-0"));
+    w.app.workbench_response(
+        id,
+        operation,
+        Ok(ResponsePayload::WidgetAction(WidgetActionResult::Output(
+            WidgetResult {
+                label: "Primary action ran".into(),
+                level: StatusLevel::Ok,
+                details: Vec::new(),
+                element_values: Default::default(),
+            },
+        ))),
+    );
 
     w.app.activate_session(HitTarget::CustomWidget(Some(0)));
     assert!(w.app.state.settings.custom.showing_details);

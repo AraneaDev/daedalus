@@ -6178,6 +6178,28 @@ test("long live widget previews preserve the editor form and Save action", async
       await editor.screenshot({ path: join(capture, "browser-widget-long-preview.png") });
     }
   }
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  await page.setViewportSize({ width: 320, height: 420 });
+  await finalReading.scrollIntoViewIfNeeded();
+  assert(await finalReading.evaluate((node) => {
+    const reading = node.getBoundingClientRect();
+    const preview = node.closest("#widget-preview-result").getBoundingClientRect();
+    return reading.top >= preview.top && reading.bottom <= preview.bottom;
+  }));
+  const linkField = editor.getByRole("textbox", { name: "Open URL", exact: true });
+  await linkField.focus();
+  assert(await linkField.evaluate((node) => {
+    const field = node.getBoundingClientRect();
+    const form = node.closest("#widget-editor-content").getBoundingClientRect();
+    return field.height >= 44 && field.top >= form.top && field.bottom <= form.bottom + 1;
+  }), "the focused touch field fits above an expanded preview");
+  assert(await save.evaluate((node) => {
+    const bounds = node.getBoundingClientRect();
+    return node.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2));
+  }));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-widget-touch-preview.png") });
 });
 
 test("Settings and Sharing keep full-size fields and actions on wide touch screens", async (t) => {
@@ -11404,9 +11426,12 @@ test("Workspace and Pane widgets keep Save and conflict recovery visible on a ph
   const recover = footer.getByRole("button", { name: "Load current settings", exact: true });
   assert(await buttonIsReachable(recover));
   assert.equal(await label.inputValue(), "My runner");
+  await page.waitForFunction(() => document.activeElement === document.getElementById("load-settings-current"));
+  assert(await save.isDisabled());
   await recover.press("Enter");
   assert(await pane.evaluate((node) => node === document.activeElement));
   assert.equal(await label.inputValue(), "");
+  assert(await save.isEnabled());
   await save.press("Enter");
   await footer.getByRole("status").getByText("Shared settings saved.", { exact: true }).waitFor();
   assert(await save.evaluate((node) => node === document.activeElement));
@@ -11418,6 +11443,39 @@ test("Workspace and Pane widgets keep Save and conflict recovery visible on a ph
   assert(await buttonIsReachable(label));
   await save.scrollIntoViewIfNeeded();
   assert(await buttonIsReachable(save));
+});
+
+test("a delayed Settings save conflict preserves newer keyboard focus and the draft", async (t) => {
+  const { page, state, calls } = await start(t);
+  await page.getByRole("heading", { name: userWorkspace.name, exact: true }).waitFor();
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  const name = settings.getByRole("textbox", { name: "Workspace name", exact: true });
+  const save = settings.getByRole("button", { name: "Save shared settings", exact: true });
+  const recover = settings.getByRole("button", { name: "Load current settings", exact: true });
+  let release;
+  let entered;
+  const held = new Promise((resolve) => { release = resolve; });
+  const began = new Promise((resolve) => { entered = resolve; });
+  t.after(release);
+  state.settingsConflict = true;
+  await page.route("**/api/v2/actions/settings.update", async (route) => {
+    entered();
+    await held;
+    await route.continue();
+  }, { times: 1 });
+  await name.fill("Keep this draft");
+  await save.press("Enter");
+  await began;
+  await name.focus();
+  release();
+  await recover.waitFor();
+  await page.waitForFunction(() => !document.getElementById("settings").dataset.busy);
+  assert(await name.evaluate((node) => node === document.activeElement));
+  assert.equal(await name.inputValue(), "Keep this draft");
+  assert(await save.isDisabled());
+  await name.press("Control+s");
+  assert.equal(calls.filter(({ request }) => request.action === "settings.update").length, 1);
 });
 
 test("pane widget settings offer desktop presets and preserve custom values", async (t) => {
