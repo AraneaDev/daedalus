@@ -2718,6 +2718,10 @@ test("an exited terminal keeps keyboard Find, Copy, and history review without P
   assert.equal(history.request.pane_id, secondPane);
   await capture.press("Shift+PageDown");
   await output.getByText("Initial text").waitFor();
+  await capture.press("Shift+PageUp");
+  await output.getByText("Earlier row", { exact: true }).waitFor();
+  await capture.press("Shift+End");
+  await output.getByText("Initial text").waitFor();
   await capture.press("x");
   await capture.press("Enter");
   await capture.press("ArrowUp");
@@ -3473,7 +3477,7 @@ test("browser history pages and scrolls without gaps in a tall terminal", async 
   await output.getByText("Row 239", { exact: true }).waitFor({ state: "attached" });
 });
 
-for (const transition of ["Live output", "terminal input"]) {
+for (const transition of ["Live output", "terminal input", "Shift+End"]) {
   test(`${transition} reveals the cursor when returning from a tall terminal's history`, async (t) => {
     const { page, calls } = await start(t, userWorkspace, (_, state) => {
       state.tallTerminal = { rows: 100, scrollback: 200, cursorRow: 98 };
@@ -3495,7 +3499,11 @@ for (const transition of ["Live output", "terminal input"]) {
     await scrollPosition.getByText(/^\[SCROLL -\d+\]$/).waitFor();
     await viewport.evaluate((node) => { node.scrollTop = 0; });
     if (transition === "Live output") await page.getByRole("button", { name: transition }).click();
-    else {
+    else if (transition === "Shift+End") {
+      await page.getByRole("textbox", { name: "Interactive terminal" }).press("Shift+End");
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert(!calls.some(({ request }) => request.action === "terminal.send_bytes"));
+    } else {
       await page.getByRole("textbox", { name: "Interactive terminal" }).press("a");
       await poll(() => calls.some(({ request }) => request.action === "terminal.input"));
     }
@@ -9504,6 +9512,39 @@ test("the rail exposes Sharing and reports detected tools and manifest statuses"
   await menu.getByRole("button", { name: "Sharing", exact: true }).press("Enter");
   await page.getByRole("heading", { name: "Workspace sharing", exact: true }).waitFor();
   assert.equal(await page.locator("#workspace-menu").evaluate((dialog) => dialog.open), false);
+});
+
+test("the top toolbar stays on one row with long workspace names and touch controls", async (t) => {
+  const { page, state } = await start(t, userWorkspace, undefined, { hasTouch: true, ignoreDefaultArgs: ["--hide-scrollbars"] });
+  const toolbar = page.locator(".topbar");
+  const title = toolbar.locator("#workspace-name");
+  const board = toolbar.getByRole("button", { name: "Agent Board", exact: true });
+  await board.waitFor();
+  const workspaceLabel = "Team services and release verification for a shared workspace";
+  const branchLabel = "feature/desktop-and-browser-workspace-parity-validation";
+  for (const viewport of [{ width: 320, height: 262 }, { width: 640, height: 300 }, { width: 1440, height: 900 }]) {
+    await page.setViewportSize(viewport);
+    for (const workspace of [userWorkspace, { ...userWorkspace, name: workspaceLabel, git_branch: branchLabel }]) {
+      state.workspace = workspace;
+      await page.evaluate(() => refreshWorkspace(true));
+      await title.getByText(workspace.name, { exact: true }).waitFor();
+      assert(await toolbar.evaluate((node) => {
+        const bar = node.getBoundingClientRect();
+        const controls = [...node.querySelectorAll(".workbench-utilities button")]
+          .filter((button) => button.getClientRects().length > 0);
+        return bar.height <= 50 && node.scrollWidth <= node.clientWidth && controls.length === 5 &&
+          controls.every((button) => {
+            const rect = button.getBoundingClientRect();
+            return rect.width >= 44 && rect.height >= 44 && rect.top >= bar.top && rect.bottom <= bar.bottom;
+          });
+      }), `single-row toolbar at ${viewport.width}px for ${workspace.name}`);
+    }
+  }
+  await page.setViewportSize({ width: 320, height: 262 });
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await toolbar.screenshot({ path: join(capture, "browser-compact-toolbar.png") });
+  await board.click();
+  await page.getByRole("heading", { name: "Agent Board", exact: true }).waitFor();
 });
 
 test("workspace chrome offers branch context, a collapsible rail and local Focus/Split", async (t) => {

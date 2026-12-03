@@ -69,6 +69,67 @@ fn accept_edit(w: &mut Workbench, workspace_id: WorkspaceId, expected: &str) -> 
 }
 
 #[test]
+fn a_template_library_refresh_does_not_retarget_the_focused_remove_action() {
+    let mut w = Workbench::new();
+    daemon_capabilities(&mut w, true);
+    let workspace = workspace("Template library");
+    let id = workspace.id;
+    w.app.state.set_workspaces(vec![workspace]);
+    w.app
+        .handle_daemon_event(UiEvent::WorkbenchCapability(true));
+    w.app.open_workspace_settings();
+    let _ = command(&w);
+    let (library, _) = command(&w);
+    activate(&mut w, Control::TemplatesPage);
+    let template = |id: &str| WidgetTemplate {
+        id: id.into(),
+        name: id.into(),
+        definition: WidgetDefinition::default(),
+    };
+    let selected = template("selected");
+    let fallback = template("fallback");
+    reply(
+        &mut w,
+        id,
+        library,
+        ResponsePayload::WidgetLibrary(WidgetLibrary {
+            revision: 1,
+            templates: vec![selected.clone(), fallback.clone()],
+        }),
+    );
+    w.app.state.settings.focus = Control::RemoveLibraryTemplate;
+    w.app
+        .state
+        .settings
+        .receive_template_library(WidgetLibrary {
+            revision: 2,
+            templates: vec![fallback.clone(), selected.clone()],
+        });
+    assert_eq!(w.app.state.settings.focus, Control::RemoveLibraryTemplate);
+    w.app.settings_key(&Key::Named(NamedKey::Enter));
+    let (operation, request) = command(&w);
+    let ClientMessage::UpdateWidgetTemplates { templates, .. } = request else {
+        panic!("expected a template removal");
+    };
+    assert_eq!(templates, vec![fallback.clone()]);
+    reply(
+        &mut w,
+        id,
+        operation,
+        ResponsePayload::WidgetLibrary(WidgetLibrary {
+            revision: 3,
+            templates: vec![fallback.clone()],
+        }),
+    );
+    assert_eq!(w.app.state.settings.focus, Control::TemplatesPage);
+    w.app.settings_key(&Key::Named(NamedKey::Enter));
+    assert!(!w.commands.try_iter().any(
+        |command| matches!(command, UiCommand::Workbench { request, .. }
+        if matches!(*request, ClientMessage::UpdateWidgetTemplates { .. }))
+    ));
+}
+
+#[test]
 fn settings_templates_lists_the_daemon_library_and_applies_the_selected_template() {
     use daedalus_proto::actions_v2::ActionRequest;
 

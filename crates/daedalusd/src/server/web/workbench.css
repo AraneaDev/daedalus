@@ -1843,9 +1843,10 @@ summary { cursor: pointer; padding-block: var(--space-2); }
   .terminal-viewport { height: auto; min-height: 6rem; flex: 1; }
 }
 @media (max-width: 780px) {
-  .topbar { flex-wrap: wrap; gap: 0 10px; }
-  .workspace-heading { min-height: 40px; }
-  .topbar > .workbench-utilities { flex: 0 1 auto; margin-inline-start: auto; }
+  .topbar { gap: var(--space-1); }
+  .workspace-heading { flex: 1 1 0; min-height: 40px; }
+  .workspace-heading #workspace-branch { flex-shrink: 3; }
+  .topbar > .workbench-utilities { flex-wrap: nowrap; }
   .layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .rail { border-inline-end: 0; border-bottom: 1px solid var(--line); }
   #workspace-rail:has(.workspace-row-open) {
@@ -1896,8 +1897,10 @@ summary { cursor: pointer; padding-block: var(--space-2); }
   }
 }
 @media (max-width: 420px) {
+  .topbar { padding-inline: var(--space-2); }
   .topbar > .workbench-utilities { gap: 2px; }
-  .topbar #open-board { width: auto; padding-inline: 6px; }
+  .topbar #open-board { width: var(--control-touch-height); justify-content: center; padding-inline: 0; }
+  .topbar #open-board > span { display: none; }
 }
 
 .dialog-nav button { white-space: nowrap; flex-shrink: 0; }

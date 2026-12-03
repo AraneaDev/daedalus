@@ -914,7 +914,9 @@ function renderWorkspaceDetails(workspace) {
 }
 
 function renderWorkspace(workspace) {
-  byId("workspace-name").textContent = workspace?.name ?? "Daedalus";
+  const name = byId("workspace-name");
+  name.textContent = workspace?.name ?? "Daedalus";
+  name.title = name.textContent;
   const branch = byId("workspace-branch");
   branch.textContent = workspace?.git_branch ?? "";
   branch.title = branch.textContent;
@@ -1953,6 +1955,7 @@ const terminalInput = createTerminalInput({
   currentGrid: () => terminal.grid,
   historyOffset: () => terminal.historyOffset,
   execute, announce, pollTerminal, followLiveForInput, showHistory, historyPageSize, metrics,
+  returnToLive: () => followLive(true),
   openSearch: () => toggleSearch(true),
   focusTerminalCapture, selectedTerminalText, hasTerminalSelection: () => Boolean(terminalSelectionRange()),
   writeClipboard: (text) => localClipboardWrite(text),

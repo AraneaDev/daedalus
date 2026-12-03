@@ -2,7 +2,7 @@
 
 function createTerminalInput({
   screen, viewport, capture, currentPane, currentGrid, historyOffset,
-  execute, announce, pollTerminal, followLiveForInput, showHistory, historyPageSize, metrics,
+  execute, announce, pollTerminal, followLiveForInput, showHistory, historyPageSize, metrics, returnToLive,
   openSearch, focusTerminalCapture, selectedTerminalText, hasTerminalSelection, writeClipboard,
 }) {
   const encoder = new TextEncoder();
@@ -156,6 +156,12 @@ function createTerminalInput({
       if (event.shiftKey) return;
     }
     if (event.metaKey || (shortcut && control === "v") || (event.shiftKey && event.key === "Tab")) return;
+    if (event.shiftKey && event.key === "End" && !event.ctrlKey && !event.altKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      returnToLive();
+      return;
+    }
     if (event.shiftKey && ["PageUp", "PageDown"].includes(event.key)) {
       event.preventDefault();
       void showHistory(historyOffset() + (event.key === "PageUp" ? 1 : -1) * historyPageSize());
