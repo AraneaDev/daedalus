@@ -60,6 +60,11 @@ impl DaedalusApp {
             ),
             Err(error) => self.show_toast(error, true),
         }
+        choices.push(SessionAction::ReplaceWithCustomAgent {
+            workspace,
+            pane,
+            navigation,
+        });
         self.open_session_choices(choices);
         if let Some(index) = AgentPreset::ALL
             .iter()
@@ -81,6 +86,19 @@ impl DaedalusApp {
         Ok(assignments)
     }
 
+    pub(super) fn agent_replacement_target_is_current(
+        &self,
+        workspace: WorkspaceId,
+        pane: PaneId,
+        navigation: u64,
+    ) -> bool {
+        self.state
+            .launch_selection_is_current(workspace, navigation)
+            && self.state.panes.get(&pane).is_some_and(|target| {
+                target.summary.workspace_id == workspace && target.summary.role == PaneRole::Agent
+            })
+    }
+
     fn confirm_agent_replacement(
         &mut self,
         workspace: WorkspaceId,
@@ -88,13 +106,8 @@ impl DaedalusApp {
         navigation: u64,
         replacement: AgentReplacement,
     ) {
-        if !self
-            .state
-            .launch_selection_is_current(workspace, navigation)
+        if !self.agent_replacement_target_is_current(workspace, pane, navigation)
             || self.state.focused_pane_id() != Some(pane)
-            || !self.state.panes.get(&pane).is_some_and(|target| {
-                target.summary.workspace_id == workspace && target.summary.role == PaneRole::Agent
-            })
         {
             self.show_toast("The agent terminal changed. Reopen Terminal actions.", true);
             return;
@@ -320,7 +333,36 @@ impl DaedalusApp {
         }
     }
 
-    fn agent_pane_size(&self) -> (u16, u16) {
+    fn open_custom_agent_from_picker(&mut self, add: bool) {
+        let target = self.state.picker.target;
+        self.state.picker.close();
+        let Some((workspace, old_pane)) =
+            target.filter(|(id, _)| self.state.active_workspace_id == Some(*id))
+        else {
+            self.show_toast("Open a workspace to launch an agent.", true);
+            return;
+        };
+        if !add && self.state.pane_id_for_role(PaneRole::Agent) != old_pane {
+            self.show_toast("The agent terminal changed. Open the picker again.", true);
+            return;
+        }
+        let replace = if add { None } else { old_pane };
+        self.open_custom_agent(workspace, replace, self.state.terminal_navigation());
+    }
+
+    fn open_custom_agent(
+        &mut self,
+        workspace: WorkspaceId,
+        replace: Option<PaneId>,
+        navigation: u64,
+    ) {
+        self.state
+            .settings
+            .open_agent_launch(workspace, replace, navigation);
+        self.request_redraw();
+    }
+
+    pub(super) fn agent_pane_size(&self) -> (u16, u16) {
         self.compute_current_layout()
             .and_then(|layout| {
                 layout
@@ -533,6 +575,20 @@ impl DaedalusApp {
                 replacement,
             } => {
                 self.confirm_agent_replacement(workspace, pane, navigation, replacement);
+                return;
+            }
+            SessionAction::ReplaceWithCustomAgent {
+                workspace,
+                pane,
+                navigation,
+            } => {
+                if self.agent_replacement_target_is_current(workspace, pane, navigation)
+                    && self.state.focused_pane_id() == Some(pane)
+                {
+                    self.open_custom_agent(workspace, Some(pane), navigation);
+                } else {
+                    self.show_toast("The agent terminal changed. Reopen Terminal actions.", true);
+                }
                 return;
             }
             SessionAction::Workspace {
@@ -888,8 +944,17 @@ impl DaedalusApp {
                 self.request_redraw();
             }
             UiAction::PickerConfirm | UiAction::PickerAdd => {
-                let preset = self.state.picker.selected_preset();
-                self.apply_agent_preset(preset, action == UiAction::PickerAdd);
+                let add = action == UiAction::PickerAdd;
+                if self.state.picker.open
+                    && self
+                        .state
+                        .picker
+                        .is_custom_choice(self.state.picker.selected_index)
+                {
+                    self.open_custom_agent_from_picker(add);
+                } else {
+                    self.apply_agent_preset(self.state.picker.selected_preset(), add);
+                }
             }
             UiAction::PickerCancel => {
                 self.state.picker.close();

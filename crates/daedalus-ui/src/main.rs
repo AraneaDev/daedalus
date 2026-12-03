@@ -1351,7 +1351,7 @@ impl DaedalusApp {
                 let (target, count, selected) = if overlay == ActiveOverlay::AgentPicker {
                     (
                         ScrollTarget::Presets,
-                        AgentPreset::ALL.len(),
+                        self.state.picker.choice_count(),
                         &mut self.state.picker.selected_index,
                     )
                 } else {

@@ -10,6 +10,8 @@ use daedalus_proto::{
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
+mod agent_launch;
+pub use agent_launch::AgentLaunchOptions;
 mod argument_text;
 pub use argument_text::argument_line_ranges;
 pub(crate) use argument_text::{
@@ -48,6 +50,12 @@ pub enum SettingsAction {
     SaveWidgets(WorkspaceWidgets),
     SaveWorkspace,
     ReloadWorkspace,
+    LaunchAgent {
+        workspace: WorkspaceId,
+        replace: Option<PaneId>,
+        navigation: u64,
+        options: AgentLaunchOptions,
+    },
     InspectWidget(usize),
     ReloadTemplateLibrary,
     PickLibraryTemplate,
@@ -77,6 +85,11 @@ pub(crate) enum OutputRow<'a> {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Control {
+    AgentArguments,
+    AgentShell,
+    AgentEnvironment,
+    AgentLaunchAdvanced,
+    LaunchCustomAgent,
     WorkspacePage,
     WorkspaceName,
     WorkspaceSplit,
@@ -303,6 +316,7 @@ impl Control {
                 | CustomApplyDefinition
                 | ForwardOutput
                 | ApplyPreferenceFont
+                | LaunchCustomAgent
         )
     }
     pub fn status_heading(self) -> Option<&'static str> {
@@ -315,12 +329,14 @@ impl Control {
     }
 
     pub fn is_multiline_field(self) -> bool {
-        matches!(self, Self::Argument(_)) || self.is_widget_json_field()
+        matches!(self, Self::Argument(_)) || self.is_text_editor()
     }
 
-    pub(crate) fn is_widget_json_field(self) -> bool {
-        self == Self::CustomDefinition
-            || matches!(self, Self::CustomAdvancedField(field) if field.is_json())
+    pub(crate) fn is_text_editor(self) -> bool {
+        matches!(
+            self,
+            Self::CustomDefinition | Self::AgentArguments | Self::AgentEnvironment
+        ) || matches!(self, Self::CustomAdvancedField(field) if field.is_json())
     }
 
     pub fn field_placeholder(self) -> Option<&'static str> {
@@ -334,6 +350,9 @@ impl Control {
             PreferenceFont => "Terminal font size".into(),
             Name => "Name".into(),
             Executable => "Executable".into(),
+            AgentArguments => "Arguments, one per line".into(),
+            AgentShell => "Shell path on daemon host".into(),
+            AgentEnvironment => "Environment, NAME=value per line".into(),
             Argument(i) => format!("Argument {}", i + 1),
             ServiceLabel => "Service label".into(),
             RunnerLabel => "Runner label".into(),
@@ -379,6 +398,7 @@ enum Page {
     Templates,
     Diagnostics,
     Status,
+    AgentLaunch,
 }
 
 static NEXT_SAVE_REQUEST: AtomicU64 = AtomicU64::new(1);
@@ -415,6 +435,7 @@ pub struct SettingsDialog {
     pending_status: Option<diagnostics::PendingStatusUpdate>,
     page: Page,
     open_picker: Option<Control>,
+    agent_launch: Option<agent_launch::AgentLaunchForm>,
     pub custom_supported: bool,
     pub custom: WidgetEditor,
     pending_widget_refreshes: std::collections::HashMap<WorkspaceId, custom::PendingWidgetRefresh>,
@@ -442,7 +463,7 @@ pub struct SettingsDialog {
     pub invalid_field: Option<Control>,
     revision: u64,
     first_row: usize,
-    json_scroll_line: Option<(Control, usize)>,
+    editor_scroll_line: Option<(Control, usize)>,
     select_all: bool,
     // Byte offset from the end keeps the caret at the end when switching fields.
     from_end: usize,
@@ -454,6 +475,10 @@ impl SettingsDialog {
             || self.pending_pane_widgets.is_some()
             || self.workspace_draft.pending.is_some()
             || self.preset_launch.pending.is_some()
+            || self
+                .agent_launch
+                .as_ref()
+                .is_some_and(|form| form.pending.is_some())
     }
 
     pub fn start_pane_widget_save(&mut self, workspace_id: WorkspaceId) -> u64 {
@@ -535,6 +560,9 @@ impl SettingsDialog {
     }
 
     fn rows(&self) -> Vec<Vec<Control>> {
+        if let Some(form) = &self.agent_launch {
+            return form.rows();
+        }
         if self.is_standalone_output() {
             let mut rows = vec![Vec::new()];
             if self.custom.action_output {
@@ -572,6 +600,7 @@ impl SettingsDialog {
         }
         pages.push(AgentDispatch);
         match self.page {
+            Page::AgentLaunch => unreachable!("agent launch rows are handled by the form"),
             Page::Preferences => self.preference_rows(pages),
             Page::Workspace => {
                 let mut actions = vec![Cancel, Save];
@@ -738,6 +767,14 @@ impl SettingsDialog {
     }
 
     pub fn label(&self, c: Control) -> String {
+        if let Some(form) = &self.agent_launch {
+            if let Some(label) = form.label(c) {
+                return label.into();
+            }
+            if let (Some(label), Some(value)) = (c.field_label(), form.value(c)) {
+                return format!("{label}   {value}");
+            }
+        }
         if let Some(label) = self.preference_label(c) {
             return label;
         }
@@ -832,6 +869,16 @@ impl SettingsDialog {
     pub(crate) fn hint(&self) -> &str {
         if let Some(prompt) = self.widget_exit_prompt() {
             prompt
+        } else if let Some(form) = self
+            .agent_launch
+            .as_ref()
+            .filter(|form| form.pending.is_some())
+        {
+            if form.replace.is_some() {
+                "Replacing agent…"
+            } else {
+                "Starting agent…"
+            }
         } else if self.preset_launch.pending.is_some() {
             "Starting terminals…"
         } else if self.is_saving() {
@@ -892,7 +939,7 @@ impl SettingsDialog {
     }
 
     pub fn heading(&self) -> String {
-        if self.output_runner.is_some() {
+        if self.is_agent_launch() || self.output_runner.is_some() {
             String::new()
         } else if self.is_standalone_output() {
             self.custom
@@ -937,7 +984,13 @@ impl SettingsDialog {
     }
 
     pub fn dialog_title(&self) -> &'static str {
-        if self.widget_editor_page().is_some() {
+        if let Some(form) = &self.agent_launch {
+            if form.replace.is_some() {
+                "Replace agent"
+            } else {
+                "Add agent"
+            }
+        } else if self.widget_editor_page().is_some() {
             let existing = self
                 .custom
                 .draft
@@ -1096,6 +1149,7 @@ impl SettingsDialog {
             };
         }
         match self.page {
+            Page::AgentLaunch => ["", ""],
             Page::Preferences if self.profile_preferences.agent_override.is_some() => [
                 "This session uses the --agent override.",
                 "The saved default applies on a future launch.",
@@ -1151,6 +1205,9 @@ impl SettingsDialog {
     pub fn enabled(&self, c: Control) -> bool {
         if self.is_saving() {
             return false;
+        }
+        if let Some(form) = &self.agent_launch {
+            return form.enabled(c);
         }
         let exit_action = matches!(c, CustomKeepEditing | CustomDiscardDraft);
         if self.widget_exit_confirmation.is_some() || exit_action {
@@ -1214,6 +1271,10 @@ impl SettingsDialog {
             return None;
         }
         match self.page {
+            Page::AgentLaunch => self
+                .agent_launch
+                .as_mut()
+                .and_then(|form| form.field(self.focus)),
             Page::Preferences => {
                 (self.focus == PreferenceFont).then_some(&mut self.profile_preferences.font_size)
             }
@@ -1235,8 +1296,8 @@ impl SettingsDialog {
     }
 
     pub fn insert_text(&mut self, text: &str) {
-        if self.focus.is_widget_json_field() {
-            self.json_scroll_line = None;
+        if self.focus.is_text_editor() {
+            self.editor_scroll_line = None;
         }
         let replace = self.select_all;
         let from_end = self.from_end;
@@ -1276,6 +1337,9 @@ impl SettingsDialog {
     }
 
     pub fn value(&self, control: Control) -> Option<&str> {
+        if let Some(form) = &self.agent_launch {
+            return form.value(control);
+        }
         if self.is_preferences_page() {
             return (control == PreferenceFont).then_some(&self.profile_preferences.font_size);
         }
@@ -1420,6 +1484,9 @@ impl SettingsDialog {
         self.error = None;
         self.template_notice = None;
         self.invalid_field = None;
+        if self.is_agent_launch() {
+            return self.agent_launch_control(c);
+        }
         if c.is_widget_editor_navigation() {
             return self.select_widget_editor_page(c);
         }
@@ -1469,6 +1536,9 @@ impl SettingsDialog {
             }
             _ => {
                 return match self.page {
+                    Page::AgentLaunch => {
+                        unreachable!("agent launch controls are handled by the form")
+                    }
                     Page::Preferences => self.preference_control(c),
                     Page::Workspace => match c {
                         WorkspaceSplit => {
@@ -1497,6 +1567,7 @@ impl SettingsDialog {
             return page;
         }
         match self.page {
+            Page::AgentLaunch => CloseSettings,
             Page::Preferences => PreferencesPage,
             Page::Workspace => WorkspacePage,
             Page::Assignments => AssignmentsPage,
@@ -1508,7 +1579,7 @@ impl SettingsDialog {
     }
 
     pub fn page_selected(&self, control: Control) -> bool {
-        self.page_control() == control
+        (!self.is_agent_launch() && self.page_control() == control)
             || matches!(control, SelectAssignment(index) if self.assignments.selected == index)
             || matches!(control, SelectWidget(index) if self.custom.selected_index() == Some(index))
             || matches!(control, SelectTemplate(index) if self.template_selected(index))
@@ -1642,7 +1713,7 @@ impl SettingsDialog {
                 self.from_end = 0;
             }
             Key::Named(direction @ (NamedKey::PageUp | NamedKey::PageDown))
-                if self.focus.is_widget_json_field() =>
+                if self.focus.is_text_editor() =>
             {
                 self.move_multiline_caret(*direction);
             }
@@ -1665,8 +1736,8 @@ impl SettingsDialog {
                 let from_end = self.from_end;
                 let all = self.select_all;
                 let multiline = self.focus.is_multiline_field();
-                if self.focus.is_widget_json_field() {
-                    self.json_scroll_line = None;
+                if self.focus.is_text_editor() {
+                    self.editor_scroll_line = None;
                 }
                 if let Some(field) = self.field() {
                     let caret = field.len() - from_end;

@@ -294,6 +294,42 @@ impl DaedalusApp {
             }
             SettingsAction::Save(entries) => (entries, Vec::new()),
             SettingsAction::Launch(entries, ids) => (entries, ids),
+            SettingsAction::LaunchAgent {
+                workspace,
+                replace,
+                navigation,
+                options,
+            } => {
+                let allowed = self.state.connection == ConnectionState::Connected
+                    && self.state.active_workspace_id == Some(workspace)
+                    && replace.is_none_or(|pane| {
+                        self.agent_replacement_target_is_current(workspace, pane, navigation)
+                            && self.state.pane_id_for_role(PaneRole::Agent) == Some(pane)
+                    });
+                if !allowed {
+                    self.state.settings.error =
+                        Some("The workspace or terminal changed. Reopen the agent picker.".into());
+                } else {
+                    let ticket = Uuid::new_v4();
+                    let (cols, rows) = self.agent_pane_size();
+                    let navigation = self.state.advance_terminal_navigation();
+                    if self.send_command(UiCommand::CustomAgentLaunch {
+                        workspace_id: workspace,
+                        old_pane_id: replace,
+                        options,
+                        ticket,
+                        cols,
+                        rows,
+                        navigation,
+                    }) {
+                        self.state.settings.start_agent_launch(ticket, navigation);
+                    } else {
+                        self.state.settings.error = Some("Reconnect to launch the agent.".into());
+                    }
+                }
+                self.request_redraw();
+                return;
+            }
             SettingsAction::RetryPresetLaunch => {
                 self.retry_workspace_presets();
                 self.request_redraw();

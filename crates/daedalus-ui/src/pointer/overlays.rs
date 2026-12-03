@@ -106,7 +106,7 @@ fn handle_overlay_click(
             width,
             height,
             scale,
-            AgentPreset::ALL.len(),
+            state.picker.choice_count(),
             state.picker.selected_index,
             false,
         );
@@ -117,7 +117,10 @@ fn handle_overlay_click(
             OverlayClick::Redraw
         } else if let Some(index) = clicked_item(&layout) {
             state.picker.selected_index = index;
-            OverlayClick::ApplyPreset(AgentPreset::ALL[index])
+            AgentPreset::ALL.get(index).copied().map_or(
+                OverlayClick::Action(UiAction::PickerAdd),
+                OverlayClick::ApplyPreset,
+            )
         } else {
             OverlayClick::Consumed
         }

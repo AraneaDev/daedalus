@@ -34,6 +34,7 @@ impl Scope {
 
 enum Choice {
     Preset(AgentPreset),
+    CustomAgent,
     Action(CustomAction),
     Session(SessionAction),
     Global(GlobalCommand),
@@ -72,6 +73,7 @@ impl ChoiceControls {
             self.query = Some((next_control_group(serial), next_control_group(serial)));
         }
         let changed = self.scope != scope
+            || (is_picker && self.rows.len() != state.picker.choice_count())
             || (!is_picker
                 && (self.rows.len() != state.palette_len()
                     || if global {
@@ -98,6 +100,10 @@ impl ChoiceControls {
                         .into_iter()
                         .map(|preset| (next_control_group(serial), Choice::Preset(preset))),
                 );
+                if state.picker.is_custom_choice(AgentPreset::ALL.len()) {
+                    self.rows
+                        .push((next_control_group(serial), Choice::CustomAgent));
+                }
             } else if global {
                 self.rows.extend(
                     commands
@@ -184,7 +190,7 @@ impl ChoiceControls {
         );
         for (index, (node_id, choice)) in self.rows.iter().enumerate() {
             let label = match choice {
-                Choice::Preset(preset) => preset.label().to_owned(),
+                Choice::Preset(_) | Choice::CustomAgent => state.picker.option_label(index).into(),
                 Choice::Action(action) => action.label.clone(),
                 Choice::Session(action) => action.label(),
                 Choice::Global(command) => command.label().into(),
@@ -273,6 +279,10 @@ impl ChoiceControls {
             .find(|(_, (node_id, _))| *node_id == request.target_node)?;
         let confirm = match choice {
             Choice::Preset(preset) if AgentPreset::ALL.get(index) == Some(preset) => {
+                state.picker.selected_index = index;
+                UiAction::PickerAdd
+            }
+            Choice::CustomAgent if state.picker.is_custom_choice(index) => {
                 state.picker.selected_index = index;
                 UiAction::PickerAdd
             }

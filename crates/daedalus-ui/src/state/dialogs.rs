@@ -82,6 +82,11 @@ pub enum SessionAction {
         navigation: u64,
         replacement: AgentReplacement,
     },
+    ReplaceWithCustomAgent {
+        workspace: WorkspaceId,
+        pane: PaneId,
+        navigation: u64,
+    },
     WorkspaceActivity {
         workspace: WorkspaceId,
         row: WorkspaceActivityRow,
@@ -135,6 +140,7 @@ impl SessionAction {
                 AgentReplacement::Preset(preset) => preset.label().into(),
                 AgentReplacement::Saved(assignment) => format!("{} · Saved", assignment.name),
             },
+            Self::ReplaceWithCustomAgent { .. } => "Custom command".into(),
             Self::WorkspaceActivity { row, .. } => row.label(),
         }
     }
@@ -396,12 +402,26 @@ pub struct PickerState {
 }
 
 impl PickerState {
+    pub fn choice_count(&self) -> usize {
+        AgentPreset::ALL.len() + usize::from(self.target.is_some())
+    }
+
+    pub fn is_custom_choice(&self, index: usize) -> bool {
+        index == AgentPreset::ALL.len() && index < self.choice_count()
+    }
+
+    pub fn option_label(&self, index: usize) -> &'static str {
+        AgentPreset::ALL
+            .get(index)
+            .map_or("Custom command", |preset| preset.label())
+    }
+
     pub fn toggle(&mut self) {
         self.open = !self.open;
         if self.open {
             self.session = self.session.wrapping_add(1);
         }
-        if self.selected_index >= AgentPreset::ALL.len() {
+        if self.selected_index >= self.choice_count() {
             self.selected_index = 0;
         }
     }
@@ -425,7 +445,7 @@ impl PickerState {
     }
 
     pub fn move_up(&mut self) {
-        let len = AgentPreset::ALL.len();
+        let len = self.choice_count();
         self.selected_index = if self.selected_index == 0 {
             len - 1
         } else {
@@ -434,7 +454,7 @@ impl PickerState {
     }
 
     pub fn move_down(&mut self) {
-        self.selected_index = (self.selected_index + 1) % AgentPreset::ALL.len();
+        self.selected_index = (self.selected_index + 1) % self.choice_count();
     }
 
     pub fn selected_preset(&self) -> AgentPreset {

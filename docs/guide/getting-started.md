@@ -47,7 +47,12 @@ terminals. Choose **Split terminals** to see Agent, Service, and Runner in separ
 switches layouts. Drag a divider to resize the split.
 Use the shell preset to try the workbench immediately. To use Claude, Codex or agy, install the
 corresponding CLI on the daemon host and choose its preset with **Add agent** in the Agent pane.
+Choose **Custom command** to run a different executable on the daemon host. Enter one argument
+per line.
+**Advanced launch options** lets you set a shell override and environment variables for a new Agent.
+These commands are for the current launch. Use Workspace Settings to save a reusable preset.
 On desktop, `Enter` in the picker adds an agent and `Shift+Enter` replaces the selected Agent
-pane. Docker and Compose are needed only for container workflows.
+pane. On either client, **Terminal actions** offers **Replace agent** for the selected Agent.
+Docker and Compose are needed only for container workflows.
 
 See [workspaces and terminals](workspaces.md) for saved launch presets and Git worktrees.

@@ -266,6 +266,9 @@ impl SettingsDialog {
     }
 
     pub fn picker_expanded(&self, control: Control) -> Option<bool> {
+        if control == Control::AgentLaunchAdvanced {
+            return self.agent_launch.as_ref().map(|form| form.advanced);
+        }
         if control == Control::TogglePresetList {
             return Some(self.assignments.expanded());
         }

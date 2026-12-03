@@ -110,6 +110,62 @@ pub(super) async fn add_agent(
     }
 }
 
+pub(super) async fn launch_custom_agent(
+    conn: &RpcConnection,
+    sink: &Arc<dyn UiEventSink>,
+    request: ClientMessage,
+    old_pane_id: Option<PaneId>,
+    navigation: u64,
+    ticket: uuid::Uuid,
+) -> Result<(), RpcError> {
+    let result = conn
+        .call(request)
+        .await
+        .and_then(|response| match response {
+            ResponsePayload::PaneSpawned(summary) => Ok(summary),
+            _ => Err(typed_actions::unexpected("custom agent launch")),
+        });
+    let summary = match result {
+        Ok(summary) => summary,
+        Err(error) => {
+            sink.emit(UiEvent::CustomAgentLaunchFinished {
+                ticket,
+                result: Err(match &error {
+                    RpcError::Proto(error) => error.to_string(),
+                    RpcError::Disconnected => {
+                        "Connection lost. Check the terminals before trying again.".into()
+                    }
+                    RpcError::TimedOut => {
+                        "No launch response. Check the terminals before trying again.".into()
+                    }
+                }),
+            });
+            return Err(error);
+        }
+    };
+    let pane_id = summary.id;
+    emit_spawned_pane(
+        conn,
+        sink,
+        summary,
+        None,
+        PaneSelection::IfCurrent(navigation),
+    );
+    if let Some(pane_id) = old_pane_id {
+        sink.emit(UiEvent::PaneClosed { pane_id });
+    }
+    sink.emit(UiEvent::CustomAgentLaunchFinished {
+        ticket,
+        result: Ok(()),
+    });
+    if let ResponsePayload::Snapshot(snapshot) =
+        conn.call(ClientMessage::GetSnapshot { pane_id }).await?
+    {
+        sink.emit(UiEvent::Snapshot(snapshot));
+    }
+    Ok(())
+}
+
 pub(super) async fn replace_agent(
     conn: &RpcConnection,
     sink: &Arc<dyn UiEventSink>,
@@ -889,6 +945,108 @@ mod tests {
             };
             tokio::join!(replace, peer);
         }
+    }
+
+    #[tokio::test]
+    async fn custom_agent_completes_after_spawn_even_when_the_snapshot_is_unavailable() {
+        struct Events(std::sync::mpsc::Sender<UiEvent>);
+        impl UiEventSink for Events {
+            fn emit(&self, event: UiEvent) {
+                self.0.send(event).unwrap();
+            }
+        }
+
+        let (client, mut server) = ipc_pair().await;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sink: Arc<dyn UiEventSink> = Arc::new(Events(tx));
+        let conn = RpcConnection::new(client, sink.clone());
+        let workspace_id = WorkspaceId::new();
+        let pane_id = PaneId::new();
+        let ticket = uuid::Uuid::new_v4();
+        let summary = daedalus_proto::PaneSummary {
+            id: pane_id,
+            workspace_id,
+            role: PaneRole::Agent,
+            status: daedalus_proto::PaneStatus::Idle,
+            cols: 80,
+            rows: 24,
+            cwd: None,
+            last_exit_code: None,
+            has_failure_trace: false,
+            agent_state: None,
+            tab_activity: None,
+            launch_preset: None,
+            session_name: None,
+            default_shell_fallback: None,
+        };
+        let command = UiCommand::CustomAgentLaunch {
+            workspace_id,
+            old_pane_id: None,
+            options: crate::settings::AgentLaunchOptions {
+                argv: vec!["local-agent".into(), "with spaces".into(), "".into()],
+                shell: Some("/bin/sh".into()),
+                env: HashMap::from([("MODE".into(), "local review".into())]),
+            },
+            ticket,
+            cols: 80,
+            rows: 24,
+            navigation: 17,
+        };
+        let peer = async {
+            let req = read_frame::<_, Request>(&mut server)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(req.payload, ClientMessage::SpawnPane {
+                workspace_id: workspace, role: PaneRole::Agent, command: Some(argv),
+                shell: Some(shell), env, cols: 80, rows: 24,
+            } if workspace == workspace_id && argv == ["local-agent", "with spaces", ""]
+                && shell == "/bin/sh" && env == HashMap::from([("MODE".into(), "local review".into())])));
+            write_frame(
+                &mut server,
+                &ServerMessage::Response {
+                    id: req.id,
+                    result: Ok(ResponsePayload::PaneSpawned(summary)),
+                },
+            )
+            .await
+            .unwrap();
+            let req = read_frame::<_, Request>(&mut server)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                matches!(req.payload, ClientMessage::GetSnapshot { pane_id: id } if id == pane_id)
+            );
+            write_frame(
+                &mut server,
+                &ServerMessage::Response {
+                    id: req.id,
+                    result: Err(ProtoError::PaneNotFound(pane_id)),
+                },
+            )
+            .await
+            .unwrap();
+        };
+        let launch = handle_command(&conn, &sink, command);
+        let (result, ()) =
+            tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(launch, peer) })
+                .await
+                .unwrap();
+        assert!(matches!(
+            result,
+            Err(RpcError::Proto(ProtoError::PaneNotFound(_)))
+        ));
+        assert!(matches!(rx.try_recv().unwrap(), UiEvent::PaneSpawned {
+            summary, select_tab: PaneSelection::IfCurrent(17),
+        } if summary.id == pane_id));
+        assert!(
+            matches!(rx.try_recv().unwrap(), UiEvent::CustomAgentLaunchFinished {
+            ticket: id, result: Ok(()),
+        } if id == ticket)
+        );
+        assert!(rx.try_recv().is_err());
+        conn.close().await;
     }
 
     #[test]

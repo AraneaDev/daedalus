@@ -14,7 +14,7 @@ use crate::layout::overlays::{
 use crate::layout::{TerminalTool, modal_header_content};
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::state::{
-    AgentPreset, FailureRecipients, GlobalCommand, SearchState, SessionAction, TerminalMenuAction,
+    FailureRecipients, GlobalCommand, SearchState, SessionAction, TerminalMenuAction,
     WorkspaceLaunchAction,
 };
 use crate::theme;
@@ -58,7 +58,8 @@ fn session_action_icon(action: &SessionAction) -> WorkbenchIcon {
     match action {
         SessionAction::Launch { .. }
         | SessionAction::RunSavedRunner { .. }
-        | SessionAction::ReplaceAgent { .. } => WorkbenchIcon::Launch,
+        | SessionAction::ReplaceAgent { .. }
+        | SessionAction::ReplaceWithCustomAgent { .. } => WorkbenchIcon::Launch,
         SessionAction::Stop(..) => WorkbenchIcon::Close,
         SessionAction::ViewFailure(..) => WorkbenchIcon::Warning,
         SessionAction::Terminal { action, .. } => terminal_menu_icon(*action),
@@ -298,7 +299,7 @@ impl TextRenderer {
         let (count, selected) = if palette {
             (state.palette_len(), state.action_palette.selected_index)
         } else {
-            (AgentPreset::ALL.len(), state.picker.selected_index)
+            (state.picker.choice_count(), state.picker.selected_index)
         };
         let layout = choice_picker_layout(screen_w, screen_h, s, count, selected, global);
         let kind = if global {
@@ -419,7 +420,7 @@ impl TextRenderer {
             } else {
                 (
                     idx == state.picker.selected_index,
-                    AgentPreset::ALL[idx].label().to_owned(),
+                    state.picker.option_label(idx).to_owned(),
                 )
             };
             let session_action = sessions.and_then(|rows| rows.get(idx));
@@ -1082,6 +1083,7 @@ impl TextRenderer {
 #[cfg(test)]
 mod picker_tests {
     use super::*;
+    use crate::state::AgentPreset;
     use glyphon::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping};
 
     #[test]

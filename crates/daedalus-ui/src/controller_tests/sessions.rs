@@ -1084,6 +1084,180 @@ fn workspace_activity_uses_its_own_cursor_and_opens_the_exact_selected_recording
 }
 
 #[test]
+fn add_agent_can_open_an_unsaved_custom_launch() {
+    let mut w = Workbench::new();
+    let ws = workspace("Custom agent");
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.handle_ui_action(UiAction::ToggleAgentPicker);
+    for _ in w.app.state.picker.selected_index..AgentPreset::ALL.len() {
+        w.app.handle_ui_action(UiAction::PickerDown);
+    }
+    assert_eq!(w.app.state.picker.selected_index, AgentPreset::ALL.len());
+    w.app.handle_ui_action(UiAction::PickerAdd);
+    assert!(w.app.state.settings.open);
+    assert_eq!(w.app.state.settings.dialog_title(), "Add agent");
+    assert!(
+        w.idle(),
+        "opening the custom form must not launch or write setup"
+    );
+}
+
+#[test]
+fn custom_agent_keeps_arguments_and_reveals_invalid_environment_on_a_short_form() {
+    use daedalus_ui::settings::Control;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Custom options");
+    let workspace_id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.handle_ui_action(UiAction::ToggleAgentPicker);
+    for _ in w.app.state.picker.selected_index..AgentPreset::ALL.len() {
+        w.app.handle_ui_action(UiAction::PickerDown);
+    }
+    w.app.handle_ui_action(UiAction::PickerAdd);
+
+    let settings = &mut w.app.state.settings;
+    settings.set_value(Control::Executable, "local-agent");
+    settings.set_value(
+        Control::AgentArguments,
+        "--profile\nwith spaces\n\n--verbose",
+    );
+    settings.activate(Control::AgentLaunchAdvanced);
+    settings.set_value(Control::AgentShell, "/bin/sh");
+    settings.set_value(Control::AgentEnvironment, "broken name");
+    settings.activate(Control::AgentLaunchAdvanced);
+    let modal = settings.modal_rect(320., 262., 1.);
+    let action = settings.activate(Control::LaunchCustomAgent);
+    assert_eq!(settings.focus, Control::AgentEnvironment);
+    assert_eq!(settings.invalid_field, Some(Control::AgentEnvironment));
+    assert!(
+        settings
+            .controls(modal)
+            .any(|(control, rect)| control == Control::LaunchCustomAgent
+                && rect.y + rect.height <= modal.y + modal.height)
+    );
+    w.app.handle_settings_action(action);
+    assert!(w.idle());
+
+    let settings = &mut w.app.state.settings;
+    settings.set_value(
+        Control::AgentEnvironment,
+        "PROFILE=local review\nMODE=one=two",
+    );
+    let action = settings.activate(Control::LaunchCustomAgent);
+    w.app.handle_settings_action(action);
+    let UiCommand::CustomAgentLaunch {
+        workspace_id: actual_workspace,
+        old_pane_id,
+        options,
+        ticket,
+        ..
+    } = w.command()
+    else {
+        panic!("expected custom agent launch");
+    };
+    assert_eq!(actual_workspace, workspace_id);
+    assert!(old_pane_id.is_none());
+    assert_eq!(
+        options.argv,
+        ["local-agent", "--profile", "with spaces", "", "--verbose"]
+    );
+    assert_eq!(options.shell.as_deref(), Some("/bin/sh"));
+    assert_eq!(options.env["PROFILE"], "local review");
+    assert_eq!(options.env["MODE"], "one=two");
+    assert!(w.idle());
+    assert!(w.app.state.settings.is_saving());
+
+    w.app
+        .handle_daemon_event(UiEvent::CustomAgentLaunchFinished {
+            ticket,
+            result: Err("Executable missing".into()),
+        });
+    let settings = &mut w.app.state.settings;
+    assert!(settings.open);
+    assert_eq!(
+        settings.value(Control::AgentArguments),
+        Some("--profile\nwith spaces\n\n--verbose")
+    );
+    assert_eq!(settings.error.as_deref(), Some("Executable missing"));
+    let action = settings.activate(Control::LaunchCustomAgent);
+    w.app.handle_settings_action(action);
+    let UiCommand::CustomAgentLaunch { ticket: retry, .. } = w.command() else {
+        panic!("expected custom agent retry");
+    };
+    assert_ne!(ticket, retry);
+    w.app
+        .handle_daemon_event(UiEvent::CustomAgentLaunchFinished {
+            ticket,
+            result: Ok(()),
+        });
+    assert!(w.app.state.settings.is_saving());
+    w.app
+        .handle_daemon_event(UiEvent::CustomAgentLaunchFinished {
+            ticket: retry,
+            result: Ok(()),
+        });
+    assert!(!w.app.state.settings.open);
+    assert!(w.idle());
+}
+
+#[test]
+fn custom_replacement_can_retry_only_while_the_reviewed_agent_is_current() {
+    use daedalus_ui::settings::Control;
+
+    let mut w = Workbench::new();
+    let mut ws = workspace("Custom replacement");
+    let workspace_id = ws.id;
+    let pane = ws.panes[0].id;
+    let mut second = ws.panes[0].clone();
+    second.id = PaneId::new();
+    let other = second.id;
+    ws.panes.push(second);
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Agent, pane);
+    let navigation = w.app.state.terminal_navigation();
+    w.app.open_agent_replacement(pane, navigation);
+    let choices = w.app.state.action_palette.session_actions.as_ref().unwrap();
+    w.app.state.action_palette.selected_index = choices
+        .iter()
+        .position(|choice| choice.label() == "Custom command")
+        .unwrap();
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert_eq!(w.app.state.settings.dialog_title(), "Replace agent");
+    assert!(!w.app.state.settings.enabled(Control::AgentLaunchAdvanced));
+    w.app
+        .state
+        .settings
+        .set_value(Control::Executable, "local-agent");
+    for _ in 0..2 {
+        let action = w.app.state.settings.activate(Control::LaunchCustomAgent);
+        w.app.handle_settings_action(action);
+        let UiCommand::CustomAgentLaunch {
+            old_pane_id,
+            ticket,
+            ..
+        } = w.command()
+        else {
+            panic!("expected replacement of the reviewed agent");
+        };
+        assert_eq!(old_pane_id, Some(pane));
+        w.app
+            .handle_daemon_event(UiEvent::CustomAgentLaunchFinished {
+                ticket,
+                result: Err("Executable missing".into()),
+            });
+    }
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Agent, other);
+    let action = w.app.state.settings.activate(Control::LaunchCustomAgent);
+    w.app.handle_settings_action(action);
+    assert!(w.idle());
+}
+
+#[test]
 fn terminal_actions_replace_the_selected_agent_with_a_pointer() {
     let mut w = Workbench::new();
     let mut ws = workspace("Replace agent");
@@ -1116,7 +1290,7 @@ fn terminal_actions_replace_the_selected_agent_with_a_pointer() {
         1000.,
         550.,
         1.,
-        AgentPreset::ALL.len(),
+        w.app.state.palette_len(),
         w.app.state.action_palette.selected_index,
         false,
     );

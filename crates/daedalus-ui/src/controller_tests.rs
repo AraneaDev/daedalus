@@ -1705,8 +1705,8 @@ fn pointer_routes_header_sidebar_and_overlay_clicks_using_the_rendered_layout() 
     use daedalus_ui::layout::{
         Rect,
         overlays::{
-            close_modal_cancel_rect, close_workspace_modal_rect, picker_item_rect,
-            preset_picker_layout, worktree_button_rects, worktree_modal_rect,
+            choice_picker_layout, close_modal_cancel_rect, close_workspace_modal_rect,
+            worktree_button_rects, worktree_modal_rect,
         },
         sidebar_workspace_close_rect,
     };
@@ -1823,11 +1823,18 @@ fn pointer_routes_header_sidebar_and_overlay_clicks_using_the_rendered_layout() 
         layout.pane(PaneRole::Agent).unwrap().action_pill.unwrap(),
     );
     assert!(w.app.state.picker.open);
-    let (modal, rows) = preset_picker_layout(1440., 900., 1., w.app.state.picker.selected_index);
-    click(&mut w.app, picker_item_rect(modal, 0, 1.));
+    let picker = choice_picker_layout(
+        1440.,
+        900.,
+        1.,
+        w.app.state.picker.choice_count(),
+        w.app.state.picker.selected_index,
+        false,
+    );
+    click(&mut w.app, picker.row(0));
     assert!(
         matches!(w.command(), UiCommand::AddAgent { workspace_id, preset, .. }
-            if workspace_id == second.id && preset == AgentPreset::ALL[rows.start])
+            if workspace_id == second.id && preset == AgentPreset::ALL[0])
     );
     click(&mut w.app, list.new_worktree);
     assert!(w.app.state.worktree_modal.open);
@@ -2580,9 +2587,11 @@ fn wheel_gestures_target_hovered_panel_and_modal_without_scrolling_the_terminal_
     wheel(&mut w.app, 20.);
     assert_eq!(w.app.state.picker.selected_index, 0);
     wheel(&mut w.app, -20.);
-    assert_eq!(
-        w.app.state.picker.selected_index,
-        AgentPreset::ALL.len() - 1
+    assert!(
+        w.app
+            .state
+            .picker
+            .is_custom_choice(w.app.state.picker.selected_index)
     );
     assert_eq!(w.app.state.panes[&pane].requested_scroll_offset, offset);
     w.app.handle_ui_action(UiAction::PickerCancel);

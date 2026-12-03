@@ -65,7 +65,7 @@ impl SettingsDialog {
                 let text = content(value, range);
                 if self.focus == control
                     && index == active
-                    && !(control.is_widget_json_field() && self.select_all)
+                    && !(control.is_text_editor() && self.select_all)
                 {
                     let offset = (caret - range.start).min(text.len());
                     let display =
@@ -85,9 +85,9 @@ impl SettingsDialog {
         length: usize,
         active: usize,
     ) -> usize {
-        if control.is_widget_json_field() {
+        if control.is_text_editor() {
             let first = self
-                .json_scroll_line
+                .editor_scroll_line
                 .filter(|(scrolled, _)| *scrolled == control)
                 .map(|(_, line)| line)
                 .unwrap_or_else(|| {
@@ -101,7 +101,7 @@ impl SettingsDialog {
         active.saturating_sub(capacity - 1)
     }
 
-    pub(super) fn scroll_json_field(
+    pub(super) fn scroll_text_editor(
         &mut self,
         control: Control,
         steps: isize,
@@ -118,13 +118,13 @@ impl SettingsDialog {
         if first == next {
             return false;
         }
-        self.json_scroll_line = Some((control, next));
+        self.editor_scroll_line = Some((control, next));
         true
     }
 
     pub(super) fn move_multiline_caret(&mut self, direction: NamedKey) {
-        if self.focus.is_widget_json_field() {
-            self.json_scroll_line = None;
+        if self.focus.is_text_editor() {
+            self.editor_scroll_line = None;
         }
         let Some(value) = self.value(self.focus) else {
             return;
@@ -162,7 +162,7 @@ fn multiline_capacity(control: Control, height: f32) -> usize {
                 / ARGUMENT_LINE_HEIGHT)
                 .floor() as usize;
     }
-    if control.is_widget_json_field() {
+    if control.is_text_editor() {
         return ((height - DEFINITION_CAPTION_HEIGHT - 4.) / ARGUMENT_LINE_HEIGHT)
             .floor()
             .max(1.) as usize;

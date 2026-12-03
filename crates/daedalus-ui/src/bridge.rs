@@ -348,6 +348,15 @@ pub enum UiCommand {
         rows: u16,
         navigation: u64,
     },
+    CustomAgentLaunch {
+        workspace_id: WorkspaceId,
+        old_pane_id: Option<PaneId>,
+        options: crate::settings::AgentLaunchOptions,
+        ticket: uuid::Uuid,
+        cols: u16,
+        rows: u16,
+        navigation: u64,
+    },
     RunWorkspaceAction {
         workspace_id: WorkspaceId,
         action_id: String,
@@ -530,6 +539,10 @@ pub enum UiEvent {
         workspace_id: WorkspaceId,
         request_id: u64,
         result: PresetLaunchResult,
+    },
+    CustomAgentLaunchFinished {
+        ticket: uuid::Uuid,
+        result: Result<(), String>,
     },
     ActionFeedCapability(bool),
     ActionFeedPage {
@@ -1443,6 +1456,38 @@ async fn handle_command(
                 navigation,
             )
             .await?;
+        }
+        UiCommand::CustomAgentLaunch {
+            workspace_id,
+            old_pane_id,
+            options,
+            ticket,
+            cols,
+            rows,
+            navigation,
+        } => {
+            let command = Some(options.argv);
+            let request = if old_pane_id.is_some() {
+                ClientMessage::ReplaceAgentPane {
+                    workspace_id,
+                    old_pane_id,
+                    command,
+                    cols,
+                    rows,
+                }
+            } else {
+                ClientMessage::SpawnPane {
+                    workspace_id,
+                    role: daedalus_proto::PaneRole::Agent,
+                    command,
+                    shell: options.shell,
+                    env: options.env,
+                    cols,
+                    rows,
+                }
+            };
+            workspace::launch_custom_agent(conn, sink, request, old_pane_id, navigation, ticket)
+                .await?;
         }
         UiCommand::PreviewImage { .. } => {}
         UiCommand::RunWorkspaceAction {
