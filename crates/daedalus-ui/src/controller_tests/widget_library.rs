@@ -567,6 +567,129 @@ fn widget_save_acknowledgement_keeps_later_edits_and_rebases_the_draft() {
 }
 
 #[test]
+fn new_definition_id_conflict_keeps_edits_and_focuses_the_id_for_correction() {
+    use daedalus_proto::workbench::WidgetInstance;
+    use daedalus_ui::settings::AdvancedField;
+
+    for template in [false, true] {
+        let mut w = Workbench::new();
+        daemon_capabilities(&mut w, true);
+        let ws = workspace("Duplicate definition ID");
+        let workspace_id = ws.id;
+        w.app.state.set_workspaces(vec![ws]);
+        w.app
+            .handle_daemon_event(UiEvent::WorkbenchCapability(true));
+        w.app.open_workspace_settings();
+        let (read, _) = command(&w);
+        let (library, _) = command(&w);
+        let mut document = WorkspaceDocument::new("Duplicate definition ID".into());
+        reply(
+            &mut w,
+            workspace_id,
+            read,
+            ResponsePayload::Workbench(WorkbenchState {
+                revision: 3,
+                document: document.clone(),
+                repo_baseline: None,
+            }),
+        );
+        reply(
+            &mut w,
+            workspace_id,
+            library,
+            ResponsePayload::WidgetLibrary(WidgetLibrary {
+                revision: 3,
+                templates: vec![],
+            }),
+        );
+        w.commands.try_iter().for_each(drop);
+        activate(
+            &mut w,
+            if template {
+                Control::TemplatesPage
+            } else {
+                Control::CustomWidgetsPage
+            },
+        );
+        activate(
+            &mut w,
+            if template {
+                Control::NewLibraryTemplate
+            } else {
+                Control::CustomNew
+            },
+        );
+        w.app
+            .state
+            .settings
+            .set_value(Control::CustomName, "My draft");
+        activate(&mut w, Control::CustomAdvanced);
+        let field = Control::CustomAdvancedField(AdvancedField::Id);
+        w.app.state.settings.set_value(field, "shared-id");
+        activate(&mut w, Control::CustomEditorDefinition);
+        activate(&mut w, Control::CustomSave);
+        let (operation, _) = command(&w);
+        let saved = WidgetTemplate {
+            id: "shared-id".into(),
+            name: "Saved elsewhere".into(),
+            definition: WidgetDefinition::default(),
+        };
+        let conflict = if template {
+            ResponsePayload::WidgetLibraryConflict(WidgetLibrary {
+                revision: 4,
+                templates: vec![saved],
+            })
+        } else {
+            document.widgets.push(WidgetInstance {
+                id: saved.id,
+                name: saved.name,
+                pinned: false,
+                template: None,
+                definition: Some(saved.definition),
+            });
+            ResponsePayload::WorkbenchConflict(WorkbenchState {
+                revision: 4,
+                document,
+                repo_baseline: None,
+            })
+        };
+        reply(&mut w, workspace_id, operation, conflict);
+        w.commands.try_iter().for_each(drop);
+        activate(&mut w, Control::CustomReloadDefinition);
+        let settings = &w.app.state.settings;
+        assert_eq!(settings.value(Control::CustomName), Some("My draft"));
+        assert_eq!(settings.widget_editor_page(), Some(Control::CustomAdvanced));
+        assert_eq!(settings.focus, field);
+        assert_eq!(settings.invalid_field, Some(field));
+        assert_eq!(settings.value(field), Some("shared-id"));
+        assert_eq!(settings.selection(field), 0.."shared-id".len());
+        activate(&mut w, Control::CustomEditorDefinition);
+        activate(&mut w, Control::CustomSave);
+        assert!(w.idle(), "a duplicate ID must not reach the daemon");
+        assert_eq!(w.app.state.settings.focus, field);
+        w.app.state.settings.set_value(field, "my-new-id");
+        activate(&mut w, Control::CustomSave);
+        let (_, request) = command(&w);
+        let ids = match request {
+            ClientMessage::UpdateWidgetTemplates {
+                revision: 4,
+                templates,
+            } => templates
+                .into_iter()
+                .map(|item| item.id)
+                .collect::<Vec<_>>(),
+            ClientMessage::UpdateWorkbench {
+                revision: 4,
+                document,
+                ..
+            } => document.widgets.into_iter().map(|item| item.id).collect(),
+            other => panic!("expected a save using the reviewed revision: {other:?}"),
+        };
+        assert_eq!(ids, ["shared-id", "my-new-id"]);
+    }
+}
+
+#[test]
 fn widget_conflict_recovery_loads_the_latest_definition_or_keeps_a_deleted_draft() {
     use daedalus_proto::workbench::WidgetInstance;
     for deleted in [false, true] {

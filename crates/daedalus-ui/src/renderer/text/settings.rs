@@ -1062,9 +1062,9 @@ impl TextRenderer {
                 theme.text_muted
             };
             if dialog.error.is_some()
-                && dialog
-                    .invalid_field
-                    .is_some_and(Control::is_widget_json_field)
+                && dialog.invalid_field.is_some_and(|field| {
+                    field.is_widget_json_field() || matches!(field, Control::CustomAdvancedField(_))
+                })
             {
                 let rect = layout.hint;
                 let inset = 11. * scale;

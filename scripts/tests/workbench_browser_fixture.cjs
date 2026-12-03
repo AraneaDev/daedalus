@@ -13473,6 +13473,55 @@ for (const kind of ["new widget", "widget", "template"]) {
   });
 }
 
+for (const kind of ["widget", "template"]) {
+  test(`new ${kind} ID conflict keeps the draft and reveals the ID field`, async (t) => {
+    const action = kind === "widget" ? "widget.create" : "widget.template.update";
+    const collision = { id: "shared-id", name: "Saved elsewhere", definition: { display: {} }, ...(kind === "widget" ? { pinned: false } : {}) };
+    const { page, state, calls } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme: "dark" }));
+    await page.route(`**/api/v2/actions/${action}`, async (route) => {
+      if (kind === "widget") {
+        state.settings = { revision: state.settings.revision + 1, document: { ...state.settings.document, widgets: [collision] } };
+        await route.fulfill({ json: { cursor: fixture.cursor, result: rpc("WorkbenchConflict", state.settings) } });
+      } else {
+        state.library = { revision: state.library.revision + 1, templates: [collision] };
+        await route.fulfill({ json: { cursor: fixture.cursor, result: rpc("WidgetLibraryConflict", state.library) } });
+      }
+    }, { times: 1 });
+    await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Workspace settings" });
+    await settings.getByRole("button", { name: kind === "widget" ? "Custom widgets" : "Templates", exact: true }).click();
+    await settings.getByRole("button", { name: "New " + kind, exact: true }).click();
+    const editor = page.getByRole("dialog", { name: "New " + kind, exact: true });
+    const name = editor.getByLabel("Widget name");
+    const id = editor.getByLabel("Widget ID");
+    await name.fill("My draft");
+    await editor.getByRole("button", { name: "Advanced", exact: true }).click();
+    await id.fill("shared-id");
+    await editor.getByRole("button", { name: "Definition", exact: true }).click();
+    await page.setViewportSize({ width: 320, height: 640 });
+    const save = editor.getByRole("button", { name: "Save " + kind, exact: true });
+    await save.press("Enter");
+    await editor.getByRole("button", { name: "Keep as new " + kind, exact: true }).press("Enter", { timeout: 3000 });
+    assert(await id.evaluate((node) => node === document.activeElement));
+    assert.equal(await id.getAttribute("aria-invalid"), "true");
+    assert.equal(await name.inputValue(), "My draft");
+    assert.equal(await id.inputValue(), "shared-id");
+    assert(!calls.some(({ request }) => request.action === action));
+    const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+    if (capture) await page.screenshot({ path: join(capture, `browser-${kind}-id-conflict.png`) });
+    await editor.getByRole("button", { name: "Definition", exact: true }).click();
+    await save.press("Enter");
+    assert(await id.evaluate((node) => node === document.activeElement));
+    assert(!calls.some(({ request }) => request.action === action));
+    await id.fill("my-new-id");
+    assert.equal(await id.getAttribute("aria-invalid"), null);
+    await save.press("Enter");
+    await settings.getByText(kind === "widget" ? "Widget saved." : "Template saved.", { exact: true }).waitFor();
+    const entries = kind === "widget" ? state.settings.document.widgets : state.library.templates;
+    assert.deepEqual(entries.map(({ id, name }) => [id, name]), [["shared-id", "Saved elsewhere"], ["my-new-id", "My draft"]]);
+  });
+}
+
 test("widget conflict reloads the newest saved definition and focuses the name", async (t) => {
   const { page, state, calls } = await start(t);
   const old = { id: "health", name: "Original widget", pinned: false, definition: { display: { elements: [] } } };

@@ -107,8 +107,10 @@ fn advanced_fields_share_one_draft_with_full_json_and_save() {
     assert!(matches!(dialog.activate(CustomSave), SettingsAction::None));
     assert_eq!(
         dialog.error.as_deref(),
-        Some("A widget with that ID already exists.")
+        Some("A widget with that ID already exists. Choose a different ID.")
     );
+    assert_eq!(dialog.focus, field(Id));
+    assert_eq!(dialog.invalid_field, Some(field(Id)));
     dialog.set_value(field(Id), "concurrent");
     assert!(matches!(
         dialog.activate(CustomPreview),

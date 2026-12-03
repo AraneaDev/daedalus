@@ -343,9 +343,18 @@ impl SettingsDialog {
                 return Err(error);
             }
         }
+        if control == CustomSave
+            && let Some(message) = self.reveal_duplicate_draft_id()?
+        {
+            return Err(message.into());
+        }
+        let editor = &mut self.custom;
         match control {
             CustomReloadDefinition if self.template_edit.is_some() => {
-                self.reload_library_template()
+                self.reload_library_template();
+                if let Some(message) = self.reveal_duplicate_draft_id()? {
+                    self.error = Some(message.into());
+                }
             }
             CustomSave if self.template_edit.is_some() => {
                 return self.template_save_request().map(Some);
@@ -433,12 +442,7 @@ impl SettingsDialog {
             }
             CustomAdvanced => {
                 if let Some(draft) = &mut editor.draft {
-                    let definition = draft.build_definition()?;
-                    draft.advanced_fields = Some(
-                        AdvancedFields::new(&draft.widget.id, &definition)
-                            .map_err(|error| error.to_string())?,
-                    );
-                    draft.replace_definition(definition);
+                    draft.open_advanced_fields()?;
                     self.focus = CustomOpenDefinition;
                 }
             }
@@ -493,6 +497,9 @@ impl SettingsDialog {
                             _ => CustomName,
                         };
                     }
+                    if let Some(message) = self.reveal_duplicate_draft_id()? {
+                        self.error = Some(message.into());
+                    }
                 }
             }
             ChooseWidgetOutput(choice) => {
@@ -540,6 +547,47 @@ impl SettingsDialog {
             _ => {}
         }
         Ok(None)
+    }
+
+    fn reveal_duplicate_draft_id(&mut self) -> Result<Option<&'static str>, String> {
+        let Some(draft) = self.custom.draft.as_mut().filter(|draft| !draft.existing) else {
+            return Ok(None);
+        };
+        let id = draft
+            .advanced_fields
+            .as_ref()
+            .map_or(draft.widget.id.as_str(), |fields| {
+                fields.value(AdvancedField::Id)
+            })
+            .trim();
+        let message = if self.template_edit.is_some() {
+            self.custom
+                .library
+                .templates
+                .iter()
+                .any(|entry| entry.id == id)
+                .then_some("A template with that ID already exists. Choose a different ID.")
+        } else {
+            self.custom
+                .state
+                .as_ref()
+                .is_some_and(|state| state.document.widgets.iter().any(|entry| entry.id == id))
+                .then_some("A widget with that ID already exists. Choose a different ID.")
+        };
+        if message.is_some()
+            && (!self.custom.advanced
+                || self.custom.definition_json == self.custom.definition_json_baseline)
+        {
+            draft.open_advanced_fields()?;
+            self.custom.advanced = false;
+            let field = CustomAdvancedField(AdvancedField::Id);
+            self.focus = field;
+            self.select_all = true;
+            self.from_end = 0;
+            self.json_scroll_line = None;
+            self.invalid_field = Some(field);
+        }
+        Ok(message)
     }
 
     fn commit_widget_advanced_fields(&mut self) -> Result<(), String> {

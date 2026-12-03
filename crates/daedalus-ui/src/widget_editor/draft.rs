@@ -141,6 +141,18 @@ impl WidgetDraft {
         Ok(())
     }
 
+    pub(crate) fn open_advanced_fields(&mut self) -> Result<(), String> {
+        if self.advanced_fields.is_none() {
+            let definition = self.build_definition()?;
+            self.advanced_fields = Some(
+                AdvancedFields::new(&self.widget.id, &definition)
+                    .map_err(|error| error.to_string())?,
+            );
+            self.replace_definition(definition);
+        }
+        Ok(())
+    }
+
     pub(crate) fn widget_id_editable(&self) -> bool {
         !self.existing && self.pending_save.is_none()
     }

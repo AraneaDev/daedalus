@@ -522,6 +522,29 @@ fn compact_widget_json_error_shows_the_complete_message() {
 }
 
 #[test]
+fn compact_widget_id_error_shows_the_remedy() {
+    let mut frame = Frame::widget_editor();
+    frame.state.settings.activate(Control::CustomAdvanced);
+    let id = Control::CustomAdvancedField(crate::settings::AdvancedField::Id);
+    let error = "A widget with that ID already exists. Choose a different ID.";
+    frame.state.settings.invalid_field = Some(id);
+    frame.state.settings.error = Some(error.into());
+    frame.labels(320., 640.);
+    let message = frame
+        .renderer
+        .modal_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text() == error)
+        .unwrap();
+    let lines: Vec<_> = message.buffer.layout_runs().collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(
+        lines.last().unwrap().glyphs.last().unwrap().end,
+        error.len()
+    );
+}
+
+#[test]
 fn settings_navigation_draws_shared_icons_before_its_labels() {
     use crate::renderer::workbench_icons::WorkbenchIcon;
     use daedalus_proto::workbench::{WorkbenchState, WorkspaceDocument};

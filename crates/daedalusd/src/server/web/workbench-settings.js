@@ -1205,6 +1205,7 @@ function updateEditorMode() {
   byId("widget-id").readOnly = existing;
 }
 function populateEditor(item, defined) {
+  byId("widget-id").removeAttribute("aria-invalid");
   setValue("widget-id", item?.id ?? (editorState.kind === "template" ? "template-" : "widget-") + crypto.randomUUID());
   setValue("widget-name", item?.name ?? "");
   byId("widget-pinned").checked = Boolean(item?.pinned ?? (!item && editorState.kind === "widget"));
@@ -1810,7 +1811,7 @@ function clearChangedWidgetPreview() {
   if (editorState?.previewDraft != null && editorDraft() !== editorState.previewDraft) clearWidgetPreview();
 }
 on("widget-form", "input", (event) => {
-  if (event.target.matches("#widget-definition-fields textarea, #widget-arguments")) {
+  if (event.target.matches("#widget-definition-fields textarea, #widget-arguments, #widget-id")) {
     event.target.removeAttribute("aria-invalid");
   }
   clearChangedWidgetPreview();
@@ -1883,6 +1884,26 @@ function saveWidgetDraft(editor, widget) {
   }
   return execute(editor.existing ? "widget.update" : "widget.create", { workspace_id: workspace, revision, widget });
 }
+function revealDuplicateWidgetId(editor, entries) {
+  const field = byId("widget-id");
+  if (editor.existing || !entries.some(({ id }) => id === field.value.trim())) return false;
+  const status = byId("widget-editor-status");
+  const message = `A ${editor.kind} with that ID already exists. Choose a different ID.`;
+  if (widgetJsonChanged()) {
+    status.textContent = message;
+    widgetDefinitionJson.focus();
+    return true;
+  }
+  if (widgetJsonBaseline !== null) setFullWidgetDefinition(null);
+  showWidgetEditorPage("advanced");
+  if (!field.getClientRects().length) return true;
+  status.textContent = message;
+  field.setAttribute("aria-invalid", "true");
+  field.focus();
+  field.select();
+  return true;
+}
+
 on("widget-form", "submit", (event) => {
   event.preventDefault();
   void inDialog("widget-editor", "widget-editor-status", event.submitter, async () => {
@@ -1897,9 +1918,7 @@ on("widget-form", "submit", (event) => {
     let saved;
     if (previous.kind === "template") {
       const { connection } = previous;
-      if (!previous.existing && connection.library.templates.some(({ id }) => id === item.id)) {
-        throw new Error("A template with that ID already exists.");
-      }
+      if (revealDuplicateWidgetId(previous, connection.library.templates)) return;
       const templates = [...connection.library.templates.filter(({ id }) => id !== item.id), item];
       const { library, conflict, committed } = await updateLibrary(connection, previous.revision, templates);
       if (!isCurrent()) return;
@@ -1909,9 +1928,7 @@ on("widget-form", "submit", (event) => {
       }
       saved = committed;
     } else {
-      if (!previous.existing && previous.document.widgets.some(({ id }) => id === item.id)) {
-        throw new Error("A widget with that ID already exists.");
-      }
+      if (revealDuplicateWidgetId(previous, previous.document.widgets)) return;
       const widget = { ...item, pinned: byId("widget-pinned").checked };
       const result = await saveWidgetDraft(previous, widget);
       if (result.WorkbenchConflict) {
@@ -1948,8 +1965,14 @@ on("widget-form", "submit", (event) => {
 });
 function markEditorConflict(state) {
   editorState.conflict = state;
-  byId("widget-editor-reload").hidden = false;
-  byId("widget-editor-status").textContent = "The saved definitions changed. Your draft is available until you load the current definition.";
+  const entries = editorState.kind === "template" ? state.templates : state.document.widgets;
+  const hasSavedDefinition = entries.some(({ id }) => id === editorState.originalId);
+  const reload = byId("widget-editor-reload");
+  reload.textContent = hasSavedDefinition ? "Load current definition" : `Keep as new ${editorState.kind}`;
+  reload.hidden = false;
+  byId("widget-editor-status").textContent = hasSavedDefinition
+    ? "The saved definition changed. Loading it replaces this draft."
+    : `The saved definitions changed. You can keep this as a new ${editorState.kind}.`;
 }
 on("widget-editor-reload", "click", () => {
   let conflict = editorState.conflict;
@@ -1968,7 +1991,7 @@ on("widget-editor-reload", "click", () => {
   }
   const entries = editorKind === "template" ? conflict.templates : conflict.document.widgets;
   const item = entries.find(({ id }) => id === editorState.originalId);
-  editorState = { ...editorState, item, existing: Boolean(item), revision: conflict.revision, conflict: null };
+  editorState = { ...editorState, item, existing: Boolean(item), originalId: item?.id ?? null, revision: conflict.revision, conflict: null };
   updateEditorMode();
   if (item) {
     editorState.templateId = item.template ?? null;
@@ -1981,11 +2004,11 @@ on("widget-editor-reload", "click", () => {
   }
   byId("widget-editor-reload").hidden = true;
   const status = byId("widget-editor-status");
-  status.textContent = item ? "Current definition loaded." : "The original definition is unavailable. Saving creates a new definition.";
+  status.textContent = item ? "Current definition loaded." : `Draft kept as a new ${editorKind}.`;
   if (item) {
     showWidgetEditorPage("definition");
     byId("widget-name").focus();
-  } else {
+  } else if (!revealDuplicateWidgetId(editorState, entries)) {
     status.focus();
   }
 });
