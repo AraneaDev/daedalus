@@ -1368,6 +1368,7 @@ impl SettingsDialog {
                 matches!(
                     control.element_base(),
                     Control::Role
+                        | Control::LaunchPreset
                         | Control::ExecutablePreset
                         | Control::PreferenceTheme
                         | Control::PreferenceAgent

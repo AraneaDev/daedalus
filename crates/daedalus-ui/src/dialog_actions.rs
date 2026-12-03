@@ -401,7 +401,7 @@ impl DaedalusApp {
         );
         self.state
             .settings
-            .open_terminal_launch(workspace, mode, navigation);
+            .open_terminal_launch(workspace, mode, navigation, Vec::new());
         self.request_redraw();
     }
 
@@ -414,9 +414,16 @@ impl DaedalusApp {
             return;
         }
         let mode = TerminalLaunchMode::AddTerminal(self.state.focused_role);
-        self.state
-            .settings
-            .open_terminal_launch(workspace, mode, self.state.terminal_navigation());
+        let assignments = self.project_setups.load(workspace).unwrap_or_else(|error| {
+            self.show_toast(error, true);
+            Vec::new()
+        });
+        self.state.settings.open_terminal_launch(
+            workspace,
+            mode,
+            self.state.terminal_navigation(),
+            assignments,
+        );
         self.request_redraw();
     }
 

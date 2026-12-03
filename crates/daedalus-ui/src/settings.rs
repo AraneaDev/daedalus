@@ -11,7 +11,7 @@ use daedalus_proto::{
 use std::sync::atomic::{AtomicU64, Ordering};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 mod terminal_launch;
-pub use terminal_launch::{TerminalLaunchMode, TerminalLaunchOptions};
+pub use terminal_launch::{TerminalLaunchMode, TerminalLaunchOptions, TerminalPreset};
 mod argument_text;
 pub use argument_text::argument_line_ranges;
 pub(crate) use argument_text::{
@@ -55,6 +55,7 @@ pub enum SettingsAction {
         mode: TerminalLaunchMode,
         navigation: u64,
         options: TerminalLaunchOptions,
+        assignment: Option<Assignment>,
     },
     InspectWidget(usize),
     ReloadTemplateLibrary,
@@ -88,6 +89,8 @@ pub enum Control {
     LaunchArguments,
     LaunchShell,
     LaunchEnvironment,
+    LaunchPreset,
+    ChooseLaunchPreset(TerminalPreset),
     TerminalLaunchAdvanced,
     LaunchCustomTerminal,
     WorkspacePage,
@@ -910,12 +913,6 @@ impl SettingsDialog {
             "All text selected · Type to replace"
         } else if self.is_pane_widgets_page() && self.widgets_saved {
             "Widget settings saved"
-        } else if self
-            .terminal_launch
-            .as_ref()
-            .is_some_and(|form| form.mode.can_choose_role())
-        {
-            "Leave Executable blank to open a shell."
         } else {
             self.workspace_settings_feedback().unwrap_or_default()
         }
@@ -1205,7 +1202,7 @@ impl SettingsDialog {
             return false;
         }
         if let Some(form) = &self.terminal_launch {
-            return form.enabled(c, self.picker_trigger() == Some(Role));
+            return form.enabled(c, self.picker_trigger());
         }
         let exit_action = matches!(c, CustomKeepEditing | CustomDiscardDraft);
         if self.widget_exit_confirmation.is_some() || exit_action {

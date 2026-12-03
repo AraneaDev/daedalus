@@ -324,6 +324,7 @@ pub enum UiCommand {
         cols: u16,
         rows: u16,
         navigation: u64,
+        ticket: Option<uuid::Uuid>,
     },
     AddAgent {
         workspace_id: WorkspaceId,
@@ -1400,6 +1401,7 @@ async fn handle_command(
             cols,
             rows,
             navigation,
+            ticket,
         } => {
             setup::launch_assignment(
                 conn,
@@ -1409,6 +1411,7 @@ async fn handle_command(
                 launch,
                 (cols, rows),
                 navigation,
+                ticket,
             )
             .await?;
         }

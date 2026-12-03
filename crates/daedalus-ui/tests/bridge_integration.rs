@@ -1547,6 +1547,7 @@ command = ["sh", "-c", "touch unexpected-manifest-launch"]
                     cols: 80,
                     rows: 24,
                     navigation: 7,
+                    ticket: None,
                 }));
                 let mut spawned = None;
                 loop {

@@ -125,39 +125,46 @@ pub(super) async fn launch_custom_terminal(
             ResponsePayload::PaneSpawned(summary) => Ok(summary),
             _ => Err(typed_actions::unexpected("terminal launch")),
         });
-    let summary = match result {
-        Ok(summary) => summary,
-        Err(error) => {
-            sink.emit(UiEvent::CustomTerminalLaunchFinished {
-                ticket,
-                result: Err(match &error {
-                    RpcError::Proto(error) => error.to_string(),
-                    RpcError::Disconnected => {
-                        "Connection lost. Check the terminals before trying again.".into()
-                    }
-                    RpcError::TimedOut => {
-                        "No launch response. Check the terminals before trying again.".into()
-                    }
-                }),
-            });
-            return Err(error);
+    finish_terminal_launch(conn, sink, Some(ticket), result, |summary| {
+        let pane_id = summary.id;
+        emit_spawned_pane(
+            conn,
+            sink,
+            summary,
+            None,
+            PaneSelection::IfCurrent(navigation),
+        );
+        if let Some(pane_id) = old_pane_id {
+            sink.emit(UiEvent::PaneClosed { pane_id });
         }
-    };
-    let pane_id = summary.id;
-    emit_spawned_pane(
-        conn,
-        sink,
-        summary,
-        None,
-        PaneSelection::IfCurrent(navigation),
-    );
-    if let Some(pane_id) = old_pane_id {
-        sink.emit(UiEvent::PaneClosed { pane_id });
+        pane_id
+    })
+    .await
+}
+
+pub(super) async fn finish_terminal_launch(
+    conn: &RpcConnection,
+    sink: &Arc<dyn UiEventSink>,
+    ticket: Option<uuid::Uuid>,
+    result: Result<daedalus_proto::PaneSummary, RpcError>,
+    publish: impl FnOnce(daedalus_proto::PaneSummary) -> PaneId,
+) -> Result<(), RpcError> {
+    let result = result.map(publish);
+    if let Some(ticket) = ticket {
+        sink.emit(UiEvent::CustomTerminalLaunchFinished {
+            ticket,
+            result: result.as_ref().map(|_| ()).map_err(|error| match error {
+                RpcError::Proto(error) => error.to_string(),
+                RpcError::Disconnected => {
+                    "Connection lost. Check the terminals before trying again.".into()
+                }
+                RpcError::TimedOut => {
+                    "No launch response. Check the terminals before trying again.".into()
+                }
+            }),
+        });
     }
-    sink.emit(UiEvent::CustomTerminalLaunchFinished {
-        ticket,
-        result: Ok(()),
-    });
+    let pane_id = result?;
     if let ResponsePayload::Snapshot(snapshot) =
         conn.call(ClientMessage::GetSnapshot { pane_id }).await?
     {

@@ -55,7 +55,8 @@ Agent presets saved for the workspace also appear in **Add agent**.
 On desktop, `Enter` in the picker adds an agent and `Shift+Enter` replaces the selected Agent
 pane. On either client, **Terminal actions** offers **Replace agent** for the selected Agent.
 Choose **Add terminal** from the workspace launch menu to open a one-off Agent, Service, or
-Runner. Leave the executable blank to open a shell.
+Runner. Select **Default shell**, a built-in or saved preset, or **Custom command**. Shell and
+environment overrides under **Advanced launch options** apply only to that launch.
 Docker and Compose are needed only for container workflows.
 
 See [workspaces and terminals](workspaces.md) for saved launch presets and Git worktrees.

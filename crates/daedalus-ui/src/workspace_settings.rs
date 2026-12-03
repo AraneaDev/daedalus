@@ -4,7 +4,9 @@ use super::DaedalusApp;
 use daedalus_proto::{ClientMessage, PaneRole, ProjectSetupBaseline, WorkspaceId};
 use daedalus_ui::{
     assignments::Assignment,
-    bridge::{PresetLaunchResult, SettingsPresetLaunch, UiCommand, WorkbenchOperation},
+    bridge::{
+        AssignmentLaunch, PresetLaunchResult, SettingsPresetLaunch, UiCommand, WorkbenchOperation,
+    },
     project_setups::SetupMigration,
     settings::{Control, SettingsAction},
     state::{ActiveOverlay, AgentPreset, ConnectionState, WorkspaceView},
@@ -299,32 +301,71 @@ impl DaedalusApp {
                 mode,
                 navigation,
                 options,
+                assignment,
             } => {
                 let replace = mode.replaced_pane();
                 let role = mode.role();
-                let allowed = self.state.connection == ConnectionState::Connected
+                let allowed = self.state.settings.open
+                    && self.state.connection == ConnectionState::Connected
                     && self.state.active_workspace_id == Some(workspace)
                     && replace.is_none_or(|pane| {
                         self.agent_replacement_target_is_current(workspace, pane, navigation)
                             && self.state.pane_id_for_role(PaneRole::Agent) == Some(pane)
                     });
-                if !allowed {
-                    self.state.settings.error =
-                        Some("The workspace or terminal changed. Reopen the launch form.".into());
+                let validation = if !allowed {
+                    Err("The workspace or terminal changed. Reopen the launch form.".into())
+                } else if let Some(assignment) = &assignment {
+                    match self.project_setups.load(workspace) {
+                        Ok(current) if current.contains(assignment) => Ok(()),
+                        Ok(_) => {
+                            Err("This saved assignment changed. Reopen the launch form.".into())
+                        }
+                        Err(error) => Err(error),
+                    }
+                } else {
+                    Ok(())
+                };
+                if let Err(error) = validation {
+                    self.state.settings.error = Some(error);
                 } else {
                     let ticket = Uuid::new_v4();
                     let (cols, rows) = self.terminal_pane_size(role);
                     let navigation = self.state.advance_terminal_navigation();
-                    if self.send_command(UiCommand::CustomTerminalLaunch {
-                        workspace_id: workspace,
-                        old_pane_id: replace,
-                        role,
-                        options,
-                        ticket,
-                        cols,
-                        rows,
-                        navigation,
-                    }) {
+                    let command = if let Some(assignment) =
+                        assignment.filter(|_| options.shell.is_none() && options.env.is_empty())
+                    {
+                        let launch = if role == PaneRole::Runner {
+                            AssignmentLaunch::ReviewedRunner
+                        } else if self
+                            .project_setups
+                            .is_daemon_assignment(workspace, &assignment)
+                        {
+                            AssignmentLaunch::ReviewedAssignment
+                        } else {
+                            AssignmentLaunch::Direct
+                        };
+                        UiCommand::LaunchAssignment {
+                            workspace_id: workspace,
+                            assignment,
+                            launch,
+                            cols,
+                            rows,
+                            navigation,
+                            ticket: Some(ticket),
+                        }
+                    } else {
+                        UiCommand::CustomTerminalLaunch {
+                            workspace_id: workspace,
+                            old_pane_id: replace,
+                            role,
+                            options,
+                            ticket,
+                            cols,
+                            rows,
+                            navigation,
+                        }
+                    };
+                    if self.send_command(command) {
                         self.state
                             .settings
                             .start_terminal_launch(ticket, navigation);

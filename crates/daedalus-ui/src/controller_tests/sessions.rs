@@ -1263,6 +1263,161 @@ fn custom_replacement_can_retry_only_while_the_reviewed_agent_is_current() {
     assert!(w.idle());
 }
 
+fn choose_terminal_preset(settings: &mut daedalus_ui::settings::SettingsDialog, label: &str) {
+    let trigger = settings
+        .control_order()
+        .find(|&control| settings.label(control).starts_with("Preset   "))
+        .expect("Add terminal offers a preset picker");
+    settings.activate(trigger);
+    let choice = settings
+        .control_order()
+        .find(|&control| settings.label(control) == label)
+        .unwrap_or_else(|| panic!("missing terminal preset {label}"));
+    settings.activate(choice);
+}
+
+#[test]
+fn plain_saved_terminal_requests_the_matching_reviewed_launch() {
+    use daedalus_ui::settings::Control;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Terminal presets");
+    let workspace_id = ws.id;
+    let service = Assignment {
+        id: "local-server".into(),
+        name: "Local server".into(),
+        role: PaneRole::Service,
+        argv: vec!["local-server".into()],
+    };
+    let runner = runner();
+    w.app.project_setups.set_daemon_backed(true);
+    w.app
+        .project_setups
+        .workspace_changed(workspace_id, vec![service.clone(), runner.clone()]);
+    w.app.state.set_workspaces(vec![ws]);
+
+    for (saved, label, expected_launch) in [
+        (
+            service,
+            "Local server · Saved",
+            AssignmentLaunch::ReviewedAssignment,
+        ),
+        (
+            runner,
+            "Project checks · Saved",
+            AssignmentLaunch::ReviewedRunner,
+        ),
+    ] {
+        w.app.handle_ui_action(UiAction::OpenTerminalLaunch);
+        let settings = &mut w.app.state.settings;
+        choose_terminal_preset(settings, label);
+        let action = settings.activate(Control::LaunchCustomTerminal);
+        w.app.handle_settings_action(action);
+        let UiCommand::LaunchAssignment {
+            workspace_id: actual_workspace,
+            assignment,
+            launch,
+            ticket: Some(ticket),
+            ..
+        } = w.command()
+        else {
+            panic!("a plain saved preset must launch with a form ticket");
+        };
+        assert_eq!(actual_workspace, workspace_id);
+        assert_eq!(assignment, saved);
+        assert_eq!(launch, expected_launch);
+        assert!(w.app.state.settings.is_saving());
+        assert!(w.idle(), "the form only launches the reviewed assignment");
+        w.app
+            .handle_daemon_event(UiEvent::CustomTerminalLaunchFinished {
+                ticket,
+                result: Ok(()),
+            });
+        assert!(!w.app.state.settings.open);
+    }
+}
+
+#[test]
+fn saved_terminal_overrides_use_reviewed_argv_and_reject_a_changed_assignment() {
+    use daedalus_ui::settings::Control;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Terminal presets");
+    let workspace_id = ws.id;
+    let other = workspace("Other workspace");
+    let other_id = other.id;
+    let mut saved = runner();
+    saved.argv = vec!["local-check".into(), "  with spaces  ".into(), "".into()];
+    w.app.project_setups.set_daemon_backed(true);
+    w.app
+        .project_setups
+        .workspace_changed(workspace_id, vec![saved.clone()]);
+    w.app.state.set_workspaces(vec![ws, other]);
+
+    let choose_saved_with_overrides = |w: &mut Workbench| {
+        w.app.handle_ui_action(UiAction::OpenTerminalLaunch);
+        let settings = &mut w.app.state.settings;
+        choose_terminal_preset(settings, "Project checks · Saved");
+        assert!(settings.label(Control::Role).contains("Runner"));
+        assert!(!settings.enabled(Control::Role));
+        assert!(!settings.enabled(Control::Executable));
+        settings.activate(Control::TerminalLaunchAdvanced);
+        settings.set_value(Control::LaunchShell, "/bin/sh");
+        settings.set_value(Control::LaunchEnvironment, "MODE=local review");
+    };
+
+    choose_saved_with_overrides(&mut w);
+    let mut changed = saved.clone();
+    changed.argv[1] = "changed arguments".into();
+    w.app
+        .project_setups
+        .workspace_changed(workspace_id, vec![changed]);
+    let action = w.app.state.settings.activate(Control::LaunchCustomTerminal);
+    w.app.handle_settings_action(action);
+    assert!(w.idle(), "a stale saved preset must never spawn");
+    assert!(
+        w.app
+            .state
+            .settings
+            .error
+            .as_deref()
+            .is_some_and(|error| { error.contains("saved assignment changed") })
+    );
+
+    w.app
+        .project_setups
+        .workspace_changed(workspace_id, vec![saved.clone()]);
+    choose_saved_with_overrides(&mut w);
+    let action = w.app.state.settings.activate(Control::LaunchCustomTerminal);
+    w.app.state.select_workspace(other_id);
+    w.app.handle_settings_action(action);
+    assert!(
+        w.idle(),
+        "an old form must never spawn in another workspace"
+    );
+
+    w.app.state.select_workspace(workspace_id);
+    choose_saved_with_overrides(&mut w);
+    let action = w.app.state.settings.activate(Control::LaunchCustomTerminal);
+    w.app.handle_settings_action(action);
+    let UiCommand::CustomTerminalLaunch {
+        workspace_id: actual_workspace,
+        role: PaneRole::Runner,
+        old_pane_id: None,
+        options,
+        ..
+    } = w.command()
+    else {
+        panic!("one-off overrides must use a direct Runner launch");
+    };
+    assert_eq!(actual_workspace, workspace_id);
+    assert_eq!(options.command, Some(saved.argv.clone()));
+    assert_eq!(options.shell.as_deref(), Some("/bin/sh"));
+    assert_eq!(options.env["MODE"], "local review");
+    assert_eq!(w.app.project_setups.load(workspace_id).unwrap(), [saved]);
+    assert!(w.idle(), "one-off overrides must never save setup");
+}
+
 #[test]
 fn workspace_launch_opens_add_terminal_for_the_focused_role() {
     use daedalus_ui::settings::Control;
@@ -1307,6 +1462,7 @@ fn workspace_launch_opens_add_terminal_for_the_focused_role() {
         Some(true)
     );
     settings.activate(Control::ChooseRole(PaneRole::Runner));
+    choose_terminal_preset(settings, "Custom command");
     settings.set_value(Control::Executable, "local-check");
     settings.set_value(Control::LaunchArguments, "--profile\nwith spaces");
     settings.activate(Control::TerminalLaunchAdvanced);

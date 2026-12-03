@@ -95,6 +95,7 @@ impl DaedalusApp {
             cols,
             rows,
             navigation,
+            ticket: None,
         })
     }
 
