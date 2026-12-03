@@ -16167,3 +16167,106 @@ test("template controls decode a local file, commit the reviewed definition and 
   assert.deepEqual(calls.find(({ request }) => request.action === "widget.template.encode").request,
     { action: "widget.template.encode", template: update.templates[0] });
 });
+
+test("Workspace Activity keeps keyboard focus on the same recorded output during refresh", async (t) => {
+  const { page, state } = await start(t);
+  const open = page.getByRole("button", { name: "Activity", exact: true });
+  const activity = page.getByRole("dialog", { name: "Workspace activity" });
+  await open.press("Enter");
+  await activity.getByText("This workspace has no recorded activity.", { exact: true }).waitFor();
+  const refresh = activity.getByRole("button", { name: "Check for new activity", exact: true });
+  recordFixtureActivity(state, fixture.workspace, fixtureAgentOutput(fixture.pane, 12));
+  await refresh.press("Enter");
+  const output = activity.getByRole("button", { name: "View recorded output", exact: true });
+  await output.waitFor();
+  let release;
+  let received = false;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  recordFixtureActivity(state, fixture.workspace, fixtureAgentOutput(fixture.pane, 13));
+  recordFixtureActivity(state, fixture.workspace, { Ports: { bound: 4 } });
+  await page.route("**/api/v2/actions/workspace.activity", async (route) => {
+    const response = await route.fetch();
+    received = true;
+    await held;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await refresh.press("Enter");
+  await poll(() => received);
+  for (let hop = 0; hop < 6 && !await output.evaluate((node) => document.activeElement === node); hop++) {
+    await page.keyboard.press("Tab");
+  }
+  assert(await output.evaluate((node) => document.activeElement === node && node.matches(":focus-visible")));
+  release();
+  await activity.getByText(/Bound ports · 4/).waitFor();
+  assert.equal(await output.count(), 2);
+  assert(await output.nth(1).evaluate((node) => document.activeElement === node));
+  await page.keyboard.press("Enter");
+  await activity.waitFor({ state: "hidden" });
+  assert.equal(await page.locator("#pane-id").textContent(), fixture.pane);
+});
+
+test("a workbench notice leaves the short Agent Board draft actions visible", async (t) => {
+  const { page } = await start(t, userWorkspace, async (page, state) => {
+    state.board.orchestrator = "worker";
+    state.board.participants = [{ name: "worker", pane: fixture.pane, online: true }];
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        value: { readText: () => Promise.reject(new DOMException("Permission denied", "NotAllowedError")) },
+      });
+    });
+  }, { hasTouch: true });
+  await page.setViewportSize({ width: 320, height: 262 });
+  await page.getByRole("button", { name: "Terminal actions", exact: true }).tap();
+  const menu = page.getByRole("dialog", { name: "Terminal actions", exact: true });
+  await menu.getByRole("button", { name: "Paste from clipboard", exact: true }).tap();
+  const notice = page.getByTestId("workbench-status");
+  await notice.getByText(/^Clipboard access was denied/).waitFor();
+  await page.getByRole("button", { name: "Agent Board", exact: true }).tap();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Propose task", exact: true }).tap();
+  const draft = board.getByRole("region", { name: "Propose task", exact: true });
+  const submit = draft.getByRole("button", { name: "Propose task", exact: true });
+  await submit.waitFor();
+  const footer = await draft.locator(".board-operation-footer").boundingBox();
+  const noticeBox = await notice.boundingBox();
+  assert(noticeBox.y + noticeBox.height <= footer.y, "the notice leaves both draft actions visible");
+  await draft.getByRole("button", { name: "Back", exact: true }).tap();
+  await draft.waitFor({ state: "hidden" });
+});
+
+test("Workspace Activity restores focus when the recorded terminal is removed", async (t) => {
+  const { page, state } = await start(t);
+  await page.getByRole("button", { name: "Activity", exact: true }).press("Enter");
+  const activity = page.getByRole("dialog", { name: "Workspace activity" });
+  await activity.getByText("This workspace has no recorded activity.", { exact: true }).waitFor();
+  const refresh = activity.getByRole("button", { name: "Check for new activity", exact: true });
+  recordFixtureActivity(state, fixture.workspace, fixtureAgentOutput());
+  await refresh.press("Enter");
+  const output = activity.getByRole("button", { name: "View recorded output", exact: true });
+  await output.focus();
+  state.workspace = { ...state.workspace, panes: state.workspace.panes.filter(({ id }) => id !== fixture.pane) };
+  await page.evaluate(() => refreshWorkspace(true));
+  await output.waitFor({ state: "hidden" });
+  const history = activity.getByRole("list", { name: "Activity history" });
+  assert(await history.evaluate((node) => document.activeElement === node && node.tabIndex === 0));
+  await history.getByText(/Agent output · Row 13/).waitFor();
+  state.activity.set(fixture.workspace, []);
+  let release;
+  let received = false;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  await page.route("**/api/v2/actions/workspace.activity", async (route) => {
+    const response = await route.fetch();
+    received = true;
+    await held;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await refresh.press("Enter");
+  await poll(() => received);
+  await history.focus();
+  release();
+  await activity.getByText(/Earlier activity is no longer available/).waitFor();
+  assert(await refresh.evaluate((node) => document.activeElement === node));
+  assert(!(await history.isVisible()));
+});

@@ -321,6 +321,11 @@ body:has(#agent-board:not([hidden])) > .layout > main {
 }
 .board-operation-footer .controls { justify-content: flex-end; gap: 4px; }
 main:has(#board-operation:not([hidden])) { scroll-padding-block-end: 88px; }
+body:has(#agent-board:not([hidden]) > #board-content[data-panel="editor"]) #workbench-notices,
+body:has(#agent-board:not([hidden]) #board-operation[data-goal-draft]:not([hidden])) #workbench-notices {
+  inset-block-end: 88px;
+}
+
 @media (max-width: 780px) {
   html:has(#board-operation:not([hidden])) { scroll-padding-block-end: 88px; }
   #board-content > #board-destinations:has(> #board-inbox:not([hidden])) { overscroll-behavior-y: auto; }
@@ -402,10 +407,6 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 @media (min-width: 860px) {
   #agent-board:has(> #board-content[data-panel="editor"]) {
     display: flex; flex: none; flex-direction: column; min-block-size: 100%;
-  }
-  body:has(#agent-board:not([hidden]) > #board-content[data-panel="editor"]) #workbench-notices,
-  body:has(#agent-board:not([hidden]) #board-operation[data-goal-draft]:not([hidden])) #workbench-notices {
-    inset-block-end: 88px;
   }
   #board-content[data-panel="editor"] { flex: 1 0 auto; align-items: stretch; }
   #board-content[data-panel="editor"] :is(#board-operation, #board-operation-form) {
