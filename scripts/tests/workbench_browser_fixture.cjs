@@ -16450,6 +16450,10 @@ test("browser Preferences offers the desktop theme palettes and keeps the standa
     assert.equal(await theme.locator('option[value="' + name + '"]').count(), 1);
     await theme.selectOption(name);
     assert.deepEqual(await appearance(), colors);
+    assert(await page.locator(".rail").evaluate((rail) => {
+      const css = getComputedStyle(rail);
+      return css.getPropertyValue("--workspace-selection") === css.getPropertyValue("--tint");
+    }));
   }
   await page.emulateMedia({ colorScheme: "dark" });
   await page.reload();
@@ -16457,4 +16461,30 @@ test("browser Preferences offers the desktop theme palettes and keeps the standa
   assert.deepEqual(await appearance(), cases.at(-1).slice(1));
   await page.getByRole("button", { name: "Switch to dark theme", exact: true }).press("Enter");
   assert.deepEqual(await appearance(), ["dark", "#08090b", "#f48e86"]);
+});
+
+test("keyboard activation keeps a Settings navigation button visible on a short screen", async (t) => {
+  const { page } = await start(t, userWorkspace, undefined, { hasTouch: true });
+  await page.setViewportSize({ width: 320, height: 262 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Workspace settings", exact: true });
+  await dialog.getByLabel("Workspace name", { exact: true }).waitFor();
+  const rail = dialog.getByRole("navigation", { name: "Settings sections", exact: true });
+  const button = rail.getByRole("button", { name: "Templates", exact: true });
+  await rail.getByRole("button", { name: "Workspace", exact: true }).press("Tab");
+  for (let hop = 0; hop < 14 && !await button.evaluate((node) => document.activeElement === node); hop++) {
+    await page.keyboard.press("Tab");
+  }
+  const visibleFocus = () => button.evaluate((node) => {
+    const settings = node.closest("dialog");
+    const header = settings.querySelector(":scope > header");
+    const bounds = node.getBoundingClientRect();
+    const hit = document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2);
+    return node === document.activeElement && node.matches(":focus-visible") && node.contains(hit) &&
+      bounds.top >= header.getBoundingClientRect().bottom && bounds.bottom <= settings.getBoundingClientRect().bottom;
+  });
+  assert(await visibleFocus());
+  await page.keyboard.press("Enter");
+  assert.equal(await button.getAttribute("aria-current"), "true");
+  assert(await visibleFocus(), "the active Settings destination and its focus underline stay visible");
 });

@@ -182,9 +182,20 @@ function showSettingsSection(section) {
     void refreshLibrary();
   }
 }
+function revealSettingsFocus(control, block = "nearest") {
+  const settings = byId("settings");
+  const header = settings.querySelector(":scope > header");
+  const bounds = control.getBoundingClientRect();
+  if (bounds.top < header.getBoundingClientRect().bottom || bounds.bottom > settings.getBoundingClientRect().bottom) {
+    control.scrollIntoView({ block });
+  }
+}
 const settingsDestinations = byId("settings-sections").querySelectorAll("[data-settings-section]");
 for (const control of settingsDestinations) {
-  control.addEventListener("click", () => showSettingsSection(control.dataset.settingsSection));
+  control.addEventListener("click", (event) => {
+    showSettingsSection(control.dataset.settingsSection);
+    if (event.detail === 0 && document.activeElement === control) revealSettingsFocus(control);
+  });
 }
 on("settings-open-board", "click", () => {
   if (!canOpenBoardFromSettings()) return;

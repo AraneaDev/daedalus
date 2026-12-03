@@ -44,11 +44,7 @@ function showSharing(opener) {
   byId("settings-content").scrollTop = 0;
   const heading = byId("sharing-heading");
   heading.focus({ preventScroll: true });
-  const bounds = heading.getBoundingClientRect();
-  const header = settings.querySelector(":scope > header");
-  if (bounds.top < header.getBoundingClientRect().bottom || bounds.bottom > settings.getBoundingClientRect().bottom) {
-    heading.scrollIntoView({ block: "start" });
-  }
+  revealSettingsFocus(heading, "start");
   if (sharingTarget) void refreshRepoStatus(sharingTarget);
 }
 function captureSharingView(target, reviewScoped = false) {

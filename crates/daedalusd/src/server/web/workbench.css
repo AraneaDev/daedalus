@@ -327,7 +327,7 @@ kbd { margin-inline-start: var(--space-1); font-size: .75rem; }
   min-width: 0; padding-block-end: var(--space-2);
   border-inline-end: 1px solid var(--line); background: var(--panel);
 }
-:root[data-theme="light"] .rail { --workspace-selection: var(--tint); }
+:root:is([data-theme="light"], [data-palette]) .rail { --workspace-selection: var(--tint); }
 .rail-header {
   display: flex; align-items: center; justify-content: space-between; gap: var(--space-1);
   min-height: 32px; padding-inline: 6px; border-block-end: 1px solid var(--line);
@@ -1772,7 +1772,7 @@ dialog fieldset > .checkbox, #workspace-close-form > .checkbox { display: flex; 
 .workspace-picker-body { min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .workspace-action-picker .button-list { display: grid; align-content: start; gap: var(--space-1); }
 #workspace-menu-content .button-list { margin: 0; }
-:root[data-theme="light"] .workspace-action-picker { --picker-selection: var(--tint); }
+:root:is([data-theme="light"], [data-palette]) .workspace-action-picker { --picker-selection: var(--tint); }
 .workspace-choice-hint {
   flex: none; margin: 0; color: var(--muted); font-size: 12px;
 }
