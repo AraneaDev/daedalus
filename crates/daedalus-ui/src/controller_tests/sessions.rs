@@ -747,13 +747,13 @@ fn terminal_actions_replace_the_selected_agent_with_a_pointer() {
         .expect("Terminal actions should offer Replace agent");
     let (menu, _) = action_palette_layout(1000., 550., 1., actions.len(), 0);
     click(&mut w.app, viewport, picker_item_rect(menu, replace, 1.));
-    assert!(w.app.state.picker.open);
+    assert!(w.app.state.action_palette.is_replace_agent_picker());
     let picker = daedalus_ui::layout::overlays::choice_picker_layout(
         1000.,
         550.,
         1.,
         AgentPreset::ALL.len(),
-        w.app.state.picker.selected_index,
+        w.app.state.action_palette.selected_index,
         false,
     );
     click(&mut w.app, viewport, picker.row(0));
@@ -766,6 +766,91 @@ fn terminal_actions_replace_the_selected_agent_with_a_pointer() {
     w.app.handle_ui_action(UiAction::ToggleAgentPicker);
     w.app.handle_ui_action(UiAction::PickerAdd);
     assert!(matches!(w.command(), UiCommand::AddAgent { .. }));
+}
+
+#[test]
+fn terminal_replacement_rechecks_the_exact_saved_agent_assignment() {
+    let mut w = Workbench::new();
+    let mut ws = workspace("Saved agent replacement");
+    let workspace_id = ws.id;
+    let pane = ws.panes[0].id;
+    let mut second = ws.panes[0].clone();
+    second.id = PaneId::new();
+    let other = second.id;
+    ws.panes.push(second);
+    let saved = Assignment {
+        id: "review".into(),
+        name: "Code reviewer".into(),
+        role: PaneRole::Agent,
+        argv: vec!["review".into(), "--profile".into(), "safe defaults".into()],
+    };
+    w.app.project_setups.set_daemon_backed(true);
+    w.app
+        .project_setups
+        .workspace_changed(workspace_id, vec![saved.clone(), runner()]);
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Agent, pane);
+
+    let open = |w: &mut Workbench| {
+        w.app
+            .activate_terminal_tool(daedalus_ui::layout::TerminalTool::Actions);
+        let actions = w.app.state.action_palette.session_actions.as_ref().unwrap();
+        w.app.state.action_palette.selected_index = actions
+            .iter()
+            .position(|action| action.label() == "Replace agent")
+            .unwrap();
+        w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+        let choices = w
+            .app
+            .state
+            .action_palette
+            .session_actions
+            .as_ref()
+            .expect("replacement should offer saved Agent assignments");
+        assert!(
+            !choices
+                .iter()
+                .any(|action| action.label().contains("Project checks"))
+        );
+        w.app.state.action_palette.selected_index = choices
+            .iter()
+            .position(|choice| choice.label() == "Code reviewer · Saved")
+            .expect("saved Agent assignment");
+    };
+    open(&mut w);
+    let mut changed = saved;
+    changed.argv[2] = "new defaults".into();
+    w.app
+        .project_setups
+        .workspace_changed(workspace_id, vec![changed.clone(), runner()]);
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(
+        w.idle(),
+        "the opened choice must not retarget changed arguments"
+    );
+
+    open(&mut w);
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Agent, other);
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(
+        w.idle(),
+        "the opened choice must not retarget a newer terminal"
+    );
+
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Agent, pane);
+    open(&mut w);
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(matches!(
+        w.command(),
+        UiCommand::ReplaceSavedAgent { workspace_id: workspace, old_pane_id: Some(old), assignment, .. }
+            if workspace == workspace_id && old == pane && assignment == changed
+    ));
 }
 
 #[test]

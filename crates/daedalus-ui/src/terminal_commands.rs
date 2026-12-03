@@ -112,10 +112,7 @@ impl DaedalusApp {
             Copy => self.copy_focused_selection(),
             Paste => self.paste_clipboard_to_focused(),
             AgentPresets => self.activate_session(HitTarget::PaneHeaderAction(PaneRole::Agent)),
-            ReplaceAgent => {
-                self.open_agent_picker();
-                self.state.picker.replace_only = true;
-            }
+            ReplaceAgent => self.open_agent_replacement(pane, navigation),
             InspectFailure => {
                 if let Some(workspace) = self.state.active_workspace_id
                     && !self.request_runner_failure_review(

@@ -17,9 +17,9 @@ mod search;
 mod widgets;
 
 pub use dialogs::{
-    ActionPaletteState, CloseTerminalModalState, CloseWorkspaceControl, CloseWorkspaceModalState,
-    GlobalCommand, PickerState, SessionAction, TerminalMenuAction, WorkspaceLaunchAction,
-    WorktreeControl, WorktreeModalState,
+    ActionPaletteState, AgentReplacement, CloseTerminalModalState, CloseWorkspaceControl,
+    CloseWorkspaceModalState, GlobalCommand, PickerState, SessionAction, TerminalMenuAction,
+    WorkspaceLaunchAction, WorktreeControl, WorktreeModalState,
 };
 pub use pane::PaneViewState;
 pub use search::SearchState;

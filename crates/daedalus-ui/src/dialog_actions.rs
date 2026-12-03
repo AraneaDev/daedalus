@@ -3,7 +3,8 @@ use daedalus_proto::{Assignment, FailureTrace, PaneId, PaneRole, PaneStatus, Wor
 use daedalus_ui::bridge::{AssignmentLaunch, UiCommand};
 use daedalus_ui::input::UiAction;
 use daedalus_ui::state::{
-    AgentPreset, ConnectionState, SessionAction, WorkspaceLaunchAction, WorktreeControl,
+    AgentPreset, AgentReplacement, ConnectionState, SessionAction, WorkspaceLaunchAction,
+    WorktreeControl,
 };
 
 pub(super) struct RunnerFailureReview {
@@ -29,6 +30,89 @@ impl DaedalusApp {
             .unwrap_or(self.config.default_agent);
         self.state.open_picker_with(current);
         self.request_redraw();
+    }
+
+    pub(super) fn open_agent_replacement(&mut self, pane: PaneId, navigation: u64) {
+        let Some(workspace) = self.state.active_workspace_id else {
+            return;
+        };
+        let current = self
+            .state
+            .panes
+            .get(&pane)
+            .and_then(|terminal| terminal.agent_preset)
+            .unwrap_or(self.config.default_agent);
+        let choice = |replacement| SessionAction::ReplaceAgent {
+            workspace,
+            pane,
+            navigation,
+            replacement,
+        };
+        let mut choices: Vec<_> = AgentPreset::ALL
+            .into_iter()
+            .map(|preset| choice(AgentReplacement::Preset(preset)))
+            .collect();
+        match self.saved_agent_assignments(workspace) {
+            Ok(assignments) => choices.extend(
+                assignments
+                    .into_iter()
+                    .map(|assignment| choice(AgentReplacement::Saved(assignment))),
+            ),
+            Err(error) => self.show_toast(error, true),
+        }
+        self.open_session_choices(choices);
+        if let Some(index) = AgentPreset::ALL
+            .iter()
+            .position(|preset| *preset == current)
+        {
+            self.state.action_palette.selected_index = index;
+        }
+    }
+
+    fn saved_agent_assignments(&self, workspace: WorkspaceId) -> Result<Vec<Assignment>, String> {
+        let mut assignments = self.project_setups.load(workspace)?;
+        assignments.retain(|assignment| {
+            assignment.role == PaneRole::Agent
+                && (!self.project_setups.daemon_backed()
+                    || self
+                        .project_setups
+                        .is_daemon_assignment(workspace, assignment))
+        });
+        Ok(assignments)
+    }
+
+    fn confirm_agent_replacement(
+        &mut self,
+        workspace: WorkspaceId,
+        pane: PaneId,
+        navigation: u64,
+        replacement: AgentReplacement,
+    ) {
+        if !self
+            .state
+            .launch_selection_is_current(workspace, navigation)
+            || self.state.focused_pane_id() != Some(pane)
+            || !self.state.panes.get(&pane).is_some_and(|target| {
+                target.summary.workspace_id == workspace && target.summary.role == PaneRole::Agent
+            })
+        {
+            self.show_toast("The agent terminal changed. Reopen Terminal actions.", true);
+            return;
+        }
+        if let AgentReplacement::Saved(assignment) = &replacement {
+            match self.saved_agent_assignments(workspace) {
+                Ok(assignments) if assignments.contains(assignment) => {}
+                Ok(_) => {
+                    self.show_toast("The saved agent changed. Reopen Terminal actions.", true);
+                    return;
+                }
+                Err(error) => {
+                    self.show_toast(error, true);
+                    return;
+                }
+            }
+        }
+        self.replace_agent(workspace, Some(pane), replacement);
     }
 
     pub(super) fn open_worktree_modal(&mut self) {
@@ -208,8 +292,6 @@ impl DaedalusApp {
             return;
         }
         let target = self.state.picker.target;
-        let replace_only = self.state.picker.replace_only;
-        let add = add && !replace_only;
         self.state.picker.close();
         let Some((workspace_id, old_pane_id)) =
             target.filter(|(id, _)| self.state.active_workspace_id == Some(*id))
@@ -217,36 +299,62 @@ impl DaedalusApp {
             self.show_toast("Open a workspace to launch an agent.", true);
             return;
         };
-        if !add
-            && (self.state.pane_id_for_role(PaneRole::Agent) != old_pane_id
-                || (replace_only && self.state.focused_pane_id() != old_pane_id))
-        {
+        if !add && self.state.pane_id_for_role(PaneRole::Agent) != old_pane_id {
             self.show_toast("The agent terminal changed. Open the picker again.", true);
             return;
         }
-        let (cols, rows) = self
-            .compute_current_layout()
-            .and_then(|layout| layout.pane(PaneRole::Agent).map(|p| (p.cols, p.rows)))
-            .unwrap_or((FALLBACK_PANE_COLS, FALLBACK_PANE_ROWS));
-        let navigation = self.state.advance_terminal_navigation();
-
-        self.send_command(if add {
-            UiCommand::AddAgent {
+        if add {
+            let (cols, rows) = self.agent_pane_size();
+            let navigation = self.state.advance_terminal_navigation();
+            self.send_command(UiCommand::AddAgent {
                 workspace_id,
                 preset,
                 cols,
                 rows,
                 navigation,
-            }
+            });
+            self.state.focused_role = PaneRole::Agent;
+            self.request_redraw();
         } else {
-            UiCommand::ReplaceAgentPreset {
+            self.replace_agent(workspace_id, old_pane_id, AgentReplacement::Preset(preset));
+        }
+    }
+
+    fn agent_pane_size(&self) -> (u16, u16) {
+        self.compute_current_layout()
+            .and_then(|layout| {
+                layout
+                    .pane(PaneRole::Agent)
+                    .map(|pane| (pane.cols, pane.rows))
+            })
+            .unwrap_or((FALLBACK_PANE_COLS, FALLBACK_PANE_ROWS))
+    }
+
+    fn replace_agent(
+        &mut self,
+        workspace_id: WorkspaceId,
+        old_pane_id: Option<PaneId>,
+        replacement: AgentReplacement,
+    ) {
+        let (cols, rows) = self.agent_pane_size();
+        let navigation = self.state.advance_terminal_navigation();
+        self.send_command(match replacement {
+            AgentReplacement::Preset(preset) => UiCommand::ReplaceAgentPreset {
                 workspace_id,
                 old_pane_id,
                 preset,
                 cols,
                 rows,
                 navigation,
-            }
+            },
+            AgentReplacement::Saved(assignment) => UiCommand::ReplaceSavedAgent {
+                workspace_id,
+                old_pane_id,
+                assignment,
+                cols,
+                rows,
+                navigation,
+            },
         });
         self.state.focused_role = PaneRole::Agent;
         self.request_redraw();
@@ -415,6 +523,15 @@ impl DaedalusApp {
             return;
         };
         let sent = match action {
+            SessionAction::ReplaceAgent {
+                workspace,
+                pane,
+                navigation,
+                replacement,
+            } => {
+                self.confirm_agent_replacement(workspace, pane, navigation, replacement);
+                return;
+            }
             SessionAction::Workspace {
                 workspace: expected_workspace,
                 action,

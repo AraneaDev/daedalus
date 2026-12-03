@@ -76,6 +76,18 @@ pub enum SessionAction {
         navigation: u64,
         action: TerminalMenuAction,
     },
+    ReplaceAgent {
+        workspace: WorkspaceId,
+        pane: PaneId,
+        navigation: u64,
+        replacement: AgentReplacement,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentReplacement {
+    Preset(AgentPreset),
+    Saved(Assignment),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +127,10 @@ impl SessionAction {
             Self::Stop(_, name) => format!("Stop {name}"),
             Self::ViewFailure(_, name) => format!("View failure · {name}"),
             Self::Terminal { action, .. } => action.label().into(),
+            Self::ReplaceAgent { replacement, .. } => match replacement {
+                AgentReplacement::Preset(preset) => preset.label().into(),
+                AgentReplacement::Saved(assignment) => format!("{} · Saved", assignment.name),
+            },
         }
     }
 }
@@ -282,6 +298,15 @@ impl ActionPaletteState {
         )
     }
 
+    pub fn is_replace_agent_picker(&self) -> bool {
+        matches!(
+            self.session_actions
+                .as_deref()
+                .and_then(|actions| actions.first()),
+            Some(SessionAction::ReplaceAgent { .. })
+        )
+    }
+
     pub fn close(&mut self) {
         self.open = false;
         self.session_actions = None;
@@ -338,14 +363,12 @@ pub struct PickerState {
     pub open: bool,
     pub selected_index: usize,
     pub target: Option<(daedalus_proto::WorkspaceId, Option<daedalus_proto::PaneId>)>,
-    pub replace_only: bool,
     session: u64,
 }
 
 impl PickerState {
     pub fn toggle(&mut self) {
         self.open = !self.open;
-        self.replace_only = false;
         if self.open {
             self.session = self.session.wrapping_add(1);
         }
@@ -357,7 +380,6 @@ impl PickerState {
     pub fn open_with(&mut self, preset: AgentPreset) {
         self.session = self.session.wrapping_add(1);
         self.open = true;
-        self.replace_only = false;
         self.selected_index = AgentPreset::ALL
             .iter()
             .position(|&p| p == preset)
@@ -371,7 +393,6 @@ impl PickerState {
     pub fn close(&mut self) {
         self.open = false;
         self.target = None;
-        self.replace_only = false;
     }
 
     pub fn move_up(&mut self) {

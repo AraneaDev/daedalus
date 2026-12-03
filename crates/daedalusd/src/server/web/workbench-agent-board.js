@@ -1554,6 +1554,7 @@ document.addEventListener("keydown", (event) => {
   else if (view.resultDetail !== null) closeResultDetails(view);
   else if (view.details) closeTaskDetails(view);
   else if (view.attentionPlan && view.section === "tasks") closeAttentionPlan(view);
+  else if (view.planSelection.expandedPlan && view.section === "tasks") closePlanDetail(view);
   else if (view.planOverview && view.section === "tasks") setPlanOverview(view, false);
   else leaveAgentBoard();
 });

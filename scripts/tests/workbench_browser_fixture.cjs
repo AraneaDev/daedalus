@@ -3171,6 +3171,42 @@ test("a native deletion after a pane change cannot send old composition text", a
   assert.deepEqual(writes().map(({ pane_id, text }) => [pane_id, text]), [[secondPane, "b"]]);
 });
 
+test("short Terminal actions keeps Send with Enter feedback visible", async (t) => {
+  for (const newerDraft of [false, true]) {
+    const { page } = await start(t, userWorkspace, undefined, { hasTouch: true });
+    await page.setViewportSize({ width: 320, height: 262 });
+    let release, notify;
+    const held = new Promise((resolve) => { release = resolve; });
+    const started = new Promise((resolve) => { notify = resolve; });
+    t.after(release);
+    const failure = "Terminal is no longer available.";
+    await page.route("**/api/v2/actions/terminal.input", async (route) => {
+      notify();
+      await held;
+      if (newerDraft) await route.continue();
+      else await route.fulfill({ status: 404, json: { error: { code: "pane_not_found", message: failure } } });
+    }, { times: 1 });
+    await page.getByRole("button", { name: "Terminal actions", exact: true }).tap();
+    const menu = page.getByRole("dialog", { name: "Terminal actions", exact: true });
+    const input = menu.getByRole("textbox", { name: "Terminal input", exact: true });
+    const send = menu.getByRole("button", { name: "Send with Enter", exact: true });
+    await input.fill("git status --short");
+    await send.tap();
+    await started;
+    if (newerDraft) await input.fill("newer draft");
+    release();
+    const feedback = menu.getByText(newerDraft ? "Text sent. Your newer draft is ready to send." : failure, { exact: true });
+    await feedback.waitFor();
+    assert(await feedback.evaluate((node) => {
+      const notice = node.getBoundingClientRect();
+      const dialog = node.closest("dialog").getBoundingClientRect();
+      return notice.top >= dialog.top && notice.bottom <= dialog.bottom;
+    }), "the reply should be fully visible without another scroll");
+    assert.equal(await input.inputValue(), newerDraft ? "newer draft" : "git status --short");
+    if (newerDraft) assert(await input.evaluate((node) => node === document.activeElement));
+  }
+});
+
 test("Send with Enter preserves an edit made while the submitted draft is pending", async (t) => {
   const { page, state, calls } = await start(t);
   let release;
@@ -7803,6 +7839,36 @@ function setupAttentionFixture(state) {
 async function refreshAttentionFixture(page) {
   await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
 }
+
+test("Agent Board Escape returns a revision review to the control that opened it", async (t) => {
+  const { page, state } = await start(t);
+  setupAttentionFixture(state);
+  await page.getByRole("button", { name: "Agent Board", exact: true }).press("Enter");
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const plan = board.getByRole("region", { name: "Goal plan", exact: true });
+  const detail = plan.getByRole("region", { name: "Goal details", exact: true });
+  const attentionReview = board.getByRole("button", { name: "Review revision", exact: true });
+  const directReview = plan.getByRole("button", { name: "Review revision 4", exact: true });
+  for (const opener of [attentionReview, directReview]) {
+    await opener.press("Enter");
+    await detail.getByRole("button", { name: "Approve revision 4", exact: true }).focus();
+    await page.keyboard.press("Escape");
+    await detail.waitFor({ state: "hidden" });
+    assert(await board.isVisible());
+    assert(await opener.evaluate((node) => node === document.activeElement));
+  }
+  await directReview.press("Enter");
+  const task = detail.getByRole("button", { name: "Task details · Build release", exact: true });
+  await task.press("Enter");
+  const taskDetail = detail.getByRole("region", { name: "Task details · Build release", exact: true });
+  await taskDetail.waitFor();
+  await page.keyboard.press("Escape");
+  await taskDetail.waitFor({ state: "hidden" });
+  assert(await detail.isVisible());
+  assert(await task.evaluate((node) => node === document.activeElement));
+  await page.keyboard.press("Escape");
+  assert(await directReview.evaluate((node) => node === document.activeElement));
+});
 
 test("Agent Board restores approval focus only when the inspector still owns it", async (t) => {
   for (const moveFocus of [false, true]) {

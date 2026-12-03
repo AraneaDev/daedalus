@@ -1,7 +1,7 @@
 use super::rpc::{RpcConnection, RpcError};
 use super::typed_actions;
 use super::{DEFAULT_PANE_COLS, DEFAULT_PANE_ROWS, PaneSelection, UiEvent, UiEventSink};
-use crate::state::AgentPreset;
+use crate::state::{AgentPreset, AgentReplacement};
 use daedalus_proto::actions::{
     ActionRequest, ActionResult, ClientActionSource, DefaultAgent, PaneProvisionOptions,
     PaneProvisionOutcome, ProvisionState, VERSION,
@@ -110,20 +110,33 @@ pub(super) async fn add_agent(
     }
 }
 
-pub(super) async fn replace_agent_preset(
+pub(super) async fn replace_agent(
     conn: &RpcConnection,
     sink: &Arc<dyn UiEventSink>,
     workspace_id: WorkspaceId,
     old_pane_id: Option<PaneId>,
-    preset: AgentPreset,
+    replacement: AgentReplacement,
     (cols, rows): (u16, u16),
     navigation: u64,
 ) -> Result<(), RpcError> {
+    let (command, preset, name) = match replacement {
+        AgentReplacement::Preset(preset) => {
+            (preset.command(), Some(preset), preset.short_name().into())
+        }
+        AgentReplacement::Saved(assignment) => {
+            let use_shell = assignment.argv.is_empty() || assignment.uses_default_shell();
+            (
+                (!use_shell).then_some(assignment.argv),
+                None,
+                assignment.name,
+            )
+        }
+    };
     let summary = match conn
         .call(ClientMessage::ReplaceAgentPane {
             workspace_id,
             old_pane_id,
-            command: preset.command(),
+            command,
             cols: cols.max(1),
             rows: rows.max(1),
         })
@@ -141,7 +154,7 @@ pub(super) async fn replace_agent_preset(
         conn,
         sink,
         summary,
-        Some(preset),
+        preset,
         PaneSelection::IfCurrent(navigation),
     );
 
@@ -156,7 +169,7 @@ pub(super) async fn replace_agent_preset(
     }
 
     sink.emit(UiEvent::Toast {
-        message: format!("Switched Agent pane to {}", preset.short_name()),
+        message: format!("Switched Agent pane to {name}"),
         is_error: false,
     });
     Ok(())
@@ -810,55 +823,72 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_replacement_sends_preset_and_preserves_old_pane() {
-        let (client, mut server) = ipc_pair().await;
-        let sink: Arc<dyn UiEventSink> = Arc::new(NoopSink);
-        let conn = RpcConnection::new(client, sink.clone());
+    async fn failed_replacement_sends_the_reviewed_command_and_preserves_old_pane() {
+        let workspace_id = WorkspaceId::new();
         let old_pane_id = PaneId::new();
-        let cmd = UiCommand::ReplaceAgentPreset {
-            workspace_id: WorkspaceId::new(),
+        let saved_argv = vec!["codex".into(), "--profile".into(), "safe defaults".into()];
+        let preset = UiCommand::ReplaceAgentPreset {
+            workspace_id,
             old_pane_id: Some(old_pane_id),
             preset: AgentPreset::Agy,
             cols: 80,
             rows: 24,
             navigation: 0,
         };
-        let peer = async {
-            let req = tokio::time::timeout(
-                Duration::from_secs(2),
-                read_frame::<_, Request>(&mut server),
-            )
-            .await
-            .expect("preset not sent to daemon")
-            .unwrap()
-            .unwrap();
-            assert!(
-                matches!(req.payload, ClientMessage::ReplaceAgentPane { old_pane_id: Some(expected), command: Some(argv), .. } if expected == old_pane_id && argv == ["agy"])
-            );
-            write_frame(
-                &mut server,
-                &ServerMessage::Response {
-                    id: req.id,
-                    result: Err(ProtoError::SpawnFailed("missing on daemon".into())),
-                },
-            )
-            .await
-            .unwrap();
-            assert!(
-                read_frame::<_, Request>(&mut server)
-                    .await
-                    .unwrap()
-                    .is_none()
-            );
+        let saved = UiCommand::ReplaceSavedAgent {
+            workspace_id,
+            old_pane_id: Some(old_pane_id),
+            assignment: daedalus_proto::Assignment {
+                id: "review".into(),
+                name: "Code reviewer".into(),
+                role: PaneRole::Agent,
+                argv: saved_argv.clone(),
+            },
+            cols: 80,
+            rows: 24,
+            navigation: 0,
         };
-        let replace = async {
-            assert!(matches!(
-                handle_command(&conn, &sink, cmd).await,
-                Err(RpcError::Proto(ProtoError::SpawnFailed(_)))
-            ));
-            conn.close().await;
-        };
-        tokio::join!(replace, peer);
+        for (command, expected_argv) in [(preset, vec!["agy".into()]), (saved, saved_argv)] {
+            let (client, mut server) = ipc_pair().await;
+            let sink: Arc<dyn UiEventSink> = Arc::new(NoopSink);
+            let conn = RpcConnection::new(client, sink.clone());
+            let peer = async {
+                let req = tokio::time::timeout(
+                    Duration::from_secs(2),
+                    read_frame::<_, Request>(&mut server),
+                )
+                .await
+                .expect("replacement not sent to daemon")
+                .unwrap()
+                .unwrap();
+                assert!(matches!(req.payload, ClientMessage::ReplaceAgentPane {
+                    workspace_id: workspace, old_pane_id: Some(old), command: Some(argv), cols: 80, rows: 24,
+                } if workspace == workspace_id && old == old_pane_id && argv == expected_argv));
+                write_frame(
+                    &mut server,
+                    &ServerMessage::Response {
+                        id: req.id,
+                        result: Err(ProtoError::SpawnFailed("missing on daemon".into())),
+                    },
+                )
+                .await
+                .unwrap();
+                assert!(
+                    read_frame::<_, Request>(&mut server)
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+            };
+            let replace = async {
+                assert!(matches!(
+                    handle_command(&conn, &sink, command).await,
+                    Err(RpcError::Proto(ProtoError::SpawnFailed(_)))
+                ));
+                conn.close().await;
+            };
+            tokio::join!(replace, peer);
+        }
     }
 
     #[test]

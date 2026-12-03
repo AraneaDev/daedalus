@@ -2898,6 +2898,13 @@ on("terminal-input-form", "submit", (event) => {
     } else if (byId("terminal-menu").open) {
       byId("terminal-input-status").textContent = "Text sent. Your newer draft is ready to send.";
     }
+  }).then(() => {
+    const status = byId("terminal-input-status");
+    const focused = document.activeElement;
+    if (opening === terminalMenuOpening && byId("terminal-menu").open && isCurrent() && status.textContent &&
+        (focused === document.body || status.closest("form").contains(focused))) {
+      status.scrollIntoView({ block: "nearest" });
+    }
   });
 });
 

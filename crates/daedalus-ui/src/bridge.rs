@@ -40,10 +40,10 @@ use tokio::task::JoinSet;
 use tracing::{debug, info, warn};
 use workspace::{
     create_and_populate_workspace, create_worktree_and_populate_workspace, ensure_workspace_panes,
-    replace_agent_preset,
+    replace_agent,
 };
 
-use crate::state::AgentPreset;
+use crate::state::{AgentPreset, AgentReplacement};
 
 const DEFAULT_PANE_COLS: u16 = 120;
 const DEFAULT_PANE_ROWS: u16 = 36;
@@ -331,6 +331,14 @@ pub enum UiCommand {
         workspace_id: WorkspaceId,
         old_pane_id: Option<PaneId>,
         preset: AgentPreset,
+        cols: u16,
+        rows: u16,
+        navigation: u64,
+    },
+    ReplaceSavedAgent {
+        workspace_id: WorkspaceId,
+        old_pane_id: Option<PaneId>,
+        assignment: daedalus_proto::Assignment,
         cols: u16,
         rows: u16,
         navigation: u64,
@@ -1395,12 +1403,31 @@ async fn handle_command(
             rows,
             navigation,
         } => {
-            replace_agent_preset(
+            replace_agent(
                 conn,
                 sink,
                 workspace_id,
                 old_pane_id,
-                preset,
+                AgentReplacement::Preset(preset),
+                (cols, rows),
+                navigation,
+            )
+            .await?;
+        }
+        UiCommand::ReplaceSavedAgent {
+            workspace_id,
+            old_pane_id,
+            assignment,
+            cols,
+            rows,
+            navigation,
+        } => {
+            replace_agent(
+                conn,
+                sink,
+                workspace_id,
+                old_pane_id,
+                AgentReplacement::Saved(assignment),
                 (cols, rows),
                 navigation,
             )

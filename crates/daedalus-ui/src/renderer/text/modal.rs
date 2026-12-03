@@ -55,9 +55,9 @@ fn terminal_menu_icon(action: TerminalMenuAction) -> WorkbenchIcon {
 
 fn session_action_icon(action: &SessionAction) -> WorkbenchIcon {
     match action {
-        SessionAction::Launch { .. } | SessionAction::RunSavedRunner { .. } => {
-            WorkbenchIcon::Launch
-        }
+        SessionAction::Launch { .. }
+        | SessionAction::RunSavedRunner { .. }
+        | SessionAction::ReplaceAgent { .. } => WorkbenchIcon::Launch,
         SessionAction::Stop(..) => WorkbenchIcon::Close,
         SessionAction::ViewFailure(..) => WorkbenchIcon::Warning,
         SessionAction::Terminal { action, .. } => terminal_menu_icon(*action),
@@ -296,6 +296,8 @@ impl TextRenderer {
         let layout = choice_picker_layout(screen_w, screen_h, s, count, selected, global);
         let kind = if global {
             PickerKind::Global
+        } else if state.action_palette.is_replace_agent_picker() {
+            PickerKind::ReplacePreset
         } else if state.action_palette.is_saved_runner_picker() {
             PickerKind::SavedRunners
         } else if state.action_palette.is_workspace_actions_picker() {
@@ -306,8 +308,6 @@ impl TextRenderer {
             PickerKind::Sessions
         } else if palette {
             PickerKind::Action
-        } else if state.picker.replace_only {
-            PickerKind::ReplacePreset
         } else {
             PickerKind::Preset
         };
@@ -449,13 +449,11 @@ impl TextRenderer {
                     ) => Some(WorkbenchIcon::Activity),
                 }
             } else {
-                session_action.map(session_action_icon).or(Some(
-                    if palette || state.picker.replace_only {
-                        WorkbenchIcon::Launch
-                    } else {
-                        WorkbenchIcon::Add
-                    },
-                ))
+                session_action.map(session_action_icon).or(Some(if palette {
+                    WorkbenchIcon::Launch
+                } else {
+                    WorkbenchIcon::Add
+                }))
             };
             let ink = if terminal_action == Some(TerminalMenuAction::Close) {
                 theme.status_err

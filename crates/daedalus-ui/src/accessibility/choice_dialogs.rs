@@ -168,6 +168,8 @@ impl ChoiceControls {
                 "Agent presets"
             } else if global {
                 "Commands"
+            } else if state.action_palette.is_replace_agent_picker() {
+                "Agent choices"
             } else if state.action_palette.is_saved_runner_picker() {
                 "Runner choices"
             } else if state.action_palette.is_workspace_actions_picker() {
