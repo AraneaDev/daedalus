@@ -687,6 +687,92 @@ mod tests {
     }
 
     #[test]
+    fn footer_accesskit_exposes_only_visible_pinned_widgets() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut app = app_with_composed_footer(profile.path());
+        let (_, workbench) = app.state.workbench.as_mut().unwrap();
+        let mut action = workbench.document.widgets[0].clone();
+        action.id = "release".into();
+        action.name = "Release checks".into();
+        let definition = action.definition.as_mut().unwrap();
+        definition.display.elements.clear();
+        definition.display.primary_action = Some("test".into());
+        definition.actions[0].label = "Run release checks".into();
+        workbench.document.widgets.push(action.clone());
+        action.id = "extra".into();
+        action.name = "Extra widget".into();
+        action.definition = Some(WidgetDefinition::default());
+        workbench.document.widgets.push(action.clone());
+        action.id = "unpinned".into();
+        action.name = "Manual report".into();
+        action.pinned = false;
+        workbench.document.widgets.push(action);
+
+        let mut controls = TerminalControls::default();
+        let render = |width, controls: &mut TerminalControls, layout: &WorkspaceLayout| {
+            workbench_tree_with_layout(&app.state, width, 500., 1., controls, None, Some(layout))
+        };
+        let wide = layout_at(&app, 800., 1.);
+        let wide_tree = render(800., &mut controls, &wide);
+        let (id, _) = wide_tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Run release checks"))
+            .expect("pinned action is visible");
+        let click = ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: *id,
+            data: None,
+        };
+        assert_eq!(
+            controls.action_with_layout(&app.state, &click, || Some(wide.clone())),
+            Some(HitTarget::CustomWidget(Some(1)))
+        );
+
+        let narrow = layout_at(&app, 270., 1.);
+        assert!(
+            narrow
+                .widget_buttons
+                .iter()
+                .any(|(index, _)| index.is_none())
+        );
+        assert!(
+            !narrow
+                .widget_buttons
+                .iter()
+                .any(|(index, _)| *index == Some(1))
+        );
+        assert_eq!(
+            controls.action_with_layout(&app.state, &click, || Some(narrow.clone())),
+            None,
+            "a queued click must not run a primary action hidden by overflow",
+        );
+
+        let narrow_tree = render(270., &mut controls, &narrow);
+        assert!(
+            narrow_tree
+                .nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some("More widgets"))
+        );
+        assert!(
+            !narrow_tree
+                .nodes
+                .iter()
+                .any(|(id, _)| *id == click.target_node)
+        );
+        for tree in [wide_tree, narrow_tree] {
+            assert!(
+                !tree
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| node.label() == Some("Open Manual report widget"))
+            );
+        }
+    }
+
+    #[test]
     fn composed_footer_accesskit_buttons_expire_across_an_overlay() {
         let profile = tempfile::tempdir().unwrap();
         let mut app = app_with_composed_footer(profile.path());

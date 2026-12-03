@@ -365,13 +365,22 @@ impl TerminalControls {
                     .any(|candidate| &candidate.id == widget)
         });
         for (index, widget) in stored.document.widgets.iter().enumerate() {
+            let slot = layout.and_then(|layout| {
+                layout
+                    .widget_buttons
+                    .iter()
+                    .find_map(|(slot, rect)| (*slot == Some(index)).then_some(*rect))
+            });
+            if !widget.pinned || (layout.is_some() && slot.is_none()) {
+                continue;
+            }
             let node = *self
                 .widgets
                 .entry((*workspace, widget.id.clone()))
                 .or_insert_with(|| next_control_group(&mut self.serial));
             let definition = stored.document.widget_definition(widget);
             let action = definition
-                .filter(|definition| widget.pinned && definition.display.elements.is_empty())
+                .filter(|definition| definition.display.elements.is_empty())
                 .and_then(|definition| definition.primary_action());
             let label = action.map_or_else(
                 || format!("Open {} widget", widget.name),
@@ -403,29 +412,19 @@ impl TerminalControls {
             } else {
                 control.add_action(Action::Click);
             }
-            if let Some((rect, row)) = layout.and_then(|layout| {
-                let rect = layout
-                    .widget_buttons
-                    .iter()
-                    .find(|(slot, _)| *slot == Some(index))?
-                    .1;
-                Some((rect, layout.widget_row(Some(index))))
-            }) {
+            if let Some((layout, rect)) = layout.zip(slot) {
                 let mut control_rect = rect;
-                let details = layout
-                    .and_then(|layout| layout.widget_details_rect(index))
-                    .map(|details| {
-                        let id = NodeId(node.0 + 2);
-                        let mut button =
-                            named(Role::Button, format!("Details for {}", widget.name));
-                        button.set_bounds(bounds(details));
-                        button.add_action(Action::Click);
-                        nodes.push((id, button));
-                        control_rect.width = details.x - rect.x;
-                        id
-                    });
+                let details = layout.widget_details_rect(index).map(|details| {
+                    let id = NodeId(node.0 + 2);
+                    let mut button = named(Role::Button, format!("Details for {}", widget.name));
+                    button.set_bounds(bounds(details));
+                    button.add_action(Action::Click);
+                    nodes.push((id, button));
+                    control_rect.width = details.x - rect.x;
+                    id
+                });
                 control.set_bounds(bounds(control_rect));
-                if let Some(row) = row {
+                if let Some(row) = layout.widget_row(Some(index)) {
                     let mut group = named(Role::Group, &widget.name);
                     group.set_bounds(bounds(rect));
                     group.push_child(node);
@@ -873,11 +872,11 @@ impl TerminalControls {
             HitTarget::WidgetDetails(widget) => live_layout()
                 .and_then(|layout| layout.widget_details_rect(widget))
                 .is_some(),
-            HitTarget::CustomWidget(None) => live_layout().is_some_and(|layout| {
+            HitTarget::CustomWidget(widget) => live_layout().is_some_and(|layout| {
                 layout
                     .widget_buttons
                     .iter()
-                    .any(|(index, _)| index.is_none())
+                    .any(|(index, _)| *index == widget)
             }),
             HitTarget::PaneHeaderAction(PaneRole::Agent) => live_layout()
                 .as_ref()
@@ -958,12 +957,14 @@ impl TerminalControls {
             && Some(*workspace) == state.active_workspace_id
         {
             for (index, widget) in stored.document.widgets.iter().enumerate() {
-                if let Some(node) = self.widgets.get(&(*workspace, widget.id.clone())) {
+                if widget.pinned
+                    && let Some(node) = self.widgets.get(&(*workspace, widget.id.clone()))
+                {
                     if *node == request.target_node {
                         let blocked = state.widget_footer_action_pending(index, None);
                         return (!blocked).then_some(HitTarget::CustomWidget(Some(index)));
                     }
-                    if widget.pinned && NodeId(node.0 + 2) == request.target_node {
+                    if NodeId(node.0 + 2) == request.target_node {
                         return Some(HitTarget::WidgetDetails(index));
                     }
                 }
