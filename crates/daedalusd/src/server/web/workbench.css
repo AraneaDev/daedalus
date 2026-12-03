@@ -1280,6 +1280,7 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
   .settings-rail button[aria-current="true"] { border-inline-start-color: Highlight; }
 }
 #widget-editor-status:empty, #widget-preview-result:empty { display: none; }
+#widget-editor-status [data-widget-invalid-field] { color: var(--danger); }
 #widget-editor :is(#widget-editor-definition, #widget-editor-appearance) { font-size: 13px; }
 #widget-editor .workspace-composer-field { display: grid; margin: 0; color: var(--muted); background: var(--base); }
 #widget-editor .workspace-composer-field :is(input, select) { width: 100%; color: var(--text); }

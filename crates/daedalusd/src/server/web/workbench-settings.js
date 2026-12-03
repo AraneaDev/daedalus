@@ -179,12 +179,6 @@ byId("shared-settings-form").addEventListener("invalid", (event) => {
   const panel = event.target.closest("[data-settings-draft]");
   const firstInvalid = event.currentTarget.querySelector(":is(input, select, textarea):invalid");
   if (event.target !== firstInvalid) return;
-  if (widgetJsonChanged()) {
-    event.preventDefault();
-    showUnappliedWidgetJson();
-    return;
-  }
-  if (event.target.closest("#widget-definition-fields") && widgetJsonBaseline !== null) setFullWidgetDefinition(null);
   if (panel?.hidden) showSettingsSection(panel.dataset.settingsDraft);
   const assignment = event.target.closest("#assignment-settings > fieldset");
   if (assignment?.hidden) selectSettingsAssignment(assignment);
@@ -1032,7 +1026,7 @@ function widgetJsonChanged() {
 function setFullWidgetDefinition(text) {
   widgetJsonBaseline = text;
   widgetDefinitionJson.value = text ?? "";
-  widgetDefinitionJson.removeAttribute("aria-invalid");
+  clearWidgetFieldError(widgetDefinitionJson);
   byId("widget-full-definition").hidden = text === null;
   byId("widget-full-definition-actions").hidden = text === null;
   byId("widget-definition-fields").hidden = text !== null;
@@ -1205,7 +1199,7 @@ function updateEditorMode() {
   byId("widget-id").readOnly = existing;
 }
 function populateEditor(item, defined) {
-  byId("widget-id").removeAttribute("aria-invalid");
+  for (const field of byId("widget-form").querySelectorAll("[aria-invalid]")) clearWidgetFieldError(field);
   setValue("widget-id", item?.id ?? (editorState.kind === "template" ? "template-" : "widget-") + crypto.randomUUID());
   setValue("widget-name", item?.name ?? "");
   byId("widget-pinned").checked = Boolean(item?.pinned ?? (!item && editorState.kind === "widget"));
@@ -1646,17 +1640,45 @@ function readJsonArray(id, label) {
   } catch { /* Preserve the input for correction. */ }
   throw new WidgetJsonFieldError(field, label + " must be a JSON array of " + (argumentList ? "strings." : "objects."));
 }
-function focusInvalidWidgetJson(error) {
-  if (!(error instanceof WidgetJsonFieldError) || !byId("widget-editor").open) return;
-  const { field } = error;
+function clearWidgetFieldError(field) {
+  field.removeAttribute("aria-invalid");
+  field.removeAttribute("aria-errormessage");
+  const status = byId("widget-editor-status");
+  if (field.id && status.firstElementChild?.dataset.widgetInvalidField === field.id) {
+    status.textContent = "";
+  }
+}
+function showWidgetFieldError(field, message) {
+  if (widgetJsonBaseline !== null && field !== widgetDefinitionJson) setFullWidgetDefinition(null);
   const section = field.closest("[data-widget-page]");
-  if (section.hidden) renderWidgetEditorPage(section.dataset.widgetPage);
-  byId("widget-editor-status").textContent = error.message;
+  if (section?.hidden) renderWidgetEditorPage(section.dataset.widgetPage);
+  const note = element("span", message);
+  note.dataset.widgetInvalidField = field.id;
+  byId("widget-editor-status").replaceChildren(note);
   field.setAttribute("aria-invalid", "true");
   field.setAttribute("aria-errormessage", "widget-editor-status");
   (field.closest(".widget-json-field") ?? field).scrollIntoView({ block: "nearest", inline: "nearest" });
   field.focus({ preventScroll: true });
 }
+function focusInvalidWidgetJson(error) {
+  if (error instanceof WidgetJsonFieldError && byId("widget-editor").open) {
+    showWidgetFieldError(error.field, error.message);
+  }
+}
+function widgetRequiredFieldMessage(field) {
+  return `Enter ${field.id === "widget-name" ? "a name" : "an ID"} for the ${editorState.kind}.`;
+}
+byId("widget-form").addEventListener("invalid", (event) => {
+  event.preventDefault();
+  const field = event.target;
+  if (field !== event.currentTarget.querySelector(":is(input, select, textarea):invalid")) return;
+  if (widgetJsonChanged()) {
+    showUnappliedWidgetJson();
+    return;
+  }
+  const message = field.matches("#widget-id, #widget-name") ? widgetRequiredFieldMessage(field) : field.validationMessage;
+  showWidgetFieldError(field, message);
+}, true);
 function editorDefinition() {
   if (widgetJsonChanged()) {
     widgetDefinitionJson.focus();
@@ -1761,7 +1783,6 @@ on("apply-widget-definition", "click", () => {
     widgetDefinitionJson.focus();
   }
 });
-on("widget-definition-json", "input", () => widgetDefinitionJson.removeAttribute("aria-invalid"));
 on("widget-editor", "cancel", (event) => {
   if (!widgetJsonChanged()) return;
   event.preventDefault();
@@ -1811,9 +1832,7 @@ function clearChangedWidgetPreview() {
   if (editorState?.previewDraft != null && editorDraft() !== editorState.previewDraft) clearWidgetPreview();
 }
 on("widget-form", "input", (event) => {
-  if (event.target.matches("#widget-definition-fields textarea, #widget-arguments, #widget-id")) {
-    event.target.removeAttribute("aria-invalid");
-  }
+  clearWidgetFieldError(event.target);
   clearChangedWidgetPreview();
 });
 on("widget-form", "change", clearChangedWidgetPreview);
@@ -1897,9 +1916,7 @@ function revealDuplicateWidgetId(editor, entries) {
   if (widgetJsonBaseline !== null) setFullWidgetDefinition(null);
   showWidgetEditorPage("advanced");
   if (!field.getClientRects().length) return true;
-  status.textContent = message;
-  field.setAttribute("aria-invalid", "true");
-  field.focus();
+  showWidgetFieldError(field, message);
   field.select();
   return true;
 }
@@ -1914,7 +1931,11 @@ on("widget-form", "submit", (event) => {
     const isCurrent = () => editorState === previous && byId("widget-editor").open && generation === workspaceGeneration;
     const item = { id: valueOf("widget-id").trim(), name: valueOf("widget-name").trim(), definition: editorDefinition() };
     const submitted = editorDraft();
-    if (!item.name || !item.id) throw new Error("Enter a name and ID.");
+    if (!item.name || !item.id) {
+      const field = byId(!item.name ? "widget-name" : "widget-id");
+      showWidgetFieldError(field, widgetRequiredFieldMessage(field));
+      return;
+    }
     let saved;
     if (previous.kind === "template") {
       const { connection } = previous;

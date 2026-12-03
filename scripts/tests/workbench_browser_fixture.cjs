@@ -13474,6 +13474,58 @@ for (const kind of ["new widget", "widget", "template"]) {
 }
 
 for (const kind of ["widget", "template"]) {
+  test(`new ${kind} Save reveals required fields on other tabs`, async (t) => {
+    const { page, calls } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme: "dark" }));
+    const write = kind === "widget" ? "widget.create" : "widget.template.update";
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Workspace settings" });
+    await settings.getByRole("button", { name: kind === "widget" ? "Custom widgets" : "Templates", exact: true }).click();
+    await settings.getByRole("button", { name: "New " + kind, exact: true }).click();
+    const editor = page.getByRole("dialog", { name: "New " + kind, exact: true });
+    const name = editor.getByLabel("Widget name");
+    const id = editor.getByLabel("Widget ID");
+    const status = editor.locator("#widget-editor-status");
+    const save = editor.getByRole("button", { name: "Save " + kind, exact: true });
+    await editor.getByRole("button", { name: "Advanced", exact: true }).click();
+    const sources = editor.getByLabel("Sources (JSON)", { exact: true });
+    const source = '[{"id":"main","kind":"published","key":"ci.health"}]';
+    await sources.fill(source);
+    await editor.getByRole("button", { name: "Edit full definition", exact: true }).click();
+    const raw = editor.getByRole("textbox", { name: "Widget definition (JSON)", exact: true });
+    const unapplied = (await raw.inputValue()) + "\n";
+    await raw.fill(unapplied);
+    await save.press("Enter");
+    await status.getByText("Apply the definition to the draft or discard JSON edits first.", { exact: true }).waitFor({ timeout: 3000 });
+    assert(await raw.evaluate((node) => node === document.activeElement));
+    assert.equal(await raw.inputValue(), unapplied);
+    await editor.getByRole("button", { name: "Discard JSON edits", exact: true }).click();
+    await save.press("Enter");
+    await status.getByText(`Enter a name for the ${kind}.`, { exact: true }).waitFor({ timeout: 3000 });
+    assert(await name.evaluate((node) => node === document.activeElement));
+    assert.equal(await name.getAttribute("aria-invalid"), "true");
+    const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+    if (capture) await page.screenshot({ path: join(capture, `browser-${kind}-required-name.png`) });
+    await name.fill("Draft name");
+    assert.equal(await name.getAttribute("aria-invalid"), null);
+    assert.equal(await status.textContent(), "");
+    await editor.getByRole("button", { name: "Advanced", exact: true }).click();
+    assert.deepEqual(JSON.parse(await sources.inputValue()), JSON.parse(source));
+    for (const invalidId of ["", "   "]) {
+      await id.fill(invalidId);
+      await editor.getByRole("button", { name: "Appearance", exact: true }).click();
+      await save.press("Enter");
+      await status.getByText(`Enter an ID for the ${kind}.`, { exact: true }).waitFor({ timeout: 3000 });
+      assert(await id.evaluate((node) => node === document.activeElement));
+    }
+    assert(!calls.some(({ request }) => request.action === write));
+    await id.fill("draft-name");
+    await save.press("Enter");
+    await settings.getByText(kind === "widget" ? "Widget saved." : "Template saved.", { exact: true }).waitFor();
+  });
+}
+
+for (const kind of ["widget", "template"]) {
   test(`new ${kind} ID conflict keeps the draft and reveals the ID field`, async (t) => {
     const action = kind === "widget" ? "widget.create" : "widget.template.update";
     const collision = { id: "shared-id", name: "Saved elsewhere", definition: { display: {} }, ...(kind === "widget" ? { pinned: false } : {}) };

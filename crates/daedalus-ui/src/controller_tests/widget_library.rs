@@ -567,6 +567,47 @@ fn widget_save_acknowledgement_keeps_later_edits_and_rebases_the_draft() {
 }
 
 #[test]
+fn a_missing_widget_name_reveals_definition_and_keeps_advanced_edits() {
+    use daedalus_ui::settings::{AdvancedField, SettingsDialog};
+
+    let mut dialog = SettingsDialog::default();
+    dialog.begin(vec![]);
+    dialog.custom_supported = true;
+    dialog.widget_workspace = Some(WorkspaceId::new());
+    dialog.custom.state = Some(WorkbenchState {
+        revision: 1,
+        document: WorkspaceDocument::new("Missing widget name".into()),
+        repo_baseline: None,
+    });
+    dialog.open_custom_page();
+    dialog.activate(Control::CustomNew);
+    dialog.activate(Control::CustomAdvanced);
+    let sources = Control::CustomAdvancedField(AdvancedField::Sources);
+    let source = r#"[{"id":"main","kind":"published","key":"ci.health"}]"#;
+    dialog.set_value(sources, source);
+    assert!(matches!(
+        dialog.activate(Control::CustomSave),
+        daedalus_ui::settings::SettingsAction::None
+    ));
+    assert_eq!(
+        dialog.widget_editor_page(),
+        Some(Control::CustomEditorDefinition)
+    );
+    assert_eq!(dialog.focus, Control::CustomName);
+    assert_eq!(dialog.invalid_field, Some(Control::CustomName));
+    assert_eq!(
+        dialog.error.as_deref(),
+        Some("Enter a name for the widget.")
+    );
+    dialog.set_value(Control::CustomName, "Status");
+    dialog.activate(Control::CustomAdvanced);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(dialog.value(sources).unwrap()).unwrap(),
+        serde_json::from_str::<serde_json::Value>(source).unwrap()
+    );
+}
+
+#[test]
 fn new_definition_id_conflict_keeps_edits_and_focuses_the_id_for_correction() {
     use daedalus_proto::workbench::WidgetInstance;
     use daedalus_ui::settings::AdvancedField;

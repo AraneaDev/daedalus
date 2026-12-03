@@ -303,6 +303,25 @@ impl SettingsDialog {
         if matches!(control, CustomOpenDefinition | CustomPreview | CustomSave) {
             self.commit_widget_advanced_fields()?;
         }
+        if matches!(control, CustomSave | CustomPreview | CustomSaveTemplate)
+            && self
+                .custom
+                .draft
+                .as_ref()
+                .is_some_and(|draft| draft.widget.name.trim().is_empty())
+        {
+            self.select_widget_editor_page(CustomEditorDefinition);
+            self.focus = CustomName;
+            self.select_all = true;
+            self.from_end = 0;
+            self.invalid_field = Some(CustomName);
+            let kind = if self.template_edit.is_some() {
+                "template"
+            } else {
+                "widget"
+            };
+            return Err(format!("Enter a name for the {kind}."));
+        }
         let editor = &mut self.custom;
         if (matches!(control, CustomSave | CustomSaveTemplate | CustomPreview)
             || (control == CustomAdvanced && !editor.advanced))
