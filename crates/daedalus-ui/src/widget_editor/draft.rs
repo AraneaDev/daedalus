@@ -1,3 +1,4 @@
+use super::advanced::{AdvancedFieldError, AdvancedFields};
 use super::elements::ElementDraft;
 use super::fields::{edit_fields, format_fields};
 use daedalus_proto::workbench::{
@@ -54,6 +55,7 @@ pub struct WidgetDraft {
     pub(crate) width: String,
     pub(crate) icon: String,
     pub(crate) editing_appearance: bool,
+    pub(crate) advanced_fields: Option<AdvancedFields>,
     pub(crate) elements: Vec<ElementDraft>,
     pub(crate) editing_element: Option<usize>,
     pub(super) last_element: usize,
@@ -67,6 +69,7 @@ pub(super) struct PendingWidgetSave {
     pub(super) token: uuid::Uuid,
     pub(super) widget: WidgetInstance,
     pub(super) definition: Option<WidgetDefinition>,
+    pub(super) advanced_fields: Option<AdvancedFields>,
 }
 
 impl WidgetDraft {
@@ -98,6 +101,7 @@ impl WidgetDraft {
             width: String::new(),
             icon: String::new(),
             editing_appearance: false,
+            advanced_fields: None,
             elements: Vec::new(),
             editing_element: None,
             last_element: 0,
@@ -122,6 +126,34 @@ impl WidgetDraft {
         self.definition = definition;
         self.change_source = false;
         self.load_fields();
+    }
+
+    pub(crate) fn commit_advanced_fields(&mut self) -> Result<(), AdvancedFieldError> {
+        if let Some(fields) = &self.advanced_fields {
+            let definition = fields.definition(self.definition.clone())?;
+            if !self.existing {
+                self.widget.id = fields.widget_id()?.into();
+            }
+            if definition != self.definition {
+                self.replace_definition(definition);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn widget_id_editable(&self) -> bool {
+        !self.existing && self.pending_save.is_none()
+    }
+
+    pub(crate) fn advanced_text_changed(&self, submitted: Option<&AdvancedFields>) -> bool {
+        let Some(current) = &self.advanced_fields else {
+            return false;
+        };
+        if let Some(submitted) = submitted {
+            return current != submitted;
+        }
+        AdvancedFields::new(&self.widget.id, &self.definition)
+            .is_ok_and(|initial| current != &initial)
     }
 
     fn load_fields(&mut self) {
@@ -180,6 +212,11 @@ impl WidgetDraft {
 
     pub fn build(&self) -> Result<WidgetInstance, String> {
         let mut widget = self.widget.clone();
+        if let Some(fields) = &self.advanced_fields
+            && !self.existing
+        {
+            widget.id = fields.widget_id().map_err(|(_, message)| message)?.into();
+        }
         widget.name = widget.name.trim().into();
         if widget.name.is_empty() {
             return Err("Enter a name for the widget.".into());
@@ -189,6 +226,11 @@ impl WidgetDraft {
     }
 
     pub(crate) fn build_definition(&self) -> Result<WidgetDefinition, String> {
+        if let Some(fields) = &self.advanced_fields {
+            return fields
+                .definition(self.definition.clone())
+                .map_err(|(_, message)| message);
+        }
         let mut definition = self.definition.clone();
         self.update_source(&mut definition)?;
         self.update_display(&mut definition)?;

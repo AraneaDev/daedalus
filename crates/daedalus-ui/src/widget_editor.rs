@@ -4,11 +4,14 @@ use daedalus_proto::workbench::{
 };
 use daedalus_proto::{ClientMessage, WorkspaceId};
 
+mod advanced;
 mod draft;
 mod elements;
 mod fields;
 mod import_review;
 
+pub use advanced::AdvancedField;
+pub(crate) use advanced::AdvancedFields;
 pub(crate) use draft::AppearanceInputError;
 pub use draft::WidgetDraft;
 use draft::{PendingWidgetSave, TemplateChoice};
@@ -580,6 +583,7 @@ impl WidgetEditor {
             token,
             widget: widget.clone(),
             definition: document.widget_definition(widget).cloned(),
+            advanced_fields: draft.advanced_fields.clone(),
         });
         Some(token)
     }
@@ -627,6 +631,7 @@ impl WidgetEditor {
         draft.existing = true;
         let has_raw_edits = self.advanced && self.definition_json != self.definition_json_baseline;
         let has_newer_edits = has_raw_edits
+            || draft.advanced_text_changed(pending.advanced_fields.as_ref())
             || draft.build_for_document(&current.document).as_ref() != Ok(&pending.widget);
         draft.widget.definition = pending.widget.definition;
         self.selection = WidgetSelection::Selected(draft.widget.id.clone());
@@ -651,7 +656,8 @@ impl WidgetEditor {
     }
 
     pub(crate) fn saved_widget_for_draft(&self) -> Option<&WidgetInstance> {
-        let id = &self.draft.as_ref()?.widget.id;
+        let draft = self.draft.as_ref().filter(|draft| draft.existing)?;
+        let id = &draft.widget.id;
         self.state
             .as_ref()?
             .document
@@ -713,6 +719,15 @@ impl WidgetEditor {
             return Err("The workspace changed while editing. Review the current widget definition before saving.".into());
         }
         let widget = draft.build_for_document(&state.document)?;
+        if !draft.existing
+            && state
+                .document
+                .widgets
+                .iter()
+                .any(|entry| entry.id == widget.id)
+        {
+            return Err("A widget with that ID already exists.".into());
+        }
         self.update(id, |document| {
             if let Some(template) = draft.template.as_ref()
                 && !document

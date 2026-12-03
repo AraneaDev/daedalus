@@ -20,7 +20,7 @@ pub use assignments::PresetExecutable;
 mod choices;
 pub use choices::WidgetOutputChoice;
 mod custom;
-pub use crate::widget_editor::WidgetElementKind;
+pub use crate::widget_editor::{AdvancedField, WidgetElementKind};
 pub use custom::{ElementCardControl, WidgetAppearanceGroup};
 mod diagnostics;
 mod preset_launch;
@@ -205,6 +205,8 @@ pub enum Control {
     CustomViewAction(usize),
     CustomRefresh,
     CustomAdvanced,
+    CustomOpenDefinition,
+    CustomAdvancedField(AdvancedField),
     CustomDiscardDefinition,
     CustomDefinition,
     CustomApplyDefinition,
@@ -310,7 +312,12 @@ impl Control {
     }
 
     pub fn is_multiline_field(self) -> bool {
-        matches!(self, Self::Argument(_) | Self::CustomDefinition)
+        matches!(self, Self::Argument(_)) || self.is_widget_json_field()
+    }
+
+    pub(crate) fn is_widget_json_field(self) -> bool {
+        self == Self::CustomDefinition
+            || matches!(self, Self::CustomAdvancedField(field) if field.is_json())
     }
 
     pub fn field_placeholder(self) -> Option<&'static str> {
@@ -349,6 +356,7 @@ impl Control {
             CustomPath => "TOML file path".into(),
             CustomRoot => "New workspace folder (optional, on daemon host)".into(),
             CustomDefinition => "Widget definition (JSON)".into(),
+            CustomAdvancedField(field) => field.label().into(),
             StatusSource => "Source".into(),
             StatusLabel => "Label".into(),
             StatusDetail => "Detail".into(),
@@ -422,7 +430,7 @@ pub struct SettingsDialog {
     pub invalid_field: Option<Control>,
     revision: u64,
     first_row: usize,
-    definition_scroll_line: Option<usize>,
+    json_scroll_line: Option<(Control, usize)>,
     select_all: bool,
     // Byte offset from the end keeps the caret at the end when switching fields.
     from_end: usize,
@@ -937,7 +945,7 @@ impl SettingsDialog {
             return None;
         }
         let draft = self.custom.draft.as_ref()?;
-        Some(if self.custom.advanced {
+        Some(if self.custom.advanced || draft.advanced_fields.is_some() {
             CustomAdvanced
         } else if draft.editing_element.is_some() {
             CustomElements
@@ -1205,8 +1213,8 @@ impl SettingsDialog {
     }
 
     pub fn insert_text(&mut self, text: &str) {
-        if self.focus == CustomDefinition {
-            self.definition_scroll_line = None;
+        if self.focus.is_widget_json_field() {
+            self.json_scroll_line = None;
         }
         let replace = self.select_all;
         let from_end = self.from_end;
@@ -1587,7 +1595,7 @@ impl SettingsDialog {
                 self.from_end = 0;
             }
             Key::Named(direction @ (NamedKey::PageUp | NamedKey::PageDown))
-                if self.focus == CustomDefinition =>
+                if self.focus.is_widget_json_field() =>
             {
                 self.move_multiline_caret(*direction);
             }
@@ -1610,8 +1618,8 @@ impl SettingsDialog {
                 let from_end = self.from_end;
                 let all = self.select_all;
                 let multiline = self.focus.is_multiline_field();
-                if self.focus == CustomDefinition {
-                    self.definition_scroll_line = None;
+                if self.focus.is_widget_json_field() {
+                    self.json_scroll_line = None;
                 }
                 if let Some(field) = self.field() {
                     let caret = field.len() - from_end;
@@ -1843,6 +1851,7 @@ mod tests {
                 );
             }
         }
+        dialog.activate(CustomOpenDefinition);
         dialog.set_value(CustomDefinition, "{ invalid");
         dialog.activate(pages[1]);
         assert!(dialog.page_selected(pages[3]));
@@ -1850,10 +1859,10 @@ mod tests {
         assert_eq!(dialog.value(CustomDefinition), Some("{ invalid"));
         assert!(dialog.error.is_some());
         dialog.activate(CustomDiscardDefinition);
-        assert!(dialog.page_selected(pages[0]));
-        dialog.activate(pages[3]);
+        assert!(dialog.page_selected(pages[3]));
+        dialog.activate(CustomOpenDefinition);
         dialog.activate(CustomApplyDefinition);
-        assert!(dialog.page_selected(pages[0]));
+        assert!(dialog.page_selected(pages[3]));
         dialog.activate(CustomBack);
         assert_eq!(dialog.dialog_title(), "Workspace settings");
         assert_eq!(nav(&dialog), parents);
@@ -1876,6 +1885,29 @@ mod tests {
         dialog.activate(CustomNew);
         dialog.set_value(CustomName, "JSON health");
         dialog.activate(CustomAdvanced);
+        assert!(
+            !dialog
+                .control_order()
+                .any(|control| control == CustomDefinition),
+            "Advanced should open the structured fields before the full JSON editor"
+        );
+        let actions = CustomAdvancedField(AdvancedField::Actions);
+        let modal = dialog.modal_rect(900., 720., 1.);
+        let structured = dialog.layout(modal, 1.);
+        let action_rect = structured
+            .controls
+            .iter()
+            .find(|(kind, _)| *kind == actions)
+            .unwrap()
+            .1;
+        assert_eq!(action_rect.bottom(), structured.hint.y);
+        dialog.set_focus(actions);
+        let focused = dialog.layout(modal, 1.);
+        assert!(focused.first_row > 0);
+        dialog.scroll_at(20, 900., 720., 1.);
+        assert_eq!(dialog.layout(modal, 1.).first_row, 0);
+        assert_eq!(dialog.focus, CustomAdvanced);
+        dialog.activate(CustomOpenDefinition);
         assert!(dialog.value(CustomDefinition).unwrap().starts_with("{\n"));
         let compact = dialog.layout(dialog.modal_rect(320., 640., 1.), 1.);
         let bounds = |control| {
@@ -1908,13 +1940,14 @@ mod tests {
             "unchanged JSON should allow switching"
         );
         dialog.activate(CustomAdvanced);
+        dialog.activate(CustomOpenDefinition);
         assert!(matches!(
             dialog.activate(CustomPreview),
             SettingsAction::Workbench { request, .. }
                 if matches!(*request, daedalus_proto::ClientMessage::PreviewWidget { .. })
         ));
-        assert!(dialog.page_selected(CustomEditorDefinition));
-        dialog.activate(CustomAdvanced);
+        assert!(dialog.page_selected(CustomAdvanced));
+        dialog.activate(CustomOpenDefinition);
 
         dialog.set_value(
             CustomDefinition,
@@ -1971,8 +2004,22 @@ mod tests {
         assert_eq!(dialog.value(CustomDefinition), Some(before.as_str()));
         dialog.set_value(CustomDefinition, &raw);
         dialog.activate(CustomApplyDefinition);
-        assert!(dialog.page_selected(CustomEditorDefinition));
+        assert!(dialog.page_selected(CustomAdvanced));
         assert_eq!(dialog.value(CustomIcon), Some("二"));
+        dialog.activate(CustomOpenDefinition);
+        dialog.set_value(
+            CustomDefinition,
+            r#"{"display":{"appearance":{"accent":"not-a-color"}}}"#,
+        );
+        dialog.activate(CustomApplyDefinition);
+        assert!(matches!(dialog.activate(CustomSave), SettingsAction::None));
+        assert!(dialog.page_selected(CustomAppearance));
+        assert_eq!(dialog.focus, CustomAccent);
+        assert!(
+            dialog
+                .control_order()
+                .any(|control| control == CustomAccent)
+        );
     }
 
     #[test]

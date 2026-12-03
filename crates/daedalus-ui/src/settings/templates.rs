@@ -1,5 +1,6 @@
 use super::{Control, SettingsAction, SettingsDialog};
 use crate::bridge::WorkbenchOperation;
+use crate::widget_editor::AdvancedFields;
 use Control::*;
 use daedalus_proto::actions_v2::ActionRequest;
 use daedalus_proto::workbench::{WidgetInstance, WidgetLibrary, WidgetTemplate};
@@ -15,6 +16,7 @@ pub(super) struct TemplateEdit {
 pub(super) struct TemplateWrite {
     token: uuid::Uuid,
     submitted: Option<WidgetTemplate>,
+    advanced_fields: Option<AdvancedFields>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -184,7 +186,8 @@ impl SettingsDialog {
     }
 
     pub(super) fn saved_library_template(&self) -> Option<&WidgetTemplate> {
-        let id = &self.custom.draft.as_ref()?.widget.id;
+        let draft = self.custom.draft.as_ref().filter(|draft| draft.existing)?;
+        let id = &draft.widget.id;
         self.custom
             .library
             .templates
@@ -226,7 +229,11 @@ impl SettingsDialog {
                 revision: self.custom.library.revision,
                 review_required: false,
             });
-            self.focus = CustomName;
+            self.focus = match self.widget_editor_page() {
+                Some(CustomAdvanced) if self.custom.advanced => CustomDefinition,
+                Some(CustomAdvanced) => CustomOpenDefinition,
+                _ => CustomName,
+            };
         }
     }
 
@@ -252,6 +259,14 @@ impl SettingsDialog {
         let template = self.template_from_draft()?;
         let mut templates = self.custom.library.templates.clone();
         if let Some(current) = templates.iter_mut().find(|entry| entry.id == template.id) {
+            if self
+                .custom
+                .draft
+                .as_ref()
+                .is_some_and(|draft| !draft.existing)
+            {
+                return Err("A template with that ID already exists.".into());
+            }
             *current = template;
         } else {
             templates.push(template);
@@ -267,7 +282,16 @@ impl SettingsDialog {
         submitted: Option<WidgetTemplate>,
     ) -> WorkbenchOperation {
         let token = uuid::Uuid::new_v4();
-        self.template_write = Some(TemplateWrite { token, submitted });
+        let advanced_fields = self
+            .custom
+            .draft
+            .as_ref()
+            .and_then(|draft| draft.advanced_fields.clone());
+        self.template_write = Some(TemplateWrite {
+            token,
+            submitted,
+            advanced_fields,
+        });
         WorkbenchOperation::TemplateWrite(token)
     }
 
@@ -377,8 +401,11 @@ impl SettingsDialog {
                     }
                     let raw_changed = self.custom.advanced
                         && self.custom.definition_json != self.custom.definition_json_baseline;
-                    let newer =
-                        raw_changed || self.template_from_draft().as_ref() != Ok(&submitted);
+                    let newer = raw_changed
+                        || self.custom.draft.as_ref().is_some_and(|draft| {
+                            draft.advanced_text_changed(write.advanced_fields.as_ref())
+                        })
+                        || self.template_from_draft().as_ref() != Ok(&submitted);
                     if newer {
                         self.template_edit = Some(TemplateEdit {
                             revision: self.custom.library.revision,

@@ -31,6 +31,132 @@ fn widget(definition: WidgetDefinition) -> WidgetInstance {
 }
 
 #[test]
+fn advanced_fields_share_one_draft_with_full_json_and_save() {
+    use daedalus_ui::settings::AdvancedField::*;
+
+    let mut dialog = SettingsDialog::default();
+    dialog.begin(vec![]);
+    dialog.custom_supported = true;
+    dialog.widget_workspace = Some(WorkspaceId::new());
+    dialog.custom.state = Some(WorkbenchState {
+        revision: 1,
+        document: {
+            let mut document = WorkspaceDocument::new("Editor".into());
+            document.widgets.push(widget(WidgetDefinition::default()));
+            document
+        },
+        repo_baseline: None,
+    });
+    dialog.open_custom_page();
+    dialog.activate(CustomNew);
+    dialog.set_value(CustomName, "Health");
+    dialog.activate(CustomAdvanced);
+    let field = CustomAdvancedField;
+    assert_eq!(dialog.focus, CustomOpenDefinition);
+    for (control, value) in [
+        (Id, "  health-check  "),
+        (PrimaryAction, "open"),
+        (
+            Sources,
+            r#"[{"id":"build","kind":"published","key":"ci.health"}]"#,
+        ),
+        (Summary, r#"[{"source":"build","field":"state"}]"#),
+        (Details, r#"[{"source":"build","field":"message"}]"#),
+        (
+            Rules,
+            r#"[{"field":{"source":"build","field":"state"},"condition":{"kind":"equals","value":"failed"},"level":"error"}]"#,
+        ),
+        (
+            Actions,
+            r#"[{"id":"open","label":"Open","kind":"open_url","url":"https://example.invalid"}]"#,
+        ),
+    ] {
+        dialog.set_value(field(control), value);
+    }
+
+    let detail = dialog.value(field(Details)).unwrap().to_owned();
+    let original_actions = dialog.value(field(Actions)).unwrap().to_owned();
+    dialog.set_value(field(Actions), "{invalid");
+    for action in [
+        CustomSave,
+        CustomPreview,
+        CustomOpenDefinition,
+        CustomAppearance,
+    ] {
+        assert!(matches!(dialog.activate(action), SettingsAction::None));
+        assert!(dialog.page_selected(CustomAdvanced));
+        assert_eq!(dialog.focus, field(Actions));
+        assert_eq!(dialog.value(field(Actions)), Some("{invalid"));
+        assert_eq!(dialog.value(field(Details)), Some(detail.as_str()));
+    }
+    dialog.set_value(field(Actions), &original_actions);
+    dialog.activate(CustomOpenDefinition);
+    let mut full: WidgetDefinition =
+        serde_json::from_str(dialog.value(CustomDefinition).unwrap()).unwrap();
+    assert_eq!(full.sources[0].id, "build");
+    assert_eq!(full.rules[0].level, StatusLevel::Error);
+    assert_eq!(full.display.primary_action.as_deref(), Some("open"));
+    full.display.icon = Some("◆".into());
+    dialog.set_value(CustomDefinition, &serde_json::to_string(&full).unwrap());
+    dialog.activate(CustomApplyDefinition);
+    assert_eq!(dialog.focus, CustomOpenDefinition);
+    assert_eq!(dialog.value(field(Id)), Some("health-check"));
+    assert_eq!(dialog.value(field(PrimaryAction)), Some("open"));
+
+    dialog.set_value(field(Id), "check");
+    assert!(matches!(dialog.activate(CustomSave), SettingsAction::None));
+    assert_eq!(
+        dialog.error.as_deref(),
+        Some("A widget with that ID already exists.")
+    );
+    dialog.set_value(field(Id), "concurrent");
+    assert!(matches!(
+        dialog.activate(CustomPreview),
+        SettingsAction::Workbench { .. }
+    ));
+    let mut concurrent = dialog.custom.state.clone().unwrap();
+    concurrent.revision += 1;
+    concurrent.document.widgets.push(WidgetInstance {
+        id: "concurrent".into(),
+        name: "Other saved definition".into(),
+        ..widget(WidgetDefinition::default())
+    });
+    dialog.custom.accept_snapshot(concurrent);
+    assert_eq!(dialog.label(CustomReloadDefinition), "Keep as new widget");
+    dialog.activate(CustomReloadDefinition);
+    assert_eq!(dialog.value(field(Id)), Some("concurrent"));
+    assert_eq!(dialog.value(CustomName), Some("Health"));
+    assert!(matches!(dialog.activate(CustomSave), SettingsAction::None));
+    dialog.set_value(field(Id), "health-check");
+    let SettingsAction::Workbench { request, operation } = dialog.activate(CustomSave) else {
+        panic!("expected widget save");
+    };
+    let ClientMessage::UpdateWorkbench { document, .. } = *request else {
+        panic!("expected workbench update");
+    };
+    assert_eq!(document.widgets[0], widget(WidgetDefinition::default()));
+    assert_eq!(document.widgets[1].name, "Other saved definition");
+    assert_eq!(document.widgets[2].id, "health-check");
+    assert_eq!(document.widgets[2].definition.as_ref(), Some(&full));
+    assert!(!dialog.enabled(field(Id)));
+    let reflowed = format!("\n{}", dialog.value(field(Rules)).unwrap());
+    dialog.set_value(field(Rules), &reflowed);
+    let accepted = WorkbenchState {
+        revision: 3,
+        document,
+        repo_baseline: None,
+    };
+    dialog.custom.accept_snapshot(accepted.clone());
+    assert!(matches!(
+        dialog
+            .custom
+            .finish_widget_save(operation.widget_save_token().unwrap(), &accepted),
+        Some(daedalus_ui::widget_editor::WidgetSaveOutcome::Retained)
+    ));
+    assert_eq!(dialog.value(field(Rules)), Some(reflowed.as_str()));
+}
+
+#[test]
 fn command_form_preserves_advanced_fields_and_rejects_invalid_input() {
     let command = WorkspaceCommand {
         argv: vec!["cargo".into(), "check".into()],
@@ -402,7 +528,9 @@ fn settings_saves_ordered_elements_through_advanced_and_template_edits() {
     dialog.activate(CustomEditorDefinition);
     dialog.set_value(CustomName, "");
     dialog.activate(CustomAdvanced);
+    dialog.activate(CustomOpenDefinition);
     dialog.activate(CustomApplyDefinition);
+    dialog.activate(CustomEditorDefinition);
     dialog.set_value(CustomName, "Build");
 
     dialog
@@ -536,7 +664,9 @@ fn appearance_form_validates_and_preserves_widget_edits() {
     }
     dialog.activate(back);
     dialog.activate(CustomAdvanced);
+    dialog.activate(CustomOpenDefinition);
     dialog.activate(CustomApplyDefinition);
+    dialog.activate(CustomEditorDefinition);
 
     let SettingsAction::Workbench { request, .. } = dialog.activate(CustomPreview) else {
         panic!("expected widget preview")

@@ -187,6 +187,7 @@ pub struct SettingsLayout {
     pub(super) first_row: usize,
     pub(super) max_first_row: usize,
     end_row: usize,
+    partial_json_field: Option<Control>,
     scroll_offsets: Option<Vec<f32>>,
     last_report_row: Option<usize>,
 }
@@ -316,6 +317,7 @@ impl SettingsDialog {
                 self.widget_editor_page(),
                 Some(Control::CustomEditorDefinition | Control::CustomElements)
             )
+            || (editor_page == Some(Control::CustomAdvanced) && !self.custom.advanced)
             || show_appearance_preview
             || (self.is_preferences_page() && self.profile_preferences.agent_override.is_none())
         {
@@ -439,6 +441,8 @@ impl SettingsDialog {
         let stack_status_actions = self.is_status_page() && width / unit < 560.;
         let stack_widget_source = widget_editor && width / unit < 520.;
         let stack_widget_template = widget_editor && modal.width / unit < 816.;
+        let stack_advanced_ids =
+            editor_page == Some(Control::CustomAdvanced) && modal.width / unit < 816.;
         let stack_appearance_fields = show_appearance_preview && modal.width / dpi <= 496.;
         let element_addition_columns = if width / unit < 350. {
             2
@@ -456,6 +460,7 @@ impl SettingsDialog {
             || stack_status_actions
             || stack_widget_source
             || stack_widget_template
+            || stack_advanced_ids
             || stack_appearance_fields
             || stack_element_additions
             || stack_element_view
@@ -484,6 +489,11 @@ impl SettingsDialog {
                             row.iter().map(|&control| vec![control]).collect()
                         }
                         [Control::CustomIcon, Control::CustomWidth] if stack_appearance_fields => {
+                            row.iter().map(|&control| vec![control]).collect()
+                        }
+                        [Control::CustomAdvancedField(super::AdvancedField::Id), _]
+                            if stack_advanced_ids =>
+                        {
                             row.iter().map(|&control| vec![control]).collect()
                         }
                         [first, second]
@@ -651,6 +661,17 @@ impl SettingsDialog {
                     live_widget_preview.as_ref().unwrap().bounds.height / unit + 8.
                 }
                 [Control::CustomDefinition] => available.min(DEFINITION_EDITOR_HEIGHT),
+                [Control::CustomOpenDefinition] => ROW_CONTROL_SLOT,
+                [Control::CustomAdvancedField(field), ..] if !field.is_json() => FIELD_HEIGHT + 6.,
+                [Control::CustomAdvancedField(field)] if field.is_json() => {
+                    use super::AdvancedField::{Actions, Sources};
+                    let height = if matches!(field, Sources | Actions) {
+                        114.
+                    } else {
+                        94.
+                    };
+                    available.min(height)
+                }
                 [control] if control.element_base() == Control::CustomElementPosition => 26.,
                 [argument @ Control::Argument(_), Control::DropArgument(_)] => {
                     self.argument_height(*argument, available - argument_gap - caption_height)
@@ -667,7 +688,11 @@ impl SettingsDialog {
                 _ => ROW,
             };
             // The final field needs its control slot, but no gap for a following row.
-            let trailing_gap = if appearance_choice {
+            let trailing_gap = if row.first().is_some_and(
+                |control| matches!(control, Control::CustomAdvancedField(field) if field.is_json()),
+            ) {
+                argument_gap
+            } else if appearance_choice {
                 APPEARANCE_CHOICE_GAP
             } else if widget_editor
                 && extent == ROW
@@ -727,10 +752,23 @@ impl SettingsDialog {
                 .min(row);
             first_row = first_row.clamp(earliest, row).min(max_first_row);
         }
-        let end_row = body_rows
+        let mut end_row = body_rows
             .partition_point(|row| row.visible_end <= offsets[first_row] + available)
             .max(first_row + 1)
             .min(body_rows.len());
+        // Show the next JSON section when there is room for its caption and first line.
+        // Focusing that section still scrolls the complete field into view.
+        let partial_json_field = body_rows.get(end_row).and_then(|row| match row.controls {
+            [control @ Control::CustomAdvancedField(field)]
+                if field.is_json() && offsets[end_row] - offsets[first_row] + 52. <= available =>
+            {
+                Some(*control)
+            }
+            _ => None,
+        });
+        if partial_json_field.is_some() {
+            end_row += 1;
+        }
 
         let mut controls = Vec::new();
         if self.has_header_close() {
@@ -866,12 +904,12 @@ impl SettingsDialog {
                     *remove,
                     Rect::new(content_left + row_width - size, y, size, size),
                 ));
-            } else if let [Control::CustomDefinition] = row {
-                let height = (offsets[index + 1] - offsets[index] - argument_gap) * unit;
-                controls.push((
-                    Control::CustomDefinition,
-                    Rect::new(content_left, y, row_width, height),
-                ));
+            } else if let [control] = row
+                && control.is_widget_json_field()
+            {
+                let height = ((offsets[index + 1] - offsets[index] - argument_gap) * unit)
+                    .min(footer_top - y);
+                controls.push((*control, Rect::new(content_left, y, row_width, height)));
             } else if row == [Control::CustomDetail(0)]
                 && let Some(preview) = &mut live_widget_preview
             {
@@ -884,6 +922,8 @@ impl SettingsDialog {
                     [Control::RetryPresetLaunch | Control::ServiceWidget | Control::RunnerWidget]
                 ) {
                     row_width.min(192. * unit)
+                } else if row == [Control::CustomOpenDefinition] {
+                    row_width.min(166. * unit)
                 } else {
                     row_width
                 };
@@ -1008,6 +1048,7 @@ impl SettingsDialog {
             first_row,
             max_first_row,
             end_row,
+            partial_json_field,
             scroll_offsets: scrollbar.map(|_| offsets),
             last_report_row: body_rows
                 .iter()
@@ -1167,20 +1208,36 @@ impl SettingsDialog {
             first_row,
             max_first_row,
             end_row: (first_row + visible).min(rows.len()),
+            partial_json_field: None,
             scroll_offsets: None,
             last_report_row: None,
         }
     }
 
     pub fn scroll_at(&mut self, steps: isize, w: f32, h: f32, dpi: f32) {
+        self.scroll_at_with_pointer(steps, w, h, dpi, None);
+    }
+
+    pub fn scroll_at_with_pointer(
+        &mut self,
+        steps: isize,
+        w: f32,
+        h: f32,
+        dpi: f32,
+        pointer: Option<(f32, f32)>,
+    ) {
         let modal = self.modal_rect(w, h, dpi);
         let layout = self.layout(modal, dpi);
-        if let Some((_, rect)) = layout
-            .controls
-            .iter()
-            .find(|(control, _)| *control == Control::CustomDefinition)
+        if let Some((control, rect)) = layout.controls.iter().find(|(control, rect)| {
+            *control == Control::CustomDefinition
+                || (control.is_widget_json_field()
+                    && pointer.is_some_and(|(x, y)| rect.contains(x, y)))
+        }) && (self.scroll_json_field(
+            *control,
+            steps.saturating_neg(),
+            rect.height / layout.unit,
+        ) || *control == Control::CustomDefinition)
         {
-            self.scroll_definition(steps.saturating_neg(), rect.height / layout.unit);
             return;
         }
         let first_row = layout
@@ -1261,8 +1318,10 @@ impl SettingsDialog {
         } else {
             self.page_control()
         };
-        let visible = self.layout(layout.modal, dpi).controls;
+        let viewport = self.layout(layout.modal, dpi);
+        let visible = viewport.controls;
         if self.enabled(previous_focus)
+            && viewport.partial_json_field != Some(previous_focus)
             && visible
                 .iter()
                 .any(|(control, _)| *control == previous_focus)

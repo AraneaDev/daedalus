@@ -496,7 +496,7 @@ impl TextRenderer {
             }
 
             if let Some(caption) = c.field_label() {
-                if c == Control::CustomDefinition {
+                if c.is_widget_json_field() {
                     let caption_height = crate::settings::DEFINITION_CAPTION_HEIGHT * scale;
                     line(
                         self,
@@ -550,6 +550,10 @@ impl TextRenderer {
                         crate::settings::Control::CustomRoot => {
                             caption.chars().count() as f32 * 8.0 + 24.0
                         }
+                        Control::CustomAdvancedField(
+                            crate::settings::AdvancedField::PrimaryAction,
+                        ) => 136.,
+                        Control::CustomAdvancedField(_) => 84.,
                         _ => 160.0,
                     };
                     let fraction = if editor_page == Some(Control::CustomEditorDefinition) {
@@ -908,6 +912,7 @@ impl TextRenderer {
                     Some(WorkbenchIcon::Sharing)
                 }
                 Control::CustomEdit | Control::EditLibraryTemplate => Some(WorkbenchIcon::Edit),
+                Control::CustomOpenDefinition => Some(WorkbenchIcon::Output),
                 Control::UseTemplate | Control::NewLibraryTemplate => Some(WorkbenchIcon::Add),
                 Control::CustomInspect => Some(WorkbenchIcon::Output),
                 Control::CustomDuplicate => Some(WorkbenchIcon::Copy),

@@ -1287,11 +1287,12 @@ impl DaedalusApp {
                 if steps != 0
                     && let Some(metrics) = metrics
                 {
-                    self.state.settings.scroll_at(
+                    self.state.settings.scroll_at_with_pointer(
                         steps,
                         metrics.size.width as f32,
                         metrics.size.height as f32,
                         scale,
+                        Some(self.pointer.position),
                     );
                     self.request_redraw();
                 }

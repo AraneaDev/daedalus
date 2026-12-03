@@ -1856,6 +1856,9 @@ on("widget-form", "submit", (event) => {
     let saved;
     if (previous.kind === "template") {
       const { connection } = previous;
+      if (!previous.existing && connection.library.templates.some(({ id }) => id === item.id)) {
+        throw new Error("A template with that ID already exists.");
+      }
       const templates = [...connection.library.templates.filter(({ id }) => id !== item.id), item];
       const { library, conflict, committed } = await updateLibrary(connection, previous.revision, templates);
       if (!isCurrent()) return;
@@ -1865,6 +1868,9 @@ on("widget-form", "submit", (event) => {
       }
       saved = committed;
     } else {
+      if (!previous.existing && previous.document.widgets.some(({ id }) => id === item.id)) {
+        throw new Error("A widget with that ID already exists.");
+      }
       const widget = { ...item, pinned: byId("widget-pinned").checked };
       const result = await saveWidgetDraft(previous, widget);
       if (result.WorkbenchConflict) {

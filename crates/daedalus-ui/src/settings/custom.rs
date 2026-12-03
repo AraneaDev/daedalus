@@ -219,6 +219,24 @@ impl SettingsDialog {
                     && !self.template_save_pending()
             }
             CustomBack if self.template_edit.is_some() => !self.template_save_pending(),
+            CustomDefinition | CustomDiscardDefinition | CustomApplyDefinition => {
+                self.custom.advanced
+            }
+            CustomAdvancedField(super::AdvancedField::Id) => {
+                !self.custom.advanced
+                    && !self.template_save_pending()
+                    && self.custom.draft.as_ref().is_some_and(|draft| {
+                        draft.advanced_fields.is_some() && draft.widget_id_editable()
+                    })
+            }
+            CustomAdvancedField(_) | CustomOpenDefinition => {
+                !self.custom.advanced
+                    && self
+                        .custom
+                        .draft
+                        .as_ref()
+                        .is_some_and(|draft| draft.advanced_fields.is_some())
+            }
             CustomSave => !self.custom.is_saving_widget() && !self.custom.widget_draft_conflicted(),
             CustomReloadDefinition => self.custom.widget_draft_conflicted(),
             SelectWidget(index) => self
@@ -296,11 +314,20 @@ impl SettingsDialog {
         if !self.is_custom_page() || !self.custom.widget_draft_conflicted() {
             return None;
         }
-        Some(if self.custom.saved_widget_for_draft().is_some() {
-            "Widget changed. Loading replaces this draft."
-        } else {
-            "Widget deleted. You can keep this as a new draft."
-        })
+        Some(
+            if self
+                .custom
+                .draft
+                .as_ref()
+                .is_some_and(|draft| !draft.existing)
+            {
+                "Workspace changed. You can keep this as a new draft."
+            } else if self.custom.saved_widget_for_draft().is_some() {
+                "Widget changed. Loading replaces this draft."
+            } else {
+                "Widget deleted. You can keep this as a new draft."
+            },
+        )
     }
 
     pub(super) fn custom_value(&self, control: Control) -> Option<&str> {
@@ -315,6 +342,7 @@ impl SettingsDialog {
         }
         let draft = self.custom.draft.as_ref()?;
         Some(match control {
+            CustomAdvancedField(field) => draft.advanced_fields.as_ref()?.value(field),
             CustomName => &draft.widget.name,
             CustomExecutable => &draft.executable,
             CustomArguments => &draft.arguments,
@@ -346,6 +374,9 @@ impl SettingsDialog {
             return self.element_field();
         }
         let draft = self.custom.draft.as_mut()?;
+        if let CustomAdvancedField(field) = self.focus {
+            return Some(draft.advanced_fields.as_mut()?.value_mut(field));
+        }
         if matches!(
             self.focus,
             CustomExecutable | CustomArguments | CustomInterval | CustomPublish
@@ -621,9 +652,21 @@ impl SettingsDialog {
                 editor.clear_import_review();
                 self.focus = CustomNew;
             }
-            CustomName | CustomExecutable | CustomArguments | CustomInterval | CustomPublish
-            | CustomSummary | CustomDetails | CustomUrl | CustomAccent | CustomWidth
-            | CustomIcon | CustomPath | CustomRoot | CustomDefinition => self.select_all = true,
+            CustomName
+            | CustomExecutable
+            | CustomArguments
+            | CustomInterval
+            | CustomPublish
+            | CustomSummary
+            | CustomDetails
+            | CustomUrl
+            | CustomAccent
+            | CustomWidth
+            | CustomIcon
+            | CustomPath
+            | CustomRoot
+            | CustomDefinition
+            | CustomAdvancedField(_) => self.select_all = true,
             CustomPin => {
                 if let Some(draft) = &mut editor.draft {
                     draft.widget.pinned = !draft.widget.pinned;
@@ -660,6 +703,7 @@ impl SettingsDialog {
             | ChooseWidgetTemplate(_)
             | LoadWidgetTemplate
             | CustomAdvanced
+            | CustomOpenDefinition
             | CustomDiscardDefinition
             | CustomApplyDefinition
             | CustomReloadDefinition

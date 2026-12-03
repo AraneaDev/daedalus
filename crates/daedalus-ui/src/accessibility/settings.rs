@@ -276,7 +276,11 @@ pub(super) fn fields(
                         nodes,
                     )
                 } else {
-                    named(Role::TextInput, label)
+                    let mut field = named(Role::TextInput, label);
+                    if let Some(value) = settings.value(control) {
+                        field.set_value(value);
+                    }
+                    field
                 };
                 if let Some(placeholder) = control.field_placeholder() {
                     field.set_placeholder(placeholder);
@@ -644,6 +648,7 @@ mod tests {
         state.settings.open_custom_page();
         click(&mut state, Control::CustomNew);
         click(&mut state, Control::CustomAdvanced);
+        click(&mut state, Control::CustomOpenDefinition);
         set(
             &mut state,
             Control::CustomDefinition,

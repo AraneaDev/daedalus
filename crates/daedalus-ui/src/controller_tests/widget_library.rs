@@ -474,6 +474,7 @@ fn widget_save_acknowledgement_keeps_later_edits_and_rebases_the_draft() {
                 .set_value(Control::CustomName, "Newer name");
         } else {
             activate(&mut w, Control::CustomAdvanced);
+            activate(&mut w, Control::CustomOpenDefinition);
             w.app
                 .state
                 .settings

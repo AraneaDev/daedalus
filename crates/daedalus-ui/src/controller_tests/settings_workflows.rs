@@ -1212,6 +1212,7 @@ fn advanced_definition_validation_keeps_focus_and_preserves_edited_actions() {
         Control::CustomWidgetsPage,
         Control::CustomNew,
         Control::CustomAdvanced,
+        Control::CustomOpenDefinition,
     ] {
         apply_control(&mut w, control);
     }
@@ -1248,7 +1249,8 @@ fn advanced_definition_validation_keeps_focus_and_preserves_edited_actions() {
     );
     apply_control(&mut w, Control::CustomApplyDefinition);
     assert!(!w.app.state.settings.custom.advanced);
-    assert_eq!(w.app.state.settings.focus, Control::CustomName);
+    assert_eq!(w.app.state.settings.focus, Control::CustomOpenDefinition);
+    apply_control(&mut w, Control::CustomEditorDefinition);
     w.app
         .state
         .settings

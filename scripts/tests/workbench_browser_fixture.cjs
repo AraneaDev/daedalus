@@ -6048,7 +6048,10 @@ test("Save as template retries against the current library after reconnect", asy
 });
 
 test("widget Advanced applies or discards complete JSON without losing the existing fields", async (t) => {
-  const { page, calls } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme: "dark" }),
+  const { page, calls } = await start(t, userWorkspace, (page, state) => {
+    state.settings.document.widgets = [{ id: "saved-health", name: "Saved health", pinned: false }];
+    return page.emulateMedia({ colorScheme: "dark" });
+  },
     { ignoreDefaultArgs: ["--hide-scrollbars"] });
   await page.setViewportSize({ width: 320, height: 640 });
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
@@ -6061,6 +6064,16 @@ test("widget Advanced applies or discards complete JSON without losing the exist
   await editor.getByLabel("Pin to workspace").check();
   await editor.getByRole("button", { name: "Advanced", exact: true }).press("Enter");
   await editor.getByLabel("Widget ID").fill("advanced-health");
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  const sourceEditor = editor.getByLabel("Sources (JSON)", { exact: true });
+  assert.equal((await sourceEditor.boundingBox()).height, 82);
+  if (capture) {
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: join(capture, "browser-advanced-compact.png") });
+    await page.setViewportSize({ width: 900, height: 720 });
+    await page.screenshot({ path: join(capture, "browser-advanced-wide.png") });
+    await page.setViewportSize({ width: 320, height: 640 });
+  }
   const openJson = editor.getByRole("button", { name: "Edit full definition", exact: true });
   await openJson.press("Enter");
   const json = editor.getByRole("textbox", { name: "Widget definition (JSON)", exact: true });
@@ -6072,7 +6085,6 @@ test("widget Advanced applies or discards complete JSON without losing the exist
   assert.equal((await apply.boundingBox()).height, 29);
   const [applyBounds, discardBounds] = await Promise.all([apply.boundingBox(), discard.boundingBox()]);
   assert(Math.abs(applyBounds.y - discardBounds.y) <= 1);
-  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   if (capture) {
     await page.mouse.move(0, 0);
     await page.screenshot({ path: join(capture, "browser-json-compact.png") });
@@ -6122,6 +6134,11 @@ test("widget Advanced applies or discards complete JSON without losing the exist
   await json.fill(JSON.stringify(changed).replace('"REPLACE_MAX"', "9007199254740993"));
   await apply.press("Enter");
   assert.equal(await editor.getByLabel("Widget ID").inputValue(), "advanced-health");
+  await editor.getByLabel("Widget ID").fill("saved-health");
+  await save.press("Enter");
+  await editor.getByRole("status").getByText("A widget with that ID already exists.").waitFor();
+  assert(!calls.some(({ request }) => ["widget.create", "widget.update"].includes(request.action)));
+  await editor.getByLabel("Widget ID").fill("advanced-health");
   await editor.getByRole("button", { name: "Elements", exact: true }).press("Enter");
   assert.equal(await editor.getByLabel("Maximum").inputValue(), "9007199254740993");
   await editor.getByLabel("Maximum").fill("75");

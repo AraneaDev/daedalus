@@ -1,6 +1,6 @@
 use super::{Control, SettingsAction, SettingsDialog};
-use crate::settings::{ElementCardControl, WidgetElementKind, WidgetOutputChoice};
-use crate::widget_editor::AppearanceInputError;
+use crate::settings::{AdvancedField, ElementCardControl, WidgetElementKind, WidgetOutputChoice};
+use crate::widget_editor::{AdvancedFields, AppearanceInputError};
 use Control::*;
 use daedalus_proto::workbench::{
     WidgetDensity, WidgetStatusPresentation, WidgetStyle, WidgetSurface, WidgetTemplate,
@@ -39,6 +39,24 @@ impl SettingsDialog {
                     CustomSave,
                 ],
             ];
+        }
+        if self
+            .custom
+            .draft
+            .as_ref()
+            .is_some_and(|draft| draft.advanced_fields.is_some())
+        {
+            let mut rows = vec![
+                pages,
+                vec![CustomOpenDefinition],
+                vec![
+                    CustomAdvancedField(AdvancedField::Id),
+                    CustomAdvancedField(AdvancedField::PrimaryAction),
+                ],
+            ];
+            rows.extend(AdvancedField::JSON_ARRAYS.map(|field| vec![CustomAdvancedField(field)]));
+            rows.push(vec![CustomBack, CustomPreview, CustomSave]);
+            return rows;
         }
         if self
             .custom
@@ -116,7 +134,12 @@ impl SettingsDialog {
         if self.guard_definition_exit() {
             return SettingsAction::None;
         }
+        if let Err(message) = self.commit_widget_advanced_fields() {
+            self.error = Some(message);
+            return SettingsAction::None;
+        }
         let draft = self.custom.draft.as_mut().expect("visible widget editor");
+        draft.advanced_fields = None;
         self.custom.advanced = false;
         draft.editing_appearance = control == CustomAppearance;
         draft.set_elements_active(control == CustomElements);
@@ -230,6 +253,7 @@ impl SettingsDialog {
                 draft?.available_actions().into_iter().nth(index)?.label
             }
             CustomAdvanced => "Advanced".into(),
+            CustomOpenDefinition => "Edit full definition".into(),
             CustomDiscardDefinition => "Discard JSON edits".into(),
             CustomApplyDefinition => "Apply definition to draft".into(),
             CustomReloadDefinition if self.template_edit.is_some() => {
@@ -276,6 +300,9 @@ impl SettingsDialog {
         id: WorkspaceId,
         control: Control,
     ) -> Result<Option<ClientMessage>, String> {
+        if matches!(control, CustomOpenDefinition | CustomPreview | CustomSave) {
+            self.commit_widget_advanced_fields()?;
+        }
         let editor = &mut self.custom;
         if (matches!(control, CustomSave | CustomSaveTemplate | CustomPreview)
             || (control == CustomAdvanced && !editor.advanced))
@@ -286,6 +313,8 @@ impl SettingsDialog {
                     AppearanceInputError::Accent => CustomAccent,
                     AppearanceInputError::Width => CustomWidth,
                 };
+                editor.advanced = false;
+                draft.advanced_fields = None;
                 draft.editing_appearance = true;
                 draft.set_elements_active(false);
                 self.focus = field;
@@ -304,6 +333,8 @@ impl SettingsDialog {
                     })
             {
                 let field = ElementCard(index, ElementCardControl::Maximum);
+                editor.advanced = false;
+                draft.advanced_fields = None;
                 draft.editing_element = Some(index);
                 draft.editing_appearance = false;
                 self.focus = field;
@@ -403,46 +434,60 @@ impl SettingsDialog {
             CustomAdvanced => {
                 if let Some(draft) = &mut editor.draft {
                     let definition = draft.build_definition()?;
+                    draft.advanced_fields = Some(
+                        AdvancedFields::new(&draft.widget.id, &definition)
+                            .map_err(|error| error.to_string())?,
+                    );
+                    draft.replace_definition(definition);
+                    self.focus = CustomOpenDefinition;
+                }
+            }
+            CustomOpenDefinition => {
+                if let Some(draft) = &editor.draft {
+                    let definition = draft.build_definition()?;
                     editor.definition_json = serde_json::to_string_pretty(&definition)
                         .map_err(|error| error.to_string())?;
                     editor
                         .definition_json_baseline
                         .clone_from(&editor.definition_json);
-                    draft.editing_appearance = false;
-                    draft.set_elements_active(false);
                     editor.advanced = true;
                     self.focus = CustomDefinition;
                     self.from_end = editor.definition_json.len();
-                    self.definition_scroll_line = None;
+                    self.json_scroll_line = None;
                 }
             }
             CustomDiscardDefinition => {
                 editor.advanced = false;
-                self.focus = CustomEditorDefinition;
+                self.focus = CustomOpenDefinition;
             }
             CustomApplyDefinition => {
                 let definition =
                     serde_json::from_str(&editor.definition_json).map_err(|error| {
                         self.focus = CustomDefinition;
                         self.invalid_field = Some(CustomDefinition);
-                        self.definition_scroll_line = None;
+                        self.json_scroll_line = None;
                         error.to_string()
                     })?;
                 if let Some(draft) = editor.draft.as_mut() {
+                    draft.advanced_fields = Some(
+                        AdvancedFields::new(&draft.widget.id, &definition)
+                            .map_err(|error| error.to_string())?,
+                    );
                     draft.replace_definition(definition);
                 }
                 editor.advanced = false;
-                self.focus = CustomName;
+                self.focus = CustomOpenDefinition;
             }
             CustomReloadDefinition => {
                 if let Some(loaded) = editor.reload_widget_draft() {
                     if loaded {
-                        self.definition_scroll_line = None;
+                        self.json_scroll_line = None;
                         self.focus = CustomName;
                         self.select_all = true;
                     } else {
                         self.focus = match self.widget_editor_page() {
-                            Some(CustomAdvanced) => CustomDefinition,
+                            Some(CustomAdvanced) if self.custom.advanced => CustomDefinition,
+                            Some(CustomAdvanced) => CustomOpenDefinition,
                             Some(CustomElements) => CustomElements,
                             Some(CustomAppearance) => CustomAppearance,
                             _ => CustomName,
@@ -495,5 +540,19 @@ impl SettingsDialog {
             _ => {}
         }
         Ok(None)
+    }
+
+    fn commit_widget_advanced_fields(&mut self) -> Result<(), String> {
+        let Some(draft) = &mut self.custom.draft else {
+            return Ok(());
+        };
+        draft.commit_advanced_fields().map_err(|(field, message)| {
+            let control = CustomAdvancedField(field);
+            self.focus = control;
+            self.select_all = true;
+            self.from_end = 0;
+            self.invalid_field = Some(control);
+            message
+        })
     }
 }
