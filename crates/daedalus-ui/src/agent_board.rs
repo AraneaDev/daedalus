@@ -657,9 +657,10 @@ fn task_rows(panel: &AgentBoard, board: &Board, wide: bool) -> Rows {
     let mut rows = Vec::new();
     if !board.participants.is_empty() {
         let current = panel.filter.as_deref().unwrap_or("All participants");
-        rows.push(vec![button(
+        rows.push(vec![control(
             format!("Participant filter · {current}"),
             Action::TaskFilter,
+            Appearance::Input,
         )]);
         if panel.task_filter_open {
             for name in std::iter::once(None)

@@ -714,7 +714,7 @@ pub(super) fn editor_rows(state: &AppState, editor: &Editor, width: usize) -> (V
                     list.action(
                         &format!("Lead · {lead}"),
                         PlanAction::GoalLeadPicker(editor.session),
-                        Appearance::Button,
+                        Appearance::Input,
                     );
                     if editor.plan_lead_open {
                         for member in online() {

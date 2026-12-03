@@ -2603,6 +2603,14 @@ body:has(#agent-board:not([hidden])) > .layout > main {
 #agent-board #board-task-filter {
   width: 100%; padding-inline-start: 50%; border-radius: 6px; background-color: var(--header);
 }
+@media (forced-colors: none) {
+  #agent-board #board-task-filter { background-image: none; }
+  .board-task-filter::after {
+    content: ""; position: absolute; inset-block: 0; inset-inline-end: 9px;
+    width: 14px; height: 14px; margin-block: auto; pointer-events: none;
+    background: var(--muted); mask: url("/workbench-icons/chevron-down.svg") center / contain no-repeat;
+  }
+}
 #board-tasks > :is(#board-new-goal-status, #board-claim-controls):empty { display: none; }
 #board-attention h2, #board-task-list h3 { padding-inline: 9px; margin: 0; }
 #board-attention-list { gap: 4px; margin-block: 4px; }
@@ -2755,6 +2763,7 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   margin: 0; border: 0; padding: 0; min-inline-size: 0;
 }
 #board-operation[data-goal-draft] legend { padding: 0 0 4px; }
+#board-operation[data-goal-draft] #plan-goal { min-block-size: var(--field-min-height); }
 #board-operation[data-goal-draft] #board-operation-submit { min-inline-size: 112px; }
 @media (max-width: 859px) {
   :is(html, main):has(#board-operation[data-goal-draft]:not([hidden])) {
@@ -2787,10 +2796,11 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   #board-operation[data-goal-draft] :is(label[for="plan-goal"], #plan-goal) { grid-area: 1 / 1; }
   #board-operation[data-goal-draft] :is(label[for="plan-lead"], #plan-lead) { grid-area: 2 / 1; }
   #board-operation[data-goal-draft] :is(label[for="plan-goal"], label[for="plan-lead"]) {
-    z-index: 1; align-self: start; justify-self: start; margin: 0; padding: 5px 9px;
+    z-index: 1; display: flex; align-items: center; align-self: stretch;
+    justify-self: start; margin: 0; padding-inline: 9px;
   }
   #agent-board #board-operation[data-goal-draft] :is(#plan-goal, #plan-lead) {
-    min-height: 29px; padding: 4px 28px 4px 47%; background-color: var(--header);
+    padding: 4px 28px 4px 47%; background-color: var(--header);
     border-radius: 6px;
   }
   #board-operation[data-goal-draft] .board-operation-footer {

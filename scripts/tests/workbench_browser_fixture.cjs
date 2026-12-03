@@ -11146,7 +11146,17 @@ test("Agent Board lists participants and removes them after rejection or cancell
     filter.boundingBox(), board.locator(".board-task-filter label").boundingBox(),
   ]);
   assert(filterRect.width <= 316 && filterRect.width >= 250);
+  assert.equal(filterRect.height, 34);
   assert(captionRect.x > filterRect.x && captionRect.x + captionRect.width < filterRect.x + filterRect.width / 2);
+  const indicator = () => filter.evaluate((node) => {
+    const icon = getComputedStyle(node.parentElement, "::after");
+    return [icon.height, icon.maskImage.includes("/workbench-icons/chevron-down.svg"), icon.pointerEvents];
+  });
+  assert.deepEqual(await indicator(), ["14px", true, "none"]);
+  await page.emulateMedia({ forcedColors: "active" });
+  assert.equal(await filter.evaluate((node) => getComputedStyle(node).appearance), "auto");
+  assert(!(await indicator())[1]);
+  await page.emulateMedia({ forcedColors: "none" });
   assert.equal(await filter.inputValue(), "worker");
   assert(await filter.evaluate((node) => node === document.activeElement));
   const leadTask = board.getByRole("button", { name: "Lead review", exact: true });
@@ -11168,6 +11178,13 @@ test("Agent Board lists participants and removes them after rejection or cancell
     await board.screenshot({ path: join(capture, "browser-agent-board-task-filter.png") });
     await page.emulateMedia({ colorScheme: null });
   }
+  await page.setViewportSize({ width: 320, height: 800 });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  assert.equal((await filter.boundingBox()).height, 44);
+  assert.deepEqual(await indicator(), ["14px", true, "none"]);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await cdp.detach();
   await page.setViewportSize({ width: 375, height: 800 });
   await filter.selectOption("worker");
   await board.getByRole("button", { name: "Review notes", exact: true }).click();
@@ -11582,6 +11599,13 @@ test("Agent Board goal drafts show the selection while editing in place", async 
   const goalLabel = await draft.locator('label[for="plan-goal"]').boundingBox();
   const goalField = await goal.boundingBox();
   assert.equal(goalLabel.y, goalField.y, "Goal caption and input should share a row");
+  const lead = draft.getByLabel("Lead", { exact: true });
+  assert.deepEqual([goalField.height, (await lead.boundingBox()).height], [34, 34]);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  assert.deepEqual([(await goal.boundingBox()).height, (await lead.boundingBox()).height], [44, 44]);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await cdp.detach();
   await goal.fill("Review the platform build");
   await goal.press("Home");
   for (let i = 0; i < 6; i++) await goal.press("Shift+ArrowRight");

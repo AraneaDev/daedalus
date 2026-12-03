@@ -448,7 +448,8 @@ impl TextRenderer {
                     .label
                     .split_once(" · ")
                     .unwrap_or(("Lead", &item.label));
-                self.board_field_text(spec, "Lead", value, 0., theme);
+                let trailing = self.board_picker_indicator(rect, padding, false, fg);
+                self.board_field_text(spec, "Lead", value, trailing, theme);
             }
             Some(
                 Action::TaskFilter
@@ -473,41 +474,20 @@ impl TextRenderer {
                         ),
                         _ => ("Participant filter", state.agent_board.task_filter_open),
                     };
-                let icon = if expanded {
-                    WorkbenchIcon::ChevronUp
-                } else {
-                    WorkbenchIcon::ChevronDown
-                };
-                let size = (14. * s).min(rect.height);
-                self.workspace_glyph(
-                    icon,
-                    rect.right() - padding - size,
-                    rect.y + (rect.height - size) / 2.,
-                    size,
-                    theme.text_muted,
-                );
+                let trailing =
+                    self.board_picker_indicator(rect, padding, expanded, theme.text_muted);
                 let (_, value) = item
                     .label
                     .split_once(" · ")
                     .unwrap_or((caption, &item.label));
-                self.board_field_text(spec, caption, value, size + padding, theme);
+                self.board_field_text(spec, caption, value, trailing, theme);
             }
             Some(Action::WorkspacePicker) => {
-                let icon = if state.agent_board.workspace_picker_return.is_some() {
-                    WorkbenchIcon::ChevronUp
-                } else {
-                    WorkbenchIcon::ChevronDown
-                };
-                let size = (14. * s).min(rect.height);
-                self.workspace_glyph(
-                    icon,
-                    rect.right() - padding - size,
-                    rect.y + (rect.height - size) / 2.,
-                    size,
-                    theme.text_muted,
-                );
+                let expanded = state.agent_board.workspace_picker_return.is_some();
+                let trailing =
+                    self.board_picker_indicator(rect, padding, expanded, theme.text_muted);
                 self.push_chrome_line(ChromeLineSpec {
-                    max_w: (spec.max_w - size - padding).max(1.),
+                    max_w: (spec.max_w - trailing).max(1.),
                     ..spec
                 });
             }
@@ -615,6 +595,29 @@ impl TextRenderer {
             return;
         }
         self.chrome_items.push(item);
+    }
+
+    fn board_picker_indicator(
+        &mut self,
+        rect: super::Rect,
+        padding: f32,
+        expanded: bool,
+        color: crate::theme::Rgba,
+    ) -> f32 {
+        let icon = if expanded {
+            WorkbenchIcon::ChevronUp
+        } else {
+            WorkbenchIcon::ChevronDown
+        };
+        let size = (14. * self.scale_factor).min(rect.height);
+        self.workspace_glyph(
+            icon,
+            rect.right() - padding - size,
+            rect.y + (rect.height - size) / 2.,
+            size,
+            color,
+        );
+        size + padding
     }
 
     fn board_field_text(

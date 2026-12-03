@@ -3620,11 +3620,13 @@ fn task_filter_keeps_the_roster_collapsed_and_supports_keyboard_selection() {
     };
     let items = |w: &Workbench| w.app.layout_for(metrics).agent_board.unwrap().items;
     let collapsed = items(&w);
-    assert!(
-        collapsed
-            .iter()
-            .any(|item| item.label == "Participant filter · All participants")
-    );
+    let filter = collapsed
+        .iter()
+        .find(|item| item.action == Some(Action::TaskFilter))
+        .unwrap();
+    assert_eq!(filter.label, "Participant filter · All participants");
+    assert_eq!(filter.rect.height, 34.);
+    assert_eq!(filter.rect.width, 316.);
     assert!(
         !collapsed
             .iter()

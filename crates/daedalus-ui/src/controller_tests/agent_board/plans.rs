@@ -442,7 +442,16 @@ fn reconnect_discards_retired_reads_and_preserves_new_goal_choices() {
     click(&mut w, Action::Plan(PlanAction::NewGoal));
     let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
     w.app.commit_text("Verify reconnect".into());
-    click(&mut w, Action::Plan(PlanAction::GoalLeadPicker(session)));
+    let lead_picker = Action::Plan(PlanAction::GoalLeadPicker(session));
+    let field_height = rendered_board(&w)
+        .items
+        .iter()
+        .find(|item| item.action == Some(lead_picker.clone()))
+        .unwrap()
+        .rect
+        .height;
+    assert_eq!(field_height, 34.);
+    click(&mut w, lead_picker);
     click(
         &mut w,
         Action::Plan(PlanAction::SelectLead(session, "reviewer".into())),
