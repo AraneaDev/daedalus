@@ -449,11 +449,13 @@ impl TextRenderer {
                     ) => Some(WorkbenchIcon::Activity),
                 }
             } else {
-                session_action.map(session_action_icon).or(Some(if palette {
-                    WorkbenchIcon::Launch
-                } else {
-                    WorkbenchIcon::Add
-                }))
+                session_action.map(session_action_icon).or(Some(
+                    if palette || state.picker.replace_only {
+                        WorkbenchIcon::Launch
+                    } else {
+                        WorkbenchIcon::Add
+                    },
+                ))
             };
             let ink = if terminal_action == Some(TerminalMenuAction::Close) {
                 theme.status_err
@@ -1087,6 +1089,7 @@ mod picker_tests {
             let unit = layout.unit;
             for kind in [
                 PickerKind::Preset,
+                PickerKind::ReplacePreset,
                 PickerKind::Action,
                 PickerKind::Sessions,
                 PickerKind::TerminalActions,

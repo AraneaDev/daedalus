@@ -1280,6 +1280,7 @@ impl SettingsDialog {
             || self.is_assignments_page()
             || self.is_widget_chooser()
             || template_list
+            || (self.is_preferences_page() && matches!(key, PageUp | PageDown | Home | End))
             || custom_readings;
         if !scrollable {
             return false;

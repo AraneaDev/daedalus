@@ -1751,6 +1751,36 @@ mod tests {
     use daedalus_proto::PaneRole;
 
     #[test]
+    fn compact_preferences_scroll_from_the_close_button() {
+        let mut dialog = SettingsDialog::default();
+        dialog.begin_local_preferences();
+        dialog.set_focus(CloseSettings);
+        assert_eq!(dialog.focus, CloseSettings);
+        let (width, height, dpi) = (400., 330., 1.);
+        let modal = dialog.modal_rect(width, height, dpi);
+        let top = dialog.layout(modal, dpi);
+        let initial_thumb = top
+            .scrollbar
+            .expect("Preferences scroll in a short window")
+            .1;
+
+        assert!(dialog.scroll_output_key(&Key::Named(NamedKey::PageDown), width, height, dpi));
+        let page = dialog.layout(modal, dpi);
+        assert!(page.scrollbar.unwrap().1.y > initial_thumb.y);
+        assert!(dialog.scroll_output_key(&Key::Named(NamedKey::End), width, height, dpi));
+        let end = dialog.layout(modal, dpi);
+        assert_eq!(end.first_row, end.max_first_row);
+        assert!(dialog.scroll_output_key(&Key::Named(NamedKey::PageUp), width, height, dpi));
+        assert!(dialog.layout(modal, dpi).first_row < end.first_row);
+        assert!(dialog.scroll_output_key(&Key::Named(NamedKey::Home), width, height, dpi));
+        assert_eq!(dialog.layout(modal, dpi).scrollbar, top.scrollbar);
+        assert_eq!(dialog.focus, CloseSettings);
+
+        dialog.set_focus(PreferenceFont);
+        assert!(!dialog.scroll_output_key(&Key::Named(NamedKey::End), width, height, dpi));
+    }
+
+    #[test]
     fn widget_editor_reserves_footer_space_only_for_feedback() {
         use daedalus_proto::workbench::{WorkbenchState, WorkspaceDocument};
 

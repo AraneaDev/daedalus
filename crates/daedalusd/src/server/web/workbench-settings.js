@@ -1096,7 +1096,7 @@ function showWidgetEditorPage(page) {
     try { commitWidgetDefinitionEdits(); }
     catch (error) {
       byId("widget-editor-status").textContent = error.message;
-      focusInvalidWidgetJson(error);
+      focusInvalidWidgetField(error);
       return;
     }
   }
@@ -1402,11 +1402,13 @@ function editWidgetSource(previous) {
 }
 function editWidgetFields(input, previous) {
   const retained = [...previous];
-  return input.split(",").filter((entry) => entry.trim()).map((entry) => {
+  return input.value.split(",").filter((entry) => entry.trim()).map((entry) => {
     const separator = entry.indexOf(":");
     const source = separator < 0 ? "" : entry.slice(0, separator).trim();
     const field = entry.slice(separator + 1).trim();
-    if (!source || !field || field.startsWith('"')) throw new Error("Use comma-separated source:field selectors, or edit the fields in Advanced.");
+    if (!source || !field || field.startsWith('"')) {
+      throw new WidgetFieldError(input, "Use comma-separated source:field selectors.");
+    }
     const match = retained.findIndex((entry) => entry.source === source && entry.field === field);
     return match < 0 ? { source, field } : retained.splice(match, 1)[0];
   });
@@ -1424,7 +1426,7 @@ function widgetDefinitionFieldUpdates() {
   }
   for (const [name, id] of widgetFieldEditors) {
     if (widgetDefinitionEdits.has(name)) {
-      setJson(name, editWidgetFields(valueOf(id), readJsonArray("widget-" + name, name)));
+      setJson(name, editWidgetFields(byId(id), readJsonArray("widget-" + name, name)));
     }
   }
   if (widgetDefinitionEdits.has("click") || widgetDefinitionEdits.has("url")) {
@@ -1679,7 +1681,7 @@ function readProgressMaximum(value) {
   return maximum <= Number.MAX_SAFE_INTEGER ? Number(maximum) : maximum;
 }
 
-class WidgetJsonFieldError extends Error {
+class WidgetFieldError extends Error {
   constructor(field, message) {
     super(message);
     this.field = field;
@@ -1701,7 +1703,7 @@ function readJsonArray(id, label) {
     if (Array.isArray(value) &&
       value.every(argumentList ? (entry) => typeof entry === "string" : isWidgetJsonObject)) return value;
   } catch { /* Preserve the input for correction. */ }
-  throw new WidgetJsonFieldError(field, label + " must be a JSON array of " + (argumentList ? "strings." : "objects."));
+  throw new WidgetFieldError(field, label + " must be a JSON array of " + (argumentList ? "strings." : "objects."));
 }
 function clearWidgetFieldError(field) {
   field.removeAttribute("aria-invalid");
@@ -1723,8 +1725,8 @@ function showWidgetFieldError(field, message) {
   (field.closest(".widget-json-field") ?? field).scrollIntoView({ block: "nearest", inline: "nearest" });
   field.focus({ preventScroll: true });
 }
-function focusInvalidWidgetJson(error) {
-  if (error instanceof WidgetJsonFieldError && byId("widget-editor").open) {
+function focusInvalidWidgetField(error) {
+  if (error instanceof WidgetFieldError && byId("widget-editor").open) {
     showWidgetFieldError(error.field, error.message);
   }
 }
@@ -1762,7 +1764,7 @@ function editorDefinition() {
       },
     };
   } catch (error) {
-    focusInvalidWidgetJson(error);
+    focusInvalidWidgetField(error);
     throw error;
   }
 }

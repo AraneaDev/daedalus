@@ -4362,6 +4362,53 @@ test("a stale setup can adopt the current baseline and retry only failed assignm
   assert.deepEqual(errors, []);
 });
 
+test("short setup recovery keeps the draft editable and both recovery actions reachable", async (t) => {
+  for (const partial of [false, true]) {
+    const name = "Release verification and integration";
+    const root = "/fixture/projects/engineering/platform/release-verification/customer-integrations/payment-and-identity/packages/workbench-checks";
+    const setup = [
+      { id: "saved-agent", name: "Review", role: "agent", argv: ["cat"] },
+      { id: "saved-runner", name: "Unit tests", role: "runner", argv: ["cargo", "test"] },
+    ];
+    const { page, calls } = await start(t, { ...userWorkspace, name, root_dir: root, setup }, async (page, state) => {
+      state.launches = partial ? 1 : 0;
+      await page.route("**/api/v2/actions/workspace.recent", (route) => route.fulfill({ json: {
+        cursor: fixture.cursor, result: rpc("RecentProjects", [{ name, root_dir: root, last_used: 1800000000, has_setup: true }]),
+      } }));
+    }, { hasTouch: true });
+    await page.setViewportSize({ width: 320, height: 360 });
+    await page.getByRole("button", { name: "New workspace", exact: true }).tap();
+    const create = page.getByRole("dialog", { name: "New workspace", exact: true });
+    await create.getByRole("button", { name: name + " · Open saved setup", exact: true }).tap();
+    const review = page.getByRole("dialog", { name: "Review setup", exact: true });
+    const executable = review.getByRole("textbox", { name: "Coding agent executable", exact: true });
+    await executable.fill("edited-command");
+    if (partial) await review.locator("label.checkbox").filter({ hasText: "Start tests" }).tap();
+    await review.getByRole("button", { name: "Save and launch (open workspace)", exact: true }).tap();
+    const recovery = review.getByRole("button", { name: partial ? "Retry failed launches" : "Load current setup", exact: true });
+    await review.getByText(partial ? /Setup saved. Retry failed launches/ : /Setup changed since you reviewed/).waitFor();
+    await recovery.waitFor();
+    await executable.scrollIntoViewIfNeeded();
+    assert(await executable.evaluate((node) => {
+      const field = node.getBoundingClientRect();
+      const dialog = node.closest("dialog").getBoundingClientRect();
+      const draft = node.closest("#review-draft").getBoundingClientRect();
+      return field.height >= 44 && field.top >= Math.max(dialog.top, draft.top) - 1 &&
+        field.bottom <= Math.min(dialog.bottom, draft.bottom) + 1;
+    }), "the full input should be readable after scrolling back to the draft");
+    await executable.tap();
+    await executable.fill("keep-editing");
+    assert.equal(await executable.inputValue(), "keep-editing");
+    await recovery.tap();
+    if (partial) {
+      await review.waitFor({ state: "hidden" });
+      assert(calls.some(({ request }) => request.action === "setup.launch_reviewed"));
+    } else {
+      assert.equal(await executable.inputValue(), "edited-command");
+    }
+  }
+});
+
 for (const viewport of [{ width: 320, height: 262 }, { width: 340, height: 380 }, { width: 816, height: 493 }]) {
   test(`worktree inputs and actions fit a ${viewport.width}x${viewport.height} viewport`, async (t) => {
     const repository = `/fixture/${"very-long-repository-name/".repeat(10)}project`;
@@ -7173,6 +7220,39 @@ test("widget Advanced validation reveals the invalid field and keeps its text", 
   await save.press("Enter");
   await settings.getByText("Widget saved.", { exact: true }).waitFor();
   assert.deepEqual(calls.find(({ request }) => request.action === "widget.create").request.widget.definition.actions, []);
+});
+
+test("widget selector validation reveals the invalid Definition input from Appearance", async (t) => {
+  const { page, calls } = await start(t);
+  await page.setViewportSize({ width: 320, height: 560 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).press("Enter");
+  const settings = page.getByRole("dialog", { name: "Workspace settings", exact: true });
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).press("Enter");
+  await settings.getByRole("button", { name: "New widget", exact: true }).press("Enter");
+  const editor = page.getByRole("dialog", { name: "New widget", exact: true });
+  await editor.getByLabel("Widget name", { exact: true }).fill("Build health");
+  const definition = editor.getByRole("button", { name: "Definition", exact: true });
+  const appearance = editor.getByRole("button", { name: "Appearance", exact: true });
+  const advanced = editor.getByRole("button", { name: "Advanced", exact: true });
+  for (const [label, value] of [["Bar fields", "main:count"], ["Detail fields", "main:summary"]]) {
+    await definition.press("Enter");
+    const field = editor.getByLabel(label, { exact: true });
+    await field.fill("missing-field");
+    await appearance.press("Enter");
+    assert.equal(await field.isVisible(), false);
+    await advanced.press("Enter");
+    await editor.getByRole("status").getByText(/comma-separated source:field selectors/i).waitFor();
+    assert.equal(await definition.getAttribute("aria-current"), "true");
+    assert.equal(await field.getAttribute("aria-invalid"), "true");
+    assert.equal(await field.getAttribute("aria-errormessage"), "widget-editor-status");
+    assert.equal(await field.inputValue(), "missing-field");
+    assert(await field.evaluate((node) => node === document.activeElement));
+    await field.fill(value);
+    assert.equal(await field.getAttribute("aria-invalid"), null);
+    await advanced.press("Enter");
+    assert.equal(await advanced.getAttribute("aria-current"), "true");
+  }
+  assert(!calls.some(({ request }) => request.action === "widget.create"));
 });
 
 test("widget Definition retains advanced source metadata and compound definitions", async (t) => {
