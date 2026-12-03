@@ -498,16 +498,15 @@ def exercise(binaries, scratch, screen):
             ui.click_control("Template")
             ui.click_control("Git Worktree")
             ui.click_control("Load template")
-            name = ui.wait_control("Widget name")
-            until(
-                "Git Worktree template loads into the editor",
-                lambda: (
-                    'string "Git Worktree"'
-                    in ui.a11y.call(
-                        name, "org.a11y.atspi.Text.GetText", "int32:0", "int32:-1"
-                    )
-                ),
-            )
+
+            def template_loaded():
+                # Loading the template replaces the accessible editor controls.
+                name = ui.find("Widget name")
+                return name and 'string "Git Worktree"' in ui.a11y.call(
+                    name, "org.a11y.atspi.Text.GetText", "int32:0", "int32:-1"
+                )
+
+            until("Git Worktree template loads into the editor", template_loaded)
             capture(ui, "widget-editor.png")
             ui.click_control("Appearance")
             ui.click_control("Spacious")
