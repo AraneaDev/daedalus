@@ -16370,3 +16370,30 @@ test("Workspace Activity restores focus when the recorded terminal is removed", 
   assert(await refresh.evaluate((node) => document.activeElement === node));
   assert(!(await history.isVisible()));
 });
+
+test("compact Sharing opens with its heading and source in view", async (t) => {
+  const { page } = await start(t, userWorkspace, undefined, { hasTouch: true });
+  const opener = page.getByRole("button", { name: "Sharing", exact: true });
+  const settings = page.getByRole("dialog", { name: "Workspace settings", exact: true });
+  const heading = settings.getByRole("heading", { name: "Workspace sharing", exact: true });
+  const source = settings.getByRole("radio", { name: "Local TOML file", exact: true });
+  for (const height of [262, 720]) {
+    await page.setViewportSize({ width: 320, height });
+    await page.getByRole("heading", { name: userWorkspace.name, exact: true }).waitFor();
+    await opener.tap();
+    assert(await heading.evaluate((node) => {
+      const dialog = node.closest("dialog");
+      const header = dialog.querySelector(":scope > header");
+      const bounds = node.getBoundingClientRect();
+      return document.activeElement === node && bounds.top >= header.getBoundingClientRect().bottom &&
+        bounds.bottom <= dialog.getBoundingClientRect().bottom;
+    }), "Sharing opens with its focused heading inside the dialog at " + height + "px");
+    assert(await source.evaluate((node) => {
+      const rect = node.getBoundingClientRect();
+      const target = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      return node === target;
+    }), "the import source is usable without scrolling");
+    await page.keyboard.press("Escape");
+    await settings.waitFor({ state: "hidden" });
+  }
+});
