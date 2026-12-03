@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.36](https://github.com/AraneaDev/daedalus/compare/v0.0.35...v0.0.36) (2026-12-03)
+
+
+### Bug Fixes
+
+* remediate codebase scorecard findings ([#101](https://github.com/AraneaDev/daedalus/issues/101)) ([a2a2d02](https://github.com/AraneaDev/daedalus/commit/a2a2d024304c9c8848392d8f8be35702551b0d12))
+
 ## [0.0.35](https://github.com/AraneaDev/daedalus/compare/v0.0.34...v0.0.35) (2026-12-03)
 
 
