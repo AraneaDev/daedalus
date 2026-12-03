@@ -14,6 +14,8 @@ recipient to claim.
 
 ![Desktop Agent Board showing Needs you and tasks grouped by status](../screenshots/agent-coordination.png)
 
+![Browser Agent Board with Tasks filtered to the worker participant](../screenshots/browser-agent-board-task-filter.png)
+
 **Inbox** shows messages and assignments per participant. **Activity** shows the recipient of
 proposed, queued, and cancelled tasks, and includes the short task ID when a participant claims
 work. Open a result to see its details or create a follow-up. When multiple workspaces are open,

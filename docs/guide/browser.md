@@ -26,6 +26,8 @@ the same view.
 When a preview reports conflicts, choose which values to keep and review the result before saving.
 Open **Agent Board** from the toolbar or **Workspace settings** to manage participants,
 approvals, inboxes, and task results. Dispatch requires approval by default.
+On a phone, pinned widgets share one row. Open **More widgets** for the full readings and actions
+in [Custom widgets](widgets.md#create-custom-widgets).
 Expand **Workspace details** or **Recent actions** in the rail for the active workspace.
 **Activity** opens a longer workspace history, and **Diagnostics** in **Workspace settings**
 shows the current daemon session and recent workbench actions.
