@@ -4645,6 +4645,7 @@ test("custom widget strip and preview honor appearance and keep configured actio
     { id: "logs", name: "Open logs", definition: definition({ style: "button", primary_action: "run", appearance: { width: 174, status: "light_and_text" } }, "Open logs") },
   ].map((widget) => ({ ...widget, pinned: true }));
   const latePreview = Promise.withResolvers();
+  const currentPreview = Promise.withResolvers();
   const { page, calls } = await start(t, userWorkspace, async (page, state) => {
     state.settings.document.widgets = widgets;
     await page.emulateMedia({ colorScheme: "dark" });
@@ -4654,6 +4655,7 @@ test("custom widget strip and preview honor appearance and keep configured actio
     await page.route("**/api/v2/actions/widget.preview", async (route) => {
       const name = route.request().postDataJSON().request.name;
       if (name === "Check stale preview") await latePreview.promise;
+      if (name === "Health API") await currentPreview.promise;
       const id = { "Release checklist": "release", "Health API": "service" }[name] ?? "checks";
       const { result } = results.find((report) => report.id === id);
       return route.fulfill({ json: {
@@ -4816,24 +4818,37 @@ test("custom widget strip and preview honor appearance and keep configured actio
   await settings.getByRole("article").filter({ has: page.getByRole("heading", { name: "Health API", exact: true }) })
     .getByRole("button", { name: "Edit widget" }).click();
   const previewButton = editor.getByRole("button", { name: "Preview widget" });
-  await previewButton.click();
+  const previewStatus = editor.locator("#widget-editor-status");
+  try {
+    await previewButton.press("Enter");
+    await previewStatus.getByText("Previewing widget…", { exact: true }).waitFor({ timeout: 3000 });
+    assert(await previewStatus.evaluate((node) => node === document.activeElement));
+  } finally {
+    currentPreview.resolve();
+  }
   await preview.getByRole("button", { name: "Health API" }).waitFor();
+  await previewStatus.getByText("Preview ready.", { exact: true }).waitFor();
+  assert(await previewButton.evaluate((node) => node === document.activeElement));
   assert(await preview.getByRole("button", { name: "Health API" }).isDisabled());
   assert(await preview.locator(".widget-indicator").isVisible());
   if (capture) await preview.screenshot({ path: join(capture, "browser-standalone-widget-preview.png") });
   const name = editor.getByRole("textbox", { name: "Widget name" });
   await name.fill("Check stale preview");
   assert.equal(await preview.count(), 0);
+  assert.equal(await previewStatus.textContent(), "");
   try {
     const request = page.waitForRequest((request) => request.url().endsWith("/api/v2/actions/widget.preview"));
-    await previewButton.click();
+    await previewButton.press("Enter");
     await request;
+    await previewStatus.getByText("Previewing widget…", { exact: true }).waitFor({ timeout: 3000 });
     await name.fill("Current draft");
   } finally {
     latePreview.resolve();
   }
   await page.waitForFunction(() => !document.getElementById("preview-widget-editor").disabled);
   assert.equal(await preview.count(), 0);
+  assert.equal(await previewStatus.textContent(), "");
+  assert(await name.evaluate((node) => node === document.activeElement));
 });
 
 test("pinned widget chips give their action labels room before status text", async (t) => {

@@ -1846,8 +1846,11 @@ on("save-template-from-widget", "click", (event) => {
   }, "Saving template…");
 });
 
+const widgetPreviewReady = "Preview ready.";
 function clearWidgetPreview() {
   byId("widget-preview-result").replaceChildren();
+  const status = byId("widget-editor-status");
+  if (status.textContent === widgetPreviewReady) status.textContent = "";
   if (editorState) editorState.previewDraft = null;
 }
 function clearChangedWidgetPreview() {
@@ -1861,6 +1864,8 @@ on("widget-form", "change", clearChangedWidgetPreview);
 
 on("preview-widget-editor", "click", (event) => {
   if (!byId("widget-form").reportValidity()) return;
+  const status = byId("widget-editor-status");
+  const pending = "Previewing widget…";
   void inDialog("widget-editor", "widget-editor-status", event.currentTarget, async () => {
     if (editorState.workspace !== workspaceId) throw new Error("Select the original workspace before previewing.");
     const name = valueOf("widget-name").trim();
@@ -1875,11 +1880,14 @@ on("preview-widget-editor", "click", (event) => {
     clearWidgetPreview();
     const result = await actionRpc("widget.preview", { workspace_id: editor.workspace, name, definition }, "WidgetResult")
       .catch((error) => { if (isCurrent()) throw error; });
-    if (isCurrent()) {
-      editor.previewDraft = draft;
-      byId("widget-preview-result").replaceChildren(widgetSurfaces.renderWidgetStripItem(name, definition, result));
+    if (!isCurrent()) {
+      if (editorState === editor && status.textContent === pending) status.textContent = "";
+      return;
     }
-  });
+    editor.previewDraft = draft;
+    byId("widget-preview-result").replaceChildren(widgetSurfaces.renderWidgetStripItem(name, definition, result));
+    status.textContent = widgetPreviewReady;
+  }, pending);
 });
 
 function returnToSettings() {
