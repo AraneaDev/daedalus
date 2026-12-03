@@ -16,12 +16,20 @@ recipient to claim.
 
 ![Browser Agent Board with Tasks filtered to the worker participant](../screenshots/browser-agent-board-task-filter.png)
 
+![Browser Agent Board Participants with approval policy and assignment counts](../screenshots/browser-agent-board-participants.png)
+
 **Inbox** shows messages and assignments per participant. **Activity** shows the recipient of
 proposed, queued, and cancelled tasks, and includes the short task ID when a participant claims
 work. Open a result to see its details or create a follow-up. When multiple workspaces are open,
 select the workspace name in the Board header to switch while keeping the Board open. On desktop,
 **Ctrl+Tab** and **Ctrl+Shift+Tab** also switch workspaces from the Board. Use **Back to terminals**
 to return to the selected workspace’s terminal.
+
+![Browser Agent Board Inbox showing a participant’s messages on a phone](../screenshots/browser-agent-board-inbox.png)
+
+![Browser Agent Board Activity showing task and participant events](../screenshots/browser-agent-board-activity.png)
+
+![Browser Agent Board result details with the blocked outcome and follow-up action](../screenshots/browser-agent-board-result-details.png)
 
 With focus on an Agent Board tab, use **Page Up** and **Page Down** to scroll its list.
 **Home** and **End** jump to the beginning and end. In task or result details, focus
@@ -46,6 +54,8 @@ daedalus-ctl agent approve TASK_UUID --workspace WORKSPACE_UUID
 
 New dispatches require approval by default. Use the board to review a proposal, then approve it
 to put the task in the participant's queue or reject it with `agent reject TASK_UUID`.
+
+![Browser Agent Board task review with the proposal and approval actions](../screenshots/browser-agent-board-task-review.png)
 To change the workspace policy, open **Participants** and choose **Require approval** or
 **Direct dispatch** under **Approval policy**. The board marks the choice **Unsaved** and keeps
 the current policy active until you select **Save approval mode**. Existing proposals remain
@@ -108,6 +118,8 @@ Open the Agent Board and choose **New goal** from **Tasks**. The draft prefers t
 or the orchestrator when no lead is saved. If that choice is unavailable, the first online
 participant starts as lead. Other online participants start checked as teammates. Review these
 choices before creating the goal. Roster updates preserve your selections.
+
+![Browser New goal draft with goal, lead, and teammate controls](../screenshots/browser-agent-board-goal.png)
 
 Choose **Add existing terminal** to register an open Agent terminal while you draft the goal.
 Select the new participant's role after registration. The participant stays registered if you

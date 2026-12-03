@@ -5,7 +5,7 @@ use accesskit::{Action, Invalid, Live, Node, NodeId, Role, TextPosition, TextSel
 use daedalus_ui::layout::overlays::{
     WorktreeListLayout, worktree_branch_intents, worktree_button_rects, worktree_input_rect,
 };
-use daedalus_ui::state::{AppState, WorktreeModalState};
+use daedalus_ui::state::{AppState, WorktreeControl, WorktreeModalState};
 
 pub(super) fn append_fields(
     state: &AppState,
@@ -65,9 +65,12 @@ pub(super) fn append_fields(
             Toggled::False
         });
         option.add_action(Action::Click);
+        if selected {
+            option.add_action(Action::Focus);
+        }
         node.push_child(id);
         nodes.push((id, option));
-        if worktree.intent_focused && selected {
+        if worktree.focus == WorktreeControl::Intent && selected {
             focus = id;
         }
     }
@@ -86,11 +89,15 @@ pub(super) fn append_fields(
                 item.set_keyboard_shortcut("F5");
                 if connected {
                     item.add_action(Action::Click);
+                    item.add_action(Action::Focus);
                 } else {
                     item.set_disabled();
                 }
             } else {
                 item.set_live(Live::Polite);
+            }
+            if retry && worktree.focus == WorktreeControl::Checkouts {
+                focus = id;
             }
             node.push_child(id);
             nodes.push((id, item));
@@ -102,15 +109,26 @@ pub(super) fn append_fields(
             item.set_bounds(bounds(list.row(index)));
             if index == worktree.worktree_index {
                 item.set_keyboard_shortcut("Shift+Enter");
+                if worktree.focus == WorktreeControl::Checkouts {
+                    focus = id;
+                }
             }
-            if connected {
+            if connected && !worktree.submitting {
                 item.add_action(Action::Click);
+                item.add_action(Action::Focus);
             } else {
                 item.set_disabled();
             }
             node.push_child(id);
             nodes.push((id, item));
         }
+    }
+    if let Some((message, error)) = worktree.submission_status() {
+        let id = NodeId(branch.0 + 3);
+        let mut status = named(if error { Role::Alert } else { Role::Status }, message);
+        status.set_live(if error { Live::Assertive } else { Live::Polite });
+        node.push_child(id);
+        nodes.push((id, status));
     }
     let (cancel_rect, create_rect) = worktree_button_rects(modal, scale);
     for (button_id, name, enabled, rect) in [
@@ -121,11 +139,17 @@ pub(super) fn append_fields(
         button.set_bounds(bounds(rect));
         if enabled {
             button.add_action(Action::Click);
+            button.add_action(Action::Focus);
         } else {
             button.set_disabled();
         }
         node.push_child(button_id);
         nodes.push((button_id, button));
+    }
+    match worktree.focus {
+        WorktreeControl::Cancel => focus = cancel,
+        WorktreeControl::Create if state.can_create_worktree() => focus = create,
+        _ => {}
     }
     if state.worktree_modal.missing_branch() {
         let mut alert = named(Role::Alert, "Enter a branch name");

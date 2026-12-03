@@ -29,30 +29,37 @@ npm --prefix docs run build
 npm --prefix docs run preview
 ```
 
-The Documentation workflow builds pull requests that change the site and publishes from
-`master` to GitHub Pages.
+The Linux parity job captures the screens used in the README and guides. The
+[documentation screenshot manifest](https://github.com/AraneaDev/daedalus/blob/master/scripts/data/docs-screenshots.json)
+maps each capture to its published filename. CI verifies that every generated image
+has a documentation reference and uploads the set as `docs-screenshots`. The
+documentation build uses that artifact from the same commit, and builds from
+`master` publish the generated images to GitHub Pages.
 
-The Linux parity job uploads a `workbench-screenshots` artifact for each successful run.
-Its `desktop/` and `browser/` folders contain captures made from the same commit using
-the binaries built by that job. To refresh the published guides, download the artifact from
-the CI run for the release commit:
+The repository keeps copies in `docs/screenshots` for GitHub Markdown and local previews.
+To update those copies from a CI run, download and validate its artifact before copying.
 
 ```sh
-gh run download RUN_ID -n workbench-screenshots -D dist/screenshots
+gh run download RUN_ID -n docs-screenshots -D dist/docs-screenshots
+python3 scripts/check_docs_screenshots.py dist/docs-screenshots
+install -m644 -- dist/docs-screenshots/*.png docs/screenshots/
 ```
 
-Review the captures and copy the images used by the guides into `docs/screenshots`. The README
-uses `desktop/workbench-2560.png` as `desktop-workbench.png`. The browser guide uses
-`browser/browser-terminal-find.png` as `browser-workbench.png`.
+For local captures, create an output directory and set `DAEDALUS_DOCS_CAPTURE_DIR`
+to its absolute path. Run the Linux parity check and then the desktop showcase.
 
-Run `scripts/screenshots.sh --showcase` on Linux to capture the desktop demo. The capture directory
-defaults to `dist/screenshots`.
-The script uses Xvfb, xauth, xdotool, ImageMagick, Python 3, Git, xwininfo, curl, jq, and
-DBus, AT-SPI, Python Xlib and a working Mesa software renderer.
+```sh
+mkdir -p dist/docs-screenshots
+export DAEDALUS_DOCS_CAPTURE_DIR="$PWD/dist/docs-screenshots"
+scripts/check-workbench-parity.sh
+scripts/screenshots.sh --showcase "$DAEDALUS_DOCS_CAPTURE_DIR"
+python3 scripts/check_docs_screenshots.py "$DAEDALUS_DOCS_CAPTURE_DIR"
+```
 
-For the browser screenshots, create an output directory and set `DAEDALUS_BROWSER_CAPTURE_DIR`
-when running the two browser tests below. They include wide and phone workbench views,
-Launch presets, the widget editor, the phone widget footer, and the local approval dialog.
+The showcase uses Xvfb, xauth, xdotool, ImageMagick, Python 3, Git, xwininfo, curl,
+jq, D-Bus, AT-SPI, Python Xlib, and a working Mesa software renderer. For local
+diagnostic captures, run the showcase without `DAEDALUS_DOCS_CAPTURE_DIR` and set
+`DAEDALUS_BROWSER_CAPTURE_DIR` when running the browser tests.
 
 ## Checks
 

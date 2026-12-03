@@ -506,7 +506,7 @@ impl SettingsDialog {
                     editor.advanced = true;
                     self.focus = CustomDefinition;
                     self.from_end = editor.definition_json.len();
-                    self.json_scroll_line = None;
+                    self.editor_scroll_line = None;
                 }
             }
             CustomDiscardDefinition => {
@@ -518,7 +518,7 @@ impl SettingsDialog {
                     serde_json::from_str(&editor.definition_json).map_err(|error| {
                         self.focus = CustomDefinition;
                         self.invalid_field = Some(CustomDefinition);
-                        self.json_scroll_line = None;
+                        self.editor_scroll_line = None;
                         error.to_string()
                     })?;
                 if let Some(draft) = editor.draft.as_mut() {
@@ -534,7 +534,7 @@ impl SettingsDialog {
             CustomReloadDefinition => {
                 if let Some(loaded) = editor.reload_widget_draft() {
                     if loaded {
-                        self.json_scroll_line = None;
+                        self.editor_scroll_line = None;
                         self.focus = CustomName;
                         self.select_all = true;
                     } else {
@@ -633,7 +633,7 @@ impl SettingsDialog {
             self.focus = field;
             self.select_all = true;
             self.from_end = 0;
-            self.json_scroll_line = None;
+            self.editor_scroll_line = None;
             self.invalid_field = Some(field);
         }
         Ok(message)

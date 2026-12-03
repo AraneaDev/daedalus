@@ -541,17 +541,30 @@ impl TextRenderer {
                     theme.text_primary,
                 );
             }
-            if let Some((_, rect)) = layout.sidebar_sharing {
-                self.sidebar_glyph(
+            for (control, icon, hovered) in [
+                (
+                    layout.sidebar_sharing,
                     WorkbenchIcon::Sharing,
-                    rect,
-                    rect.x + (rect.width - 14. * s) / 2.,
-                    if state.hovered_sidebar_sharing {
-                        theme.text_primary
-                    } else {
-                        theme.text_muted
-                    },
-                );
+                    state.hovered_sidebar_sharing,
+                ),
+                (
+                    layout.sidebar_activity,
+                    WorkbenchIcon::Activity,
+                    state.hovered_sidebar_activity,
+                ),
+            ] {
+                if let Some((_, rect)) = control {
+                    self.sidebar_glyph(
+                        icon,
+                        rect,
+                        rect.x + (rect.width - 14. * s) / 2.,
+                        if hovered {
+                            theme.text_primary
+                        } else {
+                            theme.text_muted
+                        },
+                    );
+                }
             }
             if !list
                 .rows
@@ -1304,14 +1317,20 @@ mod tests {
     }
 
     #[test]
-    fn empty_terminal_guidance_waits_for_a_connected_initialized_workspace() {
+    fn empty_terminal_guidance_tracks_default_terminal_startup_and_connection() {
         let (mut state, _) = make_state_with_agent_row();
         let id = state.focused_pane_id().unwrap();
         state.remove_session(id);
         let workspace = state.active_workspace_mut().unwrap();
         workspace.default_panes_pending = Some(true);
         let workspace_id = workspace.id;
-        assert_eq!(state.terminal_guidance(PaneRole::Agent), None);
+        assert_eq!(
+            state.terminal_guidance(PaneRole::Agent),
+            Some((
+                "Default terminals are still pending",
+                Some("Choose Launch → Start default terminals.")
+            ))
+        );
         assert!(state.mark_workspace_spawning(workspace_id));
         assert_eq!(
             state.terminal_guidance(PaneRole::Agent),

@@ -183,7 +183,7 @@ pub(super) fn collect_prepared_quads(
                     .named_tabs
                     .iter()
                     .find(|tab| tab.kind.session() == Some(id))
-                    .map(|tab| tab.rect)
+                    .and_then(|tab| layout.visible_terminal_tab(tab))
             })
         };
         if let Some(tab) = selected {
@@ -211,6 +211,11 @@ pub(super) fn collect_prepared_quads(
                 );
             }
         }
+    }
+
+    if let Some(scroll) = layout.terminal_tab_scroll {
+        let (track, thumb) = scroll.scrollbar;
+        paint_scrollbar(&mut quads, track, thumb, theme, s);
     }
 
     if state.active_workspace_id.is_some() {

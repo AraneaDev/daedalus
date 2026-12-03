@@ -14,7 +14,7 @@ use crate::layout::overlays::{
 use crate::layout::{TerminalTool, modal_header_content};
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::state::{
-    AgentPreset, FailureRecipients, GlobalCommand, SearchState, SessionAction, TerminalMenuAction,
+    FailureRecipients, GlobalCommand, SearchState, SessionAction, TerminalMenuAction,
     WorkspaceLaunchAction,
 };
 use crate::theme;
@@ -22,12 +22,14 @@ use unicode_segmentation::UnicodeSegmentation;
 
 enum PickerKind {
     Preset,
+    ReplacePreset,
     Action,
     Global,
     Sessions,
     TerminalActions,
     SavedRunners,
     WorkspaceActions,
+    WorkspaceActivity,
     Recipient,
     ReportRecipient,
 }
@@ -44,7 +46,9 @@ fn terminal_menu_icon(action: TerminalMenuAction) -> WorkbenchIcon {
         TerminalMenuAction::Interrupt => WorkbenchIcon::Interrupt,
         TerminalMenuAction::Copy => WorkbenchIcon::Copy,
         TerminalMenuAction::Paste => WorkbenchIcon::Clipboard,
-        TerminalMenuAction::AgentPresets => WorkbenchIcon::Settings,
+        TerminalMenuAction::AgentPresets | TerminalMenuAction::ReplaceAgent => {
+            WorkbenchIcon::Settings
+        }
         TerminalMenuAction::InspectFailure => WorkbenchIcon::Warning,
         TerminalMenuAction::Close => WorkbenchIcon::Close,
     }
@@ -52,24 +56,30 @@ fn terminal_menu_icon(action: TerminalMenuAction) -> WorkbenchIcon {
 
 fn session_action_icon(action: &SessionAction) -> WorkbenchIcon {
     match action {
-        SessionAction::Launch { .. } | SessionAction::RunSavedRunner { .. } => {
-            WorkbenchIcon::Launch
-        }
+        SessionAction::Launch { .. }
+        | SessionAction::RunSavedRunner { .. }
+        | SessionAction::ReplaceAgent { .. }
+        | SessionAction::ReplaceWithCustomAgent { .. } => WorkbenchIcon::Launch,
         SessionAction::Stop(..) => WorkbenchIcon::Close,
         SessionAction::ViewFailure(..) => WorkbenchIcon::Warning,
         SessionAction::Terminal { action, .. } => terminal_menu_icon(*action),
         SessionAction::Workspace { action, .. } => match action {
             WorkspaceLaunchAction::Sessions => WorkbenchIcon::Split,
-            WorkspaceLaunchAction::RunTests | WorkspaceLaunchAction::ProjectActions => {
-                WorkbenchIcon::Launch
-            }
+            WorkspaceLaunchAction::AddTerminal => WorkbenchIcon::Add,
+            WorkspaceLaunchAction::RunTests
+            | WorkspaceLaunchAction::ProjectActions
+            | WorkspaceLaunchAction::StartDefaultTerminals => WorkbenchIcon::Launch,
             WorkspaceLaunchAction::Settings => WorkbenchIcon::Settings,
             WorkspaceLaunchAction::Sharing => WorkbenchIcon::Sharing,
             WorkspaceLaunchAction::Worktrees => WorkbenchIcon::Branch,
-            WorkspaceLaunchAction::Status | WorkspaceLaunchAction::Diagnostics => {
-                WorkbenchIcon::Activity
-            }
+            WorkspaceLaunchAction::Status
+            | WorkspaceLaunchAction::Diagnostics
+            | WorkspaceLaunchAction::Activity => WorkbenchIcon::Activity,
             WorkspaceLaunchAction::Close => WorkbenchIcon::Close,
+        },
+        SessionAction::WorkspaceActivity { row, .. } => match row {
+            crate::state::WorkspaceActivityRow::Refresh { .. } => WorkbenchIcon::Refresh,
+            _ => WorkbenchIcon::History,
         },
     }
 }
@@ -77,12 +87,15 @@ fn session_action_icon(action: &SessionAction) -> WorkbenchIcon {
 impl PickerKind {
     fn icon(&self) -> WorkbenchIcon {
         match self {
-            Self::Preset | Self::Action | Self::SavedRunners | Self::WorkspaceActions => {
-                WorkbenchIcon::Launch
-            }
+            Self::Preset
+            | Self::ReplacePreset
+            | Self::Action
+            | Self::SavedRunners
+            | Self::WorkspaceActions => WorkbenchIcon::Launch,
             Self::Global => WorkbenchIcon::CommandSearch,
             Self::Sessions => WorkbenchIcon::Split,
             Self::TerminalActions => WorkbenchIcon::TerminalActions,
+            Self::WorkspaceActivity => WorkbenchIcon::Activity,
             Self::Recipient | Self::ReportRecipient => WorkbenchIcon::Forward,
         }
     }
@@ -91,12 +104,14 @@ impl PickerKind {
         match self {
             Self::Preset if compact => ("Add agent", "Enter · Shift+Enter replaces"),
             Self::Preset => ("Add agent", "Enter adds · Shift+Enter replaces"),
+            Self::ReplacePreset => ("Replace agent", "Enter replaces · Esc"),
             Self::Action => ("Project actions", "↑↓ choose · Enter runs · Esc"),
             Self::Global => ("Command palette", "Search commands"),
             Self::Sessions => ("Workspace sessions", "↑↓ choose · Enter confirms · Esc"),
             Self::TerminalActions => ("Terminal actions", "↑↓ choose · Enter confirms · Esc"),
             Self::SavedRunners => ("Saved runners", "↑↓ choose · Enter starts · Esc"),
             Self::WorkspaceActions => ("Workspace actions", "↑↓ choose · Enter opens · Esc"),
+            Self::WorkspaceActivity => ("Workspace activity", "↑↓ scroll · Enter opens · Esc"),
             Self::Recipient => ("Send failure to agent", "↑↓ choose · Enter sends · Esc"),
             Self::ReportRecipient => (
                 "Choose failure recipient",
@@ -285,11 +300,15 @@ impl TextRenderer {
         let (count, selected) = if palette {
             (state.palette_len(), state.action_palette.selected_index)
         } else {
-            (AgentPreset::ALL.len(), state.picker.selected_index)
+            (state.picker.choice_count(), state.picker.selected_index)
         };
         let layout = choice_picker_layout(screen_w, screen_h, s, count, selected, global);
         let kind = if global {
             PickerKind::Global
+        } else if state.action_palette.is_replace_agent_picker() {
+            PickerKind::ReplacePreset
+        } else if state.action_palette.is_workspace_activity() {
+            PickerKind::WorkspaceActivity
         } else if state.action_palette.is_saved_runner_picker() {
             PickerKind::SavedRunners
         } else if state.action_palette.is_workspace_actions_picker() {
@@ -402,7 +421,7 @@ impl TextRenderer {
             } else {
                 (
                     idx == state.picker.selected_index,
-                    AgentPreset::ALL[idx].label().to_owned(),
+                    state.picker.option_label(idx),
                 )
             };
             let session_action = sessions.and_then(|rows| rows.get(idx));
@@ -414,7 +433,9 @@ impl TextRenderer {
                 match commands[idx] {
                     GlobalCommand::NewWorkspace => Some(WorkbenchIcon::Folder),
                     GlobalCommand::NewWorktree => Some(WorkbenchIcon::Branch),
+                    GlobalCommand::AddTerminal => Some(WorkbenchIcon::Add),
                     GlobalCommand::WorkspaceActions => Some(WorkbenchIcon::Launch),
+                    GlobalCommand::WorkspaceActivity => Some(WorkbenchIcon::Activity),
                     GlobalCommand::WorkspaceSettings => Some(WorkbenchIcon::Settings),
                     GlobalCommand::WorkspaceSessions | GlobalCommand::ToggleTerminalLayout => {
                         Some(WorkbenchIcon::Split)
@@ -440,6 +461,14 @@ impl TextRenderer {
                         crate::sidebar_content::SidebarPanel::RecentActions,
                     ) => Some(WorkbenchIcon::Activity),
                 }
+            } else if matches!(
+                session_action,
+                Some(SessionAction::WorkspaceActivity {
+                    row: crate::state::WorkspaceActivityRow::Notice(_),
+                    ..
+                })
+            ) {
+                None
             } else {
                 session_action.map(session_action_icon).or(Some(if palette {
                     WorkbenchIcon::Launch
@@ -734,11 +763,27 @@ impl TextRenderer {
         let line = 16. * s;
         let mut top = content.y;
         for (text, color) in
-            std::iter::once((state.closing_terminal_notice().to_owned(), theme.text_muted)).chain(
-                state
-                    .closing_terminal_label()
-                    .map(|label| (label, theme.text_primary)),
-            )
+            std::iter::once((state.closing_terminal_notice().to_owned(), theme.text_muted))
+                .chain(
+                    state
+                        .closing_terminal_label()
+                        .map(|label| (label, theme.text_primary)),
+                )
+                .chain(
+                    state
+                        .terminal_close_modal
+                        .submission_status()
+                        .map(|(message, error)| {
+                            (
+                                message.to_owned(),
+                                if error {
+                                    theme.status_err
+                                } else {
+                                    theme.text_muted
+                                },
+                            )
+                        }),
+                )
         {
             if let Some(item) = self.build_chrome_text(
                 ChromeLineSpec {
@@ -764,10 +809,9 @@ impl TextRenderer {
                 self.modal_items.push(item);
             }
         }
-        let enabled = state
-            .terminal_close_modal
-            .target
-            .is_some_and(|id| state.can_close_terminal(id));
+        let close = &state.terminal_close_modal;
+        let enabled =
+            !close.submitting && close.target.is_some_and(|id| state.can_close_terminal(id));
         for (text, rect, color) in [
             ("Cancel", cancel, theme.text_primary),
             (
@@ -1041,6 +1085,7 @@ impl TextRenderer {
 #[cfg(test)]
 mod picker_tests {
     use super::*;
+    use crate::state::AgentPreset;
     use glyphon::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping};
 
     #[test]
@@ -1064,11 +1109,13 @@ mod picker_tests {
             let unit = layout.unit;
             for kind in [
                 PickerKind::Preset,
+                PickerKind::ReplacePreset,
                 PickerKind::Action,
                 PickerKind::Sessions,
                 PickerKind::TerminalActions,
                 PickerKind::SavedRunners,
                 PickerKind::WorkspaceActions,
+                PickerKind::WorkspaceActivity,
                 PickerKind::Recipient,
                 PickerKind::ReportRecipient,
             ] {

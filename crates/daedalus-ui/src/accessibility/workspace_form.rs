@@ -125,6 +125,9 @@ pub(super) fn workspace_fields(
                 Role::ListItem,
                 format!("{}, {}", project.name, project.root_dir.display()),
             );
+            if project.has_setup {
+                node.set_description("Open saved setup");
+            }
             node.add_action(Action::Click);
             node
         } else if let Some(value) = form.value(control) {

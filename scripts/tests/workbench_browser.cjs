@@ -5,6 +5,7 @@ const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { chromium } = require(process.env.DAEDALUS_PLAYWRIGHT_MODULE || "playwright");
+const { screenshotPath } = require("./docs-screenshot.cjs");
 
 const bin = process.env.DAEDALUS_TEST_BIN_DIR || join(__dirname, "..", "..", "target", "debug");
 const directory = mkdtempSync(join(tmpdir(), "ddweb-"));
@@ -138,15 +139,20 @@ async function main() {
     const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
     if (capture) {
       await page.screenshot({ path: join(capture, "daedalus-workbench-wide.png"), fullPage: true });
+    }
+    const sidebarImage = screenshotPath("browser-sidebar.png");
+    if (sidebarImage) {
       for (const id of ["workspace-details", "activity"]) {
         await page.locator("#" + id + " summary").click();
       }
       await page.screenshot({
-        path: join(capture, "browser-sidebar.png"), clip: { x: 0, y: 0, width: 740, height: 720 },
+        path: sidebarImage, clip: { x: 0, y: 0, width: 740, height: 720 },
       });
       for (const id of ["activity", "workspace-details"]) {
         await page.locator("#" + id + " summary").click();
       }
+    }
+    if (capture) {
       await page.setViewportSize({ width: 320, height: 720 });
       await page.screenshot({ path: join(capture, "daedalus-workbench-narrow.png"), fullPage: true });
       await page.setViewportSize({ width: 1440, height: 900 });
@@ -343,11 +349,14 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
     await settings.getByRole("button", { name: "Add argument", exact: true }).click();
     await settings.getByRole("textbox", { name: "Argument 1", exact: true }).fill("test");
     await settings.screenshot({ path: join(capture, "browser-launch-presets.png") });
+  }
+  const preferencesImage = screenshotPath("browser-preferences.png");
+  if (preferencesImage) {
     await settings.getByRole("button", { name: "Close", exact: true }).click();
     await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
     await settings.getByRole("button", { name: "Preferences", exact: true }).click();
     await settings.getByRole("heading", { name: "Preferences", exact: true }).waitFor();
-    await settings.screenshot({ path: join(capture, "browser-preferences.png") });
+    await settings.screenshot({ path: preferencesImage });
   }
   await settings.getByRole("button", { name: "Close", exact: true }).click();
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
@@ -366,11 +375,12 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
   assert.equal(saved.revision, before.revision + 1);
   assert.equal(saved.document.widgets[0].pinned, true);
   assert.equal(saved.document.widgets[0].definition.display.elements[0].text, "Browser marker");
-  if (capture) {
+  const widgetsImage = screenshotPath("browser-custom-widgets.png");
+  if (widgetsImage) {
     await settings.getByRole("button", { name: "Duplicate", exact: true }).click();
     await settings.getByRole("heading", { name: "Browser widget copy", exact: true }).waitFor();
     await settings.getByRole("button", { name: "Browser widget", exact: true }).click();
-    await settings.screenshot({ path: join(capture, "browser-custom-widgets.png") });
+    await settings.screenshot({ path: widgetsImage });
     await settings.getByRole("button", { name: "Browser widget copy", exact: true }).click();
     await settings.getByRole("button", { name: "Remove widget", exact: true }).click();
     await settings.getByText("Widget removed.", { exact: true }).waitFor();
@@ -428,9 +438,10 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
   assert.equal(proposed.tasks.length, 0);
   await control("Participants").click();
   const participantTasks = control("View tasks for browser-worker, 2 assignments");
-  if (capture) {
+  const participantsImage = screenshotPath("browser-agent-board-participants.png");
+  if (participantsImage) {
     await participantTasks.waitFor();
-    await board.screenshot({ path: join(capture, "browser-agent-board-participants.png") });
+    await board.screenshot({ path: participantsImage });
   }
   await participantTasks.click();
   assert.equal(await board.getByLabel("Participant filter").inputValue(), "browser-worker");

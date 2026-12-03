@@ -147,6 +147,9 @@ impl TextRenderer {
     ) {
         let s = self.scale_factor;
         let rect = tab.rect;
+        let Some(visible) = layout.visible_terminal_tab(tab) else {
+            return;
+        };
         let session = tab.kind.session();
         let active = !state.image_preview_selected()
             && session.is_some_and(|id| Some(id) == state.focused_pane_id());
@@ -185,7 +188,7 @@ impl TextRenderer {
                 left: rect.x + padding,
                 top,
                 max_w: 10. * s,
-                bounds: rect,
+                bounds: visible,
                 font_size_logical: 9.,
                 line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
                 color: crate::renderer::status_dot_color(pane.summary.status, theme),
@@ -202,7 +205,7 @@ impl TextRenderer {
                     left: rect.x + padding + inset,
                     top,
                     max_w: 14. * s,
-                    bounds: rect,
+                    bounds: visible,
                     font_size_logical: CHROME_FONT_SIZE_LOGICAL,
                     line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
                     color: theme.border_focused,
@@ -212,7 +215,7 @@ impl TextRenderer {
             inset += 18. * s;
         }
         let max_w = (label_room - inset).max(1.);
-        let color = if state.panes.get(&tab.kind.target()).is_some_and(|pane| {
+        let color = if pane.is_some_and(|pane| {
             matches!(pane.summary.status, PaneStatus::Exited { code: Some(code) } if code != 0)
         }) {
             theme.status_err
@@ -226,7 +229,7 @@ impl TextRenderer {
             left: rect.x + inset + padding,
             top,
             max_w,
-            bounds: rect,
+            bounds: visible,
             font_size_logical: CHROME_FONT_SIZE_LOGICAL,
             line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
             color,
@@ -316,6 +319,7 @@ pub(super) fn split_pane_details(
         || (role == PaneRole::Runner
             && layout.named_tabs.iter().any(|tab| {
                 tab.kind.session() == Some(pane.summary.id)
+                    && layout.terminal_tab_is_fully_visible(tab)
                     && state.runner_summary_duplicates_tab(pane.summary.id, &tab.label)
             }))
     {

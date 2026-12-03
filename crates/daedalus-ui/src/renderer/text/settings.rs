@@ -47,6 +47,8 @@ impl TextRenderer {
             WorkbenchIcon::Warning
         } else if output {
             WorkbenchIcon::Output
+        } else if dialog.is_terminal_launch() {
+            WorkbenchIcon::Launch
         } else {
             WorkbenchIcon::Settings
         };
@@ -495,7 +497,7 @@ impl TextRenderer {
             }
 
             if let Some(caption) = c.field_label() {
-                if c.is_widget_json_field() {
+                if c.is_text_editor() {
                     let caption_height = crate::settings::DEFINITION_CAPTION_HEIGHT * scale;
                     line(
                         self,
@@ -952,7 +954,7 @@ impl TextRenderer {
                 Control::Save | Control::CustomSave | Control::CustomSaveTemplate => {
                     Some(WorkbenchIcon::Save)
                 }
-                Control::Launch => Some(WorkbenchIcon::Launch),
+                Control::Launch | Control::LaunchCustomTerminal => Some(WorkbenchIcon::Launch),
                 Control::Prev
                 | Control::CustomBack
                 | Control::StatusBack
@@ -960,13 +962,13 @@ impl TextRenderer {
                 Control::Next | Control::CustomElementNext | Control::SelectAssignment(_) => {
                     Some(WorkbenchIcon::ChevronRight)
                 }
-                Control::TogglePresetList => Some(
-                    if dialog.picker_expanded(Control::TogglePresetList) == Some(true) {
+                Control::TogglePresetList | Control::TerminalLaunchAdvanced => {
+                    Some(if dialog.picker_expanded(c) == Some(true) {
                         WorkbenchIcon::ChevronUp
                     } else {
                         WorkbenchIcon::ChevronDown
-                    },
-                ),
+                    })
+                }
                 Control::PublishStatus | Control::SetAgentStatus | Control::ApplyPreferenceFont => {
                     Some(WorkbenchIcon::Check)
                 }
@@ -1087,7 +1089,7 @@ impl TextRenderer {
             if dialog.widget_exit_prompt().is_none()
                 && dialog.error.is_some()
                 && dialog.invalid_field.is_some_and(|field| {
-                    field.is_widget_json_field() || matches!(field, Control::CustomAdvancedField(_))
+                    field.is_text_editor() || matches!(field, Control::CustomAdvancedField(_))
                 })
             {
                 let rect = layout.hint;

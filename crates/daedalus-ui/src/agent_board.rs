@@ -219,6 +219,7 @@ pub struct AgentBoard {
     pub refresh_queued: bool,
     pub activity_refresh_pending: bool,
     pub details: Option<Details>,
+    pub reveal_inspected_entry: bool,
     pub inspector_offset: f32,
     pub filter: Option<String>,
     pub task_filter_open: bool,
@@ -332,7 +333,7 @@ impl AgentBoard {
 
     pub fn dismiss_details(&mut self, restore_entry: bool) {
         let details = self.details.take();
-        self.list_offset = 0.;
+        self.reveal_inspected_entry = false;
         if restore_entry && self.restore_attention_focus() {
             return;
         }

@@ -1,0 +1,41 @@
+{
+  "desktop": {
+    "add-agent.png": "desktop-add-agent.png",
+    "agent-coordination.png": "agent-coordination.png",
+    "desktop-setup-review.png": "desktop-setup-review.png",
+    "desktop-workspace-activity.png": "desktop-workspace-activity.png",
+    "diagnostics-scroll.png": "desktop-diagnostics.png",
+    "pane-widgets.png": "desktop-pane-widgets.png",
+    "widget-editor.png": "widget-editor.png",
+    "workbench-2560.png": "desktop-workbench.png",
+    "workspace-preferences.png": "workspace-preferences.png",
+    "workspace-settings.png": "workspace-settings.png",
+    "workspace-sidebar.png": "workspace-sidebar.png"
+  },
+  "browser": {
+    "browser-agent-board-draft-selection.png": "browser-agent-board-goal.png",
+    "browser-agent-board-inspector-toolbar.png": "browser-agent-board-task-review.png",
+    "browser-agent-board-participants.png": "browser-agent-board-participants.png",
+    "browser-agent-board-result-details.png": "browser-agent-board-result-details.png",
+    "browser-agent-board-task-filter.png": "browser-agent-board-task-filter.png",
+    "browser-board-activity-labels.png": "browser-agent-board-activity.png",
+    "browser-close-workspace-short.png": "browser-close-workspace.png",
+    "browser-command-palette.png": "browser-command-palette.png",
+    "browser-compact-split-image-preview.png": "browser-image-preview.png",
+    "browser-custom-terminal.png": "browser-add-terminal.png",
+    "browser-custom-widgets.png": "browser-custom-widgets.png",
+    "browser-inbox.png": "browser-agent-board-inbox.png",
+    "browser-local-approval.png": "browser-local-approval.png",
+    "browser-new-workspace.png": "browser-new-workspace.png",
+    "browser-phone-widget-footer.png": "browser-phone-widget-footer.png",
+    "browser-preferences.png": "browser-preferences.png",
+    "browser-runner-failure-controls.png": "browser-runner-failure.png",
+    "browser-sharing-file.png": "browser-sharing.png",
+    "browser-sidebar.png": "browser-sidebar.png",
+    "browser-template-editor.png": "browser-template-editor.png",
+    "browser-terminal-actions.png": "browser-terminal-actions.png",
+    "browser-terminal-find.png": "browser-workbench.png",
+    "browser-widget-templates.png": "browser-widget-templates.png",
+    "browser-worktree-fit-340.png": "browser-worktree.png"
+  }
+}

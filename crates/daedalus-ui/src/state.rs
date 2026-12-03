@@ -8,6 +8,7 @@ use daedalus_proto::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+mod activity;
 mod daemon_updates;
 mod dialogs;
 pub(crate) mod line_cursor;
@@ -16,10 +17,11 @@ mod pane;
 mod search;
 mod widgets;
 
+pub use activity::WorkspaceActivityRow;
 pub use dialogs::{
-    ActionPaletteState, CloseTerminalModalState, CloseWorkspaceControl, CloseWorkspaceModalState,
-    GlobalCommand, PickerState, SessionAction, TerminalMenuAction, WorkspaceLaunchAction,
-    WorktreeModalState,
+    ActionPaletteState, AgentPickerChoice, AgentReplacement, CloseTerminalModalState,
+    CloseWorkspaceControl, CloseWorkspaceModalState, GlobalCommand, PickerState, SessionAction,
+    TerminalMenuAction, WorkspaceLaunchAction, WorktreeControl, WorktreeModalState,
 };
 pub use pane::PaneViewState;
 pub use search::SearchState;
@@ -193,6 +195,13 @@ impl WorkspaceImageTab {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TerminalTabScope {
+    workspace: WorkspaceId,
+    pane: PaneId,
+    zoomed: bool,
+}
+
 /// Top-level UI application state shared between input handling, daemon bridge events, and rendering.
 #[derive(Debug)]
 pub struct AppState {
@@ -206,8 +215,10 @@ pub struct AppState {
     workspace_focus: HashMap<WorkspaceId, PaneRole>,
     selected_panes: HashMap<(WorkspaceId, PaneRole), PaneId>,
     terminal_navigation: u64,
+    terminal_tab_scroll: Option<(TerminalTabScope, f32)>,
     pub hovered_workspace_control: Option<crate::layout::WorkspaceControl>,
     pub hovered_sidebar_sharing: bool,
+    pub hovered_sidebar_activity: bool,
     pub hovered_diagnostic_action: Option<crate::settings::Control>,
     pub hovered_terminal_tool: Option<crate::layout::TerminalTool>,
     pub image_preview: Option<WorkspaceImageTab>,
@@ -228,6 +239,7 @@ pub struct AppState {
     pub agent_board: crate::agent_board::AgentBoard,
     pub workspace_widgets: HashMap<WorkspaceId, crate::workspace_widgets::WorkspaceWidgets>,
     pub workbench_capable: bool,
+    pub workspace_activity_supported: bool,
     pub workbench: Option<(WorkspaceId, daedalus_proto::workbench::WorkbenchState)>,
     pub widget_results: Vec<daedalus_proto::workbench::WidgetSnapshot>,
     pub workbench_repo_update: bool,
@@ -295,6 +307,8 @@ impl AppState {
 
     pub fn can_create_worktree(&self) -> bool {
         self.connection == ConnectionState::Connected
+            && self.worktree_modal.open
+            && !self.worktree_modal.submitting
             && !self.worktree_modal.branch_input.trim().is_empty()
     }
 
@@ -309,6 +323,7 @@ impl AppState {
             focused_role: PaneRole::Agent,
             hovered_workspace_control: None,
             hovered_sidebar_sharing: false,
+            hovered_sidebar_activity: false,
             hovered_diagnostic_action: None,
             hovered_terminal_tool: None,
             image_preview: None,
@@ -323,6 +338,7 @@ impl AppState {
             workspace_focus: HashMap::new(),
             selected_panes: HashMap::new(),
             terminal_navigation: 0,
+            terminal_tab_scroll: None,
             zoomed: true,
             remote_host: None,
             failure_recipients: None,
@@ -332,6 +348,7 @@ impl AppState {
             agent_board: Default::default(),
             workspace_widgets: HashMap::new(),
             workbench_capable: false,
+            workspace_activity_supported: false,
             workbench: None,
             widget_results: Vec::new(),
             workbench_repo_update: false,
@@ -377,6 +394,9 @@ impl AppState {
 
     pub fn focus_clicked_pane(&mut self, role: PaneRole) {
         self.advance_terminal_navigation();
+        if self.focused_role != role {
+            self.terminal_tab_scroll = None;
+        }
         if self
             .search
             .as_ref()
@@ -449,7 +469,10 @@ impl AppState {
             return Some(("Starting terminals…", None));
         }
         if workspace.needs_default_panes() {
-            return None;
+            return Some((
+                "Default terminals are still pending",
+                Some("Choose Launch → Start default terminals."),
+            ));
         }
         let title = if workspace.panes.is_empty() {
             "No terminals open"
@@ -469,9 +492,10 @@ impl AppState {
         self.close_modal.close();
         self.action_palette.close();
         self.picker.open_with(preset);
-        self.picker.target = self
-            .active_workspace_id
-            .map(|id| (id, self.pane_id_for_role(PaneRole::Agent)));
+        self.picker.set_target(
+            self.active_workspace_id
+                .map(|id| (id, self.pane_id_for_role(PaneRole::Agent))),
+        );
     }
 
     /// Opens the Git worktree creator modal while ensuring other modals are closed.
@@ -483,6 +507,7 @@ impl AppState {
     }
 
     fn retire_workspace_navigation(&mut self) {
+        self.terminal_tab_scroll = None;
         self.image_preview = None;
         self.picker.close();
         self.worktree_modal.close();
@@ -596,6 +621,7 @@ impl AppState {
     /// Repeating a role shortcut visits each live terminal assigned to that role.
     pub fn focus_role_shortcut(&mut self, role: PaneRole) {
         self.advance_terminal_navigation();
+        self.terminal_tab_scroll = None;
         if self.focused_role == role
             && let Some(ws) = self.active_workspace()
             && let Some(current) = self.pane_id_for_role(role)
@@ -703,7 +729,12 @@ impl AppState {
             (NewWorktree, connected && workspace),
             (WorkspaceSettings, true),
             (WorkspaceActions, connected && workspace),
+            (
+                WorkspaceActivity,
+                connected && workspace && self.workspace_activity_supported,
+            ),
             (WorkspaceSessions, connected && workspace),
+            (AddTerminal, connected && workspace),
             (NextWorkspace, self.workspaces.len() > 1),
             (PreviousWorkspace, self.workspaces.len() > 1),
             (ToggleWorkspaceSidebar, true),
@@ -1002,6 +1033,23 @@ impl AppState {
         self.terminal_navigation
     }
 
+    pub fn terminal_tab_scope(&self) -> Option<TerminalTabScope> {
+        Some(TerminalTabScope {
+            workspace: self.active_workspace_id?,
+            pane: self.focused_pane_id()?,
+            zoomed: self.zoomed,
+        })
+    }
+
+    pub fn terminal_tab_offset(&self) -> Option<f32> {
+        let (scope, offset) = self.terminal_tab_scroll?;
+        (self.terminal_tab_scope() == Some(scope)).then_some(offset)
+    }
+
+    pub fn set_terminal_tab_offset(&mut self, offset: f32) {
+        self.terminal_tab_scroll = self.terminal_tab_scope().map(|scope| (scope, offset));
+    }
+
     pub fn launch_selection_is_current(&self, workspace: WorkspaceId, navigation: u64) -> bool {
         self.active_workspace_id == Some(workspace) && self.terminal_navigation == navigation
     }
@@ -1014,6 +1062,7 @@ impl AppState {
     ) {
         self.select_role_pane(workspace, role, pane);
         if self.active_workspace_id == Some(workspace) {
+            self.terminal_tab_scroll = None;
             self.focused_role = role;
             self.close_search();
         } else {

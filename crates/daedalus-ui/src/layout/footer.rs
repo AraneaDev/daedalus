@@ -1,8 +1,8 @@
 use super::{Rect, WIDGET_BUTTON_GAP_LOGICAL, WIDGET_BUTTON_MIN_LOGICAL_WIDTH, WorkspaceLayout};
 use daedalus_proto::StatusLevel;
 use daedalus_proto::workbench::{
-    WidgetDefinition, WidgetDensity, WidgetElement, WidgetInstance, WidgetResult, WidgetSnapshot,
-    WidgetStatusPresentation, WorkspaceDocument,
+    NamedAction, WidgetDefinition, WidgetDensity, WidgetElement, WidgetInstance, WidgetResult,
+    WidgetSnapshot, WidgetStatusPresentation, WorkspaceDocument,
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -11,6 +11,35 @@ const WIDGET_BUTTON_MAX_LOGICAL_WIDTH: f32 = 190.;
 const DETAILS_WIDTH: f32 = 26.;
 const CHROME_GLYPH_LOGICAL_WIDTH: f32 = 9.;
 const UNAVAILABLE: &str = "Unavailable";
+
+fn implicit_primary_action(definition: &WidgetDefinition) -> Option<&NamedAction> {
+    let action = definition.primary_action()?;
+    let elements = &definition.display.elements;
+    (!elements.is_empty()
+        && !elements
+            .iter()
+            .any(|element| element.action_id() == Some(action.id.as_str())))
+    .then_some(action)
+}
+
+/// Resolves a footer button and the optional ID sent to default or named activation.
+pub fn widget_footer_action(
+    definition: &WidgetDefinition,
+    element: Option<usize>,
+) -> Option<(&NamedAction, Option<&str>)> {
+    match element {
+        Some(index) if index == definition.display.elements.len() => {
+            implicit_primary_action(definition).map(|action| (action, None))
+        }
+        Some(index) => definition
+            .element_action(index)
+            .map(|action| (action, Some(action.id.as_str()))),
+        None if definition.display.elements.is_empty() => {
+            definition.primary_action().map(|action| (action, None))
+        }
+        None => None,
+    }
+}
 
 pub(crate) fn widget_progress_reading(reading: &str, max: u64) -> Option<(&str, f64)> {
     let reading = reading.trim();
@@ -143,16 +172,8 @@ impl WidgetFooterPreview {
         if prepend_name {
             elements.insert(0, WidgetElement::Label { text: name.into() });
         }
-        if let Some(action) = &definition.display.primary_action
-            && !elements
-                .iter()
-                .any(|element| element.action_id() == Some(action.as_str()))
-        {
-            elements.push(WidgetElement::Button {
-                action: action.clone(),
-            });
-        }
-        let content = RowContent::build(name, &definition, Some(result))?;
+        let mut content = RowContent::build(name, &definition, Some(result))?;
+        content.expose_primary_action(f32::INFINITY, scale);
         let width = definition
             .display
             .appearance
@@ -165,6 +186,7 @@ impl WidgetFooterPreview {
             text_inset,
             status,
             implicit_status,
+            ..
         } = content;
         if implicit_status {
             let status = cells.pop().expect("implicit status cell");
@@ -181,6 +203,7 @@ impl WidgetFooterPreview {
             rows.push(
                 RowContent {
                     cells,
+                    primary_action: None,
                     gutter,
                     text_inset,
                     status,
@@ -242,6 +265,7 @@ impl FooterSlot {
 
 struct RowContent {
     cells: Vec<CellContent>,
+    primary_action: Option<CellContent>,
     gutter: f32,
     text_inset: f32,
     status: WidgetStatusPresentation,
@@ -305,11 +329,36 @@ impl RowContent {
         }
         Some(Self {
             cells,
+            primary_action: implicit_primary_action(definition).map(|action| {
+                CellContent::build(
+                    definition,
+                    result,
+                    display.elements.len(),
+                    &WidgetElement::Button {
+                        action: action.id.clone(),
+                    },
+                    text_inset,
+                    status,
+                )
+            }),
             gutter,
             text_inset,
             status,
             implicit_status,
         })
+    }
+
+    fn expose_primary_action(&mut self, spare: f32, scale: f32) -> f32 {
+        let Some(cell) = self.primary_action.take() else {
+            return 0.;
+        };
+        let extra = (cell.min_logical_width + self.gutter) * scale;
+        if extra > spare {
+            return 0.;
+        }
+        let index = self.cells.len() - usize::from(self.implicit_status);
+        self.cells.insert(index, cell);
+        extra
     }
 
     fn width(&self, scale: f32) -> f32 {
@@ -445,9 +494,9 @@ impl CellContent {
                 )
             }
             WidgetElement::Button { action } => {
-                let (text, kind) = definition.element_action(index).map_or_else(
+                let (text, kind) = widget_footer_action(definition, Some(index)).map_or_else(
                     || (action.as_str(), Kind::Text),
-                    |action| (action.label.as_str(), Kind::Button),
+                    |(action, _)| (action.label.as_str(), Kind::Button),
                 );
                 (text.to_owned(), kind, text_width(text))
             }
@@ -537,6 +586,15 @@ fn allocate_footer_slots(
             row: None,
             details: false,
         });
+    }
+
+    // Reserve room for configured cells before adding any implicit actions.
+    for slot in &mut slots {
+        if let Some(content) = &mut slot.row {
+            let extra = content.expose_primary_action(spare, scale);
+            slot.width += extra;
+            spare -= extra;
+        }
     }
 
     // Apply preferences only after the other slots and compositions have room.

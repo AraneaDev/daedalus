@@ -14,14 +14,17 @@ function syncSharingControls() {
   byId("sharing-linked-label").hidden = !repository;
   byId("sharing-preview").dataset.agentAction = create ? "sharing.preview_creation" : "sharing.preview_import";
 }
-function clearSharingReview() {
+function clearSharingReview(returnFocus = false) {
+  const status = byId("sharing-status");
+  const restore = returnFocus && document.activeElement === status;
   sharingGeneration++;
   sharingReview = null;
   byId("sharing-review").hidden = true;
-  byId("sharing-status").textContent = "";
+  status.textContent = "";
   byId("sharing-conflicts").replaceChildren();
   byId("sharing-comparison").replaceChildren();
   byId("sharing-review-items").replaceChildren();
+  if (restore) byId("sharing-preview").focus();
 }
 function showSharing(opener) {
   const settings = byId("settings");
@@ -39,7 +42,9 @@ function showSharing(opener) {
   syncSharingControls();
   void showSettings("sharing", opener);
   byId("settings-content").scrollTop = 0;
-  byId("sharing-heading").focus({ preventScroll: true });
+  const heading = byId("sharing-heading");
+  heading.focus({ preventScroll: true });
+  revealSettingsFocus(heading, "start");
   if (sharingTarget) void refreshRepoStatus(sharingTarget);
 }
 function captureSharingView(target, reviewScoped = false) {
@@ -51,12 +56,16 @@ function captureSharingView(target, reviewScoped = false) {
     sharingOpening === opening && workspaceGeneration === selection && browserSettings.sectionGeneration === sectionGeneration &&
     (!reviewScoped || sharingGeneration === generation);
 }
-function inSharing(trigger, run) {
+function inSharing(trigger, run, pendingMessage = "") {
   const isCurrent = captureSharingView(sharingTarget);
   return inDialog("settings", "sharing-status", trigger, async () => {
     try { await run(); }
     catch (error) { if (isCurrent()) throw error; }
-  });
+    finally {
+      const status = byId("sharing-status");
+      if (!isCurrent() && status.textContent === pendingMessage) status.textContent = "";
+    }
+  }, pendingMessage);
 }
 async function refreshRepoStatus(target, isCurrent = captureSharingView(target)) {
   try {
@@ -239,16 +248,16 @@ on("resolve-sharing", "click", (event) => {
       if (!isCurrent()) return;
       review.preview = resolved;
       renderSharingReview();
-      byId("apply-sharing").focus();
+      if (document.activeElement === byId("sharing-status")) byId("apply-sharing").focus();
     } catch (error) {
       if (!isCurrent()) return;
       if (error.code === "invalid_request") {
-        clearSharingReview();
+        clearSharingReview(true);
         throw new Error("The workspace or repository changed. Preview the import again.");
       }
       throw error;
     }
-  });
+  }, "Reviewing resolutions…");
 });
 on("apply-sharing", "click", (event) => {
   void inSharing(event.currentTarget, async () => {
@@ -274,7 +283,7 @@ on("apply-sharing", "click", (event) => {
       } catch (error) {
         if (!isCurrent()) return;
         if (error.code === "invalid_request") {
-          clearSharingReview();
+          clearSharingReview(true);
           throw new Error("Review the workspace and repository configuration again before creating it.");
         }
         throw error;
@@ -292,7 +301,7 @@ on("apply-sharing", "click", (event) => {
     } catch (error) {
       if (!isCurrent()) return;
       if (error.code === "invalid_request" && review.preview.linked) {
-        clearSharingReview();
+        clearSharingReview(true);
         throw new Error("Repository configuration changed. Preview the import again.");
       }
       throw error;
@@ -301,7 +310,7 @@ on("apply-sharing", "click", (event) => {
     const state = conflict ?? rpc(result, "Workbench");
     recordSettings(target, state);
     if (!isCurrent()) return;
-    clearSharingReview();
+    clearSharingReview(true);
     if (conflict) throw new Error("Workspace settings changed. Preview the import again.");
     if (!sharingPreservesSettingsDraft) replaceSettingsDraft(cachedSettingsState(target));
     else if (browserSettings.baseline?.revision < state.revision) {
@@ -312,9 +321,8 @@ on("apply-sharing", "click", (event) => {
     await refreshWorkspace(true);
     if (!canShowFeedback()) return;
     byId("sharing-status").textContent = "Workspace settings imported.";
-    byId("sharing-preview").focus();
     void refreshRepoStatus(target, canShowFeedback);
-  });
+  }, "Applying reviewed import…");
 });
 
 function eligibleAgentPanes(workspace = activeWorkspace) {
@@ -584,7 +592,26 @@ function isCurrentJournal(view) {
     view.generation === workspaceGeneration && byId("workspace-journal").open;
 }
 function renderJournal(view) {
-  byId("journal-list").replaceChildren(...view.replay.entries.slice().reverse().map((entry) => activityRow(view, entry)));
+  const list = byId("journal-list");
+  const { cursor, entries } = view.replay;
+  const rows = entries.slice().reverse().map((entry) => {
+    const [kind, data] = activityKind(entry);
+    return {
+      entry, kind, data,
+      key: JSON.stringify([cursor?.epoch, entry.seq]),
+      canOpen: Boolean(data?.pane_id && paneSummary(data.pane_id)),
+    };
+  });
+  const active = document.activeElement;
+  const focusedRow = list.contains(active) && active.matches("button");
+  const signature = JSON.stringify([view.workspace, rows.map(({ key, canOpen }) => [key, canOpen])]);
+  stableList(list, signature, () => rows.map((row) => activityRow(view, row)),
+    "button", rows.length ? list : byId("refresh-journal"));
+  if (active === list && !rows.length) byId("refresh-journal").focus();
+  const replacement = document.activeElement;
+  if (focusedRow && replacement !== active && list.contains(replacement) && replacement.matches("button")) {
+    replacement.scrollIntoView({ block: "nearest" });
+  }
 }
 function journalReplay(workspace) {
   let replay = journalReplays.get(workspace);
@@ -618,6 +645,7 @@ function showJournal() {
   if (!workspaceId) return;
   const replay = journalReplay(workspaceId);
   journal = { workspace: workspaceId, generation: workspaceGeneration, replay, loading: false };
+  delete byId("journal-list").dataset.signature;
   renderJournal(journal);
   byId("journal-status").textContent = "Loading workspace activity…";
   showDialog("workspace-journal");
@@ -651,7 +679,7 @@ async function refreshJournal() {
 }
 function describeActivity(kind, data) {
   switch (kind) {
-    case "AgentOutput": return "Agent output";
+    case "AgentOutput": return "Agent output · Row " + (data.abs_row + 1);
     case "Agent": return "Agent state · " + data.state.replaceAll("_", " ");
     case "Command": return roleLabels[data.role] + " command · exit " + data.exit_code;
     case "Exit": return roleLabels[data.role] + " exited" + (data.exit_code == null ? "" : " · exit " + data.exit_code);
@@ -772,18 +800,19 @@ function renderWorkspaceRecap(visit, { entries, gap }, first) {
   if (!rows.length) rows.push(element("li", first ? "First visit" : "No changes observed while away"));
   byId("workspace-recap-entries").replaceChildren(...rows);
 }
-function activityRow(view, entry) {
-  const [kind, data] = activityKind(entry);
+function activityRow(view, { entry, kind, data, key, canOpen }) {
   const item = element("li");
   const time = element("time", new Date(entry.at_ms).toLocaleString());
   time.dateTime = new Date(entry.at_ms).toISOString();
   item.append(time, document.createTextNode(" · " + describeActivity(kind, data)));
-  if (data?.pane_id && paneSummary(data.pane_id)) {
-    item.append(document.createTextNode(" "), button(kind === "AgentOutput" ? "View recorded output" : "Focus terminal", () => {
+  if (canOpen) {
+    const action = button(kind === "AgentOutput" ? "View recorded output" : "Focus terminal", () => {
       if (!isCurrentJournal(view) || !paneSummary(data.pane_id)) return;
       byId("workspace-journal").close();
       openRecordedActivity(view.workspace, kind, data);
-    }, "terminal.scrollback"));
+    }, "terminal.scrollback");
+    action.dataset.focusKey = key;
+    item.append(document.createTextNode(" "), action);
   }
   return item;
 }
@@ -829,7 +858,10 @@ document.addEventListener("workbench:pane", () => {
 document.addEventListener("workbench:workspace", ({ detail }) => {
   if (detail?.id === workspaceId && workspaceId) observeJournalWorkspace(workspaceId);
   syncWorkspaceRecap(detail);
-  if (journal && byId("workspace-journal").open && !isCurrentJournal(journal)) byId("workspace-journal").close();
+  if (journal && byId("workspace-journal").open) {
+    if (isCurrentJournal(journal)) renderJournal(journal);
+    else byId("workspace-journal").close();
+  }
 });
 document.addEventListener("visibilitychange", () => syncWorkspaceRecap(activeWorkspace));
 window.addEventListener("focus", () => syncWorkspaceRecap(activeWorkspace));

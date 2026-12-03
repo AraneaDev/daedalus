@@ -141,28 +141,49 @@ pub(super) fn action(
         };
         return Some(UiAction::WorktreeModalSetText(text));
     }
-    if request.action == Action::Focus && request.target_node == branch {
-        return Some(UiAction::WorktreeFocusBranch(Some(false)));
+    use daedalus_ui::state::WorktreeControl;
+    if request.action == Action::Focus {
+        if request.target_node == branch {
+            return Some(UiAction::WorktreeFocus(WorktreeControl::Branch));
+        }
+        if request.target_node == cancel {
+            return Some(UiAction::WorktreeFocus(WorktreeControl::Cancel));
+        }
+        if request.target_node == create && state.can_create_worktree() {
+            return Some(UiAction::WorktreeFocus(WorktreeControl::Create));
+        }
     }
-    if request.action == Action::Click
-        && let Some(index @ 6..=7) = request.target_node.0.checked_sub(branch.0)
-    {
-        return Some(UiAction::WorktreeSelectBranch(
-            daedalus_ui::state::WorktreeModalState::BRANCH_INTENTS[(index - 6) as usize],
-        ));
+    if let Some(index @ 6..=7) = request.target_node.0.checked_sub(branch.0) {
+        let intent = daedalus_ui::state::WorktreeModalState::BRANCH_INTENTS[(index - 6) as usize];
+        return match request.action {
+            Action::Click => Some(UiAction::WorktreeSelectBranch(intent)),
+            Action::Focus if state.worktree_modal.branch_intent() == intent => {
+                Some(UiAction::WorktreeFocus(WorktreeControl::Intent))
+            }
+            _ => None,
+        };
     }
-    if request.action == Action::Click
+    if matches!(request.action, Action::Click | Action::Focus)
         && state.worktree_discovery_supported
         && state.connection == ConnectionState::Connected
     {
         let modal = &state.worktree_modal;
-        if let Some(path) = controls.worktree_open_path(modal.session(), request.target_node)
+        if !modal.submitting
+            && let Some(path) = controls.worktree_open_path(modal.session(), request.target_node)
             && modal.worktrees.iter().any(|tree| tree.path == path)
         {
-            return Some(UiAction::WorktreeOpenCheckout(path.to_owned()));
+            return Some(if request.action == Action::Focus {
+                UiAction::WorktreeFocusCheckout(path.to_owned())
+            } else {
+                UiAction::WorktreeOpenCheckout(path.to_owned())
+            });
         }
         if request.target_node.0 == branch.0 + 4 && modal.discovery_error.is_some() {
-            return Some(UiAction::WorktreeRefresh);
+            return Some(if request.action == Action::Focus {
+                UiAction::WorktreeFocus(WorktreeControl::Checkouts)
+            } else {
+                UiAction::WorktreeRefresh
+            });
         }
     }
     if request.action != Action::Click {
@@ -247,7 +268,7 @@ fn overlay(state: &AppState) -> Option<(NodeId, Node)> {
             "Add agent",
             format!(
                 "Selected {}. Use Up and Down to choose, Enter to add, Shift+Enter to replace the current agent, or Escape to cancel.",
-                state.picker.selected_preset().label()
+                state.picker.option_label(state.picker.selected_index)
             ),
         )
     } else if overlay == Some(ActiveOverlay::ActionPalette) {
@@ -260,6 +281,19 @@ fn overlay(state: &AppState) -> Option<(NodeId, Node)> {
                 ACTIONS,
                 "Command palette",
                 "Search commands, use Up and Down to choose, Enter to run, or Escape to close."
+                    .into(),
+            )
+        } else if state.action_palette.is_replace_agent_picker() {
+            (
+                ACTIONS,
+                "Replace agent",
+                "Use Up and Down to choose, Enter to replace the selected agent, or Escape to close.".into(),
+            )
+        } else if state.action_palette.is_workspace_activity() {
+            (
+                ACTIONS,
+                "Workspace activity",
+                "Use Up and Down to scroll activity, Enter to activate a row, or Escape to close."
                     .into(),
             )
         } else if state.action_palette.is_saved_runner_picker() {
@@ -649,6 +683,17 @@ mod tests {
             super::action(&state, &other, &controls),
             Some(UiAction::WorktreeOpenCheckout("/tmp/feature".into()))
         );
+        let focus_checkout = ActionRequest {
+            action: Action::Focus,
+            ..other
+        };
+        assert_eq!(
+            super::action(&state, &focus_checkout, &controls),
+            Some(UiAction::WorktreeFocusCheckout("/tmp/feature".into()))
+        );
+        state.worktree_modal.focus = daedalus_ui::state::WorktreeControl::Checkouts;
+        let focused = workbench_tree(&state, 800., 600., 1., &mut controls);
+        assert_eq!(focused.focus, focus_checkout.target_node);
         state.worktree_modal.open();
         assert_eq!(super::action(&state, &primary, &controls), None);
     }
@@ -1302,7 +1347,7 @@ mod tests {
             Some(UiAction::WorktreeSelectBranch(existing_intent))
         );
         state.worktree_modal.intent = Some(existing_intent);
-        state.worktree_modal.intent_focused = true;
+        state.worktree_modal.focus = daedalus_ui::state::WorktreeControl::Intent;
         let selection = tree(&state);
         assert_eq!(selection.focus, existing);
         let radio = &selection
@@ -1339,6 +1384,30 @@ mod tests {
         );
         state.connection = ConnectionState::Reconnecting;
         assert_eq!(action(&state, &click(create)), None);
+        state.worktree_modal.start_submission();
+        let pending = tree(&state);
+        let status = &pending
+            .nodes
+            .iter()
+            .find(|n| n.0 == NodeId(branch.0 + 3))
+            .unwrap()
+            .1;
+        assert_eq!(status.label(), Some("Creating worktree…"));
+        assert_eq!(status.live(), Some(Live::Polite));
+        assert_eq!(action(&state, &click(create)), None);
+        state.worktree_modal.finish_submission(
+            state.worktree_modal.session(),
+            Some("Branch already exists.".into()),
+        );
+        let failed = tree(&state);
+        let alert = &failed
+            .nodes
+            .iter()
+            .find(|n| n.0 == NodeId(branch.0 + 3))
+            .unwrap()
+            .1;
+        assert_eq!(alert.label(), Some("Branch already exists."));
+        assert_eq!(alert.live(), Some(Live::Assertive));
         state.worktree_modal.close();
         assert_eq!(action(&state, &click(cancel)), None);
         state.worktree_modal.open();

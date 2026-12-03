@@ -43,9 +43,14 @@ pub enum UiAction {
     CommandPaletteFocusQuery,
     CommandPaletteCycleFocus,
     OpenWorkspaceActions,
+    OpenTerminalLaunch,
+    OpenWorkspaceActivity,
     OpenSessions,
     ActionPaletteUp,
     ActionPaletteDown,
+    ActionPaletteBoundary {
+        end: bool,
+    },
     ActionPaletteConfirm,
     ActionPaletteCancel,
     ToggleWorktreeModal,
@@ -87,7 +92,10 @@ pub enum UiAction {
     WorktreeModalSetText(String),
     WorktreeModalBackspace,
     WorktreeSelectBranch(daedalus_proto::actions_v2::BranchIntent),
-    WorktreeFocusBranch(Option<bool>),
+    WorktreeCycleFocus(bool),
+    WorktreeFocus(crate::state::WorktreeControl),
+    WorktreeFocusCheckout(std::path::PathBuf),
+    WorktreeActivateFocus,
     WorktreeMoveBranch(i8),
     WorktreeModalConfirm,
     WorktreeModalCancel,
@@ -163,6 +171,7 @@ impl KeyRepeatGuard {
                 | UiAction::ToggleCommandPalette
                 | UiAction::CommandPaletteCycleFocus
                 | UiAction::OpenSessions
+                | UiAction::OpenTerminalLaunch
                 | UiAction::ActionPaletteConfirm
                 | UiAction::ActionPaletteCancel
                 | UiAction::ToggleWorktreeModal
@@ -183,7 +192,10 @@ impl KeyRepeatGuard {
                 | UiAction::PickerConfirm
                 | UiAction::PickerCancel
                 | UiAction::WorktreeSelectBranch(_)
-                | UiAction::WorktreeFocusBranch(_)
+                | UiAction::WorktreeCycleFocus(_)
+                | UiAction::WorktreeFocus(_)
+                | UiAction::WorktreeFocusCheckout(_)
+                | UiAction::WorktreeActivateFocus
                 | UiAction::WorktreeMoveBranch(_)
                 | UiAction::WorktreeModalConfirm
                 | UiAction::WorktreeModalCancel
@@ -1138,7 +1150,7 @@ mod tests {
                 false,
                 false
             ),
-            UiAction::WorktreeModalConfirm
+            UiAction::WorktreeActivateFocus
         );
         assert_eq!(
             t_linux_mode(

@@ -40,10 +40,10 @@ use tokio::task::JoinSet;
 use tracing::{debug, info, warn};
 use workspace::{
     create_and_populate_workspace, create_worktree_and_populate_workspace, ensure_workspace_panes,
-    replace_agent_preset,
+    replace_agent,
 };
 
-use crate::state::AgentPreset;
+use crate::state::{AgentPreset, AgentReplacement};
 
 const DEFAULT_PANE_COLS: u16 = 120;
 const DEFAULT_PANE_ROWS: u16 = 36;
@@ -275,6 +275,11 @@ pub enum UiCommand {
         cursor: Option<daedalus_proto::ActivityCursor>,
         token: u64,
     },
+    ReadWorkspaceActivity {
+        workspace_id: WorkspaceId,
+        cursor: Option<daedalus_proto::ActivityCursor>,
+        ticket: uuid::Uuid,
+    },
     CreateWorkspaceOnly {
         session: u64,
         name: String,
@@ -295,12 +300,17 @@ pub enum UiCommand {
         repo_dir: PathBuf,
     },
     CreateWorktreeWorkspace {
+        session: u64,
         repo_dir: PathBuf,
         branch: String,
         intent: Option<daedalus_proto::actions_v2::BranchIntent>,
         default_agent: AgentPreset,
     },
     ClosePane(PaneId),
+    ClosePaneFromDialog {
+        pane_id: PaneId,
+        session: u64,
+    },
     CloseWorkspace {
         id: WorkspaceId,
         compose_down: bool,
@@ -314,6 +324,7 @@ pub enum UiCommand {
         cols: u16,
         rows: u16,
         navigation: u64,
+        ticket: Option<uuid::Uuid>,
     },
     AddAgent {
         workspace_id: WorkspaceId,
@@ -326,6 +337,24 @@ pub enum UiCommand {
         workspace_id: WorkspaceId,
         old_pane_id: Option<PaneId>,
         preset: AgentPreset,
+        cols: u16,
+        rows: u16,
+        navigation: u64,
+    },
+    ReplaceSavedAgent {
+        workspace_id: WorkspaceId,
+        old_pane_id: Option<PaneId>,
+        assignment: daedalus_proto::Assignment,
+        cols: u16,
+        rows: u16,
+        navigation: u64,
+    },
+    CustomTerminalLaunch {
+        workspace_id: WorkspaceId,
+        old_pane_id: Option<PaneId>,
+        role: daedalus_proto::PaneRole,
+        options: crate::settings::TerminalLaunchOptions,
+        ticket: uuid::Uuid,
         cols: u16,
         rows: u16,
         navigation: u64,
@@ -408,6 +437,7 @@ pub enum PaneSelection {
     Unspecified,
     Preserve,
     Select,
+    /// Focus the spawned terminal if its launch still owns navigation.
     IfCurrent(u64),
 }
 
@@ -513,6 +543,10 @@ pub enum UiEvent {
         request_id: u64,
         result: PresetLaunchResult,
     },
+    CustomTerminalLaunchFinished {
+        ticket: uuid::Uuid,
+        result: Result<(), String>,
+    },
     ActionFeedCapability(bool),
     ActionFeedPage {
         token: u64,
@@ -533,6 +567,11 @@ pub enum UiEvent {
         page: daedalus_proto::ActivityPage,
     },
     ActivityReadFailed(u64),
+    WorkspaceActivityRead {
+        workspace_id: WorkspaceId,
+        ticket: uuid::Uuid,
+        result: Result<daedalus_proto::ActivityPage, String>,
+    },
     /// The session has loaded initial terminal snapshots and can dispatch commands.
     Connected,
     Disconnected,
@@ -541,6 +580,10 @@ pub enum UiEvent {
     WorkspaceCloseFailed(Vec<WorkspaceInfo>),
     WorkspaceCloseFinished(WorkspaceId),
     WorkspaceCreated(WorkspaceInfo),
+    WorktreeSubmission {
+        session: u64,
+        result: Result<WorkspaceInfo, String>,
+    },
     WorkspaceOnlyResult {
         session: u64,
         result: Result<WorkspaceInfo, String>,
@@ -569,6 +612,11 @@ pub enum UiEvent {
     },
     PaneClosed {
         pane_id: PaneId,
+    },
+    TerminalCloseFailed {
+        pane_id: PaneId,
+        session: u64,
+        message: String,
     },
     Snapshot(GridSnapshot),
     RecoveredSnapshot {
@@ -1113,6 +1161,7 @@ async fn handle_command(
         UiCommand::InspectSetup { .. }
         | UiCommand::InspectDiagnostics { .. }
         | UiCommand::ReadActivity { .. }
+        | UiCommand::ReadWorkspaceActivity { .. }
         | UiCommand::InspectFailureTrace { .. } => {
             unreachable!("inspections use the background lane")
         }
@@ -1297,6 +1346,7 @@ async fn handle_command(
             unreachable!("worktree discovery uses a separate session lane")
         }
         UiCommand::CreateWorktreeWorkspace {
+            session,
             repo_dir,
             branch,
             intent,
@@ -1305,17 +1355,28 @@ async fn handle_command(
             create_worktree_and_populate_workspace(
                 conn,
                 sink,
+                session,
                 repo_dir,
                 branch,
                 intent,
                 default_agent,
-                (DEFAULT_PANE_COLS, DEFAULT_PANE_ROWS),
             )
             .await?;
         }
         UiCommand::ClosePane(pane_id) => {
             terminal::close(conn, pane_id).await?;
             sink.emit(UiEvent::PaneClosed { pane_id });
+        }
+        UiCommand::ClosePaneFromDialog { pane_id, session } => {
+            match terminal::close(conn, pane_id).await {
+                Ok(()) => sink.emit(UiEvent::PaneClosed { pane_id }),
+                Err(RpcError::Proto(error)) => sink.emit(UiEvent::TerminalCloseFailed {
+                    pane_id,
+                    session,
+                    message: error.to_string(),
+                }),
+                Err(error) => return Err(error),
+            }
         }
         UiCommand::CloseWorkspace {
             id,
@@ -1340,6 +1401,7 @@ async fn handle_command(
             cols,
             rows,
             navigation,
+            ticket,
         } => {
             setup::launch_assignment(
                 conn,
@@ -1349,6 +1411,7 @@ async fn handle_command(
                 launch,
                 (cols, rows),
                 navigation,
+                ticket,
             )
             .await?;
         }
@@ -1369,16 +1432,68 @@ async fn handle_command(
             rows,
             navigation,
         } => {
-            replace_agent_preset(
+            replace_agent(
                 conn,
                 sink,
                 workspace_id,
                 old_pane_id,
-                preset,
+                AgentReplacement::Preset(preset),
                 (cols, rows),
                 navigation,
             )
             .await?;
+        }
+        UiCommand::ReplaceSavedAgent {
+            workspace_id,
+            old_pane_id,
+            assignment,
+            cols,
+            rows,
+            navigation,
+        } => {
+            replace_agent(
+                conn,
+                sink,
+                workspace_id,
+                old_pane_id,
+                AgentReplacement::Saved(assignment),
+                (cols, rows),
+                navigation,
+            )
+            .await?;
+        }
+        UiCommand::CustomTerminalLaunch {
+            workspace_id,
+            old_pane_id,
+            role,
+            options,
+            ticket,
+            cols,
+            rows,
+            navigation,
+        } => {
+            let command = options.command;
+            let request = if old_pane_id.is_some() {
+                ClientMessage::ReplaceAgentPane {
+                    workspace_id,
+                    old_pane_id,
+                    command,
+                    cols,
+                    rows,
+                }
+            } else {
+                ClientMessage::SpawnPane {
+                    workspace_id,
+                    role,
+                    command,
+                    shell: options.shell,
+                    env: options.env,
+                    cols,
+                    rows,
+                }
+            };
+            workspace::launch_custom_terminal(conn, sink, request, old_pane_id, navigation, ticket)
+                .await?;
         }
         UiCommand::PreviewImage { .. } => {}
         UiCommand::RunWorkspaceAction {

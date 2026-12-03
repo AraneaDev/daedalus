@@ -105,6 +105,12 @@ pub(super) fn translate_palette_key(key: &Key, mods: ModifiersState, is_macos: b
     match key {
         Key::Named(NamedKey::ArrowUp) => UiAction::ActionPaletteUp,
         Key::Named(NamedKey::ArrowDown) => UiAction::ActionPaletteDown,
+        Key::Named(NamedKey::Home) if mods.is_empty() => {
+            UiAction::ActionPaletteBoundary { end: false }
+        }
+        Key::Named(NamedKey::End) if mods.is_empty() => {
+            UiAction::ActionPaletteBoundary { end: true }
+        }
         Key::Named(NamedKey::Enter) => UiAction::ActionPaletteConfirm,
         Key::Named(NamedKey::Escape) => UiAction::ActionPaletteCancel,
         _ => UiAction::Ignore,
@@ -151,8 +157,8 @@ fn translate_worktree_modal_key(
 
     match key {
         Key::Named(NamedKey::Enter) if mods.shift_key() => UiAction::WorktreeOpenExisting,
-        Key::Named(NamedKey::Enter) => UiAction::WorktreeModalConfirm,
-        Key::Named(NamedKey::Tab) => UiAction::WorktreeFocusBranch(None),
+        Key::Named(NamedKey::Enter) => UiAction::WorktreeActivateFocus,
+        Key::Named(NamedKey::Tab) => UiAction::WorktreeCycleFocus(mods.shift_key()),
         Key::Named(NamedKey::ArrowLeft) => UiAction::WorktreeMoveBranch(-1),
         Key::Named(NamedKey::ArrowRight) => UiAction::WorktreeMoveBranch(1),
         Key::Named(NamedKey::ArrowUp) => UiAction::WorktreeCycle(-1),

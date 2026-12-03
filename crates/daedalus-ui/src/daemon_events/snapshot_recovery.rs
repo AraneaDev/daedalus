@@ -56,6 +56,7 @@ impl DaedalusApp {
         let retry = self.live_snapshot_retries.entry(pane_id).or_default();
         if !stale_reply && retry.retried_transport_failure {
             self.live_snapshot_retries.remove(&pane_id);
+            self.workspace_activity_snapshot_finished(pane_id, false);
             return;
         }
         retry.retried_transport_failure |= !stale_reply;
@@ -139,6 +140,7 @@ impl DaedalusApp {
             snapshot.is_some_and(|snapshot| self.state.apply_grid_snapshot(snapshot).is_none());
         if accepted {
             self.deferred_snapshot_needed.remove(&pane_id);
+            self.workspace_activity_snapshot_finished(pane_id, true);
             self.request_scrollback_if_needed(pane_id);
         } else {
             self.deferred_snapshot_needed.insert(pane_id);

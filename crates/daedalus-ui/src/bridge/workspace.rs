@@ -1,10 +1,10 @@
 use super::rpc::{RpcConnection, RpcError};
 use super::typed_actions;
-use super::{PaneSelection, UiEvent, UiEventSink};
-use crate::state::AgentPreset;
+use super::{DEFAULT_PANE_COLS, DEFAULT_PANE_ROWS, PaneSelection, UiEvent, UiEventSink};
+use crate::state::{AgentPreset, AgentReplacement};
 use daedalus_proto::actions::{
     ActionRequest, ActionResult, ClientActionSource, DefaultAgent, PaneProvisionOptions,
-    ProvisionState, VERSION,
+    PaneProvisionOutcome, ProvisionState, VERSION,
 };
 use daedalus_proto::actions_v2::{
     ActionRequest as ActionV2, ActionValue, BranchIntent, ProvisionedWorkspace,
@@ -110,20 +110,96 @@ pub(super) async fn add_agent(
     }
 }
 
-pub(super) async fn replace_agent_preset(
+pub(super) async fn launch_custom_terminal(
+    conn: &RpcConnection,
+    sink: &Arc<dyn UiEventSink>,
+    request: ClientMessage,
+    old_pane_id: Option<PaneId>,
+    navigation: u64,
+    ticket: uuid::Uuid,
+) -> Result<(), RpcError> {
+    let result = conn
+        .call(request)
+        .await
+        .and_then(|response| match response {
+            ResponsePayload::PaneSpawned(summary) => Ok(summary),
+            _ => Err(typed_actions::unexpected("terminal launch")),
+        });
+    finish_terminal_launch(conn, sink, Some(ticket), result, |summary| {
+        let pane_id = summary.id;
+        emit_spawned_pane(
+            conn,
+            sink,
+            summary,
+            None,
+            PaneSelection::IfCurrent(navigation),
+        );
+        if let Some(pane_id) = old_pane_id {
+            sink.emit(UiEvent::PaneClosed { pane_id });
+        }
+        pane_id
+    })
+    .await
+}
+
+pub(super) async fn finish_terminal_launch(
+    conn: &RpcConnection,
+    sink: &Arc<dyn UiEventSink>,
+    ticket: Option<uuid::Uuid>,
+    result: Result<daedalus_proto::PaneSummary, RpcError>,
+    publish: impl FnOnce(daedalus_proto::PaneSummary) -> PaneId,
+) -> Result<(), RpcError> {
+    let result = result.map(publish);
+    if let Some(ticket) = ticket {
+        sink.emit(UiEvent::CustomTerminalLaunchFinished {
+            ticket,
+            result: result.as_ref().map(|_| ()).map_err(|error| match error {
+                RpcError::Proto(error) => error.to_string(),
+                RpcError::Disconnected => {
+                    "Connection lost. Check the terminals before trying again.".into()
+                }
+                RpcError::TimedOut => {
+                    "No launch response. Check the terminals before trying again.".into()
+                }
+            }),
+        });
+    }
+    let pane_id = result?;
+    if let ResponsePayload::Snapshot(snapshot) =
+        conn.call(ClientMessage::GetSnapshot { pane_id }).await?
+    {
+        sink.emit(UiEvent::Snapshot(snapshot));
+    }
+    Ok(())
+}
+
+pub(super) async fn replace_agent(
     conn: &RpcConnection,
     sink: &Arc<dyn UiEventSink>,
     workspace_id: WorkspaceId,
     old_pane_id: Option<PaneId>,
-    preset: AgentPreset,
+    replacement: AgentReplacement,
     (cols, rows): (u16, u16),
     navigation: u64,
 ) -> Result<(), RpcError> {
+    let (command, preset, name) = match replacement {
+        AgentReplacement::Preset(preset) => {
+            (preset.command(), Some(preset), preset.short_name().into())
+        }
+        AgentReplacement::Saved(assignment) => {
+            let use_shell = assignment.argv.is_empty() || assignment.uses_default_shell();
+            (
+                (!use_shell).then_some(assignment.argv),
+                None,
+                assignment.name,
+            )
+        }
+    };
     let summary = match conn
         .call(ClientMessage::ReplaceAgentPane {
             workspace_id,
             old_pane_id,
-            command: preset.command(),
+            command,
             cols: cols.max(1),
             rows: rows.max(1),
         })
@@ -141,7 +217,7 @@ pub(super) async fn replace_agent_preset(
         conn,
         sink,
         summary,
-        Some(preset),
+        preset,
         PaneSelection::IfCurrent(navigation),
     );
 
@@ -156,7 +232,7 @@ pub(super) async fn replace_agent_preset(
     }
 
     sink.emit(UiEvent::Toast {
-        message: format!("Switched Agent pane to {}", preset.short_name()),
+        message: format!("Switched Agent pane to {name}"),
         is_error: false,
     });
     Ok(())
@@ -221,7 +297,8 @@ pub(super) async fn create_and_populate_workspace(
         }
     };
 
-    populate_workspace_panes(conn, sink, ws, requested_agent, cols, rows).await
+    sink.emit(UiEvent::WorkspaceCreated(ws.clone()));
+    publish_legacy_workspace_panes(conn, sink, ws, requested_agent, cols, rows).await
 }
 
 fn provision_options(agent: AgentPreset, cols: u16, rows: u16) -> PaneProvisionOptions {
@@ -254,7 +331,7 @@ async fn publish_provisioned(
     conn: &RpcConnection,
     sink: &Arc<dyn UiEventSink>,
     workspace: WorkspaceInfo,
-    outcomes: Vec<daedalus_proto::actions::PaneProvisionOutcome>,
+    outcomes: Vec<PaneProvisionOutcome>,
 ) -> Result<(), RpcError> {
     let workspace_id = workspace.id;
     let mut complete = true;
@@ -263,7 +340,7 @@ async fn publish_provisioned(
             complete = false;
             sink.emit(UiEvent::Toast {
                 message: format!(
-                    "Could not start the {} terminal. Reopen the workspace to retry.",
+                    "Could not start the {} terminal. Choose Launch → Start default terminals to retry.",
                     outcome.role
                 ),
                 is_error: true,
@@ -301,15 +378,54 @@ async fn publish_provisioned(
 pub(super) async fn create_worktree_and_populate_workspace(
     conn: &RpcConnection,
     sink: &Arc<dyn UiEventSink>,
+    session: u64,
     repo_dir: PathBuf,
     branch: String,
     intent: Option<BranchIntent>,
     requested_agent: AgentPreset,
-    (cols, rows): (u16, u16),
 ) -> Result<(), RpcError> {
+    let (cols, rows) = (DEFAULT_PANE_COLS, DEFAULT_PANE_ROWS);
+    let options = provision_options(requested_agent, cols, rows);
+    let (workspace, outcomes) =
+        match create_worktree_workspace(conn, repo_dir, branch, intent, options).await {
+            Ok(result) => result,
+            Err(RpcError::Proto(error)) => {
+                let message = error.to_string();
+                let message = message
+                    .strip_prefix("invalid request: git worktree add failed (")
+                    .and_then(|detail| detail.split_once("): "))
+                    .and_then(|(_, stderr)| {
+                        stderr.lines().find_map(|line| line.strip_prefix("fatal: "))
+                    })
+                    .unwrap_or(&message);
+                sink.emit(UiEvent::WorktreeSubmission {
+                    session,
+                    result: Err(message.to_owned()),
+                });
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+    sink.emit(UiEvent::WorktreeSubmission {
+        session,
+        result: Ok(workspace.clone()),
+    });
+    if let Some(outcomes) = outcomes {
+        publish_provisioned(conn, sink, workspace, outcomes).await
+    } else {
+        publish_legacy_workspace_panes(conn, sink, workspace, requested_agent, cols, rows).await
+    }
+}
+
+async fn create_worktree_workspace(
+    conn: &RpcConnection,
+    repo_dir: PathBuf,
+    branch: String,
+    intent: Option<BranchIntent>,
+    options: PaneProvisionOptions,
+) -> Result<(WorkspaceInfo, Option<Vec<PaneProvisionOutcome>>), RpcError> {
     let (intent, retry_existing) = (intent.unwrap_or(BranchIntent::Create), intent.is_none());
     if conn.supports("worktree.create") {
-        let options = provision_options(requested_agent, cols, rows);
         let result = provision_result(
             conn,
             ActionV2::CreateWorktree {
@@ -336,8 +452,7 @@ pub(super) async fn create_worktree_and_populate_workspace(
             result => result?,
         };
         let workspace = load_workspace(conn, provisioned.workspace_id).await?;
-        sink.emit(UiEvent::WorkspaceCreated(workspace.clone()));
-        return publish_provisioned(conn, sink, workspace, provisioned.outcomes).await;
+        return Ok((workspace, Some(provisioned.outcomes)));
     }
     let first_attempt = conn
         .call(ClientMessage::CreateWorktreeWorkspace {
@@ -361,15 +476,10 @@ pub(super) async fn create_worktree_and_populate_workspace(
         other => other?,
     };
 
-    let ws = match response {
-        ResponsePayload::WorkspaceCreated(ws) => ws,
-        other => {
-            warn!(response = ?other, "unexpected response to CreateWorktreeWorkspace");
-            return Ok(());
-        }
-    };
-
-    populate_workspace_panes(conn, sink, ws, requested_agent, cols, rows).await
+    match response {
+        ResponsePayload::WorkspaceCreated(workspace) => Ok((workspace, None)),
+        _ => Err(typed_actions::unexpected("worktree creation")),
+    }
 }
 
 fn branch_already_exists(error: &RpcError) -> bool {
@@ -377,7 +487,7 @@ fn branch_already_exists(error: &RpcError) -> bool {
         if message.contains("git worktree add failed") && message.contains("already exists"))
 }
 
-async fn populate_workspace_panes(
+async fn publish_legacy_workspace_panes(
     conn: &RpcConnection,
     sink: &Arc<dyn UiEventSink>,
     ws: WorkspaceInfo,
@@ -386,7 +496,6 @@ async fn populate_workspace_panes(
     rows: u16,
 ) -> Result<(), RpcError> {
     let workspace_id = ws.id;
-    sink.emit(UiEvent::WorkspaceCreated(ws.clone()));
     let result = spawn_workspace_panes(conn, sink, &ws, requested_agent, cols, rows).await;
     sink.emit(UiEvent::WorkspacePanesEnsured {
         workspace_id,
@@ -777,55 +886,175 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_replacement_sends_preset_and_preserves_old_pane() {
-        let (client, mut server) = ipc_pair().await;
-        let sink: Arc<dyn UiEventSink> = Arc::new(NoopSink);
-        let conn = RpcConnection::new(client, sink.clone());
+    async fn failed_replacement_sends_the_reviewed_command_and_preserves_old_pane() {
+        let workspace_id = WorkspaceId::new();
         let old_pane_id = PaneId::new();
-        let cmd = UiCommand::ReplaceAgentPreset {
-            workspace_id: WorkspaceId::new(),
+        let saved_argv = vec!["codex".into(), "--profile".into(), "safe defaults".into()];
+        let preset = UiCommand::ReplaceAgentPreset {
+            workspace_id,
             old_pane_id: Some(old_pane_id),
             preset: AgentPreset::Agy,
             cols: 80,
             rows: 24,
             navigation: 0,
         };
+        let saved = UiCommand::ReplaceSavedAgent {
+            workspace_id,
+            old_pane_id: Some(old_pane_id),
+            assignment: daedalus_proto::Assignment {
+                id: "review".into(),
+                name: "Code reviewer".into(),
+                role: PaneRole::Agent,
+                argv: saved_argv.clone(),
+            },
+            cols: 80,
+            rows: 24,
+            navigation: 0,
+        };
+        for (command, expected_argv) in [(preset, vec!["agy".into()]), (saved, saved_argv)] {
+            let (client, mut server) = ipc_pair().await;
+            let sink: Arc<dyn UiEventSink> = Arc::new(NoopSink);
+            let conn = RpcConnection::new(client, sink.clone());
+            let peer = async {
+                let req = tokio::time::timeout(
+                    Duration::from_secs(2),
+                    read_frame::<_, Request>(&mut server),
+                )
+                .await
+                .expect("replacement not sent to daemon")
+                .unwrap()
+                .unwrap();
+                assert!(matches!(req.payload, ClientMessage::ReplaceAgentPane {
+                    workspace_id: workspace, old_pane_id: Some(old), command: Some(argv), cols: 80, rows: 24,
+                } if workspace == workspace_id && old == old_pane_id && argv == expected_argv));
+                write_frame(
+                    &mut server,
+                    &ServerMessage::Response {
+                        id: req.id,
+                        result: Err(ProtoError::SpawnFailed("missing on daemon".into())),
+                    },
+                )
+                .await
+                .unwrap();
+                assert!(
+                    read_frame::<_, Request>(&mut server)
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+            };
+            let replace = async {
+                assert!(matches!(
+                    handle_command(&conn, &sink, command).await,
+                    Err(RpcError::Proto(ProtoError::SpawnFailed(_)))
+                ));
+                conn.close().await;
+            };
+            tokio::join!(replace, peer);
+        }
+    }
+
+    #[tokio::test]
+    async fn custom_terminal_completes_after_spawn_even_when_the_snapshot_is_unavailable() {
+        struct Events(std::sync::mpsc::Sender<UiEvent>);
+        impl UiEventSink for Events {
+            fn emit(&self, event: UiEvent) {
+                self.0.send(event).unwrap();
+            }
+        }
+
+        let (client, mut server) = ipc_pair().await;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sink: Arc<dyn UiEventSink> = Arc::new(Events(tx));
+        let conn = RpcConnection::new(client, sink.clone());
+        let workspace_id = WorkspaceId::new();
+        let pane_id = PaneId::new();
+        let ticket = uuid::Uuid::new_v4();
+        let summary = daedalus_proto::PaneSummary {
+            id: pane_id,
+            workspace_id,
+            role: PaneRole::Runner,
+            status: daedalus_proto::PaneStatus::Idle,
+            cols: 80,
+            rows: 24,
+            cwd: None,
+            last_exit_code: None,
+            has_failure_trace: false,
+            agent_state: None,
+            tab_activity: None,
+            launch_preset: None,
+            session_name: None,
+            default_shell_fallback: None,
+        };
+        let command = UiCommand::CustomTerminalLaunch {
+            workspace_id,
+            old_pane_id: None,
+            role: PaneRole::Runner,
+            options: crate::settings::TerminalLaunchOptions {
+                command: Some(vec!["local-check".into(), "with spaces".into(), "".into()]),
+                shell: Some("/bin/sh".into()),
+                env: HashMap::from([("MODE".into(), "local review".into())]),
+            },
+            ticket,
+            cols: 80,
+            rows: 24,
+            navigation: 17,
+        };
         let peer = async {
-            let req = tokio::time::timeout(
-                Duration::from_secs(2),
-                read_frame::<_, Request>(&mut server),
+            let req = read_frame::<_, Request>(&mut server)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(req.payload, ClientMessage::SpawnPane {
+                workspace_id: workspace, role: PaneRole::Runner, command: Some(argv),
+                shell: Some(shell), env, cols: 80, rows: 24,
+            } if workspace == workspace_id && argv == ["local-check", "with spaces", ""]
+                && shell == "/bin/sh" && env == HashMap::from([("MODE".into(), "local review".into())])));
+            write_frame(
+                &mut server,
+                &ServerMessage::Response {
+                    id: req.id,
+                    result: Ok(ResponsePayload::PaneSpawned(summary)),
+                },
             )
             .await
-            .expect("preset not sent to daemon")
-            .unwrap()
             .unwrap();
+            let req = read_frame::<_, Request>(&mut server)
+                .await
+                .unwrap()
+                .unwrap();
             assert!(
-                matches!(req.payload, ClientMessage::ReplaceAgentPane { old_pane_id: Some(expected), command: Some(argv), .. } if expected == old_pane_id && argv == ["agy"])
+                matches!(req.payload, ClientMessage::GetSnapshot { pane_id: id } if id == pane_id)
             );
             write_frame(
                 &mut server,
                 &ServerMessage::Response {
                     id: req.id,
-                    result: Err(ProtoError::SpawnFailed("missing on daemon".into())),
+                    result: Err(ProtoError::PaneNotFound(pane_id)),
                 },
             )
             .await
             .unwrap();
-            assert!(
-                read_frame::<_, Request>(&mut server)
-                    .await
-                    .unwrap()
-                    .is_none()
-            );
         };
-        let replace = async {
-            assert!(matches!(
-                handle_command(&conn, &sink, cmd).await,
-                Err(RpcError::Proto(ProtoError::SpawnFailed(_)))
-            ));
-            conn.close().await;
-        };
-        tokio::join!(replace, peer);
+        let launch = handle_command(&conn, &sink, command);
+        let (result, ()) =
+            tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(launch, peer) })
+                .await
+                .unwrap();
+        assert!(matches!(
+            result,
+            Err(RpcError::Proto(ProtoError::PaneNotFound(_)))
+        ));
+        assert!(matches!(rx.try_recv().unwrap(), UiEvent::PaneSpawned {
+            summary, select_tab: PaneSelection::IfCurrent(17),
+        } if summary.id == pane_id));
+        assert!(
+            matches!(rx.try_recv().unwrap(), UiEvent::CustomTerminalLaunchFinished {
+            ticket: id, result: Ok(()),
+        } if id == ticket)
+        );
+        assert!(rx.try_recv().is_err());
+        conn.close().await;
     }
 
     #[test]

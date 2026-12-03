@@ -276,6 +276,11 @@ function workspacePathSuffixes(path) {
     .map(({ index }) => path.slice(index + 1)).filter(Boolean);
 }
 
+function distinctWorkspacePath(path, otherPaths) {
+  const otherSuffixes = new Set(otherPaths.flatMap((other) => [other, ...workspacePathSuffixes(other)]));
+  return workspacePathSuffixes(path).find((candidate) => !otherSuffixes.has(candidate)) ?? path;
+}
+
 function workspaceGroups(entries) {
   const repositories = new Map();
   for (const workspace of entries) {
@@ -351,9 +356,8 @@ function workspaceLocation(workspace, workspaces) {
   const shortId = "#" + prefix;
   if (others.some(({ root_dir }) => root_dir === workspace.root_dir)) return shortId;
 
-  const otherSuffixes = new Set(others.flatMap(({ root_dir }) => [root_dir, ...workspacePathSuffixes(root_dir ?? "")]));
   const root = workspace.root_dir ?? "";
-  const suffix = workspacePathSuffixes(root).find((candidate) => !otherSuffixes.has(candidate)) ?? root;
+  const suffix = distinctWorkspacePath(root, others.map(({ root_dir }) => root_dir ?? ""));
   if (!suffix) return shortId;
   return [...suffix].length > 24 ? shortId + " · " + suffix : suffix;
 }
@@ -789,6 +793,8 @@ function revealTerminalTab() {
 new ResizeObserver(revealTerminalTab).observe(byId("terminals"));
 
 function cycleNavigation(event, id, active, select) {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+      event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   const parent = byId(id);
   const keys = id === "workspaces" ? ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"] : ["ArrowLeft", "ArrowRight"];
   if (!keys.includes(event.key) || !parent.contains(event.target)) return;
@@ -914,7 +920,9 @@ function renderWorkspaceDetails(workspace) {
 }
 
 function renderWorkspace(workspace) {
-  byId("workspace-name").textContent = workspace?.name ?? "Daedalus";
+  const name = byId("workspace-name");
+  name.textContent = workspace?.name ?? "Daedalus";
+  name.title = name.textContent;
   const branch = byId("workspace-branch");
   branch.textContent = workspace?.git_branch ?? "";
   branch.title = branch.textContent;
@@ -1091,6 +1099,8 @@ const resizeFlights = new Set();
 let resizeAttempt;
 const maxResizeAttempts = 2;
 let renderDeferred = false;
+const findCasePreferences = new Map();
+const findCaseKey = (workspace) => "daedalus.browser.find-case." + workspace;
 
 function captureTerminalNavigation(workspace) {
   const { navigation } = terminal;
@@ -1114,6 +1124,7 @@ function setPane(id, { automatic = false } = {}) {
   }
   const hadFocus = document.activeElement === capture || byId("terminal-area").contains(document.activeElement);
   const previewHadFocus = byId("image-peek").contains(document.activeElement);
+  const outputHadFocus = automatic && screen.contains(document.activeElement);
   if (automatic) imageRequest++;
   if (!id || (imageTab && imageTab.workspace !== workspaceId)) {
     imageTab = null;
@@ -1121,6 +1132,8 @@ function setPane(id, { automatic = false } = {}) {
     imagePeek.hidden = true;
   }
   paneId = id;
+  byId("case-sensitive").checked = workspaceId != null && (findCasePreferences.get(workspaceId) ??
+    storageGet(localStorage, findCaseKey(workspaceId)) === "true");
   updateInputAvailability();
   if (paneId && workspaceId) storageSet(localStorage, "daedalus.browser.pane." + workspaceId, paneId);
   Object.assign(terminal, {
@@ -1147,6 +1160,9 @@ function setPane(id, { automatic = false } = {}) {
     (workspaceRail.hidden ? railToggle : byId(create)).focus();
   }
   if (id && previewHadFocus) focusTerminalCapture();
+  else if (id && outputHadFocus && document.activeElement === document.body) {
+    byId("terminals").querySelector('.terminal-tab-select[aria-current="true"]')?.focus({ preventScroll: true });
+  }
   if (id) void pollTerminal();
   document.dispatchEvent(new CustomEvent("workbench:pane"));
 }
@@ -1159,6 +1175,24 @@ const ansiLight = [
   "#162330", "#a1322b", "#2c6323", "#74510c", "#2c4994", "#80458c", "#1b6365", "#526476",
   "#566879", "#9f3931", "#336b24", "#775711", "#335bac", "#895294", "#256e70", "#243043",
 ];
+const ansiThemePresets = {
+  "catppuccin-mocha": [
+    "#45475a", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#bac2de",
+    "#585b70", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#cdd6f4",
+  ],
+  "tokyo-night": [
+    "#15161e", "#f7768e", "#9ece6a", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#a9b1d6",
+    "#414868", "#f7768e", "#9ece6a", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#c0caf5",
+  ],
+  "gruvbox-dark": [
+    "#282828", "#cc241d", "#98971a", "#d79921", "#458588", "#b16286", "#689d6a", "#a89984",
+    "#928374", "#fb4934", "#b8bb26", "#fabd2f", "#83a598", "#d3869b", "#8ec07c", "#ebdbb2",
+  ],
+  "solarized-light": [
+    "#073642", "#dc322f", "#859900", "#b58900", "#268bd2", "#d33682", "#2aa198", "#eee8d5",
+    "#002b36", "#cb4b16", "#586e75", "#657b83", "#839496", "#6c71c4", "#93a1a1", "#fdf6e3",
+  ],
+};
 function terminalColor(color, fallback) {
   if (!color || color === "Default") return fallback;
   if (color.Rgb) return "rgb(" + color.Rgb.join(" ") + ")";
@@ -1516,6 +1550,9 @@ function updateTerminalMeta() {
   back.hidden = !terminal.historyOffset;
   if (focused === take && take.disabled && own) focusTerminalCapture();
   if (focused === before && before.disabled && !back.hidden) back.focus({ preventScroll: true });
+  if (focused === back && back.hidden) {
+    (before.disabled ? byId("toggle-search") : before).focus({ preventScroll: true });
+  }
   const history = byId("terminal-history");
   history.hidden = !terminal.historyOffset;
   const position = terminal.historyOffset ? "[SCROLL -" + terminal.historyOffset + "]" : "";
@@ -1755,7 +1792,14 @@ function toggleSearch(open = byId("search-form").hidden, restoreFocus = true) {
 }
 on("toggle-search", "click", () => toggleSearch());
 on("search", "input", changeFindScope);
-on("case-sensitive", "change", changeFindScope);
+on("case-sensitive", "change", (event) => {
+  if (workspaceId) {
+    const checked = event.currentTarget.checked;
+    findCasePreferences.set(workspaceId, checked);
+    storageSet(localStorage, findCaseKey(workspaceId), String(checked));
+  }
+  changeFindScope();
+});
 on("search-form", "keydown", (event) => {
   if (event.key === "Escape") {
     event.stopPropagation();
@@ -1953,6 +1997,7 @@ const terminalInput = createTerminalInput({
   currentGrid: () => terminal.grid,
   historyOffset: () => terminal.historyOffset,
   execute, announce, pollTerminal, followLiveForInput, showHistory, historyPageSize, metrics,
+  returnToLive: () => followLive(true),
   openSearch: () => toggleSearch(true),
   focusTerminalCapture, selectedTerminalText, hasTerminalSelection: () => Boolean(terminalSelectionRange()),
   writeClipboard: (text) => localClipboardWrite(text),
@@ -2486,6 +2531,7 @@ function showWorktrees(event) {
   worktreeView = view;
   byId("worktree-form").reset();
   byId("worktree-root").textContent = repo;
+  byId("worktree-root").title = repo;
   byId("worktree-status").textContent = "";
   if (byId("workspace-menu").open) swapDialog("workspace-menu", "worktrees");
   else showDialog("worktrees", event.currentTarget);
@@ -2626,6 +2672,16 @@ function updateForceOption() {
   byId("force-worktree-option").hidden = !(byId("remove-worktree").checked && dirty);
 }
 on("remove-worktree", "change", updateForceOption);
+on("workspace-close-dialog", "keydown", (event) => {
+  if (event.defaultPrevented || event.isComposing || event.repeat || event.ctrlKey || event.altKey ||
+      event.metaKey || event.currentTarget.dataset.busy) return;
+  const key = event.key.toUpperCase();
+  const checkbox = [...byId("workspace-close-options").querySelectorAll("input[aria-keyshortcuts]")]
+    .find((input) => input.getAttribute("aria-keyshortcuts") === key);
+  if (!checkbox || checkbox.matches(":disabled") || checkbox.closest("label").hidden) return;
+  event.preventDefault();
+  checkbox.click();
+});
 on("workspace-close-form", "submit", (event) => {
   event.preventDefault();
   const target = closingWorkspace;
@@ -2768,7 +2824,7 @@ on("pane-form", "submit", (event) => {
       setPane(pane.id);
     }
     announce(saved.replace ? "Agent replaced." : "Terminal started.");
-  });
+  }, saved?.replace ? "Replacing agent…" : "Starting terminal…");
 });
 
 let menuPane;
@@ -2866,6 +2922,13 @@ on("terminal-input-form", "submit", (event) => {
       byId("terminal-menu").close();
     } else if (byId("terminal-menu").open) {
       byId("terminal-input-status").textContent = "Text sent. Your newer draft is ready to send.";
+    }
+  }).then(() => {
+    const status = byId("terminal-input-status");
+    const focused = document.activeElement;
+    if (opening === terminalMenuOpening && byId("terminal-menu").open && isCurrent() && status.textContent &&
+        (focused === document.body || status.closest("form").contains(focused))) {
+      status.scrollIntoView({ block: "nearest" });
     }
   });
 });
@@ -3179,6 +3242,12 @@ function closeImagePeek() {
   if (link) link.focus({ preventScroll: true });
   else focusTerminalCapture();
 }
+
+function closeSelectedTerminal() {
+  if (imageTabSelected) closeImagePeek();
+  else askCloseTerminal();
+}
+
 on("terminal-area", "keydown", (event) => {
   if (event.key !== "Escape" || !imageTabSelected) return;
   event.preventDefault();
@@ -3207,13 +3276,18 @@ document.addEventListener("keydown", (event) => {
 }, { capture: true });
 
 function setTheme(theme) {
-  const value = theme === "system" ? (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark") :
-    theme === "light" ? "light" : "dark";
-  document.documentElement.dataset.theme = value;
-  byId("diagnostics-theme").textContent = "Theme · daedalus-" + value;
-  if (value === "light") setUtilityAction(byId("theme"), "moon", "Switch to dark theme");
+  const light = theme === "light" || theme === "solarized-light" ||
+    (theme === "system" && matchMedia("(prefers-color-scheme: light)").matches);
+  const preset = Object.hasOwn(ansiThemePresets, theme);
+  const root = document.documentElement;
+  root.dataset.theme = light ? "light" : "dark";
+  if (preset) root.dataset.palette = theme;
+  else delete root.dataset.palette;
+  byId("diagnostics-theme").textContent = "Theme · " + (preset ? theme : "daedalus-" + root.dataset.theme);
+  if (light) setUtilityAction(byId("theme"), "moon", "Switch to dark theme");
   else setUtilityAction(byId("theme"), "sun", "Switch to light theme");
-  (value === "light" ? ansiLight : ansiDark).forEach((color, index) => document.documentElement.style.setProperty("--ansi-" + index, color));
+  const colors = preset ? ansiThemePresets[theme] : (light ? ansiLight : ansiDark);
+  colors.forEach((color, index) => root.style.setProperty("--ansi-" + index, color));
   storageSet(localStorage, "daedalus.theme", theme);
 }
 setTheme(storageGet(localStorage, "daedalus.theme") || "system");
@@ -3286,7 +3360,8 @@ function renderCommands() {
       byId("terminals").querySelector('[aria-current="true"]')?.focus({ preventScroll: true });
     }, imageTab != null, null, "", "image"],
     ["Terminal actions", showTerminalMenu, Boolean(paneId), null, "", "terminal-actions"],
-    ["Close terminal", askCloseTerminal, Boolean(paneId), "terminal.close"],
+    ["Close terminal", closeSelectedTerminal, Boolean(paneId),
+      imageTabSelected ? null : "terminal.close", "", "close"],
     ["Inspect runner failure", showFailure, paneSummary()?.role === "runner", "terminal.failure_trace"],
   ];
   const matches = entries.filter(([label, , available, , keywords = ""]) =>
@@ -3330,6 +3405,18 @@ on("commands", "keydown", (event) => {
     matches[0].click();
   }
 });
+document.addEventListener("keydown", (event) => {
+  if (event.isComposing || event.keyCode === 229 || !event.shiftKey || event.altKey ||
+      event.ctrlKey === event.metaKey || event.key.toLowerCase() !== "x" ||
+      !paneId || byId("terminals-view").hidden) return;
+  const target = event.target;
+  if (dialogs.some((dialog) => dialog.open) ||
+      (target !== capture && target instanceof Element && target.closest("input, textarea, select, [contenteditable]"))) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (!event.repeat) closeSelectedTerminal();
+}, { capture: true });
+
 document.addEventListener("keydown", (event) => {
   if (event.isComposing) return;
   if (event.key.toLowerCase() === "k" && (event.ctrlKey || event.metaKey) && !event.altKey &&

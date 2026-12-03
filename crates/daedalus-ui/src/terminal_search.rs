@@ -148,6 +148,7 @@ impl DaedalusApp {
             return;
         };
         let pane_id = search.pane_id;
+        self.cancel_workspace_activity_anchor_for(pane_id);
         self.configure_history_page(pane_id);
         let Some(search) = &self.state.search else {
             return;

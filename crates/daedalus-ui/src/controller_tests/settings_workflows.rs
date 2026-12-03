@@ -1390,6 +1390,96 @@ fn widget_details_hold_action_output_until_explicit_refresh() {
 }
 
 #[test]
+fn widget_action_runner_opens_the_terminal_when_promoted() {
+    use daedalus_proto::workbench::{
+        NamedAction, WidgetAction, WidgetActionResult, WidgetDefinition, WidgetDisplay,
+        WidgetElement, WidgetInstance, WorkspaceCommand,
+    };
+
+    for (primary, displayed) in [(true, false), (true, true), (false, true), (false, false)] {
+        let ws = workspace("Widget runner action");
+        let id = ws.id;
+        let mut started = ws.panes[2].clone();
+        started.id = PaneId::new();
+        let started_id = started.id;
+        let mut w = modern_client(ws);
+        let mut snapshot = workbench_snapshot(4);
+        snapshot.document.widgets.push(WidgetInstance {
+            id: "checks".into(),
+            name: "Checks".into(),
+            pinned: true,
+            template: None,
+            definition: Some(WidgetDefinition {
+                actions: vec![NamedAction {
+                    id: "check".into(),
+                    label: "Run checks".into(),
+                    action: WidgetAction::Command {
+                        command: WorkspaceCommand {
+                            argv: vec!["check".into()],
+                            env: vec![],
+                            timeout_seconds: None,
+                        },
+                        run_in_runner: true,
+                    },
+                }],
+                display: WidgetDisplay {
+                    primary_action: primary.then(|| "check".into()),
+                    elements: if displayed {
+                        vec![WidgetElement::Button {
+                            action: "check".into(),
+                        }]
+                    } else {
+                        Vec::new()
+                    },
+                    ..WidgetDisplay::default()
+                },
+                ..WidgetDefinition::default()
+            }),
+        });
+        daemon_workbench_reply(
+            &mut w,
+            id,
+            WorkbenchOperation::Read,
+            Ok(ResponsePayload::Workbench(snapshot)),
+        );
+        w.app.open_widget_details(Some(0));
+        w.commands.try_iter().for_each(drop);
+
+        let (expected_cols, expected_rows) = w.app.launch_pane_size();
+        apply_control(&mut w, Control::CustomViewAction(0));
+        let UiCommand::Workbench {
+            operation, request, ..
+        } = w.command()
+        else {
+            panic!("expected a widget action");
+        };
+        if primary || displayed {
+            assert!(matches!(request.as_ref(), ClientMessage::ActivateWidget {
+                workspace_id, widget, revision: 4, action, cols, rows,
+            } if *workspace_id == id && widget == "checks" && action.as_deref() == displayed.then_some("check")
+                && (*cols, *rows) == (expected_cols, expected_rows)));
+            daemon_workbench_reply(
+                &mut w,
+                id,
+                operation,
+                Ok(ResponsePayload::WidgetAction(
+                    WidgetActionResult::RunnerStarted(started),
+                )),
+            );
+            assert!(!w.app.state.settings.open);
+            assert_eq!(w.app.state.focused_pane_id(), Some(started_id));
+        } else {
+            assert!(
+                matches!(request.as_ref(), ClientMessage::InvokeWidgetAction {
+                workspace_id, widget, action,
+            } if *workspace_id == id && widget == "checks" && action == "check")
+            );
+            assert!(w.app.state.settings.open);
+        }
+    }
+}
+
+#[test]
 fn delayed_widget_action_cannot_close_or_report_into_reopened_settings() {
     use daedalus_proto::workbench::{
         NamedAction, WidgetAction, WidgetActionResult, WidgetDefinition, WidgetInstance,
@@ -1605,6 +1695,19 @@ fn widget_report_refresh_keeps_the_reading_and_reports_failure_before_retry() {
     apply_control(&mut w, Control::CustomRefresh);
     assert!(w.commands.try_recv().is_err());
 
+    w.app.handle_settings_action(SettingsAction::Cancel);
+    assert!(!w.app.state.settings.open);
+    w.app.open_widget_details(Some(0));
+    w.commands.try_iter().for_each(drop);
+    announces(&w, "Refreshing widget result…");
+    assert!(!w.app.state.settings.enabled(Control::CustomRefresh));
+    assert_eq!(
+        w.app.state.settings.custom.preview.as_ref().unwrap().label,
+        "Recorded result"
+    );
+    apply_control(&mut w, Control::CustomRefresh);
+    assert!(w.commands.try_recv().is_err());
+
     daemon_workbench_reply(
         &mut w,
         id,
@@ -1621,6 +1724,9 @@ fn widget_report_refresh_keeps_the_reading_and_reports_failure_before_retry() {
     let UiCommand::Workbench { operation, .. } = w.command() else {
         panic!("expected retry")
     };
+    w.app.handle_settings_action(SettingsAction::Cancel);
+    w.app.open_widget_details(Some(0));
+    w.commands.try_iter().for_each(drop);
     daemon_workbench_reply(
         &mut w,
         id,
@@ -2975,6 +3081,45 @@ fn diagnostics_reject_stale_reports_and_scroll_to_attributed_activity() {
     w.app.handle_daemon_event(UiEvent::Diagnostics {
         workspace_id: id,
         ticket,
+        result: Box::new(Err("Could not load diagnostics.".into())),
+    });
+    assert_eq!(
+        w.app.state.settings.error.as_deref(),
+        Some("Could not load diagnostics.")
+    );
+    assert!(
+        !w.app
+            .state
+            .settings
+            .diagnostics
+            .lines
+            .iter()
+            .any(|line| line == "Waiting for daemon diagnostics…")
+    );
+
+    apply_control(&mut w, Control::DiagnosticRefresh);
+    let UiCommand::InspectDiagnostics {
+        workspace_id,
+        ticket,
+    } = w.command()
+    else {
+        panic!("expected a new diagnostics request");
+    };
+    assert_eq!(workspace_id, id);
+    assert!(w.app.state.settings.error.is_none());
+    assert!(
+        w.app
+            .state
+            .settings
+            .diagnostics
+            .lines
+            .iter()
+            .any(|line| line == "Waiting for daemon diagnostics…")
+    );
+
+    w.app.handle_daemon_event(UiEvent::Diagnostics {
+        workspace_id: id,
+        ticket,
         result: Box::new(Ok(DiagnosticReport {
             daemon: "fixture daemon".into(),
             terminal: "fixture PTY".into(),
@@ -2998,6 +3143,7 @@ fn diagnostics_reject_stale_reports_and_scroll_to_attributed_activity() {
         })),
     });
     let settings = &w.app.state.settings;
+    assert!(settings.error.is_none());
     assert!(
         settings
             .diagnostics

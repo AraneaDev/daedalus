@@ -2,8 +2,8 @@ use super::{
     Action, AgentBoard, Appearance, BOARD_CONTEXT_LINE_HEIGHT, BOARD_CONTEXT_POLICY_LINE_HEIGHT,
     BOARD_EXPLANATION_LINE_HEIGHT, BOARD_ITEM_GAP, BOARD_META_LINE_HEIGHT,
     BOARD_RESULT_LINE_HEIGHT, BOARD_TEXT_INSET, COMPACT_CONTEXT_WIDTH, COMPACT_TAB_STRIP_WIDTH,
-    Cell, EditorKind, INBOX_MESSAGE_LINE_HEIGHT, PARTICIPANT_ACTION_SPAN, PlanAction, PlanView,
-    Rows, Tab, activity_rows, attention, button, control, details_header, details_rows,
+    Cell, Details, EditorKind, INBOX_MESSAGE_LINE_HEIGHT, PARTICIPANT_ACTION_SPAN, PlanAction,
+    PlanView, Rows, Tab, activity_rows, attention, button, control, details_header, details_rows,
     editor_rows, eligible_panes, feedback, inbox_rows, label, measure_board_label, navigation_row,
     online, participant_heading, participant_refresh_rows, participants_rows, plans, policy_label,
     submit_label, task, task_rows, wrapped_label_lines,
@@ -1068,11 +1068,29 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             .flat_map(|line| line.iter().filter_map(|cell| cell.2.clone()))
             .collect();
         let focused = focused_extent(panel, &rows, &offsets, list_view.height);
+        // Opening an inspector reflows the list. Keep the entry visible until
+        // the user scrolls the list or focuses another list control.
+        let inspected = if split && panel.reveal_inspected_entry && focused.is_none() {
+            let entry = panel.details.map(|details| match details {
+                Details::Task(task) | Details::Cancel { task, .. } => Action::TaskDetails(task),
+                Details::Result(sequence) => Action::ResultDetails(sequence),
+            });
+            entry.and_then(|entry| {
+                rows.iter()
+                    .position(|line| line.iter().any(|cell| cell.2.as_ref() == Some(&entry)))
+                    .map(|row| offsets[row]..offsets[row + 1])
+            })
+        } else {
+            None
+        };
         let (visible, offset) = scroll_window(
             &offsets,
             list_view.height,
             panel.list_offset * scale,
-            focused.as_ref().map(|(_, extent)| extent),
+            focused
+                .as_ref()
+                .map(|(_, extent)| extent)
+                .or(inspected.as_ref()),
         );
         for (index, line) in rows
             .into_iter()

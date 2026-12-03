@@ -129,21 +129,16 @@ impl WidgetEditor {
         self.report_refresh = None;
     }
 
-    pub(crate) fn start_report_refresh(&mut self) -> Option<uuid::Uuid> {
-        let session = self.detail_session?;
-        if self
-            .active_report_refresh()
-            .is_some_and(|refresh| refresh.outcome.is_none())
-        {
-            return None;
-        }
-        let token = uuid::Uuid::new_v4();
+    pub(crate) fn attach_report_refresh(&mut self, token: uuid::Uuid) -> bool {
+        let Some(session) = self.detail_session else {
+            return false;
+        };
         self.report_refresh = Some(ReportRefresh {
             session,
             token,
             outcome: None,
         });
-        Some(token)
+        true
     }
 
     fn active_report_refresh(&self) -> Option<&ReportRefresh> {

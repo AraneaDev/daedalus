@@ -32,6 +32,163 @@ fn runner() -> Assignment {
 }
 
 #[test]
+fn scrolling_terminal_tabs_leaves_the_active_terminal_until_a_tab_is_selected() {
+    use winit::{dpi::PhysicalPosition, event::MouseScrollDelta};
+
+    let mut ws = workspace("Overflowing terminal tabs");
+    let workspace_id = ws.id;
+    ws.panes.retain(|pane| pane.role != PaneRole::Service);
+    let runner = &mut ws.panes[1];
+    runner.status = PaneStatus::Exited { code: Some(2) };
+    let failed = runner.id;
+    let original = ws.panes[0].id;
+    for _ in 0..15 {
+        let mut pane = ws.panes[0].clone();
+        pane.id = PaneId::new();
+        ws.panes.push(pane);
+    }
+    let mut w = Workbench::new();
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Agent, original);
+    w.app.state.zoomed = true;
+    let far_tab = w
+        .app
+        .state
+        .terminal_tabs(w.app.state.active_workspace().unwrap())
+        .last()
+        .unwrap()
+        .0;
+    let viewport = metrics(1200, 1);
+    let initial = w.app.layout_for(viewport);
+    assert!(initial.named_tabs.iter().any(|tab| {
+        tab.kind.session() == Some(failed) && initial.terminal_tab_is_fully_visible(tab)
+    }));
+    assert!(
+        !initial
+            .insight_rows
+            .iter()
+            .any(|(role, _)| *role == PaneRole::Runner)
+    );
+    let mut controls = accessibility::TerminalControls::default();
+    let tree = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        1200.,
+        550.,
+        1.,
+        &mut controls,
+        None,
+        Some(&initial),
+    );
+    for (label, target) in [
+        ("Scroll terminal tabs left", None),
+        (
+            "Scroll terminal tabs right",
+            Some(HitTarget::ScrollTerminalTabsRight),
+        ),
+    ] {
+        let (node_id, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(label))
+            .unwrap();
+        assert_eq!(node.is_disabled(), target.is_none());
+        assert_eq!(
+            controls.action_with_layout(
+                &w.app.state,
+                &accesskit::ActionRequest {
+                    action: accesskit::Action::Click,
+                    target_tree: accesskit::TreeId::ROOT,
+                    target_node: *node_id,
+                    data: None,
+                },
+                || Some(initial.clone())
+            ),
+            target
+        );
+    }
+    let active = initial
+        .named_tabs
+        .iter()
+        .find(|tab| tab.kind.session() == Some(original))
+        .unwrap();
+    assert!(
+        !initial
+            .named_tabs
+            .iter()
+            .any(|tab| tab.kind.session() == Some(far_tab))
+    );
+    let navigation = w.app.state.terminal_navigation();
+    w.app.record_painted_terminal_tabs(&initial);
+    let right_arrow = initial.named_tabs.last().unwrap().rect;
+    click(&mut w.app, viewport, right_arrow);
+    assert!(
+        w.app
+            .state
+            .terminal_tab_offset()
+            .is_some_and(|offset| offset > 0.)
+    );
+    assert_eq!(w.app.state.focused_pane_id(), Some(original));
+    w.app.pointer.position = (
+        active.rect.x + active.rect.width / 2.,
+        active.rect.y + active.rect.height / 2.,
+    );
+    w.app.scroll_at(
+        Some(viewport),
+        MouseScrollDelta::PixelDelta(PhysicalPosition::new(-4_000., 0.)),
+    );
+
+    let end = w.app.layout_for(viewport);
+    assert!(
+        !end.named_tabs
+            .iter()
+            .any(|tab| tab.kind.session() == Some(failed))
+    );
+    let initial_agent = initial.pane(PaneRole::Agent).unwrap();
+    let scrolled_agent = end.pane(PaneRole::Agent).unwrap();
+    assert_eq!(scrolled_agent.viewport, initial_agent.viewport);
+    assert_eq!(
+        (scrolled_agent.cols, scrolled_agent.rows),
+        (initial_agent.cols, initial_agent.rows)
+    );
+    let next = end
+        .named_tabs
+        .iter()
+        .find(|tab| tab.kind.session() == Some(far_tab))
+        .expect("the last terminal should be visible");
+    assert_eq!(w.app.state.focused_pane_id(), Some(original));
+    assert_eq!(w.app.state.terminal_navigation(), navigation);
+    assert!(w.commands.try_recv().is_err());
+    click(&mut w.app, viewport, next.rect);
+    assert_eq!(w.app.state.focused_pane_id(), Some(original));
+    w.app.record_painted_terminal_tabs(&end);
+    click(&mut w.app, viewport, next.rect);
+    assert_eq!(w.app.state.focused_pane_id(), Some(far_tab));
+    w.app.scroll_at(
+        Some(viewport),
+        MouseScrollDelta::PixelDelta(PhysicalPosition::new(4_000., 0.)),
+    );
+    assert!(
+        !w.app
+            .layout_for(viewport)
+            .named_tabs
+            .iter()
+            .any(|tab| tab.kind.session() == Some(far_tab))
+    );
+    w.app.state.focus_role_shortcut(PaneRole::Runner);
+    assert_eq!(w.app.state.focused_pane_id(), Some(failed));
+    w.app.state.focus_role_shortcut(PaneRole::Agent);
+    assert_eq!(w.app.state.focused_pane_id(), Some(far_tab));
+    let selected = w.app.layout_for(viewport);
+    let (pane, close) = selected.close_tab.unwrap();
+    assert_eq!(pane, far_tab);
+    w.app.record_painted_terminal_tabs(&selected);
+    click(&mut w.app, viewport, close);
+    assert_eq!(w.app.state.terminal_close_modal.target, Some(far_tab));
+}
+
+#[test]
 fn split_session_tabs_follow_focus_and_switch_between_same_role_terminals() {
     let mut ws = workspace("Split sessions");
     let mut another_agent = ws.panes[0].clone();
@@ -236,6 +393,7 @@ fn workbench_launch_opens_saved_sessions_and_stops_live_panes_without_saving() {
                 "Worktrees",
                 "Manage status",
                 "Diagnostics",
+                "Add terminal",
                 "Close workspace",
             ]
         );
@@ -286,7 +444,9 @@ fn workbench_launch_opens_saved_sessions_and_stops_live_panes_without_saving() {
                 metrics.scale_factor,
             );
             click(&mut w.app, metrics, confirm);
-            assert!(matches!(w.command(), UiCommand::ClosePane(pane) if pane == agent));
+            assert!(
+                matches!(w.command(), UiCommand::ClosePaneFromDialog { pane_id: pane, .. } if pane == agent)
+            );
         } else {
             assert!(matches!(
                 w.command(),
@@ -558,6 +718,1079 @@ fn late_assignment_keeps_new_search_and_still_registers_the_session() {
             Some(if navigate { initial } else { pane })
         );
     }
+}
+
+#[test]
+fn workspace_launch_opens_workspace_activity() {
+    let mut w = Workbench::new();
+    let ws = workspace("Workspace activity");
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.handle_daemon_event(UiEvent::JournalCapability(true));
+    w.app.handle_ui_action(UiAction::OpenWorkspaceActions);
+    let menu = &mut w.app.state.action_palette;
+    menu.selected_index = menu
+        .session_actions
+        .as_ref()
+        .unwrap()
+        .iter()
+        .position(|action| action.label() == "Activity")
+        .expect("workspace actions should open the full Activity journal");
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(
+        w.app
+            .state
+            .action_palette
+            .session_actions
+            .as_ref()
+            .is_some_and(|actions| {
+                actions
+                    .iter()
+                    .any(|action| action.label() == "Check for new activity")
+            })
+    );
+}
+
+#[test]
+fn workspace_rail_activity_and_sharing_have_distinct_targets() {
+    let mut w = Workbench::new();
+    let workspace = workspace("Workspace rail activity");
+    let workspace_id = workspace.id;
+    w.app.state.set_workspaces(vec![workspace]);
+    w.app.state.sidebar_override = Some(true);
+    w.app.handle_daemon_event(UiEvent::JournalCapability(true));
+    w.app.state.workbench_capable = true;
+    for scale in [1, 2] {
+        let viewport = metrics(1000, scale);
+        let layout = w.app.layout_for(viewport);
+        let list = layout.sidebar_content.as_ref().unwrap();
+        let (_, sharing) = layout.sidebar_sharing.unwrap();
+        let (_, activity) = layout.sidebar_activity.unwrap();
+        assert!(list.new_worktree.right() <= sharing.x);
+        assert!(sharing.right() <= activity.x);
+        assert!(activity.right() <= layout.sidebar.unwrap().right());
+        assert_eq!(activity.height, sharing.height);
+        assert_eq!(layout.sidebar_activity.unwrap().0, workspace_id);
+    }
+    let viewport = metrics(1000, 1);
+    let (_, activity) = w.app.layout_for(viewport).sidebar_activity.unwrap();
+    click(&mut w.app, viewport, activity);
+    assert!(
+        matches!(w.command(), UiCommand::ReadWorkspaceActivity { workspace_id: workspace, .. } if workspace == workspace_id)
+    );
+}
+
+#[test]
+fn workspace_activity_replays_events_between_overlapping_first_reads() {
+    use daedalus_proto::{ActivityCursor, ActivityPage};
+
+    let mut w = Workbench::new();
+    let workspace = workspace("Overlapping activity baselines");
+    let workspace_id = workspace.id;
+    let epoch = daedalus_proto::WorkspaceId::new();
+    let cursor = |seq| ActivityCursor { epoch, seq };
+    w.app.focused = true;
+    w.app.state.set_workspaces(vec![workspace]);
+    w.app.handle_daemon_event(UiEvent::JournalCapability(true));
+    w.app.sync_history_visit();
+    let UiCommand::ReadActivity { token, .. } = w
+        .app
+        .history
+        .request(w.app.history.deadline().unwrap())
+        .unwrap()
+    else {
+        panic!("expected recap baseline read");
+    };
+    w.app.handle_ui_action(UiAction::OpenWorkspaceActivity);
+    let UiCommand::ReadWorkspaceActivity {
+        cursor: None,
+        ticket,
+        ..
+    } = w.command()
+    else {
+        panic!("expected first Activity read");
+    };
+    let baseline = |seq| ActivityPage {
+        workspace_id,
+        cursor: cursor(seq),
+        gap: false,
+        entries: vec![],
+    };
+    w.app.handle_daemon_event(UiEvent::ActivityRead {
+        token,
+        page: baseline(10),
+    });
+    w.app.handle_daemon_event(UiEvent::WorkspaceActivityRead {
+        workspace_id,
+        ticket,
+        result: Ok(baseline(11)),
+    });
+    assert!(
+        matches!(w.command(), UiCommand::ReadWorkspaceActivity { cursor: Some(after), .. } if after == cursor(10))
+    );
+}
+
+#[test]
+fn workspace_activity_uses_its_own_cursor_and_opens_the_exact_selected_recording() {
+    use daedalus_proto::{
+        ActivityCursor, ActivityEntry, ActivityKind, ActivityPage, GridRow, GridSnapshot,
+    };
+    use daedalus_ui::bridge::AnchoredScrollback;
+
+    let mut w = Workbench::new();
+    let workspace = workspace("Recorded activity");
+    let workspace_id = workspace.id;
+    let agent = workspace.panes[0].id;
+    let runner = workspace.panes[2].id;
+    let epoch = daedalus_proto::WorkspaceId::new();
+    let cursor = |seq| ActivityCursor { epoch, seq };
+    let row = |abs_row| GridRow {
+        abs_row,
+        row_index: 0,
+        cells: vec![],
+        links: vec![],
+        wraps: false,
+        wrap_column: None,
+    };
+    w.app.focused = true;
+    w.app.state.set_workspaces(vec![workspace]);
+    w.app.handle_daemon_event(UiEvent::JournalCapability(true));
+    w.app
+        .handle_daemon_event(UiEvent::AnchoredScrollbackCapability(true));
+    w.app.handle_daemon_event(UiEvent::Snapshot(GridSnapshot {
+        terminal_modes: Default::default(),
+        pane_id: agent,
+        seq: 5,
+        cols: 80,
+        rows: 24,
+        cursor: Default::default(),
+        rows_data: vec![row(9000)],
+        history_generation: 2,
+        scrollback_len: 1000,
+        insight: None,
+        activity: None,
+    }));
+    w.app.history.visit(Some(workspace_id));
+    let UiCommand::ReadActivity { token, .. } = w
+        .app
+        .history
+        .request(w.app.history.deadline().unwrap())
+        .unwrap()
+    else {
+        panic!("expected recap baseline read");
+    };
+    w.app.handle_daemon_event(UiEvent::ActivityRead {
+        token,
+        page: ActivityPage {
+            workspace_id,
+            cursor: cursor(10),
+            gap: false,
+            entries: vec![ActivityEntry {
+                seq: 10,
+                at_ms: 0,
+                kind: ActivityKind::Git,
+            }],
+        },
+    });
+    let recap = w
+        .app
+        .state
+        .recap_rows(w.app.state.active_workspace().unwrap());
+    w.commands.try_iter().for_each(drop);
+    let open = |w: &mut Workbench, expected| {
+        w.app.handle_ui_action(UiAction::OpenWorkspaceActivity);
+        let UiCommand::ReadWorkspaceActivity {
+            workspace_id: workspace,
+            cursor: after,
+            ticket,
+        } = w.command()
+        else {
+            panic!("expected a workspace activity read");
+        };
+        assert_eq!(workspace, workspace_id);
+        assert_eq!(after, Some(cursor(expected)));
+        ticket
+    };
+    let recording = |seq, abs_row| ActivityEntry {
+        seq,
+        at_ms: 0,
+        kind: ActivityKind::AgentOutput {
+            pane_id: agent,
+            abs_row,
+            pane_seq: 4,
+            history_generation: 2,
+        },
+    };
+    let receive = |w: &mut Workbench, ticket, seq, entries| {
+        w.app.handle_daemon_event(UiEvent::WorkspaceActivityRead {
+            workspace_id,
+            ticket,
+            result: Ok(ActivityPage {
+                workspace_id,
+                cursor: cursor(seq),
+                gap: false,
+                entries,
+            }),
+        });
+    };
+    let entries = |w: &Workbench| {
+        w.app
+            .state
+            .action_palette
+            .session_actions
+            .as_ref()
+            .unwrap()
+            .iter()
+            .filter_map(|row| row.activity_cursor())
+            .collect::<Vec<_>>()
+    };
+    let stale_read = open(&mut w, 10);
+    w.app.handle_ui_action(UiAction::ActionPaletteCancel);
+    let current = open(&mut w, 10);
+    receive(&mut w, stale_read, 11, vec![recording(11, 42)]);
+    assert!(entries(&w).is_empty());
+    receive(
+        &mut w,
+        current,
+        12,
+        vec![recording(11, 102), recording(12, 103)],
+    );
+    assert_eq!(entries(&w), [cursor(12), cursor(11)]);
+    assert_eq!(
+        w.app
+            .state
+            .recap_rows(w.app.state.active_workspace().unwrap()),
+        recap
+    );
+    w.app
+        .handle_ui_action(UiAction::ActionPaletteBoundary { end: false });
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    let UiCommand::ReadWorkspaceActivity {
+        ticket: refresh,
+        cursor: Some(after),
+        ..
+    } = w.command()
+    else {
+        panic!("refresh should read from the activity cursor without closing the list");
+    };
+    assert_eq!(after, cursor(12));
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(
+        w.idle(),
+        "duplicate activation should not restart a pending refresh"
+    );
+    w.app
+        .handle_ui_action(UiAction::ActionPaletteBoundary { end: true });
+    receive(&mut w, refresh, 13, vec![recording(13, 104)]);
+    let palette = &w.app.state.action_palette;
+    assert_eq!(
+        palette.session_actions.as_ref().unwrap()[palette.selected_index].activity_cursor(),
+        Some(cursor(11))
+    );
+
+    let open_recording = |w: &mut Workbench| {
+        let palette = &mut w.app.state.action_palette;
+        palette.selected_index = palette
+            .session_actions
+            .as_ref()
+            .unwrap()
+            .iter()
+            .position(|row| row.activity_cursor() == Some(cursor(11)))
+            .unwrap();
+        w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+        assert!(!w.app.state.action_palette.open);
+        assert_eq!(w.app.state.focused_pane_id(), Some(agent));
+        w.commands
+            .try_iter()
+            .find_map(|command| match command {
+                UiCommand::RequestScrollbackAt {
+                    pane_id,
+                    ticket,
+                    abs_row: 102,
+                    history_generation: 2,
+                    count,
+                } => {
+                    assert_eq!(pane_id, agent);
+                    assert_eq!(count, w.app.state.panes[&agent].history_page_rows());
+                    Some(ticket)
+                }
+                _ => None,
+            })
+            .expect("selected recording should request its exact terminal row")
+    };
+    let reply = |ticket| UiEvent::ScrollbackAt {
+        pane_id: agent,
+        ticket,
+        result: Ok(AnchoredScrollback {
+            history_generation: 2,
+            total_scrollback: 1000,
+            offset_from_bottom: Some(87),
+            rows: vec![row(102)],
+        }),
+    };
+    let old_anchor = open_recording(&mut w);
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Runner, runner);
+    w.app.handle_daemon_event(reply(old_anchor));
+    assert!(w.app.state.panes[&agent].follows_live());
+    assert_eq!(w.app.state.focused_pane_id(), Some(runner));
+    w.commands.try_iter().for_each(drop);
+
+    let current = open(&mut w, 13);
+    receive(&mut w, current, 13, vec![]);
+    let anchor = open_recording(&mut w);
+    w.app.handle_ui_action(UiAction::ScrollToBottom);
+    w.app.handle_daemon_event(reply(anchor));
+    assert!(w.app.state.panes[&agent].follows_live());
+
+    let current = open(&mut w, 13);
+    receive(&mut w, current, 13, vec![]);
+    let anchor = open_recording(&mut w);
+    w.app.handle_daemon_event(reply(anchor));
+    assert_eq!(w.app.state.panes[&agent].visible_rows()[0].abs_row, 102);
+
+    w.app.handle_ui_action(UiAction::ScrollToBottom);
+    let current = open(&mut w, 13);
+    receive(&mut w, current, 13, vec![]);
+    let anchor = open_recording(&mut w);
+    w.app.handle_daemon_event(UiEvent::ScrollbackAt {
+        pane_id: agent,
+        ticket: anchor,
+        result: Ok(AnchoredScrollback {
+            history_generation: 2,
+            total_scrollback: 1000,
+            offset_from_bottom: Some(0),
+            rows: vec![],
+        }),
+    });
+    assert!(matches!(w.command(), UiCommand::RecoverSnapshot { pane_id } if pane_id == agent));
+    w.app.handle_daemon_event(UiEvent::RecoveredSnapshot {
+        pane_id: agent,
+        snapshot: Some(GridSnapshot {
+            terminal_modes: Default::default(),
+            pane_id: agent,
+            seq: 6,
+            cols: 80,
+            rows: 24,
+            cursor: Default::default(),
+            rows_data: vec![row(102)],
+            history_generation: 2,
+            scrollback_len: 1000,
+            insight: None,
+            activity: None,
+        }),
+    });
+    assert_eq!(w.app.state.panes[&agent].visible_rows()[0].abs_row, 102);
+    assert!(w.idle());
+}
+
+#[test]
+fn add_agent_can_open_an_unsaved_custom_launch() {
+    let mut w = Workbench::new();
+    let ws = workspace("Custom agent");
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.handle_ui_action(UiAction::ToggleAgentPicker);
+    for _ in w.app.state.picker.selected_index..AgentPreset::ALL.len() {
+        w.app.handle_ui_action(UiAction::PickerDown);
+    }
+    assert_eq!(w.app.state.picker.selected_index, AgentPreset::ALL.len());
+    w.app.handle_ui_action(UiAction::PickerAdd);
+    assert!(w.app.state.settings.open);
+    assert_eq!(w.app.state.settings.dialog_title(), "Add agent");
+    assert!(
+        w.idle(),
+        "opening the custom form must not launch or write setup"
+    );
+}
+
+#[test]
+fn custom_agent_keeps_arguments_and_reveals_invalid_environment_on_a_short_form() {
+    use daedalus_ui::settings::Control;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Custom options");
+    let workspace_id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.handle_ui_action(UiAction::ToggleAgentPicker);
+    for _ in w.app.state.picker.selected_index..AgentPreset::ALL.len() {
+        w.app.handle_ui_action(UiAction::PickerDown);
+    }
+    w.app.handle_ui_action(UiAction::PickerAdd);
+
+    let settings = &mut w.app.state.settings;
+    settings.set_value(Control::Executable, "local-agent");
+    settings.set_value(
+        Control::LaunchArguments,
+        "--profile\nwith spaces\n\n--verbose",
+    );
+    settings.activate(Control::TerminalLaunchAdvanced);
+    settings.set_value(Control::LaunchShell, "/bin/sh");
+    settings.set_value(Control::LaunchEnvironment, "broken name");
+    settings.activate(Control::TerminalLaunchAdvanced);
+    let modal = settings.modal_rect(320., 262., 1.);
+    let action = settings.activate(Control::LaunchCustomTerminal);
+    assert_eq!(settings.focus, Control::LaunchEnvironment);
+    assert_eq!(settings.invalid_field, Some(Control::LaunchEnvironment));
+    assert!(
+        settings
+            .controls(modal)
+            .any(|(control, rect)| control == Control::LaunchCustomTerminal
+                && rect.y + rect.height <= modal.y + modal.height)
+    );
+    w.app.handle_settings_action(action);
+    assert!(w.idle());
+
+    let settings = &mut w.app.state.settings;
+    settings.set_value(
+        Control::LaunchEnvironment,
+        "PROFILE=local review\nMODE=one=two",
+    );
+    let action = settings.activate(Control::LaunchCustomTerminal);
+    w.app.handle_settings_action(action);
+    let UiCommand::CustomTerminalLaunch {
+        workspace_id: actual_workspace,
+        old_pane_id,
+        options,
+        ticket,
+        ..
+    } = w.command()
+    else {
+        panic!("expected custom agent launch");
+    };
+    assert_eq!(actual_workspace, workspace_id);
+    assert!(old_pane_id.is_none());
+    assert_eq!(
+        options.command.unwrap(),
+        ["local-agent", "--profile", "with spaces", "", "--verbose"]
+    );
+    assert_eq!(options.shell.as_deref(), Some("/bin/sh"));
+    assert_eq!(options.env["PROFILE"], "local review");
+    assert_eq!(options.env["MODE"], "one=two");
+    assert!(w.idle());
+    assert!(w.app.state.settings.is_saving());
+
+    w.app
+        .handle_daemon_event(UiEvent::CustomTerminalLaunchFinished {
+            ticket,
+            result: Err("Executable missing".into()),
+        });
+    let settings = &mut w.app.state.settings;
+    assert!(settings.open);
+    assert_eq!(
+        settings.value(Control::LaunchArguments),
+        Some("--profile\nwith spaces\n\n--verbose")
+    );
+    assert_eq!(settings.error.as_deref(), Some("Executable missing"));
+    let action = settings.activate(Control::LaunchCustomTerminal);
+    w.app.handle_settings_action(action);
+    let UiCommand::CustomTerminalLaunch { ticket: retry, .. } = w.command() else {
+        panic!("expected custom agent retry");
+    };
+    assert_ne!(ticket, retry);
+    w.app
+        .handle_daemon_event(UiEvent::CustomTerminalLaunchFinished {
+            ticket,
+            result: Ok(()),
+        });
+    assert!(w.app.state.settings.is_saving());
+    w.app
+        .handle_daemon_event(UiEvent::CustomTerminalLaunchFinished {
+            ticket: retry,
+            result: Ok(()),
+        });
+    assert!(!w.app.state.settings.open);
+    assert!(w.idle());
+}
+
+#[test]
+fn custom_replacement_can_retry_only_while_the_reviewed_agent_is_current() {
+    use daedalus_ui::settings::Control;
+
+    let mut w = Workbench::new();
+    let mut ws = workspace("Custom replacement");
+    let workspace_id = ws.id;
+    let pane = ws.panes[0].id;
+    let mut second = ws.panes[0].clone();
+    second.id = PaneId::new();
+    let other = second.id;
+    ws.panes.push(second);
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Agent, pane);
+    let navigation = w.app.state.terminal_navigation();
+    w.app.open_agent_replacement(pane, navigation);
+    let choices = w.app.state.action_palette.session_actions.as_ref().unwrap();
+    w.app.state.action_palette.selected_index = choices
+        .iter()
+        .position(|choice| choice.label() == "Custom command")
+        .unwrap();
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert_eq!(w.app.state.settings.dialog_title(), "Replace agent");
+    assert!(
+        !w.app
+            .state
+            .settings
+            .enabled(Control::TerminalLaunchAdvanced)
+    );
+    w.app
+        .state
+        .settings
+        .set_value(Control::Executable, "local-agent");
+    for _ in 0..2 {
+        let action = w.app.state.settings.activate(Control::LaunchCustomTerminal);
+        w.app.handle_settings_action(action);
+        let UiCommand::CustomTerminalLaunch {
+            old_pane_id,
+            ticket,
+            ..
+        } = w.command()
+        else {
+            panic!("expected replacement of the reviewed agent");
+        };
+        assert_eq!(old_pane_id, Some(pane));
+        w.app
+            .handle_daemon_event(UiEvent::CustomTerminalLaunchFinished {
+                ticket,
+                result: Err("Executable missing".into()),
+            });
+    }
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Agent, other);
+    let action = w.app.state.settings.activate(Control::LaunchCustomTerminal);
+    w.app.handle_settings_action(action);
+    assert!(w.idle());
+}
+
+fn choose_terminal_preset(settings: &mut daedalus_ui::settings::SettingsDialog, label: &str) {
+    let trigger = settings
+        .control_order()
+        .find(|&control| settings.label(control).starts_with("Preset   "))
+        .expect("Add terminal offers a preset picker");
+    settings.activate(trigger);
+    let choice = settings
+        .control_order()
+        .find(|&control| settings.label(control) == label)
+        .unwrap_or_else(|| panic!("missing terminal preset {label}"));
+    settings.activate(choice);
+}
+
+#[test]
+fn plain_saved_terminal_requests_the_matching_reviewed_launch() {
+    use daedalus_ui::settings::Control;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Terminal presets");
+    let workspace_id = ws.id;
+    let service = Assignment {
+        id: "local-server".into(),
+        name: "Local server".into(),
+        role: PaneRole::Service,
+        argv: vec!["local-server".into()],
+    };
+    let runner = runner();
+    w.app.project_setups.set_daemon_backed(true);
+    w.app
+        .project_setups
+        .workspace_changed(workspace_id, vec![service.clone(), runner.clone()]);
+    w.app.state.set_workspaces(vec![ws]);
+
+    for (saved, label, expected_launch) in [
+        (
+            service,
+            "Local server · Saved",
+            AssignmentLaunch::ReviewedAssignment,
+        ),
+        (
+            runner,
+            "Project checks · Saved",
+            AssignmentLaunch::ReviewedRunner,
+        ),
+    ] {
+        w.app.handle_ui_action(UiAction::OpenTerminalLaunch);
+        let settings = &mut w.app.state.settings;
+        choose_terminal_preset(settings, label);
+        let action = settings.activate(Control::LaunchCustomTerminal);
+        w.app.handle_settings_action(action);
+        let UiCommand::LaunchAssignment {
+            workspace_id: actual_workspace,
+            assignment,
+            launch,
+            ticket: Some(ticket),
+            ..
+        } = w.command()
+        else {
+            panic!("a plain saved preset must launch with a form ticket");
+        };
+        assert_eq!(actual_workspace, workspace_id);
+        assert_eq!(assignment, saved);
+        assert_eq!(launch, expected_launch);
+        assert!(w.app.state.settings.is_saving());
+        assert!(w.idle(), "the form only launches the reviewed assignment");
+        w.app
+            .handle_daemon_event(UiEvent::CustomTerminalLaunchFinished {
+                ticket,
+                result: Ok(()),
+            });
+        assert!(!w.app.state.settings.open);
+    }
+}
+
+#[test]
+fn saved_terminal_overrides_use_reviewed_argv_and_reject_a_changed_assignment() {
+    use daedalus_ui::settings::Control;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Terminal presets");
+    let workspace_id = ws.id;
+    let other = workspace("Other workspace");
+    let other_id = other.id;
+    let mut saved = runner();
+    saved.argv = vec!["local-check".into(), "  with spaces  ".into(), "".into()];
+    w.app.project_setups.set_daemon_backed(true);
+    w.app
+        .project_setups
+        .workspace_changed(workspace_id, vec![saved.clone()]);
+    w.app.state.set_workspaces(vec![ws, other]);
+
+    let choose_saved_with_overrides = |w: &mut Workbench| {
+        w.app.handle_ui_action(UiAction::OpenTerminalLaunch);
+        let settings = &mut w.app.state.settings;
+        choose_terminal_preset(settings, "Project checks · Saved");
+        assert!(settings.label(Control::Role).contains("Runner"));
+        assert!(!settings.enabled(Control::Role));
+        assert!(!settings.enabled(Control::Executable));
+        settings.activate(Control::TerminalLaunchAdvanced);
+        settings.set_value(Control::LaunchShell, "/bin/sh");
+        settings.set_value(Control::LaunchEnvironment, "MODE=local review");
+    };
+
+    choose_saved_with_overrides(&mut w);
+    let mut changed = saved.clone();
+    changed.argv[1] = "changed arguments".into();
+    w.app
+        .project_setups
+        .workspace_changed(workspace_id, vec![changed]);
+    let action = w.app.state.settings.activate(Control::LaunchCustomTerminal);
+    w.app.handle_settings_action(action);
+    assert!(w.idle(), "a stale saved preset must never spawn");
+    assert!(
+        w.app
+            .state
+            .settings
+            .error
+            .as_deref()
+            .is_some_and(|error| { error.contains("saved assignment changed") })
+    );
+
+    w.app
+        .project_setups
+        .workspace_changed(workspace_id, vec![saved.clone()]);
+    choose_saved_with_overrides(&mut w);
+    let action = w.app.state.settings.activate(Control::LaunchCustomTerminal);
+    w.app.state.select_workspace(other_id);
+    w.app.handle_settings_action(action);
+    assert!(
+        w.idle(),
+        "an old form must never spawn in another workspace"
+    );
+
+    w.app.state.select_workspace(workspace_id);
+    choose_saved_with_overrides(&mut w);
+    let action = w.app.state.settings.activate(Control::LaunchCustomTerminal);
+    w.app.handle_settings_action(action);
+    let UiCommand::CustomTerminalLaunch {
+        workspace_id: actual_workspace,
+        role: PaneRole::Runner,
+        old_pane_id: None,
+        options,
+        ..
+    } = w.command()
+    else {
+        panic!("one-off overrides must use a direct Runner launch");
+    };
+    assert_eq!(actual_workspace, workspace_id);
+    assert_eq!(options.command, Some(saved.argv.clone()));
+    assert_eq!(options.shell.as_deref(), Some("/bin/sh"));
+    assert_eq!(options.env["MODE"], "local review");
+    assert_eq!(w.app.project_setups.load(workspace_id).unwrap(), [saved]);
+    assert!(w.idle(), "one-off overrides must never save setup");
+}
+
+#[test]
+fn workspace_launch_opens_add_terminal_for_the_focused_role() {
+    use daedalus_ui::settings::Control;
+
+    let mut w = Workbench::new();
+    let mut ws = workspace("One-off terminal");
+    let workspace_id = ws.id;
+    let mut service = ws.panes[0].clone();
+    service.id = PaneId::new();
+    service.role = PaneRole::Service;
+    let service_id = service.id;
+    let mut runner = service.clone();
+    runner.id = PaneId::new();
+    runner.role = PaneRole::Runner;
+    let runner_id = runner.id;
+    ws.panes.push(service.clone());
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Service, service_id);
+    w.app.open_workspace_actions();
+    let choices = w.app.state.action_palette.session_actions.as_ref().unwrap();
+    w.app.state.action_palette.selected_index = choices
+        .iter()
+        .position(|choice| choice.label() == "Add terminal")
+        .expect("Workspace Launch offers one-off terminals");
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert_eq!(w.app.state.settings.dialog_title(), "Add terminal");
+    assert!(
+        w.app
+            .state
+            .settings
+            .label(Control::Role)
+            .contains("Service")
+    );
+    assert!(w.idle(), "opening the form must not spawn or save anything");
+
+    let settings = &mut w.app.state.settings;
+    settings.activate(Control::Role);
+    assert_eq!(
+        settings.picker_option_selected(Control::ChooseRole(PaneRole::Service)),
+        Some(true)
+    );
+    settings.activate(Control::ChooseRole(PaneRole::Runner));
+    choose_terminal_preset(settings, "Custom command");
+    settings.set_value(Control::Executable, "local-check");
+    settings.set_value(Control::LaunchArguments, "--profile\nwith spaces");
+    settings.activate(Control::TerminalLaunchAdvanced);
+    settings.set_value(Control::LaunchShell, "/bin/sh");
+    settings.set_value(Control::LaunchEnvironment, "MODE=review");
+    let action = settings.activate(Control::LaunchCustomTerminal);
+    w.app.handle_settings_action(action);
+    let UiCommand::CustomTerminalLaunch {
+        workspace_id: actual_workspace,
+        role: PaneRole::Runner,
+        old_pane_id: None,
+        options,
+        ticket,
+        navigation,
+        ..
+    } = w.command()
+    else {
+        panic!("one-off command must start a Runner in the current workspace");
+    };
+    assert_eq!(actual_workspace, workspace_id);
+    assert_eq!(
+        options.command.unwrap(),
+        ["local-check", "--profile", "with spaces"]
+    );
+    assert_eq!(options.shell.as_deref(), Some("/bin/sh"));
+    assert_eq!(options.env["MODE"], "review");
+    assert!(w.idle(), "the one-off terminal does not write setup");
+    w.app.handle_daemon_event(UiEvent::PaneSpawned {
+        summary: runner,
+        select_tab: PaneSelection::IfCurrent(navigation),
+    });
+    w.app
+        .handle_daemon_event(UiEvent::CustomTerminalLaunchFinished {
+            ticket,
+            result: Ok(()),
+        });
+    assert_eq!(w.app.state.focused_pane_id(), Some(runner_id));
+
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Service, service_id);
+    w.app.handle_ui_action(UiAction::OpenTerminalLaunch);
+    let action = w.app.state.settings.activate(Control::LaunchCustomTerminal);
+    w.app.handle_settings_action(action);
+    let UiCommand::CustomTerminalLaunch {
+        workspace_id: workspace,
+        role: PaneRole::Service,
+        old_pane_id: None,
+        options,
+        navigation,
+        ..
+    } = w.command()
+    else {
+        panic!("one-off default shell must start a Service");
+    };
+    assert_eq!(workspace, workspace_id);
+    assert!(options.command.is_none());
+    assert!(w.idle());
+
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Runner, runner_id);
+    service.id = PaneId::new();
+    let spawned_service = service.id;
+    w.app.handle_daemon_event(UiEvent::PaneSpawned {
+        summary: service,
+        select_tab: PaneSelection::IfCurrent(navigation),
+    });
+    assert!(w.app.state.panes.contains_key(&spawned_service));
+    assert_eq!(w.app.state.focused_pane_id(), Some(runner_id));
+    assert_eq!(
+        w.app.state.pane_id_for_role(PaneRole::Service),
+        Some(service_id)
+    );
+}
+
+#[test]
+fn agent_picker_adds_or_replaces_only_the_reviewed_saved_agent() {
+    use accesskit::{Action, ActionRequest, TreeId};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Saved Agent picker");
+    let other = workspace("Other workspace");
+    let other_id = other.id;
+    let workspace_id = ws.id;
+    let pane = ws.panes[0].id;
+    let mut saved = Assignment {
+        id: "agent-review".into(),
+        name: "Code reviewer".into(),
+        role: PaneRole::Agent,
+        argv: vec!["local-agent".into(), "with spaces".into()],
+    };
+    w.app.project_setups.set_daemon_backed(true);
+    w.app
+        .project_setups
+        .workspace_changed(workspace_id, vec![runner(), saved.clone()]);
+    w.app.state.set_workspaces(vec![ws, other]);
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Agent, pane);
+
+    let select_saved = |workbench: &mut Workbench| {
+        workbench.app.handle_ui_action(UiAction::ToggleAgentPicker);
+        let picker = &mut workbench.app.state.picker;
+        let names: Vec<_> = (0..picker.choice_count())
+            .map(|index| (index, picker.option_label(index)))
+            .collect();
+        assert!(
+            !names
+                .iter()
+                .any(|(_, label)| label.contains("Project checks"))
+        );
+        picker.selected_index = names
+            .iter()
+            .find(|(_, label)| label == "Code reviewer · Saved")
+            .expect("Add agent displays the saved Agent assignment")
+            .0;
+    };
+    select_saved(&mut w);
+    saved.argv[1] = "changed arguments".into();
+    w.app
+        .project_setups
+        .workspace_changed(workspace_id, vec![runner(), saved.clone()]);
+    w.app.handle_ui_action(UiAction::PickerAdd);
+    assert!(w.idle(), "the original picker choice no longer matches");
+
+    select_saved(&mut w);
+    w.app.handle_ui_action(UiAction::PickerAdd);
+    assert!(matches!(w.command(), UiCommand::LaunchAssignment {
+        workspace_id: workspace, assignment, launch: AssignmentLaunch::ReviewedAssignment, ..
+    } if workspace == workspace_id && assignment == saved));
+    select_saved(&mut w);
+    w.app.handle_ui_action(UiAction::PickerConfirm);
+    assert!(matches!(w.command(), UiCommand::ReplaceSavedAgent {
+        workspace_id: workspace, old_pane_id: Some(old_pane), assignment, ..
+    } if workspace == workspace_id && old_pane == pane && assignment == saved));
+    select_saved(&mut w);
+    w.app.state.picker.selected_index = 0;
+    let compact = ViewportMetrics {
+        size: (420, 168).into(),
+        ..metrics(420, 1)
+    };
+    let mut controls = crate::accessibility::TerminalControls::default();
+    let picker_tree =
+        crate::accessibility::workbench_tree(&w.app.state, 420., 168., 1., &mut controls);
+    let (row, node) = picker_tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Code reviewer · Saved"))
+        .unwrap();
+    assert!(
+        node.bounds().is_none(),
+        "a saved agent can start below the fold"
+    );
+    let request = |action| ActionRequest {
+        action,
+        target_tree: TreeId::ROOT,
+        target_node: *row,
+        data: None,
+    };
+    assert_eq!(
+        controls.choice_action(&mut w.app.state, &request(Action::Focus)),
+        Some(UiAction::Ignore)
+    );
+    let picker_tree =
+        crate::accessibility::workbench_tree(&w.app.state, 420., 168., 1., &mut controls);
+    let bounds = picker_tree
+        .nodes
+        .iter()
+        .find(|(id, _)| id == row)
+        .unwrap()
+        .1
+        .bounds()
+        .unwrap();
+    assert_eq!(picker_tree.focus, *row);
+    assert_eq!(
+        controls.choice_action(&mut w.app.state, &request(Action::Click)),
+        Some(UiAction::PickerAdd)
+    );
+    let target = Rect::new(
+        bounds.x0 as f32,
+        bounds.y0 as f32,
+        bounds.width() as f32,
+        bounds.height() as f32,
+    );
+    click(&mut w.app, compact, target);
+    assert!(matches!(w.command(), UiCommand::LaunchAssignment {
+        workspace_id: workspace, assignment, launch: AssignmentLaunch::ReviewedAssignment, ..
+    } if workspace == workspace_id && assignment == saved));
+
+    select_saved(&mut w);
+    w.app.state.select_workspace(other_id);
+    w.app.handle_ui_action(UiAction::PickerAdd);
+    assert!(w.idle());
+}
+
+#[test]
+fn terminal_actions_replace_the_selected_agent_with_a_pointer() {
+    let mut w = Workbench::new();
+    let mut ws = workspace("Replace agent");
+    let workspace_id = ws.id;
+    let mut agent = ws.panes[0].clone();
+    agent.id = PaneId::new();
+    let selected = agent.id;
+    ws.panes.push(agent);
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Agent, selected);
+    let viewport = metrics(1000, 1);
+    w.app
+        .activate_terminal_tool(daedalus_ui::layout::TerminalTool::Actions);
+    let actions = w.app.state.action_palette.session_actions.as_ref().unwrap();
+    assert!(
+        actions
+            .iter()
+            .any(|action| action.label() == "Agent presets")
+    );
+    let replace = actions
+        .iter()
+        .position(|action| action.label() == "Replace agent")
+        .expect("Terminal actions should offer Replace agent");
+    let (menu, _) = action_palette_layout(1000., 550., 1., actions.len(), 0);
+    click(&mut w.app, viewport, picker_item_rect(menu, replace, 1.));
+    assert!(w.app.state.action_palette.is_replace_agent_picker());
+    let picker = daedalus_ui::layout::overlays::choice_picker_layout(
+        1000.,
+        550.,
+        1.,
+        w.app.state.palette_len(),
+        w.app.state.action_palette.selected_index,
+        false,
+    );
+    click(&mut w.app, viewport, picker.row(0));
+    assert!(matches!(
+        w.command(),
+        UiCommand::ReplaceAgentPreset { workspace_id: workspace, old_pane_id: Some(pane), .. }
+            if workspace == workspace_id && pane == selected
+    ));
+
+    w.app.handle_ui_action(UiAction::ToggleAgentPicker);
+    w.app.handle_ui_action(UiAction::PickerAdd);
+    assert!(matches!(w.command(), UiCommand::AddAgent { .. }));
+}
+
+#[test]
+fn terminal_replacement_rechecks_the_exact_saved_agent_assignment() {
+    let mut w = Workbench::new();
+    let mut ws = workspace("Saved agent replacement");
+    let workspace_id = ws.id;
+    let pane = ws.panes[0].id;
+    let mut second = ws.panes[0].clone();
+    second.id = PaneId::new();
+    let other = second.id;
+    ws.panes.push(second);
+    let saved = Assignment {
+        id: "review".into(),
+        name: "Code reviewer".into(),
+        role: PaneRole::Agent,
+        argv: vec!["review".into(), "--profile".into(), "safe defaults".into()],
+    };
+    w.app.project_setups.set_daemon_backed(true);
+    w.app
+        .project_setups
+        .workspace_changed(workspace_id, vec![saved.clone(), runner()]);
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Agent, pane);
+
+    let open = |w: &mut Workbench| {
+        w.app
+            .activate_terminal_tool(daedalus_ui::layout::TerminalTool::Actions);
+        let actions = w.app.state.action_palette.session_actions.as_ref().unwrap();
+        w.app.state.action_palette.selected_index = actions
+            .iter()
+            .position(|action| action.label() == "Replace agent")
+            .unwrap();
+        w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+        let choices = w
+            .app
+            .state
+            .action_palette
+            .session_actions
+            .as_ref()
+            .expect("replacement should offer saved Agent assignments");
+        assert!(
+            !choices
+                .iter()
+                .any(|action| action.label().contains("Project checks"))
+        );
+        w.app.state.action_palette.selected_index = choices
+            .iter()
+            .position(|choice| choice.label() == "Code reviewer · Saved")
+            .expect("saved Agent assignment");
+    };
+    open(&mut w);
+    let mut changed = saved;
+    changed.argv[2] = "new defaults".into();
+    w.app
+        .project_setups
+        .workspace_changed(workspace_id, vec![changed.clone(), runner()]);
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(
+        w.idle(),
+        "the opened choice must not retarget changed arguments"
+    );
+
+    open(&mut w);
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Agent, other);
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(
+        w.idle(),
+        "the opened choice must not retarget a newer terminal"
+    );
+
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Agent, pane);
+    open(&mut w);
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(matches!(
+        w.command(),
+        UiCommand::ReplaceSavedAgent { workspace_id: workspace, old_pane_id: Some(old), assignment, .. }
+            if workspace == workspace_id && old == pane && assignment == changed
+    ));
 }
 
 #[test]

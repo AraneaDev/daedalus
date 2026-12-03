@@ -2,7 +2,11 @@ use super::{DaedalusApp, FALLBACK_PANE_COLS, FALLBACK_PANE_ROWS};
 use daedalus_proto::{Assignment, FailureTrace, PaneId, PaneRole, PaneStatus, WorkspaceId};
 use daedalus_ui::bridge::{AssignmentLaunch, UiCommand};
 use daedalus_ui::input::UiAction;
-use daedalus_ui::state::{AgentPreset, ConnectionState, SessionAction, WorkspaceLaunchAction};
+use daedalus_ui::settings::TerminalLaunchMode;
+use daedalus_ui::state::{
+    AgentPickerChoice, AgentPreset, AgentReplacement, ConnectionState, SessionAction,
+    WorkspaceLaunchAction, WorktreeControl,
+};
 
 pub(super) struct RunnerFailureReview {
     workspace: WorkspaceId,
@@ -26,7 +30,120 @@ impl DaedalusApp {
             .and_then(|p| p.agent_preset)
             .unwrap_or(self.config.default_agent);
         self.state.open_picker_with(current);
+        if let Some(workspace) = self.state.active_workspace_id {
+            match self.saved_agent_assignments(workspace) {
+                Ok(assignments) => self.state.picker.set_saved_agents(assignments),
+                Err(error) => self.show_toast(error, true),
+            }
+        }
         self.request_redraw();
+    }
+
+    pub(super) fn open_agent_replacement(&mut self, pane: PaneId, navigation: u64) {
+        let Some(workspace) = self.state.active_workspace_id else {
+            return;
+        };
+        let current = self
+            .state
+            .panes
+            .get(&pane)
+            .and_then(|terminal| terminal.agent_preset)
+            .unwrap_or(self.config.default_agent);
+        let choice = |replacement| SessionAction::ReplaceAgent {
+            workspace,
+            pane,
+            navigation,
+            replacement,
+        };
+        let mut choices: Vec<_> = AgentPreset::ALL
+            .into_iter()
+            .map(|preset| choice(AgentReplacement::Preset(preset)))
+            .collect();
+        match self.saved_agent_assignments(workspace) {
+            Ok(assignments) => choices.extend(
+                assignments
+                    .into_iter()
+                    .map(|assignment| choice(AgentReplacement::Saved(assignment))),
+            ),
+            Err(error) => self.show_toast(error, true),
+        }
+        choices.push(SessionAction::ReplaceWithCustomAgent {
+            workspace,
+            pane,
+            navigation,
+        });
+        self.open_session_choices(choices);
+        if let Some(index) = AgentPreset::ALL
+            .iter()
+            .position(|preset| *preset == current)
+        {
+            self.state.action_palette.selected_index = index;
+        }
+    }
+
+    fn saved_agent_assignments(&self, workspace: WorkspaceId) -> Result<Vec<Assignment>, String> {
+        let mut assignments = self.project_setups.load(workspace)?;
+        assignments.retain(|assignment| {
+            assignment.role == PaneRole::Agent
+                && (!self.project_setups.daemon_backed()
+                    || self
+                        .project_setups
+                        .is_daemon_assignment(workspace, assignment))
+        });
+        Ok(assignments)
+    }
+
+    pub(super) fn agent_replacement_target_is_current(
+        &self,
+        workspace: WorkspaceId,
+        pane: PaneId,
+        navigation: u64,
+    ) -> bool {
+        self.state
+            .launch_selection_is_current(workspace, navigation)
+            && self.state.panes.get(&pane).is_some_and(|target| {
+                target.summary.workspace_id == workspace && target.summary.role == PaneRole::Agent
+            })
+    }
+
+    fn confirm_agent_replacement(
+        &mut self,
+        workspace: WorkspaceId,
+        pane: PaneId,
+        navigation: u64,
+        replacement: AgentReplacement,
+    ) {
+        if !self.agent_replacement_target_is_current(workspace, pane, navigation)
+            || self.state.focused_pane_id() != Some(pane)
+        {
+            self.show_toast("The agent terminal changed. Reopen Terminal actions.", true);
+            return;
+        }
+        if let AgentReplacement::Saved(assignment) = &replacement
+            && !self.review_saved_agent(
+                workspace,
+                assignment,
+                "The saved agent changed. Reopen Terminal actions.",
+            )
+        {
+            return;
+        }
+        self.replace_agent(workspace, Some(pane), replacement);
+    }
+
+    fn review_saved_agent(
+        &mut self,
+        workspace: WorkspaceId,
+        assignment: &Assignment,
+        stale: &str,
+    ) -> bool {
+        let message = match self.saved_agent_assignments(workspace) {
+            Ok(assignments) if assignments.contains(assignment) => return true,
+            Ok(_) => stale.into(),
+            Err(error) => error,
+        };
+        self.show_toast(message, true);
+        false
     }
 
     pub(super) fn open_worktree_modal(&mut self) {
@@ -78,7 +195,7 @@ impl DaedalusApp {
 
     fn open_existing_worktree(&mut self, path: Option<std::path::PathBuf>) {
         let modal = &self.state.worktree_modal;
-        if self.state.connection != ConnectionState::Connected || !modal.open {
+        if self.state.connection != ConnectionState::Connected || !modal.open || modal.submitting {
             return;
         }
         let worktree = match path {
@@ -162,35 +279,53 @@ impl DaedalusApp {
         self.request_redraw();
     }
 
+    fn activate_worktree_focus(&mut self) {
+        match self.state.worktree_modal.focus {
+            WorktreeControl::Branch | WorktreeControl::Intent | WorktreeControl::Create => {
+                self.submit_worktree_modal()
+            }
+            WorktreeControl::Checkouts if self.state.worktree_modal.discovery_error.is_some() => {
+                self.discover_worktrees()
+            }
+            WorktreeControl::Checkouts => self.open_existing_worktree(None),
+            WorktreeControl::Cancel => self.state.worktree_modal.close(),
+        }
+        self.request_redraw();
+    }
+
     pub(super) fn submit_worktree_modal(&mut self) {
-        if self.state.connection != ConnectionState::Connected {
+        let modal = &self.state.worktree_modal;
+        if self.state.connection != ConnectionState::Connected || !modal.open || modal.submitting {
             return;
         }
         let Some(repo_dir) = self.state.worktree_modal.repository.clone() else {
             return;
         };
         let Some(branch) = self.state.worktree_modal.branch_for_submit() else {
-            self.state.worktree_modal.intent_focused = false;
+            self.state.worktree_modal.focus = WorktreeControl::Branch;
             self.request_redraw();
             return;
         };
         if self.send_command(UiCommand::CreateWorktreeWorkspace {
+            session: self.state.worktree_modal.session(),
             repo_dir,
             branch,
             intent: self.state.worktree_modal.intent,
             default_agent: self.config.default_agent,
         }) {
-            self.state.worktree_modal.close();
+            self.state.worktree_modal.start_submission();
         }
         self.request_redraw();
     }
 
-    pub(super) fn apply_agent_preset(&mut self, preset: AgentPreset, add: bool) {
-        if !self.state.picker.open {
+    fn confirm_agent_picker(&mut self, add: bool) {
+        let picker = &mut self.state.picker;
+        if !picker.open {
             return;
         }
-        let target = self.state.picker.target;
-        self.state.picker.close();
+        let choice = picker.choices().get(picker.selected_index).cloned();
+        let target = picker.target;
+        picker.close();
         let Some((workspace_id, old_pane_id)) =
             target.filter(|(id, _)| self.state.active_workspace_id == Some(*id))
         else {
@@ -201,29 +336,128 @@ impl DaedalusApp {
             self.show_toast("The agent terminal changed. Open the picker again.", true);
             return;
         }
-        let (cols, rows) = self
-            .compute_current_layout()
-            .and_then(|layout| layout.pane(PaneRole::Agent).map(|p| (p.cols, p.rows)))
-            .unwrap_or((FALLBACK_PANE_COLS, FALLBACK_PANE_ROWS));
-        let navigation = self.state.advance_terminal_navigation();
-
-        self.send_command(if add {
-            UiCommand::AddAgent {
-                workspace_id,
-                preset,
-                cols,
-                rows,
-                navigation,
+        match choice {
+            Some(AgentPickerChoice::Preset(preset)) if add => {
+                let (cols, rows) = self.terminal_pane_size(PaneRole::Agent);
+                let navigation = self.state.advance_terminal_navigation();
+                self.send_command(UiCommand::AddAgent {
+                    workspace_id,
+                    preset,
+                    cols,
+                    rows,
+                    navigation,
+                });
+                self.state.focused_role = PaneRole::Agent;
             }
-        } else {
-            UiCommand::ReplaceAgentPreset {
+            Some(AgentPickerChoice::Preset(preset)) => {
+                self.replace_agent(workspace_id, old_pane_id, AgentReplacement::Preset(preset));
+            }
+            Some(AgentPickerChoice::Custom) => {
+                let replace = if add { None } else { old_pane_id };
+                self.open_custom_agent(workspace_id, replace, self.state.terminal_navigation());
+            }
+            Some(AgentPickerChoice::Saved(assignment)) => {
+                if !self.review_saved_agent(
+                    workspace_id,
+                    &assignment,
+                    "The saved agent changed. Reopen Add agent.",
+                ) {
+                    return;
+                }
+                if add {
+                    let launch = if self
+                        .project_setups
+                        .is_daemon_assignment(workspace_id, &assignment)
+                    {
+                        AssignmentLaunch::ReviewedAssignment
+                    } else {
+                        AssignmentLaunch::Direct
+                    };
+                    if !self.launch_assignment(workspace_id, assignment, launch) {
+                        self.show_toast("Reconnect to launch the saved agent.", true);
+                    }
+                } else {
+                    self.replace_agent(
+                        workspace_id,
+                        old_pane_id,
+                        AgentReplacement::Saved(assignment),
+                    );
+                }
+            }
+            None => {}
+        }
+        self.request_redraw();
+    }
+
+    fn open_custom_agent(
+        &mut self,
+        workspace: WorkspaceId,
+        replace: Option<PaneId>,
+        navigation: u64,
+    ) {
+        let mode = replace.map_or(
+            TerminalLaunchMode::AddAgent,
+            TerminalLaunchMode::ReplaceAgent,
+        );
+        self.state
+            .settings
+            .open_terminal_launch(workspace, mode, navigation, Vec::new());
+        self.request_redraw();
+    }
+
+    pub(super) fn open_terminal_form(&mut self) {
+        let Some(workspace) = self.state.active_workspace_id else {
+            return;
+        };
+        if self.state.connection != ConnectionState::Connected {
+            self.show_toast("Reconnect to add a terminal.", true);
+            return;
+        }
+        let mode = TerminalLaunchMode::AddTerminal(self.state.focused_role);
+        let assignments = self.project_setups.load(workspace).unwrap_or_else(|error| {
+            self.show_toast(error, true);
+            Vec::new()
+        });
+        self.state.settings.open_terminal_launch(
+            workspace,
+            mode,
+            self.state.terminal_navigation(),
+            assignments,
+        );
+        self.request_redraw();
+    }
+
+    pub(super) fn terminal_pane_size(&self, role: PaneRole) -> (u16, u16) {
+        self.compute_current_layout()
+            .and_then(|layout| layout.pane(role).map(|pane| (pane.cols, pane.rows)))
+            .unwrap_or((FALLBACK_PANE_COLS, FALLBACK_PANE_ROWS))
+    }
+
+    fn replace_agent(
+        &mut self,
+        workspace_id: WorkspaceId,
+        old_pane_id: Option<PaneId>,
+        replacement: AgentReplacement,
+    ) {
+        let (cols, rows) = self.terminal_pane_size(PaneRole::Agent);
+        let navigation = self.state.advance_terminal_navigation();
+        self.send_command(match replacement {
+            AgentReplacement::Preset(preset) => UiCommand::ReplaceAgentPreset {
                 workspace_id,
                 old_pane_id,
                 preset,
                 cols,
                 rows,
                 navigation,
-            }
+            },
+            AgentReplacement::Saved(assignment) => UiCommand::ReplaceSavedAgent {
+                workspace_id,
+                old_pane_id,
+                assignment,
+                cols,
+                rows,
+                navigation,
+            },
         });
         self.state.focused_role = PaneRole::Agent;
         self.request_redraw();
@@ -306,7 +540,13 @@ impl DaedalusApp {
             (Worktrees, true),
             (Status, true),
             (Diagnostics, true),
+            (Activity, self.state.workspace_activity_supported),
             (Sharing, self.state.workbench_capable),
+            (
+                StartDefaultTerminals,
+                self.state.active_dormant_workspace().is_some(),
+            ),
+            (AddTerminal, true),
             (Close, true),
         ]
         .into_iter()
@@ -326,6 +566,7 @@ impl DaedalusApp {
 
         match action {
             WorkspaceLaunchAction::Sessions => self.open_sessions(),
+            WorkspaceLaunchAction::AddTerminal => self.open_terminal_form(),
             WorkspaceLaunchAction::RunTests => self.run_saved_tests(),
             WorkspaceLaunchAction::ProjectActions => {
                 self.handle_dialog_action(UiAction::ToggleActionPalette);
@@ -333,6 +574,7 @@ impl DaedalusApp {
             WorkspaceLaunchAction::Settings => self.open_workspace_settings(),
             WorkspaceLaunchAction::Sharing => self.open_workspace_sharing(workspace),
             WorkspaceLaunchAction::Worktrees => self.open_worktree_modal(),
+            WorkspaceLaunchAction::Activity => self.open_workspace_activity(workspace),
             WorkspaceLaunchAction::Status | WorkspaceLaunchAction::Diagnostics => {
                 self.open_workspace_settings();
                 let settings = &mut self.state.settings;
@@ -345,6 +587,10 @@ impl DaedalusApp {
                     self.request_redraw();
                 }
             }
+            WorkspaceLaunchAction::StartDefaultTerminals => {
+                self.ensure_active_workspace_panes();
+                self.request_redraw();
+            }
             WorkspaceLaunchAction::Close => self.open_close_modal_for_workspace(workspace),
         }
         if self.state.action_palette.open
@@ -353,6 +599,7 @@ impl DaedalusApp {
                 WorkspaceLaunchAction::Sessions
                     | WorkspaceLaunchAction::RunTests
                     | WorkspaceLaunchAction::ProjectActions
+                    | WorkspaceLaunchAction::Activity
             )
         {
             self.state.action_palette.workspace_launch_origin = Some((workspace, action));
@@ -384,6 +631,29 @@ impl DaedalusApp {
             return;
         };
         let sent = match action {
+            SessionAction::ReplaceAgent {
+                workspace,
+                pane,
+                navigation,
+                replacement,
+            } => {
+                self.confirm_agent_replacement(workspace, pane, navigation, replacement);
+                return;
+            }
+            SessionAction::ReplaceWithCustomAgent {
+                workspace,
+                pane,
+                navigation,
+            } => {
+                if self.agent_replacement_target_is_current(workspace, pane, navigation)
+                    && self.state.focused_pane_id() == Some(pane)
+                {
+                    self.open_custom_agent(workspace, Some(pane), navigation);
+                } else {
+                    self.show_toast("The agent terminal changed. Reopen Terminal actions.", true);
+                }
+                return;
+            }
             SessionAction::Workspace {
                 workspace: expected_workspace,
                 action,
@@ -468,7 +738,9 @@ impl DaedalusApp {
                     FailureReviewOrigin::Sessions,
                 )
             }
-            SessionAction::Terminal { .. } => unreachable!(),
+            SessionAction::Terminal { .. } | SessionAction::WorkspaceActivity { .. } => {
+                unreachable!()
+            }
         };
         if !sent {
             self.show_toast("Reconnect to manage sessions.", true);
@@ -573,6 +845,16 @@ impl DaedalusApp {
             }
             return;
         }
+        if let Some(SessionAction::WorkspaceActivity { workspace, row }) = self
+            .state
+            .action_palette
+            .session_actions
+            .as_ref()
+            .and_then(|actions| actions.get(selected))
+        {
+            self.activate_workspace_activity_row(*workspace, row.clone());
+            return;
+        }
         if let Some(actions) = self.state.action_palette.session_actions.take() {
             self.state.action_palette.close();
             if let Some(action) = actions.into_iter().nth(selected) {
@@ -668,6 +950,12 @@ impl DaedalusApp {
                 }
                 self.request_redraw();
             }
+            UiAction::ActionPaletteBoundary { end } if !self.state.action_palette.global => {
+                let count = self.state.palette_len();
+                self.state.action_palette.selected_index =
+                    if end { count.saturating_sub(1) } else { 0 };
+                self.request_redraw();
+            }
             UiAction::ActionPaletteConfirm => self.confirm_workspace_action(),
             UiAction::ActionPaletteCancel => {
                 let origin = self.state.action_palette.workspace_launch_origin;
@@ -719,8 +1007,7 @@ impl DaedalusApp {
                 self.request_redraw();
             }
             UiAction::PickerConfirm | UiAction::PickerAdd => {
-                let preset = self.state.picker.selected_preset();
-                self.apply_agent_preset(preset, action == UiAction::PickerAdd);
+                self.confirm_agent_picker(action == UiAction::PickerAdd);
             }
             UiAction::PickerCancel => {
                 self.state.picker.close();
@@ -742,7 +1029,7 @@ impl DaedalusApp {
                 self.request_redraw();
             }
             UiAction::WorktreeModalText(text) => {
-                if !self.state.worktree_modal.intent_focused {
+                if self.state.worktree_modal.focus == WorktreeControl::Branch {
                     self.state.worktree_modal.push_text(&text);
                 }
                 self.request_redraw();
@@ -752,24 +1039,53 @@ impl DaedalusApp {
                 self.request_redraw();
             }
             UiAction::WorktreeModalBackspace => {
-                if !self.state.worktree_modal.intent_focused {
+                if self.state.worktree_modal.focus == WorktreeControl::Branch {
                     self.state.worktree_modal.pop_char();
                 }
                 self.request_redraw();
             }
             UiAction::WorktreeSelectBranch(intent) => {
                 self.state.worktree_modal.intent = Some(intent);
-                self.state.worktree_modal.intent_focused = true;
+                self.state.worktree_modal.focus = WorktreeControl::Intent;
                 self.request_redraw();
             }
-            UiAction::WorktreeFocusBranch(focus_intent) => {
+            UiAction::WorktreeCycleFocus(backwards) => {
+                let modal = &self.state.worktree_modal;
+                let checkouts_enabled = self.state.worktree_discovery_supported
+                    && self.state.connection == ConnectionState::Connected
+                    && !modal.submitting
+                    && (!modal.worktrees.is_empty() || modal.discovery_error.is_some());
+                let create_enabled = self.state.can_create_worktree();
+                let capacity = self
+                    .viewport_metrics()
+                    .map_or(1, |metrics| self.worktree_list_layout(metrics).capacity);
                 let modal = &mut self.state.worktree_modal;
-                modal.intent_focused = focus_intent.unwrap_or(!modal.intent_focused);
+                modal.cycle_focus(backwards, checkouts_enabled, create_enabled);
+                if modal.focus == WorktreeControl::Checkouts {
+                    modal.reveal_selected_checkout(capacity);
+                }
                 self.request_redraw();
             }
+            UiAction::WorktreeFocus(control) => {
+                self.state.worktree_modal.focus = control;
+                self.request_redraw();
+            }
+            UiAction::WorktreeFocusCheckout(path) => {
+                let modal = &mut self.state.worktree_modal;
+                if let Some(index) = modal
+                    .worktrees
+                    .iter()
+                    .position(|checkout| checkout.path == path)
+                {
+                    modal.worktree_index = index;
+                    modal.focus = WorktreeControl::Checkouts;
+                    self.request_redraw();
+                }
+            }
+            UiAction::WorktreeActivateFocus => self.activate_worktree_focus(),
             UiAction::WorktreeMoveBranch(direction) => {
                 let modal = &mut self.state.worktree_modal;
-                if modal.intent_focused {
+                if modal.focus == WorktreeControl::Intent {
                     modal.intent = Some(
                         daedalus_ui::state::WorktreeModalState::BRANCH_INTENTS
                             [usize::from(direction > 0)],

@@ -133,8 +133,13 @@ impl TextRenderer {
                 actions.push((label, rect, icon, color));
             } else {
                 line(&label, text_rect, 14.0, color, false, false);
-                if is_recent {
-                    recent_icons.push((rect, color));
+                if let Control::Recent(index) = control {
+                    let icon = if form.recent()[index].has_setup {
+                        WorkbenchIcon::Save
+                    } else {
+                        WorkbenchIcon::ChevronRight
+                    };
+                    recent_icons.push((rect, icon, color));
                 }
             }
         }
@@ -155,9 +160,9 @@ impl TextRenderer {
         } else {
             line(form.hint(), feedback, 12.0, theme.text_muted, false, false);
         }
-        for (rect, color) in recent_icons {
+        for (rect, icon, color) in recent_icons {
             let slot = Rect::new(rect.x + 7. * scale, rect.y, 12. * scale, rect.height);
-            self.modal_icon(WorkbenchIcon::ChevronRight, slot, 12. * scale, color);
+            self.modal_icon(icon, slot, 12. * scale, color);
         }
         for (label, rect, icon, color) in actions {
             self.modal_icon_button(&label, rect, icon, scale, color);

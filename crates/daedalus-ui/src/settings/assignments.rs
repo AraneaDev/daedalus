@@ -85,7 +85,7 @@ impl AssignmentPage {
     }
 }
 
-fn role_label(role: PaneRole) -> &'static str {
+pub(super) fn role_label(role: PaneRole) -> &'static str {
     match role {
         PaneRole::Agent => "Agent",
         PaneRole::Service => "Service",

@@ -1,5 +1,7 @@
 # Keyboard shortcuts
 
+![Browser command palette showing searchable workspace and terminal commands](../screenshots/browser-command-palette.png)
+
 These shortcuts are for the desktop app. On macOS, use Cmd for those shown with Ctrl+Shift.
 On Linux and Windows, open the command palette and choose **Send Ctrl+K to terminal** when
 the focused shell or terminal program needs that key.

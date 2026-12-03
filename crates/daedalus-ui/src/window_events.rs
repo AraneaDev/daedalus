@@ -378,6 +378,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                 }
                 if presented {
                     self.record_painted_widget_footer(&layout);
+                    self.record_painted_terminal_tabs(&layout);
                     self.record_painted_settings_controls(metrics);
                     self.record_painted_setup_controls(metrics);
                     self.pointer.painted_agent_board = self

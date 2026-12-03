@@ -1,7 +1,7 @@
 use super::{DiagnosticReport, UiCommand, UiEvent, background_rpc, rpc::RpcConnection};
 use daedalus_proto::actions_v2::{ActionRequest, ActionValue};
 use daedalus_proto::transport::IpcStream;
-use daedalus_proto::{ClientMessage, ResponsePayload, SetupInspection, WorkspaceId};
+use daedalus_proto::{ActivityPage, ClientMessage, ResponsePayload, SetupInspection, WorkspaceId};
 use std::path::Path;
 use std::time::Duration;
 use tokio::task::JoinHandle;
@@ -14,6 +14,7 @@ pub(super) struct Lane {
     setup: Option<Inspection>,
     diagnostics: Option<Inspection>,
     activity: Option<Inspection>,
+    workspace_activity: Option<Inspection>,
     failure: Option<Inspection>,
 }
 
@@ -30,6 +31,7 @@ impl Lane {
         self.setup.is_some()
             || self.diagnostics.is_some()
             || self.activity.is_some()
+            || self.workspace_activity.is_some()
             || self.failure.is_some()
     }
 
@@ -43,6 +45,7 @@ impl Lane {
             event = receive(&mut self.setup), if self.setup.is_some() => event,
             event = receive(&mut self.diagnostics), if self.diagnostics.is_some() => event,
             event = receive(&mut self.activity), if self.activity.is_some() => event,
+            event = receive(&mut self.workspace_activity), if self.workspace_activity.is_some() => event,
             event = receive(&mut self.failure), if self.failure.is_some() => event,
             else => None,
         }
@@ -113,19 +116,34 @@ impl Lane {
                 let endpoint = endpoint.to_owned();
                 let auth_token = auth_token.map(str::to_owned);
                 self.activity = Some(Inspection(tokio::spawn(async move {
-                    let read = background_rpc::request(
-                        &endpoint,
-                        auth_token.as_deref(),
-                        "activity",
-                        request,
-                    );
-                    match tokio::time::timeout(INSPECTION_TIMEOUT, read).await {
-                        Ok(Ok(ResponsePayload::Activity(page)))
-                            if page.workspace_id == workspace_id =>
-                        {
-                            UiEvent::ActivityRead { token, page }
-                        }
-                        _ => UiEvent::ActivityReadFailed(token),
+                    match read_activity(&endpoint, auth_token.as_deref(), request, workspace_id)
+                        .await
+                    {
+                        Ok(page) => UiEvent::ActivityRead { token, page },
+                        Err(_) => UiEvent::ActivityReadFailed(token),
+                    }
+                })));
+            }
+            UiCommand::ReadWorkspaceActivity {
+                workspace_id,
+                cursor,
+                ticket,
+            } => {
+                let (workspace_id, ticket) = (*workspace_id, *ticket);
+                let request = conn.prepare_background(ClientMessage::ReadActivity {
+                    workspace_id,
+                    cursor: *cursor,
+                });
+                let endpoint = endpoint.to_owned();
+                let auth_token = auth_token.map(str::to_owned);
+                self.workspace_activity = Some(Inspection(tokio::spawn(async move {
+                    let result =
+                        read_activity(&endpoint, auth_token.as_deref(), request, workspace_id)
+                            .await;
+                    UiEvent::WorkspaceActivityRead {
+                        workspace_id,
+                        ticket,
+                        result,
                     }
                 })));
             }
@@ -161,6 +179,21 @@ impl Lane {
             _ => return false,
         }
         true
+    }
+}
+
+async fn read_activity(
+    endpoint: &Path,
+    auth_token: Option<&str>,
+    request: ClientMessage,
+    workspace: WorkspaceId,
+) -> Result<ActivityPage, String> {
+    let read = background_rpc::request(endpoint, auth_token, "activity", request);
+    match tokio::time::timeout(INSPECTION_TIMEOUT, read).await {
+        Ok(Ok(ResponsePayload::Activity(page))) if page.workspace_id == workspace => Ok(page),
+        Ok(Ok(_)) => Err("Unexpected workspace activity response. Try again.".into()),
+        Ok(Err(message)) => Err(message),
+        Err(_) => Err("Workspace activity timed out.".into()),
     }
 }
 
