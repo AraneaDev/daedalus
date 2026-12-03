@@ -829,7 +829,11 @@ fn participants_rows(state: &AppState, board: &Board, columns: usize) -> Rows {
             })
             .collect(),
     ];
-    if draft.is_some() {
+    if let Some(draft) = draft {
+        rows.push(vec![label(
+            format!("Unsaved: {}", policy_label(draft.mode)),
+            Appearance::Explanation,
+        )]);
         rows.push(vec![button("Save approval mode", Action::SaveMode)]);
     }
     rows.extend(participant_refresh_rows(&state.agent_board));

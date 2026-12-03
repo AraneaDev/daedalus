@@ -19,6 +19,7 @@ const participantOptions = (members) => members.map(({ name }) => [name, name]);
 const member = (view, name) => boardParticipants(view).find((entry) => entry.name === name);
 const orchestrator = (view) => member(view, view.state?.orchestrator);
 const dispatchLabel = (mode) => mode === "auto_start" ? "Dispatch task" : "Propose task";
+const policyLabel = (mode) => mode === "auto_start" ? "Direct dispatch" : "Require approval";
 const policyDescription = (mode) => mode === "auto_start"
   ? "Direct dispatch queues work for the recipient to claim."
   : "Proposals need approval before the recipient can claim them.";
@@ -304,7 +305,8 @@ async function writeBoard(view, action, fields, success, operation = null) {
     await readCurrent();
     if (!isCurrentBoard(view) || (operation && view.operation !== operation)) return;
     const values = await fields(checkedDispatch);
-    if (!isCurrentBoard(view) || (operation && view.operation !== operation)) return;
+    // A preflight can confirm the requested state without a write.
+    if (values === null || !isCurrentBoard(view) || (operation && view.operation !== operation)) return;
     let reply;
     try {
       dispatched = true;
@@ -418,7 +420,7 @@ function renderBoard(view) {
   byId("board-lead").textContent = state.orchestrator
     ? "Orchestrator · " + state.orchestrator + " · " + (lead?.online ? "Online" : "Offline")
     : "No orchestrator selected";
-  byId("board-approval").textContent = state.mode === "auto_start" ? "Direct dispatch" : "Require approval";
+  byId("board-approval").textContent = policyLabel(state.mode);
   renderBoardSetup(view);
 
   const filter = byId("board-task-filter");
@@ -909,12 +911,17 @@ function renderApprovalPolicy(view) {
   byId("board-policy").hidden = !current;
   if (view.policyDraft?.mode === current) view.policyDraft = null;
   const draft = view.policyDraft;
+  const draftLabel = byId("board-policy-draft");
+  draftLabel.hidden = !draft;
+  draftLabel.textContent = draft ? `Unsaved: ${policyLabel(draft.mode)}` : "";
   const save = byId("save-approval-mode");
   const returnFocus = document.activeElement === save && !draft;
   for (const button of boardPolicyOptions) {
     const mode = button.dataset.boardPolicy;
     button.disabled = !current;
     button.setAttribute("aria-pressed", String(mode === (draft?.mode ?? current)));
+    if (mode === draft?.mode) button.setAttribute("aria-describedby", draftLabel.id);
+    else button.removeAttribute("aria-describedby");
     if (mode === current) button.setAttribute("aria-current", "true");
     else button.removeAttribute("aria-current");
   }
@@ -936,6 +943,10 @@ on("save-approval-mode", "click", () => {
   const draft = view?.policyDraft;
   if (!draft) return;
   void writeBoard(view, "agent.set_approval_mode", () => {
+    if (view.state?.mode === draft.mode) {
+      boardStatus("Approval mode is already current.");
+      return null;
+    }
     requireBoard(view.policyDraft === draft && view.state.mode === draft.reviewed,
       "The approval policy changed. Review the current policy before saving.");
     return { mode: draft.mode };

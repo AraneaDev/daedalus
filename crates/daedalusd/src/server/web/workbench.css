@@ -2839,6 +2839,7 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   display: grid; gap: var(--space-1);
 }
 .board-policy h2, .board-participant header, .board-thread-heading h2 { padding-inline: 9px; }
+#board-policy-draft { margin: 0; padding-inline: 9px; color: var(--muted); font-size: 12px; }
 .board-policy-choices, #inbox-chooser li, #board-registration li, .board-thread-heading {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: var(--space-1);
 }

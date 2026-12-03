@@ -653,7 +653,7 @@ def exercise(binaries, scratch, screen):
             ui.key("Escape")
             ui.wait_absent("Launch or stop sessions")
             exercise_workspace_status(ui, cli)
-            exercise_agent_board(ui, cli)
+            exercise_agent_board(ui, cli, desktop_captures)
             exercise_runner_failure(ui, project)
             ui.close(client)
 
@@ -842,7 +842,7 @@ def exercise_workspace_status(ui, cli):
     until("daemon agent status in the terminal accessibility tree", agent_thinking)
 
 
-def exercise_agent_board(ui, cli):
+def exercise_agent_board(ui, cli, desktop_captures):
     listing = cli("workspace", "list", "--json")
     assert listing.returncode == 0, listing.stderr
     workspace = json.loads(listing.stdout)[0]["id"]
@@ -1056,8 +1056,12 @@ def exercise_agent_board(ui, cli):
     ui.click_control("Participants")
     ui.click_control("Direct dispatch")
     ui.wait_control("Save approval mode")
+    ui.wait_control("Unsaved: Direct dispatch")
     assert agent("board")["mode"] == "require_approval"
+    if desktop_captures:
+        capture_window(ui, desktop_captures, "desktop-agent-board-policy-draft.png")
     ui.click_control("Save approval mode")
+    ui.wait_absent("Unsaved: Direct dispatch")
     until("direct dispatch mode", lambda: agent("board")["mode"] == "auto_start")
     ui.click_control("Tasks")
     cancelled = dispatch("Dispatch task", "review cancelled work")

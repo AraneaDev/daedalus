@@ -9625,7 +9625,7 @@ test("Agent Board buttons look compact with mouse and touch", async (t) => {
   }));
 });
 
-test("Agent Board approval policy buttons do not overwrite a changed baseline", async (t) => {
+test("Agent Board recognizes an approval policy already saved by another client", async (t) => {
   const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
   const { page, calls, state } = await start(t, workspace, undefined, { deviceScaleFactor: 1.5 });
   state.board.orchestrator = "lead";
@@ -9638,8 +9638,14 @@ test("Agent Board approval policy buttons do not overwrite a changed baseline", 
   await board.getByRole("button", { name: "Participants", exact: true }).click();
   const policy = board.getByRole("group", { name: "Approval policy" });
   const direct = policy.getByRole("button", { name: "Direct dispatch", exact: true });
+  const required = policy.getByRole("button", { name: "Require approval", exact: true });
+  const draft = policy.getByText("Unsaved: Direct dispatch", { exact: true });
   await direct.press("Enter");
+  await draft.waitFor({ timeout: 3000 });
+  assert.equal(await required.getAttribute("aria-current"), "true");
+  assert.equal(await required.getAttribute("aria-pressed"), "false");
   assert.equal(await direct.getAttribute("aria-pressed"), "true");
+  assert.equal(await direct.getAttribute("aria-describedby"), "board-policy-draft");
   const save = policy.getByRole("button", { name: "Save approval mode", exact: true });
   assert(await save.evaluate((node) => getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/save.svg")));
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
@@ -9649,15 +9655,20 @@ test("Agent Board approval policy buttons do not overwrite a changed baseline", 
     await page.setViewportSize({ width: 816, height: 493 });
     await board.getByRole("heading", { name: "reviewer", exact: true }).waitFor();
     await page.screenshot({ path: join(capture, "browser-agent-board-approval-mode.png") });
+    await page.setViewportSize({ width: 320, height: 640 });
+    await draft.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: join(capture, "browser-agent-board-policy-draft.png") });
     await page.setViewportSize(viewport);
   }
   state.agentBeforeRequest = (request) => {
     if (request.action === "agent.board") state.board.mode = "auto_start";
   };
   await save.press("Enter");
-  await board.getByText("The approval policy changed. Review the current policy before saving.").waitFor();
+  await board.getByText("Approval mode is already current.", { exact: true }).waitFor({ timeout: 3000 });
   assert(!calls.some(({ request }) => request.action === "agent.set_approval_mode"));
   assert.equal(await direct.getAttribute("aria-current"), "true");
+  assert.equal(await direct.getAttribute("aria-describedby"), null);
+  assert(!await draft.isVisible() && !await save.isVisible());
   assert(await direct.evaluate((node) => node === document.activeElement));
 });
 

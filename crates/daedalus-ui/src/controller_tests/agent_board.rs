@@ -1225,6 +1225,12 @@ fn approval_policy_save_retires_when_refresh_already_confirms_the_choice() {
     w.app.activate_agent_board(Action::Tab(Tab::Participants));
     let mode = ApprovalMode::AutoStart;
     w.app.activate_agent_board(Action::Mode(mode));
+    assert!(
+        rendered_board(&w)
+            .items
+            .iter()
+            .any(|item| item.label == "Unsaved: Direct dispatch")
+    );
     w.app.activate_agent_board(Action::CheckBoard);
     let read = board_request(&w, id, Request::Board);
     w.app.activate_agent_board(Action::SaveMode);
@@ -1240,6 +1246,18 @@ fn approval_policy_save_retires_when_refresh_already_confirms_the_choice() {
     );
     assert!(w.idle(), "the latest policy already matches the choice");
     assert!(w.app.state.agent_board.approval_draft.is_none());
+    assert!(!rendered_board(&w).items.iter().any(|item| {
+        item.label == "Unsaved: Direct dispatch" || item.action == Some(Action::SaveMode)
+    }));
+    assert_eq!(
+        w.app
+            .state
+            .agent_board
+            .notice
+            .as_ref()
+            .map(|(message, failed)| (message.as_str(), *failed)),
+        Some(("Approval mode is already current.", false))
+    );
     assert_eq!(w.app.state.agent_board.focused, Some(Action::Mode(mode)));
 }
 

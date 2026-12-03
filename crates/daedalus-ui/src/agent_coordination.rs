@@ -411,10 +411,10 @@ impl DaedalusApp {
             Ok(Some(board)) => {
                 panel.participant_roster = None;
                 panel.inbox_roster_refresh = false;
-                if panel
+                let policy_matches = panel
                     .approval_draft
-                    .is_some_and(|draft| draft.mode == board.mode)
-                {
+                    .is_some_and(|draft| draft.mode == board.mode);
+                if policy_matches {
                     panel.approval_draft = None;
                     if panel.focused == Some(Action::SaveMode) {
                         panel.focused = Some(Action::Mode(board.mode));
@@ -536,6 +536,9 @@ impl DaedalusApp {
                     } else if panel.tab == Tab::Activity {
                         panel.activity_refresh_pending = true;
                     }
+                }
+                if visible && queued_policy && policy_matches {
+                    panel.notice = Some(("Approval mode is already current.".into(), false));
                 }
                 if !listing && (checked || !panel.needs_review) {
                     panel.error = None;
