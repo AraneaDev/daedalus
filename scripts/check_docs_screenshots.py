@@ -25,7 +25,11 @@ def main(directory: Path) -> int:
     pages = [ROOT / "README.md", *DOCS.glob("*.md")]
     for section in ("guide", "reference"):
         pages.extend((DOCS / section).rglob("*.md"))
-    linked = {name for page in pages for name in IMAGES.findall(page.read_text(encoding="utf-8"))}
+    linked = {
+        name
+        for page in pages
+        for name in IMAGES.findall(page.read_text(encoding="utf-8"))
+    }
     if not directory.is_dir():
         print(f"Screenshot directory does not exist: {directory}", file=sys.stderr)
         return 1
@@ -33,8 +37,8 @@ def main(directory: Path) -> int:
     errors = [
         *(f"Missing capture mapping for {name}." for name in sorted(linked - expected)),
         *(f"No documentation references {name}." for name in sorted(expected - linked)),
-        *(f"Missing generated screenshot {name}." for name in sorted(expected - actual)),
-        *(f"Unexpected generated screenshot {name}." for name in sorted(actual - expected)),
+        *(f"Missing screenshot {name}." for name in sorted(expected - actual)),
+        *(f"Unexpected screenshot {name}." for name in sorted(actual - expected)),
     ]
     for name in sorted(actual & expected):
         path = directory / name
