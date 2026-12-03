@@ -3419,6 +3419,66 @@ test("plain URLs wrapped across terminal rows are clickable in Focus and Split",
   await inspect(page.getByRole("region", { name: "Runner terminal" }));
 });
 
+for (const role of ["agent", "service", "runner"]) {
+  test(`compact Split Find keeps ${role} output visible without overlapping other panes`, async (t) => {
+    const service = { ...userWorkspace.panes[1], role: "service", id: spawnedPane };
+    const workspace = { ...userWorkspace, panes: [userWorkspace.panes[0], service, userWorkspace.panes[1]] };
+    const { page, state } = await start(t, workspace, undefined, { hasTouch: true, ignoreDefaultArgs: ["--hide-scrollbars"] });
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.getByRole("button", { name: "Split terminals", exact: true }).click();
+    await page.locator(`#terminals button[data-role="${role}"]`).click();
+    const split = page.locator("#terminal-layout");
+    assert.equal(await split.getAttribute("data-active-role"), role);
+    const railHeight = () => page.locator("#workspace-rail").evaluate((rail) => rail.clientHeight);
+    const baselineRail = await railHeight();
+    const initialHeight = (await split.boundingBox()).height;
+    await page.getByRole("button", { name: "Find", exact: true }).click();
+    const query = page.getByLabel("Find terminal text");
+    await query.fill("earlier");
+    await query.press("Enter");
+    await page.locator("#search-result").getByText(/matches/).waitFor();
+    const check = async () => {
+      assert(await split.evaluate(() => {
+        const active = document.getElementById("terminal-area");
+        const viewport = document.getElementById("terminal-viewport");
+        const footer = active.querySelector("footer");
+        const style = getComputedStyle(viewport);
+        const content = viewport.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+        return content + 1 >= parseFloat(style.lineHeight) &&
+          footer.getBoundingClientRect().bottom <= active.getBoundingClientRect().bottom + 1;
+      }), "one full output row and the footer fit inside the active pane");
+      assert.equal(await railHeight(), baselineRail);
+    };
+    await check();
+    if (role === "service") {
+      const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+      if (capture) await page.screenshot({ path: join(capture, "browser-phone-split-find.png") });
+      for (const [label, field, movement] of [["Agent height", "upper", -44], ["Runner divider", "lower", 44]]) {
+        const divider = page.getByRole("separator", { name: label });
+        await divider.scrollIntoViewIfNeeded();
+        const before = await divider.boundingBox();
+        const initialRatio = Number(await divider.getAttribute("aria-valuenow"));
+        await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2 + movement, { steps: 4 });
+        const savedRatio = Number(await divider.getAttribute("aria-valuenow"));
+        const after = await divider.boundingBox();
+        await page.mouse.up();
+        assert.notEqual(savedRatio, initialRatio);
+        assert(Math.abs(after.y - before.y) > 4, `${label} visibly moves`);
+        await poll(() => state.settings.document.layout.splits?.[field] === Math.round(savedRatio * 10));
+        await check();
+      }
+    }
+    await page.evaluate(() => document.documentElement.style.setProperty("--terminal-font-size", "22px"));
+    await check();
+    await query.press("Escape");
+    await query.waitFor({ state: "hidden" });
+    assert.equal((await split.boundingBox()).height, initialHeight);
+    await check();
+  });
+}
+
 test("a healthy passive Split card keeps refreshing during another card's held read", async (t) => {
   let release;
   const held = new Promise((resolve) => { release = resolve; });
@@ -12077,6 +12137,43 @@ test("Agent Board opens Workspace plans and returns to the task list", async (t)
   await page.waitForFunction(() => !document.getElementById("agent-board").hasAttribute("aria-busy"));
   assert.equal(await back.evaluate((node) => node === document.activeElement), true);
   assert.equal(await board.getByRole("region", { name: "Task details", exact: true }).isVisible(), false);
+});
+
+test("New goal scrolls its long fields from the fixed Back action", async (t) => {
+  const { page } = await start(t, userWorkspace, (_, state) => {
+    state.board.orchestrator = "lead";
+    state.board.participants = [
+      { name: "lead", pane: fixture.pane, online: true },
+      ...Array.from({ length: 28 }, (_, index) => ({
+        name: `Teammate ${index + 1}`,
+        pane: "44444444-4444-4444-8444-" + String(index + 1).padStart(12, "0"),
+        online: true,
+      })),
+    ];
+  });
+  await page.setViewportSize({ width: 960, height: 480 });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "New goal", exact: true }).click();
+  const draft = board.getByRole("region", { name: "New goal", exact: true });
+  const fields = draft.locator("#board-operation-fields");
+  const back = draft.locator("#board-operation-back");
+  const offset = () => fields.evaluate((node) => node.scrollTop);
+  assert(await fields.evaluate((node) => node.scrollHeight > 2 * node.clientHeight));
+  await back.press("PageDown");
+  assert(await offset() > 0);
+  await back.press("End");
+  assert(await fields.evaluate((node) => node.scrollTop + node.clientHeight >= node.scrollHeight - 1));
+  await back.press("Home");
+  assert.equal(await offset(), 0);
+  assert(await back.evaluate((node) => node === document.activeElement));
+  const goal = draft.locator("#plan-goal");
+  await goal.fill("Review the release");
+  await goal.press("Home");
+  assert.equal(await goal.evaluate((node) => node.selectionStart), 0);
+  await goal.press("End");
+  assert.equal(await goal.evaluate((node) => node.selectionStart), "Review the release".length);
+  assert.equal(await offset(), 0);
 });
 
 test("Agent Board goal drafts show the selection while editing in place", async (t) => {

@@ -157,11 +157,12 @@ on("agent-board", "keydown", (event) => {
   if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey ||
       event.metaKey || event.shiftKey || !["PageUp", "PageDown", "Home", "End"].includes(key)) return;
   if (!boardView || !isCurrentBoard(boardView) || target.isContentEditable ||
-      target.closest("input, select, textarea, #board-operation")) return;
+      target.closest("input, select, textarea")) return;
   const destinations = byId("board-destinations");
   const fallback = destinations.clientHeight ? destinations
     : byId("board-content").querySelector(":is(#board-detail, #board-result-detail):not([hidden])");
-  const viewport = target.closest("#board-detail, #board-result-detail") ?? fallback;
+  const viewport = target.closest("#board-operation") ? byId("board-operation-fields")
+    : target.closest("#board-detail, #board-result-detail") ?? fallback;
   if (!viewport?.clientHeight || viewport.scrollHeight <= viewport.clientHeight) return;
   event.preventDefault();
   scrollViewportWithKey(viewport, key);

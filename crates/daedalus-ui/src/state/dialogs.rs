@@ -127,6 +127,7 @@ pub enum WorkspaceLaunchAction {
     Worktrees,
     Status,
     Diagnostics,
+    StartDefaultTerminals,
     Close,
 }
 
@@ -141,6 +142,7 @@ impl WorkspaceLaunchAction {
             Self::Worktrees => "Worktrees",
             Self::Status => "Manage status",
             Self::Diagnostics => "Diagnostics",
+            Self::StartDefaultTerminals => "Start default terminals",
             Self::Close => "Close workspace",
         }
     }

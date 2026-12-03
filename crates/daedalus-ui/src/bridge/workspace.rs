@@ -264,7 +264,7 @@ async fn publish_provisioned(
             complete = false;
             sink.emit(UiEvent::Toast {
                 message: format!(
-                    "Could not start the {} terminal. Reopen the workspace to retry.",
+                    "Could not start the {} terminal. Choose Launch → Start default terminals to retry.",
                     outcome.role
                 ),
                 is_error: true,

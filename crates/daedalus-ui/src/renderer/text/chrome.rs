@@ -1304,14 +1304,20 @@ mod tests {
     }
 
     #[test]
-    fn empty_terminal_guidance_waits_for_a_connected_initialized_workspace() {
+    fn empty_terminal_guidance_tracks_default_terminal_startup_and_connection() {
         let (mut state, _) = make_state_with_agent_row();
         let id = state.focused_pane_id().unwrap();
         state.remove_session(id);
         let workspace = state.active_workspace_mut().unwrap();
         workspace.default_panes_pending = Some(true);
         let workspace_id = workspace.id;
-        assert_eq!(state.terminal_guidance(PaneRole::Agent), None);
+        assert_eq!(
+            state.terminal_guidance(PaneRole::Agent),
+            Some((
+                "Default terminals are still pending",
+                Some("Choose Launch → Start default terminals.")
+            ))
+        );
         assert!(state.mark_workspace_spawning(workspace_id));
         assert_eq!(
             state.terminal_guidance(PaneRole::Agent),

@@ -451,7 +451,10 @@ impl AppState {
             return Some(("Starting terminals…", None));
         }
         if workspace.needs_default_panes() {
-            return None;
+            return Some((
+                "Default terminals are still pending",
+                Some("Choose Launch → Start default terminals."),
+            ));
         }
         let title = if workspace.panes.is_empty() {
             "No terminals open"

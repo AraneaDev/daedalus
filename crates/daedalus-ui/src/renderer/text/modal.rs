@@ -60,9 +60,9 @@ fn session_action_icon(action: &SessionAction) -> WorkbenchIcon {
         SessionAction::Terminal { action, .. } => terminal_menu_icon(*action),
         SessionAction::Workspace { action, .. } => match action {
             WorkspaceLaunchAction::Sessions => WorkbenchIcon::Split,
-            WorkspaceLaunchAction::RunTests | WorkspaceLaunchAction::ProjectActions => {
-                WorkbenchIcon::Launch
-            }
+            WorkspaceLaunchAction::RunTests
+            | WorkspaceLaunchAction::ProjectActions
+            | WorkspaceLaunchAction::StartDefaultTerminals => WorkbenchIcon::Launch,
             WorkspaceLaunchAction::Settings => WorkbenchIcon::Settings,
             WorkspaceLaunchAction::Sharing => WorkbenchIcon::Sharing,
             WorkspaceLaunchAction::Worktrees => WorkbenchIcon::Branch,

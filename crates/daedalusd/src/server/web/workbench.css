@@ -2391,14 +2391,25 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 @container workbench (width < 560px) {
   #terminal-layout[data-split="true"] {
     --split-stacked: 1;
+    --split-agent-min: 9rem;
+    --split-service-min: 8rem;
+    --split-runner-min: 8rem;
+    --split-find-room: 0px;
     --split-areas: "agent" "divider-primary" "service" "divider-secondary" "runner";
-    --split-rows: minmax(9rem, var(--split-upper, 2fr)) var(--split-gutter)
-      minmax(8rem, var(--split-middle, 1fr)) var(--split-gutter) minmax(8rem, var(--split-lower, 1fr));
+    --split-rows: minmax(var(--split-agent-min), var(--split-upper, 2fr)) var(--split-gutter)
+      minmax(var(--split-service-min), var(--split-middle, 1fr)) var(--split-gutter)
+      minmax(var(--split-runner-min), var(--split-lower, 1fr));
     --split-extras-area: "extras";
     grid-template-columns: minmax(0, 1fr);
-    block-size: max(620px, calc(100dvh - 96px)); flex: 0 0 auto;
+    block-size: max(calc(620px + var(--split-find-room)), calc(100dvh - 96px)); flex: 0 0 auto;
   }
-  #terminal-layout[data-split="true"] .terminal-viewport { min-height: 0; }
+  /* Keep the active controls, a full output row, and the footer inside their track. */
+  #terminal-layout[data-split="true"][data-active-role="agent"] { --split-agent-min: min-content; }
+  #terminal-layout[data-split="true"][data-active-role="service"] { --split-service-min: min-content; }
+  #terminal-layout[data-split="true"][data-active-role="runner"] { --split-runner-min: min-content; }
+  #terminal-layout[data-split="true"]:has(#search-form:not([hidden])) { --split-find-room: 10rem; }
+  #terminal-layout[data-split="true"] > #terminal-area { min-block-size: min-content; }
+  #terminal-layout[data-split="true"] .terminal-viewport { min-block-size: calc(1lh + 2 * var(--space-3)); }
 }
 @media (max-width: 780px) {
   .split-pane header button { min-height: 44px; }

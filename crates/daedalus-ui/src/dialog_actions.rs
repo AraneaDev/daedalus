@@ -325,6 +325,10 @@ impl DaedalusApp {
             (Status, true),
             (Diagnostics, true),
             (Sharing, self.state.workbench_capable),
+            (
+                StartDefaultTerminals,
+                self.state.active_dormant_workspace().is_some(),
+            ),
             (Close, true),
         ]
         .into_iter()
@@ -362,6 +366,10 @@ impl DaedalusApp {
                     self.handle_settings_action(diagnostics);
                     self.request_redraw();
                 }
+            }
+            WorkspaceLaunchAction::StartDefaultTerminals => {
+                self.ensure_active_workspace_panes();
+                self.request_redraw();
             }
             WorkspaceLaunchAction::Close => self.open_close_modal_for_workspace(workspace),
         }
