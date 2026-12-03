@@ -106,14 +106,26 @@ pub(crate) fn button_in(slot: Rect, scale: f32) -> Rect {
     control_in(slot, BUTTON_HEIGHT * scale)
 }
 
+pub(crate) fn modal_header_content(header: Rect, scale: f32) -> Rect {
+    let border = scale.round().max(1.).min(header.height);
+    let inset = (MODAL_HEADER_INSET - 1.) * scale + border;
+    Rect::new(
+        (header.x + inset).round(),
+        header.y + border,
+        (header.width - 2. * inset).max(0.),
+        header.height - border,
+    )
+}
+
 pub(crate) fn modal_header_action(header: Rect, scale: f32) -> Rect {
+    let content = modal_header_content(header, scale);
     let size = BUTTON_HEIGHT * scale;
     button_in(
         Rect::new(
             header.right() - MODAL_HEADER_INSET * scale - size,
-            header.y,
+            content.y,
             size,
-            header.height,
+            content.height,
         ),
         scale,
     )

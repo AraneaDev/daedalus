@@ -11,7 +11,7 @@ use crate::layout::overlays::{
     close_modal_metrics, close_modal_worktree_rect, close_workspace_modal_rect, modal_choice_box,
     search_case_box, search_controls, search_query_rect, search_submit_rect,
 };
-use crate::layout::{MODAL_HEADER_INSET, TerminalTool};
+use crate::layout::{TerminalTool, modal_header_content};
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::state::{
     AgentPreset, FailureRecipients, GlobalCommand, SearchState, SessionAction, TerminalMenuAction,
@@ -113,12 +113,12 @@ fn picker_hint<'a>(
     theme: &Theme,
 ) -> ChromeLineSpec<'a> {
     let font_scale = layout.unit / device_scale;
-    let inset = MODAL_HEADER_INSET * layout.unit;
+    let header = modal_header_content(layout.title(), device_scale);
     ChromeLineSpec {
         text,
-        left: layout.modal.x + inset,
+        left: header.x,
         top: layout.title().bottom(),
-        max_w: (layout.modal.width - 2. * inset).max(1.),
+        max_w: header.width.max(1.),
         bounds: layout.modal,
         font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL * font_scale,
         line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL * font_scale,
@@ -156,24 +156,25 @@ impl TextRenderer {
         text: &str,
         icon: WorkbenchIcon,
         header: Rect,
-        scale: f32,
+        title_scale: f32,
         color: theme::Rgba,
         trailing_width: f32,
     ) {
-        // Match the browser's 12 px header padding inside the 1 px dialog border.
-        let inset = MODAL_HEADER_INSET * scale;
-        let icon_size = 14. * scale;
-        let gap = 7. * scale;
+        let content = modal_header_content(header, self.scale_factor);
+        // A compact dialog can shrink the body controls while keeping a readable title.
+        let scale = title_scale.min(content.height / MODAL_TITLE_LINE_HEIGHT_LOGICAL);
+        let icon_size = (14. * scale).round();
+        let gap = (7. * scale).round();
         let line_height = MODAL_TITLE_LINE_HEIGHT_LOGICAL * scale;
-        let icon_rect = Rect::new(header.x + inset, header.y, icon_size, header.height);
+        let icon_rect = Rect::new(content.x, content.y, icon_size, content.height);
         let left = icon_rect.right() + gap;
         self.modal_icon(icon, icon_rect, icon_size, color);
         self.push_modal_line(ChromeLineSpec {
             text,
             left,
-            top: header.y + (header.height - line_height) / 2.,
-            max_w: (header.right() - inset - trailing_width - left).max(0.),
-            bounds: header,
+            top: content.y + (content.height - line_height) / 2.,
+            max_w: (content.right() - trailing_width - left).max(0.),
+            bounds: content,
             font_size_logical: MODAL_TITLE_FONT_SIZE_LOGICAL * scale / self.scale_factor,
             line_height_logical: line_height / self.scale_factor,
             color,
@@ -297,7 +298,7 @@ impl TextRenderer {
                 title,
                 kind.icon(),
                 layout.title(),
-                s,
+                layout.unit,
                 theme.text_primary,
                 layout.close().width,
             );
@@ -493,7 +494,7 @@ impl TextRenderer {
             "Close workspace?",
             WorkbenchIcon::Close,
             metrics.header(modal),
-            s,
+            self.scale_factor,
             theme.text_primary,
             0.,
         );
@@ -709,7 +710,7 @@ impl TextRenderer {
             "Close terminal?",
             WorkbenchIcon::Close,
             metrics.header(modal),
-            s,
+            self.scale_factor,
             theme.text_primary,
             0.,
         );
@@ -831,7 +832,7 @@ impl TextRenderer {
             &title,
             WorkbenchIcon::Warning,
             metrics.header(modal),
-            s,
+            self.scale_factor,
             theme.text_primary,
             0.,
         );
@@ -1049,10 +1050,11 @@ mod picker_tests {
                 let hint = picker_hint(hint, &layout, scale, &Theme::dark());
                 assert!(layout.title().bottom() <= hint.top);
                 assert!(hint.top + hint.line_height_logical * scale <= row.y);
-                let header_text_width =
-                    layout.modal.width - (2. * MODAL_HEADER_INSET + 14. + 7.) * unit;
+                let content = modal_header_content(layout.title(), scale);
+                let title_scale = unit.min(content.height / MODAL_TITLE_LINE_HEIGHT_LOGICAL);
+                let header_text_width = content.width - 21. * title_scale;
                 assert!(
-                    title.width() as f32 * MODAL_TITLE_FONT_SIZE_LOGICAL * 0.65 * unit
+                    title.width() as f32 * MODAL_TITLE_FONT_SIZE_LOGICAL * 0.65 * title_scale
                         <= header_text_width,
                     "{title}"
                 );

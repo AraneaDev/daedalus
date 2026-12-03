@@ -23,7 +23,7 @@ impl TextRenderer {
                 height: crate::layout::MODAL_HEADER_HEIGHT * scale,
                 ..modal
             },
-            scale,
+            dpi,
             theme.text_primary,
             0.,
         );

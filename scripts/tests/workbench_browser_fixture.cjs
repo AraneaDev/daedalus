@@ -1769,13 +1769,18 @@ test("workspace review reports progress and restores the keyboard trigger after 
 });
 
 test("setup review keeps actions visible above a long touch draft", async (t) => {
-  const { page } = await start(t);
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  const { page } = await start(t, userWorkspace, capture ? (page) => page.emulateMedia({ colorScheme: "dark" }) : undefined);
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
   await page.setViewportSize({ width: 320, height: 420 });
   assert(await page.evaluate(() => matchMedia("(pointer: coarse)").matches));
   const create = page.getByRole("dialog", { name: "New workspace" });
   await page.getByRole("button", { name: "New workspace", exact: true }).click();
+  if (capture) {
+    await create.waitFor();
+    await page.screenshot({ path: join(capture, "browser-new-workspace.png") });
+  }
   await create.getByLabel("Directory on daemon host").fill("/fixture/long-review");
   await create.getByLabel("Name (optional)", { exact: true }).fill("Long review");
   await create.getByRole("button", { name: "Review setup", exact: true }).click();
@@ -1788,6 +1793,7 @@ test("setup review keeps actions visible above a long touch draft", async (t) =>
     return node.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
   };
   await review.waitFor();
+  if (capture) await page.screenshot({ path: join(capture, "browser-setup-review.png") });
   assert(await primary.evaluate(hit));
   assert.deepEqual(await footer.getByRole("button").allTextContents(), ["Back", "Cancel", "Check executables", "Save and launch"]);
   assert.equal(await footer.getByRole("button").evaluateAll((buttons) =>

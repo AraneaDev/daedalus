@@ -58,7 +58,7 @@ impl TextRenderer {
             form.heading(),
             WorkbenchIcon::Folder,
             form.title_rect(modal),
-            scale,
+            dpi,
             theme.text_primary,
             0.,
         );

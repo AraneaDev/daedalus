@@ -304,6 +304,47 @@ fn desktop_modal_titles_share_the_left_inset_and_center_of_the_header() {
 }
 
 #[test]
+fn compact_workspace_dialog_keeps_the_standard_title_inset_and_size() {
+    use crate::renderer::workbench_icons::WorkbenchIcon;
+
+    for dpi in [1., 1.25] {
+        let mut frame = Frame::new();
+        let (width, height) = (320. * dpi, 640. * dpi);
+        frame
+            .renderer
+            .resize(&frame.queue, width as u32, height as u32, dpi);
+        frame
+            .state
+            .workspace_form
+            .begin(std::path::Path::new("/repo"));
+        let form = &frame.state.workspace_form;
+        let header = form.title_rect(form.modal_rect(width, height, dpi));
+        frame.labels(width, height);
+        let glyph = frame
+            .renderer
+            .modal_glyphs
+            .iter()
+            .find(|glyph| glyph.id == WorkbenchIcon::Folder as u16)
+            .expect("visible title icon");
+        let title = frame
+            .renderer
+            .modal_items
+            .iter()
+            .find(|item| item.buffer.lines[0].text() == "New workspace")
+            .expect("visible title");
+        let metrics = title.buffer.metrics();
+        let border = dpi.round();
+        let center = header.y + (header.height + border) / 2.;
+        assert_eq!(glyph.left, (header.x + border + 12. * dpi).round());
+        assert_eq!(glyph.width, (14. * dpi).round());
+        assert!((glyph.top + glyph.height / 2. - center).abs() <= 0.5);
+        assert!((title.top + metrics.line_height / 2. - center).abs() < 0.01);
+        assert_eq!(metrics.font_size, 14. * dpi);
+        assert_eq!(title.left, glyph.left + glyph.width + (7. * dpi).round());
+    }
+}
+
+#[test]
 fn compact_widget_definition_draws_the_bar_field_and_its_syntax_example() {
     use daedalus_proto::workbench::WidgetLibrary;
 
