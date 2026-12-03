@@ -116,7 +116,9 @@ impl TextRenderer {
             Appearance::Title => (18., theme.text_primary, false),
             Appearance::EditorTitle => (16., theme.text_primary, false),
             Appearance::Section | Appearance::AttentionTitle => (14., theme.text_primary, false),
-            Appearance::Context => (BOARD_CONTEXT_FONT_SIZE, theme.text_primary, false),
+            Appearance::Context | Appearance::ParticipantHeading { .. } => {
+                (BOARD_CONTEXT_FONT_SIZE, theme.text_primary, false)
+            }
             Appearance::ContextPolicy => (BOARD_CONTEXT_POLICY_FONT_SIZE, theme.text_muted, false),
             Appearance::AttentionReason
             | Appearance::Explanation
@@ -162,7 +164,9 @@ impl TextRenderer {
         let line = match item.appearance {
             Appearance::MessageBody => 18.,
             Appearance::InboxMeta | Appearance::BriefLine => INBOX_META_LINE_HEIGHT,
-            Appearance::Context | Appearance::AttentionTitle => BOARD_CONTEXT_LINE_HEIGHT,
+            Appearance::Context
+            | Appearance::AttentionTitle
+            | Appearance::ParticipantHeading { .. } => BOARD_CONTEXT_LINE_HEIGHT,
             Appearance::ContextPolicy => BOARD_CONTEXT_POLICY_LINE_HEIGHT,
             Appearance::AttentionReason
             | Appearance::Explanation
@@ -221,6 +225,34 @@ impl TextRenderer {
             color: fg,
             bold,
         };
+        if let Appearance::ParticipantHeading { name_len, .. } = item.appearance {
+            let (name, status) = item.label.split_at(name_len);
+            let heading = self.build_chrome_text_with(
+                ChromeLineSpec {
+                    top: rect.y + 3. * s,
+                    ..spec
+                },
+                false,
+                true,
+                glyphon::Family::SansSerif,
+                |buffer, attrs, shaping| {
+                    buffer.set_rich_text(
+                        [
+                            (name, attrs.clone()),
+                            (
+                                status,
+                                attrs.clone().color(theme.text_muted.to_glyphon_color()),
+                            ),
+                        ],
+                        attrs,
+                        shaping,
+                        None,
+                    );
+                },
+            );
+            self.chrome_items.extend(heading);
+            return;
+        }
         if let Appearance::Checkbox { checked } = item.appearance {
             let square = item.checkbox_bounds(s);
             if checked && square.width >= 6. * s {

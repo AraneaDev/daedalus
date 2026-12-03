@@ -4655,6 +4655,58 @@ fn participant_actions_wrap_without_stretching_or_squeezing_buttons() {
 }
 
 #[test]
+fn narrow_participant_roster_leaves_room_for_the_name_and_presence() {
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::agent_board::Tab;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Narrow roster");
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    let name = "reviewer-with-a-long-name-for-the-release-coordination-team";
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            participants: vec![
+                Participant {
+                    name: "lead".into(),
+                    pane,
+                    online: true,
+                },
+                Participant {
+                    name: name.into(),
+                    pane: daedalus_proto::PaneId::new(),
+                    online: false,
+                },
+            ],
+            orchestrator: Some("lead".into()),
+            ..Board::default()
+        },
+    );
+    w.app.state.agent_board.tab = Tab::Participants;
+    let layout = w.app.layout_for(ViewportMetrics {
+        size: (320, 640).into(),
+        scale_factor: 1.,
+        cell: (8., 18.),
+    });
+    let items = &layout.agent_board.as_ref().unwrap().items;
+    let heading = |label: &str| items.iter().find(|item| item.label == label).unwrap();
+    let lead = heading("lead · Online · Orchestrator");
+    let reviewer = heading(&format!("{name} · Offline"));
+    assert!(
+        reviewer.rect.height > lead.rect.height,
+        "long names need another line"
+    );
+    let inbox = items
+        .iter()
+        .find(|item| item.action == Some(Action::Inbox(name.into())))
+        .unwrap();
+    assert!(reviewer.rect.bottom() <= inbox.rect.y);
+}
+
+#[test]
 fn active_goal_blocks_participant_removal_even_without_standalone_assignments() {
     use daedalus_proto::{
         agent_bus::Participant,

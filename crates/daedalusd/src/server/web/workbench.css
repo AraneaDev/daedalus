@@ -2856,10 +2856,9 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 #save-approval-mode { justify-self: start; justify-content: center; inline-size: min(160px, 100%); }
 .board-participant { padding-block: 4px; }
 .board-participant + .board-participant { border-block-start: 1px solid var(--line); }
-.board-participant header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px; }
-.board-participant h3, .board-participant header p { margin: 0; }
+.board-participant header :is(h3, p) { display: inline; margin: 0; }
 .board-participant header p { color: var(--muted); }
-.board-participant header p::before { content: "· "; }
+.board-participant header p::before { content: " · "; }
 .participant-removal-reason { padding-inline: 9px; }
 .board-participant .controls {
   display: flex; flex-wrap: wrap; align-items: stretch; gap: var(--space-1);
@@ -2867,7 +2866,6 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 .board-participant .controls button {
   flex: 0 1 148px; min-inline-size: 0; justify-content: center; padding-inline: var(--space-1);
 }
-.board-participant h3 { min-inline-size: 0; }
 #board-registration, #inbox-chooser, #inbox-list, #inbox-tasks { margin: 0; padding: 0; list-style: none; }
 #board-registration li > span, #inbox-chooser li > span, #inbox-list li, #inbox-tasks li, #inbox-status {
   padding-inline: 9px; overflow-wrap: anywhere;

@@ -9648,6 +9648,41 @@ test("Agent Board buttons look compact with mouse and touch", async (t) => {
   }));
 });
 
+test("Agent Board keeps a long participant name and presence readable at phone width", async (t) => {
+  const { page, state } = await start(t, userWorkspace, undefined, { deviceScaleFactor: 1.5 });
+  const name = "reviewer-with-a-long-name-for-the-release-coordination-team";
+  state.board.orchestrator = "lead";
+  state.board.participants = [
+    { name: "lead", pane: fixture.pane, online: true },
+    { name, pane: "offline-pane", online: false },
+  ];
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Participants", exact: true }).click();
+  const lead = await board.getByRole("heading", { name: "lead", exact: true }).boundingBox();
+  const heading = board.getByRole("heading", { name, exact: true });
+  assert(await heading.evaluate((node, leadHeight) => {
+    const header = node.parentElement;
+    const card = header.closest(".board-participant");
+    const box = card.getBoundingClientRect();
+    const status = header.querySelector("p");
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const lines = [...range.getClientRects()];
+    return node.getBoundingClientRect().height > leadHeight &&
+      lines.every(({ left, right }) => left >= box.left && right <= box.right) &&
+      status.textContent === "Offline" &&
+      status.getBoundingClientRect().top < lines.at(-1).bottom &&
+      status.getBoundingClientRect().bottom <= card.querySelector(".controls").getBoundingClientRect().top &&
+      getComputedStyle(card).borderTopWidth === "1px" &&
+      getComputedStyle(node).color !== getComputedStyle(status).color;
+  }, lead.height));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-roster-headings.png") });
+});
+
 test("Agent Board recognizes an approval policy already saved by another client", async (t) => {
   const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
   const { page, calls, state } = await start(t, workspace, undefined, { deviceScaleFactor: 1.5 });

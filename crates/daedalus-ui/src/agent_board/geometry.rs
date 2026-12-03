@@ -181,6 +181,11 @@ fn board_body_row_height(line: &[Cell], standard: f32, scale: f32, width: f32) -
             let lines = wrapped_label_lines(text, available, scale, Appearance::Explanation);
             standard.max((lines as f32 * BOARD_EXPLANATION_LINE_HEIGHT + 8.) * scale)
         }
+        [(text, appearance @ Appearance::ParticipantHeading { .. }, None)] => {
+            let available = width - (2. * BOARD_TEXT_INSET + BOARD_ITEM_GAP) * scale;
+            let lines = wrapped_label_lines(text, available, scale, *appearance);
+            standard.max((lines as f32 * BOARD_CONTEXT_LINE_HEIGHT + 8.) * scale)
+        }
         [(_, Appearance::MessageBody, None)] => standard.min(18. * scale),
         [(_, Appearance::InboxMeta, None)] => standard.min(24. * scale),
         [(_, Appearance::BriefLine, None)] => standard.min(21. * scale),
@@ -957,7 +962,10 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                     roster
                         .participants
                         .iter()
-                        .map(|member| participant_heading(member, roster.orchestrator.as_deref())),
+                        .enumerate()
+                        .map(|(index, member)| {
+                            participant_heading(member, roster.orchestrator.as_deref(), index > 0)
+                        }),
                 );
             }
         }

@@ -160,6 +160,7 @@ pub(super) fn append(
                     Appearance::Title
                         | Appearance::EditorTitle
                         | Appearance::Section
+                        | Appearance::ParticipantHeading { .. }
                         | Appearance::AttentionTitle
                         | Appearance::Context
                 ) {

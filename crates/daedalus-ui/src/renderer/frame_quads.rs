@@ -250,6 +250,20 @@ pub(super) fn collect_prepared_quads(
             return;
         }
 
+        if let Appearance::ParticipantHeading {
+            separated: true, ..
+        } = item.appearance
+        {
+            let divider = Rect {
+                height: border_w.min(item.rect.height),
+                ..item.rect
+            };
+            if let Some(divider) = divider.intersection(item.visible_rect()) {
+                quads.push(QuadInstance::new(divider, theme.border_unfocused));
+            }
+            return;
+        }
+
         if let Appearance::BoardFeedback { failed } = item.appearance {
             quads.push(QuadInstance::new(item.rect, theme.bg_header));
             quads.push(QuadInstance::from_xywh(

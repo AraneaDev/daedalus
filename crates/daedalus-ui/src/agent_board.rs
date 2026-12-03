@@ -428,6 +428,7 @@ pub enum Appearance {
     Muted,
     EditorFeedback,
     Section,
+    ParticipantHeading { name_len: usize, separated: bool },
     Context,
     ContextPolicy,
     Explanation,
@@ -795,7 +796,11 @@ fn participant_refresh_rows(panel: &AgentBoard) -> Rows {
     rows
 }
 
-fn participant_heading(member: &Participant, orchestrator: Option<&str>) -> Vec<Cell> {
+fn participant_heading(
+    member: &Participant,
+    orchestrator: Option<&str>,
+    separated: bool,
+) -> Vec<Cell> {
     let presence = if member.online { "Online" } else { "Offline" };
     let role = if orchestrator == Some(member.name.as_str()) {
         " · Orchestrator"
@@ -804,7 +809,10 @@ fn participant_heading(member: &Participant, orchestrator: Option<&str>) -> Vec<
     };
     vec![label(
         format!("{} · {presence}{role}", member.name),
-        Appearance::Section,
+        Appearance::ParticipantHeading {
+            name_len: member.name.len(),
+            separated,
+        },
     )]
 }
 
@@ -853,8 +861,12 @@ fn participants_rows(state: &AppState, board: &Board, columns: usize) -> Rows {
         };
         rows.push(vec![label(notice, Appearance::Muted)]);
     }
-    for member in &board.participants {
-        rows.push(participant_heading(member, board.orchestrator.as_deref()));
+    for (index, member) in board.participants.iter().enumerate() {
+        rows.push(participant_heading(
+            member,
+            board.orchestrator.as_deref(),
+            index > 0,
+        ));
         let assignments = board
             .tasks
             .iter()
@@ -1059,7 +1071,7 @@ fn measure_board_label(text: &str, width: f32, scale: f32, appearance: Appearanc
                 BOARD_CONTEXT_POLICY_FONT_SIZE,
                 BOARD_CONTEXT_POLICY_LINE_HEIGHT,
             ),
-            Appearance::AttentionTitle => (
+            Appearance::AttentionTitle | Appearance::ParticipantHeading { .. } => (
                 explanations.entry(text.into()).or_default(),
                 BOARD_CONTEXT_FONT_SIZE,
                 BOARD_CONTEXT_LINE_HEIGHT,
