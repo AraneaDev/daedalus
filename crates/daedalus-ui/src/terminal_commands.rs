@@ -35,6 +35,7 @@ impl DaedalusApp {
         };
         let connected = self.state.connection == ConnectionState::Connected;
         let running = connected && !matches!(pane.summary.status, PaneStatus::Exited { .. });
+        let can_replace_agent = connected && pane.summary.role == PaneRole::Agent;
         [
             (
                 Tool(TerminalTool::Find),
@@ -55,10 +56,8 @@ impl DaedalusApp {
             (Interrupt, running),
             (Copy, pane.selection.is_some()),
             (Paste, running),
-            (
-                AgentPresets,
-                connected && pane.summary.role == PaneRole::Agent,
-            ),
+            (AgentPresets, can_replace_agent),
+            (ReplaceAgent, can_replace_agent),
             (
                 InspectFailure,
                 connected
@@ -113,6 +112,10 @@ impl DaedalusApp {
             Copy => self.copy_focused_selection(),
             Paste => self.paste_clipboard_to_focused(),
             AgentPresets => self.activate_session(HitTarget::PaneHeaderAction(PaneRole::Agent)),
+            ReplaceAgent => {
+                self.open_agent_picker();
+                self.state.picker.replace_only = true;
+            }
             InspectFailure => {
                 if let Some(workspace) = self.state.active_workspace_id
                     && !self.request_runner_failure_review(

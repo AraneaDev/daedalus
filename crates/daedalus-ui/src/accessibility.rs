@@ -263,11 +263,19 @@ fn overlay(state: &AppState) -> Option<(NodeId, Node)> {
             },
         )
     } else if overlay == Some(ActiveOverlay::AgentPicker) {
+        let (heading, instructions) = if state.picker.replace_only {
+            ("Replace agent", "Enter to replace the current agent")
+        } else {
+            (
+                "Add agent",
+                "Enter to add, Shift+Enter to replace the current agent",
+            )
+        };
         (
             PICKER,
-            "Add agent",
+            heading,
             format!(
-                "Selected {}. Use Up and Down to choose, Enter to add, Shift+Enter to replace the current agent, or Escape to cancel.",
+                "Selected {}. Use Up and Down to choose, {instructions}, or Escape to cancel.",
                 state.picker.selected_preset().label()
             ),
         )

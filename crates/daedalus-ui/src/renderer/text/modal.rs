@@ -22,6 +22,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 enum PickerKind {
     Preset,
+    ReplacePreset,
     Action,
     Global,
     Sessions,
@@ -44,7 +45,9 @@ fn terminal_menu_icon(action: TerminalMenuAction) -> WorkbenchIcon {
         TerminalMenuAction::Interrupt => WorkbenchIcon::Interrupt,
         TerminalMenuAction::Copy => WorkbenchIcon::Copy,
         TerminalMenuAction::Paste => WorkbenchIcon::Clipboard,
-        TerminalMenuAction::AgentPresets => WorkbenchIcon::Settings,
+        TerminalMenuAction::AgentPresets | TerminalMenuAction::ReplaceAgent => {
+            WorkbenchIcon::Settings
+        }
         TerminalMenuAction::InspectFailure => WorkbenchIcon::Warning,
         TerminalMenuAction::Close => WorkbenchIcon::Close,
     }
@@ -77,9 +80,11 @@ fn session_action_icon(action: &SessionAction) -> WorkbenchIcon {
 impl PickerKind {
     fn icon(&self) -> WorkbenchIcon {
         match self {
-            Self::Preset | Self::Action | Self::SavedRunners | Self::WorkspaceActions => {
-                WorkbenchIcon::Launch
-            }
+            Self::Preset
+            | Self::ReplacePreset
+            | Self::Action
+            | Self::SavedRunners
+            | Self::WorkspaceActions => WorkbenchIcon::Launch,
             Self::Global => WorkbenchIcon::CommandSearch,
             Self::Sessions => WorkbenchIcon::Split,
             Self::TerminalActions => WorkbenchIcon::TerminalActions,
@@ -91,6 +96,7 @@ impl PickerKind {
         match self {
             Self::Preset if compact => ("Add agent", "Enter · Shift+Enter replaces"),
             Self::Preset => ("Add agent", "Enter adds · Shift+Enter replaces"),
+            Self::ReplacePreset => ("Replace agent", "Enter replaces · Esc"),
             Self::Action => ("Project actions", "↑↓ choose · Enter runs · Esc"),
             Self::Global => ("Command palette", "Search commands"),
             Self::Sessions => ("Workspace sessions", "↑↓ choose · Enter confirms · Esc"),
@@ -300,6 +306,8 @@ impl TextRenderer {
             PickerKind::Sessions
         } else if palette {
             PickerKind::Action
+        } else if state.picker.replace_only {
+            PickerKind::ReplacePreset
         } else {
             PickerKind::Preset
         };

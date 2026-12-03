@@ -1796,6 +1796,9 @@ button.dialog-icon-only {
 @media (max-width: 560px) {
   #failure-form { grid-template-columns: minmax(0, 1fr); }
 }
+@media (max-width: 560px) and (max-height: 300px) {
+  #failure-form:has(> #failure-recipient-status:not(:empty)) > .workspace-composer-field { display: none; }
+}
 @media (max-height: 240px) {
   #failure-dialog[open] { display: block; overflow: auto; }
   #failure-dialog .tool-output-content { overflow: visible; }

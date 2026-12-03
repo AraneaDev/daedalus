@@ -85,6 +85,7 @@ pub enum TerminalMenuAction {
     Copy,
     Paste,
     AgentPresets,
+    ReplaceAgent,
     InspectFailure,
     Close,
 }
@@ -97,6 +98,7 @@ impl TerminalMenuAction {
             Self::Copy => "Copy selection",
             Self::Paste => "Paste from clipboard",
             Self::AgentPresets => "Agent presets",
+            Self::ReplaceAgent => "Replace agent",
             Self::InspectFailure => "Inspect runner failure",
             Self::Close => "Close terminal",
         }
@@ -336,12 +338,14 @@ pub struct PickerState {
     pub open: bool,
     pub selected_index: usize,
     pub target: Option<(daedalus_proto::WorkspaceId, Option<daedalus_proto::PaneId>)>,
+    pub replace_only: bool,
     session: u64,
 }
 
 impl PickerState {
     pub fn toggle(&mut self) {
         self.open = !self.open;
+        self.replace_only = false;
         if self.open {
             self.session = self.session.wrapping_add(1);
         }
@@ -353,6 +357,7 @@ impl PickerState {
     pub fn open_with(&mut self, preset: AgentPreset) {
         self.session = self.session.wrapping_add(1);
         self.open = true;
+        self.replace_only = false;
         self.selected_index = AgentPreset::ALL
             .iter()
             .position(|&p| p == preset)
@@ -366,6 +371,7 @@ impl PickerState {
     pub fn close(&mut self) {
         self.open = false;
         self.target = None;
+        self.replace_only = false;
     }
 
     pub fn move_up(&mut self) {

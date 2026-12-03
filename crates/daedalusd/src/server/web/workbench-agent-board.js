@@ -1544,7 +1544,8 @@ on("refresh-timeline", "click", () => void readTimeline(boardView));
 
 document.addEventListener("keydown", (event) => {
   const view = boardView;
-  if (event.key !== "Escape" || !view || dialogs.some((dialog) => dialog.open)) return;
+  if (event.key !== "Escape" || event.isComposing || event.keyCode === 229 ||
+      !view || dialogs.some((dialog) => dialog.open)) return;
   event.preventDefault();
   if (!isCurrentBoard(view)) leaveAgentBoard();
   else if (view.operation) backBoardOperation(view);

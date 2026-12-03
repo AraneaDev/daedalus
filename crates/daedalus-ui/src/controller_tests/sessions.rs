@@ -720,6 +720,55 @@ fn late_assignment_keeps_new_search_and_still_registers_the_session() {
 }
 
 #[test]
+fn terminal_actions_replace_the_selected_agent_with_a_pointer() {
+    let mut w = Workbench::new();
+    let mut ws = workspace("Replace agent");
+    let workspace_id = ws.id;
+    let mut agent = ws.panes[0].clone();
+    agent.id = PaneId::new();
+    let selected = agent.id;
+    ws.panes.push(agent);
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Agent, selected);
+    let viewport = metrics(1000, 1);
+    w.app
+        .activate_terminal_tool(daedalus_ui::layout::TerminalTool::Actions);
+    let actions = w.app.state.action_palette.session_actions.as_ref().unwrap();
+    assert!(
+        actions
+            .iter()
+            .any(|action| action.label() == "Agent presets")
+    );
+    let replace = actions
+        .iter()
+        .position(|action| action.label() == "Replace agent")
+        .expect("Terminal actions should offer Replace agent");
+    let (menu, _) = action_palette_layout(1000., 550., 1., actions.len(), 0);
+    click(&mut w.app, viewport, picker_item_rect(menu, replace, 1.));
+    assert!(w.app.state.picker.open);
+    let picker = daedalus_ui::layout::overlays::choice_picker_layout(
+        1000.,
+        550.,
+        1.,
+        AgentPreset::ALL.len(),
+        w.app.state.picker.selected_index,
+        false,
+    );
+    click(&mut w.app, viewport, picker.row(0));
+    assert!(matches!(
+        w.command(),
+        UiCommand::ReplaceAgentPreset { workspace_id: workspace, old_pane_id: Some(pane), .. }
+            if workspace == workspace_id && pane == selected
+    ));
+
+    w.app.handle_ui_action(UiAction::ToggleAgentPicker);
+    w.app.handle_ui_action(UiAction::PickerAdd);
+    assert!(matches!(w.command(), UiCommand::AddAgent { .. }));
+}
+
+#[test]
 fn late_agent_launch_keeps_a_newer_agent_tab_selected() {
     for (add, navigate) in [(true, true), (false, true), (true, false), (false, false)] {
         let mut w = Workbench::new();

@@ -208,6 +208,8 @@ impl DaedalusApp {
             return;
         }
         let target = self.state.picker.target;
+        let replace_only = self.state.picker.replace_only;
+        let add = add && !replace_only;
         self.state.picker.close();
         let Some((workspace_id, old_pane_id)) =
             target.filter(|(id, _)| self.state.active_workspace_id == Some(*id))
@@ -215,7 +217,10 @@ impl DaedalusApp {
             self.show_toast("Open a workspace to launch an agent.", true);
             return;
         };
-        if !add && self.state.pane_id_for_role(PaneRole::Agent) != old_pane_id {
+        if !add
+            && (self.state.pane_id_for_role(PaneRole::Agent) != old_pane_id
+                || (replace_only && self.state.focused_pane_id() != old_pane_id))
+        {
             self.show_toast("The agent terminal changed. Open the picker again.", true);
             return;
         }

@@ -4956,8 +4956,9 @@ test("Runner failure keeps the trace open and requires a new choice after an Age
     .map(({ request }) => [request.runner_pane_id, request.agent_pane_id]), [[secondPane, spawnedPane]]);
 });
 
-test("Runner failure rechecks the chosen Agent before forwarding", async (t) => {
-  const { page, calls, state } = await start(t);
+test("Runner failure keeps its trace and actions visible when the chosen Agent exits on a short screen", async (t) => {
+  const { page, calls, state } = await start(t, userWorkspace, undefined, { hasTouch: true });
+  await page.setViewportSize({ width: 320, height: 262 });
   await page.getByRole("button", { name: "Runner" }).click();
   await page.getByRole("button", { name: "Terminal actions" }).click();
   await page.getByRole("button", { name: "Inspect runner failure" }).click();
@@ -4972,10 +4973,28 @@ test("Runner failure rechecks the chosen Agent before forwarding", async (t) => 
     }
     await route.fallback();
   });
-  await forward.click();
+  await forward.tap();
   await dialog.locator("form").getByText("Select an available Agent terminal.").waitFor();
+  await dialog.getByText("Start an Agent to forward this failure.").waitFor();
   assert(await forward.isDisabled());
   assert(!calls.some(({ request }) => request.action === "terminal.forward_failure"));
+  const visibleTrace = await dialog.locator(".tool-output-content").evaluate((body) => {
+    const output = body.querySelector("#failure-output");
+    const lineHeight = parseFloat(getComputedStyle(output).lineHeight);
+    body.scrollTop += output.getBoundingClientRect().top - body.getBoundingClientRect().top;
+    const trace = output.getBoundingClientRect();
+    const scrollport = body.getBoundingClientRect();
+    return Math.min(trace.bottom, scrollport.bottom) - Math.max(trace.top, scrollport.top) >= lineHeight;
+  });
+  assert(visibleTrace, "at least one full line of the failure trace should remain visible");
+  assert.equal(await dialog.getByLabel("Send to agent").isVisible(), false);
+  state.workspace = { ...state.workspace, panes: [agent, runner] };
+  await page.evaluate(() => refreshWorkspace(true));
+  const recipient = dialog.getByLabel("Send to agent");
+  await recipient.waitFor();
+  assert(await recipient.isEnabled());
+  await dialog.getByRole("button", { name: "Close", exact: true }).tap();
+  await dialog.waitFor({ state: "hidden" });
 });
 
 test("an ambiguous write reconciles workspace state and reuses its mutation ID", async (t) => {
@@ -13648,6 +13667,38 @@ test("Agent Board guides an empty workspace to Participants", async (t) => {
   await board.getByText("Start an Agent terminal to register a participant.", { exact: true }).waitFor();
   assert.equal(await board.getByText("No participants are registered.", { exact: true }).isVisible(), false);
   assert.equal(await register.isVisible(), false);
+});
+
+test("Agent Board Escape cancels a trusted IME composition without closing a task draft", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, state } = await start(t, workspace);
+  state.board.orchestrator = "lead";
+  state.board.participants = [
+    { name: "lead", pane: fixture.pane, online: true },
+    { name: "builder", pane: secondPane, online: true },
+  ];
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Propose task", exact: true }).click();
+  const draft = board.getByRole("region", { name: "Propose task", exact: true });
+  const goal = draft.getByLabel("Goal", { exact: true });
+  await goal.fill("Keep this proposal");
+  await goal.press("End");
+  await goal.evaluate((node) => {
+    node.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") node.dataset.composingEscape = String(event.isTrusted && event.isComposing);
+    });
+  });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.imeSetComposition", { text: "漢", selectionStart: 1, selectionEnd: 1 });
+  await page.keyboard.press("Escape");
+  assert(await draft.isVisible());
+  assert.equal(await goal.getAttribute("data-composing-escape"), "true");
+  await cdp.send("Input.imeSetComposition", { text: "", selectionStart: 0, selectionEnd: 0 });
+  assert.equal(await goal.inputValue(), "Keep this proposal");
+  assert(await goal.evaluate((node) => node === document.activeElement));
+  await page.keyboard.press("Escape");
+  await draft.waitFor({ state: "hidden" });
 });
 
 test("Agent Board task creation follows orchestrator availability without losing a draft", async (t) => {
