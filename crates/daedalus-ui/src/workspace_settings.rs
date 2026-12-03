@@ -294,12 +294,14 @@ impl DaedalusApp {
             }
             SettingsAction::Save(entries) => (entries, Vec::new()),
             SettingsAction::Launch(entries, ids) => (entries, ids),
-            SettingsAction::LaunchAgent {
+            SettingsAction::LaunchTerminal {
                 workspace,
-                replace,
+                mode,
                 navigation,
                 options,
             } => {
+                let replace = mode.replaced_pane();
+                let role = mode.role();
                 let allowed = self.state.connection == ConnectionState::Connected
                     && self.state.active_workspace_id == Some(workspace)
                     && replace.is_none_or(|pane| {
@@ -308,23 +310,27 @@ impl DaedalusApp {
                     });
                 if !allowed {
                     self.state.settings.error =
-                        Some("The workspace or terminal changed. Reopen the agent picker.".into());
+                        Some("The workspace or terminal changed. Reopen the launch form.".into());
                 } else {
                     let ticket = Uuid::new_v4();
-                    let (cols, rows) = self.agent_pane_size();
+                    let (cols, rows) = self.terminal_pane_size(role);
                     let navigation = self.state.advance_terminal_navigation();
-                    if self.send_command(UiCommand::CustomAgentLaunch {
+                    if self.send_command(UiCommand::CustomTerminalLaunch {
                         workspace_id: workspace,
                         old_pane_id: replace,
+                        role,
                         options,
                         ticket,
                         cols,
                         rows,
                         navigation,
                     }) {
-                        self.state.settings.start_agent_launch(ticket, navigation);
+                        self.state
+                            .settings
+                            .start_terminal_launch(ticket, navigation);
                     } else {
-                        self.state.settings.error = Some("Reconnect to launch the agent.".into());
+                        self.state.settings.error =
+                            Some("Reconnect to launch the terminal.".into());
                     }
                 }
                 self.request_redraw();

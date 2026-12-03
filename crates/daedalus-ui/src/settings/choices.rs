@@ -98,7 +98,14 @@ impl SettingsDialog {
         self.open_picker
             .filter(|control| match control.element_base() {
                 Control::PreferenceTheme | Control::PreferenceAgent => self.is_preferences_page(),
-                Control::Role | Control::ExecutablePreset => self.page == Page::Assignments,
+                Control::Role => {
+                    self.page == Page::Assignments
+                        || self
+                            .terminal_launch
+                            .as_ref()
+                            .is_some_and(|form| form.mode.can_choose_role())
+                }
+                Control::ExecutablePreset => self.page == Page::Assignments,
                 Control::CustomTemplate => self.widget_template_picker_available(),
                 Control::CustomOutput | Control::CustomPrimaryAction => {
                     self.widget_editor_page() == Some(Control::CustomEditorDefinition)
@@ -266,8 +273,8 @@ impl SettingsDialog {
     }
 
     pub fn picker_expanded(&self, control: Control) -> Option<bool> {
-        if control == Control::AgentLaunchAdvanced {
-            return self.agent_launch.as_ref().map(|form| form.advanced);
+        if control == Control::TerminalLaunchAdvanced {
+            return self.terminal_launch.as_ref().map(|form| form.advanced);
         }
         if control == Control::TogglePresetList {
             return Some(self.assignments.expanded());
@@ -283,7 +290,10 @@ impl SettingsDialog {
         Some(match control.element_base() {
             Control::ChoosePreferenceTheme(theme) => self.profile_preferences.theme == theme,
             Control::ChoosePreferenceAgent(preset) => self.profile_preferences.agent == preset,
-            Control::ChooseRole(role) => self.assignments.selected_role() == Some(role),
+            Control::ChooseRole(role) => self.terminal_launch.as_ref().map_or_else(
+                || self.assignments.selected_role() == Some(role),
+                |form| form.mode.role() == role,
+            ),
             Control::ChooseWidgetTemplate(index) => match index {
                 Some(index) => self
                     .custom

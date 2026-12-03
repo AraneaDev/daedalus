@@ -65,6 +65,7 @@ fn session_action_icon(action: &SessionAction) -> WorkbenchIcon {
         SessionAction::Terminal { action, .. } => terminal_menu_icon(*action),
         SessionAction::Workspace { action, .. } => match action {
             WorkspaceLaunchAction::Sessions => WorkbenchIcon::Split,
+            WorkspaceLaunchAction::AddTerminal => WorkbenchIcon::Add,
             WorkspaceLaunchAction::RunTests
             | WorkspaceLaunchAction::ProjectActions
             | WorkspaceLaunchAction::StartDefaultTerminals => WorkbenchIcon::Launch,
@@ -432,6 +433,7 @@ impl TextRenderer {
                 match commands[idx] {
                     GlobalCommand::NewWorkspace => Some(WorkbenchIcon::Folder),
                     GlobalCommand::NewWorktree => Some(WorkbenchIcon::Branch),
+                    GlobalCommand::AddTerminal => Some(WorkbenchIcon::Add),
                     GlobalCommand::WorkspaceActions => Some(WorkbenchIcon::Launch),
                     GlobalCommand::WorkspaceActivity => Some(WorkbenchIcon::Activity),
                     GlobalCommand::WorkspaceSettings => Some(WorkbenchIcon::Settings),

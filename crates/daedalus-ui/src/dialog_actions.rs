@@ -2,6 +2,7 @@ use super::{DaedalusApp, FALLBACK_PANE_COLS, FALLBACK_PANE_ROWS};
 use daedalus_proto::{Assignment, FailureTrace, PaneId, PaneRole, PaneStatus, WorkspaceId};
 use daedalus_ui::bridge::{AssignmentLaunch, UiCommand};
 use daedalus_ui::input::UiAction;
+use daedalus_ui::settings::TerminalLaunchMode;
 use daedalus_ui::state::{
     AgentPickerChoice, AgentPreset, AgentReplacement, ConnectionState, SessionAction,
     WorkspaceLaunchAction, WorktreeControl,
@@ -337,7 +338,7 @@ impl DaedalusApp {
         }
         match choice {
             Some(AgentPickerChoice::Preset(preset)) if add => {
-                let (cols, rows) = self.agent_pane_size();
+                let (cols, rows) = self.terminal_pane_size(PaneRole::Agent);
                 let navigation = self.state.advance_terminal_navigation();
                 self.send_command(UiCommand::AddAgent {
                     workspace_id,
@@ -394,19 +395,34 @@ impl DaedalusApp {
         replace: Option<PaneId>,
         navigation: u64,
     ) {
+        let mode = replace.map_or(
+            TerminalLaunchMode::AddAgent,
+            TerminalLaunchMode::ReplaceAgent,
+        );
         self.state
             .settings
-            .open_agent_launch(workspace, replace, navigation);
+            .open_terminal_launch(workspace, mode, navigation);
         self.request_redraw();
     }
 
-    pub(super) fn agent_pane_size(&self) -> (u16, u16) {
+    pub(super) fn open_terminal_form(&mut self) {
+        let Some(workspace) = self.state.active_workspace_id else {
+            return;
+        };
+        if self.state.connection != ConnectionState::Connected {
+            self.show_toast("Reconnect to add a terminal.", true);
+            return;
+        }
+        let mode = TerminalLaunchMode::AddTerminal(self.state.focused_role);
+        self.state
+            .settings
+            .open_terminal_launch(workspace, mode, self.state.terminal_navigation());
+        self.request_redraw();
+    }
+
+    pub(super) fn terminal_pane_size(&self, role: PaneRole) -> (u16, u16) {
         self.compute_current_layout()
-            .and_then(|layout| {
-                layout
-                    .pane(PaneRole::Agent)
-                    .map(|pane| (pane.cols, pane.rows))
-            })
+            .and_then(|layout| layout.pane(role).map(|pane| (pane.cols, pane.rows)))
             .unwrap_or((FALLBACK_PANE_COLS, FALLBACK_PANE_ROWS))
     }
 
@@ -416,7 +432,7 @@ impl DaedalusApp {
         old_pane_id: Option<PaneId>,
         replacement: AgentReplacement,
     ) {
-        let (cols, rows) = self.agent_pane_size();
+        let (cols, rows) = self.terminal_pane_size(PaneRole::Agent);
         let navigation = self.state.advance_terminal_navigation();
         self.send_command(match replacement {
             AgentReplacement::Preset(preset) => UiCommand::ReplaceAgentPreset {
@@ -523,6 +539,7 @@ impl DaedalusApp {
                 StartDefaultTerminals,
                 self.state.active_dormant_workspace().is_some(),
             ),
+            (AddTerminal, true),
             (Close, true),
         ]
         .into_iter()
@@ -542,6 +559,7 @@ impl DaedalusApp {
 
         match action {
             WorkspaceLaunchAction::Sessions => self.open_sessions(),
+            WorkspaceLaunchAction::AddTerminal => self.open_terminal_form(),
             WorkspaceLaunchAction::RunTests => self.run_saved_tests(),
             WorkspaceLaunchAction::ProjectActions => {
                 self.handle_dialog_action(UiAction::ToggleActionPalette);

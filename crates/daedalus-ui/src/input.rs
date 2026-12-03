@@ -43,6 +43,7 @@ pub enum UiAction {
     CommandPaletteFocusQuery,
     CommandPaletteCycleFocus,
     OpenWorkspaceActions,
+    OpenTerminalLaunch,
     OpenWorkspaceActivity,
     OpenSessions,
     ActionPaletteUp,
@@ -170,6 +171,7 @@ impl KeyRepeatGuard {
                 | UiAction::ToggleCommandPalette
                 | UiAction::CommandPaletteCycleFocus
                 | UiAction::OpenSessions
+                | UiAction::OpenTerminalLaunch
                 | UiAction::ActionPaletteConfirm
                 | UiAction::ActionPaletteCancel
                 | UiAction::ToggleWorktreeModal

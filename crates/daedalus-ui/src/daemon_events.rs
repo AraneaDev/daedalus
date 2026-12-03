@@ -53,7 +53,7 @@ impl DaedalusApp {
         self.deferred_snapshot_needed.clear();
         self.live_snapshot_retries.clear();
         self.state.local_prompt = None;
-        self.state.settings.interrupt_agent_launch();
+        self.state.settings.interrupt_terminal_launch();
         self.state.persistence_health = None;
         let board = &mut self.state.agent_board;
         board.deferred = None;
@@ -427,8 +427,8 @@ impl DaedalusApp {
             } => {
                 self.receive_workspace_activity(workspace_id, ticket, result);
             }
-            UiEvent::CustomAgentLaunchFinished { ticket, result } => {
-                self.state.settings.finish_agent_launch(ticket, result);
+            UiEvent::CustomTerminalLaunchFinished { ticket, result } => {
+                self.state.settings.finish_terminal_launch(ticket, result);
             }
             UiEvent::Connected => self.on_daemon_connected(),
             UiEvent::Disconnected => self.on_daemon_disconnected(),

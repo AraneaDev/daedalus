@@ -252,13 +252,13 @@ pub(crate) struct AppearanceSample {
 
 impl SettingsDialog {
     pub fn modal_rect(&self, w: f32, h: f32, dpi: f32) -> Rect {
-        let width_limit = if self.is_agent_launch() {
+        let width_limit = if self.is_terminal_launch() {
             560.
         } else {
             MAX_WIDTH
         };
         let width = (w - 24. * dpi).max(1.).min(width_limit * dpi);
-        let preferred_height = if let Some(form) = &self.agent_launch {
+        let preferred_height = if let Some(form) = &self.terminal_launch {
             if form.advanced { 610. } else { 418. }
         } else if self.is_standalone_output() {
             let rows = self.detail_line_count();
@@ -302,7 +302,7 @@ impl SettingsDialog {
             MARGIN
         };
         let content_inset = navigation.content_inset().unwrap_or(body_inset);
-        let section_height = if self.is_agent_launch() {
+        let section_height = if self.is_terminal_launch() {
             0.
         } else if widget_editor {
             WIDGET_SECTION_TITLE
@@ -317,7 +317,7 @@ impl SettingsDialog {
         let stacked_form_fields = (self.is_assignments_page()
             || self.is_workspace_page()
             || self.is_preferences_page()
-            || self.is_agent_launch())
+            || self.is_terminal_launch())
             && modal.width / dpi - MARGIN - content_inset < min_inline_width;
         let stacked_element_navigation = widget_elements && modal.width / dpi < 496.;
         let section_y = navigation.section_top();
@@ -329,7 +329,7 @@ impl SettingsDialog {
         };
         let body_gap = if widget_editor { 6. } else { 10. };
         let guidance_height = if self.is_workspace_page()
-            || self.is_agent_launch()
+            || self.is_terminal_launch()
             || self.is_templates_page()
             || matches!(
                 self.widget_editor_page(),
@@ -574,7 +574,7 @@ impl SettingsDialog {
                             Control::Name
                                 | Control::Role
                                 | Control::Executable
-                                | Control::AgentShell
+                                | Control::LaunchShell
                                 | Control::ExecutablePreset
                                 | Control::Argument(_)
                                 | Control::WorkspaceName
@@ -681,7 +681,7 @@ impl SettingsDialog {
                     live_widget_preview.as_ref().unwrap().bounds.height / unit + 8.
                 }
                 [Control::CustomDefinition] => available.min(DEFINITION_EDITOR_HEIGHT),
-                [Control::AgentArguments | Control::AgentEnvironment] => available.min(94.),
+                [Control::LaunchArguments | Control::LaunchEnvironment] => available.min(94.),
                 [Control::CustomOpenDefinition] => ROW_CONTROL_SLOT,
                 [Control::CustomAdvancedField(field), ..] if !field.is_json() => FIELD_HEIGHT + 6.,
                 [Control::CustomAdvancedField(field)] if field.is_json() => {
@@ -710,8 +710,10 @@ impl SettingsDialog {
             };
             // The final field needs its control slot, but no gap for a following row.
             let trailing_gap = if row.first().is_some_and(|control| {
-                matches!(control, Control::AgentArguments | Control::AgentEnvironment)
-                    || matches!(control, Control::CustomAdvancedField(field) if field.is_json())
+                matches!(
+                    control,
+                    Control::LaunchArguments | Control::LaunchEnvironment
+                ) || matches!(control, Control::CustomAdvancedField(field) if field.is_json())
             }) {
                 argument_gap
             } else if appearance_choice {
@@ -1293,7 +1295,7 @@ impl SettingsDialog {
             || self.is_diagnostics_page()
             || self.is_assignments_page()
             || self.is_widget_chooser()
-            || self.is_agent_launch()
+            || self.is_terminal_launch()
             || template_list
             || (self.is_preferences_page() && matches!(key, PageUp | PageDown | Home | End))
             || custom_readings;

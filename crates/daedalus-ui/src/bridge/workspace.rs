@@ -110,7 +110,7 @@ pub(super) async fn add_agent(
     }
 }
 
-pub(super) async fn launch_custom_agent(
+pub(super) async fn launch_custom_terminal(
     conn: &RpcConnection,
     sink: &Arc<dyn UiEventSink>,
     request: ClientMessage,
@@ -123,12 +123,12 @@ pub(super) async fn launch_custom_agent(
         .await
         .and_then(|response| match response {
             ResponsePayload::PaneSpawned(summary) => Ok(summary),
-            _ => Err(typed_actions::unexpected("custom agent launch")),
+            _ => Err(typed_actions::unexpected("terminal launch")),
         });
     let summary = match result {
         Ok(summary) => summary,
         Err(error) => {
-            sink.emit(UiEvent::CustomAgentLaunchFinished {
+            sink.emit(UiEvent::CustomTerminalLaunchFinished {
                 ticket,
                 result: Err(match &error {
                     RpcError::Proto(error) => error.to_string(),
@@ -154,7 +154,7 @@ pub(super) async fn launch_custom_agent(
     if let Some(pane_id) = old_pane_id {
         sink.emit(UiEvent::PaneClosed { pane_id });
     }
-    sink.emit(UiEvent::CustomAgentLaunchFinished {
+    sink.emit(UiEvent::CustomTerminalLaunchFinished {
         ticket,
         result: Ok(()),
     });
@@ -948,7 +948,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn custom_agent_completes_after_spawn_even_when_the_snapshot_is_unavailable() {
+    async fn custom_terminal_completes_after_spawn_even_when_the_snapshot_is_unavailable() {
         struct Events(std::sync::mpsc::Sender<UiEvent>);
         impl UiEventSink for Events {
             fn emit(&self, event: UiEvent) {
@@ -966,7 +966,7 @@ mod tests {
         let summary = daedalus_proto::PaneSummary {
             id: pane_id,
             workspace_id,
-            role: PaneRole::Agent,
+            role: PaneRole::Runner,
             status: daedalus_proto::PaneStatus::Idle,
             cols: 80,
             rows: 24,
@@ -979,11 +979,12 @@ mod tests {
             session_name: None,
             default_shell_fallback: None,
         };
-        let command = UiCommand::CustomAgentLaunch {
+        let command = UiCommand::CustomTerminalLaunch {
             workspace_id,
             old_pane_id: None,
-            options: crate::settings::AgentLaunchOptions {
-                argv: vec!["local-agent".into(), "with spaces".into(), "".into()],
+            role: PaneRole::Runner,
+            options: crate::settings::TerminalLaunchOptions {
+                command: Some(vec!["local-check".into(), "with spaces".into(), "".into()]),
                 shell: Some("/bin/sh".into()),
                 env: HashMap::from([("MODE".into(), "local review".into())]),
             },
@@ -998,9 +999,9 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert!(matches!(req.payload, ClientMessage::SpawnPane {
-                workspace_id: workspace, role: PaneRole::Agent, command: Some(argv),
+                workspace_id: workspace, role: PaneRole::Runner, command: Some(argv),
                 shell: Some(shell), env, cols: 80, rows: 24,
-            } if workspace == workspace_id && argv == ["local-agent", "with spaces", ""]
+            } if workspace == workspace_id && argv == ["local-check", "with spaces", ""]
                 && shell == "/bin/sh" && env == HashMap::from([("MODE".into(), "local review".into())])));
             write_frame(
                 &mut server,
@@ -1041,7 +1042,7 @@ mod tests {
             summary, select_tab: PaneSelection::IfCurrent(17),
         } if summary.id == pane_id));
         assert!(
-            matches!(rx.try_recv().unwrap(), UiEvent::CustomAgentLaunchFinished {
+            matches!(rx.try_recv().unwrap(), UiEvent::CustomTerminalLaunchFinished {
             ticket: id, result: Ok(()),
         } if id == ticket)
         );

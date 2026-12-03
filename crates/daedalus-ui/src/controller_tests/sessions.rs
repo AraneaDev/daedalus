@@ -393,6 +393,7 @@ fn workbench_launch_opens_saved_sessions_and_stops_live_panes_without_saving() {
                 "Worktrees",
                 "Manage status",
                 "Diagnostics",
+                "Add terminal",
                 "Close workspace",
             ]
         );
@@ -1119,21 +1120,21 @@ fn custom_agent_keeps_arguments_and_reveals_invalid_environment_on_a_short_form(
     let settings = &mut w.app.state.settings;
     settings.set_value(Control::Executable, "local-agent");
     settings.set_value(
-        Control::AgentArguments,
+        Control::LaunchArguments,
         "--profile\nwith spaces\n\n--verbose",
     );
-    settings.activate(Control::AgentLaunchAdvanced);
-    settings.set_value(Control::AgentShell, "/bin/sh");
-    settings.set_value(Control::AgentEnvironment, "broken name");
-    settings.activate(Control::AgentLaunchAdvanced);
+    settings.activate(Control::TerminalLaunchAdvanced);
+    settings.set_value(Control::LaunchShell, "/bin/sh");
+    settings.set_value(Control::LaunchEnvironment, "broken name");
+    settings.activate(Control::TerminalLaunchAdvanced);
     let modal = settings.modal_rect(320., 262., 1.);
-    let action = settings.activate(Control::LaunchCustomAgent);
-    assert_eq!(settings.focus, Control::AgentEnvironment);
-    assert_eq!(settings.invalid_field, Some(Control::AgentEnvironment));
+    let action = settings.activate(Control::LaunchCustomTerminal);
+    assert_eq!(settings.focus, Control::LaunchEnvironment);
+    assert_eq!(settings.invalid_field, Some(Control::LaunchEnvironment));
     assert!(
         settings
             .controls(modal)
-            .any(|(control, rect)| control == Control::LaunchCustomAgent
+            .any(|(control, rect)| control == Control::LaunchCustomTerminal
                 && rect.y + rect.height <= modal.y + modal.height)
     );
     w.app.handle_settings_action(action);
@@ -1141,12 +1142,12 @@ fn custom_agent_keeps_arguments_and_reveals_invalid_environment_on_a_short_form(
 
     let settings = &mut w.app.state.settings;
     settings.set_value(
-        Control::AgentEnvironment,
+        Control::LaunchEnvironment,
         "PROFILE=local review\nMODE=one=two",
     );
-    let action = settings.activate(Control::LaunchCustomAgent);
+    let action = settings.activate(Control::LaunchCustomTerminal);
     w.app.handle_settings_action(action);
-    let UiCommand::CustomAgentLaunch {
+    let UiCommand::CustomTerminalLaunch {
         workspace_id: actual_workspace,
         old_pane_id,
         options,
@@ -1159,7 +1160,7 @@ fn custom_agent_keeps_arguments_and_reveals_invalid_environment_on_a_short_form(
     assert_eq!(actual_workspace, workspace_id);
     assert!(old_pane_id.is_none());
     assert_eq!(
-        options.argv,
+        options.command.unwrap(),
         ["local-agent", "--profile", "with spaces", "", "--verbose"]
     );
     assert_eq!(options.shell.as_deref(), Some("/bin/sh"));
@@ -1169,31 +1170,31 @@ fn custom_agent_keeps_arguments_and_reveals_invalid_environment_on_a_short_form(
     assert!(w.app.state.settings.is_saving());
 
     w.app
-        .handle_daemon_event(UiEvent::CustomAgentLaunchFinished {
+        .handle_daemon_event(UiEvent::CustomTerminalLaunchFinished {
             ticket,
             result: Err("Executable missing".into()),
         });
     let settings = &mut w.app.state.settings;
     assert!(settings.open);
     assert_eq!(
-        settings.value(Control::AgentArguments),
+        settings.value(Control::LaunchArguments),
         Some("--profile\nwith spaces\n\n--verbose")
     );
     assert_eq!(settings.error.as_deref(), Some("Executable missing"));
-    let action = settings.activate(Control::LaunchCustomAgent);
+    let action = settings.activate(Control::LaunchCustomTerminal);
     w.app.handle_settings_action(action);
-    let UiCommand::CustomAgentLaunch { ticket: retry, .. } = w.command() else {
+    let UiCommand::CustomTerminalLaunch { ticket: retry, .. } = w.command() else {
         panic!("expected custom agent retry");
     };
     assert_ne!(ticket, retry);
     w.app
-        .handle_daemon_event(UiEvent::CustomAgentLaunchFinished {
+        .handle_daemon_event(UiEvent::CustomTerminalLaunchFinished {
             ticket,
             result: Ok(()),
         });
     assert!(w.app.state.settings.is_saving());
     w.app
-        .handle_daemon_event(UiEvent::CustomAgentLaunchFinished {
+        .handle_daemon_event(UiEvent::CustomTerminalLaunchFinished {
             ticket: retry,
             result: Ok(()),
         });
@@ -1226,15 +1227,20 @@ fn custom_replacement_can_retry_only_while_the_reviewed_agent_is_current() {
         .unwrap();
     w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
     assert_eq!(w.app.state.settings.dialog_title(), "Replace agent");
-    assert!(!w.app.state.settings.enabled(Control::AgentLaunchAdvanced));
+    assert!(
+        !w.app
+            .state
+            .settings
+            .enabled(Control::TerminalLaunchAdvanced)
+    );
     w.app
         .state
         .settings
         .set_value(Control::Executable, "local-agent");
     for _ in 0..2 {
-        let action = w.app.state.settings.activate(Control::LaunchCustomAgent);
+        let action = w.app.state.settings.activate(Control::LaunchCustomTerminal);
         w.app.handle_settings_action(action);
-        let UiCommand::CustomAgentLaunch {
+        let UiCommand::CustomTerminalLaunch {
             old_pane_id,
             ticket,
             ..
@@ -1244,7 +1250,7 @@ fn custom_replacement_can_retry_only_while_the_reviewed_agent_is_current() {
         };
         assert_eq!(old_pane_id, Some(pane));
         w.app
-            .handle_daemon_event(UiEvent::CustomAgentLaunchFinished {
+            .handle_daemon_event(UiEvent::CustomTerminalLaunchFinished {
                 ticket,
                 result: Err("Executable missing".into()),
             });
@@ -1252,8 +1258,89 @@ fn custom_replacement_can_retry_only_while_the_reviewed_agent_is_current() {
     w.app
         .state
         .select_session(workspace_id, PaneRole::Agent, other);
-    let action = w.app.state.settings.activate(Control::LaunchCustomAgent);
+    let action = w.app.state.settings.activate(Control::LaunchCustomTerminal);
     w.app.handle_settings_action(action);
+    assert!(w.idle());
+}
+
+#[test]
+fn workspace_launch_opens_add_terminal_for_the_focused_role() {
+    use daedalus_ui::settings::Control;
+
+    let mut w = Workbench::new();
+    let mut ws = workspace("One-off terminal");
+    let workspace_id = ws.id;
+    let mut service = ws.panes[0].clone();
+    service.id = PaneId::new();
+    service.role = PaneRole::Service;
+    let service_id = service.id;
+    ws.panes.push(service);
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Service, service_id);
+    w.app.open_workspace_actions();
+    let choices = w.app.state.action_palette.session_actions.as_ref().unwrap();
+    w.app.state.action_palette.selected_index = choices
+        .iter()
+        .position(|choice| choice.label() == "Add terminal")
+        .expect("Workspace Launch offers one-off terminals");
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert_eq!(w.app.state.settings.dialog_title(), "Add terminal");
+    assert!(
+        w.app
+            .state
+            .settings
+            .label(Control::Role)
+            .contains("Service")
+    );
+    assert!(w.idle(), "opening the form must not spawn or save anything");
+
+    let settings = &mut w.app.state.settings;
+    settings.activate(Control::Role);
+    assert_eq!(
+        settings.picker_option_selected(Control::ChooseRole(PaneRole::Service)),
+        Some(true)
+    );
+    settings.activate(Control::ChooseRole(PaneRole::Runner));
+    settings.set_value(Control::Executable, "local-check");
+    settings.set_value(Control::LaunchArguments, "--profile\nwith spaces");
+    settings.activate(Control::TerminalLaunchAdvanced);
+    settings.set_value(Control::LaunchShell, "/bin/sh");
+    settings.set_value(Control::LaunchEnvironment, "MODE=review");
+    let action = settings.activate(Control::LaunchCustomTerminal);
+    w.app.handle_settings_action(action);
+    let UiCommand::CustomTerminalLaunch {
+        workspace_id: actual_workspace,
+        role: PaneRole::Runner,
+        old_pane_id: None,
+        options,
+        ticket,
+        ..
+    } = w.command()
+    else {
+        panic!("one-off command must start a Runner in the current workspace");
+    };
+    assert_eq!(actual_workspace, workspace_id);
+    assert_eq!(
+        options.command.unwrap(),
+        ["local-check", "--profile", "with spaces"]
+    );
+    assert_eq!(options.shell.as_deref(), Some("/bin/sh"));
+    assert_eq!(options.env["MODE"], "review");
+    assert!(w.idle(), "the one-off terminal does not write setup");
+    w.app
+        .handle_daemon_event(UiEvent::CustomTerminalLaunchFinished {
+            ticket,
+            result: Ok(()),
+        });
+
+    w.app.handle_ui_action(UiAction::OpenTerminalLaunch);
+    let action = w.app.state.settings.activate(Control::LaunchCustomTerminal);
+    w.app.handle_settings_action(action);
+    assert!(matches!(w.command(), UiCommand::CustomTerminalLaunch {
+        workspace_id: workspace, role: PaneRole::Service, old_pane_id: None, options, ..
+    } if workspace == workspace_id && options.command.is_none()));
     assert!(w.idle());
 }
 
@@ -1295,7 +1382,7 @@ fn agent_picker_adds_or_replaces_only_the_reviewed_saved_agent() {
         );
         picker.selected_index = names
             .iter()
-            .find(|(_, label)| label == &"Code reviewer · Saved")
+            .find(|(_, label)| label == "Code reviewer · Saved")
             .expect("Add agent displays the saved Agent assignment")
             .0;
     };

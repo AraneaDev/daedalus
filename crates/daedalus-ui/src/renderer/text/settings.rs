@@ -47,7 +47,7 @@ impl TextRenderer {
             WorkbenchIcon::Warning
         } else if output {
             WorkbenchIcon::Output
-        } else if dialog.is_agent_launch() {
+        } else if dialog.is_terminal_launch() {
             WorkbenchIcon::Launch
         } else {
             WorkbenchIcon::Settings
@@ -954,7 +954,7 @@ impl TextRenderer {
                 Control::Save | Control::CustomSave | Control::CustomSaveTemplate => {
                     Some(WorkbenchIcon::Save)
                 }
-                Control::Launch | Control::LaunchCustomAgent => Some(WorkbenchIcon::Launch),
+                Control::Launch | Control::LaunchCustomTerminal => Some(WorkbenchIcon::Launch),
                 Control::Prev
                 | Control::CustomBack
                 | Control::StatusBack
@@ -962,7 +962,7 @@ impl TextRenderer {
                 Control::Next | Control::CustomElementNext | Control::SelectAssignment(_) => {
                     Some(WorkbenchIcon::ChevronRight)
                 }
-                Control::TogglePresetList | Control::AgentLaunchAdvanced => {
+                Control::TogglePresetList | Control::TerminalLaunchAdvanced => {
                     Some(if dialog.picker_expanded(c) == Some(true) {
                         WorkbenchIcon::ChevronUp
                     } else {

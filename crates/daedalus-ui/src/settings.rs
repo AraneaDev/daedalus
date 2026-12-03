@@ -10,8 +10,8 @@ use daedalus_proto::{
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-mod agent_launch;
-pub use agent_launch::AgentLaunchOptions;
+mod terminal_launch;
+pub use terminal_launch::{TerminalLaunchMode, TerminalLaunchOptions};
 mod argument_text;
 pub use argument_text::argument_line_ranges;
 pub(crate) use argument_text::{
@@ -50,11 +50,11 @@ pub enum SettingsAction {
     SaveWidgets(WorkspaceWidgets),
     SaveWorkspace,
     ReloadWorkspace,
-    LaunchAgent {
+    LaunchTerminal {
         workspace: WorkspaceId,
-        replace: Option<PaneId>,
+        mode: TerminalLaunchMode,
         navigation: u64,
-        options: AgentLaunchOptions,
+        options: TerminalLaunchOptions,
     },
     InspectWidget(usize),
     ReloadTemplateLibrary,
@@ -85,11 +85,11 @@ pub(crate) enum OutputRow<'a> {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Control {
-    AgentArguments,
-    AgentShell,
-    AgentEnvironment,
-    AgentLaunchAdvanced,
-    LaunchCustomAgent,
+    LaunchArguments,
+    LaunchShell,
+    LaunchEnvironment,
+    TerminalLaunchAdvanced,
+    LaunchCustomTerminal,
     WorkspacePage,
     WorkspaceName,
     WorkspaceSplit,
@@ -316,7 +316,7 @@ impl Control {
                 | CustomApplyDefinition
                 | ForwardOutput
                 | ApplyPreferenceFont
-                | LaunchCustomAgent
+                | LaunchCustomTerminal
         )
     }
     pub fn status_heading(self) -> Option<&'static str> {
@@ -335,7 +335,7 @@ impl Control {
     pub(crate) fn is_text_editor(self) -> bool {
         matches!(
             self,
-            Self::CustomDefinition | Self::AgentArguments | Self::AgentEnvironment
+            Self::CustomDefinition | Self::LaunchArguments | Self::LaunchEnvironment
         ) || matches!(self, Self::CustomAdvancedField(field) if field.is_json())
     }
 
@@ -350,9 +350,9 @@ impl Control {
             PreferenceFont => "Terminal font size".into(),
             Name => "Name".into(),
             Executable => "Executable".into(),
-            AgentArguments => "Arguments, one per line".into(),
-            AgentShell => "Shell path".into(),
-            AgentEnvironment => "Environment, NAME=value per line".into(),
+            LaunchArguments => "Arguments, one per line".into(),
+            LaunchShell => "Shell path".into(),
+            LaunchEnvironment => "Environment, NAME=value per line".into(),
             Argument(i) => format!("Argument {}", i + 1),
             ServiceLabel => "Service label".into(),
             RunnerLabel => "Runner label".into(),
@@ -398,7 +398,7 @@ enum Page {
     Templates,
     Diagnostics,
     Status,
-    AgentLaunch,
+    TerminalLaunch,
 }
 
 static NEXT_SAVE_REQUEST: AtomicU64 = AtomicU64::new(1);
@@ -435,7 +435,7 @@ pub struct SettingsDialog {
     pending_status: Option<diagnostics::PendingStatusUpdate>,
     page: Page,
     open_picker: Option<Control>,
-    agent_launch: Option<agent_launch::AgentLaunchForm>,
+    terminal_launch: Option<terminal_launch::TerminalLaunchForm>,
     pub custom_supported: bool,
     pub custom: WidgetEditor,
     pending_widget_refreshes: std::collections::HashMap<WorkspaceId, custom::PendingWidgetRefresh>,
@@ -476,7 +476,7 @@ impl SettingsDialog {
             || self.workspace_draft.pending.is_some()
             || self.preset_launch.pending.is_some()
             || self
-                .agent_launch
+                .terminal_launch
                 .as_ref()
                 .is_some_and(|form| form.pending.is_some())
     }
@@ -560,8 +560,8 @@ impl SettingsDialog {
     }
 
     fn rows(&self) -> Vec<Vec<Control>> {
-        if let Some(form) = &self.agent_launch {
-            return form.rows();
+        if let Some(form) = &self.terminal_launch {
+            return form.rows(self);
         }
         if self.is_standalone_output() {
             let mut rows = vec![Vec::new()];
@@ -600,7 +600,7 @@ impl SettingsDialog {
         }
         pages.push(AgentDispatch);
         match self.page {
-            Page::AgentLaunch => unreachable!("agent launch rows are handled by the form"),
+            Page::TerminalLaunch => unreachable!("terminal launch rows are handled by the form"),
             Page::Preferences => self.preference_rows(pages),
             Page::Workspace => {
                 let mut actions = vec![Cancel, Save];
@@ -767,9 +767,9 @@ impl SettingsDialog {
     }
 
     pub fn label(&self, c: Control) -> String {
-        if let Some(form) = &self.agent_launch {
+        if let Some(form) = &self.terminal_launch {
             if let Some(label) = form.label(c) {
-                return label.into();
+                return label;
             }
             if let (Some(label), Some(value)) = (c.field_label(), form.value(c)) {
                 return format!("{label}   {value}");
@@ -870,15 +870,11 @@ impl SettingsDialog {
         if let Some(prompt) = self.widget_exit_prompt() {
             prompt
         } else if let Some(form) = self
-            .agent_launch
+            .terminal_launch
             .as_ref()
             .filter(|form| form.pending.is_some())
         {
-            if form.replace.is_some() {
-                "Replacing agent…"
-            } else {
-                "Starting agent…"
-            }
+            form.mode.progress()
         } else if self.preset_launch.pending.is_some() {
             "Starting terminals…"
         } else if self.is_saving() {
@@ -914,6 +910,12 @@ impl SettingsDialog {
             "All text selected · Type to replace"
         } else if self.is_pane_widgets_page() && self.widgets_saved {
             "Widget settings saved"
+        } else if self
+            .terminal_launch
+            .as_ref()
+            .is_some_and(|form| form.mode.can_choose_role())
+        {
+            "Leave Executable blank to open a shell."
         } else {
             self.workspace_settings_feedback().unwrap_or_default()
         }
@@ -939,7 +941,7 @@ impl SettingsDialog {
     }
 
     pub fn heading(&self) -> String {
-        if self.is_agent_launch() || self.output_runner.is_some() {
+        if self.is_terminal_launch() || self.output_runner.is_some() {
             String::new()
         } else if self.is_standalone_output() {
             self.custom
@@ -984,12 +986,8 @@ impl SettingsDialog {
     }
 
     pub fn dialog_title(&self) -> &'static str {
-        if let Some(form) = &self.agent_launch {
-            if form.replace.is_some() {
-                "Replace agent"
-            } else {
-                "Add agent"
-            }
+        if let Some(form) = &self.terminal_launch {
+            form.mode.title()
         } else if self.widget_editor_page().is_some() {
             let existing = self
                 .custom
@@ -1149,7 +1147,7 @@ impl SettingsDialog {
             };
         }
         match self.page {
-            Page::AgentLaunch => ["", ""],
+            Page::TerminalLaunch => ["", ""],
             Page::Preferences if self.profile_preferences.agent_override.is_some() => [
                 "This session uses the --agent override.",
                 "The saved default applies on a future launch.",
@@ -1206,8 +1204,8 @@ impl SettingsDialog {
         if self.is_saving() {
             return false;
         }
-        if let Some(form) = &self.agent_launch {
-            return form.enabled(c);
+        if let Some(form) = &self.terminal_launch {
+            return form.enabled(c, self.picker_trigger() == Some(Role));
         }
         let exit_action = matches!(c, CustomKeepEditing | CustomDiscardDraft);
         if self.widget_exit_confirmation.is_some() || exit_action {
@@ -1271,8 +1269,8 @@ impl SettingsDialog {
             return None;
         }
         match self.page {
-            Page::AgentLaunch => self
-                .agent_launch
+            Page::TerminalLaunch => self
+                .terminal_launch
                 .as_mut()
                 .and_then(|form| form.field(self.focus)),
             Page::Preferences => {
@@ -1337,7 +1335,7 @@ impl SettingsDialog {
     }
 
     pub fn value(&self, control: Control) -> Option<&str> {
-        if let Some(form) = &self.agent_launch {
+        if let Some(form) = &self.terminal_launch {
             return form.value(control);
         }
         if self.is_preferences_page() {
@@ -1484,8 +1482,8 @@ impl SettingsDialog {
         self.error = None;
         self.template_notice = None;
         self.invalid_field = None;
-        if self.is_agent_launch() {
-            return self.agent_launch_control(c);
+        if self.is_terminal_launch() {
+            return self.terminal_launch_control(c);
         }
         if c.is_widget_editor_navigation() {
             return self.select_widget_editor_page(c);
@@ -1536,8 +1534,8 @@ impl SettingsDialog {
             }
             _ => {
                 return match self.page {
-                    Page::AgentLaunch => {
-                        unreachable!("agent launch controls are handled by the form")
+                    Page::TerminalLaunch => {
+                        unreachable!("terminal launch controls are handled by the form")
                     }
                     Page::Preferences => self.preference_control(c),
                     Page::Workspace => match c {
@@ -1567,7 +1565,7 @@ impl SettingsDialog {
             return page;
         }
         match self.page {
-            Page::AgentLaunch => CloseSettings,
+            Page::TerminalLaunch => CloseSettings,
             Page::Preferences => PreferencesPage,
             Page::Workspace => WorkspacePage,
             Page::Assignments => AssignmentsPage,
@@ -1579,7 +1577,7 @@ impl SettingsDialog {
     }
 
     pub fn page_selected(&self, control: Control) -> bool {
-        (!self.is_agent_launch() && self.page_control() == control)
+        (!self.is_terminal_launch() && self.page_control() == control)
             || matches!(control, SelectAssignment(index) if self.assignments.selected == index)
             || matches!(control, SelectWidget(index) if self.custom.selected_index() == Some(index))
             || matches!(control, SelectTemplate(index) if self.template_selected(index))

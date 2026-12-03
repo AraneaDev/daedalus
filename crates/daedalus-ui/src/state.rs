@@ -734,6 +734,7 @@ impl AppState {
                 connected && workspace && self.workspace_activity_supported,
             ),
             (WorkspaceSessions, connected && workspace),
+            (AddTerminal, connected && workspace),
             (NextWorkspace, self.workspaces.len() > 1),
             (PreviousWorkspace, self.workspaces.len() > 1),
             (ToggleWorkspaceSidebar, true),

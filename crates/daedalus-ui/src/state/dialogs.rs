@@ -159,6 +159,7 @@ impl SessionAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkspaceLaunchAction {
     Sessions,
+    AddTerminal,
     RunTests,
     ProjectActions,
     Settings,
@@ -175,6 +176,7 @@ impl WorkspaceLaunchAction {
     pub fn label(self) -> &'static str {
         match self {
             Self::Sessions => "Launch or stop sessions",
+            Self::AddTerminal => "Add terminal",
             Self::RunTests => "Run saved tests",
             Self::ProjectActions => "Project actions",
             Self::Settings => "Workspace settings",
@@ -198,6 +200,7 @@ pub enum GlobalCommand {
     WorkspaceActions,
     WorkspaceActivity,
     WorkspaceSessions,
+    AddTerminal,
     NextWorkspace,
     PreviousWorkspace,
     ToggleWorkspaceSidebar,
@@ -222,6 +225,7 @@ impl GlobalCommand {
             Self::WorkspaceActions => "Workspace actions",
             Self::WorkspaceActivity => "Workspace activity",
             Self::WorkspaceSessions => "Launch or stop sessions",
+            Self::AddTerminal => "Add terminal",
             Self::NextWorkspace => "Next workspace",
             Self::PreviousWorkspace => "Previous workspace",
             Self::ToggleWorkspaceSidebar => "Toggle workspace sidebar",
@@ -246,6 +250,7 @@ impl GlobalCommand {
             Self::WorkspaceActions => UiAction::OpenWorkspaceActions,
             Self::WorkspaceActivity => UiAction::OpenWorkspaceActivity,
             Self::WorkspaceSessions => UiAction::OpenSessions,
+            Self::AddTerminal => UiAction::OpenTerminalLaunch,
             Self::NextWorkspace => UiAction::SwitchWorkspaceNext,
             Self::PreviousWorkspace => UiAction::SwitchWorkspacePrev,
             Self::ToggleWorkspaceSidebar => UiAction::ToggleSidebar,

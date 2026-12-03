@@ -348,10 +348,11 @@ pub enum UiCommand {
         rows: u16,
         navigation: u64,
     },
-    CustomAgentLaunch {
+    CustomTerminalLaunch {
         workspace_id: WorkspaceId,
         old_pane_id: Option<PaneId>,
-        options: crate::settings::AgentLaunchOptions,
+        role: daedalus_proto::PaneRole,
+        options: crate::settings::TerminalLaunchOptions,
         ticket: uuid::Uuid,
         cols: u16,
         rows: u16,
@@ -540,7 +541,7 @@ pub enum UiEvent {
         request_id: u64,
         result: PresetLaunchResult,
     },
-    CustomAgentLaunchFinished {
+    CustomTerminalLaunchFinished {
         ticket: uuid::Uuid,
         result: Result<(), String>,
     },
@@ -1457,16 +1458,17 @@ async fn handle_command(
             )
             .await?;
         }
-        UiCommand::CustomAgentLaunch {
+        UiCommand::CustomTerminalLaunch {
             workspace_id,
             old_pane_id,
+            role,
             options,
             ticket,
             cols,
             rows,
             navigation,
         } => {
-            let command = Some(options.argv);
+            let command = options.command;
             let request = if old_pane_id.is_some() {
                 ClientMessage::ReplaceAgentPane {
                     workspace_id,
@@ -1478,7 +1480,7 @@ async fn handle_command(
             } else {
                 ClientMessage::SpawnPane {
                     workspace_id,
-                    role: daedalus_proto::PaneRole::Agent,
+                    role,
                     command,
                     shell: options.shell,
                     env: options.env,
@@ -1486,7 +1488,7 @@ async fn handle_command(
                     rows,
                 }
             };
-            workspace::launch_custom_agent(conn, sink, request, old_pane_id, navigation, ticket)
+            workspace::launch_custom_terminal(conn, sink, request, old_pane_id, navigation, ticket)
                 .await?;
         }
         UiCommand::PreviewImage { .. } => {}

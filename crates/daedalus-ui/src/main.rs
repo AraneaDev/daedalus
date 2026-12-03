@@ -676,6 +676,7 @@ impl DaedalusApp {
             UiAction::ToggleSidebarPanel(panel) => self.toggle_sidebar_panel(panel),
             UiAction::RunTests => self.run_saved_tests(),
             UiAction::OpenWorkspaceActions => self.open_workspace_actions(),
+            UiAction::OpenTerminalLaunch => self.open_terminal_form(),
             UiAction::OpenWorkspaceActivity => {
                 if let Some(workspace) = self.state.active_workspace_id {
                     self.open_workspace_activity(workspace);
