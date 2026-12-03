@@ -109,7 +109,7 @@ jobs:
         env:
           DAEDALUS_DOCS_CAPTURE_DIR: ${{ runner.temp }}/docs-screenshots
         run: |
-          xvfb-run -a -s '-screen 0 2560x1440x24 -nolisten tcp' dbus-run-session -- \
+          xvfb-run -a -e /dev/stderr -s '-screen 0 2560x1440x24 -nolisten tcp -noreset' dbus-run-session -- \
             bash scripts/screenshot-showcase.sh "$PWD/target/debug" "$DAEDALUS_DOCS_CAPTURE_DIR"
       - name: Verify the documentation screenshot set
         run: python3 scripts/check_docs_screenshots.py "$RUNNER_TEMP/docs-screenshots"
