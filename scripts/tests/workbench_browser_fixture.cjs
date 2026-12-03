@@ -9552,7 +9552,6 @@ test("Agent Board buttons look compact with mouse and touch", async (t) => {
     { name: "away", pane: "offline-pane", online: false },
     { name: "lead", pane: fixture.pane, online: true },
   ];
-  state.board.orchestrator = "lead";
   await page.setViewportSize({ width: 480, height: 640 });
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
@@ -9561,6 +9560,30 @@ test("Agent Board buttons look compact with mouse and touch", async (t) => {
   const required = policy.getByRole("button", { name: "Require approval", exact: true });
   const direct = policy.getByRole("button", { name: "Direct dispatch", exact: true });
   await required.waitFor();
+  const orchestrator = board.getByRole("button", { name: "Make lead orchestrator", exact: true });
+  await page.setViewportSize({ width: 320, height: 640 });
+  const control = await orchestrator.evaluate((button) => {
+    const style = getComputedStyle(button);
+    const icon = getComputedStyle(button, "::before");
+    const physical = button.getBoundingClientRect();
+    const text = document.createRange();
+    text.selectNodeContents(button);
+    const label = text.getBoundingClientRect();
+    return {
+      icon: icon.maskImage,
+      inset: style.paddingInlineStart,
+      height: physical.height,
+      textFits: label.right + parseFloat(style.paddingInlineEnd) <= physical.right,
+      iconFits: label.left - parseFloat(icon.width) - parseFloat(style.columnGap) >= physical.left,
+      singleLine: text.getClientRects().length === 1,
+    };
+  });
+  assert(control.icon.includes("/workbench-icons/check.svg"));
+  assert.equal(control.inset, "4px");
+  assert.equal(control.height, 29);
+  assert(control.textFits && control.iconFits && control.singleLine, JSON.stringify(control));
+  await page.setViewportSize({ width: 480, height: 640 });
+
   await direct.press("Enter");
   const controls = [required, direct, policy.getByRole("button", { name: "Save approval mode" }),
     board.getByRole("button", { name: "Register participant · Agent 2", exact: true }),
@@ -9568,7 +9591,7 @@ test("Agent Board buttons look compact with mouse and touch", async (t) => {
     board.getByRole("button", { name: "View tasks for lead, 0 assignments", exact: true }),
     board.getByRole("button", { name: "Reconnect participant · away", exact: true }),
     board.getByRole("button", { name: "Remove participant lead", exact: true }),
-    board.getByRole("button", { name: "Back to terminals", exact: true })];
+    board.getByRole("button", { name: "Back to terminals", exact: true }), orchestrator];
   const [requiredBox, directBox] = await Promise.all([required.boundingBox(), direct.boundingBox()]);
   assert(requiredBox.width <= 136 && directBox.width <= 136);
   assert.deepEqual(await Promise.all(controls.map(async (button) => (await button.boundingBox()).height)),

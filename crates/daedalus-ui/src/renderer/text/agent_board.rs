@@ -175,12 +175,27 @@ impl TextRenderer {
                 item.action,
                 Some(Action::Edit(EditorKind::Dispatch) | Action::Plan(PlanAction::NewGoal))
             );
+        let participant_action = state.agent_board.tab == Tab::Participants
+            && state.agent_board.editor.is_none()
+            && (matches!(item.appearance, Appearance::DisabledRemove(_))
+                || matches!(
+                    item.action,
+                    Some(
+                        Action::Inbox(_)
+                            | Action::ParticipantTasks(_)
+                            | Action::Lead(_)
+                            | Action::Focus(_)
+                            | Action::Edit(EditorKind::Reconnect(_))
+                            | Action::Request(Request::Leave { .. })
+                    )
+                ));
         let padding = if context_policy {
             0.
         } else if compact_navigation {
             1.
         } else if is_navigation
             || compact_header_action
+            || participant_action
             || matches!(
                 item.action,
                 Some(Action::Mode(_) | Action::SaveMode | Action::Toggle)
@@ -1105,6 +1120,48 @@ mod tests {
                 "Save approval mode"
             ]
         );
+    }
+
+    #[test]
+    fn phone_width_participant_actions_keep_the_orchestrator_caption_and_icon() {
+        let (device, queue) = wgpu::Device::noop(&Default::default());
+        let scale = 1.5;
+        let mut renderer = TextRenderer::new(
+            &device,
+            &queue,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            480,
+            960,
+            scale,
+            14.,
+            None,
+        );
+        let mut state = AppState::new();
+        state.agent_board.tab = Tab::Participants;
+        let control = Item {
+            clip: None,
+            rect: Rect::new(0., 0., 142. * scale, 29. * scale),
+            label: "Set orchestrator".into(),
+            description: None,
+            appearance: Appearance::Button,
+            action: Some(Action::Lead("reviewer".into())),
+        };
+        renderer.board_label(&control, &state, &Theme::dark(), 480.);
+        let item = renderer
+            .chrome_items
+            .first()
+            .expect("visible orchestrator caption");
+        let run = item.buffer.layout_runs().next().unwrap();
+        let last = run.glyphs.last().unwrap();
+        assert_eq!(last.end, control.label.len());
+        assert_ne!(last.start, last.end, "the caption must not be ellipsized");
+        let glyph = renderer
+            .toolbar_glyphs
+            .first()
+            .expect("visible orchestrator icon");
+        assert_eq!(glyph.id, WorkbenchIcon::Check as u16);
+        assert!(glyph.left + glyph.width < item.left);
+        assert!((item.left + run.line_w) <= control.rect.right());
     }
 
     #[test]

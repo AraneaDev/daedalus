@@ -2865,7 +2865,7 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   display: flex; flex-wrap: wrap; align-items: stretch; gap: var(--space-1);
 }
 .board-participant .controls button {
-  flex: 0 1 148px; min-inline-size: 0; justify-content: center;
+  flex: 0 1 148px; min-inline-size: 0; justify-content: center; padding-inline: var(--space-1);
 }
 .board-participant h3 { min-inline-size: 0; }
 #board-registration, #inbox-chooser, #inbox-list, #inbox-tasks { margin: 0; padding: 0; list-style: none; }
