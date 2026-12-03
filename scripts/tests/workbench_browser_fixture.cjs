@@ -3304,6 +3304,27 @@ test("wide touch devices keep Find and command palette controls comfortable to t
   for (const control of await launch.getByRole("button").all()) await touchSize(control);
 });
 
+test("tapping Passed selects the workspace on a short touch screen", async (t) => {
+  const active = { ...userWorkspace, name: "Release workspace" };
+  const target = {
+    ...userWorkspace, id: "b2b1ad10-4a14-4851-8247-4ab989bbc101", name: "Backend verification", root_dir: "/fixture/backend",
+    panes: [{ ...userWorkspace.panes[1], id: replacementPane, last_exit_code: 0, has_failure_trace: true, status: { Exited: { exit_code: 0 } } }],
+  };
+  const { page, calls } = await start(t, active, (_, state) => {
+    state.workspaces = [active, target, {
+      ...target, id: "b2b1ad10-4a14-4851-8247-4ab989bbc102", name: "Another project", root_dir: "/fixture/another", panes: [],
+    }];
+  }, { hasTouch: true, ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.setViewportSize({ width: 320, height: 262 });
+  const card = page.getByRole("button", { name: target.name, exact: true });
+  const badge = card.locator("..").getByText("Passed", { exact: true });
+  await badge.scrollIntoViewIfNeeded();
+  const bounds = await badge.boundingBox();
+  await page.touchscreen.tap(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+  await page.getByRole("heading", { name: target.name, exact: true }).waitFor();
+  assert(calls.some(({ request }) => request.action === "workspace.state" && request.workspace_id === target.id));
+});
+
 test("a long mobile workspace rail keeps the active terminal on screen", async (t) => {
   const { page } = await start(t, userWorkspace, (_, state) => {
     state.workspaces = [userWorkspace, ...Array.from({ length: 5 }, (_, i) => ({
@@ -3447,6 +3468,43 @@ for (const [heldAction, change] of [["terminal.search", "query"], ["terminal.sea
     assert.equal(await page.locator("#search-result").textContent(), "");
   });
 }
+
+test("a Find result in live output returns keyboard focus when Live output hides", async (t) => {
+  let release;
+  let received = false;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  const { page, calls } = await start(t, userWorkspace, async (page, state) => {
+    state.tallTerminal = { rows: 4, scrollback: 114, match: 116 };
+    await page.route("**/api/v2/actions/terminal.search", async (route) => {
+      const response = await route.fetch();
+      received = true;
+      await held;
+      await route.fulfill({ response });
+    }, { times: 1 });
+  });
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("Needle", { exact: true }).waitFor();
+  const older = page.getByRole("button", { name: "Older output", exact: true });
+  const live = page.getByRole("button", { name: "Live output", exact: true });
+  await older.press("Enter");
+  await live.waitFor();
+  await output.getByText("Row 113", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Find", exact: true }).press("Enter");
+  const query = page.getByRole("searchbox", { name: "Find terminal text" });
+  await query.fill("Needle");
+  await query.press("Enter");
+  await poll(() => received);
+  for (let hop = 0; hop < 12 && !await live.evaluate((node) => node === document.activeElement); hop++) {
+    await page.keyboard.press("Shift+Tab");
+  }
+  assert(await live.evaluate((node) => node === document.activeElement && node.matches(":focus-visible")));
+  release();
+  await output.locator(".terminal-match").getByText("Needle", { exact: true }).waitFor();
+  await live.waitFor({ state: "hidden" });
+  assert(await older.evaluate((node) => node === document.activeElement));
+  assert(!calls.some(({ request }) => request.action === "terminal.send_bytes"));
+});
 
 test("editing Find leaves a pending manual history page active", async (t) => {
   let release;
@@ -6331,6 +6389,7 @@ test("short widget and template editors keep Save visible while the form scrolls
   const { page } = await start(t, userWorkspace, undefined, { deviceScaleFactor: 1.5 });
   await page.emulateMedia({ colorScheme: "dark" });
   await page.setViewportSize({ width: 320, height: 640 });
+  await page.getByRole("heading", { name: userWorkspace.name, exact: true }).waitFor();
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
@@ -7457,6 +7516,48 @@ test("sharing previews a browser file and requires a reviewed conflict resolutio
   await internalEntry.click();
   await panel.getByText("Select TOML file", { exact: true }).waitFor();
   assert.equal(await sharing.locator("#sharing-file").inputValue(), "");
+});
+
+test("Sharing restores focus to Preview import when a conflict retires the review", async (t) => {
+  for (const moveFocus of [false, true]) {
+    const { page } = await start(t);
+    let release;
+    let received = false;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    await page.route("**/api/v2/actions/sharing.apply_import", async (route) => {
+      const { request } = route.request().postDataJSON();
+      received = true;
+      await held;
+      await route.fulfill({ json: {
+        cursor: fixture.cursor, result: rpc("WorkbenchConflict", { revision: 8, document: { ...request.incoming } }),
+      } });
+    }, { times: 1 });
+    await page.getByRole("button", { name: "Sharing", exact: true }).press("Enter");
+    const settings = page.getByRole("dialog", { name: "Workspace settings" });
+    await settings.locator("#sharing-file").setInputFiles({
+      name: "shared.toml", mimeType: "application/toml", buffer: Buffer.from('version = 1\nname = "Imported project"\n'),
+    });
+    const preview = settings.getByRole("button", { name: "Preview import", exact: true });
+    await preview.press("Enter");
+    await settings.getByRole("radio", { name: "Use incoming", exact: true }).check();
+    await settings.getByRole("button", { name: "Review resolutions", exact: true }).press("Enter");
+    const apply = settings.getByRole("button", { name: "Apply reviewed import", exact: true });
+    await apply.waitFor();
+    await page.waitForFunction(() => !document.getElementById("settings").dataset.busy);
+    await apply.press("Enter");
+    await poll(() => received);
+    const status = settings.locator("#sharing-status");
+    const focus = (control) => control.evaluate((node) => node === document.activeElement);
+    const picker = settings.getByRole("button", { name: "Select TOML file for workspace import", exact: true });
+    assert(await focus(status));
+    if (moveFocus) await picker.focus();
+    release();
+    await status.getByText("Workspace settings changed. Preview the import again.", { exact: true }).waitFor();
+    await settings.getByRole("region", { name: "Import review", exact: true }).waitFor({ state: "hidden" });
+    assert(await preview.isEnabled());
+    assert(await focus(moveFocus ? picker : preview));
+  }
 });
 
 test("a delayed Sharing preview cannot publish after leaving its settings section", async (t) => {
@@ -9316,6 +9417,7 @@ test("Launch presets retry only the failed preset on a phone", async (t) => {
   state.launches = 1;
   state.settings.document.assignments = assignments;
   await page.setViewportSize({ width: 320, height: 640 });
+  await page.getByRole("heading", { name: userWorkspace.name, exact: true }).waitFor();
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   await settings.getByRole("button", { name: "Launch presets", exact: true }).click();
@@ -11569,7 +11671,7 @@ test("short widget Settings can swipe from the report back to navigation", async
   }
   assert(point, "swiping from the report should reveal Preferences without programmatic scrolling");
   assert.equal(await page.evaluate(() => window.scrollY), background);
-  await page.touchscreen.tap(point.x, point.y);
+  await preferences.tap();
   await settings.getByRole("heading", { name: "Preferences", exact: true }).waitFor();
   assert.equal(await preferences.getAttribute("aria-current"), "true");
 });

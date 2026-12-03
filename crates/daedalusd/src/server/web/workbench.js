@@ -1532,6 +1532,9 @@ function updateTerminalMeta() {
   back.hidden = !terminal.historyOffset;
   if (focused === take && take.disabled && own) focusTerminalCapture();
   if (focused === before && before.disabled && !back.hidden) back.focus({ preventScroll: true });
+  if (focused === back && back.hidden) {
+    (before.disabled ? byId("toggle-search") : before).focus({ preventScroll: true });
+  }
   const history = byId("terminal-history");
   history.hidden = !terminal.historyOffset;
   const position = terminal.historyOffset ? "[SCROLL -" + terminal.historyOffset + "]" : "";

@@ -409,7 +409,7 @@ kbd { margin-inline-start: var(--space-1); font-size: .75rem; }
 .workspace-row-result[data-result="failed"]:hover:not(:disabled) {
   color: var(--danger); background: var(--chrome-highlight);
 }
-.workspace-row-result[data-result="passed"] { color: var(--success); }
+.workspace-row-result[data-result="passed"] { color: var(--success); pointer-events: none; }
 .rail-actions {
   display: grid; grid-template-columns: minmax(100px, 104px) minmax(80px, 94px) 24px;
   justify-content: start; gap: 4px; padding-inline: 6px;

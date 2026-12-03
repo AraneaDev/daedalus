@@ -14,14 +14,17 @@ function syncSharingControls() {
   byId("sharing-linked-label").hidden = !repository;
   byId("sharing-preview").dataset.agentAction = create ? "sharing.preview_creation" : "sharing.preview_import";
 }
-function clearSharingReview() {
+function clearSharingReview(returnFocus = false) {
+  const status = byId("sharing-status");
+  const restore = returnFocus && document.activeElement === status;
   sharingGeneration++;
   sharingReview = null;
   byId("sharing-review").hidden = true;
-  byId("sharing-status").textContent = "";
+  status.textContent = "";
   byId("sharing-conflicts").replaceChildren();
   byId("sharing-comparison").replaceChildren();
   byId("sharing-review-items").replaceChildren();
+  if (restore) byId("sharing-preview").focus();
 }
 function showSharing(opener) {
   const settings = byId("settings");
@@ -51,12 +54,16 @@ function captureSharingView(target, reviewScoped = false) {
     sharingOpening === opening && workspaceGeneration === selection && browserSettings.sectionGeneration === sectionGeneration &&
     (!reviewScoped || sharingGeneration === generation);
 }
-function inSharing(trigger, run) {
+function inSharing(trigger, run, pendingMessage = "") {
   const isCurrent = captureSharingView(sharingTarget);
   return inDialog("settings", "sharing-status", trigger, async () => {
     try { await run(); }
     catch (error) { if (isCurrent()) throw error; }
-  });
+    finally {
+      const status = byId("sharing-status");
+      if (!isCurrent() && status.textContent === pendingMessage) status.textContent = "";
+    }
+  }, pendingMessage);
 }
 async function refreshRepoStatus(target, isCurrent = captureSharingView(target)) {
   try {
@@ -239,16 +246,16 @@ on("resolve-sharing", "click", (event) => {
       if (!isCurrent()) return;
       review.preview = resolved;
       renderSharingReview();
-      byId("apply-sharing").focus();
+      if (document.activeElement === byId("sharing-status")) byId("apply-sharing").focus();
     } catch (error) {
       if (!isCurrent()) return;
       if (error.code === "invalid_request") {
-        clearSharingReview();
+        clearSharingReview(true);
         throw new Error("The workspace or repository changed. Preview the import again.");
       }
       throw error;
     }
-  });
+  }, "Reviewing resolutions…");
 });
 on("apply-sharing", "click", (event) => {
   void inSharing(event.currentTarget, async () => {
@@ -274,7 +281,7 @@ on("apply-sharing", "click", (event) => {
       } catch (error) {
         if (!isCurrent()) return;
         if (error.code === "invalid_request") {
-          clearSharingReview();
+          clearSharingReview(true);
           throw new Error("Review the workspace and repository configuration again before creating it.");
         }
         throw error;
@@ -292,7 +299,7 @@ on("apply-sharing", "click", (event) => {
     } catch (error) {
       if (!isCurrent()) return;
       if (error.code === "invalid_request" && review.preview.linked) {
-        clearSharingReview();
+        clearSharingReview(true);
         throw new Error("Repository configuration changed. Preview the import again.");
       }
       throw error;
@@ -301,7 +308,7 @@ on("apply-sharing", "click", (event) => {
     const state = conflict ?? rpc(result, "Workbench");
     recordSettings(target, state);
     if (!isCurrent()) return;
-    clearSharingReview();
+    clearSharingReview(true);
     if (conflict) throw new Error("Workspace settings changed. Preview the import again.");
     if (!sharingPreservesSettingsDraft) replaceSettingsDraft(cachedSettingsState(target));
     else if (browserSettings.baseline?.revision < state.revision) {
@@ -312,9 +319,8 @@ on("apply-sharing", "click", (event) => {
     await refreshWorkspace(true);
     if (!canShowFeedback()) return;
     byId("sharing-status").textContent = "Workspace settings imported.";
-    byId("sharing-preview").focus();
     void refreshRepoStatus(target, canShowFeedback);
-  });
+  }, "Applying reviewed import…");
 });
 
 function eligibleAgentPanes(workspace = activeWorkspace) {
