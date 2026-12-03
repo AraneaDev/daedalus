@@ -162,6 +162,7 @@ function showSettingsSection(section) {
   if (section === "diagnostics" && changed && byId("settings").open) void refreshDiagnostics();
   if (section === "status-editor" && (changed || !byId("settings").open)) resetStatusEditor();
   if (section === "templates") {
+    if (changed || !byId("settings").open) byId("template-import-status").textContent = "";
     renderLibrary();
     void refreshLibrary();
   }
@@ -2305,17 +2306,27 @@ function renderLibrary() {
 on("new-template", "click", () => {
   void inDialog("settings", "settings-status", null, () => openWidgetEditor("template"));
 });
+on("template-file", "change", () => { byId("template-import-status").textContent = ""; });
 on("template-import-form", "submit", (event) => {
   event.preventDefault();
-  const isCurrent = captureSettingsSection();
-  void inDialog("settings", "settings-status", event.submitter, async () => {
+  const input = byId("template-file");
+  const selected = input.files?.[0];
+  const currentSection = captureSettingsSection();
+  const isCurrent = () => currentSection() && input.files?.[0] === selected;
+  const notice = byId("template-import-status");
+  void inDialog("settings", notice.id, event.submitter, async () => {
     try {
-      const text = await readTomlFile(byId("template-file"), "Choose a template file first.");
+      const text = await readTomlFile(input, "Choose a template file first.");
       if (!isCurrent()) return;
       const template = await actionRpc("widget.template.decode", { text }, "WidgetTemplate");
       await openWidgetEditor("template", template, template.definition, isCurrent);
     } catch (error) {
       if (isCurrent()) throw error;
+    }
+  }).then(() => {
+    const focused = document.activeElement;
+    if (isCurrent() && notice.textContent && (focused === document.body || notice.closest("form").contains(focused))) {
+      notice.scrollIntoView({ block: "nearest" });
     }
   });
 });

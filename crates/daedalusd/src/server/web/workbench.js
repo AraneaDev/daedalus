@@ -1124,6 +1124,7 @@ function setPane(id, { automatic = false } = {}) {
   }
   const hadFocus = document.activeElement === capture || byId("terminal-area").contains(document.activeElement);
   const previewHadFocus = byId("image-peek").contains(document.activeElement);
+  const outputHadFocus = automatic && screen.contains(document.activeElement);
   if (automatic) imageRequest++;
   if (!id || (imageTab && imageTab.workspace !== workspaceId)) {
     imageTab = null;
@@ -1159,6 +1160,9 @@ function setPane(id, { automatic = false } = {}) {
     (workspaceRail.hidden ? railToggle : byId(create)).focus();
   }
   if (id && previewHadFocus) focusTerminalCapture();
+  else if (id && outputHadFocus && document.activeElement === document.body) {
+    byId("terminals").querySelector('.terminal-tab-select[aria-current="true"]')?.focus({ preventScroll: true });
+  }
   if (id) void pollTerminal();
   document.dispatchEvent(new CustomEvent("workbench:pane"));
 }

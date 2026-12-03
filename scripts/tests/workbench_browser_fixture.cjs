@@ -14771,6 +14771,26 @@ test("clicking a wrapped PNG path previews it in the web workbench", async (t) =
     "/workspace/Build report.png");
 });
 
+test("external terminal removal moves focus from an output link to the replacement tab", async (t) => {
+  const { page, state, calls } = await start(t, structuredClone(userWorkspace), (_, state) => {
+    state.copyRows = [row("reports/plot.png", 0, 12)];
+  });
+  const tabs = page.getByRole("navigation", { name: "Terminals", exact: true });
+  const agent = tabs.getByTestId("terminal-" + fixture.pane);
+  const runner = tabs.getByTestId("terminal-" + secondPane);
+  const link = page.locator('#screen a[data-preview-image="reports/plot.png"]').first();
+  await link.focus();
+  assert.equal(await agent.getAttribute("aria-current"), "true");
+  assert(await link.evaluate((node) => node === document.activeElement));
+  state.workspace.panes = state.workspace.panes.filter(({ id }) => id !== fixture.pane);
+  state.eventGap = true;
+  await agent.waitFor({ state: "detached" });
+  assert.equal(await runner.getAttribute("aria-current"), "true");
+  assert(await runner.evaluate((node) => node === document.activeElement));
+  await page.keyboard.press("a");
+  assert(!calls.some(({ request }) => request.action === "terminal.input"));
+});
+
 test("the close command dismisses the selected image without offering to stop its terminal", async (t) => {
   const { page, calls } = await start(t, userWorkspace, (_, state) => {
     state.copyRows = [row("reports/plot.png", 0, 12)];
@@ -15960,6 +15980,48 @@ test("widget controls edit, duplicate, move, refresh and remove a widget at its 
   assert.deepEqual(action("remove"), {
     action: "widget.remove", workspace_id: fixture.workspace, revision: 7, widget_id: new_id,
   });
+});
+
+test("short Templates shows the entire validation error with the selected file and Review", async (t) => {
+  const { page } = await start(t, userWorkspace, async (page, state) => {
+    state.library.templates = Array.from({ length: 10 }, (_, index) => ({
+      id: "check-" + index, name: "Review step " + index, definition: { display: {} },
+    }));
+    await page.route("**/api/v2/actions/widget.template.decode", (route) => route.fulfill({
+      status: 400,
+      json: { error: {
+        code: "invalid_request",
+        message: "TOML parse error at line 1, column 1\n  |\n1 | version = 1\n  | ^^^^^^^^^^^\nmissing field `template`",
+      } },
+    }), { times: 1 });
+  }, { hasTouch: true });
+  await page.setViewportSize({ width: 320, height: 262 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).tap();
+  const settings = page.getByRole("dialog", { name: "Workspace settings", exact: true });
+  await settings.getByRole("button", { name: "Templates", exact: true }).tap();
+  const file = settings.locator("#template-file");
+  await file.setInputFiles({
+    name: "workspace.toml", mimeType: "application/toml", buffer: Buffer.from('version = 1\nname = "Fixture workspace"\n'),
+  });
+  const review = settings.getByRole("button", { name: "Review template file", exact: true });
+  await review.tap();
+  const error = settings.getByRole("status").filter({ hasText: "missing field `template`" });
+  await error.waitFor();
+  const picker = settings.getByRole("button", { name: "Select TOML file for template import", exact: true });
+  assert.match(await picker.textContent(), /workspace\.toml/);
+  for (const control of [error, picker, review]) {
+    assert(await control.evaluate((node) => {
+      const bounds = node.getBoundingClientRect();
+      const dialog = node.closest("dialog");
+      const header = dialog.querySelector("header").getBoundingClientRect();
+      const hit = document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+      return bounds.top >= header.bottom && bounds.bottom <= dialog.getBoundingClientRect().bottom && node.contains(hit);
+    }), "all import controls and feedback should be visible");
+  }
+  await file.setInputFiles({ name: "template.toml", mimeType: "application/toml", buffer: Buffer.from(templateToml) });
+  await error.waitFor({ state: "hidden" });
+  await review.tap();
+  await page.getByRole("dialog", { name: "New template", exact: true }).waitFor();
 });
 
 test("template controls decode a local file, commit the reviewed definition and export its TOML", async (t) => {
