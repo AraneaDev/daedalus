@@ -313,6 +313,10 @@ impl Control {
         matches!(self, Self::Argument(_) | Self::CustomDefinition)
     }
 
+    pub fn field_placeholder(self) -> Option<&'static str> {
+        matches!(self, CustomSummary | CustomDetails).then_some("source:field")
+    }
+
     pub fn field_label(self) -> Option<String> {
         Some(match self.element_base() {
             WorkspaceName => "Workspace name".into(),
@@ -1708,7 +1712,7 @@ mod tests {
         let modal = dialog.modal_rect(320., 640., 1.);
         let idle = dialog.layout(modal, 1.);
         assert_eq!(idle.hint.height, 0.);
-        assert!((modal.bottom() - idle.hint.y - 52. * idle.unit).abs() < 0.001);
+        assert!((modal.bottom() - idle.hint.y - 50. * idle.unit).abs() < 0.001);
         let action = |layout: &SettingsLayout, control| {
             layout
                 .controls

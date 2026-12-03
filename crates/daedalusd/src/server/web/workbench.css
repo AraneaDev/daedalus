@@ -1317,6 +1317,9 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
     grid-template-columns: minmax(0, 1fr); grid-auto-rows: minmax(var(--field-min-height), auto);
   }
 }
+@media (max-width: 743px) {
+  #widget-template-field { --widget-field-gap: 7px; }
+}
 @media (pointer: coarse) {
   #widget-pinned-label { min-height: var(--control-touch-height); }
 }

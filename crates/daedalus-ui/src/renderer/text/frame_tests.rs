@@ -286,6 +286,46 @@ fn desktop_modal_titles_share_the_left_inset_and_center_of_the_header() {
 }
 
 #[test]
+fn compact_widget_definition_draws_the_bar_field_and_its_syntax_example() {
+    use daedalus_proto::workbench::{WorkbenchState, WorkspaceDocument};
+
+    let mut frame = Frame::new();
+    frame.state.settings.begin(vec![]);
+    frame.state.settings.custom_supported = true;
+    frame.state.settings.widget_workspace = frame.state.active_workspace_id;
+    frame.state.settings.custom.accept_snapshot(WorkbenchState {
+        revision: 1,
+        document: WorkspaceDocument::new("Orbit".into()),
+        repo_baseline: None,
+    });
+    frame.state.settings.open_custom_page();
+    frame.state.settings.activate(Control::CustomNew);
+
+    let labels = frame.labels(320., 640.);
+    assert!(labels.iter().any(|label| label == "Bar fields"));
+    assert!(labels.iter().any(|label| label == "source:field"));
+    let settings = &mut frame.state.settings;
+    let layout = settings.layout(settings.modal_rect(320., 640., 1.), 1.);
+    let bar = layout
+        .controls
+        .iter()
+        .find(|(control, _)| *control == Control::CustomSummary)
+        .expect("Bar fields")
+        .1;
+    assert_eq!(bar.height, crate::layout::FIELD_HEIGHT * layout.unit);
+    assert!(bar.bottom() <= layout.hint.y);
+    assert_eq!(settings.value(Control::CustomSummary), Some(""));
+    settings.set_value(Control::CustomSummary, "ci:status");
+    assert_eq!(settings.value(Control::CustomSummary), Some("ci:status"));
+    let labels = frame.labels(320., 640.);
+    assert!(
+        labels.iter().any(|label| label.contains("ci:status")),
+        "{labels:?}"
+    );
+    assert!(!labels.iter().any(|label| label == "source:field"));
+}
+
+#[test]
 fn settings_navigation_draws_shared_icons_before_its_labels() {
     use crate::renderer::workbench_icons::WorkbenchIcon;
     use daedalus_proto::workbench::{WorkbenchState, WorkspaceDocument};

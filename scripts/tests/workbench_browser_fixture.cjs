@@ -5295,6 +5295,12 @@ test("widget editor keeps full touch targets at tablet and phone widths", async 
   assert(compact.every((row) => row.y === compact[0].y && row.height === 29));
   assert(compact[0].x + compact[0].width < compact[1].x && compact[1].x + compact[1].width < compact[2].x);
   assert.deepEqual(await Promise.all(actions.map((button) => button.innerText())), ["Back", "Preview", "Save"]);
+  const barFields = page.getByRole("textbox", { name: "Bar fields", exact: true });
+  const fieldBounds = await barFields.locator("xpath=..").boundingBox();
+  const footerBounds = await footer.boundingBox();
+  assert(fieldBounds.y + fieldBounds.height <= footerBounds.y + 0.5,
+    `Bar fields ends at ${fieldBounds.y + fieldBounds.height}, footer starts at ${footerBounds.y}`);
+  assert.equal(await barFields.getAttribute("placeholder"), "source:field");
   if (capture) {
     await page.mouse.move(0, 0);
     await page.screenshot({ path: join(capture, "browser-widget-footer-compact.png") });

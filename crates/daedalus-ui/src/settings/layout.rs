@@ -4,7 +4,7 @@ use super::{
     ARGUMENT_FIELD_HEIGHT, Control, DEFINITION_CAPTION_HEIGHT, OutputRow, PaneWidgetGroup,
     SettingsDialog, WidgetAppearanceGroup,
 };
-use crate::layout::{Rect, footer::WidgetFooterPreview, modal_header_action};
+use crate::layout::{FIELD_HEIGHT, Rect, footer::WidgetFooterPreview, modal_header_action};
 use daedalus_proto::StatusLevel;
 use daedalus_proto::workbench::{WidgetDisplay, WidgetResult};
 use std::collections::HashMap;
@@ -20,11 +20,12 @@ const SECTION_TITLE: f32 = 34.;
 const WIDGET_SECTION_TITLE: f32 = 22.;
 const GUIDANCE: f32 = 36.;
 const ROW: f32 = 42.;
+const ROW_CONTROL_SLOT: f32 = 36.;
 const FIELD_CAPTION_HEIGHT: f32 = 20.;
 const PANE_WIDGET_HEADING_HEIGHT: f32 = 24.;
 const APPEARANCE_CHOICE_HEADING_HEIGHT: f32 = 18.;
 const FOOTER: f32 = 83.;
-const WIDGET_EDITOR_IDLE_FOOTER: f32 = 52.;
+const WIDGET_EDITOR_IDLE_FOOTER: f32 = 50.;
 const PREVIEW: f32 = 50.;
 const DEFINITION_EDITOR_HEIGHT: f32 = 280.;
 const OUTPUT_HEADER: f32 = 44.;
@@ -146,6 +147,12 @@ pub(crate) struct ReadingViewport {
 struct BodyRow<'a> {
     controls: &'a [Control],
     reading: Option<ReadingLines>,
+    visible_end: f32,
+}
+
+fn uses_standard_field_height(control: Control) -> bool {
+    (control.field_label().is_some() && !control.is_multiline_field())
+        || control.picker() == Some(control)
 }
 
 struct ReadingLines {
@@ -529,12 +536,14 @@ impl SettingsDialog {
         let mut offsets = vec![0.];
         let mut body_rows = Vec::new();
         let report_width = width - SCROLL_GUTTER * unit;
-        let mut push = |row, reading, extent| {
+        let mut push = |row, reading, extent, trailing_gap| {
+            let end = offsets.last().copied().unwrap_or_default() + extent;
             body_rows.push(BodyRow {
                 controls: row,
                 reading,
+                visible_end: end - trailing_gap,
             });
-            offsets.push(offsets.last().copied().unwrap_or_default() + extent);
+            offsets.push(end);
         };
         let mut readings = self.widget_report_readings();
         let mut output_rows = self.output_rows();
@@ -565,6 +574,7 @@ impl SettingsDialog {
                             output: false,
                         }),
                         extent,
+                        0.,
                     );
                 } else {
                     for first in 0..lines {
@@ -577,6 +587,7 @@ impl SettingsDialog {
                                 output: false,
                             }),
                             REPORT_LINE + gap,
+                            0.,
                         );
                     }
                 }
@@ -595,6 +606,7 @@ impl SettingsDialog {
                             output: true,
                         }),
                         OUTPUT_ROW,
+                        0.,
                     );
                 }
                 continue;
@@ -618,13 +630,23 @@ impl SettingsDialog {
                 }
                 _ => ROW,
             };
+            // The final field needs its control slot, but no gap for a following row.
+            let trailing_gap = if widget_editor
+                && extent == ROW
+                && row.iter().copied().all(uses_standard_field_height)
+            {
+                ROW - (ROW_CONTROL_SLOT + FIELD_HEIGHT) / 2.
+            } else {
+                0.
+            };
             push(
                 row.as_slice(),
                 None,
                 row_heading_height(row) + caption_height + extent,
+                trailing_gap,
             );
         }
-        let total = offsets.last().copied().unwrap_or_default();
+        let total = body_rows.last().map_or(0., |row| row.visible_end);
         let max_first_row = offsets
             .partition_point(|offset| *offset < total - available)
             .min(body_rows.len().saturating_sub(1));
@@ -661,14 +683,14 @@ impl SettingsDialog {
                     })
                     .count();
             }
+            let visible_end = body_rows[required_end - 1].visible_end;
             let earliest = offsets
-                .partition_point(|offset| *offset < offsets[required_end] - available)
+                .partition_point(|offset| *offset < visible_end - available)
                 .min(row);
             first_row = first_row.clamp(earliest, row).min(max_first_row);
         }
-        let end_row = offsets
-            .partition_point(|offset| *offset <= offsets[first_row] + available)
-            .saturating_sub(1)
+        let end_row = body_rows
+            .partition_point(|row| row.visible_end <= offsets[first_row] + available)
             .max(first_row + 1)
             .min(body_rows.len());
 
@@ -877,9 +899,7 @@ impl SettingsDialog {
         for (control, rect) in &mut controls {
             if self.is_standard_button(*control) {
                 *rect = crate::layout::button_in(*rect, unit);
-            } else if (control.field_label().is_some() && !control.is_multiline_field())
-                || control.picker() == Some(*control)
-            {
+            } else if uses_standard_field_height(*control) {
                 *rect = crate::layout::field_in(*rect, unit);
             }
         }
@@ -1350,7 +1370,7 @@ fn push_row(
         } else {
             (available - fixed_width) * weights(control) / total
         };
-        controls.push((control, Rect::new(left, y, part, 36. * unit)));
+        controls.push((control, Rect::new(left, y, part, ROW_CONTROL_SLOT * unit)));
         left += part + gap;
     }
 }

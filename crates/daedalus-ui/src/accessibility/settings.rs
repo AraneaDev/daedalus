@@ -278,6 +278,9 @@ pub(super) fn fields(
                 } else {
                     named(Role::TextInput, label)
                 };
+                if let Some(placeholder) = control.field_placeholder() {
+                    field.set_placeholder(placeholder);
+                }
                 if settings.error.is_some() && settings.invalid_field == Some(control) {
                     field.set_invalid(Invalid::True);
                     field.set_error_message(error_id);

@@ -37,7 +37,8 @@ impl TextRenderer {
         let assignment_caption_width = 136. * scale;
         let status_caption_width = (124. * scale).min(layout.section.width * 0.44);
         let preference_caption_width = (236. * scale).min(layout.section.width * 0.64);
-        let widget_editor = dialog.widget_editor_page().is_some();
+        let editor_page = dialog.widget_editor_page();
+        let widget_editor = editor_page.is_some();
         let runner_output = dialog.is_runner_output();
         let output = dialog.is_standalone_output();
         let icon = if runner_output {
@@ -549,7 +550,12 @@ impl TextRenderer {
                         }
                         _ => 160.0,
                     };
-                    (width * scale).min(r.width * 0.68)
+                    let fraction = if editor_page == Some(Control::CustomEditorDefinition) {
+                        0.56
+                    } else {
+                        0.68
+                    };
+                    (width * scale).min(r.width * fraction)
                 } else {
                     (100.0 * scale).min(r.width * 0.38)
                 };
@@ -596,6 +602,8 @@ impl TextRenderer {
                 let value_text = display
                     .strip_prefix(&format!("{caption}   "))
                     .unwrap_or(&display);
+                let placeholder = c.field_placeholder();
+                let code = placeholder.is_some() || c == Control::CustomArguments;
                 let visible_caption = match c {
                     Control::CustomPaneWidgetPreset(_) => "Custom preset",
                     Control::ServiceLabel | Control::RunnerLabel => "Label",
@@ -616,9 +624,32 @@ impl TextRenderer {
                     value,
                     CHROME_FONT_SIZE_LOGICAL,
                     theme.text_primary,
-                    false,
+                    code,
                     false,
                 );
+                if let Some(text) = placeholder
+                    && dialog.value(c) == Some("")
+                {
+                    let inset = if value_text.is_empty() {
+                        0.
+                    } else {
+                        6. * scale
+                    };
+                    line(
+                        self,
+                        text,
+                        Rect::new(
+                            value.x + inset,
+                            value.y,
+                            (value.width - inset).max(0.),
+                            value.height,
+                        ),
+                        CHROME_SUB_FONT_SIZE_LOGICAL,
+                        theme.text_muted,
+                        true,
+                        false,
+                    );
+                }
                 continue;
             }
             let mut label = dialog.label(c);
