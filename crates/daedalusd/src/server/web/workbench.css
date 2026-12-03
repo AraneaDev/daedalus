@@ -1346,6 +1346,7 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
   padding: var(--space-1); margin: 0 0 var(--space-2);
   border: 1px solid var(--line); border-radius: 5px; background: var(--base);
 }
+#widget-appearance-preview .widget-strip-chip { min-height: 24px; }
 #widget-appearance-preview .widget-strip-chip:disabled { opacity: 1; }
 .widget-appearance-options { display: grid; gap: var(--space-2); margin: 0 0 var(--space-2); }
 #widget-editor .widget-appearance-options fieldset {
@@ -1353,13 +1354,17 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
   margin: 0; padding: 0; border: 0;
 }
 .widget-appearance-options legend { color: var(--muted); margin-bottom: var(--space-1); padding: 0; }
-#widget-editor .widget-appearance-options label { position: relative; display: flex; margin: 0; cursor: pointer; }
+#widget-editor .widget-appearance-options label {
+  position: relative; display: grid; align-items: center;
+  min-height: var(--button-min-height); margin: 0; cursor: pointer;
+}
 .widget-appearance-options input {
   position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer;
 }
 .widget-appearance-options label span {
-  display: grid; place-items: center; text-align: center; padding: 3px 6px; flex: 1; min-height: 36px;
-  border: 1px solid var(--line); border-radius: 4px; background: var(--header); color: var(--text);
+  display: grid; place-items: center; text-align: center; padding: 2px;
+  min-height: var(--button-height);
+  border: 1px solid var(--line); border-radius: var(--button-radius); background: var(--header); color: var(--text);
 }
 .widget-appearance-options input:checked + span { border-color: var(--accent); background: var(--tint); color: var(--accent); }
 .widget-appearance-options input:focus-visible + span { box-shadow: var(--focus-underline); }
@@ -1404,9 +1409,6 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
   #widget-editor-content { min-height: 0; overflow: auto; overscroll-behavior: contain; }
   #widget-editor-footer { border-top: 1px solid var(--line); }
   #widget-editor-footer .dialog-actions { margin-top: var(--space-2); }
-}
-@media (max-width: 780px), (pointer: coarse) {
-  .widget-appearance-options label span { min-height: 44px; }
 }
 @media (min-width: 744px) {
   #settings[open] {

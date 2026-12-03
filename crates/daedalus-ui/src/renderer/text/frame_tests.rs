@@ -35,6 +35,24 @@ impl Frame {
         }
     }
 
+    fn widget_editor() -> Self {
+        use daedalus_proto::workbench::{WorkbenchState, WorkspaceDocument};
+
+        let mut frame = Self::new();
+        let settings = &mut frame.state.settings;
+        settings.begin(vec![]);
+        settings.custom_supported = true;
+        settings.widget_workspace = frame.state.active_workspace_id;
+        settings.custom.accept_snapshot(WorkbenchState {
+            revision: 1,
+            document: WorkspaceDocument::new("Orbit".into()),
+            repo_baseline: None,
+        });
+        settings.open_custom_page();
+        settings.activate(Control::CustomNew);
+        frame
+    }
+
     fn labels(&mut self, w: f32, h: f32) -> Vec<String> {
         self.renderer.prepare(
             &self.device,
@@ -287,19 +305,9 @@ fn desktop_modal_titles_share_the_left_inset_and_center_of_the_header() {
 
 #[test]
 fn compact_widget_definition_draws_the_bar_field_and_its_syntax_example() {
-    use daedalus_proto::workbench::{WidgetLibrary, WorkbenchState, WorkspaceDocument};
+    use daedalus_proto::workbench::WidgetLibrary;
 
-    let mut frame = Frame::new();
-    frame.state.settings.begin(vec![]);
-    frame.state.settings.custom_supported = true;
-    frame.state.settings.widget_workspace = frame.state.active_workspace_id;
-    frame.state.settings.custom.accept_snapshot(WorkbenchState {
-        revision: 1,
-        document: WorkspaceDocument::new("Orbit".into()),
-        repo_baseline: None,
-    });
-    frame.state.settings.open_custom_page();
-    frame.state.settings.activate(Control::CustomNew);
+    let mut frame = Frame::widget_editor();
     frame
         .state
         .settings
@@ -349,6 +357,54 @@ fn compact_widget_definition_draws_the_bar_field_and_its_syntax_example() {
         "{labels:?}"
     );
     assert!(!labels.iter().any(|label| label == "source:field"));
+}
+
+#[test]
+fn widget_appearance_fits_full_choice_labels_and_stacks_compact_fields() {
+    let mut frame = Frame::widget_editor();
+    frame.state.settings.activate(Control::CustomAppearance);
+    for (width, height) in [(320., 640.), (900., 720.)] {
+        frame.labels(width, height);
+        let settings = &frame.state.settings;
+        let layout = settings.layout(settings.modal_rect(width, height, 1.), 1.);
+        let bounds = |control| {
+            layout
+                .controls
+                .iter()
+                .find(|(kind, _)| *kind == control)
+                .unwrap()
+                .1
+        };
+        let choices = &layout.widget_appearance_groups;
+        assert_eq!(choices.len(), 4);
+        let badge = bounds(Control::StyleChoice(
+            daedalus_proto::workbench::WidgetStyle::Badge,
+        ));
+        assert_eq!(badge.height, crate::layout::BUTTON_HEIGHT * layout.unit);
+        for label in ["Automatic", "Light + text"] {
+            let item = frame
+                .renderer
+                .modal_items
+                .iter()
+                .find(|item| item.buffer.lines[0].text() == label)
+                .unwrap();
+            let run = item.buffer.layout_runs().next().unwrap();
+            assert_eq!(
+                run.glyphs.last().unwrap().end,
+                label.len(),
+                "{label} at {width}px"
+            );
+        }
+        let (icon, width_field) = (bounds(Control::CustomIcon), bounds(Control::CustomWidth));
+        if width == 320. {
+            assert_eq!(icon.x, width_field.x);
+            assert!(icon.bottom() < width_field.y);
+        } else {
+            assert_eq!(icon.y, width_field.y);
+            assert!(icon.right() < width_field.x);
+        }
+        assert!(width_field.bottom() <= layout.hint.y);
+    }
 }
 
 #[test]

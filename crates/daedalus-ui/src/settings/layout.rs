@@ -4,7 +4,9 @@ use super::{
     ARGUMENT_FIELD_HEIGHT, Control, DEFINITION_CAPTION_HEIGHT, OutputRow, PaneWidgetGroup,
     SettingsDialog, WidgetAppearanceGroup,
 };
-use crate::layout::{FIELD_HEIGHT, Rect, footer::WidgetFooterPreview, modal_header_action};
+use crate::layout::{
+    BUTTON_HEIGHT, FIELD_HEIGHT, Rect, footer::WidgetFooterPreview, modal_header_action,
+};
 use daedalus_proto::StatusLevel;
 use daedalus_proto::workbench::{WidgetDisplay, WidgetResult};
 use std::collections::HashMap;
@@ -23,10 +25,12 @@ const ROW: f32 = 42.;
 const ROW_CONTROL_SLOT: f32 = 36.;
 const FIELD_CAPTION_HEIGHT: f32 = 20.;
 const PANE_WIDGET_HEADING_HEIGHT: f32 = 24.;
-const APPEARANCE_CHOICE_HEADING_HEIGHT: f32 = 18.;
+const APPEARANCE_CHOICE_HEADING_HEIGHT: f32 = 22.;
+const APPEARANCE_CHOICE_GAP: f32 = 8.;
 const FOOTER: f32 = 83.;
 const WIDGET_EDITOR_IDLE_FOOTER: f32 = 50.;
-const PREVIEW: f32 = 50.;
+const APPEARANCE_PREVIEW_HEIGHT: f32 = 38.;
+const APPEARANCE_PREVIEW_GAP: f32 = 8.;
 const DEFINITION_EDITOR_HEIGHT: f32 = 280.;
 const OUTPUT_HEADER: f32 = 44.;
 pub(crate) const OUTPUT_ROW: f32 = 22.;
@@ -299,13 +303,12 @@ impl SettingsDialog {
             self.widget_editor_page() == Some(Control::CustomElements) && modal.width / dpi < 496.;
         let section_y = navigation.section_top();
         let show_appearance_preview = self.show_appearance_preview();
-        let preview_height = if show_appearance_preview { PREVIEW } else { 0. };
-        let body_gap = if widget_editor { 6. } else { 10. };
-        let content_gap = if show_appearance_preview {
-            3.
+        let preview_height = if show_appearance_preview {
+            APPEARANCE_PREVIEW_HEIGHT + APPEARANCE_PREVIEW_GAP
         } else {
-            body_gap
+            0.
         };
+        let body_gap = if widget_editor { 6. } else { 10. };
         let guidance_height = if self.is_workspace_page()
             || self.is_templates_page()
             || matches!(
@@ -326,7 +329,7 @@ impl SettingsDialog {
         } else if self.is_pane_widgets_page() {
             ROW + PANE_WIDGET_HEADING_HEIGHT
         } else if show_appearance_preview {
-            ROW + APPEARANCE_CHOICE_HEADING_HEIGHT
+            BUTTON_HEIGHT + APPEARANCE_CHOICE_GAP + APPEARANCE_CHOICE_HEADING_HEIGHT
         } else if stacked_form_fields || stacked_element_navigation {
             ROW + FIELD_CAPTION_HEIGHT
         } else {
@@ -399,10 +402,16 @@ impl SettingsDialog {
             section.width,
             guidance_height * unit,
         );
-        let content_top = guidance.bottom() + content_gap * unit;
-        let preview = show_appearance_preview
-            .then(|| Rect::new(content_left, content_top, width, 40. * unit));
-        let top = content_top + preview.map_or(0., |_| PREVIEW * unit);
+        let content_top = guidance.bottom() + body_gap * unit;
+        let preview = show_appearance_preview.then(|| {
+            Rect::new(
+                content_left,
+                content_top,
+                width,
+                APPEARANCE_PREVIEW_HEIGHT * unit,
+            )
+        });
+        let top = content_top + preview_height * unit;
         let footer_top = modal.bottom() - (footer_height + recovery_height) * unit;
 
         let split_preset_shortcuts = self.is_assignments_page() && width / unit < 428.;
@@ -410,6 +419,7 @@ impl SettingsDialog {
         let stack_status_actions = self.is_status_page() && width / unit < 560.;
         let stack_widget_source = widget_editor && width / unit < 520.;
         let stack_widget_template = widget_editor && modal.width / unit < 816.;
+        let stack_appearance_fields = show_appearance_preview && modal.width / dpi <= 496.;
         let element_addition_columns = if width / unit < 350. {
             2
         } else if width / unit < 560. {
@@ -428,6 +438,7 @@ impl SettingsDialog {
             || stack_status_actions
             || stack_widget_source
             || stack_widget_template
+            || stack_appearance_fields
             || stack_element_additions
             || stack_element_view
             || stack_widget_choices)
@@ -456,6 +467,9 @@ impl SettingsDialog {
                         | [Control::LoadWidgetTemplate, Control::CustomPin]
                             if stack_widget_template =>
                         {
+                            row.iter().map(|&control| vec![control]).collect()
+                        }
+                        [Control::CustomIcon, Control::CustomWidth] if stack_appearance_fields => {
                             row.iter().map(|&control| vec![control]).collect()
                         }
                         [first, second]
@@ -611,7 +625,12 @@ impl SettingsDialog {
                 }
                 continue;
             }
+            let appearance_choice = row
+                .first()
+                .and_then(|control| control.widget_appearance_group())
+                .is_some();
             let extent = match row.as_slice() {
+                _ if appearance_choice => BUTTON_HEIGHT + APPEARANCE_CHOICE_GAP,
                 [Control::CustomDetail(0)] if live_widget_preview.is_some() => {
                     live_widget_preview.as_ref().unwrap().bounds.height / unit + 8.
                 }
@@ -631,7 +650,9 @@ impl SettingsDialog {
                 _ => ROW,
             };
             // The final field needs its control slot, but no gap for a following row.
-            let trailing_gap = if widget_editor
+            let trailing_gap = if appearance_choice {
+                APPEARANCE_CHOICE_GAP
+            } else if widget_editor
                 && extent == ROW
                 && row.iter().copied().all(uses_standard_field_height)
             {
@@ -805,7 +826,7 @@ impl SettingsDialog {
                         content_left,
                         row_top,
                         row_width,
-                        heading_height + 36. * unit,
+                        heading_height + BUTTON_HEIGHT * unit,
                     ),
                     heading: Rect::new(content_left, row_top, row_width, heading_height),
                 });
@@ -1327,15 +1348,16 @@ fn push_row(
         width
     };
     let count = row.len() as f32;
-    let gap = if row
+    let appearance_choice = row
         .first()
         .and_then(|control| control.widget_appearance_group())
-        .is_some()
-    {
-        4. * unit
+        .is_some();
+    let gap = if appearance_choice { 4. } else { 7. } * unit;
+    let height = if appearance_choice {
+        BUTTON_HEIGHT
     } else {
-        7. * unit
-    };
+        ROW_CONTROL_SLOT
+    } * unit;
     let available = width - (count - 1.) * gap;
     let launch_width = 132. * unit;
     let (fixed_control, fixed_width) = if row.contains(&ForwardOutput) && row.contains(&Cancel) {
@@ -1370,7 +1392,7 @@ fn push_row(
         } else {
             (available - fixed_width) * weights(control) / total
         };
-        controls.push((control, Rect::new(left, y, part, ROW_CONTROL_SLOT * unit)));
+        controls.push((control, Rect::new(left, y, part, height)));
         left += part + gap;
     }
 }

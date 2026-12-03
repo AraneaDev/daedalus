@@ -965,6 +965,21 @@ impl TextRenderer {
                 labeled_actions.push((label, r, icon, color));
                 continue;
             }
+            if c.widget_appearance_group().is_some() {
+                let font = super::MODAL_BUTTON_FONT_SIZE_LOGICAL * scale / dpi;
+                self.push_modal_button(ChromeLineSpec {
+                    text: &label,
+                    left: r.x,
+                    top: r.y,
+                    max_w: (r.width - 8. * scale).max(0.),
+                    bounds: r,
+                    font_size_logical: font,
+                    line_height_logical: 1.4 * font,
+                    color,
+                    bold: false,
+                });
+                continue;
+            }
             line(
                 self,
                 &label,

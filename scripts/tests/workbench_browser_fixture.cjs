@@ -5662,6 +5662,43 @@ test("widget Elements can add by type and jump to the same draft after reorderin
   assert.equal(definition.display.elements[3].action, definition.actions[0].id);
 });
 
+test("widget Appearance keeps the common control face and stacks compact fields", async (t) => {
+  const { page } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme: "dark" }),
+    { ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.setViewportSize({ width: 900, height: 720 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "New widget", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "New widget" });
+  await editor.getByRole("button", { name: "Appearance", exact: true }).click();
+  const footer = editor.locator("#widget-editor-footer");
+  const icon = editor.getByRole("textbox", { name: "Icon", exact: true });
+  const widthField = editor.getByRole("spinbutton", { name: "Width (px)" });
+  const choices = editor.getByRole("radio");
+  const faceHeights = () => choices.evaluateAll((inputs) =>
+    inputs.map((input) => input.nextElementSibling.getBoundingClientRect().height));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  for (const [width, height, size] of [[320, 640, "compact"], [900, 720, "wide"]]) {
+    await page.setViewportSize({ width, height });
+    if (capture) {
+      await page.mouse.move(0, 0);
+      await page.screenshot({ path: join(capture, `browser-appearance-${size}.png`) });
+    }
+    assert.deepEqual(await faceHeights(), Array(12).fill(29));
+    const [iconBounds, widthBounds] = await Promise.all([icon.boundingBox(), widthField.boundingBox()]);
+    if (size === "compact") assert(iconBounds.y + iconBounds.height < widthBounds.y);
+    else assert.equal(iconBounds.y, widthBounds.y);
+    assert(widthBounds.y + widthBounds.height <= (await footer.boundingBox()).y);
+  }
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  await page.setViewportSize({ width: 320, height: 640 });
+  assert.deepEqual(await faceHeights(), Array(12).fill(29));
+  assert(await choices.evaluateAll((inputs) =>
+    inputs.every((input) => input.getBoundingClientRect().height >= 44)));
+});
+
 test("widget Definition edits common sources and Appearance previews locally", async (t) => {
   const { page, calls } = await start(t, userWorkspace, (_, state) => {
     state.settings.document.widgets = [{
