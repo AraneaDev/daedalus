@@ -1048,11 +1048,11 @@ function openBoardOperation(view, title, label, action, build, submit, success, 
   heading.textContent = title;
   const confirm = byId("board-operation-submit");
   confirm.textContent = label;
-  const [headingIcon, confirmIcon] = action === "agent.join" && (behavior.goalDraft || behavior.registration)
-    ? ["add", "add"] : boardOperationIcons[action] ?? [];
+  const addAction = isGoalDraft || (action === "agent.join" && (behavior.goalDraft || behavior.registration));
+  const [headingIcon, confirmIcon] = addAction ? ["add", "add"] : boardOperationIcons[action] ?? [];
   setBoardOperationIcon(heading, headingIcon);
   setBoardOperationIcon(confirm, confirmIcon);
-  setBoardOperationIcon(back, headingIcon && (behavior.registration ? "close" : "chevron-left"));
+  setBoardOperationIcon(back, behavior.registration ? "close" : "chevron-left");
   confirm.disabled = false;
   confirm.dataset.agentAction = action;
   byId("board-operation-status").textContent = "";

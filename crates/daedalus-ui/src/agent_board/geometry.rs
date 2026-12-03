@@ -1122,7 +1122,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                 let scroll =
                     layout_inspector(panel, header, rows, content, row_height, scale, &mut push);
                 if let Some((submit, footer)) = footer {
-                    let span = (112. * scale).min(footer.width);
+                    let span = ((112. + BOARD_ITEM_GAP) * scale).min(footer.width);
                     push(
                         submit,
                         footer.y,

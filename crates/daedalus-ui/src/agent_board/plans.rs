@@ -900,7 +900,12 @@ impl List {
     }
 
     fn finish(self, title: &str, back: Option<Action>) -> (Vec<Cell>, Rows) {
-        let mut header = vec![label(title, Appearance::Title)];
+        let appearance = if back == Some(Action::CancelEdit) {
+            Appearance::EditorTitle
+        } else {
+            Appearance::Title
+        };
+        let mut header = vec![label(title, appearance)];
         if let Some(action) = back {
             header.push(button("Back", action));
         }

@@ -2720,8 +2720,8 @@ body:has(#agent-board:not([hidden])) > .layout > main {
 }
 #board-detail-content button:last-child:nth-child(odd) { grid-column: 1 / -1; }
 #board-detail-content button[data-agent-action="agent.approve"] { text-align: start; }
-#agent-board #board-operation-heading.dialog-icon { font-size: 16px; }
-#agent-board .board-operation-footer .dialog-icon { justify-content: center; }
+#agent-board #board-operation-heading { font-size: 16px; }
+#agent-board :is(.board-operation-footer, #board-operation-header) button.dialog-icon { justify-content: center; }
 #board-operation { padding-block-start: 4px; }
 #board-operation-form .board-operation-footer {
   position: sticky; inset-block-end: 0; z-index: 1;
@@ -2758,13 +2758,12 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   display: grid; grid-template-columns: minmax(0, 1fr) min(88px, 50%);
   gap: 4px; align-items: center; padding-block-end: 4px;
 }
-#agent-board #board-operation[data-goal-draft] #board-operation-heading { font-size: 16px; }
 #board-operation[data-goal-draft] fieldset {
   margin: 0; border: 0; padding: 0; min-inline-size: 0;
 }
 #board-operation[data-goal-draft] legend { padding: 0 0 4px; }
 #board-operation[data-goal-draft] #plan-goal { min-block-size: var(--field-min-height); }
-#board-operation[data-goal-draft] #board-operation-submit { min-inline-size: 112px; }
+#board-operation[data-goal-draft] #board-operation-submit { min-inline-size: 112px; padding-inline: var(--space-1); }
 @media (max-width: 859px) {
   :is(html, main):has(#board-operation[data-goal-draft]:not([hidden])) {
     scroll-padding-block-start: 48px;

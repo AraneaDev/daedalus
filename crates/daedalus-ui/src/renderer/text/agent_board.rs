@@ -59,7 +59,7 @@ fn editor_icons(kind: &EditorKind) -> Option<(WorkbenchIcon, WorkbenchIcon)> {
     match kind {
         EditorKind::Dispatch | EditorKind::Message => Some((Forward, Forward)),
         EditorKind::Finish { .. } => Some((Output, Save)),
-        EditorKind::Join(_) => Some((Add, Add)),
+        EditorKind::Join(_) | EditorKind::NewGoal => Some((Add, Add)),
         EditorKind::Reconnect(_) | EditorKind::Rebind { .. } => Some((Refresh, Refresh)),
         _ => None,
     }
@@ -183,6 +183,12 @@ impl TextRenderer {
                 item.action,
                 Some(Action::Edit(EditorKind::Dispatch) | Action::Plan(PlanAction::NewGoal))
             );
+        let goal_submit = matches!(item.action, Some(Action::Submit))
+            && state
+                .agent_board
+                .editor
+                .as_ref()
+                .is_some_and(|editor| editor.kind == EditorKind::NewGoal);
         let participant_action = state.agent_board.tab == Tab::Participants
             && state.agent_board.editor.is_none()
             && (matches!(item.appearance, Appearance::DisabledRemove(_))
@@ -203,6 +209,7 @@ impl TextRenderer {
             1.
         } else if is_navigation
             || compact_header_action
+            || goal_submit
             || participant_action
             || matches!(
                 item.action,
@@ -291,14 +298,6 @@ impl TextRenderer {
                 Some(Action::SetOutcome(Outcome::Completed)) => Some((WorkbenchIcon::Check, true)),
                 Some(Action::SetOutcome(Outcome::Blocked)) => Some((WorkbenchIcon::Warning, true)),
                 Some(Action::Submit) => Some((submit, true)),
-                Some(Action::CancelEdit) => {
-                    let icon = if item.label == "Cancel" {
-                        WorkbenchIcon::Close
-                    } else {
-                        WorkbenchIcon::ChevronLeft
-                    };
-                    Some((icon, true))
-                }
                 _ => None,
             };
             if let Some((icon, centered)) = decoration {
@@ -320,6 +319,14 @@ impl TextRenderer {
             return;
         }
         match item.action {
+            Some(Action::CancelEdit) => {
+                let icon = if item.label == "Cancel" {
+                    WorkbenchIcon::Close
+                } else {
+                    WorkbenchIcon::ChevronLeft
+                };
+                self.board_editor_label(spec, icon, true);
+            }
             Some(Action::Tab(tab)) => self.board_icon_label(spec, tab, theme, compact_navigation),
             Some(Action::ParticipantTasks(_)) => {
                 self.board_icon_label(spec, Tab::Tasks, theme, false)
@@ -1074,6 +1081,62 @@ mod tests {
             ]
         );
         assert_eq!(renderer.chrome_items.len(), 3);
+    }
+
+    #[test]
+    fn new_goal_keeps_the_create_caption_beside_its_icon() {
+        let (device, queue) = wgpu::Device::noop(&Default::default());
+        let mut renderer = TextRenderer::new(
+            &device,
+            &queue,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            480,
+            960,
+            1.5,
+            14.,
+            None,
+        );
+        let mut state = AppState::new();
+        state.agent_board.editor = Some(Editor::new(
+            EditorKind::NewGoal,
+            &daedalus_proto::agent_bus::Board::default(),
+        ));
+        for (caption, action, appearance) in [
+            ("New goal", None, Appearance::EditorTitle),
+            ("Back", Some(Action::CancelEdit), Appearance::Button),
+            ("Create goal", Some(Action::Submit), Appearance::Primary),
+        ] {
+            renderer.board_label(
+                &Item {
+                    clip: None,
+                    rect: Rect::new(0., 0., 112. * 1.5, 29. * 1.5),
+                    label: caption.into(),
+                    description: None,
+                    appearance,
+                    action,
+                },
+                &state,
+                &Theme::dark(),
+                480.,
+            );
+        }
+        assert_eq!(renderer.chrome_items.len(), 3);
+        assert_eq!(
+            renderer.chrome_items[2].buffer.lines[0].text(),
+            "Create goal"
+        );
+        assert_eq!(
+            renderer
+                .toolbar_glyphs
+                .iter()
+                .map(|glyph| glyph.id)
+                .collect::<Vec<_>>(),
+            [
+                WorkbenchIcon::Add as u16,
+                WorkbenchIcon::ChevronLeft as u16,
+                WorkbenchIcon::Add as u16
+            ]
+        );
     }
 
     #[test]

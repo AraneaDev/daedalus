@@ -11591,9 +11591,16 @@ test("Agent Board goal drafts show the selection while editing in place", async 
   const draft = board.getByRole("region", { name: "New goal", exact: true });
   await draft.getByRole("checkbox", { name: "reviewer", exact: true }).check();
   const goal = draft.getByLabel("Goal", { exact: true });
-  const back = await draft.getByRole("button", { name: "Back", exact: true }).boundingBox();
-  const heading = await draft.getByRole("heading", { name: "New goal", exact: true }).boundingBox();
-  const create = await draft.getByRole("button", { name: "Create goal", exact: true }).boundingBox();
+  const backButton = draft.getByRole("button", { name: "Back", exact: true });
+  const title = draft.getByRole("heading", { name: "New goal", exact: true });
+  const createButton = draft.getByRole("button", { name: "Create goal", exact: true });
+  for (const [control, icon] of [[backButton, "chevron-left"], [title, "add"], [createButton, "add"]]) {
+    assert(await control.evaluate((node, id) =>
+      getComputedStyle(node, "::before").maskImage.includes(`/workbench-icons/${id}.svg`), icon));
+  }
+  const [back, heading, create] = await Promise.all([
+    backButton.boundingBox(), title.boundingBox(), createButton.boundingBox(),
+  ]);
   assert(Math.abs(back.y - heading.y) < 14, "Back should stay beside the draft heading");
   assert(create.y + create.height >= 576, "Create goal should sit at the bottom of the draft");
   const goalLabel = await draft.locator('label[for="plan-goal"]').boundingBox();
