@@ -83,11 +83,13 @@ function writeBrowserPreference(key, value) {
   storageSet(localStorage, "daedalus.browser." + key, value);
 }
 function syncBrowserPreferences() {
-  const size = Math.max(11, Math.min(22, Number(readBrowserPreference("terminal-font", "13")) || 13));
+  const font = byId("preference-font");
+  const storedFont = readBrowserPreference("terminal-font", font.defaultValue);
+  font.value = storedFont.trim() && Number.isFinite(Number(storedFont)) ? storedFont : font.defaultValue;
+  const size = font.valueAsNumber;
   const theme = storageGet(localStorage, "daedalus.theme") || "system";
   setValue("preference-theme", theme);
   setValue("preference-agent", readBrowserPreference("default-agent", "shell"));
-  setValue("preference-font", size);
   byId("preference-font-value").textContent = size + " px";
   document.documentElement.style.setProperty("--terminal-font-size", size + "px");
   byId("preference-details").checked = readBrowserPreference("open-details", "false") === "true";

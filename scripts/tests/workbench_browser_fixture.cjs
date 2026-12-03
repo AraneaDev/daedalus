@@ -2789,6 +2789,28 @@ test("the close shortcut confirms the selected terminal without forwarding Ctrl+
   assert(!calls.some(({ request }) => request.action === "terminal.close"));
 });
 
+test("terminal tabs leave modified arrow navigation to the browser", async (t) => {
+  const { page } = await start(t);
+  const agent = page.getByTestId("terminal-" + fixture.pane);
+  const runner = page.getByTestId("terminal-" + secondPane);
+  await agent.waitFor();
+  await agent.focus();
+  const focusIsOn = (tab) => tab.evaluate((node) => node === document.activeElement);
+  const dispatch = (tab, properties) => tab.evaluate((node, properties) => node.dispatchEvent(
+    new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...properties }),
+  ), properties);
+  assert(await dispatch(agent, { key: "ArrowLeft", altKey: true }));
+  assert(await dispatch(agent, { key: "ArrowRight", isComposing: true }));
+  assert.equal(await agent.getAttribute("aria-current"), "true");
+  assert(await focusIsOn(agent));
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await runner.getAttribute("aria-current"), "true");
+  assert(await focusIsOn(runner));
+  assert(await dispatch(runner, { key: "ArrowRight", ctrlKey: true }));
+  assert.equal(await runner.getAttribute("aria-current"), "true");
+  assert(await focusIsOn(runner));
+});
+
 test("Find remembers Match case per workspace across workspace changes and reload", async (t) => {
   const workspaceId = "77777777-7777-4777-8777-777777777777";
   const paneId = "abcdef00-0000-4000-8000-000000000001";
@@ -3638,7 +3660,7 @@ for (const role of ["agent", "service", "runner"]) {
         await check();
       }
     }
-    await page.evaluate(() => document.documentElement.style.setProperty("--terminal-font-size", "22px"));
+    await page.evaluate(() => document.documentElement.style.setProperty("--terminal-font-size", "32px"));
     await check();
     await query.press("Escape");
     await query.waitFor({ state: "hidden" });
@@ -5961,14 +5983,19 @@ test("Preferences keeps labels and controls aligned at phone and desktop widths"
   }
   await theme.selectOption("light");
   await agent.selectOption("claude");
+  assert.equal(await font.inputValue(), "14");
+  await font.press("Home");
+  assert.equal(await font.inputValue(), "8");
   await font.press("End");
-  assert.equal(await settings.locator("#preference-font-value").textContent(), "22 px");
+  assert.equal(await settings.locator("#preference-font-value").textContent(), "32 px");
+  await font.press("ArrowLeft");
+  assert.equal(await settings.locator("#preference-font-value").textContent(), "31.5 px");
   await page.reload();
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   await settings.getByRole("button", { name: "Preferences", exact: true }).click();
   assert.equal(await theme.inputValue(), "light");
   assert.equal(await agent.inputValue(), "claude");
-  assert.equal(await font.inputValue(), "22");
+  assert.equal(await font.inputValue(), "31.5");
 });
 
 test("Workspace settings stack labels on phones and align fields at wider widths", async (t) => {
@@ -9072,6 +9099,42 @@ test("Launch presets retry only the failed preset on a phone", async (t) => {
   assert.deepEqual(writes[1].expected.assignments, assignments);
 });
 
+test("short Launch presets keep the draft and conflict recovery tappable", async (t) => {
+  const assignments = [{ id: "agent", name: "Review", role: "agent", argv: ["cat"] }];
+  const { page, state } = await start(t, { ...userWorkspace, setup: assignments }, (_, state) => {
+    state.settings.document.assignments = assignments;
+  }, { hasTouch: true });
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  await page.route("**/api/v2/actions/setup.save_and_launch", async (route) => {
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await page.setViewportSize({ width: 320, height: 262 });
+  await page.getByRole("heading", { name: userWorkspace.name, exact: true }).waitFor();
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).tap();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Launch presets", exact: true }).tap();
+  const name = settings.getByRole("textbox", { name: "Assignment name", exact: true });
+  const save = settings.getByRole("button", { name: "Save shared settings", exact: true });
+  const recovery = settings.getByRole("button", { name: "Load current settings", exact: true });
+  await name.fill("Updated Review");
+  await save.tap();
+  await poll(() => state.launches === 1);
+  assert.equal(await save.evaluate((node) => getComputedStyle(node.closest("footer")).position), "sticky");
+  release();
+  await recovery.waitFor();
+  await page.waitForFunction(() => document.activeElement === document.getElementById("load-settings-current"));
+  assert.equal(await name.inputValue(), "Updated Review");
+  await name.tap();
+  assert(await name.evaluate((node) => node === document.activeElement));
+  await recovery.tap();
+  assert.equal(await name.inputValue(), "Review");
+  assert(await save.isEnabled());
+});
+
 test("Launch presets keep a newer selection when a partial launch finishes", async (t) => {
   const assignments = [
     { id: "agent", name: "Review", role: "agent", argv: ["cat"] },
@@ -10140,7 +10203,7 @@ test("split layout and font preference survive a reload and passive panes stay p
   await settings.getByText("Shared settings saved.").waitFor();
   await settings.getByRole("button", { name: "Preferences", exact: true }).click();
   await settings.getByRole("slider", { name: "Terminal font size" }).press("End");
-  assert.equal(await settings.getByRole("slider", { name: "Terminal font size" }).inputValue(), "22");
+  assert.equal(await settings.getByRole("slider", { name: "Terminal font size" }).inputValue(), "32");
   await settings.getByRole("button", { name: "Close", exact: true }).click();
   const divider = page.getByRole("separator", { name: "Terminal column width" });
   await divider.press("ArrowRight");
@@ -10185,7 +10248,7 @@ test("split layout and font preference survive a reload and passive panes stay p
   await page.reload();
   await divider.waitFor();
   assert.equal(await divider.getAttribute("aria-valuenow"), "57.5");
-  assert.equal(await page.locator("#terminal-viewport").evaluate((node) => getComputedStyle(node).fontSize), "22px");
+  assert.equal(await page.locator("#terminal-viewport").evaluate((node) => getComputedStyle(node).fontSize), "32px");
   await page.setViewportSize({ width: 320, height: 720 });
   await divider.waitFor({ state: "hidden" });
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

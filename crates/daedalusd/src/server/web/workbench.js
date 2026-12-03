@@ -793,6 +793,8 @@ function revealTerminalTab() {
 new ResizeObserver(revealTerminalTab).observe(byId("terminals"));
 
 function cycleNavigation(event, id, active, select) {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+      event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   const parent = byId(id);
   const keys = id === "workspaces" ? ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"] : ["ArrowLeft", "ArrowRight"];
   if (!keys.includes(event.key) || !parent.contains(event.target)) return;

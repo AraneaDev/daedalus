@@ -1180,8 +1180,13 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
   #settings-actions:not([hidden]) { gap: var(--space-1); }
 }
 @media (max-width: 743px) and (max-height: 319px) {
-  #settings:has(#settings-actions:not([hidden]) > #settings-save-launch[hidden]) { scroll-padding-block-end: 0; }
-  #settings-actions:not([hidden]):has(> #settings-save-launch[hidden]) { position: static; padding-block-end: var(--space-2); }
+  #settings:has(
+    #settings-actions:not([hidden]) > #settings-save-launch[hidden],
+    #settings-actions:not([hidden]) > #settings-notice > #load-settings-current:not([hidden])
+  ) { scroll-padding-block-end: 0; }
+  #settings-actions:not([hidden]):has(
+    > #settings-save-launch[hidden], > #settings-notice > #load-settings-current:not([hidden])
+  ) { position: static; padding-block-end: var(--space-2); }
 }
 @media (min-width: 744px) {
   #diagnostics-footer { grid-area: 4 / 2; padding-top: var(--space-2); border-top: 1px solid var(--line); }
@@ -2378,7 +2383,7 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 .split-pane-status { flex: none; padding-inline-end: 5px; color: var(--muted); font-size: .82rem; }
 .split-pane header button:hover:not(:disabled) { background: var(--chrome-highlight); color: var(--text); }
 .split-pane pre { flex: 1; min-height: 0; margin: 0; padding: var(--space-2); overflow: auto; background: var(--well); color: var(--terminal-text); font-family: var(--mono); line-height: 1.35; }
-.terminal-viewport, .split-pane pre, #terminal-measure { font-size: var(--terminal-font-size, 13px); }
+.terminal-viewport, .split-pane pre, #terminal-measure { font-size: var(--terminal-font-size, 14px); }
 #board-approval, #journal-list, #board-timeline-list { overflow-wrap: anywhere; }
 #workspace-journal { max-width: min(700px, calc(100vw - 24px)); }
 #workspace-journal[open] { display: flex; flex-direction: column; overflow: hidden; }
