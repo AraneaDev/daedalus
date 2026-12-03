@@ -1691,6 +1691,48 @@ mod tests {
     use daedalus_proto::PaneRole;
 
     #[test]
+    fn widget_editor_reserves_footer_space_only_for_feedback() {
+        use daedalus_proto::workbench::{WorkbenchState, WorkspaceDocument};
+
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(Vec::new());
+        dialog.custom_supported = true;
+        dialog.widget_workspace = Some(WorkspaceId::new());
+        dialog.custom.accept_snapshot(WorkbenchState {
+            revision: 1,
+            document: WorkspaceDocument::new("Project".into()),
+            repo_baseline: None,
+        });
+        dialog.open_custom_page();
+        dialog.activate(CustomNew);
+        let modal = dialog.modal_rect(320., 640., 1.);
+        let idle = dialog.layout(modal, 1.);
+        assert_eq!(idle.hint.height, 0.);
+        assert!((modal.bottom() - idle.hint.y - 52. * idle.unit).abs() < 0.001);
+        let action = |layout: &SettingsLayout, control| {
+            layout
+                .controls
+                .iter()
+                .find(|(kind, _)| *kind == control)
+                .unwrap()
+                .1
+        };
+        assert!(action(&idle, CustomPreview).y > idle.hint.y);
+
+        dialog.error = Some("Preview failed.".into());
+        let feedback = dialog.layout(modal, 1.);
+        assert_eq!(feedback.unit, idle.unit);
+        assert!(idle.hint.y - feedback.hint.y >= 30. * feedback.unit);
+        assert!(feedback.hint.height > 0.);
+        assert!(feedback.hint.bottom() <= action(&feedback, CustomPreview).y);
+        for control in [CustomBack, CustomPreview, CustomSave] {
+            assert_eq!(action(&feedback, control), action(&idle, control));
+        }
+        dialog.error = None;
+        assert_eq!(dialog.layout(modal, 1.).hint, idle.hint);
+    }
+
+    #[test]
     fn widget_editor_uses_its_own_section_rail_and_keeps_draft_when_switching() {
         use daedalus_proto::workbench::{WorkbenchState, WorkspaceDocument};
 

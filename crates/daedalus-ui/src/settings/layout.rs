@@ -24,6 +24,7 @@ const FIELD_CAPTION_HEIGHT: f32 = 20.;
 const PANE_WIDGET_HEADING_HEIGHT: f32 = 24.;
 const APPEARANCE_CHOICE_HEADING_HEIGHT: f32 = 18.;
 const FOOTER: f32 = 83.;
+const WIDGET_EDITOR_IDLE_FOOTER: f32 = 52.;
 const PREVIEW: f32 = 50.;
 const DEFINITION_EDITOR_HEIGHT: f32 = 280.;
 const OUTPUT_HEADER: f32 = 44.;
@@ -335,6 +336,12 @@ impl SettingsDialog {
             (None, actions.as_slice())
         };
         let recovery_height = if recovery.is_some() { ROW } else { 0. };
+        let show_footer_hint = !widget_editor || recovery.is_some() || !self.hint().is_empty();
+        let footer_height = if show_footer_hint {
+            FOOTER
+        } else {
+            WIDGET_EDITOR_IDLE_FOOTER
+        };
         let picker = self.picker_trigger();
         let show_first_picker_option = (self.is_preferences_page() && picker.is_some())
             || matches!(
@@ -357,7 +364,7 @@ impl SettingsDialog {
             + recovery_height
             + row_height
             + if show_first_picker_option { ROW } else { 0. };
-        // Keep navigation and actions stable in short, narrow windows as pages change.
+        // Keep navigation and actions stable when a footer message appears or pages change.
         // Taller compact windows can use the normal control size.
         let width_scale = (modal.width / 320.).max(
             (modal.height / FULL_SCALE_COMPACT_HEIGHT).min(modal.width / MIN_FULL_SCALE_WIDTH),
@@ -389,7 +396,7 @@ impl SettingsDialog {
         let preview = show_appearance_preview
             .then(|| Rect::new(content_left, content_top, width, 40. * unit));
         let top = content_top + preview.map_or(0., |_| PREVIEW * unit);
-        let footer_top = modal.bottom() - (FOOTER + recovery_height) * unit;
+        let footer_top = modal.bottom() - (footer_height + recovery_height) * unit;
 
         let split_preset_shortcuts = self.is_assignments_page() && width / unit < 428.;
         let stack_pane_widgets = self.is_pane_widgets_page() && width / unit < 420.;
@@ -907,7 +914,12 @@ impl SettingsDialog {
                     section.y - title.bottom(),
                 )
             }),
-            hint: Rect::new(content_left, footer_top, width, 29. * unit),
+            hint: Rect::new(
+                content_left,
+                footer_top,
+                width,
+                if show_footer_hint { 29. * unit } else { 0. },
+            ),
             rail,
             preview: preview.map(|mut preview| {
                 if max_first_row > 0 {

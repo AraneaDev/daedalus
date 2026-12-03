@@ -658,6 +658,8 @@ fn widget_conflict_recovery_loads_the_latest_definition_or_keeps_a_deleted_draft
                 .unwrap()
                 .1
         };
+        assert!(layout.hint.height > 0.);
+        assert!(layout.hint.bottom() <= rect(recovery).y);
         assert!(rect(recovery).bottom() < rect(Control::CustomSave).y);
         assert!(!settings.enabled(Control::CustomSave));
         activate(&mut w, recovery);

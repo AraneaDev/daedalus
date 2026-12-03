@@ -255,7 +255,7 @@ impl OverlayQuads<'_> {
                 0.,
             ));
         }
-        if layout.hint.height > 0. {
+        if layout.hint.height > 0. || state.settings.widget_editor_page().is_some() {
             quads.push(QuadInstance::new(
                 Rect::new(layout.hint.x, layout.hint.y, layout.hint.width, border_w),
                 theme.border_unfocused,
