@@ -609,8 +609,9 @@ xdotool mousemove --window "$window" 282 410 click 5
 capture agent-board-inspector-partial 564x720+0+0
 xdotool windowsize --sync "$window" 562 720
 # X11 can report the new window size before the resized inspector is ready for End.
-settings_control "Back" focus
+settings_control "Refresh board" focus
 settings_control "Approve" end
+settings_control "Refresh board" focused
 settings_control "Back"
 capture agent-board-inspector-back 562x720+0+0
 settings_control "Back" activate

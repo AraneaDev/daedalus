@@ -1244,28 +1244,9 @@ impl DaedalusApp {
                 direction
                 @ (NamedKey::PageUp | NamedKey::PageDown | NamedKey::Home | NamedKey::End),
             ) = key
+            && self.scroll_agent_board_by_key(board, &current, *direction)
         {
-            let inspector = board.inspector_scroll.as_ref().filter(|scroll| {
-                matches!(
-                    current,
-                    Action::CloseDetails | Action::CancelEdit | Action::Submit
-                ) || scroll.actions.contains(&current)
-            });
-            let (region, scroll) = if let Some(scroll) = inspector {
-                (BoardScrollRegion::Inspector, Some(scroll))
-            } else {
-                (BoardScrollRegion::List, board.list_scroll.as_ref())
-            };
-            if let Some(scroll) = scroll {
-                let next = match direction {
-                    NamedKey::Home => 0.,
-                    NamedKey::End => scroll.max_offset,
-                    NamedKey::PageUp => scroll.offset - scroll.page_step(),
-                    _ => scroll.offset + scroll.page_step(),
-                };
-                self.scroll_agent_board(region, scroll, next);
-                return true;
-            }
+            return true;
         }
         if let Action::Field(field, session) = current
             && let Some(editor) = self
@@ -1569,6 +1550,39 @@ impl DaedalusApp {
         }
         let anchor = board.list_scroll.as_ref().map(|scroll| scroll.offset);
         self.focus_agent_board_with_anchor(choices[next].clone(), anchor);
+    }
+
+    pub(super) fn scroll_agent_board_by_key(
+        &mut self,
+        board: &BoardLayout,
+        current: &Action,
+        direction: NamedKey,
+    ) -> bool {
+        let inspector = board.inspector_scroll.as_ref().filter(|scroll| {
+            board.list_scroll.is_none()
+                || matches!(
+                    current,
+                    Action::CloseDetails | Action::CancelEdit | Action::Submit
+                )
+                || scroll.actions.contains(current)
+        });
+        let (region, scroll) = if let Some(scroll) = inspector {
+            (BoardScrollRegion::Inspector, Some(scroll))
+        } else {
+            (BoardScrollRegion::List, board.list_scroll.as_ref())
+        };
+        let Some(scroll) = scroll else {
+            return false;
+        };
+        let next = match direction {
+            NamedKey::Home => 0.,
+            NamedKey::End => scroll.max_offset,
+            NamedKey::PageUp => scroll.offset - scroll.page_step(),
+            NamedKey::PageDown => scroll.offset + scroll.page_step(),
+            _ => return false,
+        };
+        self.scroll_agent_board(region, scroll, next);
+        true
     }
 
     pub(super) fn scroll_agent_board(

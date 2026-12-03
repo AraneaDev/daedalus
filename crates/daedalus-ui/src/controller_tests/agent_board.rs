@@ -3386,7 +3386,7 @@ fn compact_task_inspector_keeps_board_controls_and_can_switch_sections() {
 
 #[test]
 fn task_inspector_scrolls_long_briefs_and_keeps_back_visible() {
-    use daedalus_ui::agent_board::Appearance;
+    use daedalus_ui::agent_board::{Appearance, Tab};
     use winit::event::MouseScrollDelta;
     let mut w = Workbench::new();
     let ws = workspace("Long task brief");
@@ -3462,6 +3462,18 @@ fn task_inspector_scrolls_long_briefs_and_keeps_back_visible() {
                     .any(|item| matches!(item.label.as_str(), "Previous" | "Next"))
             );
         }
+        let tab = Action::Tab(Tab::Tasks);
+        w.app.focus_agent_board(tab.clone());
+        assert_eq!(top.list_scroll.is_none(), width == 440);
+        assert!(w.app.scroll_agent_board_by_key(&top, &tab, NamedKey::End));
+        let end = w.app.layout_for(metrics).agent_board.unwrap();
+        assert_eq!(
+            end.inspector_scroll.as_ref().unwrap().offset,
+            if width == 440 { scroll.max_offset } else { 0. }
+        );
+        assert_eq!(w.app.state.agent_board.focused, Some(tab.clone()));
+        assert!(w.app.scroll_agent_board_by_key(&end, &tab, NamedKey::Home));
+        w.app.focus_agent_board(Action::CloseDetails);
         w.app.pointer.position = (scroll.viewport.x + 10., scroll.viewport.y + 10.);
         w.app.scroll_at(
             Some(metrics),

@@ -19,14 +19,14 @@ function button(label, run, action, icon) {
   return node;
 }
 
-function scrollViewportWithKey(viewport, key) {
+function scrollViewportWithKey(viewport, key, lineHeight = 24) {
   const maximum = viewport.scrollHeight - viewport.clientHeight;
   if (maximum <= 0) return false;
-  const page = Math.max(1, viewport.clientHeight - 24);
+  const page = Math.max(1, viewport.clientHeight - lineHeight);
   let top = viewport.scrollTop;
   switch (key) {
-    case "ArrowUp": top -= 24; break;
-    case "ArrowDown": top += 24; break;
+    case "ArrowUp": top -= lineHeight; break;
+    case "ArrowDown": top += lineHeight; break;
     case "PageUp": top -= page; break;
     case "PageDown": top += page; break;
     case "Home": top = 0; break;
@@ -3043,14 +3043,16 @@ on("show-failure", "click", () => {
 on("failure-agent", "change", renderFailureAvailability);
 for (const id of ["failure-dialog", "widget-result-dialog"]) {
   on(id, "keydown", (event) => {
-    if (!["Home", "End", "PageUp", "PageDown"].includes(event.key) || !event.target.matches("button") ||
-        event.altKey || event.ctrlKey || event.metaKey) return;
-    const body = event.currentTarget.querySelector(".tool-output-content");
-    if (body.clientHeight >= body.scrollHeight) return;
+    const { key, target } = event;
+    if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey ||
+        event.metaKey || event.shiftKey || !target.matches("button, #failure-heading") ||
+        !["ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(key)) return;
+    const dialog = event.currentTarget;
+    const body = dialog.querySelector(".tool-output-content");
+    const viewport = getComputedStyle(body).overflowY === "auto" ? body : dialog;
+    if (viewport.scrollHeight <= viewport.clientHeight) return;
     event.preventDefault();
-    if (event.key === "Home") body.scrollTop = 0;
-    else if (event.key === "End") body.scrollTop = body.scrollHeight;
-    else body.scrollTop += (event.key === "PageDown" ? 1 : -1) * body.clientHeight;
+    scrollViewportWithKey(viewport, key, 22);
   });
 }
 document.addEventListener("workbench:workspace", ({ detail }) => {
