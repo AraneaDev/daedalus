@@ -1634,8 +1634,7 @@ dialog fieldset > .checkbox, #workspace-close-form > .checkbox { display: flex; 
 }
 .workspace-action-picker[open] { display: flex; flex-direction: column; overflow: hidden; }
 .workspace-action-picker > header {
-  min-height: 32px; padding: 0 var(--dialog-inset);
-  border-bottom: 0; margin-bottom: 0; background: var(--panel); flex: none;
+  margin-bottom: 0; flex: none;
 }
 .workspace-action-picker > header h2 { font-weight: 400; }
 .workspace-picker-body { min-height: 0; overflow: auto; overscroll-behavior: contain; }
@@ -1643,8 +1642,7 @@ dialog fieldset > .checkbox, #workspace-close-form > .checkbox { display: flex; 
 #workspace-menu-content .button-list { margin: 0; }
 :root[data-theme="light"] .workspace-action-picker { --picker-selection: var(--tint); }
 .workspace-choice-hint {
-  flex: none; margin: 0 calc(-1 * var(--dialog-inset)) 3px; padding-inline: calc(var(--dialog-inset) + 3px);
-  border-block-end: 1px solid var(--line); color: var(--muted); font-size: 12px;
+  flex: none; margin: 0; color: var(--muted); font-size: 12px;
 }
 :is(#saved-runner-options, #workspace-choice-options) { margin: 0 -1px; }
 #workspace-menu-content { margin-inline: -1px; }

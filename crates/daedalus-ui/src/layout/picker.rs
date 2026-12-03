@@ -48,7 +48,11 @@ impl ChoicePickerLayout {
     }
 
     pub(crate) fn divider_height(&self) -> f32 {
-        (self.header - 1.) * self.unit
+        if self.has_query {
+            (self.header - 1.) * self.unit
+        } else {
+            self.title().height
+        }
     }
 }
 

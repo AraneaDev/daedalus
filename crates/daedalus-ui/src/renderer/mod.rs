@@ -1137,6 +1137,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn picker_header_divider_separates_the_heading_from_the_shortcut_hint() {
+        let (mut state, layout) = make_state_with_agent_row();
+        let theme = Theme::dark();
+        let (width, height) = (1000., 700.);
+        state.picker.toggle();
+        let picker = crate::layout::overlays::choice_picker_layout(
+            width,
+            height,
+            1.,
+            crate::state::AgentPreset::ALL.len(),
+            0,
+            false,
+        );
+        let (quads, overlay_start) =
+            collect_quads(&state, &layout, &theme, width, height, 1., (8., 19.));
+        assert!(quads[overlay_start as usize..].iter().any(|quad| {
+            quad.rect
+                == [
+                    picker.modal.x + 1.,
+                    picker.title().bottom(),
+                    picker.modal.width - 2.,
+                    1.,
+                ]
+                && quad.color == theme.border_unfocused.to_array()
+        }));
+    }
+
+    #[test]
     fn collect_quads_renders_worktree_modal_overlay_and_flat_sidebar_statuses() {
         use daedalus_proto::{ExternalStatus, PortMapping, PortSource};
 

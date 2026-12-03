@@ -12653,6 +12653,12 @@ test("Workspace actions and sessions keep order and target the exact saved setup
   const isFocused = (node) => node === document.activeElement;
   await launch.press("Enter");
   await open.waitFor();
+  assert(await menu.getByRole("heading").evaluate((heading) => {
+    const header = heading.parentElement;
+    const hint = header.nextElementSibling;
+    return getComputedStyle(header).borderBottomWidth === "1px" &&
+      getComputedStyle(hint).borderBottomWidth === "0px";
+  }), "The shortcut hint belongs below the title divider.");
   assert(await open.evaluate(isFocused));
   assert.deepEqual((await menu.locator("#workspace-menu-content").getByRole("button").allTextContents()).slice(0, 3),
     ["Launch or stop sessions", "Project actions", "Workspace settings"]);

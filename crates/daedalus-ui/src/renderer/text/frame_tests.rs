@@ -170,7 +170,8 @@ fn desktop_modal_titles_share_the_left_inset_and_center_of_the_header() {
             .find(|glyph| glyph.id == icon as u16)
             .expect("visible title icon");
         let expected_left = modal.x + 13. * unit;
-        let expected_middle = modal.y + header_height / 2.;
+        // The visible title band starts inside the outer border.
+        let expected_middle = modal.y + (header_height + 1.) / 2.;
         assert!(
             (glyph.left - expected_left).abs() <= 0.5,
             "{label} icon inset"
@@ -354,6 +355,10 @@ fn short_picker_titles_keep_the_standard_icon_gap_and_align_with_close() {
         assert!((glyph.top + glyph.height / 2. - center).abs() <= 0.5);
     }
     assert!((title.top + title.buffer.metrics().line_height / 2. - center).abs() <= 0.5);
+    assert_eq!(
+        title.top + title.buffer.metrics().line_height / 2.,
+        heading_icon.top.round() + heading_icon.height / 2.
+    );
     assert!(close.bottom() <= picker.query().y);
 }
 
@@ -470,7 +475,8 @@ fn compact_workspace_dialog_keeps_the_standard_title_inset_and_size() {
         assert_eq!(glyph.left, (header.x + border + 12. * dpi).round());
         assert_eq!(glyph.width, (14. * dpi).round());
         assert!((glyph.top + glyph.height / 2. - center).abs() <= 0.5);
-        assert!((title.top + metrics.line_height / 2. - center).abs() < 0.01);
+        let icon_center = glyph.top + glyph.height / 2.;
+        assert!((title.top + metrics.line_height / 2. - icon_center).abs() < 0.01);
         assert_eq!(metrics.font_size, 14. * dpi);
         assert_eq!(title.left, glyph.left + glyph.width + (7. * dpi).round());
     }

@@ -124,7 +124,7 @@ fn picker_hint<'a>(
     ChromeLineSpec {
         text,
         left: header.x,
-        top: layout.title().bottom(),
+        top: layout.title().bottom() + layout.unit,
         max_w: header.width.max(1.),
         bounds: layout.modal,
         font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL * font_scale,
@@ -170,9 +170,14 @@ impl TextRenderer {
         let height_scale = self
             .scale_factor
             .min(content.height / MODAL_TITLE_LINE_HEIGHT_LOGICAL);
-        let icon_size = (14. * self.scale_factor).min(content.height).round();
+        let icon_size = (14. * self.scale_factor)
+            .round()
+            .min(content.height.floor())
+            .min(content.width);
         let gap = (7. * self.scale_factor).round();
-        let icon_rect = Rect::new(content.x, content.y, icon_size, content.height);
+        // Glyphon snaps the icon to physical pixels. Center the text on that same row.
+        let icon_top = (content.y + (content.height - icon_size) / 2.).round();
+        let icon_rect = Rect::new(content.x, icon_top, icon_size, icon_size);
         let left = icon_rect.right() + gap;
         let max_w = (content.right() - trailing_width - left).max(0.);
         let scale = dialog_title_scale(height_scale, max_w);
@@ -181,7 +186,7 @@ impl TextRenderer {
         self.push_modal_line(ChromeLineSpec {
             text,
             left,
-            top: content.y + (content.height - line_height) / 2.,
+            top: icon_rect.y + (icon_rect.height - line_height) / 2.,
             max_w,
             bounds: content,
             font_size_logical: MODAL_TITLE_FONT_SIZE_LOGICAL * scale / self.scale_factor,
