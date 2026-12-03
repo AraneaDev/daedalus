@@ -15,9 +15,16 @@ daedalus-ctl worktree create feat/billing --dir .
 
 # Publish an external status badge via CLI
 daedalus-ctl status publish --source phrourion --dir . --level warn --label "3 dirty"
+```
 
-# Or pipe 1-line NDJSON directly to $XDG_RUNTIME_DIR/daedalus/events.sock
-printf '{"source":"cassandra","root_dir":"%s","level":"error","label":"retry 3/5"}\n' "$PWD" \
+On Unix, this example uses `jq` and `socat` to send one NDJSON line directly to the
+default events socket. It assumes `XDG_RUNTIME_DIR` is set and the daemon uses
+`$XDG_RUNTIME_DIR/daedalus/events.sock`. If the daemon uses a different socket path,
+substitute that path in the `socat` command.
+
+```bash
+jq -cn --arg root_dir "$PWD" \
+  '{source: "cassandra", root_dir: $root_dir, level: "error", label: "retry 3/5"}' \
   | socat - UNIX-CONNECT:"${XDG_RUNTIME_DIR}/daedalus/events.sock"
 ```
 
@@ -52,9 +59,11 @@ startup pending. Use `workspace.provision` to start pending roles in an existing
 or `setup.launch_reviewed` to retry assignments from a saved setup baseline. The v1 catalog
 is still available with `daedalus-ctl rpc list`, and plain v1 action objects remain accepted.
 
-Legacy `pane spawn` and `pane resize` allow tall or wide terminals with up to
-262,144 visible cells, as does `setup.launch_runner`. The other typed actions that
-set terminal dimensions accept 1–320 columns and 1–120 rows.
+Legacy `pane spawn`, legacy `pane resize`, `setup.launch_assignment`, and
+`setup.launch_runner` allow up to 262,144 visible cells. For these actions, a zero
+dimension becomes 1 before the cell limit is applied. A Windows daemon also rejects
+terminal dimensions above 32,767 columns or rows. The other typed actions that set
+terminal dimensions accept 1–320 columns and 1–120 rows.
 
 ## Loopback HTTP API
 

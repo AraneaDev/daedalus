@@ -87,8 +87,8 @@ mirrored networking mode. The distribution must be running. With `vmIdleTimeout=
 `.wslconfig` it stays up. Otherwise, open a WSL terminal first.
 
 In the setup screen, type the WSL path of your project, such as `/home/you/project`. Ctrl-click
-a web link to open it in your Windows browser. Select a project PNG path and press `Ctrl+Shift+I` to
-preview it in the Windows workbench.
+a web link to open it in your Windows browser. Ctrl-click a project PNG link in terminal
+output to preview it in the Windows workbench.
 
 ## A remote host over SSH
 

@@ -67,7 +67,7 @@ pub fn collect_descendant_pids(root_pid: u32) -> Vec<u32> {
     if root_pid == 0 {
         return Vec::new();
     }
-    let Ok(stats) = proc_stats() else {
+    let Ok(stats) = proc_stats(Path::new("/proc")) else {
         return Vec::new();
     };
     let edges: Vec<_> = stats
@@ -114,7 +114,7 @@ pub(crate) fn parse_proc_stat(stat: &str) -> Option<(char, i32)> {
 
 #[cfg(target_os = "linux")]
 pub(crate) fn pgid_has_non_zombie_proc(pgid: i32) -> bool {
-    let Ok(mut stats) = proc_stats() else {
+    let Ok(mut stats) = proc_stats(Path::new("/proc")) else {
         return true;
     };
     stats.any(|stat| {
@@ -124,8 +124,8 @@ pub(crate) fn pgid_has_non_zombie_proc(pgid: i32) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn proc_stats() -> std::io::Result<impl Iterator<Item = String>> {
-    Ok(std::fs::read_dir("/proc")?.flatten().filter_map(|entry| {
+fn proc_stats(proc_root: &Path) -> std::io::Result<impl Iterator<Item = String>> {
+    Ok(std::fs::read_dir(proc_root)?.flatten().filter_map(|entry| {
         let name = entry.file_name();
         if name.to_str()?.bytes().all(|b| b.is_ascii_digit()) {
             std::fs::read_to_string(entry.path().join("stat")).ok()
@@ -194,26 +194,31 @@ pub fn descendant_pids_including_roots(roots: &[u32]) -> HashSet<u32> {
     if roots.is_empty() {
         return HashSet::new();
     }
-    LinuxProcessTree::capture().descendants_including_roots(roots)
+    ProcessTree::capture(Path::new("/proc"))
+        .unwrap_or_default()
+        .descendants_including_roots(roots)
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) struct LinuxProcessTree {
+#[cfg(any(target_os = "linux", windows))]
+#[cfg_attr(target_os = "linux", derive(Default))]
+pub(crate) struct ProcessTree {
     children_by_ppid: HashMap<u32, Vec<u32>>,
 }
 
 #[cfg(target_os = "linux")]
-impl LinuxProcessTree {
-    pub(crate) fn capture() -> Self {
+impl ProcessTree {
+    pub(crate) fn capture(proc_root: &Path) -> std::io::Result<Self> {
         let mut children_by_ppid: HashMap<u32, Vec<u32>> = HashMap::new();
-        if let Ok(stats) = proc_stats() {
-            for (pid, ppid) in stats.filter_map(|stat| parse_proc_stat_pid_ppid(&stat)) {
-                children_by_ppid.entry(ppid).or_default().push(pid);
-            }
+        let stats = proc_stats(proc_root)?;
+        for (pid, ppid) in stats.filter_map(|stat| parse_proc_stat_pid_ppid(&stat)) {
+            children_by_ppid.entry(ppid).or_default().push(pid);
         }
-        Self { children_by_ppid }
+        Ok(Self { children_by_ppid })
     }
+}
 
+#[cfg(any(target_os = "linux", windows))]
+impl ProcessTree {
     pub(crate) fn descendants_including_roots(&self, roots: &[u32]) -> HashSet<u32> {
         let mut collected = HashSet::new();
         let mut queue = VecDeque::new();
@@ -303,51 +308,59 @@ pub fn descendant_pids_including_roots(roots: &[u32]) -> HashSet<u32> {
 
 #[cfg(windows)]
 pub fn descendant_pids_including_roots(roots: &[u32]) -> HashSet<u32> {
-    use std::mem::size_of;
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
-        TH32CS_SNAPPROCESS,
-    };
+    if roots.iter().all(|&pid| pid == 0) {
+        return HashSet::new();
+    }
+    ProcessTree::capture().map_or_else(
+        |_| roots.iter().copied().filter(|&pid| pid != 0).collect(),
+        |tree| tree.descendants_including_roots(roots),
+    )
+}
 
-    let mut seen: HashSet<_> = roots.iter().copied().filter(|&pid| pid != 0).collect();
-    if seen.is_empty() {
-        return seen;
-    }
-    // SAFETY: TH32CS_SNAPPROCESS requests a snapshot of the process list; the PID is ignored.
-    let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-    if raw == INVALID_HANDLE_VALUE {
-        return seen;
-    }
-    // SAFETY: the successful call transferred ownership of one snapshot handle.
-    let snapshot = unsafe { OwnedHandle::from_raw_handle(raw) };
-    let mut entry = PROCESSENTRY32W {
-        dwSize: size_of::<PROCESSENTRY32W>() as u32,
-        ..Default::default()
-    };
-    let mut children = HashMap::<u32, Vec<u32>>::new();
-    // SAFETY: entry has the required size and the snapshot stays open for the enumeration.
-    let mut found = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) };
-    while found != 0 {
-        if entry.th32ProcessID != 0 {
-            children
-                .entry(entry.th32ParentProcessID)
-                .or_default()
-                .push(entry.th32ProcessID);
+#[cfg(windows)]
+impl ProcessTree {
+    pub(crate) fn capture() -> Result<Self, u32> {
+        use std::mem::size_of;
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::Foundation::{
+            ERROR_NO_MORE_FILES, GetLastError, INVALID_HANDLE_VALUE,
+        };
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        };
+
+        // SAFETY: TH32CS_SNAPPROCESS requests a snapshot of the process list; the PID is ignored.
+        let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if raw == INVALID_HANDLE_VALUE {
+            // SAFETY: reads the current thread's error from CreateToolhelp32Snapshot.
+            return Err(unsafe { GetLastError() });
         }
-        // SAFETY: same snapshot and initialized destination as Process32FirstW.
-        found = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) };
-    }
-    let mut pending: Vec<_> = seen.iter().copied().collect();
-    while let Some(pid) = pending.pop() {
-        for child in children.remove(&pid).unwrap_or_default() {
-            if seen.insert(child) {
-                pending.push(child);
+        // SAFETY: the successful call transferred ownership of one snapshot handle.
+        let snapshot = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut children_by_ppid = HashMap::<u32, Vec<u32>>::new();
+        // SAFETY: entry has the required size and the snapshot stays open for enumeration.
+        let mut found = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) };
+        while found != 0 {
+            if entry.th32ProcessID != 0 {
+                children_by_ppid
+                    .entry(entry.th32ParentProcessID)
+                    .or_default()
+                    .push(entry.th32ProcessID);
             }
+            // SAFETY: same snapshot and initialized destination as Process32FirstW.
+            found = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) };
+        }
+        // SAFETY: reads the current thread's error from the last enumeration call.
+        match unsafe { GetLastError() } {
+            ERROR_NO_MORE_FILES => Ok(Self { children_by_ppid }),
+            code => Err(code),
         }
     }
-    seen
 }
 
 #[cfg(test)]

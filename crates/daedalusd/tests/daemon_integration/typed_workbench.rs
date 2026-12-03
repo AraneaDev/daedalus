@@ -1106,6 +1106,111 @@ impl TypedFixture {
     }
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn legacy_spawn_reports_a_windows_grid_limit_before_opening_a_pty() {
+    let mut daemon = TypedFixture::start().await;
+    let workspace_id = daemon.workspace().await;
+
+    let result = daemon
+        .wire(ClientMessage::SpawnPane {
+            workspace_id,
+            role: PaneRole::Service,
+            command: Some(vec!["daedalus-grid-test-missing-command.exe".into()]),
+            shell: None,
+            cols: 32768,
+            rows: 1,
+            env: Default::default(),
+        })
+        .await;
+    assert!(matches!(
+        result,
+        Err(ProtoError::InvalidRequest(message)) if message.contains("32767")
+    ));
+    assert!(daemon.state(workspace_id).await.panes.is_empty());
+    daemon.finish().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn saved_launch_grids_agree_in_json_preflight_and_framed_ipc() {
+    use daedalus_proto::{Assignment, ProjectSetupBaseline};
+
+    let mut daemon = TypedFixture::start().await;
+    let workspace_id = daemon.workspace().await;
+    let assignment = Assignment {
+        id: "checks".into(),
+        name: "Checks".into(),
+        role: PaneRole::Runner,
+        argv: shell("read -r line"),
+    };
+    let ActionValue::Setup(saved) = daemon
+        .action(Action::SaveAndLaunch {
+            workspace_id,
+            expected: ProjectSetupBaseline::default(),
+            assignments: vec![assignment.clone()],
+            launch: Vec::new(),
+            cols: 80,
+            rows: 24,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected saved setup");
+    };
+    assert!(saved.committed);
+
+    for runner in [false, true] {
+        for (cols, rows, expected_size) in [
+            (120, 400, Some((120, 400))),
+            (0, 0, Some((1, 1))),
+            (513, 512, None),
+        ] {
+            let expected = assignment.clone();
+            let request = if runner {
+                Action::LaunchRunner {
+                    workspace_id,
+                    expected,
+                    cols,
+                    rows,
+                }
+            } else {
+                Action::LaunchAssignment {
+                    workspace_id,
+                    expected,
+                    cols,
+                    rows,
+                }
+            };
+            let call = ActionCall {
+                request_id: Some(Uuid::new_v4()),
+                session_id: Some(daemon.session),
+                request,
+            };
+            let decoded = ActionCall::from_json(&serde_json::to_vec(&call).unwrap());
+            if let Some(size) = expected_size {
+                assert_eq!(decoded.unwrap(), call);
+                let ActionValue::Rpc(reply) = daemon.call(call).await.unwrap().result else {
+                    panic!("expected a saved-launch reply");
+                };
+                let pane = spawned(*reply);
+                assert_eq!((pane.cols, pane.rows), size);
+            } else {
+                assert!(decoded.is_err());
+                let cursor = daemon.events(None).await.cursor;
+                let pane_count = daemon.state(workspace_id).await.panes.len();
+                assert!(matches!(
+                    daemon.call(call).await,
+                    Err(ProtoError::InvalidRequest(message)) if message.contains("visible cells")
+                ));
+                assert_eq!(daemon.events(None).await.cursor, cursor);
+                assert_eq!(daemon.state(workspace_id).await.panes.len(), pane_count);
+            }
+        }
+    }
+    daemon.finish().await;
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn typed_setup_launches_named_saved_assignments_on_each_request() {

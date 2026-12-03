@@ -59,7 +59,7 @@ unsigned. The installation guide covers portable archives and checksum verificat
 ## Open a workspace
 
 1. Launch **Daedalus** and choose your project folder.
-2. Select **Review environment** to check the suggested agent, service, and test commands.
+2. Select **Review setup** to check the suggested agent, service, and test commands.
 3. Choose **Open workspace** to start the agent. Use **Run tests** when you are ready.
 
 To start with a shell, run this from your project directory.

@@ -1,0 +1,126 @@
+const byId = (id) => document.getElementById(id);
+
+const on = (id, type, listener) => byId(id).addEventListener(type, listener);
+
+const element = (tag, text) => {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  return node;
+};
+
+function button(label, run, action, icon) {
+  const node = element("button", label);
+  node.type = "button";
+  if (action) node.dataset.agentAction = action;
+  if (icon) {
+    node.classList.add("dialog-icon");
+    node.dataset.icon = icon;
+  }
+  node.addEventListener("click", run);
+  return node;
+}
+
+function scrollViewportWithKey(viewport, key, lineHeight = 24) {
+  const maximum = viewport.scrollHeight - viewport.clientHeight;
+  if (maximum <= 0) return false;
+  const page = Math.max(1, viewport.clientHeight - lineHeight);
+  let top = viewport.scrollTop;
+  switch (key) {
+    case "ArrowUp": top -= lineHeight; break;
+    case "ArrowDown": top += lineHeight; break;
+    case "PageUp": top -= page; break;
+    case "PageDown": top += page; break;
+    case "Home": top = 0; break;
+    case "End": top = maximum; break;
+    default: return false;
+  }
+  const next = Math.max(0, Math.min(top, maximum));
+  if (next === viewport.scrollTop) return false;
+  viewport.scrollTop = next;
+  return true;
+}
+
+function storageGet(storage, key) {
+  try { return storage.getItem(key); } catch { return null; }
+}
+
+function storageSet(storage, key, value) {
+  try { storage.setItem(key, value); } catch { /* Storage may be disabled. */ }
+}
+
+function labeledInput(parent, label, id, input) {
+  const node = element("label", label);
+  node.htmlFor = id;
+  input.id = id;
+  parent.append(node, input);
+  return [node, input];
+}
+
+function argumentLines(value) {
+  return value ? value.split("\n") : [];
+}
+
+const terminalRunnerLabels = new Map([["cargo-test", "Cargo Test"], ["cargo-check", "Cargo Check"]]);
+
+function valueOf(id) { return byId(id).value; }
+
+function setValue(id, value) { byId(id).value = value ?? ""; }
+
+function textInput(placeholder = "") {
+  const input = element("input");
+  input.type = "text";
+  input.placeholder = placeholder;
+  return input;
+}
+
+function selectOptions(options, value) {
+  const select = element("select");
+  for (const [key, label] of options) select.add(new Option(label, key));
+  if (value != null) select.value = value;
+  return select;
+}
+
+function labeledArea(parent, id, label, value = "", rows = 2) {
+  const area = element("textarea");
+  area.rows = rows;
+  area.value = value;
+  labeledInput(parent, label, id, area);
+  return area;
+}
+
+function stableList(parent, signature, render, selector = "button, input, select, a[href], summary", focusFallback = parent) {
+  if (parent.dataset.signature === signature) return;
+  const active = document.activeElement;
+  const focused = parent.contains(active) && active.matches(selector);
+  const key = (control) => JSON.stringify([
+    control.closest("[data-focus-group]")?.dataset.focusGroup,
+    control.dataset.agentAction,
+    control.dataset.focusKey ?? control.getAttribute("aria-label") ?? control.textContent,
+  ]);
+  const focusedKey = focused ? key(active) : null;
+  parent.dataset.signature = signature;
+  parent.replaceChildren(...render());
+  if (focusedKey) {
+    const replacement = [...parent.querySelectorAll(selector)]
+      .find((control) => !control.disabled && key(control) === focusedKey);
+    if (!replacement && focusFallback === parent && !parent.hasAttribute("tabindex")) parent.tabIndex = -1;
+    (replacement ?? focusFallback).focus({ preventScroll: true });
+  }
+}
+
+
+function downloadToml(text, name) {
+  const url = URL.createObjectURL(new Blob([text], { type: "application/toml" }));
+  const link = element("a");
+  link.href = url;
+  link.download = name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export {
+  argumentLines, button, byId, downloadToml, element, labeledArea, labeledInput, on, scrollViewportWithKey,
+  selectOptions, setValue, stableList, storageGet, storageSet, terminalRunnerLabels, textInput, valueOf,
+};

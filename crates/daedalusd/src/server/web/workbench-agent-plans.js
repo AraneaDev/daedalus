@@ -1,4 +1,15 @@
-"use strict";
+import {
+  availableAgentPanes, boardDestination, boardStatus, closeBoardOperation, closeResultDetails, currentBoardView,
+  closeTaskDetails, focusAttention, isCurrentBoard, leaveAgentBoard, openBoardOperation, readNonEmpty,
+  registrationFields, renderAttention, renderMembers, requireBoard, requiredSelect, requiredText,
+  updateBoardOperationOptions, updateBoardPanel, updateRequiredOptions, writeBoard,
+} from "./workbench-agent-board.js";
+import { localClipboardWrite } from "./workbench-client-local.js";
+import { fillSelect, paneOptions } from "./workbench-coordination.js";
+import {
+  button, byId, element, labeledInput, on, stableList, textInput, valueOf,
+} from "./workbench-ui.js";
+import { actionRpc, activeWorkspace, originLabels, paneSummary } from "./workbench.js";
 
 const planStatus = {
   waiting_for_plan: "Waiting for plan", awaiting_approval: "Awaiting approval", running: "In progress",
@@ -353,6 +364,18 @@ function renderPlan(view, plan, active) {
   return card;
 }
 
+function clearPlanSelection(view) {
+  view.attentionPlan = null;
+  view.planSelection.expandedPlan = null;
+  view.planSelection.expandedTask = null;
+}
+
+function collapsePlanSelection(view) {
+  if (!view.planSelection.expandedPlan) return;
+  clearPlanSelection(view);
+  renderPlanBoard(view);
+}
+
 function setPlanOverview(view, open, focus = true) {
   if (!isCurrentBoard(view)) return;
   if (open) {
@@ -360,9 +383,7 @@ function setPlanOverview(view, open, focus = true) {
     closeResultDetails(view, false);
   }
   view.planOverview = open;
-  view.attentionPlan = null;
-  view.planSelection.expandedPlan = null;
-  view.planSelection.expandedTask = null;
+  clearPlanSelection(view);
   renderPlanBoard(view);
   updateBoardPanel();
   if (focus) byId("board-plan-overview")?.focus();
@@ -618,7 +639,7 @@ function planHandoff(view, plan) {
 }
 
 on("board-new-goal", "click", (event) => {
-  const view = boardView;
+  const view = currentBoardView();
   if (!view || event.currentTarget.disabled) return;
   closeTaskDetails(view, false);
   const online = planOnlineMembers(view);
@@ -651,3 +672,8 @@ function openTaskRecovery(view, plan, task, attempt, alternatives, hold) {
     confirm_stopped: Boolean(byId("plan-confirm-stopped")?.checked),
   }), reassign ? "Task reassigned." : "Task returned to the claim queue.");
 }
+
+export {
+  closeAttentionPlan, closePlanDetail, collapsePlanSelection, openAttentionPlan, openStopConfirmation, planSelection, planTaskStatus,
+  readPlanBoard, renderGoalEntry, renderPlanBoard, setPlanOverview,
+};

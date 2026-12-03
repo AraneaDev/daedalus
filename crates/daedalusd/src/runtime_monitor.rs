@@ -16,6 +16,7 @@ use crate::worktree;
 use bollard::Docker;
 use daedalus_proto::{ContainerHealth, GitWorkspaceStatus, PortMapping, WorkspaceId};
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -98,6 +99,7 @@ async fn monitor_local(
     probe: impl Fn(&[ActiveMonitorTarget]) -> JoinHandle<HashMap<WorkspaceId, LocalSample>>,
 ) {
     let mut interval = poll_interval(period);
+    let mut unavailable = HashSet::new();
     loop {
         tokio::select! {
             biased;
@@ -107,41 +109,59 @@ async fn monitor_local(
 
         let targets = registry.monitor_targets_with_roots().await;
         if targets.is_empty() {
+            unavailable.clear();
             continue;
         }
-        let mut local_by_ws = tokio::select! {
+        let result = tokio::select! {
             biased;
             _ = wait_for_shutdown(&mut shutdown) => return,
-            res = probe(&targets) => match res {
-                Ok(map) => map,
-                Err(e) => {
-                    debug!(error = %e, "local port discovery task failed");
-                    HashMap::new()
+            result = probe(&targets) => result
+        };
+        let mut failures = HashSet::new();
+        match result {
+            Ok(mut local_by_ws) => {
+                for target in targets {
+                    if *shutdown.borrow() {
+                        return;
+                    }
+                    let id = target.snapshot.workspace_id;
+                    let sample = local_by_ws
+                        .remove(&id)
+                        .unwrap_or(Err(LocalProbeFailure::MissingSample));
+                    let sample = match sample {
+                        Ok((_, roots)) if roots.iter().any(|root| root.live_pid().is_none()) => {
+                            // A pane can exit before its sample is published. Resample the
+                            // surviving processes so their ports stay visible.
+                            tokio::select! {
+                                biased;
+                                _ = wait_for_shutdown(&mut shutdown) => return,
+                                result = tokio::task::spawn_blocking(move || sample_ports(roots)) =>
+                                    result.map_err(LocalProbeFailure::from_join).and_then(|sample| sample),
+                            }
+                        }
+                        sample => sample,
+                    };
+                    match sample {
+                        Ok((mut ports, roots)) => {
+                            if roots.iter().any(|root| root.live_pid().is_none()) {
+                                ports.clear();
+                            }
+                            registry.update_local_ports(id, ports).await;
+                        }
+                        Err(failure) => {
+                            failures.insert(failure);
+                        }
+                    }
                 }
             }
-        };
-
-        for target in targets {
-            if *shutdown.borrow() {
-                return;
+            Err(error) => {
+                failures.insert(LocalProbeFailure::from_join(error));
             }
-            let id = target.snapshot.workspace_id;
-            let (mut ports, mut sampled) = local_by_ws.remove(&id).unwrap_or_default();
-            if sampled.iter().any(|root| root.live_pid().is_none()) {
-                // A pane can exit before its sample is published. Resample the
-                // surviving processes so their ports stay visible.
-                (ports, sampled) = tokio::select! {
-                    biased;
-                    _ = wait_for_shutdown(&mut shutdown) => return,
-                    result = tokio::task::spawn_blocking(move || sample_ports(sampled)) =>
-                        result.unwrap_or_default(),
-                };
-            }
-            if sampled.iter().any(|root| root.live_pid().is_none()) {
-                ports.clear();
-            }
-            registry.update_local_ports(id, ports).await;
         }
+        for reason in failures.difference(&unavailable) {
+            debug!(%reason, "local port discovery unavailable; retaining last successful observations");
+        }
+        unavailable = failures;
     }
 }
 
@@ -162,17 +182,21 @@ async fn monitor_git(
 
         let targets = registry.git_monitor_targets().await;
         unavailable.retain(|id| targets.contains_key(id));
-        let mut targets = targets.into_iter();
+        let mut by_root = HashMap::<PathBuf, Vec<WorkspaceId>>::new();
+        for (id, root) in targets {
+            by_root.entry(root).or_default().push(id);
+        }
+        let mut targets = by_root.into_iter();
         let mut probes = JoinSet::new();
         loop {
             while probes.len() < MAX_CONCURRENT_GIT_POLLS {
-                let Some((id, root)) = targets.next() else {
+                let Some((root, ids)) = targets.next() else {
                     break;
                 };
                 let probe = probe.clone();
                 probes.spawn_blocking(move || {
                     let sample = probe(&root);
-                    (id, root, sample)
+                    (ids, root, sample)
                 });
             }
             let finished = tokio::select! {
@@ -181,13 +205,19 @@ async fn monitor_git(
                 result = probes.join_next() => result,
             };
             match finished {
-                Some(Ok((id, root, Ok(sample)))) => {
-                    unavailable.remove(&id);
-                    registry.update_git_observation(id, &root, sample).await;
+                Some(Ok((ids, root, Ok(sample)))) => {
+                    for id in ids {
+                        unavailable.remove(&id);
+                        registry
+                            .update_git_observation(id, &root, sample.clone())
+                            .await;
+                    }
                 }
-                Some(Ok((id, root, Err(error)))) => {
-                    if unavailable.insert(id) {
-                        debug!(workspace = %id, path = %root.display(), %error, "git unavailable; retaining last successful observation");
+                Some(Ok((ids, root, Err(error)))) => {
+                    for id in ids {
+                        if unavailable.insert(id) {
+                            debug!(workspace = %id, path = %root.display(), %error, "git unavailable; retaining last successful observation");
+                        }
                     }
                 }
                 Some(Err(error)) => debug!(%error, "git poll task failed"),
@@ -270,9 +300,62 @@ async fn monitor_docker(
     }
 }
 
-type LocalSample = (Vec<PortMapping>, Vec<MonitorRoot>);
+type LocalSample = Result<(Vec<PortMapping>, Vec<MonitorRoot>), LocalProbeFailure>;
+type LocalPortObservation = Result<Vec<PortMapping>, LocalProbeFailure>;
 pub(crate) type GitSample = (Option<GitWorkspaceStatus>, Option<String>);
 pub(crate) type ComposeObservation = (Vec<ContainerHealth>, Vec<PortMapping>);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum LocalProbeFailure {
+    WorkerCancelled,
+    WorkerPanicked,
+    MissingSample,
+    #[cfg(target_os = "linux")]
+    LinuxProcfs {
+        path: &'static str,
+        kind: std::io::ErrorKind,
+    },
+    #[cfg(windows)]
+    WindowsProcessInventory(u32),
+    #[cfg(windows)]
+    WindowsListenerTable {
+        family: u16,
+        code: u32,
+    },
+}
+
+impl LocalProbeFailure {
+    fn from_join(error: tokio::task::JoinError) -> Self {
+        if error.is_cancelled() {
+            Self::WorkerCancelled
+        } else {
+            Self::WorkerPanicked
+        }
+    }
+}
+
+impl fmt::Display for LocalProbeFailure {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::WorkerCancelled => out.write_str("worker cancelled"),
+            Self::WorkerPanicked => out.write_str("worker panicked"),
+            Self::MissingSample => out.write_str("workspace sample missing"),
+            #[cfg(target_os = "linux")]
+            Self::LinuxProcfs { path, kind } => write!(out, "/proc/{path} read failed ({kind})"),
+            #[cfg(windows)]
+            Self::WindowsProcessInventory(code) => {
+                write!(out, "Toolhelp process enumeration returned {code}")
+            }
+            #[cfg(windows)]
+            Self::WindowsListenerTable { family, code } => {
+                write!(
+                    out,
+                    "GetExtendedTcpTable returned {code} for address family {family}"
+                )
+            }
+        }
+    }
+}
 
 fn probe_local_targets(
     targets: &[ActiveMonitorTarget],
@@ -282,11 +365,11 @@ fn probe_local_targets(
         .map(|t| (t.snapshot.workspace_id, t.monitor_roots.clone()))
         .collect();
     tokio::task::spawn_blocking(move || {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         {
             sample_port_targets(targets, local_ports::discover_local_ports_for_batch)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             targets
                 .into_iter()
@@ -296,10 +379,10 @@ fn probe_local_targets(
     })
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn sample_port_targets(
     mut targets: Vec<(WorkspaceId, Vec<MonitorRoot>)>,
-    discover: impl FnOnce(&[Vec<u32>]) -> Vec<Vec<PortMapping>>,
+    discover: impl FnOnce(&[Vec<u32>]) -> Vec<LocalPortObservation>,
 ) -> HashMap<WorkspaceId, LocalSample> {
     let root_sets: Vec<Vec<u32>> = targets
         .iter_mut()
@@ -314,7 +397,7 @@ fn sample_port_targets(
         .zip(observations)
         .map(|((id, roots), ports)| {
             let sample = if roots.iter().all(MonitorRoot::is_current) {
-                (ports, roots)
+                ports.map(|ports| (ports, roots))
             } else {
                 // A changed identity invalidates this workspace's batch sample.
                 // Query surviving roots from a fresh inventory.
@@ -325,17 +408,17 @@ fn sample_port_targets(
         .collect()
 }
 
-fn sample_ports(mut roots: Vec<MonitorRoot>) -> (Vec<PortMapping>, Vec<MonitorRoot>) {
+fn sample_ports(mut roots: Vec<MonitorRoot>) -> LocalSample {
     for _ in 0..2 {
         roots.retain(MonitorRoot::is_current);
         let pids: Vec<_> = roots.iter().filter_map(MonitorRoot::live_pid).collect();
-        let ports = discover_local_ports_for_roots(&pids);
+        let ports = local_ports::try_discover_local_ports_for_roots(&pids);
         if roots.iter().all(MonitorRoot::is_current) {
-            return (ports, roots);
+            return ports.map(|ports| (ports, roots));
         }
     }
     // Process churn exceeded the bounded retry budget for this poll.
-    (Vec::new(), Vec::new())
+    Ok((Vec::new(), Vec::new()))
 }
 
 async fn poll_compose_observations(
@@ -366,6 +449,145 @@ mod tests {
     use crate::shell_integration::ShellIntegration;
     use crate::supervisor::{IsolationMode, Supervisor};
     use daedalus_proto::{ActivityKind, PortSource, ServerEvent};
+
+    #[tokio::test]
+    async fn local_monitor_retains_ports_until_a_successful_empty_sample() {
+        let dir = tempfile::tempdir().unwrap();
+        let mode = if cfg!(windows) {
+            IsolationMode::WindowsProcessTree
+        } else {
+            IsolationMode::PgidFallback
+        };
+        let registry = Registry::new(
+            Supervisor::with_mode(mode),
+            ShellIntegration::prepare(dir.path()).unwrap(),
+            tokio::sync::broadcast::channel(16).0,
+        );
+        let id = registry
+            .create_workspace("local".into(), dir.path().into(), HashMap::new())
+            .await
+            .unwrap()
+            .id;
+        let port = PortMapping {
+            host_port: 3100,
+            container_port: None,
+            service: None,
+            source: PortSource::LocalProcess,
+        };
+        registry.update_local_ports(id, vec![port.clone()]).await;
+        let mut events = registry.subscribe_events();
+        let (stop, shutdown) = watch::channel(false);
+        let (release, empty_ready) = watch::channel(false);
+        let (probe_started, mut probes) = tokio::sync::mpsc::unbounded_channel();
+        let call = std::sync::atomic::AtomicUsize::new(0);
+        let monitor = monitor_local(&registry, shutdown, Duration::from_millis(10), move |_| {
+            let current = call.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            probe_started.send(current).unwrap();
+            match current {
+                0 => {
+                    let worker = tokio::spawn(std::future::pending());
+                    worker.abort();
+                    worker
+                }
+                1 => tokio::spawn(async { HashMap::new() }),
+                _ => {
+                    let mut empty_ready = empty_ready.clone();
+                    tokio::spawn(async move {
+                        wait_for_shutdown(&mut empty_ready).await;
+                        HashMap::from([(id, Ok((Vec::new(), Vec::new())))])
+                    })
+                }
+            }
+        });
+        let assert_observations = async {
+            for expected in [0, 1, 2] {
+                assert_eq!(probes.recv().await, Some(expected));
+            }
+            assert_eq!(registry.list_workspaces().await[0].bound_ports, [port]);
+            assert!(matches!(
+                events.try_recv(),
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+            ));
+
+            release.send(true).unwrap();
+            assert!(matches!(
+                events.recv().await.unwrap(),
+                ServerEvent::WorkspaceRuntimeUpdated { workspace_id, bound_ports, .. }
+                    if workspace_id == id && bound_ports.is_empty()
+            ));
+            stop.send(true).unwrap();
+        };
+        tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(monitor, assert_observations);
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn git_monitor_probes_each_distinct_path_once_and_updates_every_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let mode = if cfg!(windows) {
+            IsolationMode::WindowsProcessTree
+        } else {
+            IsolationMode::PgidFallback
+        };
+        let registry = Registry::new(
+            Supervisor::with_mode(mode),
+            ShellIntegration::prepare(dir.path()).unwrap(),
+            tokio::sync::broadcast::channel(16).0,
+        );
+        let shared = dir.path().to_path_buf();
+        let separate = shared.join("separate");
+        std::fs::create_dir(&separate).unwrap();
+        let mut ids = HashSet::new();
+        for (name, root) in [
+            ("first", &shared),
+            ("second", &shared),
+            ("third", &separate),
+        ] {
+            ids.insert(
+                registry
+                    .create_workspace(name.into(), root.clone(), HashMap::new())
+                    .await
+                    .unwrap()
+                    .id,
+            );
+        }
+        let mut events = registry.subscribe_events();
+        let (stop, shutdown) = watch::channel(false);
+        let calls = Arc::new(std::sync::Mutex::new(HashMap::new()));
+        let monitor = monitor_git(&registry, shutdown, Duration::from_secs(60), {
+            let calls = calls.clone();
+            move |root| {
+                *calls.lock().unwrap().entry(root.to_path_buf()).or_insert(0) += 1;
+                Ok((None, Some("dev".into())))
+            }
+        });
+        let assert_observations = async {
+            while !ids.is_empty() {
+                if let ServerEvent::WorkspaceRuntimeUpdated {
+                    workspace_id,
+                    git_branch,
+                    ..
+                } = events.recv().await.unwrap()
+                {
+                    assert!(ids.remove(&workspace_id));
+                    assert_eq!(git_branch.as_deref(), Some("dev"));
+                }
+            }
+            stop.send(true).unwrap();
+        };
+        tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(monitor, assert_observations);
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            *calls.lock().unwrap(),
+            HashMap::from([(shared, 1), (separate, 1)])
+        );
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
@@ -402,12 +624,12 @@ mod tests {
                     .iter()
                     .map(|pids| {
                         let host_port = if pids == &[first_pid] { 3101 } else { 3102 };
-                        vec![PortMapping {
+                        Ok(vec![PortMapping {
                             host_port,
                             container_port: None,
                             service: None,
                             source: PortSource::LocalProcess,
-                        }]
+                        }])
                     })
                     .collect()
             },
@@ -417,11 +639,11 @@ mod tests {
             "one discovery call for the initial poll"
         );
         assert_eq!(inventories, [vec![first_pid], vec![second_pid]]);
-        assert_eq!(result[&first_id].0[0].host_port, 3101);
-        assert_eq!(result[&second_id].0[0].host_port, 3102);
+        assert_eq!(result[&first_id].as_ref().unwrap().0[0].host_port, 3101);
+        assert_eq!(result[&second_id].as_ref().unwrap().0[0].host_port, 3102);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn port_poll_resamples_surviving_roots_when_a_root_retires() {
         let id = WorkspaceId::new();
@@ -432,14 +654,14 @@ mod tests {
 
         let result = sample_port_targets(vec![(id, vec![live, retired.clone()])], |_| {
             retired.retire();
-            vec![vec![PortMapping {
+            vec![Ok(vec![PortMapping {
                 host_port: 0,
                 container_port: None,
                 service: None,
                 source: PortSource::LocalProcess,
-            }]]
+            }])]
         });
-        let (ports, roots) = &result[&id];
+        let (ports, roots) = result[&id].as_ref().unwrap();
         assert_eq!(roots.len(), 1);
         assert!(ports.iter().any(|item| item.host_port == port));
         assert!(ports.iter().all(|item| item.host_port != 0));
@@ -494,7 +716,7 @@ mod tests {
                         .map(|target| {
                             (
                                 target.snapshot.workspace_id,
-                                (
+                                Ok((
                                     vec![PortMapping {
                                         host_port: port.load(Ordering::SeqCst),
                                         source: PortSource::LocalProcess,
@@ -502,7 +724,7 @@ mod tests {
                                         service: None,
                                     }],
                                     Vec::new(),
-                                ),
+                                )),
                             )
                         })
                         .collect();
@@ -671,7 +893,7 @@ mod tests {
                         .map(|target| {
                             (
                                 target.snapshot.workspace_id,
-                                (vec![local.clone()], Vec::new()),
+                                Ok((vec![local.clone()], Vec::new())),
                             )
                         })
                         .collect();

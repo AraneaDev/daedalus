@@ -3,9 +3,14 @@
 ## Direct TCP authentication
 
 The daemon validates a nonblank token before opening a direct TCP RPC listener, including
-loopback. Windows-to-WSL uses the same policy. Local Unix sockets and Windows named pipes can
-rely on local access controls. The external status hook has a separate protocol and accepts
-only local IPC. Remote clients can forward to the daemon Unix socket over SSH.
+loopback. Windows-to-WSL uses the same policy. A direct TCP listener admits up to 32 concurrent
+RPC connections. Clients must complete authentication within 10 seconds of acceptance.
+Established connections can stay open while idle.
+
+Local Unix sockets and Windows named pipes can rely on local access controls when the daemon
+has no shared token. Clients that supply an explicit credential to a daemon configured with
+shared or role credentials must supply a valid one. The external status hook accepts local
+IPC. Remote clients can forward to the daemon Unix socket over SSH.
 
 [Remote daemon](../guide/remote.md) describes credential configuration.
 The daemon integration fixture checks rejected configurations and independent authenticated

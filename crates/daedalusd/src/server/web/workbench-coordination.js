@@ -1,4 +1,19 @@
-"use strict";
+import {
+  cachedSettingsState, captureSettingsSectionVisit, currentDefinition, currentSettingsView,
+  isCurrentSettingsView, readTomlFile, recordSettings, recordSettingsConflict, replaceSettingsDraft, revealSettingsFocus,
+  showSettings, showSettingsSection,
+} from "./workbench-settings.js";
+import { workspaceSplitSelection } from "./workbench-split-layout.js";
+import {
+  button, byId, downloadToml, element, on, setValue, stableList, storageGet, storageSet, valueOf,
+} from "./workbench-ui.js";
+import {
+  actionRpc, activeWorkspace, announce, captureTerminalHistoryRequest, captureTerminalNavigation,
+  chooseWorkspace, currentTerminalGrid, daemonEpoch,
+  eventCursor, execute, focusTerminalCapture, inDialog, paneId, paneSessionName, paneSummary,
+  refreshWorkspace, roleLabels, rpc, screen, setPane, showDialog, showTerminalRow, stringifyWorkbenchJson,
+  viewport, workspaceGeneration, workspaceId,
+} from "./workbench.js";
 
 let sharingTarget;
 let sharingReview;
@@ -51,9 +66,9 @@ function captureSharingView(target, reviewScoped = false) {
   const opening = sharingOpening;
   const generation = sharingGeneration;
   const selection = workspaceGeneration;
-  const sectionGeneration = browserSettings.sectionGeneration;
-  return () => byId("settings").open && browserSettings.section === "sharing" && sharingTarget === target && workspaceId === target &&
-    sharingOpening === opening && workspaceGeneration === selection && browserSettings.sectionGeneration === sectionGeneration &&
+  const sectionIsCurrent = captureSettingsSectionVisit("sharing");
+  return () => sectionIsCurrent() && sharingTarget === target && workspaceId === target &&
+    sharingOpening === opening && workspaceGeneration === selection &&
     (!reviewScoped || sharingGeneration === generation);
 }
 function inSharing(trigger, run, pendingMessage = "") {
@@ -266,14 +281,13 @@ on("apply-sharing", "click", (event) => {
     if (review.create) {
       const isCurrent = captureSharingView(sharingTarget, true);
       const opening = sharingOpening;
-      const sectionGeneration = browserSettings.sectionGeneration;
+      const sectionIsCurrent = captureSettingsSectionVisit("sharing");
       try {
         const workspace = await actionRpc("sharing.apply_creation", { preview: review.preview }, "WorkbenchCreated");
         if (!isCurrent()) return;
         clearSharingReview();
         await chooseWorkspace(workspace.id);
-        if (!byId("settings").open || browserSettings.section !== "sharing" ||
-            sharingOpening !== opening || browserSettings.sectionGeneration !== sectionGeneration || workspaceId !== workspace.id) return;
+        if (!sectionIsCurrent() || sharingOpening !== opening || workspaceId !== workspace.id) return;
         sharingTarget = workspace.id;
         void showSettings("sharing");
         byId("sharing-target").options[0].disabled = false;
@@ -313,10 +327,7 @@ on("apply-sharing", "click", (event) => {
     clearSharingReview(true);
     if (conflict) throw new Error("Workspace settings changed. Preview the import again.");
     if (!sharingPreservesSettingsDraft) replaceSettingsDraft(cachedSettingsState(target));
-    else if (browserSettings.baseline?.revision < state.revision) {
-      browserSettings.conflict = state;
-      settingsStatus("Workspace settings were imported. Load the current settings before saving a draft.");
-    }
+    else recordSettingsConflict(state);
     const canShowFeedback = captureSharingView(target, true);
     await refreshWorkspace(true);
     if (!canShowFeedback()) return;
@@ -373,7 +384,7 @@ function isStatusEditorVisible() {
 
 function ownsStatusTarget(target) {
   const settings = target?.settings;
-  return settings && target === statusTarget && settings === browserSettings.view &&
+  return settings && target === statusTarget && settings === currentSettingsView() &&
     target.workspace === settings.workspace && target.generation === settings.generation &&
     target.workspace === workspaceId && target.generation === workspaceGeneration &&
     activeWorkspace?.id === target.workspace;
@@ -381,7 +392,7 @@ function ownsStatusTarget(target) {
 
 function showWorkspaceStatus() {
   if (!workspaceId) return;
-  if (byId("settings").open && !isCurrentSettingsView(browserSettings.view)) {
+  if (byId("settings").open && !isCurrentSettingsView(currentSettingsView())) {
     showSettingsSection("status-editor");
   } else {
     void showSettings("status-editor", byId("workspace-menu").open ? "workspace-menu" : undefined);
@@ -390,7 +401,7 @@ function showWorkspaceStatus() {
 }
 
 function resetStatusEditor() {
-  const settings = browserSettings.view;
+  const settings = currentSettingsView();
   const sameSettings = settings && statusTarget?.settings === settings &&
     statusTarget.workspace === workspaceId && statusTarget.generation === workspaceGeneration;
   statusTarget = { workspace: workspaceId, generation: workspaceGeneration, settings,
@@ -456,7 +467,7 @@ function updateStatusAgentPicker(workspace) {
   updateAgentPicker("status-agent-pane", choices, "Choose an Agent");
   if (!statusTarget.agentInitialized && agents.length) {
     const active = workspace.panes.find(({ id, role }) => id === paneId && role === "agent");
-    const remembered = splitSelections.get(workspace.id)?.agent;
+    const remembered = workspaceSplitSelection(workspace.id)?.agent;
     const preferred = active ?? workspace.panes.find(({ id, role }) => id === remembered && role === "agent") ??
       workspace.panes.findLast(({ role }) => role === "agent");
     const agent = agents.find(({ id }) => id === preferred?.id) ?? agents[0];
@@ -833,17 +844,17 @@ async function applyJournalSelection() {
     journalSelection = null;
     return;
   }
-  const grid = terminal.grid;
+  const grid = currentTerminalGrid();
   if (!grid) return;
   journalSelection = null;
   if (selected.history !== grid.history_generation) {
     announce("The terminal no longer retains that output.", true);
     return;
   }
-  const isCurrent = () => selected.isCurrent() && paneId === selected.target && terminal.grid?.history_generation === selected.history;
+  const isCurrent = () => selected.isCurrent() && paneId === selected.target && currentTerminalGrid()?.history_generation === selected.history;
   const showing = showTerminalRow(selected.row, isCurrent, true);
-  const request = terminal.historyRequest;
-  if (!(await showing) || !isCurrent() || request !== terminal.historyRequest) return;
+  const historyRequestIsCurrent = captureTerminalHistoryRequest();
+  if (!(await showing) || !isCurrent() || !historyRequestIsCurrent()) return;
   const row = screen.querySelector('[data-row="' + selected.row + '"]');
   if (row) {
     const bounds = row.getBoundingClientRect();
@@ -866,3 +877,8 @@ document.addEventListener("workbench:workspace", ({ detail }) => {
 document.addEventListener("visibilitychange", () => syncWorkspaceRecap(activeWorkspace));
 window.addEventListener("focus", () => syncWorkspaceRecap(activeWorkspace));
 window.addEventListener("blur", () => { recapVisit = null; });
+
+export {
+  clearSharingReview, eligibleAgentPanes, fillSelect, paneOptions, resetAgentPicker, resetStatusEditor,
+  syncWorkspaceRecap, updateAgentPicker,
+};

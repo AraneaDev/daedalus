@@ -7,11 +7,13 @@ use crate::workbench::{command, sources};
 use daedalus_proto::workbench::{WidgetDefinition, WidgetResult, WidgetSnapshot, WidgetSource};
 use daedalus_proto::{PaneRole, ProtoError, WorkspaceId, WorkspaceInfo};
 use std::sync::Arc;
+use tokio::sync::OnceCell;
 
 pub(super) struct WidgetWorkspace {
     pub(super) info: WorkspaceInfo,
     handles: Vec<PaneHandle>,
     commands: Arc<WidgetCommands>,
+    git_fields: OnceCell<SourceFields>,
 }
 
 impl Registry {
@@ -101,10 +103,15 @@ impl Registry {
         self.workspaces.read().await.keys().copied().collect()
     }
 
-    pub(crate) async fn load_widget_schedule(&self, id: WorkspaceId) -> Option<WidgetSchedule> {
+    pub(crate) async fn load_widget_schedule(
+        &self,
+        id: WorkspaceId,
+    ) -> Result<Option<WidgetSchedule>, ProtoError> {
         let (workspace, commands) = {
             let workspaces = self.workspaces.read().await;
-            let workspace = workspaces.get(&id)?;
+            let Some(workspace) = workspaces.get(&id) else {
+                return Ok(None);
+            };
             let reserved = self.retired_compose_projects.read().await;
             (
                 workspace.to_info(Vec::new(), &reserved),
@@ -113,12 +120,17 @@ impl Registry {
         };
         let setup = self.project_setups.read().await.workspace(id).cloned();
         let registration = commands.clone();
-        let state = self
+        let state = match self
             .workbench_store
             .scheduled_workspace(id, setup, move || registration.is_open())
             .await
-            .ok()??;
-        (state.revision > 0).then(|| WidgetSchedule::new(workspace, commands, state))
+        {
+            Err(ProtoError::WorkspaceNotFound(_)) => return Ok(None),
+            result => result?,
+        };
+        Ok(state
+            .filter(|state| state.revision > 0)
+            .map(|state| WidgetSchedule::new(workspace, commands, state)))
     }
 
     pub(super) async fn widget_workspace(
@@ -142,6 +154,7 @@ impl Registry {
             info,
             handles,
             commands,
+            git_fields: OnceCell::new(),
         })
     }
 
@@ -156,16 +169,7 @@ impl Registry {
         let mut changed = false;
         for named in &definition.sources {
             let fields = match &named.source {
-                WidgetSource::Git => {
-                    let root = workspace.info.root_dir.clone();
-                    let observation = tokio::task::spawn_blocking(move || {
-                        crate::worktree::git_observation(&root)
-                    })
-                    .await
-                    .ok()
-                    .flatten();
-                    sources::git_fields(observation)
-                }
+                WidgetSource::Git => workspace.git_fields().await.clone(),
                 WidgetSource::Port { port, service } => {
                     sources::port_fields(&workspace.info, *port, service.as_deref())
                 }
@@ -202,6 +206,20 @@ impl Registry {
 }
 
 impl WidgetWorkspace {
+    async fn git_fields(&self) -> &SourceFields {
+        self.git_fields
+            .get_or_init(|| async {
+                let root = self.info.root_dir.clone();
+                let observation =
+                    tokio::task::spawn_blocking(move || crate::worktree::git_observation(&root))
+                        .await
+                        .ok()
+                        .flatten();
+                sources::git_fields(observation)
+            })
+            .await
+    }
+
     async fn pane_fields(&self, role: PaneRole, assignment: Option<&str>) -> SourceFields {
         let (pane, handle) = self
             .info
@@ -253,6 +271,115 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn widget_git_snapshot_is_shared_within_preview_and_saved_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let result = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        };
+        git(&["init", "-q", "--initial-branch=before"]);
+        let registry = test_registry(dir.path());
+        let workspace = registry
+            .create_workspace("Git snapshot".into(), repo.clone(), Default::default())
+            .await
+            .unwrap();
+        let git_source = |id: &str| NamedSource {
+            id: id.into(),
+            source: WidgetSource::Git,
+        };
+        let branch = |id: &str| WidgetField {
+            source: id.into(),
+            field: "branch".into(),
+            label: None,
+        };
+        let change_branch = NamedSource {
+            id: "change".into(),
+            source: WidgetSource::Command {
+                command: WorkspaceCommand {
+                    argv: ["git", "symbolic-ref", "HEAD", "refs/heads/after"]
+                        .map(str::to_owned)
+                        .into(),
+                    env: Vec::new(),
+                    timeout_seconds: Some(3),
+                },
+                refresh: RefreshPolicy::default(),
+                output: CommandOutput::ExitStatus,
+            },
+        };
+        let preview = WidgetDefinition {
+            sources: vec![
+                git_source("first"),
+                change_branch.clone(),
+                git_source("last"),
+            ],
+            display: WidgetDisplay {
+                summary: vec![branch("first"), branch("last")],
+                ..WidgetDisplay::default()
+            },
+            ..WidgetDefinition::default()
+        };
+        for expected in ["before · before", "after · after"] {
+            let result = registry
+                .preview_widget(workspace.id, "Git preview".into(), preview.clone())
+                .await
+                .unwrap();
+            assert_eq!(result.label, expected);
+        }
+
+        git(&["symbolic-ref", "HEAD", "refs/heads/before"]);
+        let mut command_first = preview;
+        command_first.sources.swap(0, 1);
+        let result = registry
+            .preview_widget(workspace.id, "Git preview".into(), command_first)
+            .await
+            .unwrap();
+        assert_eq!(result.label, "after · after");
+
+        git(&["symbolic-ref", "HEAD", "refs/heads/before"]);
+        let mut document = registry.workbench(workspace.id).await.unwrap().document;
+        for source in [git_source("first"), change_branch, git_source("last")] {
+            let id = source.id.clone();
+            let display = WidgetDisplay {
+                summary: vec![branch(&id)],
+                ..WidgetDisplay::default()
+            };
+            document.widgets.push(WidgetInstance {
+                name: id.clone(),
+                id,
+                pinned: true,
+                template: None,
+                definition: Some(WidgetDefinition {
+                    sources: vec![source],
+                    display,
+                    ..WidgetDefinition::default()
+                }),
+            });
+        }
+        registry
+            .update_workbench(workspace.id, Some(0), document)
+            .await
+            .unwrap();
+        for expected in ["before", "after"] {
+            let results = registry
+                .widget_results(workspace.id, Some("change".into()))
+                .await
+                .unwrap();
+            assert_eq!(results[0].result.label, expected);
+            assert_eq!(results[2].result.label, expected);
+        }
+    }
+
+    #[tokio::test]
     async fn widget_schedule_reuses_a_missing_workbench_until_first_save() {
         let dir = tempfile::tempdir().unwrap();
         let mut registry = test_registry(dir.path());
@@ -265,7 +392,13 @@ mod tests {
 
         let before = registry.workbench_store.cold_workspace_reads();
         for _ in 0..3 {
-            assert!(registry.load_widget_schedule(workspace.id).await.is_none());
+            assert!(
+                registry
+                    .load_widget_schedule(workspace.id)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
         }
         assert_eq!(registry.workbench_store.cold_workspace_reads() - before, 1);
 
@@ -281,7 +414,13 @@ mod tests {
             result,
             crate::workbench::store::Change::Applied(state) if state.revision == 1
         ));
-        assert!(registry.load_widget_schedule(workspace.id).await.is_some());
+        assert!(
+            registry
+                .load_widget_schedule(workspace.id)
+                .await
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[tokio::test]
@@ -362,6 +501,7 @@ mod tests {
         registry
             .load_widget_schedule(id)
             .await
+            .unwrap()
             .unwrap()
             .schedule(crate::workbench::scheduler::ScheduledRefresh::Runner, jobs);
     }

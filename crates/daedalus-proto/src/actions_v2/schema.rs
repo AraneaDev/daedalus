@@ -1,5 +1,5 @@
 use super::client_local::{DocumentKind, Receipt};
-use super::{ActionKind, BranchIntent, EventCursor, SettingsScope};
+use super::{ActionKind, BranchIntent, EventCursor, MAX_TERMINAL_GRID_CELLS, SettingsScope};
 use crate::actions::{
     ActionDefinition, DefaultAgent, MAX_TERMINAL_COLS, MAX_TERMINAL_ROWS, MIN_TERMINAL_DIMENSION,
     PaneProvisionOptions,
@@ -203,6 +203,14 @@ shape!(
 pub(super) fn definition(kind: ActionKind, mut request: Value) -> ActionDefinition {
     let id = kind.id();
     let mutates = kind.mutates();
+    if matches!(
+        kind,
+        ActionKind::LaunchAssignment | ActionKind::LaunchRunner
+    ) {
+        request["description"] = json!(format!(
+            "Each zero terminal dimension is treated as 1. The resulting cols × rows may occupy at most {MAX_TERMINAL_GRID_CELLS} visible cells. Windows daemons reject either dimension above 32767."
+        ));
+    }
     if kind == ActionKind::WidgetMove {
         request["properties"]["position"]["minimum"] = json!(1);
     }

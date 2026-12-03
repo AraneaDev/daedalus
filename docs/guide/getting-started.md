@@ -22,7 +22,7 @@ asset has a sibling SHA-256 checksum. Compare the downloaded file with its check
 ## Open your first workspace
 
 Launch **Daedalus** to set up your first workspace. Choose a project folder on the daemon host and
-select **Review environment**. Daedalus reads the repository configuration and suggests commands
+select **Review setup**. Daedalus reads the repository configuration and suggests commands
 for the coding agent, development server, and tests. Review the commands and choose **Open
 workspace**. Only the agent starts by default. Use **Run tests** when you are ready.
 

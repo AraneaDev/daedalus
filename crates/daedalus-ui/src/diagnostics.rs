@@ -176,15 +176,9 @@ impl DaedalusApp {
 
     pub(super) fn copy_diagnostics(&mut self) {
         let report = self.state.settings.diagnostic_report_text();
-        match self.ensure_clipboard().and_then(|clipboard| {
-            clipboard
-                .set_text(report)
-                .map_err(|error| error.to_string())
-        }) {
+        match self.write_clipboard_text(report) {
             Ok(()) => self.show_toast("Copied diagnostics to clipboard.", false),
-            Err(error) => {
-                self.state.settings.error = Some(format!("Could not copy diagnostics: {error}"))
-            }
+            Err(error) => self.state.settings.error = Some(error),
         }
         self.request_redraw();
     }

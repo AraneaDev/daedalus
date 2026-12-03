@@ -1,51 +1,10 @@
-"use strict";
+import { createTerminalInput } from "./workbench-terminal-input.js";
+import {
+  argumentLines, button, byId, element, on, scrollViewportWithKey, storageGet, storageSet,
+  terminalRunnerLabels,
+} from "./workbench-ui.js";
 
-const byId = (id) => document.getElementById(id);
-const on = (id, type, listener) => byId(id).addEventListener(type, listener);
-const element = (tag, text) => {
-  const node = document.createElement(tag);
-  if (text != null) node.textContent = text;
-  return node;
-};
-function button(label, run, action, icon) {
-  const node = element("button", label);
-  node.type = "button";
-  if (action) node.dataset.agentAction = action;
-  if (icon) {
-    node.classList.add("dialog-icon");
-    node.dataset.icon = icon;
-  }
-  node.addEventListener("click", run);
-  return node;
-}
-
-function scrollViewportWithKey(viewport, key, lineHeight = 24) {
-  const maximum = viewport.scrollHeight - viewport.clientHeight;
-  if (maximum <= 0) return false;
-  const page = Math.max(1, viewport.clientHeight - lineHeight);
-  let top = viewport.scrollTop;
-  switch (key) {
-    case "ArrowUp": top -= lineHeight; break;
-    case "ArrowDown": top += lineHeight; break;
-    case "PageUp": top -= page; break;
-    case "PageDown": top += page; break;
-    case "Home": top = 0; break;
-    case "End": top = maximum; break;
-    default: return false;
-  }
-  const next = Math.max(0, Math.min(top, maximum));
-  if (next === viewport.scrollTop) return false;
-  viewport.scrollTop = next;
-  return true;
-}
-
-function storageGet(storage, key) {
-  try { return storage.getItem(key); } catch { return null; }
-}
-
-function storageSet(storage, key, value) {
-  try { storage.setItem(key, value); } catch { /* Storage may be disabled. */ }
-}
+let features;
 
 const suppliedToken = location.hash.slice(1);
 let token = storageGet(sessionStorage, "daedalus.web-token");
@@ -58,6 +17,7 @@ if (/^[0-9a-f]{32}$/.test(suppliedToken)) {
 const sessionId = crypto.randomUUID();
 let workspaceId = new URLSearchParams(location.search).get("workspace");
 let activeWorkspace = null;
+let activeWorkspaceEpoch = null;
 let paneId = null;
 let workspaceGeneration = 0;
 let stateFlight;
@@ -221,7 +181,7 @@ async function execute(action, fields = {}, { replayUnconfirmed = true, includeE
     try {
       const page = await refreshEvents();
       if (page.cursor.epoch !== epoch) throw error;
-      if (!await loadWorkspace(beginWorkspaceRead(), epoch)) throw error;
+      if (!await loadWorkspace(beginWorkspaceRead(), { recoveryEpoch: epoch })) throw error;
     } catch {
       throw error;
     }
@@ -237,6 +197,8 @@ function rpc(result, key) {
   if (result && Object.hasOwn(result, key)) return result[key];
   throw new Error("Unexpected response. Refresh and try again.");
 }
+
+const actionRpc = async (action, fields, key) => rpc(await execute(action, fields), key);
 
 function updateUrl() {
   const url = new URL(location.href);
@@ -254,11 +216,12 @@ function chooseWorkspace(id) {
     workspaceGeneration++;
     workspaceId = id;
     activeWorkspace = null;
+    activeWorkspaceEpoch = null;
     setPane(null);
     updateUrl();
     byId("activity").hidden = true;
     byId("workspace-services").hidden = true;
-    syncWorkspaceRecap(null);
+    features.coordination.syncWorkspaceRecap(null);
   }
   return refreshWorkspace();
 }
@@ -669,7 +632,6 @@ function agentTabMark(pane, status) {
     : pane.agent_state === "thinking" ? "•" : null;
 }
 
-
 function renderNavigation(id, entries, active, select) {
   const parent = byId(id);
   const signature = JSON.stringify(entries);
@@ -836,7 +798,6 @@ function paneSessionName(pane) {
 const terminalAgentLabels = new Map([
   ["claude", "Claude"], ["codex", "Codex"], ["agy", "Antigravity"], ["shell", "Agent"],
 ]);
-const terminalRunnerLabels = new Map([["cargo-test", "Cargo Test"], ["cargo-check", "Cargo Check"]]);
 
 function terminalAgentPreset(pane) {
   if (pane.role !== "agent") return null;
@@ -979,20 +940,25 @@ function beginWorkspaceRead() {
 function workspaceReadIsCurrent(read) {
   return read.generation === workspaceGeneration && read.sequence >= workspacePublishedSequence;
 }
-async function loadWorkspace(read, recoveryEpoch) {
+async function loadWorkspace(read, { recoveryEpoch, background } = {}) {
   const list = await execute("workspace.list", {}, { includeEpoch: true });
   if (!workspaceReadIsCurrent(read) || (recoveryEpoch && list.epoch !== recoveryEpoch)) return false;
   const entries = rpc(list.value, "Workspaces");
-  const next = entries.some(({ id }) => id === workspaceId) ? workspaceId : entries[0]?.id ?? null;
+  const selected = entries.find(({ id }) => id === workspaceId);
+  const next = selected?.id ?? entries[0]?.id ?? null;
+  // The list includes pane summaries and setup, so a stable background poll
+  // can publish that snapshot directly. Read state for switches and reconnects.
+  const snapshot = background && selected && selected.id === activeWorkspace?.id &&
+    list.epoch && list.epoch === activeWorkspaceEpoch ? selected : null;
   workspacePublishedSequence = read.sequence;
   renderWorkspaces(entries, next);
-  const state = next ? await execute("workspace.state", { workspace_id: next }, { includeEpoch: true }) : null;
+  const state = next && !snapshot ? await execute("workspace.state", { workspace_id: next }, { includeEpoch: true }) : null;
   if (!workspaceReadIsCurrent(read)) return false;
   if (recoveryEpoch && (eventCursor?.epoch !== recoveryEpoch || (state && state.epoch !== recoveryEpoch))) return false;
   if (list.epoch && state?.epoch && state.epoch !== list.epoch) {
     throw new Error("The daemon connection changed while reading the workspace. Refresh to try again.");
   }
-  const workspace = state ? rpc(state.value, "WorkspaceResolved") : null;
+  const workspace = state ? rpc(state.value, "WorkspaceResolved") : snapshot;
   daemonEpoch = state?.epoch ?? list.epoch ?? daemonEpoch;
   if (workspaceId !== next) {
     workspaceId = next;
@@ -1002,19 +968,20 @@ async function loadWorkspace(read, recoveryEpoch) {
   markCurrent(byId("workspaces"), workspaceId);
   updateConnectionNotice("workspace-connection-status", "");
   activeWorkspace = workspace;
+  activeWorkspaceEpoch = workspace ? (state?.epoch ?? list.epoch ?? null) : null;
   observeAgentTabs([...entries.filter(({ id }) => id !== next), workspace], daemonEpoch);
   renderWorkspace(workspace);
   renderActivity();
   return true;
 }
 
-function refreshWorkspace(force = false) {
+function refreshWorkspace(force = false, { background = false } = {}) {
   const generation = workspaceGeneration;
   if (stateFlight?.generation === generation) {
     return stateFlight.promise.then(() => force && generation === workspaceGeneration ? refreshWorkspace() : undefined);
   }
   const read = beginWorkspaceRead();
-  const promise = loadWorkspace(read).catch((error) => {
+  const promise = loadWorkspace(read, { background }).catch((error) => {
     if (workspaceReadIsCurrent(read) && error.code !== "workspace_not_found") {
       updateConnectionNotice("workspace-connection-status", error.message);
       if (!activeWorkspace) renderWorkspaceEmptyState("unavailable");
@@ -1101,6 +1068,19 @@ const maxResizeAttempts = 2;
 let renderDeferred = false;
 const findCasePreferences = new Map();
 const findCaseKey = (workspace) => "daedalus.browser.find-case." + workspace;
+
+function currentTerminalGrid() {
+  return terminal.grid;
+}
+
+function invalidateTerminalNavigation() {
+  terminal.navigation++;
+}
+
+function captureTerminalHistoryRequest() {
+  const request = terminal.historyRequest;
+  return () => request === terminal.historyRequest;
+}
 
 function captureTerminalNavigation(workspace) {
   const { navigation } = terminal;
@@ -2000,7 +1980,7 @@ const terminalInput = createTerminalInput({
   returnToLive: () => followLive(true),
   openSearch: () => toggleSearch(true),
   focusTerminalCapture, selectedTerminalText, hasTerminalSelection: () => Boolean(terminalSelectionRange()),
-  writeClipboard: (text) => localClipboardWrite(text),
+  writeClipboard: (text) => features.clipboard.localClipboardWrite(text),
 });
 
 function focusTerminalCapture(event) {
@@ -2116,18 +2096,6 @@ async function inDialog(id, statusId, trigger, run, pendingMessage = "") {
   }
 }
 
-function labeledInput(parent, label, id, input) {
-  const node = element("label", label);
-  node.htmlFor = id;
-  input.id = id;
-  parent.append(node, input);
-  return [node, input];
-}
-
-function argumentLines(value) {
-  return value ? value.split("\n") : [];
-}
-
 const savedRunnerPicker = byId("saved-runner-picker");
 const workspaceChoicePicker = byId("workspace-choice-picker");
 let workspaceActionScope;
@@ -2142,7 +2110,7 @@ function savedRunnerButton(label, { target, generation }, assignment, dialog) {
   return button(label, () => {
     savedRunnerReturn = null;
     dialog.close();
-    void launchSavedRunner(target, generation, assignment);
+    void features.setup.launchSavedRunner(target, generation, assignment);
   }, "setup.launch_runner", "launch");
 }
 
@@ -2170,7 +2138,7 @@ function runSavedTests(scope = workspaceMenuScope(), opener) {
   if (!scope.runners.length) announce("No saved runners are available for this workspace.", true);
   else if (scope.runners.length === 1) {
     if (opener) byId("workspace-menu").close();
-    void launchSavedRunner(scope.target, scope.generation, scope.runners[0]);
+    void features.setup.launchSavedRunner(scope.target, scope.generation, scope.runners[0]);
   } else openSavedRunnerPicker(scope, opener);
 }
 
@@ -2259,14 +2227,14 @@ on("workspace-choice-picker", "cancel", (event) => {
 async function launchWorkspaceSession(scope, assignment) {
   workspaceChoicePicker.close();
   if (assignment.role === "runner") {
-    await launchSavedRunner(scope.target, scope.generation, assignment);
+    await features.setup.launchSavedRunner(scope.target, scope.generation, assignment);
     return;
   }
   const canSelect = captureTerminalNavigation(scope.target);
   const { paneSelection } = terminal;
   try {
     const current = activeWorkspace.setup?.find(({ id }) => id === assignment.id);
-    if (!matchesSavedAssignment(current, assignment)) {
+    if (!features.setup.matchesSavedAssignment(current, assignment)) {
       throw new Error("This saved assignment changed. Open Launch again.");
     }
     const pane = await actionRpc("setup.launch_assignment", {
@@ -2319,7 +2287,7 @@ function openProjectActions(scope, opener) {
 
 on("open-workspace-sessions", "click", (event) => openWorkspaceSessions(workspaceActionScope, event.currentTarget));
 on("open-project-actions", "click", (event) => openProjectActions(workspaceActionScope, event.currentTarget));
-on("workspace-menu-settings", "click", () => void showSettings(undefined, "workspace-menu"));
+on("workspace-menu-settings", "click", () => void features.settings.showSettings(undefined, "workspace-menu"));
 
 function openWorkspaceActions() {
   if (!activeWorkspace || byId("workspace-menu").open) return;
@@ -2391,7 +2359,7 @@ const diagnosticsRefreshMessage = "The daemon connection changed while reading d
 const diagnosticsWorkspaceMessage = "The workspace changed. Refresh diagnostics to try again.";
 
 function showDiagnostics() {
-  void showSettings("diagnostics", byId("workspace-menu").open ? "workspace-menu" : undefined);
+  void features.settings.showSettings("diagnostics", byId("workspace-menu").open ? "workspace-menu" : undefined);
 }
 
 function diagnosticsSections(session, state) {
@@ -2438,12 +2406,11 @@ function clearDiagnosticsReport() {
 async function refreshDiagnostics() {
   const dialog = byId("settings");
   if (!dialog.open || byId("settings-diagnostics").hidden) return;
-  const { view, sectionGeneration } = browserSettings;
+  const settingsPanelIsCurrent = features.settings.captureSettingsPanel();
   const target = workspaceId;
   const generation = workspaceGeneration;
   const ticket = ++diagnosticsRequest;
-  const isCurrentPanel = () => dialog.open && view === browserSettings.view &&
-    sectionGeneration === browserSettings.sectionGeneration && ticket === diagnosticsRequest;
+  const isCurrentPanel = () => settingsPanelIsCurrent() && ticket === diagnosticsRequest;
   const isCurrentWorkspace = () => target === workspaceId && generation === workspaceGeneration;
   const isCurrent = () => isCurrentPanel() && isCurrentWorkspace();
   const startingEpoch = eventCursor?.epoch;
@@ -2510,7 +2477,7 @@ async function copyDiagnostics() {
   if (!report?.isCurrent()) return;
   let message = "Copied diagnostics to clipboard.";
   try {
-    await localClipboardWrite(report.text);
+    await features.clipboard.localClipboardWrite(report.text);
   } catch {
     message = "Could not copy diagnostics to the clipboard.";
   }
@@ -2565,7 +2532,7 @@ async function listWorktrees(view) {
       const control = button(null, (event) => void inDialog("worktrees", "worktree-status", event.currentTarget, async () => {
         if (!isCurrentWorktrees(view)) throw new Error("The workspace changed. Reopen Worktrees to continue.");
         const entries = rpc(await execute("workspace.list"), "Workspaces");
-        const workspace = entries.find(({ root_dir: root }) => root === path) ?? await createManual(branch ?? head.slice(0, 8), path);
+        const workspace = entries.find(({ root_dir: root }) => root === path) ?? await features.setup.createManual(branch ?? head.slice(0, 8), path);
         byId("worktrees").close();
         await chooseWorkspace(workspace.id);
       }, "Opening checkout…"), "workspace.create_manual", "chevron-right");
@@ -2595,10 +2562,10 @@ on("worktree-form", "submit", (event) => {
   const view = worktreeView;
   void inDialog("worktrees", "worktree-status", event.submitter, async () => {
     if (!view || !isCurrentWorktrees(view)) throw new Error("The workspace changed. Reopen Worktrees to continue.");
-    const result = await execute("worktree.create", { repo_dir: view.repo, branch, intent, options: provisionOptions() });
+    const result = await execute("worktree.create", { repo_dir: view.repo, branch, intent, options: features.setup.provisionOptions() });
     byId("worktrees").close();
     await chooseWorkspace(result.workspace_id);
-    reportProvision(result, "Worktree opened.");
+    features.setup.reportProvision(result, "Worktree opened.");
   }, "Creating worktree…");
 });
 
@@ -2746,7 +2713,7 @@ function openPaneForm(replace = false, reviewedPane = null, from, { agentOnly = 
   }
   if (agentOnly) {
     byId("pane-role").value = "agent";
-    const preferred = readBrowserPreference("default-agent", "shell");
+    const preferred = features.settings.readBrowserPreference("default-agent", "shell");
     if (["shell", "codex", "claude", "agy"].includes(preferred)) presets.value = preferred;
   } else if (!replace && paneSummary()) byId("pane-role").value = paneSummary().role;
   if (replace && ["shell", "codex", "claude", "agy"].includes(oldPane?.launch_preset)) presets.value = oldPane.launch_preset;
@@ -2774,7 +2741,7 @@ function launchCommand(preset, reviewed) {
   if (preset === "custom") return [byId("pane-command").value.trim(), ...argumentLines(byId("pane-arguments").value)];
   if (preset.startsWith("saved:")) {
     const current = activeWorkspace.setup?.find(({ id }) => id === reviewed?.id);
-    if (!matchesSavedAssignment(current, reviewed)) {
+    if (!features.setup.matchesSavedAssignment(current, reviewed)) {
       throw new Error("This saved assignment changed. Reopen the terminal dialog.");
     }
     if (reviewed.role === "agent" && /^manifest-agent-*$/.test(reviewed.id) &&
@@ -2894,7 +2861,7 @@ on("paste-clipboard", "click", async () => {
   const isCurrent = menuNavigation;
   byId("terminal-menu").close();
   try {
-    const text = await localClipboardRead();
+    const text = await features.clipboard.localClipboardRead();
     if (isCurrent() && !capture.readOnly) terminalInput.paste(text);
     else announce("The selected terminal changed or is unavailable. Open Terminal actions to paste again.", true);
   } catch {
@@ -3025,8 +2992,8 @@ function renderFailureAvailability() {
 }
 
 function updateFailureAgents(workspace, initial = false) {
-  const agents = eligibleAgentPanes(workspace);
-  updateAgentPicker("failure-agent", paneOptions(agents));
+  const agents = features.coordination.eligibleAgentPanes(workspace);
+  features.coordination.updateAgentPicker("failure-agent", features.coordination.paneOptions(agents));
   if (initial && agents.length === 1) byId("failure-agent").value = agents[0].id;
   renderFailureAvailability();
 }
@@ -3043,10 +3010,10 @@ async function inspectWorkspaceFailure(workspace, runner, from) {
   const refresh = chooseWorkspace(workspace);
   const generation = workspaceGeneration;
   const { paneSelection } = terminal;
-  const board = boardView;
+  const boardIsCurrent = features.board.captureBoardVisit();
   await refresh;
   if (generation !== workspaceGeneration || paneSelection !== terminal.paneSelection ||
-      board !== boardView || dialogs.some((dialog) => dialog.open)) return;
+      !boardIsCurrent() || dialogs.some((dialog) => dialog.open)) return;
   if (activeWorkspace?.id !== workspace || workspaceRunner(activeWorkspace)[0] !== runner) {
     announce("This Runner failure is no longer available.", true);
     return;
@@ -3065,8 +3032,8 @@ async function showFailure(from) {
   byId("failure-metadata").hidden = true;
   byId("failure-output-section").hidden = true;
   byId("failure-diff-section").hidden = true;
-  resetAgentPicker("failure-agent");
-  fillSelect(byId("failure-agent"), []);
+  features.coordination.resetAgentPicker("failure-agent");
+  features.coordination.fillSelect(byId("failure-agent"), []);
   if (from) swapDialog(from, "failure-dialog");
   else if (byId("terminal-menu").open) swapDialog("terminal-menu", "failure-dialog");
   else showDialog("failure-dialog");
@@ -3136,13 +3103,13 @@ on("failure-form", "submit", (event) => {
       view.ready = false;
       throw new Error("The Runner is no longer available.");
     }
-    if (byId("failure-agent").value !== agent || !eligibleAgentPanes(workspace).some(({ id }) => id === agent)) {
+    if (byId("failure-agent").value !== agent || !features.coordination.eligibleAgentPanes(workspace).some(({ id }) => id === agent)) {
       throw new Error("Select an available Agent terminal.");
     }
     await execute("terminal.forward_failure", { runner_pane_id: view.runner, agent_pane_id: agent });
     if (!currentFailure(view)) return;
     byId("failure-dialog").close();
-    if (eligibleAgentPanes().some(({ id }) => id === agent)) setPane(agent);
+    if (features.coordination.eligibleAgentPanes().some(({ id }) => id === agent)) setPane(agent);
     announce("Failure forwarded to the agent.");
   }).finally(renderFailureAvailability);
 });
@@ -3298,24 +3265,24 @@ const toggleTheme = () => setTheme(document.documentElement.dataset.theme === "l
 on("theme", "click", toggleTheme);
 on("diagnostics-theme", "click", () => {
   toggleTheme();
-  syncBrowserPreferences();
+  features.settings.syncBrowserPreferences();
 });
 
-async function refreshAll(forcePersistence = false) {
+async function refreshAll({ forcePersistence = false, background = false } = {}) {
   const eventRead = refreshEvents().then((page) => {
     void refreshPersistence(page.cursor.epoch, forcePersistence);
     return page;
   });
-  const [events] = await Promise.allSettled([eventRead, refreshWorkspace(true)]);
+  const [events] = await Promise.allSettled([eventRead, refreshWorkspace(!background, { background })]);
   if (events.status === "fulfilled" && events.value.gap) {
     terminal.grid = null;
     resetHistory();
   }
   void pollTerminal();
 }
-on("refresh", "click", () => void refreshAll(true));
-on("empty-retry", "click", () => void refreshAll(true));
-on("empty-create-workspace", "click", () => void askWorkspace());
+on("refresh", "click", () => void refreshAll({ forcePersistence: true }));
+on("empty-retry", "click", () => void refreshAll({ forcePersistence: true }));
+on("empty-create-workspace", "click", () => void features.setup.askWorkspace());
 
 const commands = byId("commands");
 const commandQuery = byId("command-query");
@@ -3340,7 +3307,7 @@ const commandIcons = {
 function renderCommands() {
   const query = commandQuery.value.trim().toLowerCase();
   const entries = [
-    ["New workspace", askWorkspace, true, "workspace.create_manual"],
+    ["New workspace", features.setup.askWorkspace, true, "workspace.create_manual"],
     ["Refresh workspace", refreshAll, true, "workspace.state"],
     [byId("theme-tooltip").textContent, toggleTheme, true, null, "change theme", byId("theme").dataset.icon],
     ["Diagnostics", showDiagnostics, true, "session.inspect"],
@@ -3425,8 +3392,8 @@ document.addEventListener("keydown", (event) => {
     if (!event.repeat) toggleCommands();
   }
 });
-// Workspace refresh can call helpers from the other deferred scripts.
-document.addEventListener("DOMContentLoaded", () => {
+function startWorkbench(services) {
+  features = services;
   window.addEventListener("focus", refreshVisitedAgentTab);
   capture.addEventListener("focus", refreshVisitedAgentTab);
   document.addEventListener("close", refreshVisitedAgentTab, true);
@@ -3434,7 +3401,19 @@ document.addEventListener("DOMContentLoaded", () => {
     refreshVisitedAgentTab();
     if (!document.hidden) void refreshAll();
   });
-  setInterval(() => { if (!document.hidden) void refreshAll(); }, 1250);
+  setInterval(() => { if (!document.hidden) void refreshAll({ background: true }); }, 1250);
   setInterval(() => { void pollTerminal(); }, 220);
   void refreshAll();
-}, { once: true });
+}
+
+export {
+  actionRpc, activeWorkspace, announce, captureTerminalHistoryRequest, captureTerminalNavigation,
+  chooseWorkspace, currentTerminalGrid, daemonEpoch, distinctWorkspacePath,
+  dialogOrigins, dialogs, errorLabels, eventCursor, execute, focusTerminalCapture, inDialog, invalidateTerminalNavigation, labeledPanes,
+  originLabels, paneId, paneRequest, paneSessionName, paneSummary, parseEnvironment, parseWorkbenchJson,
+  reconcileTerminalRows, refreshDiagnostics, refreshWorkspace, request, revealTerminalTab, roleLabels, rpc,
+  safeTerminalLink, scheduleResize, screen, sessionId, setPane, setTheme, setUtilityAction, showDialog,
+  showTerminalRow, startWorkbench, stringifyWorkbenchJson, swapDialog, terminalGridSize,
+  terminalSize, terminalTabCloseFocus, terminalViewportSize, token, viewport, workspaceGeneration,
+  workspaceId,
+};

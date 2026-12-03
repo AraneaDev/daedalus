@@ -1,4 +1,5 @@
-"use strict";
+import { byId, downloadToml, on } from "./workbench-ui.js";
+import { announce, originLabels, sessionId, showDialog, token } from "./workbench.js";
 
 const localTextLimit = 256 * 1024;
 const localCommandPath = "/api/v2/client/command";
@@ -306,4 +307,10 @@ window.addEventListener("pageshow", (event) => {
     void pollLocalClient(++localPollGeneration);
   }
 });
-if (token) void pollLocalClient(++localPollGeneration);
+function startLocalClient() {
+  if (token) void pollLocalClient(++localPollGeneration);
+}
+
+export {
+  localClipboardRead, localClipboardWrite, localReadToml, startLocalClient,
+};

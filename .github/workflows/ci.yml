@@ -152,6 +152,7 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/quality-env"
           "$RUNNER_TEMP/quality-env/bin/pip" install -r scripts/quality-tools.txt
+          npm ci --prefix scripts/source-quality
           echo "$RUNNER_TEMP/quality-env/bin" >> "$GITHUB_PATH"
       - run: scripts/check-sources.sh
       - run: cargo install cargo-audit --version 0.23.0 --locked
@@ -181,3 +182,13 @@ jobs:
       - run: scripts/check-test-quality.sh
         env:
           RUSTUP_TOOLCHAIN: 1.94.1
+          DAEDALUS_TEST_QUALITY_DIR: ${{ runner.temp }}/test-quality
+      - name: Upload test quality reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-quality-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/test-quality/coverage.json
+            ${{ runner.temp }}/test-quality/*/mutants.out/*.json
+          if-no-files-found: ignore

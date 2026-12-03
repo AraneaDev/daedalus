@@ -2,7 +2,7 @@
 
 use crate::{
     Assignment, GridDelta, GridSnapshot, PaneId, PaneRole, PaneSummary, ProjectSetupBaseline,
-    ResponsePayload, WorkspaceId,
+    ProtoError, ResponsePayload, WorkspaceId,
     actions::{ActionOrigin, PaneProvisionOptions},
 };
 use serde::{Deserialize, Serialize};
@@ -26,6 +26,19 @@ use std::path::PathBuf;
 use uuid::Uuid;
 
 pub const VERSION: u32 = 2;
+pub const MAX_TERMINAL_GRID_CELLS: u32 = 256 * 1024;
+
+/// Normalize zero dimensions and enforce the total visible-cell limit.
+pub fn terminal_grid_dimensions(cols: u16, rows: u16) -> Result<(u16, u16), ProtoError> {
+    let cols = cols.max(1);
+    let rows = rows.max(1);
+    if u32::from(cols) * u32::from(rows) > MAX_TERMINAL_GRID_CELLS {
+        return Err(ProtoError::InvalidRequest(format!(
+            "Terminal dimensions are limited to {MAX_TERMINAL_GRID_CELLS} visible cells."
+        )));
+    }
+    Ok((cols, rows))
+}
 
 /// Checks a JSON reply against the output shape advertised by the v2 catalog.
 pub fn reply_matches_schema(schema: &serde_json::Value, reply: &serde_json::Value) -> bool {
@@ -48,17 +61,21 @@ impl ActionCall {
         let definition = definitions()
             .iter()
             .find(|entry| entry.id == call.request.id());
-        if definition.is_some_and(|entry| schema::accepts(&entry.input_schema, &value))
-            && (!call.request.kind().is_client_local()
-                || (call.session_id.is_some_and(|id| !id.is_nil())
+        if !definition.is_some_and(|entry| schema::accepts(&entry.input_schema, &value))
+            || (call.request.kind().is_client_local()
+                && !(call.session_id.is_some_and(|id| !id.is_nil())
                     && call.request_id.is_some_and(|id| !id.is_nil())))
         {
-            Ok(call)
-        } else {
-            Err(serde::de::Error::custom(
+            return Err(serde::de::Error::custom(
                 "Input does not match the v2 action schema.",
-            ))
+            ));
         }
+        if let ActionRequest::LaunchAssignment { cols, rows, .. }
+        | ActionRequest::LaunchRunner { cols, rows, .. } = &call.request
+        {
+            terminal_grid_dimensions(*cols, *rows).map_err(serde::de::Error::custom)?;
+        }
+        Ok(call)
     }
 }
 
@@ -178,7 +195,7 @@ define_actions! {
     InspectSetup { root_dir: PathBuf, executables: Vec<String> } => "setup.inspect", false;
     SaveAndLaunch { workspace_id: WorkspaceId, expected: ProjectSetupBaseline, assignments: Vec<Assignment>, launch: Vec<String>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "setup.save_and_launch", true;
     LaunchReviewed { workspace_id: WorkspaceId, expected: ProjectSetupBaseline, launch: Vec<String>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "setup.launch_reviewed", true;
-    LaunchAssignment { workspace_id: WorkspaceId, expected: Assignment, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "setup.launch_assignment", true;
+    LaunchAssignment { workspace_id: WorkspaceId, expected: Assignment, cols: u16, rows: u16 } => "setup.launch_assignment", true;
     LaunchRunner { workspace_id: WorkspaceId, expected: Assignment, cols: u16, rows: u16 } => "setup.launch_runner", true;
     Install { workspace_id: WorkspaceId, argv: Vec<String>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "setup.install", true;
     SpawnPane { workspace_id: WorkspaceId, role: PaneRole, command: Option<Vec<String>>, shell: Option<String>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows, env: HashMap<String,String> } => "terminal.spawn", true;

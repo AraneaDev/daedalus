@@ -123,13 +123,14 @@ The opt-in check contacts the registry and reports available updates. It leaves 
 and commit untouched, including when the registry is unavailable.
 
 Linux CI checks Markdown structure and local links, lint and formatting for tracked Python, browser
-JavaScript syntax, packaging scripts, workflow definitions and the RustSec advisory database.
-Install Node.js 24 and ShellCheck to run the same checks locally.
+JavaScript syntax and undefined identifiers, packaging scripts, workflow definitions and the RustSec
+advisory database. Install Node.js 24 and ShellCheck to run the same checks locally.
 
 ```sh
 python3 -m venv /tmp/daedalus-quality
 . /tmp/daedalus-quality/bin/activate
 pip install -r scripts/quality-tools.txt
+npm ci --prefix scripts/source-quality
 scripts/check-sources.sh
 cargo install cargo-audit --version 0.23.0 --locked
 python3 scripts/check_audit.py
@@ -154,8 +155,11 @@ named launch, pointer, and terminal interaction modules each have an 85% line fl
 also runs clipboard and native desktop tests in Xvfb with Xauth, Mesa Vulkan, the system Python Xlib
 package, and AT-SPI (`at-spi2-core`) on a private D-Bus session, so the accessibility tree is
 covered. Set `DAEDALUS_TEST_PYTHON` to use a different Python interpreter with Xlib installed. The
-mutation gate fails on surviving or timed-out mutations. Mutation results are written under
-`target/quality/`. Native Ghostty checks require the external Ghostty C library and headers.
+mutation gate requires viable mutations in each scope and fails on survivors or timeouts. The
+script writes per-file coverage and mutation reports under `target/quality/` by default. CI uploads
+generated JSON reports as the
+`test-quality-<commit-sha>` artifact, including when a gate fails. Native Ghostty checks require
+the external Ghostty C library and headers.
 
 Release Please synchronizes the release PR lockfile and verifies that GitHub attaches the
 required `check` and `title` checks to the synchronized PR head. To trigger those checks
