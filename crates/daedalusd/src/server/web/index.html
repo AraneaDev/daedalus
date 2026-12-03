@@ -485,24 +485,28 @@
     </form>
   </dialog>
 
-  <dialog id="workspace-close-dialog" aria-labelledby="workspace-close-heading" aria-describedby="close-workspace-target">
+  <dialog id="workspace-close-dialog" class="form-dialog" aria-labelledby="workspace-close-heading" aria-describedby="close-workspace-target">
     <h2 id="workspace-close-heading" class="dialog-icon" data-icon="close">Close workspace?</h2>
-    <p id="close-workspace-target"><span id="close-workspace-name"></span> <span id="close-workspace-branch" hidden></span></p>
-    <p id="close-workspace-dirty" hidden>Worktree has uncommitted changes</p>
     <form id="workspace-close-form" data-agent-action="workspace.close">
-      <fieldset id="workspace-close-options" aria-label="Workspace cleanup">
-        <label class="checkbox" id="compose-option"><input type="checkbox" id="compose-down" aria-keyshortcuts="C"> Stop Compose services <kbd aria-hidden="true">C</kbd></label>
-        <p id="compose-close-unavailable" hidden>Compose teardown unavailable</p>
-        <label class="checkbox" id="remove-worktree-option"><input type="checkbox" id="remove-worktree" aria-keyshortcuts="W"> Remove Git worktree <kbd aria-hidden="true">W</kbd></label>
-        <label class="checkbox" id="force-worktree-option" hidden><input type="checkbox" id="force-worktree" aria-keyshortcuts="F"> Confirm removal of a worktree with local changes <kbd aria-hidden="true">F</kbd></label>
-      </fieldset>
-      <p id="workspace-close-status" role="status" tabindex="-1"></p>
-      <div class="dialog-actions">
-        <button type="button" autofocus data-close>Cancel</button>
-        <button type="submit" class="danger dialog-icon" data-icon="close" aria-label="Close workspace">
-          <span class="dialog-action-full">Close workspace</span><span class="dialog-action-compact">Close</span>
-        </button>
+      <div class="dialog-form-fields">
+        <p id="close-workspace-target"><span id="close-workspace-name"></span> <span id="close-workspace-branch" hidden></span></p>
+        <p id="close-workspace-dirty" hidden>Worktree has uncommitted changes</p>
+        <fieldset id="workspace-close-options" aria-label="Workspace cleanup">
+          <label class="checkbox" id="compose-option"><input type="checkbox" id="compose-down" aria-keyshortcuts="C"> Stop Compose services <kbd aria-hidden="true">C</kbd></label>
+          <p id="compose-close-unavailable" hidden>Compose teardown unavailable</p>
+          <label class="checkbox" id="remove-worktree-option"><input type="checkbox" id="remove-worktree" aria-keyshortcuts="W"> Remove Git worktree <kbd aria-hidden="true">W</kbd></label>
+          <label class="checkbox" id="force-worktree-option" hidden><input type="checkbox" id="force-worktree" aria-keyshortcuts="F"> Confirm removal of a worktree with local changes <kbd aria-hidden="true">F</kbd></label>
+        </fieldset>
       </div>
+      <footer class="dialog-form-footer">
+        <p id="workspace-close-status" role="status" tabindex="-1"></p>
+        <div class="dialog-actions">
+          <button type="button" autofocus data-close>Cancel</button>
+          <button type="submit" class="danger dialog-icon" data-icon="close" aria-label="Close workspace">
+            <span class="dialog-action-full">Close workspace</span><span class="dialog-action-compact">Close</span>
+          </button>
+        </div>
+      </footer>
     </form>
   </dialog>
 

@@ -2436,18 +2436,24 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 :is(#client-local-approval, #workspace-close-dialog, #confirm-close) { max-width: min(440px, calc(100vw - 24px)); }
 :is(#client-local-approval, #workspace-close-dialog, #confirm-close)[open] {
   --dialog-inset: 16px;
-  display: flex; flex-direction: column; min-height: min(272px, calc(100dvh - 24px));
+  min-height: min(272px, calc(100dvh - 24px));
+}
+:is(#client-local-approval, #confirm-close)[open] {
+  display: flex; flex-direction: column;
   padding-block-end: 28px;
 }
 :is(#client-local-approval, #workspace-close-dialog, #confirm-close) > h2 { min-height: 38px; font-size: 14px; font-weight: 400; }
 :is(#client-local-approval, #workspace-close-dialog, #confirm-close) > p { font-size: 13px; }
 #client-local-requester { color: var(--muted); }
 #client-local-target { overflow-wrap: anywhere; max-height: 45vh; overflow: auto; }
-#client-local-approval > .controls, :is(#workspace-close-form, #confirm-close) > .dialog-actions {
+#client-local-approval > .controls, #confirm-close > .dialog-actions {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
   margin-block-start: auto; padding-block-start: var(--space-3);
 }
-#workspace-close-form { display: flex; flex: 1; flex-direction: column; }
+#workspace-close-form .dialog-actions {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
+}
+#workspace-close-form .dialog-form-fields > p { font-size: 13px; }
 #workspace-close-options {
   --checkbox-surface: var(--well); --checkbox-tint: 10%;
   min-inline-size: 0; padding: 0; margin: 0; border: 0;
@@ -2468,7 +2474,6 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 #compose-close-unavailable { padding-block: 2px; color: var(--muted); }
 #remove-worktree { --checkbox-ink: var(--warning); }
 #force-worktree { --checkbox-ink: var(--danger); }
-#workspace-close-form > .dialog-actions { padding-block-start: 5px; }
 .dialog-action-compact { display: none; }
 @media (max-width: 420px) {
   .dialog-action-full { display: none; }
@@ -2477,8 +2482,8 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 :is(#workspace-close-dialog, #confirm-close) > h2 { margin-block-end: 8px; }
 #close-pane-summary { color: var(--muted); line-height: 16px; }
 #close-pane-target { margin-block-start: 3px; line-height: 16px; overflow-wrap: anywhere; }
-:is(#close-pane-target, #close-pane-status, #workspace-close-status):empty { display: none; }
-:is(#close-pane-status, #workspace-close-status) {
+:is(#close-pane-target, #close-pane-status):empty { display: none; }
+#close-pane-status {
   margin-block-start: var(--space-2); overflow-wrap: anywhere;
   max-block-size: min(36dvh, 12em); overflow: auto;
 }
@@ -2488,6 +2493,7 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 }
 @media (max-width: 780px), (pointer: coarse) {
   #client-local-approval > .controls button,
-  :is(#workspace-close-form, #confirm-close) > .dialog-actions button,
+  #confirm-close > .dialog-actions button,
+  #workspace-close-form .dialog-actions button,
   #workspace-close-options > .checkbox { min-height: var(--control-touch-height); }
 }

@@ -290,16 +290,20 @@ on("settings", "keydown", (event) => {
   }
 });
 
-function replaceSettingsDraft(state) {
+function adoptSettingsBaseline(state) {
   browserSettings.baseline = state;
+  browserSettings.reviewedSetup = structuredClone(state.revision > 0
+    ? state.document.assignments : activeWorkspace?.setup ?? null);
+}
+
+function replaceSettingsDraft(state) {
+  adoptSettingsBaseline(state);
   browserSettings.conflict = null;
   byId("load-settings-current").hidden = true;
   byId("settings-save").disabled = false;
   showSettingsDraft(browserSettings.section);
   byId("new-widget").disabled = false;
   const doc = state.document;
-  browserSettings.reviewedSetup = structuredClone(state.revision > 0
-    ? doc.assignments : activeWorkspace?.setup ?? null);
   setValue("settings-workspace-name", doc.name);
   byId("settings-split-view").checked = doc.layout.split_view;
   setValue("settings-split-width", currentSplitPercent(doc.layout));
@@ -628,12 +632,17 @@ function currentSettingsWorkspace() {
 on("shared-settings-form", "submit", (event) => {
   event.preventDefault();
   const origin = document.activeElement;
+  const form = event.currentTarget;
+  const view = browserSettings.view;
   const launchSection = browserSettings.section === "launch";
   const inSection = captureSettingsSection();
+  const fieldValues = () => stringifyWorkbenchJson([...form.querySelectorAll("input, select, textarea")]
+    .map((field) => [field.id, field.type === "checkbox" ? field.checked : field.value]));
   let recoverLaunchFocus = true;
   void inDialog("settings", "settings-status", event.submitter, async () => {
     syncSettingsLaunchControls();
     const target = currentSettingsWorkspace();
+    const submitted = fieldValues();
     const { document: draft, launch } = buildSettingsDraft();
     const baseline = browserSettings.baseline;
     const assignments = draft.assignments;
@@ -650,6 +659,7 @@ on("shared-settings-form", "submit", (event) => {
     });
     if (stringifyWorkbenchJson(draft) !== stringifyWorkbenchJson(baseline.document) || (!setupChanged && !starting.length)) {
       const result = await execute("settings.update", { workspace_id: target, revision: baseline.revision, document: draft, scope: null });
+      if (!isCurrentSettingsView(view)) return;
       const state = adoptSettingsReply(result, target, "Workspace settings changed since you opened Settings. Your draft is available for review.");
       if (!state) return;
       if (state.revision > 0) browserSettings.reviewedSetup = structuredClone(state.document.assignments);
@@ -657,25 +667,35 @@ on("shared-settings-form", "submit", (event) => {
     clearSettingsLaunch();
     if (setupChanged || starting.length) {
       let focusSelection = false;
+      let newerEdits = false;
       const result = await execute("setup.save_and_launch", {
         workspace_id: target, expected: { assignments: browserSettings.reviewedSetup },
         assignments, launch: starting, ...terminalSize(),
       });
       await refreshWorkspace(true);
+      if (!isCurrentSettingsView(view)) return;
       if (result.committed) {
         const saved = await loadSettingsState(target);
-        focusSelection = launchSection && canFocusPreset(inSection, origin);
-        recoverLaunchFocus = focusSelection;
-        const keepPresetFocus = launchSection && inSection() &&
-          document.activeElement?.matches('#settings-assignment-picker button[aria-current="true"]');
-        replaceSettingsDraft(saved);
-        if (keepPresetFocus) focusCurrentPreset();
+        if (!isCurrentSettingsView(view)) return;
+        newerEdits = fieldValues() !== submitted;
+        if (newerEdits) {
+          recordSettings(target, saved);
+          adoptSettingsBaseline(saved);
+          recoverLaunchFocus = false;
+        } else {
+          focusSelection = launchSection && canFocusPreset(inSection, origin);
+          recoverLaunchFocus = focusSelection;
+          const keepPresetFocus = launchSection && inSection() &&
+            document.activeElement?.matches('#settings-assignment-picker button[aria-current="true"]');
+          replaceSettingsDraft(saved);
+          if (keepPresetFocus) focusCurrentPreset();
+        }
         if (!starting.length) {
-          showSettingsSaved(focusSelection);
+          showSettingsSaved(focusSelection, newerEdits);
           return;
         }
       }
-      await showSettingsLaunchResult(target, result, focusSelection);
+      await showSettingsLaunchResult(target, result, focusSelection, newerEdits);
     } else {
       await refreshWorkspace(true);
       showSettingsSaved(launchSection && canFocusPreset(inSection, origin));
@@ -717,12 +737,16 @@ function focusCurrentPreset() {
   (current ?? byId("settings-sections").querySelector('[data-settings-section="launch"]')).focus();
 }
 
-function showSettingsSaved(focusSelection) {
-  settingsStatus("Shared settings saved.");
+function settingsSavedStatus(text, newerEdits) {
+  settingsStatus(newerEdits ? text + " Your newer edits are still in this draft." : text);
+}
+
+function showSettingsSaved(focusSelection, newerEdits = false) {
+  settingsSavedStatus("Shared settings saved.", newerEdits);
   if (focusSelection) focusCurrentPreset();
 }
 
-async function showSettingsLaunchResult(target, result, focusSelection) {
+async function showSettingsLaunchResult(target, result, focusSelection, newerEdits = false) {
   if (!result.committed) {
     clearSettingsLaunch();
     offerCurrentSettings(await loadSettingsState(target));
@@ -732,7 +756,7 @@ async function showSettingsLaunchResult(target, result, focusSelection) {
   const failed = result.outcomes.filter(({ pane }) => !pane);
   if (!failed.length) {
     clearSettingsLaunch();
-    settingsStatus("Shared settings saved and selected terminals started.");
+    settingsSavedStatus("Shared settings saved and selected terminals started.", newerEdits);
     if (focusSelection) focusCurrentPreset();
     return;
   }
@@ -743,7 +767,7 @@ async function showSettingsLaunchResult(target, result, focusSelection) {
       : errorLabels[code] ?? "Launch failed"))));
   byId("settings-launch-outcomes").hidden = false;
   byId("settings-retry-launch").hidden = false;
-  settingsStatus("Shared settings saved. Some terminals failed to start.");
+  settingsSavedStatus("Shared settings saved. Some terminals failed to start.", newerEdits);
 }
 on("settings-retry-launch", "click", (event) => {
   const inSection = captureSettingsSection();

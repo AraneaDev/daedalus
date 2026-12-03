@@ -4596,6 +4596,38 @@ test("Close workspace shortcuts only toggle available cleanup options before con
   await dialog.getByText("Workspace close failed.", { exact: true }).waitFor();
 });
 
+test("short Close workspace keeps its actions visible while dirty cleanup controls scroll", async (t) => {
+  const workspace = { ...userWorkspace, git_branch: "feature",
+    git_status: { is_worktree: true, dirty: true, ahead: 0, behind: 0 }, compose_teardown_available: true };
+  const { page, calls } = await start(t, workspace, undefined, { hasTouch: true });
+  await page.setViewportSize({ width: 320, height: 262 });
+  await page.getByRole("heading", { name: userWorkspace.name, exact: true }).waitFor();
+  await page.getByRole("button", { name: "Launch and workspace actions", exact: true }).tap();
+  await page.getByRole("button", { name: "Close workspace", exact: true }).tap();
+  const dialog = page.getByRole("dialog", { name: "Close workspace?", exact: true });
+  const close = dialog.getByRole("button", { name: "Close workspace", exact: true });
+  const remove = dialog.getByRole("checkbox", { name: "Remove Git worktree", exact: true });
+  const force = dialog.getByRole("checkbox", { name: "Confirm removal of a worktree with local changes", exact: true });
+  await assertDialogActionsVisible(dialog, 2);
+  const position = await close.boundingBox();
+  await remove.locator("..").tap();
+  await force.waitFor();
+  await assertDialogActionsVisible(dialog, 2);
+  assert.deepEqual(await close.boundingBox(), position);
+  await close.tap();
+  await dialog.getByRole("status").getByText("Confirm removal of the worktree with local changes before closing.").waitFor();
+  assert(!calls.some(({ request }) => request.action === "workspace.close"));
+  await assertDialogActionsVisible(dialog, 2);
+  await force.locator("..").tap();
+  assert(await force.isChecked());
+  await assertDialogActionsVisible(dialog, 2);
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-close-workspace-short.png") });
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).tap();
+  await dialog.waitFor({ state: "hidden" });
+  assert(!calls.some(({ request }) => request.action === "workspace.close"));
+});
+
 test("workspace close adapts to a newly dirty worktree and keeps coarse controls reachable", async (t) => {
   const gitStatus = { is_worktree: true, dirty: false, ahead: 0, behind: 0 };
   const workspace = { ...userWorkspace, git_status: gitStatus, git_branch: "feature",
@@ -9097,6 +9129,49 @@ test("Launch presets retry only the failed preset on a phone", async (t) => {
     ["setup.launch_reviewed", ["runner"]],
   ]);
   assert.deepEqual(writes[1].expected.assignments, assignments);
+});
+
+test("a successful Launch presets save preserves edits typed while saving", async (t) => {
+  const assignments = [{ id: "agent", name: "Review", role: "agent", argv: ["cat"] }];
+  const { page, state, calls } = await start(t, { ...userWorkspace, setup: assignments }, (_, state) => {
+    state.settings.document.assignments = assignments;
+    state.launches = 1;
+  }, { hasTouch: true });
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  await page.route("**/api/v2/actions/setup.save_and_launch", async (route) => {
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await page.setViewportSize({ width: 320, height: 262 });
+  await page.getByRole("heading", { name: userWorkspace.name, exact: true }).waitFor();
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Launch presets", exact: true }).click();
+  const name = settings.getByRole("textbox", { name: "Assignment name", exact: true });
+  const save = settings.getByRole("button", { name: "Save shared settings", exact: true });
+  await name.fill("First edit");
+  await save.press("Enter");
+  await poll(() => state.launches === 2);
+  await name.fill("Newer edit");
+  assert(await name.evaluate((node) => node === document.activeElement));
+  release();
+  await settings.getByRole("status").getByText(/Shared settings saved/).waitFor();
+  assert.equal(await name.inputValue(), "Newer edit");
+  assert(await name.evaluate((node) => node === document.activeElement));
+  assert.equal(state.settings.document.assignments[0].name, "First edit");
+  assert(await settings.getByText("Your newer edits are still in this draft.", { exact: false }).isVisible());
+  await name.tap();
+
+  await save.press("Enter");
+  await poll(() => state.launches === 3);
+  const writes = calls.filter(({ request }) => request.action === "setup.save_and_launch").map(({ request }) => request);
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1].expected.assignments[0].name, "First edit");
+  assert.equal(writes[1].assignments[0].name, "Newer edit");
+  assert.equal(state.settings.document.assignments[0].name, "Newer edit");
 });
 
 test("short Launch presets keep the draft and conflict recovery tappable", async (t) => {
