@@ -5629,6 +5629,8 @@ test("short widget and template editors keep Save visible while the form scrolls
     });
     for (const height of [420, 480, 519]) {
       await page.setViewportSize({ width: 320, height });
+      // Measure after the viewport resize handler has updated the page scrollbar gutter.
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       await editor.getByLabel("Widget name", { exact: true }).focus();
       const bounds = await save.boundingBox();
       assert(await hit(save), `Save ${kind} must be visible from the top of the editor at ${height}px`);
