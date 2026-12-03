@@ -6167,10 +6167,11 @@ test("Preferences keeps labels and controls aligned at phone and desktop widths"
     assert(measurements.every(({stacked, inline}) => compact ? stacked : inline), `${width}px`);
     if (!compact) assert(measurements.every(({x}) => Math.abs(x - measurements[0].x) <= 1));
     assert(await font.evaluate((input) => {
-      const readout = input.parentElement.querySelector("output");
-      const range = document.createRange();
-      range.selectNodeContents(readout);
-      return range.getClientRects().length === 1 && getComputedStyle(input).accentColor !== "auto";
+      const exact = input.parentElement.querySelector("#preference-font-value");
+      const bounds = exact.getBoundingClientRect();
+      return bounds.left >= input.getBoundingClientRect().right &&
+        bounds.right <= input.parentElement.getBoundingClientRect().right &&
+        getComputedStyle(input).accentColor !== "auto";
     }));
   }
   await theme.selectOption("light");
@@ -6179,9 +6180,9 @@ test("Preferences keeps labels and controls aligned at phone and desktop widths"
   await font.press("Home");
   assert.equal(await font.inputValue(), "8");
   await font.press("End");
-  assert.equal(await settings.locator("#preference-font-value").textContent(), "32 px");
+  assert.equal(await settings.locator("#preference-font-value").inputValue(), "32");
   await font.press("ArrowLeft");
-  assert.equal(await settings.locator("#preference-font-value").textContent(), "31.5 px");
+  assert.equal(await settings.locator("#preference-font-value").inputValue(), "31.5");
   await page.reload();
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   await settings.getByRole("button", { name: "Preferences", exact: true }).click();
@@ -16396,4 +16397,64 @@ test("compact Sharing opens with its heading and source in view", async (t) => {
     await page.keyboard.press("Escape");
     await settings.waitFor({ state: "hidden" });
   }
+});
+
+test("browser Preferences accepts an exact terminal font size and keeps the slider usable", async (t) => {
+  const { page } = await start(t, userWorkspace, undefined, { hasTouch: true });
+  await page.setViewportSize({ width: 320, height: 262 });
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  const openPreferences = async () => {
+    await page.getByRole("button", { name: "Workspace settings", exact: true }).press("Enter");
+    await settings.getByRole("button", { name: "Preferences", exact: true }).press("Enter");
+  };
+  const exact = settings.getByRole("spinbutton", { name: "Exact terminal font size" });
+  const slider = settings.getByRole("slider", { name: "Terminal font size" });
+  const fontSize = () => page.evaluate(() => getComputedStyle(document.getElementById("terminal-measure")).fontSize);
+  await openPreferences();
+  assert.equal(await exact.count(), 1);
+  await exact.fill("16.25");
+  await exact.press("Enter");
+  assert.equal(await fontSize(), "16.25px");
+  assert.equal(await exact.inputValue(), "16.25");
+  assert(await exact.evaluate((input) => input === document.activeElement));
+  await exact.fill("35");
+  await exact.press("Enter");
+  assert.equal(await fontSize(), "16.25px");
+  assert(await exact.evaluate((input) => input.validity.rangeOverflow));
+  await page.reload();
+  await openPreferences();
+  assert.equal(await exact.inputValue(), "16.25");
+  assert.equal(await fontSize(), "16.25px");
+  await slider.press("End");
+  assert.equal(await exact.inputValue(), "32");
+  assert.equal(await fontSize(), "32px");
+});
+
+test("browser Preferences offers the desktop theme palettes and keeps the standard theme switch", async (t) => {
+  const { page } = await start(t);
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).press("Enter");
+  await settings.getByRole("button", { name: "Preferences", exact: true }).press("Enter");
+  const theme = settings.getByRole("combobox", { name: "Theme", exact: true });
+  const appearance = () => page.evaluate(() => {
+    const css = getComputedStyle(document.documentElement);
+    return [css.colorScheme, css.getPropertyValue("--base").trim(), css.getPropertyValue("--ansi-1").trim()];
+  });
+  const cases = [
+    ["catppuccin-mocha", "dark", "#11111b", "#f38ba8"],
+    ["tokyo-night", "dark", "#16161e", "#f7768e"],
+    ["gruvbox-dark", "dark", "#1d2021", "#cc241d"],
+    ["solarized-light", "light", "#e6dfcb", "#dc322f"],
+  ];
+  for (const [name, ...colors] of cases) {
+    assert.equal(await theme.locator('option[value="' + name + '"]').count(), 1);
+    await theme.selectOption(name);
+    assert.deepEqual(await appearance(), colors);
+  }
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.reload();
+  await page.getByRole("heading", { name: userWorkspace.name, exact: true }).waitFor();
+  assert.deepEqual(await appearance(), cases.at(-1).slice(1));
+  await page.getByRole("button", { name: "Switch to dark theme", exact: true }).press("Enter");
+  assert.deepEqual(await appearance(), ["dark", "#08090b", "#f48e86"]);
 });

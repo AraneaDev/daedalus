@@ -632,7 +632,13 @@
         <div id="settings-preference-fields">
           <div class="settings-field">
             <label for="preference-theme">Theme</label>
-            <select id="preference-theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
+            <select id="preference-theme">
+              <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
+              <option value="catppuccin-mocha">Catppuccin Mocha</option>
+              <option value="tokyo-night">Tokyo Night</option>
+              <option value="gruvbox-dark">Gruvbox Dark</option>
+              <option value="solarized-light">Solarized Light</option>
+            </select>
           </div>
           <div class="settings-field">
             <label for="preference-agent">Default agent for new workspaces</label>
@@ -642,7 +648,9 @@
             <label for="preference-font">Terminal font size</label>
             <div class="preference-font-control">
               <input id="preference-font" type="range" min="8" max="32" step="0.5" value="14">
-              <output id="preference-font-value" for="preference-font">14 px</output>
+              <input id="preference-font-value" type="number" min="8" max="32" step="any"
+                value="14" inputmode="decimal" aria-label="Exact terminal font size" required>
+              <span aria-hidden="true">px</span>
             </div>
           </div>
           <label class="checkbox"><input id="preference-details" type="checkbox"> Open workspace details by default</label>

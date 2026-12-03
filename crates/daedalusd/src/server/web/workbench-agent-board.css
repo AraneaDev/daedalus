@@ -50,7 +50,7 @@ body:has(#agent-board:not([hidden])) > .layout > main {
 }
 :root[data-theme="light"] #agent-board {
   --board-active: color-mix(in srgb, var(--accent) 8%, var(--well));
-  --board-panel: #f0f5f4;
+  --board-panel: var(--header);
 }
 #agent-board :is(h1, h2, h3) { font-weight: 400; }
 #agent-board h1 { font-size: 18px; }

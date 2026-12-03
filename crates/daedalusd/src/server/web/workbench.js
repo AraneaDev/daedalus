@@ -1175,6 +1175,24 @@ const ansiLight = [
   "#162330", "#a1322b", "#2c6323", "#74510c", "#2c4994", "#80458c", "#1b6365", "#526476",
   "#566879", "#9f3931", "#336b24", "#775711", "#335bac", "#895294", "#256e70", "#243043",
 ];
+const ansiThemePresets = {
+  "catppuccin-mocha": [
+    "#45475a", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#bac2de",
+    "#585b70", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#cdd6f4",
+  ],
+  "tokyo-night": [
+    "#15161e", "#f7768e", "#9ece6a", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#a9b1d6",
+    "#414868", "#f7768e", "#9ece6a", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#c0caf5",
+  ],
+  "gruvbox-dark": [
+    "#282828", "#cc241d", "#98971a", "#d79921", "#458588", "#b16286", "#689d6a", "#a89984",
+    "#928374", "#fb4934", "#b8bb26", "#fabd2f", "#83a598", "#d3869b", "#8ec07c", "#ebdbb2",
+  ],
+  "solarized-light": [
+    "#073642", "#dc322f", "#859900", "#b58900", "#268bd2", "#d33682", "#2aa198", "#eee8d5",
+    "#002b36", "#cb4b16", "#586e75", "#657b83", "#839496", "#6c71c4", "#93a1a1", "#fdf6e3",
+  ],
+};
 function terminalColor(color, fallback) {
   if (!color || color === "Default") return fallback;
   if (color.Rgb) return "rgb(" + color.Rgb.join(" ") + ")";
@@ -3258,13 +3276,18 @@ document.addEventListener("keydown", (event) => {
 }, { capture: true });
 
 function setTheme(theme) {
-  const value = theme === "system" ? (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark") :
-    theme === "light" ? "light" : "dark";
-  document.documentElement.dataset.theme = value;
-  byId("diagnostics-theme").textContent = "Theme · daedalus-" + value;
-  if (value === "light") setUtilityAction(byId("theme"), "moon", "Switch to dark theme");
+  const light = theme === "light" || theme === "solarized-light" ||
+    (theme === "system" && matchMedia("(prefers-color-scheme: light)").matches);
+  const preset = Object.hasOwn(ansiThemePresets, theme);
+  const root = document.documentElement;
+  root.dataset.theme = light ? "light" : "dark";
+  if (preset) root.dataset.palette = theme;
+  else delete root.dataset.palette;
+  byId("diagnostics-theme").textContent = "Theme · " + (preset ? theme : "daedalus-" + root.dataset.theme);
+  if (light) setUtilityAction(byId("theme"), "moon", "Switch to dark theme");
   else setUtilityAction(byId("theme"), "sun", "Switch to light theme");
-  (value === "light" ? ansiLight : ansiDark).forEach((color, index) => document.documentElement.style.setProperty("--ansi-" + index, color));
+  const colors = preset ? ansiThemePresets[theme] : (light ? ansiLight : ansiDark);
+  colors.forEach((color, index) => root.style.setProperty("--ansi-" + index, color));
   storageSet(localStorage, "daedalus.theme", theme);
 }
 setTheme(storageGet(localStorage, "daedalus.theme") || "system");

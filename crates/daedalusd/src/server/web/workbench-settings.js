@@ -82,16 +82,29 @@ function readBrowserPreference(key, fallback) {
 function writeBrowserPreference(key, value) {
   storageSet(localStorage, "daedalus.browser." + key, value);
 }
+function displayBrowserFont(size) {
+  setValue("preference-font", size);
+  setValue("preference-font-value", size);
+  document.documentElement.style.setProperty("--terminal-font-size", size + "px");
+}
+function saveBrowserFont(size) {
+  writeBrowserPreference("terminal-font", String(size));
+  displayBrowserFont(size);
+  scheduleResize();
+}
+function saveExactBrowserFont(input) {
+  if (input.reportValidity()) saveBrowserFont(input.valueAsNumber);
+}
 function syncBrowserPreferences() {
   const font = byId("preference-font");
   const storedFont = readBrowserPreference("terminal-font", font.defaultValue);
-  font.value = storedFont.trim() && Number.isFinite(Number(storedFont)) ? storedFont : font.defaultValue;
-  const size = font.valueAsNumber;
+  const number = Number(storedFont);
+  const size = storedFont.trim() && Number.isFinite(number)
+    ? Math.max(Number(font.min), Math.min(Number(font.max), number)) : Number(font.defaultValue);
   const theme = storageGet(localStorage, "daedalus.theme") || "system";
   setValue("preference-theme", theme);
   setValue("preference-agent", readBrowserPreference("default-agent", "shell"));
-  byId("preference-font-value").textContent = size + " px";
-  document.documentElement.style.setProperty("--terminal-font-size", size + "px");
+  displayBrowserFont(size);
   byId("preference-details").checked = readBrowserPreference("open-details", "false") === "true";
   byId("preference-activity").checked = readBrowserPreference("open-activity", "false") === "true";
   byId("workspace-details").open = byId("preference-details").checked;
@@ -100,10 +113,12 @@ function syncBrowserPreferences() {
 syncBrowserPreferences();
 on("preference-theme", "change", () => setTheme(valueOf("preference-theme")));
 on("preference-agent", "change", () => writeBrowserPreference("default-agent", valueOf("preference-agent")));
-on("preference-font", "input", () => {
-  writeBrowserPreference("terminal-font", valueOf("preference-font"));
-  syncBrowserPreferences();
-  scheduleResize();
+on("preference-font", "input", ({ currentTarget }) => saveBrowserFont(currentTarget.valueAsNumber));
+on("preference-font-value", "change", ({ currentTarget }) => saveExactBrowserFont(currentTarget));
+on("preference-font-value", "keydown", (event) => {
+  if (event.key !== "Enter" || event.isComposing) return;
+  event.preventDefault();
+  saveExactBrowserFont(event.currentTarget);
 });
 on("preference-details", "change", () => {
   writeBrowserPreference("open-details", String(byId("preference-details").checked));

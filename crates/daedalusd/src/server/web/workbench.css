@@ -59,6 +59,73 @@
   --match: #835600;
   --chrome-highlight: #f1f4f6;
 }
+/* Named palettes match the desktop presets. */
+:root[data-palette] {
+  --terminal-text: var(--text);
+  --control-line: color-mix(in srgb, var(--line) 75%, var(--muted));
+  --tint: color-mix(in srgb, var(--accent) 12%, var(--panel));
+  --match: color-mix(in srgb, var(--warning) 55%, var(--well));
+}
+:root[data-palette="catppuccin-mocha"] {
+  --base: #11111b;
+  --panel: #181825;
+  --header: #313244;
+  --well: #1e1e2e;
+  --text: #cdd6f4;
+  --muted: #a6adc8;
+  --line: #45475a;
+  --accent: #89b4fa;
+  --success: #a6e3a1;
+  --warning: #f9e2af;
+  --danger: #f38ba8;
+  --chrome-highlight: #313244;
+  --secondary: #f5c2e7;
+}
+:root[data-palette="tokyo-night"] {
+  --base: #16161e;
+  --panel: #181a24;
+  --header: #24283b;
+  --well: #1a1b26;
+  --text: #c0caf5;
+  --muted: #8d92af;
+  --line: #292e42;
+  --accent: #7aa2f7;
+  --success: #9ece6a;
+  --warning: #e0af68;
+  --danger: #f7768e;
+  --chrome-highlight: #24283b;
+  --secondary: #bb9af7;
+}
+:root[data-palette="gruvbox-dark"] {
+  --base: #1d2021;
+  --panel: #242424;
+  --header: #3c3836;
+  --well: #282828;
+  --text: #ebdbb2;
+  --muted: #b4a58f;
+  --line: #504945;
+  --accent: #fe8019;
+  --success: #b8bb26;
+  --warning: #fabd2f;
+  --danger: #ff806b;
+  --chrome-highlight: #3c3836;
+  --secondary: #b16286;
+}
+:root[data-palette="solarized-light"] {
+  --base: #e6dfcb;
+  --panel: #eee8d5;
+  --header: #e6dfcb;
+  --well: #fdf6e3;
+  --text: #40565d;
+  --muted: #53646a;
+  --line: #d3cbb8;
+  --accent: #16639b;
+  --success: #596800;
+  --warning: #7f5c00;
+  --danger: #ad2926;
+  --chrome-highlight: #e6dfcb;
+  --secondary: #d33682;
+}
 * { box-sizing: border-box; }
 @media (forced-colors: none) {
   @supports selector(::-webkit-scrollbar) {
@@ -1312,8 +1379,12 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
 #settings-preference-fields { --settings-field-caption: 236px; }
 :is(#settings-workspace-fields, #settings-preference-fields) .checkbox { margin: 0; min-height: 36px; }
 .preference-font-control { display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: 34px; }
-.preference-font-control input { min-width: 0; flex: 1; margin: 0; accent-color: var(--accent); }
-.preference-font-control output { flex: none; min-inline-size: 5ch; color: var(--muted); text-align: end; white-space: nowrap; }
+#preference-font { min-width: 0; flex: 1; margin: 0; accent-color: var(--accent); }
+#preference-font-value {
+  flex: 0 0 7.5ch; min-width: 0; padding-inline: var(--space-2); text-align: end; appearance: textfield;
+}
+.preference-font-control span { flex: none; color: var(--muted); }
+#preference-font-value::-webkit-inner-spin-button { appearance: none; }
 @media (max-width: 780px), (pointer: coarse) {
   :is(#settings-workspace-fields, #settings-preference-fields) .checkbox, .preference-font-control { min-height: 44px; }
 }
