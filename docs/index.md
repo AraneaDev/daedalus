@@ -28,5 +28,3 @@ features:
     link: /guide/browser
     linkText: Open the browser workbench
 ---
-
-![Desktop workbench with an agent terminal, service output, and a test runner](./screenshots/desktop-workbench.png)
