@@ -657,7 +657,13 @@ impl TextRenderer {
                 }
                 continue;
             }
-            let mut label = dialog.label(c);
+            let compact_template_action = r.width <= 190. * scale;
+            let mut label = match c {
+                Control::ReviewLibraryTemplate if compact_template_action => "Review file".into(),
+                Control::ExportLibraryTemplate if compact_template_action => "Export TOML".into(),
+                Control::RemoveLibraryTemplate if compact_template_action => "Remove".into(),
+                _ => dialog.label(c),
+            };
             if widget_editor && r.width < 150. * scale {
                 use crate::settings::Control::*;
                 label = match c {

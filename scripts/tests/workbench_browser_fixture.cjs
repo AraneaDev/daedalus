@@ -2203,7 +2203,7 @@ test("Templates lists the same built-in choices shown in desktop Settings", asyn
   const expected = [
     ["Use template", "add"], ["Edit template", "edit"], ["Export template TOML", "sharing"], ["Remove template", "close"],
   ];
-  assert.deepEqual(await actions.getByRole("button").allTextContents(), expected.map(([label]) => label));
+  assert.deepEqual(await Promise.all((await actions.getByRole("button").all()).map((control) => control.innerText())), expected.map(([label]) => label));
   const boxes = [];
   for (const [label, icon] of expected) {
     const control = actions.getByRole("button", { name: label, exact: true });
@@ -2212,6 +2212,31 @@ test("Templates lists the same built-in choices shown in desktop Settings", asyn
   }
   assert(boxes[0].x < boxes[1].x && boxes[0].y === boxes[1].y);
   assert(boxes[2].x < boxes[3].x && boxes[2].y === boxes[3].y && boxes[2].y > boxes[0].y);
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  const compact = [
+    ["Review template file", "Review file", "folder"], ["Export template TOML", "Export TOML", "sharing"],
+    ["Remove template", "Remove", "close"],
+  ];
+  for (const width of [320, 360, 400]) {
+    await page.setViewportSize({ width, height: 640 });
+    for (const [label, caption, glyph] of compact) {
+      const control = library.getByRole("button", { name: label, exact: true });
+      assert.equal(await control.innerText(), caption, `caption at ${width}px`);
+      assert(await control.evaluate((button, icon) => {
+        const rect = button.getBoundingClientRect();
+        const text = document.createRange();
+        const painted = [...button.children].find((child) => child.getClientRects().length);
+        text.selectNodeContents(painted ?? button);
+        return rect.height === 29 && text.getClientRects().length === 1 &&
+          getComputedStyle(button, "::before").maskImage.includes(`/workbench-icons/${icon}.svg`);
+      }, glyph), `${label} should fit in the standard button at ${width}px`);
+    }
+    if (capture && width === 320) {
+      await actions.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(capture, "browser-widget-templates-compact.png") });
+    }
+  }
+  await page.setViewportSize({ width: 816, height: 568 });
   const editor = page.getByRole("dialog", { name: "Edit template", exact: true });
   await actions.getByRole("button", { name: "Edit template", exact: true }).press("Enter");
   assert.equal(await editor.getByLabel("Widget name").inputValue(), "Cargo Test");
@@ -2230,7 +2255,6 @@ test("Templates lists the same built-in choices shown in desktop Settings", asyn
   }), "The published status key caption should fit on one line");
   await editor.getByRole("button", { name: "Back to Settings", exact: true }).click();
   assert(await cargo.evaluate((choice) => choice === document.activeElement));
-  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   await choices.getByRole("button", { name: "Git Worktree", exact: true }).click();
   if (capture) {
     await settings.screenshot({ path: join(capture, "browser-widget-templates.png") });
@@ -5483,6 +5507,40 @@ test("widget editor keeps full touch targets at tablet and phone widths", async 
         return node.contains(document.elementFromPoint(x + width / 2, y + height / 2));
       }));
     }
+  }
+});
+
+test("short widget and template editors keep Save visible while the form scrolls", async (t) => {
+  const { page } = await start(t, userWorkspace, undefined, { deviceScaleFactor: 1.5 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  for (const [section, kind] of [["Custom widgets", "widget"], ["Templates", "template"]]) {
+    await settings.getByRole("button", { name: section, exact: true }).click();
+    await settings.getByRole("button", { name: "New " + kind, exact: true }).click();
+    const editor = page.getByRole("dialog", { name: "New " + kind, exact: true });
+    const body = editor.locator("#widget-editor-content");
+    const save = editor.getByRole("button", { name: "Save " + kind, exact: true });
+    const hit = (target) => target.evaluate((button) => {
+      const { x, y, width, height } = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+    });
+    for (const height of [420, 480, 519]) {
+      await page.setViewportSize({ width: 320, height });
+      await editor.getByLabel("Widget name", { exact: true }).focus();
+      const bounds = await save.boundingBox();
+      assert(await hit(save), `Save ${kind} must be visible from the top of the editor at ${height}px`);
+      assert.equal(bounds.height, 29);
+      await editor.getByLabel("Open URL", { exact: true }).focus();
+      assert(await body.evaluate((node) => node.scrollTop > 0));
+      assert.deepEqual(await save.boundingBox(), bounds);
+      assert(await hit(save));
+      if (capture && height === 420) await page.screenshot({ path: join(capture, `browser-${kind}-short-editor.png`) });
+    }
+    await editor.getByRole("button", { name: "Back to Settings", exact: true }).click();
+    await page.setViewportSize({ width: 320, height: 640 });
   }
 });
 

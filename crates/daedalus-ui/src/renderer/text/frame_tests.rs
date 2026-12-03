@@ -477,6 +477,80 @@ fn compact_workspace_dialog_keeps_the_standard_title_inset_and_size() {
 }
 
 #[test]
+fn compact_template_library_keeps_visible_action_captions_and_icons() {
+    use crate::renderer::workbench_icons::WorkbenchIcon;
+    use daedalus_proto::workbench::{WidgetLibrary, WidgetTemplate};
+
+    let mut frame = Frame::new();
+    let settings = &mut frame.state.settings;
+    settings.begin(vec![]);
+    settings.custom_supported = true;
+    settings.activate(Control::TemplatesPage);
+    settings.receive_template_library(WidgetLibrary {
+        revision: 1,
+        templates: vec![WidgetTemplate {
+            id: "git-worktree".into(),
+            name: "Git Worktree".into(),
+            definition: Default::default(),
+        }],
+    });
+
+    for width in [320., 360., 400., 816.] {
+        frame.labels(width, 640.);
+        let settings = &frame.state.settings;
+        let modal = settings.modal_rect(width, 640., 1.);
+        let layout = settings.layout(modal, 1.);
+        for (control, complete, compact, icon) in [
+            (
+                Control::ReviewLibraryTemplate,
+                "Review template file",
+                "Review file",
+                WorkbenchIcon::Folder,
+            ),
+            (
+                Control::ExportLibraryTemplate,
+                "Export template TOML",
+                "Export TOML",
+                WorkbenchIcon::Sharing,
+            ),
+            (
+                Control::RemoveLibraryTemplate,
+                "Remove template",
+                "Remove",
+                WorkbenchIcon::Close,
+            ),
+        ] {
+            let caption = if width < 500. { compact } else { complete };
+            let rect = layout
+                .controls
+                .iter()
+                .find(|(candidate, _)| *candidate == control)
+                .unwrap()
+                .1;
+            assert_eq!(rect.height, 29.);
+            assert_eq!(settings.label(control), complete);
+            let item = frame
+                .renderer
+                .modal_items
+                .iter()
+                .find(|item| item.buffer.lines[0].text() == caption)
+                .unwrap_or_else(|| panic!("expected {caption} at {width}px"));
+            let run = item.buffer.layout_runs().next().unwrap();
+            assert!(run.glyphs.iter().all(|glyph| glyph.start < glyph.end));
+            assert_eq!(run.glyphs.last().unwrap().end, caption.len());
+            assert!(item.left + run.line_w <= rect.right());
+            let glyph = frame
+                .renderer
+                .modal_glyphs
+                .iter()
+                .find(|glyph| glyph.id == icon as u16 && rect.contains(glyph.left, glyph.top))
+                .expect("visible icon in the same button");
+            assert!(glyph.left + glyph.width < item.left);
+        }
+    }
+}
+
+#[test]
 fn compact_widget_definition_draws_the_bar_field_and_its_syntax_example() {
     use daedalus_proto::workbench::WidgetLibrary;
 

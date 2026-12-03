@@ -1432,10 +1432,8 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
   .widget-editor-action-short { display: inline; }
 }
 @media (max-width: 743px) and (min-height: 520px) {
-  :is(#settings, #widget-editor)[open] {
-    display: flex; flex-direction: column; height: var(--settings-shell-height);
-  }
-  #settings[open] > :not(#settings-content), #widget-editor > h2 { flex: none; }
+  #settings[open] { display: flex; flex-direction: column; height: var(--settings-shell-height); }
+  #settings[open] > :not(#settings-content) { flex: none; }
   #settings[open] #settings-content {
     flex: 1 1 0; min-height: min(8rem, 24dvh); overflow: auto;
     scrollbar-gutter: stable; overscroll-behavior: contain;
@@ -1446,7 +1444,12 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
     position: static; padding: var(--space-2) 0 0; border-top: 1px solid var(--line);
   }
   #settings-actions:not(:has(> #settings-save-launch:not([hidden]))) > button { flex: 1 1 0; }
-  #widget-editor[open] { overflow: hidden; }
+}
+@media (max-width: 743px) and (min-height: 420px) {
+  #widget-editor[open] {
+    display: flex; flex-direction: column; height: var(--settings-shell-height); overflow: hidden;
+  }
+  #widget-editor > h2 { flex: none; }
   #widget-form { flex: 1; display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; min-height: 0; }
   #widget-editor-content { min-height: 0; overflow: auto; overscroll-behavior: contain; }
   #widget-editor-footer { border-top: 1px solid var(--line); }
@@ -1939,12 +1942,18 @@ dialog input[type="number"], #preference-font { width: auto; }
 #template-import-form button[type="submit"] { margin-block-start: 0; }
 .template-management {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2);
+  container: template-actions / inline-size;
 }
 .template-management > button { justify-content: center; min-width: 0; }
 .template-management > button[data-focus-key="remove"] { color: var(--danger); }
+.template-action-short { display: none; }
+@container template-actions (width <= 380px) {
+  .template-action-full { display: none; }
+  .template-action-short { display: inline; }
+  .template-management > button { padding-inline: var(--space-1); }
+}
 @media (max-width: 420px) {
   .template-management { gap: var(--space-1); }
-  .template-management > button { padding-inline: var(--space-1); }
 }
 #widget-settings-list > article { gap: var(--space-2); }
 #widget-settings-list > article > h3 { font-weight: 400; }

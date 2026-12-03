@@ -2171,9 +2171,18 @@ async function refreshLibrary() {
     if (isCurrent() && libraryConnectionIsCurrent(connection)) settingsStatus(error.message);
   }
 }
-function templateAction(key, label, run, action, icon) {
+function templateAction(key, label, run, action, icon, compactLabel = null) {
   const control = button(label, run, action, icon);
   control.dataset.focusKey = key;
+  if (compactLabel) {
+    const full = element("span", label);
+    full.className = "template-action-full";
+    const short = element("span", compactLabel);
+    short.className = "template-action-short";
+    short.setAttribute("aria-hidden", "true");
+    control.setAttribute("aria-label", label);
+    control.replaceChildren(full, short);
+  }
   return control;
 }
 
@@ -2224,7 +2233,7 @@ function renderLibrary() {
       templateAction("export", "Export template TOML", (event) => void inDialog("settings", "settings-status", event.currentTarget, async () => {
         const text = await actionRpc("widget.template.encode", { template }, "WorkbenchToml");
         downloadToml(text, "daedalus-widget-template.toml");
-      }), "widget.template.encode", "sharing"),
+      }), "widget.template.encode", "sharing", "Export TOML"),
       templateAction("remove", "Remove template", (event) => void inDialog("settings", "settings-status", event.currentTarget, async () => {
         const library = connection.library;
         const templates = library.templates.filter(({ id }) => id !== template.id);
@@ -2232,7 +2241,7 @@ function renderLibrary() {
           "The daemon reconnected. Review the current template library before removing a template.");
         renderLibrary();
         settingsStatus(conflict ? "The library changed. Review current templates before removing one." : "Template removed.");
-      }), "widget.template.update", "close"),
+      }), "widget.template.update", "close", "Remove"),
     );
     return [controls];
   }, "button", templatesTab);

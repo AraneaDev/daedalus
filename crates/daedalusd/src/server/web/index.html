@@ -811,7 +811,9 @@
           <input id="template-file" type="file" accept=".toml,application/toml,text/plain" hidden>
           <div class="template-management">
             <button id="new-template" type="button" data-agent-action="widget.template.update" class="dialog-icon" data-icon="add">New template</button>
-            <button type="submit" class="dialog-icon" data-icon="folder">Review template file</button>
+            <button type="submit" class="dialog-icon" data-icon="folder" aria-label="Review template file">
+              <span class="template-action-full">Review template file</span><span class="template-action-short" aria-hidden="true">Review file</span>
+            </button>
           </div>
         </form>
         <div id="template-settings-picker" role="group" aria-label="Choose template" hidden></div>

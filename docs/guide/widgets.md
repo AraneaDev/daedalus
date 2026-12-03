@@ -53,6 +53,7 @@ as an unpinned widget. You can edit or pin it under **Custom widgets**. Use **Ne
 **Edit template** to change the library. In the browser, use **Select TOML file** to pick an
 import file. **Review template file** opens the definition in the editor for review before you
 choose **Save template**. **Export template TOML** saves a copy of the selected definition.
+In narrow windows, these actions are labeled **Review file** and **Export TOML**.
 
 Open **Settings → Custom widgets → New widget** to start from a blank widget or an
 editable template. Select a template and choose **Load template** to copy its definition
