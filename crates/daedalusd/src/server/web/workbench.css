@@ -498,7 +498,7 @@ body:has(dialog[open]) #workbench-notices { visibility: hidden; }
 #widget-action-progress:not(:empty) {
   border: 1px solid var(--line); border-radius: 4px; background: var(--panel);
 }
-button[data-widget-action-workspace][aria-disabled="true"] { opacity: .7; cursor: default; }
+button:is([data-widget-action-workspace], [data-agent-action="widget.refresh"])[aria-disabled="true"] { opacity: .7; cursor: default; }
 #terminal-area, dialog { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
 #terminal-area { position: relative; display: flex; flex-direction: column; container: terminal-slot / inline-size; }
 .terminal-header, #search-form { border-bottom: 1px solid var(--line); }

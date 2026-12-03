@@ -881,27 +881,7 @@ function renderWidgetSettings() {
       button("Remove widget", (event) => widgetOperation("widget.remove", { widget_id: widget.id }, event.currentTarget, "Widget removed."), "widget.remove", "close"),
     );
     controls.append(
-      button("Refresh result", (event) => void inDialog("settings", "settings-status", event.currentTarget, async () => {
-        const workspace = currentSettingsWorkspace();
-        const stillSelected = captureWidgetSettingsNavigation(widget.id);
-        const read = beginWidgetResultRead(workspace, browserSettings.baseline, widget.id);
-        if (!read) throw new Error("Widget definitions changed. Refresh the widget list first.");
-        read.cache.manual = read;
-        try {
-          const results = await actionRpc("widget.refresh", { workspace_id: workspace, widget: widget.id }, "WidgetResults");
-          const updated = adoptWidgetResults(read, results, false);
-          if (stillSelected()) {
-            if (updated) widgetSurfaces.clearSettingsActionOutput();
-            settingsStatus(updated
-              ? "Widget result refreshed."
-              : "Widget definitions changed. Refresh the widget list first.");
-          }
-        } catch (error) {
-          if (stillSelected()) throw error;
-        } finally {
-          if (read.cache.manual === read) read.cache.manual = null;
-        }
-      }, "Refreshing widget result…"), "widget.refresh", "refresh"),
+      button("Refresh result", () => void refreshSettingsWidgetResult(widget.id), "widget.refresh", "refresh"),
       button("Save as template", () => openWidgetEditor("template", { name: widget.name, definition }), "widget.template.update", "save"),
     );
     if (definition?.actions?.length) {
@@ -928,9 +908,20 @@ function renderWidgetSettings() {
         card.append(direct);
       }
     }
-    card.append(management, controls);
+    const refreshStatus = element("p");
+    refreshStatus.className = "widget-action-progress widget-refresh-status dialog-icon";
+    refreshStatus.dataset.icon = "refresh";
+    refreshStatus.setAttribute("role", "status");
+    card.append(management, controls, refreshStatus);
     return [card];
   }, undefined, picker.children[selected]);
+  const refresh = parent.querySelector('[data-agent-action="widget.refresh"]');
+  if (cache.manual) refresh.setAttribute("aria-disabled", "true");
+  else refresh.removeAttribute("aria-disabled");
+  const refreshStatus = parent.querySelector(".widget-refresh-status");
+  const pending = cache.manual?.target === widget.id && cache.manual.revision === state.revision
+    ? "Refreshing widget result…" : "";
+  if (refreshStatus.textContent !== pending) refreshStatus.textContent = pending;
   const result = parent.querySelector(".widget-result");
   const open = result.querySelector("details")?.open;
   stableList(result, stringifyWorkbenchJson([value, elements]), () => {
@@ -948,6 +939,35 @@ function renderWidgetSettings() {
     if (details) {
       details.open = true;
       browserSettings.widgetReportToReveal = null;
+    }
+  }
+}
+
+async function refreshSettingsWidgetResult(widgetId) {
+  if (!currentWidgetSettingsView() || byId("settings").dataset.busy || currentWidgetResultCache().manual) return;
+  const stillSelected = captureWidgetSettingsNavigation(widgetId);
+  let read;
+  try {
+    const workspace = currentSettingsWorkspace();
+    read = beginWidgetResultRead(workspace, browserSettings.baseline, widgetId);
+    if (!read) throw new Error("Widget definitions changed. Refresh the widget list first.");
+    settingsStatus("");
+    read.cache.manual = read;
+    renderWidgetSettings();
+    const results = await actionRpc("widget.refresh", { workspace_id: workspace, widget: widgetId }, "WidgetResults");
+    const updated = adoptWidgetResults(read, results, false);
+    if (stillSelected()) {
+      if (updated) widgetSurfaces.clearSettingsActionOutput();
+      settingsStatus(updated
+        ? "Widget result refreshed."
+        : "Widget definitions changed. Refresh the widget list first.");
+    }
+  } catch (error) {
+    if (stillSelected()) settingsStatus(error.message);
+  } finally {
+    if (read && read.cache.manual === read) {
+      read.cache.manual = null;
+      if (currentWidgetSettingsView()) renderWidgetSettings();
     }
   }
 }

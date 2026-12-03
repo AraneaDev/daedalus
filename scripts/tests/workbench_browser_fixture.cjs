@@ -5170,6 +5170,74 @@ test("widget reports scroll from the settings header in compact viewports", asyn
   }
 });
 
+test("widget refresh keeps Settings dismissible and adopts the result after reopening", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, async (page, state) => {
+    await page.emulateMedia({ colorScheme: "dark" });
+    state.settings.document.widgets = [{
+      id: "checks", name: "Checks", pinned: true,
+      definition: { sources: [], rules: [], actions: [], display: {} },
+    }];
+  }, { deviceScaleFactor: 1.5 });
+  await page.setViewportSize({ width: 940, height: 720 });
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  const opener = page.getByRole("button", { name: "Workspace settings", exact: true });
+  const settings = page.getByRole("dialog", { name: "Workspace settings", exact: true });
+  const openWidget = async () => {
+    await opener.press("Enter");
+    await settings.getByRole("button", { name: "Custom widgets", exact: true }).press("Enter");
+  };
+  await openWidget();
+  const report = settings.locator("#widget-settings-list");
+  await report.getByText("OK · Healthy", { exact: true }).waitFor();
+  const refresh = report.getByRole("button", { name: "Refresh result", exact: true });
+  const pending = report.getByText("Refreshing widget result…", { exact: true });
+  let release;
+  let entered = false;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  const completed = page.waitForResponse((response) =>
+    response.headers()["x-fixture-widget-refresh"] === "complete");
+  await page.route("**/api/v2/actions/widget.refresh", async (route) => {
+    entered = true;
+    await held;
+    const response = await route.fetch();
+    const snapshot = await response.json();
+    snapshot.result = rpc("WidgetResults", [{ id: "checks", result: {
+      label: "Refreshed without blocking Settings", level: "ok", details: [],
+    } }]);
+    await route.fulfill({ response, json: snapshot, headers: { "x-fixture-widget-refresh": "complete" } });
+  }, { times: 1 });
+  await refresh.press("Enter");
+  await poll(() => entered);
+  await pending.waitFor();
+  if (capture) await page.screenshot({ path: join(capture, "browser-widget-refresh-dismissible.png") });
+  assert(await refresh.evaluate((node) => node === document.activeElement));
+  await page.keyboard.press("Escape");
+  await settings.waitFor({ state: "hidden" });
+  assert(await opener.evaluate((node) => node === document.activeElement));
+
+  await openWidget();
+  await pending.waitFor();
+  assert(await refresh.isDisabled());
+  await refresh.press("Enter");
+  assert(!calls.some(({ request }) => request.action === "widget.refresh"));
+  await settings.getByRole("button", { name: "Close", exact: true }).click();
+  await settings.waitFor({ state: "hidden" });
+
+  await openWidget();
+  await pending.waitFor();
+  release();
+  await afterBrowserReply(page, await completed);
+  await report.getByText("OK · Refreshed without blocking Settings", { exact: true }).waitFor();
+  await pending.waitFor({ state: "hidden" });
+  assert(await refresh.isEnabled());
+  assert.equal(await settings.locator("#settings-status").textContent(), "");
+  assert(await settings.getByRole("button", { name: "Custom widgets", exact: true })
+    .evaluate((node) => node === document.activeElement));
+  assert.equal(calls.filter(({ request }) => request.action === "widget.refresh").length, 1);
+  if (capture) await page.screenshot({ path: join(capture, "browser-widget-refresh-restored.png") });
+});
+
 test("widget refresh keeps focus on the same action when other widgets share its label", async (t) => {
   const widgets = ["Unit checks", "Service checks"].map((name, index) => ({
     id: `checks-${index}`, name, pinned: true,
@@ -14452,14 +14520,17 @@ test("widget controls edit, duplicate, move, refresh and remove a widget at its 
   await refreshResult.press("Enter");
   await started;
   const status = settings.locator("#settings-status");
-  await status.getByText("Refreshing widget result…", { exact: true }).waitFor();
-  assert(await status.evaluate((node) => node === document.activeElement));
+  const pendingRefresh = duplicate.getByText("Refreshing widget result…", { exact: true });
+  await pendingRefresh.waitFor();
+  assert(await refreshResult.evaluate((node) => node === document.activeElement));
   try {
     const quality = chooser.getByRole("button", { name: "Quality", exact: true });
     await quality.click();
     assert.equal(await status.textContent(), "");
+    await pendingRefresh.waitFor({ state: "hidden" });
     finishRefresh();
-    await page.waitForFunction(() => !document.getElementById("settings").dataset.busy);
+    await page.waitForFunction(() =>
+      !document.querySelector('#widget-settings-list [data-agent-action="widget.refresh"]').hasAttribute("aria-disabled"));
     assert.equal(await status.textContent(), "");
     assert(await quality.evaluate((node) => node === document.activeElement));
     await selectedCopy.click();
