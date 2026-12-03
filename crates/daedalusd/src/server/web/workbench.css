@@ -493,7 +493,9 @@ body:has(dialog[open]) #workbench-notices { visibility: hidden; }
   margin: 0; padding: 5px 10px; color: var(--muted); font-size: 13px;
 }
 .widget-action-progress:empty {
-  position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%);
+  /* Keep the empty live region from extending a dialog's scroll area. */
+  position: absolute; inset: 0 auto auto 0; width: 1px; height: 1px; padding: 0;
+  overflow: hidden; clip-path: inset(50%);
 }
 #widget-action-progress:not(:empty) {
   border: 1px solid var(--line); border-radius: 4px; background: var(--panel);
