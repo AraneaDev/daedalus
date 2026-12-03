@@ -668,6 +668,7 @@ impl SettingsDialog {
             let element_buttons =
                 widget_elements && row.iter().copied().all(|c| self.is_standard_button(c));
             let extent = match row.as_slice() {
+                [Control::SelectAssignment(_), ..] => BUTTON_HEIGHT + 4.,
                 _ if appearance_choice => BUTTON_HEIGHT + APPEARANCE_CHOICE_GAP,
                 [Control::CustomDetail(0)] if live_widget_preview.is_some() => {
                     live_widget_preview.as_ref().unwrap().bounds.height / unit + 8.
@@ -1463,8 +1464,9 @@ fn push_row(
         .first()
         .and_then(|control| control.widget_appearance_group())
         .is_some();
-    let gap = if appearance_choice { 4. } else { 7. } * unit;
-    let height = if appearance_choice {
+    let compact_choice = appearance_choice || matches!(row.first(), Some(SelectAssignment(_)));
+    let gap = if compact_choice { 4. } else { 7. } * unit;
+    let height = if compact_choice {
         BUTTON_HEIGHT
     } else {
         ROW_CONTROL_SLOT

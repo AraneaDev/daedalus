@@ -266,6 +266,9 @@ impl SettingsDialog {
     }
 
     pub fn picker_expanded(&self, control: Control) -> Option<bool> {
+        if control == Control::TogglePresetList {
+            return Some(self.assignments.expanded());
+        }
         (control.picker() == Some(control)).then(|| self.picker_trigger() == Some(control))
     }
 

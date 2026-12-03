@@ -659,12 +659,12 @@
               <button class="dialog-icon" data-icon="add" data-executable="claude" type="button" aria-label="Add Claude">Claude</button>
               <button class="dialog-icon" data-icon="add" data-executable="codex" type="button" aria-label="Add Codex">Codex</button>
             </fieldset>
-            <div id="settings-assignment-picker" role="group" aria-label="Saved launch presets"></div>
             <div id="settings-preset-navigation" role="group" aria-label="Launch preset navigation" hidden>
               <button id="settings-previous-preset" class="dialog-icon" data-icon="chevron-left" type="button" aria-label="Previous assignment">Previous</button>
               <button id="settings-next-preset" class="dialog-icon" data-icon="chevron-right" type="button" aria-label="Next assignment">Next</button>
-              <button id="settings-toggle-presets" class="dialog-icon" data-icon="chevron-down" type="button" aria-label="Show all presets" aria-expanded="false" aria-controls="settings-assignment-picker">Show all</button>
+              <button id="settings-toggle-presets" class="dialog-icon" data-icon="chevron-down" type="button" aria-label="Show fewer presets" aria-expanded="true" aria-controls="settings-assignment-picker">Show fewer</button>
             </div>
+            <div id="settings-assignment-picker" role="group" aria-label="Saved launch presets"></div>
             <div id="assignment-settings"></div>
             <ul id="settings-launch-outcomes" hidden></ul>
             <button type="button" class="dialog-icon" data-icon="refresh" id="settings-retry-launch" data-agent-action="setup.launch_reviewed" hidden>Retry failed launches</button>

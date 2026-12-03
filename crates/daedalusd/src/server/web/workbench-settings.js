@@ -4,7 +4,7 @@ const actionRpc = async (action, fields, key) => rpc(await execute(action, field
 const sharedStates = new Map();
 const browserSettings = {
   workspace: null, baseline: null, conflict: null, section: "shared", sectionGeneration: 0,
-  launch: null, showAllAssignments: false,
+  launch: null, showAllAssignments: true,
 };
 const settingsTabs = ["preferences", "widgets", "sharing", "diagnostics", "status-editor", "templates"];
 const settingsDraftTabs = ["shared", "launch", "pane"];
@@ -226,7 +226,7 @@ async function showSettings(section, opener) {
   const view = { workspace, generation: workspaceGeneration };
   if (browserSettings.workspace !== workspace) browserSettings.widgetSelection = null;
   Object.assign(browserSettings, {
-    workspace, view, baseline: null, conflict: null, launch: null, assignmentId: null, showAllAssignments: false,
+    workspace, view, baseline: null, conflict: null, launch: null, assignmentId: null, showAllAssignments: true,
     widgetReportToReveal: null, templateSelection: null,
   });
   byId("settings-save").disabled = true;
@@ -334,7 +334,7 @@ function selectSettingsAssignment(selected) {
   const index = fields.indexOf(selected);
   const pageStart = Math.floor(index / launchPresetPageSize) * launchPresetPageSize;
   const paged = fields.length > launchPresetPageSize;
-  if (!paged) browserSettings.showAllAssignments = false;
+  if (!paged) browserSettings.showAllAssignments = true;
   const showAll = browserSettings.showAllAssignments;
   for (const [offset, field] of fields.entries()) {
     field.hidden = field !== selected;
@@ -342,7 +342,6 @@ function selectSettingsAssignment(selected) {
     if (field.hidden) field.pickerButton.removeAttribute("aria-current");
     else field.pickerButton.setAttribute("aria-current", "true");
   }
-  byId("settings-assignment-picker").classList.toggle("expanded", showAll);
   const navigation = byId("settings-preset-navigation");
   if (!paged && navigation.contains(document.activeElement)) {
     (selected?.pickerButton ?? byId("new-settings-assignment")).focus();

@@ -321,6 +321,7 @@ pub(super) fn fields(
                 let label = match control {
                     Control::Prev => "Previous assignment".into(),
                     Control::Next => "Next assignment".into(),
+                    Control::TogglePresetList => format!("{} presets", settings.label(control)),
                     Control::Add => "Add command".into(),
                     Control::Agy => "Add Agy".into(),
                     Control::Claude => "Add Claude".into(),

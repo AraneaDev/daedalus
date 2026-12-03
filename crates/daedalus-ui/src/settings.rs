@@ -243,6 +243,7 @@ pub enum Control {
     CargoCheckShortcut,
     Prev,
     Next,
+    TogglePresetList,
     Add,
     Agy,
     Claude,
@@ -680,7 +681,6 @@ impl SettingsDialog {
             control,
             SelectWidget(_)
                 | SelectTemplate(_)
-                | SelectAssignment(_)
                 | CustomDetail(_)
                 | ElementCard(_, ElementCardControl::Heading)
         ) && control.field_label().is_none()
@@ -1376,6 +1376,7 @@ impl SettingsDialog {
                     | RunnerWidget
                     | PreviousLaunchFailures
                     | NextLaunchFailures
+                    | TogglePresetList
             )
         {
             // Ignore queued platform actions addressed to a previous set of rows.
@@ -2579,6 +2580,65 @@ mod tests {
         assert!(first.bottom() <= last.y);
         assert!(last.bottom() <= save.y);
         assert_eq!(rect(&expanded, Save), save);
+    }
+
+    #[test]
+    fn launch_presets_scroll_to_choices_beyond_the_first_four() {
+        let entries = (0..10)
+            .map(|index| Assignment {
+                id: format!("checks-{index}"),
+                name: format!("Checks {index}"),
+                role: PaneRole::Runner,
+                argv: vec!["cargo".into(), "test".into()],
+            })
+            .collect();
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(entries);
+        dialog.activate(AssignmentsPage);
+        let choices: Vec<_> = dialog
+            .control_order()
+            .filter(|control| matches!(control, SelectAssignment(_)))
+            .collect();
+        assert_eq!(choices, (0..10).map(SelectAssignment).collect::<Vec<_>>());
+
+        let (w, h, dpi) = (900., 420., 1.);
+        let modal = dialog.modal_rect(w, h, dpi);
+        let last = SelectAssignment(9);
+        let (_, save) = dialog
+            .layout(modal, dpi)
+            .controls
+            .into_iter()
+            .find(|(control, _)| *control == Save)
+            .unwrap();
+        dialog.set_focus(last);
+        let layout = dialog.layout(modal, dpi);
+        assert!(layout.scrollbar.is_some());
+        let (_, preset) = layout
+            .controls
+            .iter()
+            .find(|(control, _)| *control == last)
+            .expect("the last preset is visible");
+        assert_eq!(preset.height, crate::layout::BUTTON_HEIGHT * layout.unit);
+        assert!(layout.controls.contains(&(Save, save)));
+        dialog.activate(last);
+        assert_eq!(dialog.value(Name), Some("Checks 9"));
+        let expanded_revision = dialog.revision();
+        dialog.activate(TogglePresetList);
+        assert_ne!(dialog.revision(), expanded_revision);
+        assert_eq!(dialog.picker_expanded(TogglePresetList), Some(false));
+        assert_eq!(
+            dialog
+                .control_order()
+                .filter(|control| matches!(control, SelectAssignment(_)))
+                .collect::<Vec<_>>(),
+            [SelectAssignment(8), SelectAssignment(9)],
+        );
+        dialog.activate(TogglePresetList);
+        assert_eq!(dialog.picker_expanded(TogglePresetList), Some(true));
+        assert_eq!(dialog.focus, SelectAssignment(0));
+        assert_eq!(dialog.value(Name), Some("Checks 9"));
+        dialog.activate(Next);
+        assert_eq!(dialog.value(Name), Some("Checks 0"));
     }
 
     #[test]

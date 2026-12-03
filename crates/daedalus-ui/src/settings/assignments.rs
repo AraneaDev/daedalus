@@ -42,10 +42,13 @@ impl PresetExecutable {
     }
 }
 
+const COMPACT_PRESET_COUNT: usize = 4;
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct AssignmentPage {
     drafts: Vec<Draft>,
     pub(super) selected: usize,
+    compact: bool,
 }
 
 impl AssignmentPage {
@@ -62,6 +65,19 @@ impl AssignmentPage {
 
     pub(super) fn is_empty(&self) -> bool {
         self.drafts.is_empty()
+    }
+
+    fn visible_range(&self) -> std::ops::Range<usize> {
+        if self.compact {
+            let start = self.selected / COMPACT_PRESET_COUNT * COMPACT_PRESET_COUNT;
+            start..(start + COMPACT_PRESET_COUNT).min(self.len())
+        } else {
+            0..self.len()
+        }
+    }
+
+    pub(super) fn expanded(&self) -> bool {
+        !self.compact
     }
 
     pub(super) fn selected_role(&self) -> Option<PaneRole> {
@@ -135,14 +151,15 @@ impl SettingsDialog {
             rows.push(vec![Cancel, Save, Launch]);
             return rows;
         }
-        let start = self.assignments.selected / 4 * 4;
-        let choices: Vec<_> = (start..(start + 4).min(self.assignments.len()))
+        if self.assignments.len() > COMPACT_PRESET_COUNT {
+            rows.push(vec![Prev, Next, TogglePresetList]);
+        }
+        let choices: Vec<_> = self
+            .assignments
+            .visible_range()
             .map(SelectAssignment)
             .collect();
         rows.extend(choices.chunks(2).map(<[_]>::to_vec));
-        if self.assignments.len() > 4 {
-            rows.push(vec![Prev, Next]);
-        }
         rows.extend([vec![Name], vec![Role]]);
         self.append_picker_options(&mut rows, Role);
         rows.push(vec![Executable]);
@@ -198,6 +215,8 @@ impl SettingsDialog {
             AddArgument => "Add argument".into(),
             Prev => "Previous".into(),
             Next => "Next".into(),
+            TogglePresetList if self.assignments.expanded() => "Show fewer".into(),
+            TogglePresetList => "Show all".into(),
             Remove => "Remove assignment".into(),
             LaunchAfterSaving => "Launch after saving".into(),
             Add => "+ Command".into(),
@@ -225,6 +244,7 @@ impl SettingsDialog {
         }
         match c {
             Prev | Next => self.assignments.drafts.len() > 1,
+            TogglePresetList => self.assignments.len() > COMPACT_PRESET_COUNT,
             SelectAssignment(index) => index < self.assignments.len(),
             ChooseRole(_) => self.picker_trigger() == Some(Role) && !self.assignments.is_empty(),
             ChooseExecutablePreset(_) => {
@@ -300,6 +320,14 @@ impl SettingsDialog {
                 self.assignments.selected =
                     (self.assignments.selected + 1) % self.assignments.drafts.len()
             }
+            TogglePresetList => {
+                let current = self.assignments.visible_range();
+                self.assignments.compact = !self.assignments.compact;
+                if self.assignments.expanded() {
+                    let first_revealed = if current.start == 0 { current.end } else { 0 };
+                    self.set_focus(SelectAssignment(first_revealed));
+                }
+            }
             Add | Agy | Claude | Codex => {
                 let (executable, role) = match c {
                     Agy => ("agy", PaneRole::Agent),
@@ -320,6 +348,9 @@ impl SettingsDialog {
             }
             Remove => {
                 self.assignments.drafts.remove(self.assignments.selected);
+                if self.assignments.len() <= COMPACT_PRESET_COUNT {
+                    self.assignments.compact = false;
+                }
                 self.assignments.selected = self
                     .assignments
                     .selected

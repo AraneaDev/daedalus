@@ -709,7 +709,7 @@ impl TextRenderer {
                 let columns = ((r.width - 44. * scale) / glyph_width).floor().max(1.) as usize;
                 label = super::label_with_trailing_detail(name, suffix, columns);
             }
-            let picker = dialog.picker_expanded(c);
+            let picker = dialog.picker_expanded(c).filter(|_| c.picker() == Some(c));
             if let Some(expanded) = picker {
                 let icon = if expanded {
                     WorkbenchIcon::ChevronUp
@@ -957,7 +957,16 @@ impl TextRenderer {
                 | Control::CustomBack
                 | Control::StatusBack
                 | Control::CustomElementPrev => Some(WorkbenchIcon::ChevronLeft),
-                Control::Next | Control::CustomElementNext => Some(WorkbenchIcon::ChevronRight),
+                Control::Next | Control::CustomElementNext | Control::SelectAssignment(_) => {
+                    Some(WorkbenchIcon::ChevronRight)
+                }
+                Control::TogglePresetList => Some(
+                    if dialog.picker_expanded(Control::TogglePresetList) == Some(true) {
+                        WorkbenchIcon::ChevronUp
+                    } else {
+                        WorkbenchIcon::ChevronDown
+                    },
+                ),
                 Control::PublishStatus | Control::SetAgentStatus | Control::ApplyPreferenceFont => {
                     Some(WorkbenchIcon::Check)
                 }

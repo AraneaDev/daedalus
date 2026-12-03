@@ -8651,7 +8651,7 @@ test("Launch presets update the heading position and preserve focus as presets a
   assert(!calls.some(({ request }) => request.action === "setup.save_and_launch"));
 });
 
-test("Launch presets can step through a long list or open it in full on a phone", async (t) => {
+test("Launch presets scroll by default and can use a compact list on a phone", async (t) => {
   const { page } = await start(t, userWorkspace, (_, state) => {
     state.settings.document.assignments = Array.from({ length: 10 }, (_, index) => ({
       id: String(index), name: "Checks " + index, role: "runner", argv: ["cargo", "test"],
@@ -8666,13 +8666,13 @@ test("Launch presets can step through a long list or open it in full on a phone"
   const choices = picker.getByRole("button");
   const position = settings.locator("#settings-launch-position");
   await position.waitFor();
-  assert.equal(await choices.count(), 4);
+  assert.equal(await choices.count(), 10);
   assert.equal(await position.textContent(), "1 of 10");
   const previous = settings.getByRole("button", { name: "Previous assignment" });
   const next = settings.getByRole("button", { name: "Next assignment" });
   await previous.press("Enter");
   assert.equal(await position.textContent(), "10 of 10");
-  assert.equal(await choices.count(), 2);
+  assert.equal(await choices.count(), 10);
   await next.press("Enter");
   assert.equal(await position.textContent(), "1 of 10");
   await picker.getByRole("button", { name: "Checks 3 · Runner", exact: true }).click();
@@ -8684,7 +8684,18 @@ test("Launch presets can step through a long list or open it in full on a phone"
     const style = getComputedStyle(button);
     return button === document.activeElement && style.outlineStyle === "none" && style.boxShadow.includes("0px -2px");
   }));
-  assert.deepEqual(await choices.allTextContents(), ["Checks 4 · Runner", "Checks 5 · Runner", "Checks 6 · Runner", "Checks 7 · Runner"]);
+  assert.equal(await choices.count(), 10);
+  const last = picker.getByRole("button", { name: "Checks 9 · Runner", exact: true });
+  assert(await last.evaluate((button) => {
+    return button.getBoundingClientRect().bottom > innerHeight;
+  }));
+  await last.scrollIntoViewIfNeeded();
+  await last.press("Enter");
+  assert.equal(await position.textContent(), "10 of 10");
+  assert(await last.evaluate((button) => button.getAttribute("aria-current") === "true"));
+  const showFewer = settings.getByRole("button", { name: "Show fewer presets" });
+  await showFewer.press("Enter");
+  assert.deepEqual(await choices.allTextContents(), ["Checks 8 · Runner", "Checks 9 · Runner"]);
   const showAll = settings.getByRole("button", { name: "Show all presets" });
   assert.equal((await showAll.boundingBox()).height, 29);
   await showAll.press("Enter");
@@ -8697,7 +8708,6 @@ test("Launch presets can step through a long list or open it in full on a phone"
   await picker.getByRole("button", { name: "Checks 3 · Runner", exact: true }).press("Enter");
   assert(await launch.isChecked());
   await picker.getByRole("button", { name: "Checks 9 · Runner", exact: true }).press("Enter");
-  const showFewer = settings.getByRole("button", { name: "Show fewer presets" });
   assert.equal(await showFewer.getAttribute("aria-expanded"), "true");
   await showFewer.press("Enter");
   assert.equal(await choices.count(), 2);
