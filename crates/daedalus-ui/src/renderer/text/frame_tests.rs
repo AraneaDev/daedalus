@@ -2395,7 +2395,9 @@ fn zoomed_headers_switch_from_default_role_tabs_to_named_sessions_with_a_close_t
         (active, "Next ›".into()),
         (PaneId::new(), "Test suite".into()),
     ];
-    frame.layout.set_named_tabs(&entries, Some(active), 1.);
+    frame
+        .layout
+        .set_named_tabs(&entries, Some(active), None, 1.);
     frame.labels(1200., 800.);
     assert!(
         frame.renderer.chrome_items.iter().any(|item| {
@@ -2554,6 +2556,7 @@ fn narrow_focus_keeps_the_runner_label_beside_close() {
             (service_id, "Service".into()),
         ],
         Some(runner_id),
+        None,
         1.,
     );
     let (closing, close) = frame

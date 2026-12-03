@@ -2,6 +2,9 @@ pub mod footer;
 pub mod overlays;
 mod picker;
 mod sidebar;
+mod tabs;
+
+pub use tabs::{NamedTab, TabKind, TerminalTabScroll};
 
 pub use sidebar::{
     SidebarList, settings_button, sidebar_failed_run_rect, sidebar_new_workspace_rect,
@@ -311,35 +314,6 @@ pub struct LayoutInput {
     pub runner_has_failure: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TabKind {
-    Session(PaneId),
-    PreviousPage(PaneId),
-    NextPage(PaneId),
-}
-
-impl TabKind {
-    pub fn target(self) -> PaneId {
-        match self {
-            Self::Session(id) | Self::PreviousPage(id) | Self::NextPage(id) => id,
-        }
-    }
-
-    pub fn session(self) -> Option<PaneId> {
-        match self {
-            Self::Session(id) => Some(id),
-            Self::PreviousPage(_) | Self::NextPage(_) => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct NamedTab {
-    pub kind: TabKind,
-    pub label: String,
-    pub rect: Rect,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ImageTabLayout {
     pub rect: Rect,
@@ -355,6 +329,7 @@ pub struct WorkspaceLayout {
     pub compact_recap: Option<Rect>,
     pub close_tab: Option<(PaneId, Rect)>,
     pub named_tabs: Vec<NamedTab>,
+    pub terminal_tab_scroll: Option<TerminalTabScroll>,
     pub preview_tab: Option<ImageTabLayout>,
     pub terminal_tools: Vec<(TerminalTool, Rect)>,
     pub stacked: bool,
@@ -664,120 +639,6 @@ impl WorkspaceLayout {
         }
     }
 
-    pub fn set_named_tabs(
-        &mut self,
-        entries: &[(PaneId, String)],
-        focused: Option<PaneId>,
-        scale: f32,
-    ) {
-        let [pane] = self.panes.as_slice() else {
-            return;
-        };
-        self.place_named_tabs(pane.tab_strip(scale), entries, focused, false, scale);
-    }
-
-    pub fn set_split_named_tabs(
-        &mut self,
-        role: PaneRole,
-        entries: &[(PaneId, String)],
-        focused: Option<PaneId>,
-        badge: Option<Rect>,
-        scale: f32,
-    ) {
-        let Some(index) = self.panes.iter().position(|pane| pane.role == role) else {
-            return;
-        };
-        let mut strip = self.panes[index].tab_strip(scale);
-        if let Some(badge) = badge {
-            strip.width = strip.width.min((badge.x - strip.x - 4. * scale).max(0.));
-        }
-        self.place_named_tabs(strip, entries, focused, true, scale);
-        self.panes[index].has_split_tabs = !self.named_tabs.is_empty();
-    }
-
-    fn place_named_tabs(
-        &mut self,
-        strip: Rect,
-        entries: &[(PaneId, String)],
-        focused: Option<PaneId>,
-        split: bool,
-        scale: f32,
-    ) {
-        let left = strip.x + 3. * scale;
-        let right = self
-            .preview_tab
-            .map_or(strip.right(), |tab| tab.rect.x - 3. * scale);
-        let available = (right - left).max(0.);
-        if entries.is_empty() || available < 1. {
-            return;
-        }
-        let NamedTabPage {
-            start,
-            end,
-            width,
-            arrow_width,
-            compact,
-            mut spare,
-            selected_extra,
-        } = named_tab_page(entries, focused, available, split, scale);
-        let mut x = left;
-        let mut push = |kind, label: String, w| {
-            self.named_tabs.push(NamedTab {
-                kind,
-                label,
-                rect: Rect::new(x, strip.y, w, strip.height),
-            });
-            x += w;
-        };
-        if let Some(arrow_width) = arrow_width {
-            push(
-                TabKind::PreviousPage(entries[(start + entries.len() - 1) % entries.len()].0),
-                if compact { "‹" } else { "‹ Prev" }.into(),
-                arrow_width,
-            );
-        }
-        for (id, label) in &entries[start..end] {
-            let extra = if arrow_width.is_some() {
-                0.
-            } else if Some(*id) == focused {
-                selected_extra
-            } else {
-                let extra = preferred_tab_extra(label, 0., width, scale).min(spare);
-                spare -= extra;
-                extra
-            };
-            push(TabKind::Session(*id), label.clone(), width + extra);
-        }
-        if let Some(arrow_width) = arrow_width {
-            push(
-                TabKind::NextPage(entries[end % entries.len()].0),
-                if compact { "›" } else { "Next ›" }.into(),
-                arrow_width,
-            );
-        }
-        if let Some(tab) = &mut self.preview_tab {
-            let left = (x + 3. * scale).min(tab.rect.x);
-            tab.close.x -= tab.rect.x - left;
-            tab.rect.x = left;
-        }
-        if !split
-            && let Some(id) = focused
-            && let Some(tab) = self
-                .named_tabs
-                .iter()
-                .rev()
-                .find(|tab| tab.kind == TabKind::Session(id))
-            && tab.rect.width >= 52. * scale
-        {
-            let rect = tab.rect;
-            let width = (TAB_CLOSE_LOGICAL_WIDTH * scale).min(rect.width - 30. * scale);
-            self.close_tab = Some((
-                id,
-                Rect::new(rect.right() - width, rect.y, width, rect.height),
-            ));
-        }
-    }
-
     pub fn terminal_search_pane(&self, state: &crate::state::AppState) -> Option<&PaneRect> {
         let pane_id = state.search.as_ref()?.pane_id;
         self.panes
@@ -847,67 +708,6 @@ impl WorkspaceLayout {
     pub fn pane(&self, role: PaneRole) -> Option<&PaneRect> {
         self.panes.iter().find(|p| p.role == role)
     }
-}
-
-struct NamedTabPage {
-    start: usize,
-    end: usize,
-    width: f32,
-    arrow_width: Option<f32>,
-    compact: bool,
-    spare: f32,
-    selected_extra: f32,
-}
-
-fn named_tab_page(
-    entries: &[(PaneId, String)],
-    focused: Option<PaneId>,
-    available: f32,
-    split: bool,
-    scale: f32,
-) -> NamedTabPage {
-    let minimum = if split { 76. } else { 100. };
-    let preferred = if split { 96. } else { 148. };
-    let capacity = ((available / (minimum * scale)).floor() as usize)
-        .max(3)
-        .min(entries.len());
-    let index = entries
-        .iter()
-        .position(|(id, _)| Some(*id) == focused)
-        .unwrap_or(0);
-    let overflow = entries.len() > capacity || (entries.len() >= 3 && available < 150. * scale);
-    let visible = if overflow { capacity - 2 } else { capacity };
-    let start = (index / visible * visible).min(entries.len() - visible);
-    let compact = overflow && available < 300. * scale;
-    let compact_arrow_width = (available / 4.).min(26. * scale);
-    let width = if compact {
-        (available - 2. * compact_arrow_width) / visible as f32
-    } else {
-        (available / capacity as f32).min(preferred * scale)
-    };
-    // Keep the selected tab readable first, then fit longer labels into any spare width.
-    let spare = (available - width * capacity as f32).max(0.);
-    let selected_extra = if !overflow && focused == Some(entries[index].0) {
-        let close = if split { 0. } else { TAB_CLOSE_LOGICAL_WIDTH };
-        preferred_tab_extra(&entries[index].1, close, width, scale).min(spare)
-    } else {
-        0.
-    };
-    NamedTabPage {
-        start,
-        end: start + visible,
-        width,
-        arrow_width: overflow.then_some(if compact { compact_arrow_width } else { width }),
-        compact,
-        spare: spare - selected_extra,
-        selected_extra,
-    }
-}
-
-fn preferred_tab_extra(label: &str, close_width: f32, width: f32, scale: f32) -> f32 {
-    let text_width = unicode_width::UnicodeWidthStr::width(label) as f32 * 9.;
-    let preferred = (text_width + 2. * TAB_LABEL_PADDING + 36. + close_width).min(240.);
-    (preferred * scale - width).max(0.)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -993,6 +793,8 @@ pub enum HitTarget {
     WidgetElementAction { widget: usize, element: usize },
     SessionTab(PaneRole),
     SelectSession(PaneId),
+    ScrollTerminalTabsLeft,
+    ScrollTerminalTabsRight,
     CloseSession(PaneId),
     SelectImageTab,
     CloseImageTab,
@@ -1482,6 +1284,7 @@ pub fn compute_split_layout(input: &LayoutInput, splits: &PaneSplits) -> Workspa
         compact_recap: canvas.compact_recap,
         close_tab: None,
         named_tabs: Vec::new(),
+        terminal_tab_scroll: None,
         preview_tab: None,
         terminal_tools: Vec::new(),
         sidebar_toggle: canvas.sidebar_toggle,
@@ -1724,13 +1527,8 @@ fn pane_target(
     {
         return Some(HitTarget::TerminalTool(*tool));
     }
-    if let Some((id, rect)) = layout.close_tab
-        && rect.contains(x, y)
-    {
-        return Some(HitTarget::CloseSession(id));
-    }
-    if let Some(tab) = layout.named_tabs.iter().find(|tab| tab.rect.contains(x, y)) {
-        return Some(HitTarget::SelectSession(tab.kind.target()));
+    if let Some(target) = layout.terminal_tab_target(x, y) {
+        return Some(target);
     }
     if layout.named_tabs.is_empty()
         && layout.panes.len() == 1
@@ -1867,7 +1665,7 @@ mod tests {
                 zoomed: true,
                 ..default_input()
             });
-            layout.set_named_tabs(&entries, Some(entries[1].0), scale);
+            layout.set_named_tabs(&entries, Some(entries[1].0), None, scale);
             let active = layout.named_tabs[1].rect;
             let (_, close) = layout.close_tab.unwrap();
             assert_eq!(active.height, 34. * scale);
@@ -1890,7 +1688,7 @@ mod tests {
             zoomed: true,
             ..default_input()
         });
-        layout.set_named_tabs(&entries, Some(entries[2].0), 1.);
+        layout.set_named_tabs(&entries, Some(entries[2].0), None, 1.);
         let tab = layout.named_tabs[2].rect;
         assert!(tab.width >= 160.);
         assert!(tab.right() <= layout.panes[0].tab_strip(1.).right());
@@ -1963,7 +1761,7 @@ mod tests {
     }
 
     #[test]
-    fn overflowing_session_tabs_reveal_and_select_the_requested_pane() {
+    fn overflowing_session_tabs_reveal_the_selected_pane_and_scroll_independently() {
         let entries: Vec<_> = (0..12)
             .map(|i| (PaneId::new(), format!("Session {i}")))
             .collect();
@@ -1973,7 +1771,7 @@ mod tests {
             zoomed: true,
             ..default_input()
         });
-        layout.set_named_tabs(&entries, Some(entries[6].0), 1.);
+        layout.set_named_tabs(&entries, Some(entries[6].0), None, 1.);
         assert!(
             layout
                 .named_tabs
@@ -1981,7 +1779,7 @@ mod tests {
                 .any(|tab| tab.kind == TabKind::Session(entries[6].0) && tab.label == "Session 6")
         );
         for tab in &layout.named_tabs {
-            let rect = tab.rect;
+            let rect = layout.visible_terminal_tab(tab).unwrap();
             assert_eq!(
                 hit_test(
                     &layout,
@@ -1992,7 +1790,7 @@ mod tests {
                     rect.x + rect.width * 0.5,
                     rect.y + rect.height * 0.5
                 ),
-                HitTarget::SelectSession(tab.kind.target())
+                tab.kind.hit_target()
             );
         }
         if let Some((id, button)) = layout.close_tab {
@@ -2003,10 +1801,10 @@ mod tests {
             );
         }
         let previous = layout.named_tabs.first().unwrap();
-        assert_eq!(previous.kind, TabKind::PreviousPage(entries[5].0));
+        assert_eq!(previous.kind, TabKind::ScrollLeft);
         let next = layout.named_tabs.last().unwrap();
-        assert_eq!(next.label, "›"); // Compact paging reserves width for the selected terminal.
-        assert_eq!(next.kind, TabKind::NextPage(entries[7].0));
+        assert_eq!(next.label, "›");
+        assert_eq!(next.kind, TabKind::ScrollRight);
     }
 
     #[test]
@@ -2033,7 +1831,7 @@ mod tests {
     }
 
     #[test]
-    fn compact_headers_keep_terminal_paging_separate_from_preset_and_failure_actions() {
+    fn compact_headers_keep_terminal_scrolling_separate_from_preset_and_failure_actions() {
         for scale in [1., 2.] {
             for role in [PaneRole::Agent, PaneRole::Runner] {
                 let entries: Vec<_> = (0..5)
@@ -2049,7 +1847,7 @@ mod tests {
                     runner_has_failure: true,
                     ..default_input()
                 });
-                layout.set_named_tabs(&entries, Some(entries[2].0), scale);
+                layout.set_named_tabs(&entries, Some(entries[2].0), None, scale);
                 let pill = layout.panes[0].action_pill.unwrap();
                 let hit = |r: Rect| {
                     hit_test(
@@ -2063,13 +1861,22 @@ mod tests {
                     )
                 };
                 assert_eq!(hit(pill), HitTarget::PaneHeaderAction(role));
-                assert_eq!(layout.named_tabs.len(), 3);
-                for (i, tab) in layout.named_tabs.iter().enumerate() {
-                    assert_eq!(tab.kind.target(), entries[i + 1].0);
-                    assert!(tab.rect.bottom() <= pill.y);
-                    assert_eq!(hit(tab.rect), HitTarget::SelectSession(tab.kind.target()));
+                assert!(layout.terminal_tab_scroll.is_some());
+                for tab in &layout.named_tabs {
+                    let visible = layout.visible_terminal_tab(tab).unwrap();
+                    assert!(visible.bottom() <= pill.y);
+                    assert_eq!(hit(visible), tab.kind.hit_target());
                 }
-                assert!(layout.named_tabs[1].rect.width >= 36. * scale);
+                assert!(
+                    layout
+                        .named_tabs
+                        .iter()
+                        .find(|tab| tab.kind.session() == Some(entries[2].0))
+                        .and_then(|tab| layout.visible_terminal_tab(tab))
+                        .unwrap()
+                        .width
+                        >= 36. * scale
+                );
                 assert!(layout.panes[0].viewport.y >= pill.bottom());
             }
         }

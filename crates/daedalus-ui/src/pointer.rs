@@ -13,7 +13,7 @@ use daedalus_ui::layout::{
     Divider, HitTarget, PaneSplits, Rect, WorkspaceControl, WorkspaceLayout, hit_test,
 };
 use daedalus_ui::selection::CellPos;
-use daedalus_ui::state::{ActiveOverlay, AppState};
+use daedalus_ui::state::{ActiveOverlay, AppState, TerminalTabScope};
 use std::time::Instant;
 
 use dividers::{DividerDrag, divider_at};
@@ -39,11 +39,13 @@ pub(super) struct PointerState {
     recent_scroll_drag: Option<(u64, f32)>,
     worktree_scroll_drag: Option<(u64, f32)>,
     sidebar_scroll_drag: Option<(Option<WorkspaceId>, f32)>,
+    terminal_tab_scroll_drag: Option<(TerminalTabScope, f32)>,
     drag_anchor: Option<(SelectionSurface, CellPos)>,
     last_click: Option<(Instant, SelectionSurface, u16, u16)>,
     terminal_press: Option<TerminalPress>,
     terminal_hover: Option<(PaneId, u16, u16)>,
     painted_widget_footer: Option<PaintedWidgetFooter>,
+    painted_terminal_tabs: Option<PaintedTerminalTabs>,
     painted_settings_controls: Option<PaintedSettingsControls>,
     painted_setup_controls: Option<PaintedSetupControls>,
     pub(super) painted_agent_board: Option<(WorkspaceId, daedalus_ui::agent_board::BoardLayout)>,
@@ -65,6 +67,7 @@ struct PaintedWidgetFooter {
 type PaintedSettingsControls =
     PaintedControls<daedalus_ui::settings::Control, (Option<WorkspaceId>, u64)>;
 type PaintedSetupControls = PaintedControls<daedalus_ui::setup_review::Control, (u64, u64)>;
+type PaintedTerminalTabs = PaintedControls<HitTarget, TerminalTabScope>;
 
 struct PaintedControls<C, E> {
     epoch: E,
@@ -90,15 +93,25 @@ struct PointerHit {
 }
 
 fn scrollbar_motion(track: Rect, thumb: Rect, y: f32, grab: Option<f32>) -> (f32, Option<f32>) {
+    scrollbar_axis_motion(track.y..track.bottom(), thumb.y..thumb.bottom(), y, grab)
+}
+
+fn scrollbar_axis_motion(
+    track: std::ops::Range<f32>,
+    thumb: std::ops::Range<f32>,
+    position: f32,
+    grab: Option<f32>,
+) -> (f32, Option<f32>) {
+    let thumb_length = thumb.end - thumb.start;
     let grab = grab.unwrap_or_else(|| {
-        if (thumb.y..=thumb.bottom()).contains(&y) {
-            y - thumb.y
+        if (thumb.start..=thumb.end).contains(&position) {
+            position - thumb.start
         } else {
-            thumb.height / 2.
+            thumb_length / 2.
         }
     });
-    let travel = track.height - thumb.height;
-    let fraction = (travel > 0.).then(|| (y - track.y - grab) / travel);
+    let travel = track.end - track.start - thumb_length;
+    let fraction = (travel > 0.).then(|| (position - track.start - grab) / travel);
     (grab, fraction)
 }
 
@@ -115,6 +128,7 @@ impl PointerState {
         self.recent_scroll_drag = None;
         self.worktree_scroll_drag = None;
         self.sidebar_scroll_drag = None;
+        self.terminal_tab_scroll_drag = None;
     }
 
     pub(super) fn cancel_gestures(&mut self) {
@@ -277,6 +291,24 @@ impl DaedalusApp {
                 });
     }
 
+    pub(super) fn record_painted_terminal_tabs(&mut self, layout: &WorkspaceLayout) {
+        self.pointer.painted_terminal_tabs = self.state.terminal_tab_scope().and_then(|scope| {
+            layout.terminal_tab_scroll?;
+            let controls = layout
+                .close_tab
+                .into_iter()
+                .map(|(pane, rect)| (HitTarget::CloseSession(pane), rect))
+                .chain(layout.named_tabs.iter().filter_map(|tab| {
+                    Some((tab.kind.hit_target(), layout.visible_terminal_tab(tab)?))
+                }))
+                .collect();
+            Some(PaintedControls {
+                epoch: scope,
+                controls,
+            })
+        });
+    }
+
     pub(super) fn handle_left_mouse_down(&mut self) {
         if let Some(metrics) = self.viewport_metrics() {
             self.click_at(metrics);
@@ -318,7 +350,8 @@ impl DaedalusApp {
         } = metrics;
         let (x, y) = self.pointer.position;
         let layout = self.layout_for(metrics);
-        if self.drag_sidebar_scrollbar(&layout, scale_factor, None)
+        if self.drag_terminal_tab_scrollbar(&layout, None)
+            || self.drag_sidebar_scrollbar(&layout, scale_factor, None)
             || self.handle_viewport_controls(&layout, scale_factor)
         {
             return;
@@ -333,12 +366,35 @@ impl DaedalusApp {
             y,
         );
 
-        if !self.confirm_painted_widget_target(target, (x, y)) {
+        if !self.confirm_painted_widget_target(target, (x, y))
+            || !self.confirm_painted_terminal_tab(&layout, target, (x, y))
+        {
             self.request_redraw();
             return;
         }
 
         self.activate_hit_target(&layout, target);
+    }
+
+    fn confirm_painted_terminal_tab(
+        &self,
+        layout: &WorkspaceLayout,
+        target: HitTarget,
+        (x, y): (f32, f32),
+    ) -> bool {
+        let painted = self.pointer.painted_terminal_tabs.as_ref();
+        if self.window.is_none() && painted.is_none() {
+            return true;
+        }
+        let hit = painted.and_then(|snapshot| snapshot.hit((x, y)));
+        let over_scrolling_tabs =
+            layout.terminal_tab_scroll.is_some() && layout.terminal_tab_target(x, y).is_some();
+        if hit.is_none() && !over_scrolling_tabs {
+            return true;
+        }
+        hit.is_some_and(|(scope, painted_target)| {
+            Some(scope) == self.state.terminal_tab_scope() && painted_target == target
+        })
     }
 
     fn confirm_painted_widget_target(&self, target: HitTarget, (x, y): (f32, f32)) -> bool {
@@ -410,6 +466,11 @@ impl DaedalusApp {
 
     fn activate_hit_target(&mut self, layout: &WorkspaceLayout, target: HitTarget) {
         match target {
+            HitTarget::ScrollTerminalTabsLeft | HitTarget::ScrollTerminalTabsRight => {
+                if let Some(scroll) = layout.terminal_tab_scroll {
+                    self.step_terminal_tabs(scroll, target == HitTarget::ScrollTerminalTabsRight);
+                }
+            }
             HitTarget::SidebarPageUp | HitTarget::SidebarPageDown => {
                 if let Some(list) = &layout.sidebar_content {
                     let direction = if target == HitTarget::SidebarPageUp {
@@ -686,6 +747,8 @@ impl DaedalusApp {
                         HitTarget::CustomWidget(_)
                             | HitTarget::WidgetDetails(_)
                             | HitTarget::WidgetElementAction { .. }
+                            | HitTarget::ScrollTerminalTabsLeft
+                            | HitTarget::ScrollTerminalTabsRight
                             | HitTarget::SidebarFailedRun(_)
                     ) =>
                 {
@@ -759,6 +822,14 @@ impl DaedalusApp {
             return;
         }
         self.pointer.sidebar_scroll_drag = None;
+        if let Some((scope, grab)) = self.pointer.terminal_tab_scroll_drag
+            && self.state.terminal_tab_scope() == Some(scope)
+            && let Some(metrics) = metrics
+            && self.drag_terminal_tab_scrollbar(&self.layout_for(metrics), Some(grab))
+        {
+            return;
+        }
+        self.pointer.terminal_tab_scroll_drag = None;
         self.update_diagnostic_action_hover(metrics);
         self.pointer.retire_selection_gestures(&self.state);
         if self.drag_divider(x, y) {
@@ -778,6 +849,26 @@ impl DaedalusApp {
         {
             self.drag_selection(metrics);
         }
+    }
+
+    fn drag_terminal_tab_scrollbar(&mut self, layout: &WorkspaceLayout, grab: Option<f32>) -> bool {
+        let (Some(scroll), Some(scope)) =
+            (layout.terminal_tab_scroll, self.state.terminal_tab_scope())
+        else {
+            return false;
+        };
+        let (track, thumb) = scroll.scrollbar;
+        let (x, y) = self.pointer.position;
+        if grab.is_none() && !track.contains(x, y) {
+            return false;
+        }
+        let (grab, fraction) =
+            scrollbar_axis_motion(track.x..track.right(), thumb.x..thumb.right(), x, grab);
+        self.pointer.terminal_tab_scroll_drag = Some((scope, grab));
+        if let Some(fraction) = fraction {
+            self.scroll_terminal_tabs(scroll, fraction * scroll.max_offset);
+        }
+        true
     }
 
     fn drag_sidebar_scrollbar(

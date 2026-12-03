@@ -64,6 +64,10 @@ struct WheelScroll {
     remainder: f64,
 }
 
+fn dominant_scroll_axis(x: f32, y: f32) -> f32 {
+    if x.abs() >= y.abs() { x } else { y }
+}
+
 impl WheelScroll {
     fn steps(
         &mut self,
@@ -1174,6 +1178,14 @@ impl DaedalusApp {
 
     fn activate_session(&mut self, target: HitTarget) {
         match target {
+            HitTarget::ScrollTerminalTabsLeft | HitTarget::ScrollTerminalTabsRight => {
+                if let Some(scroll) = self
+                    .compute_current_layout()
+                    .and_then(|layout| layout.terminal_tab_scroll)
+                {
+                    self.step_terminal_tabs(scroll, target == HitTarget::ScrollTerminalTabsRight);
+                }
+            }
             HitTarget::SelectImageTab => {
                 self.state.advance_terminal_navigation();
                 self.state.close_search();
@@ -1355,6 +1367,27 @@ impl DaedalusApp {
         }
     }
 
+    fn step_terminal_tabs(
+        &mut self,
+        scroll: daedalus_ui::layout::TerminalTabScroll,
+        forward: bool,
+    ) {
+        let step = if forward { scroll.step } else { -scroll.step };
+        self.scroll_terminal_tabs(scroll, scroll.offset + step);
+    }
+
+    fn scroll_terminal_tabs(
+        &mut self,
+        scroll: daedalus_ui::layout::TerminalTabScroll,
+        requested: f32,
+    ) {
+        let offset = requested.clamp(0., scroll.max_offset);
+        if offset != scroll.offset {
+            self.state.set_terminal_tab_offset(offset);
+            self.request_redraw();
+        }
+    }
+
     fn scroll_at(&mut self, metrics: Option<ViewportMetrics>, delta: MouseScrollDelta) {
         if let Some(overlay) = self
             .state
@@ -1397,6 +1430,21 @@ impl DaedalusApp {
             return;
         }
 
+        if let Some(scroll) = layout.terminal_tab_scroll
+            && scroll
+                .viewport
+                .contains(self.pointer.position.0, self.pointer.position.1)
+        {
+            let distance = match delta {
+                MouseScrollDelta::LineDelta(x, y) => dominant_scroll_axis(x, y) * 32.,
+                MouseScrollDelta::PixelDelta(position) => {
+                    dominant_scroll_axis(position.x as f32, position.y as f32) / scale_factor
+                }
+            };
+            self.wheel_scroll = WheelScroll::default();
+            self.scroll_terminal_tabs(scroll, scroll.offset - distance);
+            return;
+        }
         if pointer::preview_at(&layout, &self.state, self.pointer.position) {
             return;
         }

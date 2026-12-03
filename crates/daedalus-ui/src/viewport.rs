@@ -277,14 +277,21 @@ impl DaedalusApp {
             && let Some(ws) = self.state.active_workspace()
         {
             let entries = self.state.terminal_tabs(ws);
-            layout.set_named_tabs(&entries, self.state.focused_pane_id(), scale_factor);
+            layout.set_named_tabs(
+                &entries,
+                self.state.focused_pane_id(),
+                self.state.terminal_tab_offset(),
+                scale_factor,
+            );
             let repeats_failed_tab =
                 self.state
                     .pane_id_for_role(PaneRole::Runner)
                     .is_some_and(|runner| {
-                        layout.named_tabs.iter().any(|tab| {
-                            tab.kind.session() == Some(runner)
-                                && self.state.runner_summary_duplicates_tab(runner, &tab.label)
+                        // Keep terminal size independent of manual tab scrolling.
+                        entries.iter().enumerate().any(|(index, (id, label))| {
+                            *id == runner
+                                && layout.terminal_tab_visible_on_selection(index)
+                                && self.state.runner_summary_duplicates_tab(runner, label)
                         })
                     });
             let roles: Vec<_> = [PaneRole::Service, PaneRole::Runner]
@@ -305,6 +312,7 @@ impl DaedalusApp {
                 &self.state.terminal_tabs(ws),
                 self.state.focused_pane_id(),
                 badge,
+                self.state.terminal_tab_offset(),
                 scale_factor,
             );
         }

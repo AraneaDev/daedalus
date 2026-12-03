@@ -32,6 +32,163 @@ fn runner() -> Assignment {
 }
 
 #[test]
+fn scrolling_terminal_tabs_leaves_the_active_terminal_until_a_tab_is_selected() {
+    use winit::{dpi::PhysicalPosition, event::MouseScrollDelta};
+
+    let mut ws = workspace("Overflowing terminal tabs");
+    let workspace_id = ws.id;
+    ws.panes.retain(|pane| pane.role != PaneRole::Service);
+    let runner = &mut ws.panes[1];
+    runner.status = PaneStatus::Exited { code: Some(2) };
+    let failed = runner.id;
+    let original = ws.panes[0].id;
+    for _ in 0..15 {
+        let mut pane = ws.panes[0].clone();
+        pane.id = PaneId::new();
+        ws.panes.push(pane);
+    }
+    let mut w = Workbench::new();
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Agent, original);
+    w.app.state.zoomed = true;
+    let far_tab = w
+        .app
+        .state
+        .terminal_tabs(w.app.state.active_workspace().unwrap())
+        .last()
+        .unwrap()
+        .0;
+    let viewport = metrics(1200, 1);
+    let initial = w.app.layout_for(viewport);
+    assert!(initial.named_tabs.iter().any(|tab| {
+        tab.kind.session() == Some(failed) && initial.terminal_tab_is_fully_visible(tab)
+    }));
+    assert!(
+        !initial
+            .insight_rows
+            .iter()
+            .any(|(role, _)| *role == PaneRole::Runner)
+    );
+    let mut controls = accessibility::TerminalControls::default();
+    let tree = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        1200.,
+        550.,
+        1.,
+        &mut controls,
+        None,
+        Some(&initial),
+    );
+    for (label, target) in [
+        ("Scroll terminal tabs left", None),
+        (
+            "Scroll terminal tabs right",
+            Some(HitTarget::ScrollTerminalTabsRight),
+        ),
+    ] {
+        let (node_id, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(label))
+            .unwrap();
+        assert_eq!(node.is_disabled(), target.is_none());
+        assert_eq!(
+            controls.action_with_layout(
+                &w.app.state,
+                &accesskit::ActionRequest {
+                    action: accesskit::Action::Click,
+                    target_tree: accesskit::TreeId::ROOT,
+                    target_node: *node_id,
+                    data: None,
+                },
+                || Some(initial.clone())
+            ),
+            target
+        );
+    }
+    let active = initial
+        .named_tabs
+        .iter()
+        .find(|tab| tab.kind.session() == Some(original))
+        .unwrap();
+    assert!(
+        !initial
+            .named_tabs
+            .iter()
+            .any(|tab| tab.kind.session() == Some(far_tab))
+    );
+    let navigation = w.app.state.terminal_navigation();
+    w.app.record_painted_terminal_tabs(&initial);
+    let right_arrow = initial.named_tabs.last().unwrap().rect;
+    click(&mut w.app, viewport, right_arrow);
+    assert!(
+        w.app
+            .state
+            .terminal_tab_offset()
+            .is_some_and(|offset| offset > 0.)
+    );
+    assert_eq!(w.app.state.focused_pane_id(), Some(original));
+    w.app.pointer.position = (
+        active.rect.x + active.rect.width / 2.,
+        active.rect.y + active.rect.height / 2.,
+    );
+    w.app.scroll_at(
+        Some(viewport),
+        MouseScrollDelta::PixelDelta(PhysicalPosition::new(-4_000., 0.)),
+    );
+
+    let end = w.app.layout_for(viewport);
+    assert!(
+        !end.named_tabs
+            .iter()
+            .any(|tab| tab.kind.session() == Some(failed))
+    );
+    let initial_agent = initial.pane(PaneRole::Agent).unwrap();
+    let scrolled_agent = end.pane(PaneRole::Agent).unwrap();
+    assert_eq!(scrolled_agent.viewport, initial_agent.viewport);
+    assert_eq!(
+        (scrolled_agent.cols, scrolled_agent.rows),
+        (initial_agent.cols, initial_agent.rows)
+    );
+    let next = end
+        .named_tabs
+        .iter()
+        .find(|tab| tab.kind.session() == Some(far_tab))
+        .expect("the last terminal should be visible");
+    assert_eq!(w.app.state.focused_pane_id(), Some(original));
+    assert_eq!(w.app.state.terminal_navigation(), navigation);
+    assert!(w.commands.try_recv().is_err());
+    click(&mut w.app, viewport, next.rect);
+    assert_eq!(w.app.state.focused_pane_id(), Some(original));
+    w.app.record_painted_terminal_tabs(&end);
+    click(&mut w.app, viewport, next.rect);
+    assert_eq!(w.app.state.focused_pane_id(), Some(far_tab));
+    w.app.scroll_at(
+        Some(viewport),
+        MouseScrollDelta::PixelDelta(PhysicalPosition::new(4_000., 0.)),
+    );
+    assert!(
+        !w.app
+            .layout_for(viewport)
+            .named_tabs
+            .iter()
+            .any(|tab| tab.kind.session() == Some(far_tab))
+    );
+    w.app.state.focus_role_shortcut(PaneRole::Runner);
+    assert_eq!(w.app.state.focused_pane_id(), Some(failed));
+    w.app.state.focus_role_shortcut(PaneRole::Agent);
+    assert_eq!(w.app.state.focused_pane_id(), Some(far_tab));
+    let selected = w.app.layout_for(viewport);
+    let (pane, close) = selected.close_tab.unwrap();
+    assert_eq!(pane, far_tab);
+    w.app.record_painted_terminal_tabs(&selected);
+    click(&mut w.app, viewport, close);
+    assert_eq!(w.app.state.terminal_close_modal.target, Some(far_tab));
+}
+
+#[test]
 fn split_session_tabs_follow_focus_and_switch_between_same_role_terminals() {
     let mut ws = workspace("Split sessions");
     let mut another_agent = ws.panes[0].clone();

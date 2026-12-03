@@ -193,6 +193,13 @@ impl WorkspaceImageTab {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TerminalTabScope {
+    workspace: WorkspaceId,
+    pane: PaneId,
+    zoomed: bool,
+}
+
 /// Top-level UI application state shared between input handling, daemon bridge events, and rendering.
 #[derive(Debug)]
 pub struct AppState {
@@ -206,6 +213,7 @@ pub struct AppState {
     workspace_focus: HashMap<WorkspaceId, PaneRole>,
     selected_panes: HashMap<(WorkspaceId, PaneRole), PaneId>,
     terminal_navigation: u64,
+    terminal_tab_scroll: Option<(TerminalTabScope, f32)>,
     pub hovered_workspace_control: Option<crate::layout::WorkspaceControl>,
     pub hovered_sidebar_sharing: bool,
     pub hovered_diagnostic_action: Option<crate::settings::Control>,
@@ -325,6 +333,7 @@ impl AppState {
             workspace_focus: HashMap::new(),
             selected_panes: HashMap::new(),
             terminal_navigation: 0,
+            terminal_tab_scroll: None,
             zoomed: true,
             remote_host: None,
             failure_recipients: None,
@@ -379,6 +388,9 @@ impl AppState {
 
     pub fn focus_clicked_pane(&mut self, role: PaneRole) {
         self.advance_terminal_navigation();
+        if self.focused_role != role {
+            self.terminal_tab_scroll = None;
+        }
         if self
             .search
             .as_ref()
@@ -488,6 +500,7 @@ impl AppState {
     }
 
     fn retire_workspace_navigation(&mut self) {
+        self.terminal_tab_scroll = None;
         self.image_preview = None;
         self.picker.close();
         self.worktree_modal.close();
@@ -601,6 +614,7 @@ impl AppState {
     /// Repeating a role shortcut visits each live terminal assigned to that role.
     pub fn focus_role_shortcut(&mut self, role: PaneRole) {
         self.advance_terminal_navigation();
+        self.terminal_tab_scroll = None;
         if self.focused_role == role
             && let Some(ws) = self.active_workspace()
             && let Some(current) = self.pane_id_for_role(role)
@@ -1007,6 +1021,23 @@ impl AppState {
         self.terminal_navigation
     }
 
+    pub fn terminal_tab_scope(&self) -> Option<TerminalTabScope> {
+        Some(TerminalTabScope {
+            workspace: self.active_workspace_id?,
+            pane: self.focused_pane_id()?,
+            zoomed: self.zoomed,
+        })
+    }
+
+    pub fn terminal_tab_offset(&self) -> Option<f32> {
+        let (scope, offset) = self.terminal_tab_scroll?;
+        (self.terminal_tab_scope() == Some(scope)).then_some(offset)
+    }
+
+    pub fn set_terminal_tab_offset(&mut self, offset: f32) {
+        self.terminal_tab_scroll = self.terminal_tab_scope().map(|scope| (scope, offset));
+    }
+
     pub fn launch_selection_is_current(&self, workspace: WorkspaceId, navigation: u64) -> bool {
         self.active_workspace_id == Some(workspace) && self.terminal_navigation == navigation
     }
@@ -1019,6 +1050,7 @@ impl AppState {
     ) {
         self.select_role_pane(workspace, role, pane);
         if self.active_workspace_id == Some(workspace) {
+            self.terminal_tab_scroll = None;
             self.focused_role = role;
             self.close_search();
         } else {

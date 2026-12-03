@@ -11,8 +11,8 @@ use accesskit::{Action, ActionRequest, Node, NodeId, Role, TreeId};
 use daedalus_proto::{PaneId, PaneRole, PaneStatus, WorkspaceId};
 use daedalus_ui::assignments::CargoPreset;
 use daedalus_ui::layout::footer::WidgetFooterCellKind;
-use daedalus_ui::layout::{HitTarget, Rect, TerminalTool, WorkspaceLayout};
-use daedalus_ui::state::{AppState, ConnectionState, WorkspaceView};
+use daedalus_ui::layout::{HitTarget, Rect, TabKind, TerminalTool, WorkspaceLayout};
+use daedalus_ui::state::{AppState, ConnectionState, TerminalTabScope, WorkspaceView};
 
 const TAB_LIST: NodeId = NodeId(18);
 
@@ -40,6 +40,7 @@ pub(crate) struct TerminalControls {
     sidebar: WorkspaceControls,
     add_agent: Option<(WorkspaceId, Option<PaneId>, NodeId)>,
     terminal_tools: Option<(WorkspaceId, PaneId, NodeId)>,
+    tab_scroll_controls: Option<(TerminalTabScope, NodeId)>,
     image_tab: Option<(uuid::Uuid, NodeId)>,
     panes: HashMap<PaneId, u64>,
     terminal_text_runs: Option<(NodeId, Vec<NodeId>)>,
@@ -677,6 +678,18 @@ impl TerminalControls {
             nodes.push((widget, button));
         }
         let mut tabs = named(Role::TabList, "Terminals");
+        if let Some(scroll) = layout.and_then(|layout| layout.terminal_tab_scroll) {
+            tabs.set_bounds(bounds(scroll.viewport));
+            tabs.set_scroll_x(f64::from(scroll.offset));
+            tabs.set_scroll_x_min(0.);
+            tabs.set_scroll_x_max(f64::from(scroll.max_offset));
+            if scroll.offset > 0. {
+                tabs.add_action(Action::ScrollLeft);
+            }
+            if scroll.offset < scroll.max_offset {
+                tabs.add_action(Action::ScrollRight);
+            }
+        }
         let mut close = None;
         let mut terminal = None;
         let focused = state
@@ -731,15 +744,13 @@ impl TerminalControls {
                 };
                 tab.set_description(description);
             }
-            if let Some(rect) = layout
-                .and_then(|layout| {
-                    layout
-                        .named_tabs
-                        .iter()
-                        .find(|tab| tab.kind.session() == Some(id))
-                })
-                .map(|tab| tab.rect)
-            {
+            if let Some(rect) = layout.and_then(|layout| {
+                layout
+                    .named_tabs
+                    .iter()
+                    .find(|tab| tab.kind.session() == Some(id))
+                    .and_then(|tab| layout.visible_terminal_tab(tab))
+            }) {
                 tab.set_bounds(bounds(rect));
             }
             tab.set_selected(selected);
@@ -799,6 +810,44 @@ impl TerminalControls {
         }
         workspace.push_child(TAB_LIST);
         nodes.push((TAB_LIST, tabs));
+        if let Some(layout) = layout
+            && let Some(scroll) = layout.terminal_tab_scroll
+            && let Some(scope) = state.terminal_tab_scope()
+        {
+            let base = self
+                .tab_scroll_controls
+                .filter(|(previous, _)| *previous == scope)
+                .map_or_else(|| next_control_group(&mut self.serial), |(_, node)| node);
+            self.tab_scroll_controls = Some((scope, base));
+            for (id, kind, name, enabled) in [
+                (
+                    base,
+                    TabKind::ScrollLeft,
+                    "Scroll terminal tabs left",
+                    scroll.offset > 0.,
+                ),
+                (
+                    NodeId(base.0 + 1),
+                    TabKind::ScrollRight,
+                    "Scroll terminal tabs right",
+                    scroll.offset < scroll.max_offset,
+                ),
+            ] {
+                let mut button = named(Role::Button, name);
+                if let Some(tab) = layout.named_tabs.iter().find(|tab| tab.kind == kind) {
+                    button.set_bounds(bounds(tab.rect));
+                }
+                if enabled {
+                    button.add_action(Action::Click);
+                } else {
+                    button.set_disabled();
+                }
+                workspace.push_child(id);
+                nodes.push((id, button));
+            }
+        } else {
+            self.tab_scroll_controls = None;
+        }
         if let Some((id, button)) = close {
             workspace.push_child(id);
             nodes.push((id, button));
@@ -853,8 +902,30 @@ impl TerminalControls {
         request: &ActionRequest,
         live_layout: impl FnOnce() -> Option<WorkspaceLayout>,
     ) -> Option<HitTarget> {
+        if request.target_tree == TreeId::ROOT
+            && request.target_node == TAB_LIST
+            && overlay(state).is_none()
+        {
+            let scroll = live_layout()?.terminal_tab_scroll?;
+            return match request.action {
+                Action::ScrollLeft if scroll.offset > 0. => Some(HitTarget::ScrollTerminalTabsLeft),
+                Action::ScrollRight if scroll.offset < scroll.max_offset => {
+                    Some(HitTarget::ScrollTerminalTabsRight)
+                }
+                _ => None,
+            };
+        }
         let target = self.action(state, request)?;
         let visible = match target {
+            HitTarget::ScrollTerminalTabsLeft | HitTarget::ScrollTerminalTabsRight => live_layout()
+                .and_then(|layout| layout.terminal_tab_scroll)
+                .is_some_and(|scroll| {
+                    if target == HitTarget::ScrollTerminalTabsLeft {
+                        scroll.offset > 0.
+                    } else {
+                        scroll.offset < scroll.max_offset
+                    }
+                }),
             HitTarget::WidgetElementAction { widget, element } => {
                 live_layout().is_some_and(|layout| {
                     layout
@@ -890,6 +961,17 @@ impl TerminalControls {
     pub(crate) fn action(&self, state: &AppState, request: &ActionRequest) -> Option<HitTarget> {
         if request.target_tree != TreeId::ROOT || overlay(state).is_some() {
             return None;
+        }
+        if request.action == Action::Click
+            && let Some((scope, base)) = self.tab_scroll_controls
+            && state.terminal_tab_scope() == Some(scope)
+        {
+            if request.target_node == base {
+                return Some(HitTarget::ScrollTerminalTabsLeft);
+            }
+            if request.target_node == NodeId(base.0 + 1) {
+                return Some(HitTarget::ScrollTerminalTabsRight);
+            }
         }
         if let Some((id, base)) = self.image_tab
             && state.image_preview_tab().is_some_and(|tab| tab.id == id)
