@@ -1705,6 +1705,8 @@ fn editor_rows(
 }
 
 pub(crate) const COMPACT_NAVIGATION_WIDTH: f32 = 400.;
+// Keep the tab strip’s compact layout in step with the browser’s 460 px breakpoint.
+pub(crate) const COMPACT_TAB_STRIP_WIDTH: f32 = 460.;
 
 pub fn feedback(state: &AppState) -> Option<(&str, bool)> {
     let panel = &state.agent_board;

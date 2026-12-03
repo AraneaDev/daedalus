@@ -11756,6 +11756,16 @@ test("Agent Board Inbox shows retry feedback beside the cached thread", async (t
   ];
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const destinations = board.getByRole("navigation", { name: "Agent Board destinations" });
+  assert.deepEqual(await destinations.getByRole("button").allTextContents(), ["Tasks", "Participants", "Inbox", "Activity"]);
+  assert(await destinations.getByRole("button").evaluateAll((buttons) => buttons.every((button) => {
+    const range = document.createRange();
+    range.selectNodeContents(button);
+    const text = range.getBoundingClientRect();
+    const bounds = button.getBoundingClientRect();
+    const icon = getComputedStyle(button, "::before");
+    return text.width > 0 && text.left >= bounds.left && text.right <= bounds.right && icon.height === "10px";
+  })), "the compact tab buttons contain the complete label and compact icon");
   await board.getByRole("button", { name: "Inbox", exact: true }).press("Enter");
   const inbox = board.getByRole("region", { name: "Inbox", exact: true });
   const status = inbox.getByRole("status");

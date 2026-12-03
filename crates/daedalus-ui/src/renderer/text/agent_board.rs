@@ -2,8 +2,8 @@ use super::{AppState, ChromeLineSpec, TextRenderer, Theme, WorkspaceLayout};
 use crate::agent_board::{
     Action, Appearance, BOARD_CONTEXT_FONT_SIZE, BOARD_CONTEXT_LINE_HEIGHT,
     BOARD_EXPLANATION_FONT_SIZE, BOARD_EXPLANATION_LINE_HEIGHT, BOARD_TEXT_INSET,
-    COMPACT_NAVIGATION_WIDTH, Editor, EditorKind, Field, INBOX_META_LINE_HEIGHT, INBOX_META_SIZE,
-    Item, PlanAction, PlanView, Tab,
+    COMPACT_NAVIGATION_WIDTH, COMPACT_TAB_STRIP_WIDTH, Editor, EditorKind, Field,
+    INBOX_META_LINE_HEIGHT, INBOX_META_SIZE, Item, PlanAction, PlanView, Tab,
 };
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::renderer::{QuadInstance, approval_style};
@@ -107,7 +107,7 @@ impl TextRenderer {
         let approval = approval_style(item, state, s);
         let rect = approval.as_ref().map_or(item.rect, |style| style.rect);
         let is_navigation = matches!(item.action, Some(Action::Tab(_)));
-        let compact_navigation = is_navigation && board_width <= COMPACT_NAVIGATION_WIDTH * s;
+        let compact_navigation = is_navigation && board_width <= COMPACT_TAB_STRIP_WIDTH * s;
         let (font, fg, bold) = match item.appearance {
             Appearance::Title => (18., theme.text_primary, false),
             Appearance::EditorTitle => (16., theme.text_primary, false),
@@ -170,7 +170,7 @@ impl TextRenderer {
                 Some(Action::Edit(EditorKind::Dispatch) | Action::Plan(PlanAction::NewGoal))
             );
         let padding = if compact_navigation {
-            2.
+            1.
         } else if is_navigation
             || compact_header_action
             || matches!(
@@ -260,9 +260,13 @@ impl TextRenderer {
             return;
         }
         match item.action {
-            Some(Action::Tab(tab)) => self.board_tab_label(spec, tab, theme),
-            Some(Action::ParticipantTasks(_)) => self.board_tab_label(spec, Tab::Tasks, theme),
-            Some(Action::GoToParticipants) => self.board_tab_label(spec, Tab::Participants, theme),
+            Some(Action::Tab(tab)) => self.board_icon_label(spec, tab, theme, compact_navigation),
+            Some(Action::ParticipantTasks(_)) => {
+                self.board_icon_label(spec, Tab::Tasks, theme, false)
+            }
+            Some(Action::GoToParticipants) => {
+                self.board_icon_label(spec, Tab::Participants, theme, false)
+            }
             Some(Action::Lead(_)) => self.board_editor_label(spec, WorkbenchIcon::Check, true),
             Some(Action::Plan(PlanAction::Open(PlanView::Overview)))
                 if item.label == "Workspace plans" =>
@@ -722,10 +726,22 @@ impl TextRenderer {
         }
     }
 
-    fn board_tab_label(&mut self, spec: ChromeLineSpec<'_>, tab: Tab, theme: &Theme) {
+    fn board_icon_label(
+        &mut self,
+        spec: ChromeLineSpec<'_>,
+        tab: Tab,
+        theme: &Theme,
+        compact: bool,
+    ) {
         let scale = self.scale_factor;
-        let icon_size = TAB_ICON_SIZE * scale;
-        let icon_span = (TAB_ICON_SIZE + TAB_ICON_GAP) * scale;
+        let (size, gap) = if compact {
+            (10., 2.)
+        } else {
+            (TAB_ICON_SIZE, TAB_ICON_GAP)
+        };
+        let icon_size = size * scale;
+        let icon_span = (size + gap) * scale;
+        let icon_scale = icon_size / TAB_ICON_SIZE;
         // Shape without clipping to measure the full label before reserving icon space.
         let full_spec = ChromeLineSpec {
             max_w: spec.max_w.max(128. * scale),
@@ -753,10 +769,10 @@ impl TextRenderer {
         self.board_icon_quads
             .extend(tab_icon(tab).iter().map(|&[x, y, width, height]| {
                 QuadInstance::from_xywh(
-                    icon_x + f32::from(x) * scale,
-                    icon_y + f32::from(y) * scale,
-                    f32::from(width) * scale,
-                    f32::from(height) * scale,
+                    icon_x + f32::from(x) * icon_scale,
+                    icon_y + f32::from(y) * icon_scale,
+                    f32::from(width) * icon_scale,
+                    f32::from(height) * icon_scale,
                     theme.text_muted,
                 )
             }));
@@ -1140,6 +1156,59 @@ mod tests {
     }
 
     #[test]
+    fn agent_board_keeps_all_four_tab_labels_visible_at_phone_width() {
+        let (device, queue) = wgpu::Device::noop(&Default::default());
+        let theme = Theme::dark();
+        let mut state = AppState::new();
+        state.agent_board.supported = true;
+        let mut renderer = TextRenderer::new(
+            &device,
+            &queue,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            460,
+            640,
+            1.,
+            14.,
+            None,
+        );
+        for (logical_width, scale) in [(320., 1.), (320., 1.25), (460., 1.), (461., 1.)] {
+            let width = logical_width * scale;
+            let height = 640. * scale;
+            renderer.resize(&queue, width as u32, height as u32, scale);
+            let layout =
+                crate::agent_board::layout(&state, Rect::new(0., 0., width, height), scale);
+            let tabs: Vec<_> = layout
+                .items
+                .iter()
+                .filter(|item| matches!(item.action, Some(Action::Tab(_))))
+                .collect();
+            assert_eq!(tabs.len(), 4);
+            assert!((tabs[0].rect.x - 8. * scale).abs() < 0.01);
+            assert!((tabs[3].rect.right() - (width - 8. * scale)).abs() < 0.01);
+            assert!(
+                tabs.windows(2).all(|pair| {
+                    (pair[1].rect.x - pair[0].rect.right() - 4. * scale).abs() < 0.01
+                })
+            );
+            renderer.chrome_items.clear();
+            renderer.board_icon_quads.clear();
+            for tab in tabs {
+                renderer.board_label(tab, &state, &theme, width);
+            }
+            let visible: Vec<_> = renderer
+                .chrome_items
+                .iter()
+                .map(|item| item.buffer.lines[0].text())
+                .collect();
+            assert_eq!(
+                visible,
+                ["Tasks", "Participants", "Inbox", "Activity"],
+                "{logical_width}px at {scale} scale"
+            );
+        }
+    }
+
+    #[test]
     fn agent_board_tab_keeps_its_centered_icon_when_the_label_does_not_fit() {
         let (device, queue) = wgpu::Device::noop(&Default::default());
         let mut renderer = TextRenderer::new(
@@ -1176,14 +1245,18 @@ mod tests {
         let icon_left = first_x - 3.;
         assert!(((icon_left + label.left + width) / 2. - tab.rect.width / 2.).abs() <= 1.);
 
-        for (tab_width, board_width) in [((width + 12.).ceil(), 500.), (64., 320.)] {
+        for (tab_width, board_width, icon_size) in
+            [((width + 12.).ceil(), 500., 12.), (64., 320., 10.)]
+        {
             renderer.board_icon_quads.clear();
             tab.rect.width = tab_width;
             renderer.board_label(&tab, &state, &theme, board_width);
             assert_eq!(renderer.chrome_items.len(), 1);
             assert_eq!(renderer.board_icon_quads.len(), 6);
-            let icon_left = renderer.board_icon_quads[0].rect[0] - 3.;
-            assert!((icon_left + TAB_ICON_SIZE / 2. - tab_width / 2.).abs() <= 1.);
+            let [first_x, _, first_width, _] = renderer.board_icon_quads[0].rect;
+            assert_eq!(first_width, icon_size / 4.);
+            let icon_left = first_x - first_width;
+            assert!((icon_left + icon_size / 2. - tab_width / 2.).abs() <= 1.);
         }
     }
 }

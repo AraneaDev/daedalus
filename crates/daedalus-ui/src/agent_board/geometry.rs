@@ -1,6 +1,6 @@
 use super::{
     Action, AgentBoard, Appearance, BOARD_CONTEXT_LINE_HEIGHT, BOARD_EXPLANATION_LINE_HEIGHT,
-    BOARD_ITEM_GAP, BOARD_TEXT_INSET, COMPACT_NAVIGATION_WIDTH, Cell, EditorKind,
+    BOARD_ITEM_GAP, BOARD_TEXT_INSET, COMPACT_TAB_STRIP_WIDTH, Cell, EditorKind,
     PARTICIPANT_ACTION_SPAN, PlanAction, PlanView, Rows, Tab, activity_rows, attention, button,
     control, details_header, details_rows, editor_rows, eligible_panes, feedback, inbox_rows,
     label, navigation_row, online, participant_heading, participant_refresh_rows,
@@ -216,7 +216,6 @@ fn layout_inspector(
 pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let panel = &state.agent_board;
     let wide = bounds.width >= 860. * scale;
-    let compact = bounds.width <= COMPACT_NAVIGATION_WIDTH * scale;
     let wide_header = bounds.width > 630. * scale;
     let refresh_span = (if wide_header { 36. } else { 44. } + BOARD_ITEM_GAP) * scale;
     let current = panel.workspace == state.active_workspace_id;
@@ -357,8 +356,17 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         } else {
             span
         };
-        let more_participants_space = navigation && compact;
-        let extra = if more_participants_space { 0.3 } else { 0. };
+        let extra = if navigation && bounds.width <= COMPACT_TAB_STRIP_WIDTH * scale {
+            0.3
+        } else {
+            0.
+        };
+        let gap = BOARD_ITEM_GAP * scale;
+        let tab_gaps = if navigation {
+            line.len().saturating_sub(1) as f32 * gap
+        } else {
+            0.
+        };
         let trailing_width = match line.as_slice() {
             [_, (_, _, Some(Action::GoToParticipants))] => Some(setup_button_width(span, scale)),
             [_, (_, _, Some(Action::CloseDetails))] => Some(112. * scale),
@@ -396,7 +404,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         let other_columns = line.len().saturating_sub(usize::from(refresh_column > 0.));
         let cell_width = match line.as_slice() {
             [(_, _, Some(Action::Edit(EditorKind::Message)))] => span.min(156. * scale),
-            _ => (span - refresh_column) / (other_columns.max(1) as f32 + extra),
+            _ => (span - refresh_column - tab_gaps).max(0.) / (other_columns.max(1) as f32 + extra),
         };
         let mut offset = 0.;
         for (index, (label, appearance, action)) in line.into_iter().enumerate() {
@@ -410,14 +418,18 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             let rect = Rect::new(
                 left + offset,
                 y,
-                (width - BOARD_ITEM_GAP * scale).max(0.),
+                if navigation {
+                    width
+                } else {
+                    (width - gap).max(0.)
+                },
                 if height < row_height {
                     height
                 } else {
                     height - 3. * scale
                 },
             );
-            offset += width;
+            offset += width + if navigation { gap } else { 0. };
             if !label.is_empty() && shows(rect) {
                 items.push(Item {
                     rect,
