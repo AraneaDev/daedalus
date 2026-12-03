@@ -468,7 +468,7 @@ main {
   display: flex; flex-direction: column-reverse; align-items: flex-end; gap: var(--space-1);
   width: max-content; max-width: min(34rem, calc(100vw - 24px)); pointer-events: none;
 }
-#workbench-notices:has(#widget-action-progress:not(:empty)) {
+#workbench-notices:has(#widget-action-progress:not(:empty), #status[data-widget-level]:not(:empty)) {
   inset-block-end: calc(var(--workbench-footer-height, 0px) + var(--space-1));
 }
 body:has(dialog[open]) #workbench-notices { visibility: hidden; }
@@ -1225,6 +1225,10 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
     overflow: auto; scrollbar-gutter: stable; overscroll-behavior-x: contain;
     scroll-padding-block-start: var(--settings-section-heading-space);
     --settings-section-heading-position: sticky;
+  }
+  #widget-settings-action-progress:not(:empty) {
+    position: sticky; inset-block-start: var(--settings-section-heading-space);
+    z-index: 1; background: var(--panel);
   }
 }
 :is(#settings-content, #shared-settings-form) > section > h3,

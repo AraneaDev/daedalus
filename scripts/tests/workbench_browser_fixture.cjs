@@ -11499,6 +11499,34 @@ test("pinned widget errors and a successful retry use notices while retaining fo
   }
 });
 
+test("a narrow pinned widget retry stays clear of its outcome notice", async (t) => {
+  const action = "Verify checkout";
+  const failure = "Could not check the repository because the working directory is no longer available.";
+  const { page, calls } = await start(t, userWorkspace, async (page, state) => {
+    state.settings.document.widgets = [{
+      id: "release", name: action, pinned: true,
+      definition: {
+        sources: [], rules: [], actions: [{ id: "verify", label: action, kind: "diff" }],
+        display: { style: "button", primary_action: "verify" },
+      },
+    }];
+    await page.route("**/api/v2/actions/widget.activate", async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: {
+        cursor: fixture.cursor, result: rpc("WidgetAction", { Output: { label: failure, level: "error", details: [] } }),
+      } });
+    });
+  }, { hasTouch: true });
+  const trigger = page.getByRole("region", { name: "Pinned widgets" }).getByRole("button", { name: action, exact: true });
+  const notice = page.getByTestId("workbench-status").getByText("Error · " + failure, { exact: true });
+  await trigger.tap();
+  await notice.waitFor();
+  const [actionBounds, noticeBounds] = await Promise.all([trigger.boundingBox(), notice.boundingBox()]);
+  assert(noticeBounds.y + noticeBounds.height <= actionBounds.y, "the notice should leave the retry control visible");
+  await trigger.tap();
+  await poll(() => calls.filter(({ request }) => request.action === "widget.activate").length === 2);
+});
+
 test("A workspace modal keeps the mobile page at its original scroll position", async (t) => {
   const { page } = await start(t, userWorkspace, undefined, { ignoreDefaultArgs: ["--hide-scrollbars"] });
   await page.setViewportSize({ width: 400, height: 460 });
@@ -11675,6 +11703,78 @@ test("short widget Settings can swipe from the report back to navigation", async
   await settings.getByRole("heading", { name: "Preferences", exact: true }).waitFor();
   assert.equal(await preferences.getAttribute("aria-current"), "true");
 });
+
+for (const scrollAway of [false, true]) {
+  const description = scrollAway
+    ? "short widget Settings preserves deliberate scrolling during a widget action"
+    : "short widget Settings shows pending and completed action feedback after a tap";
+  test(description, async (t) => {
+    const name = "Release verification";
+    const action = "Verify checkout";
+    const { page, calls } = await start(t, userWorkspace, async (page, state) => {
+      state.settings.document.widgets = [{
+        id: "release", name, pinned: true,
+        definition: {
+          sources: [], rules: [], actions: [{ id: "verify", label: action, kind: "diff" }],
+          display: { style: "button", primary_action: "verify" },
+        },
+      }];
+      await page.route("**/api/v2/actions/widget.results", (route) => route.fulfill({ json: {
+        cursor: fixture.cursor, result: rpc("WidgetResults", [{ id: "release", result: {
+          label: "Ready", level: "ok", details: [["Check", "Configuration path"]],
+        } }]),
+      } }));
+    }, { hasTouch: true, ignoreDefaultArgs: ["--hide-scrollbars"] });
+    await page.setViewportSize({ width: 320, height: 262 });
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    await page.route("**/api/v2/actions/widget.activate", async (route) => {
+      const response = await route.fetch();
+      await held;
+      await route.fulfill({ response, json: {
+        cursor: fixture.cursor, result: rpc("WidgetAction", { Output: {
+          label: "Repository verification complete", level: "ok",
+          details: [["Working tree", "Clean"], ["Branch", "main"], ["Pending changes", "None"]],
+        } }),
+      } });
+    }, { times: 1 });
+    const inViewport = (locator) => locator.evaluate((node) => {
+      const text = document.createRange();
+      text.selectNodeContents(node);
+      return [...text.getClientRects()].some(({ x, y, width, height }) =>
+        width > 0 && height > 0 && node.contains(document.elementFromPoint(x + width / 2, y + height / 2)));
+    });
+    await page.getByRole("region", { name: "Pinned widgets" }).getByRole("button", { name: "Details for " + name }).tap();
+    const settings = page.getByRole("dialog", { name: "Workspace settings" });
+    const trigger = settings.getByRole("article").getByRole("button", { name: action, exact: true });
+    await trigger.tap();
+    await poll(() => calls.some(({ request }) => request.action === "widget.activate"));
+    const progress = settings.getByText("Running widget action…", { exact: true });
+    await progress.waitFor();
+    assert(await inViewport(progress), "pending feedback should be visible without scrolling");
+    assert(await trigger.evaluate((node) => node === document.activeElement));
+    if (scrollAway) {
+      await page.keyboard.press("Home");
+      assert.equal(await settings.locator("#settings-content").evaluate((node) => node.scrollTop), 0);
+      assert(await trigger.evaluate((node) => node === document.activeElement));
+    }
+    release();
+    const status = settings.getByText("OK · Repository verification complete", { exact: true });
+    await status.waitFor();
+    await progress.waitFor({ state: "hidden" });
+    if (scrollAway) {
+      assert.equal(await settings.locator("#settings-content").evaluate((node) => node.scrollTop), 0);
+      assert.equal(await settings.evaluate((node) => node.scrollTop), 0);
+    } else {
+      assert(await inViewport(status), "completed feedback should be visible without scrolling");
+      const heading = settings.getByRole("heading", { name: "Action output", exact: true });
+      assert(await inViewport(heading), "the inline output should start within the viewport");
+    }
+    assert(await trigger.evaluate((node) => node === document.activeElement));
+    assert(await settings.getByText("Clean", { exact: true }).isVisible());
+  });
+}
 
 test("widget details scroll to the final declared action", async (t) => {
   const name = "Validate config";
