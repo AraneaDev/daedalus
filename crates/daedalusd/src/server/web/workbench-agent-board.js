@@ -1288,16 +1288,17 @@ function appendEventPage(prior, page) {
 }
 function describeAgentEvent(event) {
   switch (event.kind) {
-    case "joined": return event.name + " joined";
-    case "participant_left": return event.name + " left";
-    case "orchestrator_selected": return event.name + " became orchestrator";
-    case "approval_mode_changed": return event.mode === "require_approval" ? "Approval required" : "Direct dispatch enabled";
+    case "joined": return "Participant joined · " + event.name;
+    case "participant_left": return "Participant left · " + event.name;
+    case "orchestrator_selected": return "Orchestrator selected · " + event.name;
+    case "approval_mode_changed": return "Approval policy · " + policyLabel(event.mode);
     case "task_proposed": return "Task proposed · " + event.task.goal + " → " + event.task.to;
     case "task_dispatched": return "Task queued · " + event.task.goal + " → " + event.task.to;
-    case "task_claimed": return event.name + " claimed task " + event.task.slice(0, 8);
-    case "task_rejected": return "Task rejected · " + event.to;
-    case "task_cancelled": return "Task canceled · " + event.by + " → " + event.to;
+    case "task_claimed": return "Task claimed · " + event.name + " · " + event.task.slice(0, 8);
+    case "task_rejected": return "Proposal rejected · " + event.to;
+    case "task_cancelled": return "Task cancelled · " + event.by + " → " + event.to;
     case "message": return event.from + " → " + event.to + " · " + event.text;
+    case "task_finished": return resultLabel(event) + " · " + event.result;
     default: return "Agent Board updated";
   }
 }

@@ -1,7 +1,7 @@
 use super::{
     Action, AgentBoard, Appearance, BOARD_CONTEXT_LINE_HEIGHT, BOARD_CONTEXT_POLICY_LINE_HEIGHT,
-    BOARD_EXPLANATION_LINE_HEIGHT, BOARD_ITEM_GAP, BOARD_TEXT_INSET, COMPACT_CONTEXT_WIDTH,
-    COMPACT_TAB_STRIP_WIDTH, Cell, EditorKind, INBOX_MESSAGE_LINE_HEIGHT, INBOX_META_LINE_HEIGHT,
+    BOARD_EXPLANATION_LINE_HEIGHT, BOARD_ITEM_GAP, BOARD_META_LINE_HEIGHT, BOARD_TEXT_INSET,
+    COMPACT_CONTEXT_WIDTH, COMPACT_TAB_STRIP_WIDTH, Cell, EditorKind, INBOX_MESSAGE_LINE_HEIGHT,
     PARTICIPANT_ACTION_SPAN, PlanAction, PlanView, Rows, Tab, activity_rows, attention, button,
     control, details_header, details_rows, editor_rows, eligible_panes, feedback, inbox_rows,
     label, measure_board_label, navigation_row, online, participant_heading,
@@ -188,7 +188,7 @@ fn board_body_row_height(line: &[Cell], standard: f32, scale: f32, width: f32) -
             standard.max((lines as f32 * BOARD_CONTEXT_LINE_HEIGHT + 8.) * scale)
         }
         [(_, Appearance::MessageBody, None)] => standard.min(INBOX_MESSAGE_LINE_HEIGHT * scale),
-        [(_, Appearance::InboxMeta, None)] => standard.min((INBOX_META_LINE_HEIGHT + 8.) * scale),
+        [(_, Appearance::BoardMeta, None)] => standard.min((BOARD_META_LINE_HEIGHT + 8.) * scale),
         [(_, Appearance::BriefLine, None)] => standard.min(21. * scale),
         [
             (
@@ -883,29 +883,18 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                         let columns = (w / (PARTICIPANT_ACTION_SPAN * scale)).floor().max(1.);
                         participants_rows(state, snapshot, columns as usize)
                     }
-                    Tab::Inbox => {
+                    Tab::Inbox | Tab::Activity => {
                         let span = if wide && panel.details.is_some() {
                             list_span
                         } else {
                             w
                         };
-                        inbox_rows(
-                            panel,
-                            snapshot,
-                            text_columns(span),
-                            span - 10. * scale,
-                            scale,
-                        )
-                    }
-                    Tab::Activity => activity_rows(
-                        panel,
-                        snapshot,
-                        if wide && panel.details.is_some() {
-                            text_columns(list_span)
+                        if panel.tab == Tab::Inbox {
+                            inbox_rows(panel, snapshot, span - 10. * scale, scale)
                         } else {
-                            width
-                        },
-                    ),
+                            activity_rows(panel, snapshot, span - 10. * scale, scale)
+                        }
+                    }
                 });
             }
             if let Some(selection) = panel.details {

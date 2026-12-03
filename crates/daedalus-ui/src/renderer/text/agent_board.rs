@@ -2,10 +2,9 @@ use super::{AppState, ChromeLineSpec, TextRenderer, Theme, WorkspaceLayout};
 use crate::agent_board::{
     Action, Appearance, BOARD_CONTEXT_FONT_SIZE, BOARD_CONTEXT_LINE_HEIGHT,
     BOARD_CONTEXT_POLICY_FONT_SIZE, BOARD_CONTEXT_POLICY_LINE_HEIGHT, BOARD_EXPLANATION_FONT_SIZE,
-    BOARD_EXPLANATION_LINE_HEIGHT, BOARD_TEXT_INSET, COMPACT_CONTEXT_WIDTH,
-    COMPACT_NAVIGATION_WIDTH, COMPACT_TAB_STRIP_WIDTH, Editor, EditorKind, Field,
-    INBOX_MESSAGE_LINE_HEIGHT, INBOX_MESSAGE_SIZE, INBOX_META_LINE_HEIGHT, INBOX_META_SIZE, Item,
-    PlanAction, PlanView, Tab,
+    BOARD_EXPLANATION_LINE_HEIGHT, BOARD_META_LINE_HEIGHT, BOARD_META_SIZE, BOARD_TEXT_INSET,
+    COMPACT_CONTEXT_WIDTH, COMPACT_NAVIGATION_WIDTH, COMPACT_TAB_STRIP_WIDTH, Editor, EditorKind,
+    Field, INBOX_MESSAGE_LINE_HEIGHT, INBOX_MESSAGE_SIZE, Item, PlanAction, PlanView, Tab,
 };
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::renderer::{QuadInstance, approval_style};
@@ -136,8 +135,8 @@ impl TextRenderer {
             Appearance::DisabledRemove(_)
             | Appearance::DisabledAttention
             | Appearance::DisabledPicker => (13., theme.text_primary.with_alpha(0.64), false),
-            Appearance::InboxMeta | Appearance::BriefLine => {
-                (INBOX_META_SIZE, theme.text_muted, false)
+            Appearance::BoardMeta | Appearance::BriefLine => {
+                (BOARD_META_SIZE, theme.text_muted, false)
             }
             Appearance::MessageBody => (INBOX_MESSAGE_SIZE, theme.text_primary, false),
             Appearance::Button if item.refresh_icon_only(s) => (13., theme.text_muted, false),
@@ -165,7 +164,7 @@ impl TextRenderer {
         };
         let line = match item.appearance {
             Appearance::MessageBody => INBOX_MESSAGE_LINE_HEIGHT,
-            Appearance::InboxMeta | Appearance::BriefLine => INBOX_META_LINE_HEIGHT,
+            Appearance::BoardMeta | Appearance::BriefLine => BOARD_META_LINE_HEIGHT,
             Appearance::Context
             | Appearance::AttentionTitle
             | Appearance::ParticipantHeading { .. } => BOARD_CONTEXT_LINE_HEIGHT,

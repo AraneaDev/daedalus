@@ -14,12 +14,12 @@ recipient to claim.
 
 ![Desktop Agent Board showing Needs you and tasks grouped by status](../screenshots/agent-coordination.png)
 
-**Inbox** shows messages and assignments per participant. **Activity** records who canceled a task
-and who it was assigned to. It also shows results and lets you
-create a follow-up from an earlier task. When multiple workspaces are open, select the workspace
-name in the Board header to switch while keeping the Board open. On desktop, **Ctrl+Tab** and
-**Ctrl+Shift+Tab** also switch workspaces from the Board. Use **Back to terminals** to return
-to the selected workspace’s terminal.
+**Inbox** shows messages and assignments per participant. **Activity** shows the recipient of
+proposed, queued, and cancelled tasks, and includes the short task ID when a participant claims
+work. Open a result to see its details or create a follow-up. When multiple workspaces are open,
+select the workspace name in the Board header to switch while keeping the Board open. On desktop,
+**Ctrl+Tab** and **Ctrl+Shift+Tab** also switch workspaces from the Board. Use **Back to terminals**
+to return to the selected workspace’s terminal.
 
 With focus on an Agent Board tab, use **Page Up** and **Page Down** to scroll its list.
 **Home** and **End** jump to the beginning and end. In task or result details, focus

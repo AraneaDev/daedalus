@@ -2330,8 +2330,6 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 .split-pane pre { flex: 1; min-height: 0; margin: 0; padding: var(--space-2); overflow: auto; background: var(--well); color: var(--terminal-text); font-family: var(--mono); line-height: 1.35; }
 .terminal-viewport, .split-pane pre, #terminal-measure { font-size: var(--terminal-font-size, 13px); }
 #board-approval, #journal-list, #board-timeline-list { overflow-wrap: anywhere; }
-#board-timeline-list { padding-inline-start: var(--space-6); }
-#board-timeline-list li { margin-block-end: var(--space-2); }
 #workspace-journal { max-width: min(700px, calc(100vw - 24px)); }
 #workspace-journal > header h2 { flex: 1; }
 #journal-status:empty { display: none; }
@@ -2921,7 +2919,10 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 .board-brief ul { margin-block: 0; padding-inline-start: var(--space-6); }
 .board-result { white-space: pre-wrap; }
 #board-timeline-list { margin: 0; padding: 0; list-style: none; }
-#board-timeline-list li { padding-block: var(--space-1); }
+#board-timeline-list > li:not(.board-timeline-result) {
+  padding-inline: 9px; color: var(--muted); font-size: 12px; line-height: 24px; white-space: pre-wrap;
+}
+.board-timeline-result { margin-block-end: var(--space-2); padding-block: var(--space-1); }
 .board-timeline-result button { width: 100%; }
 .board-timeline-result p {
   padding: 4px 9px 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;

@@ -435,7 +435,7 @@ pub enum Appearance {
     SectionStatus { failed: bool },
     BoardFeedback { failed: bool },
     DisabledRemove(ParticipantRemovalBlocker),
-    InboxMeta,
+    BoardMeta,
     BriefLine,
     MessageBody,
     Card,
@@ -918,6 +918,45 @@ fn participants_rows(state: &AppState, board: &Board, columns: usize) -> Rows {
     rows
 }
 
+#[cfg(test)]
+#[test]
+fn activity_rows_use_the_shared_event_labels() {
+    #[derive(serde::Deserialize)]
+    struct Case {
+        event: Event,
+        label: String,
+    }
+
+    let cases: Vec<Case> = serde_json::from_str(include_str!(
+        "../../../scripts/tests/fixtures/agent-board-activity.json"
+    ))
+    .unwrap();
+    let panel = AgentBoard {
+        timeline: cases.iter().map(|case| case.event.clone()).collect(),
+        ..AgentBoard::default()
+    };
+    let rows = activity_rows(&panel, &Board::default(), 900., 1.);
+    for case in cases {
+        assert!(
+            rows.iter().flatten().any(|(label, _, action)| {
+                label == &case.label
+                    && if matches!(case.event.kind, EventKind::TaskFinished { .. }) {
+                        *action == Some(Action::ResultDetails(case.event.sequence))
+                    } else {
+                        action.is_none()
+                    }
+            }),
+            "missing Activity row: {}",
+            case.label
+        );
+    }
+    assert!(
+        rows.iter()
+            .flatten()
+            .any(|(label, _, _)| label == "Suite failed")
+    );
+}
+
 pub fn outcome_label(outcome: Outcome) -> &'static str {
     match outcome {
         Outcome::Completed => "Completed",
@@ -925,78 +964,29 @@ pub fn outcome_label(outcome: Outcome) -> &'static str {
     }
 }
 
-fn event_rows(
-    rows: &mut Rows,
-    events: impl IntoIterator<Item = Event>,
-    width: usize,
-    show_results: bool,
-) {
-    for event in events {
-        match event.kind {
-            EventKind::TaskFinished {
-                name,
-                outcome,
-                result,
-                ..
-            } if show_results => {
-                rows.push(vec![button(
-                    format!("{} · {name}", outcome_label(outcome)),
-                    Action::ResultDetails(event.sequence),
-                )]);
-                if let Some(preview) = result.lines().next() {
-                    rows.push(vec![label(preview, Appearance::Muted)]);
-                }
-            }
-            EventKind::Message { from, to, text } => {
-                append_wrapped(rows, &format!("{from} → {to} · {text}"), width)
-            }
-            EventKind::TaskProposed { task } => rows.push(vec![label(
-                format!("Proposed · {}", task.goal),
-                Appearance::Muted,
-            )]),
-            EventKind::TaskDispatched { task } => rows.push(vec![label(
-                format!("Queued · {}", task.goal),
-                Appearance::Muted,
-            )]),
-            EventKind::TaskRejected { to, .. } => rows.push(vec![label(
-                format!("Proposal rejected · {to}"),
-                Appearance::Muted,
-            )]),
-            EventKind::TaskClaimed { name, .. } => rows.push(vec![label(
-                format!("Task claimed · {name}"),
-                Appearance::Muted,
-            )]),
-            EventKind::TaskCancelled { by, to, .. } => rows.push(vec![label(
-                format!("Task cancelled · {by} → {to}"),
-                Appearance::Muted,
-            )]),
-            EventKind::Joined { name, .. } => rows.push(vec![label(
-                format!("Participant joined · {name}"),
-                Appearance::Muted,
-            )]),
-            EventKind::ParticipantLeft { name } => rows.push(vec![label(
-                format!("Participant left · {name}"),
-                Appearance::Muted,
-            )]),
-            EventKind::OrchestratorSelected { name } => rows.push(vec![label(
-                format!("Orchestrator selected · {name}"),
-                Appearance::Muted,
-            )]),
-            EventKind::ApprovalModeChanged { mode } => {
-                rows.push(vec![label(policy_label(mode), Appearance::Muted)])
-            }
-            EventKind::TaskFinished {
-                name,
-                outcome,
-                result,
-                ..
-            } => {
-                append_wrapped(
-                    rows,
-                    &format!("{} · {name} · {result}", outcome_label(outcome)),
-                    width,
-                );
-            }
+fn activity_label(event: &EventKind) -> String {
+    match event {
+        EventKind::Message { from, to, text } => format!("{from} → {to} · {text}"),
+        EventKind::TaskProposed { task } => format!("Task proposed · {} → {}", task.goal, task.to),
+        EventKind::TaskDispatched { task } => format!("Task queued · {} → {}", task.goal, task.to),
+        EventKind::TaskRejected { to, .. } => format!("Proposal rejected · {to}"),
+        EventKind::TaskClaimed { name, task } => {
+            format!("Task claimed · {name} · {}", &task.to_string()[..8])
+        }
+        EventKind::TaskCancelled { by, to, .. } => format!("Task cancelled · {by} → {to}"),
+        EventKind::Joined { name, .. } => format!("Participant joined · {name}"),
+        EventKind::ParticipantLeft { name } => format!("Participant left · {name}"),
+        EventKind::OrchestratorSelected { name } => format!("Orchestrator selected · {name}"),
+        EventKind::ApprovalModeChanged { mode } => {
+            format!("Approval policy · {}", policy_label(*mode))
+        }
+        EventKind::TaskFinished {
+            name,
+            outcome,
+            result,
+            ..
+        } => {
+            format!("{} · {name} · {result}", outcome_label(*outcome))
         }
     }
 }
@@ -1008,8 +998,8 @@ pub(crate) const BOARD_CONTEXT_POLICY_FONT_SIZE: f32 = 13.;
 pub(crate) const BOARD_CONTEXT_POLICY_LINE_HEIGHT: f32 = 18.2;
 pub(crate) const BOARD_EXPLANATION_FONT_SIZE: f32 = 12.;
 pub(crate) const BOARD_EXPLANATION_LINE_HEIGHT: f32 = 16.;
-pub(crate) const INBOX_META_SIZE: f32 = 12.;
-pub(crate) const INBOX_META_LINE_HEIGHT: f32 = 16.;
+pub(crate) const BOARD_META_SIZE: f32 = 12.;
+pub(crate) const BOARD_META_LINE_HEIGHT: f32 = 16.;
 pub(crate) const INBOX_MESSAGE_SIZE: f32 = 13.;
 pub(crate) const INBOX_MESSAGE_LINE_HEIGHT: f32 = 18.;
 const BOARD_ITEM_GAP: f32 = 4.;
@@ -1017,8 +1007,8 @@ const BOARD_ITEM_GAP: f32 = 4.;
 struct BoardLabelLayout {
     fonts: FontSystem,
     geometry: Option<(f32, f32)>,
-    labels: HashMap<String, InboxLabel>,
-    messages: HashMap<String, InboxLabel>,
+    labels: HashMap<String, BoardLabelLines>,
+    messages: HashMap<String, BoardLabelLines>,
     context: Option<WrappedLabel>,
     context_policy: Option<WrappedLabel>,
     section_status: Option<WrappedLabel>,
@@ -1034,7 +1024,7 @@ struct WrappedLabel {
     line_width: f32,
 }
 
-struct InboxLabel {
+struct BoardLabelLines {
     lines: Vec<String>,
     seen: bool,
 }
@@ -1143,7 +1133,7 @@ fn board_label_lines(
             Family::Monospace,
         )
     } else {
-        (INBOX_META_SIZE, INBOX_META_LINE_HEIGHT, Family::SansSerif)
+        (BOARD_META_SIZE, BOARD_META_LINE_HEIGHT, Family::SansSerif)
     };
     let mut buffer = Buffer::new(fonts, Metrics::new(size * scale, line * scale));
     let attrs = Attrs::new().family(family);
@@ -1236,7 +1226,7 @@ impl BoardLabelLayout {
             let lines = board_label_lines(&mut self.fonts, text, width, scale, appearance);
             labels
                 .entry(text.into())
-                .or_insert(InboxLabel { lines, seen: false })
+                .or_insert(BoardLabelLines { lines, seen: false })
         };
         cached.seen = true;
         rows.extend(
@@ -1247,11 +1237,49 @@ impl BoardLabelLayout {
         );
     }
 
+    fn append_event(
+        &mut self,
+        rows: &mut Rows,
+        event: &Event,
+        width: f32,
+        scale: f32,
+        show_result: bool,
+    ) {
+        if let EventKind::TaskFinished {
+            name,
+            outcome,
+            result,
+            ..
+        } = &event.kind
+            && show_result
+        {
+            rows.push(vec![button(
+                format!("{} · {name}", outcome_label(*outcome)),
+                Action::ResultDetails(event.sequence),
+            )]);
+            if let Some(preview) = result.lines().next() {
+                rows.push(vec![label(preview, Appearance::Muted)]);
+            }
+        } else {
+            self.append(
+                rows,
+                &activity_label(&event.kind),
+                width,
+                scale,
+                Appearance::BoardMeta,
+            );
+        }
+    }
+
     fn retain_visible_labels(&mut self) {
         for labels in [&mut self.labels, &mut self.messages] {
             labels.retain(|_, cached| std::mem::take(&mut cached.seen));
         }
     }
+}
+
+fn board_label_width(span: f32, scale: f32) -> f32 {
+    (span - (BOARD_ITEM_GAP + 2. * BOARD_TEXT_INSET) * scale).max(1.)
 }
 
 fn append_brief_lines(
@@ -1260,7 +1288,7 @@ fn append_brief_lines(
     span: f32,
     scale: f32,
 ) {
-    let width = (span - (BOARD_ITEM_GAP + 2. * BOARD_TEXT_INSET) * scale).max(1.);
+    let width = board_label_width(span, scale);
     BOARD_LABEL_LAYOUT.with_borrow_mut(|layout| {
         layout.prepare(width, scale);
         for field in fields {
@@ -1279,19 +1307,19 @@ fn inbox_label_wrap_keeps_all_source_characters() {
         "Queued · Review the build\r\n\n  Verify\tthe logs\r{} שלום 🌏",
         "W".repeat(96)
     );
-    let lines = board_label_lines(&mut fonts, &text, width, 1., Appearance::InboxMeta);
+    let lines = board_label_lines(&mut fonts, &text, width, 1., Appearance::BoardMeta);
     assert!(lines.iter().any(String::is_empty));
     assert!(lines.iter().any(|line| line.starts_with("  Verify")));
     assert_eq!(lines.concat(), text.replace(['\r', '\n'], ""));
     for line in &lines {
         assert_eq!(
-            board_label_lines(&mut fonts, line, width, 1., Appearance::InboxMeta),
+            board_label_lines(&mut fonts, line, width, 1., Appearance::BoardMeta),
             std::slice::from_ref(line)
         );
     }
 }
 
-fn inbox_rows(panel: &AgentBoard, board: &Board, width: usize, span: f32, scale: f32) -> Rows {
+fn inbox_rows(panel: &AgentBoard, board: &Board, span: f32, scale: f32) -> Rows {
     if board.participants.is_empty() {
         return vec![vec![label(
             "No participants are registered.",
@@ -1355,7 +1383,7 @@ fn inbox_rows(panel: &AgentBoard, board: &Board, width: usize, span: f32, scale:
                     Appearance::SectionStatus { failed: false },
                 )]);
             }
-            let label_width = (span - (BOARD_ITEM_GAP + 2. * BOARD_TEXT_INSET) * scale).max(1.);
+            let label_width = board_label_width(span, scale);
             BOARD_LABEL_LAYOUT.with_borrow_mut(|layout| {
                 layout.prepare(label_width, scale);
                 for task in &inbox.tasks {
@@ -1369,7 +1397,7 @@ fn inbox_rows(panel: &AgentBoard, board: &Board, width: usize, span: f32, scale:
                         &format!("{status} · {}", task.goal),
                         label_width,
                         scale,
-                        Appearance::InboxMeta,
+                        Appearance::BoardMeta,
                     );
                 }
                 for event in inbox.events.iter().rev() {
@@ -1379,11 +1407,11 @@ fn inbox_rows(panel: &AgentBoard, board: &Board, width: usize, span: f32, scale:
                             &format!("{from} → {to}"),
                             label_width,
                             scale,
-                            Appearance::InboxMeta,
+                            Appearance::BoardMeta,
                         );
                         layout.append(&mut rows, text, label_width, scale, Appearance::MessageBody);
                     } else {
-                        event_rows(&mut rows, std::iter::once(event.clone()), width, false);
+                        layout.append_event(&mut rows, event, label_width, scale, false);
                     }
                 }
                 // Keep measurements for the current Inbox, including retained authors.
@@ -1428,7 +1456,7 @@ fn inbox_messages_wrap_at_word_boundaries_and_keep_authored_lines() {
             ..Inbox::default()
         },
     );
-    let rows = inbox_rows(&panel, &board, 16, 150., 1.);
+    let rows = inbox_rows(&panel, &board, 150., 1.);
     let body: Vec<_> = rows
         .iter()
         .flatten()
@@ -1447,7 +1475,7 @@ fn inbox_messages_wrap_at_word_boundaries_and_keep_authored_lines() {
     );
 }
 
-fn activity_rows(panel: &AgentBoard, board: &Board, width: usize) -> Rows {
+fn activity_rows(panel: &AgentBoard, board: &Board, span: f32, scale: f32) -> Rows {
     let mut rows = vec![vec![button(
         "Check for new events",
         Action::RefreshActivity,
@@ -1486,7 +1514,14 @@ fn activity_rows(panel: &AgentBoard, board: &Board, width: usize) -> Rows {
     if let Some((text, failed)) = status {
         rows.push(vec![label(text, Appearance::SectionStatus { failed })]);
     }
-    event_rows(&mut rows, events, width, true);
+    let width = board_label_width(span, scale);
+    BOARD_LABEL_LAYOUT.with_borrow_mut(|layout| {
+        layout.prepare(width, scale);
+        for event in &events {
+            layout.append_event(&mut rows, event, width, scale, true);
+        }
+        layout.retain_visible_labels();
+    });
     rows
 }
 

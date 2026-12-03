@@ -9929,13 +9929,13 @@ test("Agent Board permits custom registration and reads persisted inbox and time
   assert(Math.abs(lineDistance - 36) < 0.3);
   assert(await entry.evaluate((node) => node.scrollWidth <= node.clientWidth));
   await board.getByRole("button", { name: "Activity", exact: true }).click();
-  await board.getByText("custom-lead became orchestrator").waitFor();
+  await board.getByText("Orchestrator selected · custom-lead").waitFor();
   await board.getByRole("button", { name: "Check for new events", exact: true }).click();
   await poll(() => calls.filter(({ request }) => request.action === "agent.timeline").length >= 2);
   assert(calls.filter(({ request }) => request.action === "agent.timeline").at(-1).request.after > 0);
   await board.getByRole("button", { name: "Back to terminals", exact: true }).click();
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
-  await board.getByText("custom-lead became orchestrator").waitFor();
+  await board.getByText("Orchestrator selected · custom-lead").waitFor();
   await board.getByRole("button", { name: "Participants", exact: true }).click();
   await board.getByRole("heading", { name: "reviewer" }).waitFor();
   await board.getByRole("button", { name: "Back to terminals" }).click();
@@ -11973,7 +11973,7 @@ test("Agent Board section tabs scroll long Inbox and Activity lists with the key
     { sequence: 1, kind: "joined", name: "lead" },
     { sequence: 2, kind: "joined", name: "worker" },
     { sequence: 3, kind: "orchestrator_selected", name: "lead" },
-    ...Array.from({ length: 32 }, (_, index) => ({
+    ...Array.from({ length: 48 }, (_, index) => ({
       sequence: index + 4, kind: "message", from: "lead", to: "worker",
       text: "Scroll fixture message " + (index + 1),
     })),
@@ -11990,7 +11990,7 @@ test("Agent Board section tabs scroll long Inbox and Activity lists with the key
     const tab = board.getByRole("navigation", { name: "Agent Board destinations" })
       .getByRole("button", { name: section, exact: true });
     await tab.press("Enter");
-    await board.locator(listId).getByText(/Scroll fixture message 32/).waitFor();
+    await board.locator(listId).getByText(/Scroll fixture message 48/).waitFor();
     assert(await list.evaluate((area) => area.scrollHeight > 2 * area.clientHeight));
     await page.keyboard.press("PageDown");
     assert(await list.evaluate((area) => area.scrollTop > 0), section + " scrolls from the tab");
@@ -12007,6 +12007,25 @@ test("Agent Board section tabs scroll long Inbox and Activity lists with the key
       await page.screenshot({ path: join(capture, "browser-board-keyboard-" + section.toLowerCase() + ".png") });
     }
   }
+});
+
+test("Agent Board Activity uses the shared event labels", async (t) => {
+  const cases = require("./fixtures/agent-board-activity.json");
+  const { page, state } = await start(t, userWorkspace,
+    (page) => page.emulateMedia({ colorScheme: "dark" }));
+  state.board.recent = cases.map(({ event }) => event);
+  await page.setViewportSize({ width: 940, height: 720 });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Activity", exact: true }).press("Enter");
+  const list = board.locator("#board-timeline-list");
+  await list.getByRole("button", { name: "Blocked · reviewer", exact: true }).waitFor();
+  const labels = await list.getByRole("listitem").evaluateAll((items) => items.map((item) =>
+    (item.querySelector("button") ?? item).textContent));
+  assert.deepEqual(labels, cases.map(({ label }) => label).reverse());
+  await list.getByText("Suite failed", { exact: true }).waitFor();
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-board-activity-labels.png") });
 });
 
 test("Agent Board Activity distinguishes loading, failure, and an empty result", async (t) => {
@@ -12530,7 +12549,7 @@ test("Agent Board shows cancellation progress and the resulting Activity entry",
   await board.getByText("Task canceled.", { exact: true }).waitFor();
   assert.deepEqual(await activity.boundingBox(), pendingTarget);
   await page.mouse.click(pendingTarget.x + pendingTarget.width / 2, pendingTarget.y + pendingTarget.height / 2);
-  await board.getByText("Task canceled · lead → reviewer", { exact: true }).waitFor();
+  await board.getByText("Task cancelled · lead → reviewer", { exact: true }).waitFor();
   if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-cancel-activity.png") });
 });
 
