@@ -260,7 +260,11 @@ impl Editor {
         }
     }
 
-    pub fn new_plan(kind: EditorKind, board: &agent_plan::Board) -> Self {
+    pub fn new_plan(
+        kind: EditorKind,
+        board: &agent_plan::Board,
+        orchestrator: Option<&str>,
+    ) -> Self {
         let mut editor = Self::new(kind, &Board::default());
         if editor.kind == EditorKind::NewGoal {
             let choices: Vec<_> = board
@@ -268,9 +272,10 @@ impl Editor {
                 .iter()
                 .filter(|member| member.online)
                 .collect();
+            let preferred = board.lead.as_deref().or(orchestrator);
             editor.plan_lead = choices
                 .iter()
-                .find(|member| Some(&member.name) == board.lead.as_ref())
+                .find(|member| Some(member.name.as_str()) == preferred)
                 .or_else(|| choices.first())
                 .map_or_else(String::new, |member| member.name.clone());
             editor.plan_team = choices

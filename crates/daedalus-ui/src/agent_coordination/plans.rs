@@ -252,7 +252,11 @@ impl DaedalusApp {
         {
             panel.plans.view = Some(PlanView::Overview);
         }
-        let editor = Editor::new_plan(kind, board);
+        let orchestrator = panel
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.orchestrator.as_deref());
+        let editor = Editor::new_plan(kind, board, orchestrator);
         panel.write_view = None;
         panel.details = None;
         if !new_goal {

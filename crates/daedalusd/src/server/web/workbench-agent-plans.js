@@ -611,7 +611,8 @@ on("board-new-goal", "click", (event) => {
   const online = planOnlineMembers(view);
   const preferred = view.plans.lead ?? view.state?.orchestrator;
   const lead = online.find(({ name }) => name === preferred)?.name ?? online[0]?.name ?? "";
-  openGoalDraft(view, { planId: crypto.randomUUID(), goal: "", lead, team: new Set(), origin: event.currentTarget });
+  const team = new Set(online.map(({ name }) => name).filter((name) => name !== lead));
+  openGoalDraft(view, { planId: crypto.randomUUID(), goal: "", lead, team, origin: event.currentTarget });
 });
 
 function openTaskRecovery(view, plan, task, attempt, alternatives, hold) {

@@ -7529,8 +7529,10 @@ test("Agent Board creates goals and refreshes a stale proposal before approval",
   state.board.participants = [
     { name: "planner", pane: fixture.pane, online: true },
     { name: "builder", pane: secondPane, online: true },
+    { name: "reviewer", pane: replacementPane, online: true },
     { name: "offline", pane: spawnedPane, online: false },
   ];
+  state.board.orchestrator = "builder";
   state.plans.lead = "planner";
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
@@ -7540,11 +7542,23 @@ test("Agent Board creates goals and refreshes a stale proposal before approval",
   assert.equal(await create.getByLabel("Lead", { exact: true }).inputValue(), "planner");
   const touch = await page.context().newCDPSession(page);
   await touch.send("Emulation.setTouchEmulationEnabled", { enabled: true });
-  const teammate = create.getByRole("checkbox", { name: "builder" }).locator("..");
+  const builder = create.getByRole("checkbox", { name: "builder", exact: true });
+  const reviewer = create.getByRole("checkbox", { name: "reviewer", exact: true });
+  const teammate = builder.locator("..");
   assert((await teammate.boundingBox()).height >= 44);
   await touch.send("Emulation.setTouchEmulationEnabled", { enabled: false });
-  await create.getByRole("checkbox", { name: "builder" }).check();
-  assert.equal(await create.getByRole("checkbox", { name: "offline" }).count(), 0);
+  assert(await builder.isChecked());
+  assert(await reviewer.isChecked());
+  assert.equal(await create.getByRole("checkbox", { name: "planner", exact: true }).count(), 0);
+  assert.equal(await create.getByRole("checkbox", { name: "offline", exact: true }).count(), 0);
+  await reviewer.uncheck();
+  state.board.participants.find(({ name }) => name === "offline").online = true;
+  await refreshAttentionFixture(page);
+  const newlyOnline = create.getByRole("checkbox", { name: "offline", exact: true });
+  await newlyOnline.waitFor();
+  assert(await builder.isChecked());
+  assert(!(await reviewer.isChecked()));
+  assert(!(await newlyOnline.isChecked()));
   await create.getByRole("button", { name: "Create goal" }).click();
   await board.getByText("Waiting for plan", { exact: true }).waitFor();
   const created = calls.find(({ request }) => request.command?.kind === "create").request;

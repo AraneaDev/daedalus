@@ -102,10 +102,14 @@ when it can take work.
 
 ## Run an approved plan
 
-Open the Agent Board and choose **New goal** from **Tasks**. Select a lead and teammates from
-the online participants, or choose **Add existing terminal** to register an open Agent terminal
-while you draft the goal. Select the new participant's role after registration. The participant
-stays registered if you close the draft.
+Open the Agent Board and choose **New goal** from **Tasks**. The draft prefers the saved lead,
+or the orchestrator when no lead is saved. If that choice is unavailable, the first online
+participant starts as lead. Other online participants start checked as teammates. Review these
+choices before creating the goal. Roster updates preserve your selections.
+
+Choose **Add existing terminal** to register an open Agent terminal while you draft the goal.
+Select the new participant's role after registration. The participant stays registered if you
+close the draft.
 
 After creating the goal, use **Open lead terminal** to switch to the lead's Agent terminal or
 **Copy lead brief** to share the goal, its IDs, and the status command. The lead reads the goal

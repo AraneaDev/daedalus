@@ -431,7 +431,15 @@ fn reconnect_discards_retired_reads_and_preserves_new_goal_choices() {
     w.app.state.agent_board.supported = true;
     w.app.poll_agent_board(Instant::now());
     let standalone = board_request(&w, id, Request::Board);
-    board_reply(&mut w, id, standalone, Ok(Board::default()));
+    board_reply(
+        &mut w,
+        id,
+        standalone,
+        Ok(Board {
+            orchestrator: Some("reviewer".into()),
+            ..Board::default()
+        }),
+    );
     assert!(shown(&w, "Workspace plans"));
     open(&mut w, PlanView::Overview);
     assert!(shown(&w, "No goals yet."));
@@ -440,7 +448,10 @@ fn reconnect_discards_retired_reads_and_preserves_new_goal_choices() {
     }));
     click(&mut w, Action::Plan(PlanAction::Close));
     click(&mut w, Action::Plan(PlanAction::NewGoal));
-    let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
+    let draft = w.app.state.agent_board.editor.as_ref().unwrap();
+    assert_eq!(draft.plan_lead, "reviewer");
+    assert_eq!(draft.plan_team, ["lead", "builder"]);
+    let session = draft.session;
     w.app.commit_text("Verify reconnect".into());
     let lead_picker = Action::Plan(PlanAction::GoalLeadPicker(session));
     let field_height = rendered_board(&w)
@@ -451,6 +462,13 @@ fn reconnect_discards_retired_reads_and_preserves_new_goal_choices() {
         .rect
         .height;
     assert_eq!(field_height, 34.);
+    click(&mut w, lead_picker.clone());
+    click(
+        &mut w,
+        Action::Plan(PlanAction::SelectLead(session, "lead".into())),
+    );
+    let draft = w.app.state.agent_board.editor.as_ref().unwrap();
+    assert_eq!(draft.plan_team, ["builder"]);
     click(&mut w, lead_picker);
     click(
         &mut w,
