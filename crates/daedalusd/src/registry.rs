@@ -3,9 +3,11 @@ mod action_log;
 mod actions;
 mod agent_bridge;
 pub(crate) mod client_local;
+mod inspection;
 mod panes;
 mod persistence;
 mod projects;
+mod runtime_observation;
 mod settings_actions;
 mod status;
 mod widget_actions;
@@ -13,24 +15,23 @@ mod widget_runtime;
 mod workbench_config;
 mod workbench_import;
 mod workspace_actions;
+mod workspace_close;
+mod workspace_registration;
 
 use self::panes::DefaultPanes;
-use self::persistence::WorkspaceChange;
 use crate::isolation;
 use crate::journal::Journal;
-use crate::manifest;
 use crate::pane_actor::PaneHandle;
 use crate::persistence::{PersistedRecentProject, PersistedWorkspace, StateStore};
-use crate::runtime_monitor::{ActiveMonitorTarget, ComposeObservation, WorkspaceMonitorTarget};
 use crate::shell_integration::ShellIntegration;
 use crate::supervisor::{IsolationMode, Supervisor};
-use crate::workbench::scheduler::WidgetCommands;
 use crate::workbench::store::WorkbenchStore;
-use crate::worktree::{self, WorktreeError};
+use crate::workbench::widget_refresh::WidgetCommands;
+use crate::worktree;
 use daedalus_proto::{
-    ContainerHealth, ExternalStatus, FailureTrace, GitWorkspaceStatus, GitWorktreeInfo, PaneId,
-    PaneRole, PaneStatus, PaneSummary, PortMapping, PortSource, ProtoError, ServerEvent,
-    WorkspaceId, WorkspaceInfo, WorkspaceManifest,
+    ContainerHealth, ExternalStatus, GitWorkspaceStatus, GitWorktreeInfo, PaneId, PaneRole,
+    PaneStatus, PaneSummary, PortMapping, ProtoError, ServerEvent, WorkspaceId, WorkspaceInfo,
+    WorkspaceManifest,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -158,147 +159,6 @@ impl WorkspaceRecord {
             )));
         }
         Ok(self.compose_project_name.clone())
-    }
-}
-
-struct WorkspaceCloseOptions {
-    compose_down: bool,
-    remove_worktree: bool,
-    force_remove_worktree: bool,
-    persist: bool,
-}
-
-struct WorkspaceCleanupCommands {
-    compose_down: fn(&Path, &str) -> Result<(), String>,
-    remove_worktree: fn(&Path, bool) -> Result<(), WorktreeError>,
-}
-
-impl Default for WorkspaceCleanupCommands {
-    fn default() -> Self {
-        Self {
-            compose_down: isolation::run_compose_down,
-            remove_worktree: worktree::remove_worktree,
-        }
-    }
-}
-
-struct PreparedWorkspaceComponents {
-    plan: isolation::IsolationPlan,
-    compose_override: Option<isolation::PreparedComposeOverride>,
-    git_branch: Option<String>,
-    git_status: Option<GitWorkspaceStatus>,
-    canonical_root_dir: Option<PathBuf>,
-    manifest: Option<WorkspaceManifest>,
-    project: daedalus_proto::ProjectInfo,
-    external_compose_project: Option<String>,
-    compose_project_override: Option<String>,
-}
-
-fn prepare_workspace_components(
-    id: WorkspaceId,
-    compose_project: String,
-    root_dir: &Path,
-    slot_index: u16,
-    caller_env: HashMap<String, String>,
-    reserved_ports: &HashSet<u16>,
-) -> std::io::Result<PreparedWorkspaceComponents> {
-    let loaded_manifest = manifest::load_project_manifest(root_dir);
-    let extra_ports = loaded_manifest
-        .as_ref()
-        .map(|m| m.extra_ports.as_slice())
-        .unwrap_or(&[]);
-    let mut merged_env = loaded_manifest
-        .as_ref()
-        .map(|m| m.env.clone())
-        .unwrap_or_default();
-    let compose_project_override = caller_env.get(isolation::COMPOSE_PROJECT_NAME_ENV).cloned();
-    merged_env.extend(caller_env);
-    let external_compose_project = merged_env.get(isolation::COMPOSE_PROJECT_NAME_ENV).cloned();
-
-    let (plan, compose_override) = isolation::plan_workspace_isolation(
-        compose_project,
-        root_dir,
-        slot_index,
-        &merged_env,
-        reserved_ports,
-        extra_ports,
-        isolation::workspace_compose_override_path(root_dir, id),
-    )?;
-    let (git_status, git_branch) = match worktree::git_workspace_status_and_branch(root_dir) {
-        Some((status, branch)) => (Some(status), branch),
-        None => (None, worktree::current_branch(root_dir)),
-    };
-    let canonical_root_dir = std::fs::canonicalize(root_dir)
-        .ok()
-        .map(daedalus_proto::strip_windows_verbatim_prefix);
-    let project = daedalus_proto::ProjectInfo {
-        repository: worktree::primary_checkout(root_dir),
-        tools: manifest::detect_tools(root_dir, compose_override.is_some()),
-    };
-    Ok(PreparedWorkspaceComponents {
-        project,
-        plan,
-        compose_override,
-        git_branch,
-        git_status,
-        canonical_root_dir,
-        manifest: loaded_manifest.map(|m| m.workspace_manifest),
-        external_compose_project,
-        compose_project_override,
-    })
-}
-
-fn build_workspace_record(
-    entry: &PersistedWorkspace,
-    prepared: PreparedWorkspaceComponents,
-    saved_compose_project: Option<String>,
-    registered_checkout_root: Option<PathBuf>,
-) -> WorkspaceRecord {
-    let reserved_ports: HashSet<u16> = prepared.plan.remapped_ports.values().copied().collect();
-    let compose_project_identity = if prepared.external_compose_project.is_some() {
-        saved_compose_project
-    } else {
-        prepared
-            .plan
-            .compose_project_name
-            .clone()
-            .or(saved_compose_project)
-    };
-    WorkspaceRecord {
-        id: entry.id,
-        name: entry.name.clone(),
-        root_dir: entry.root_dir.clone(),
-        canonical_root_dir: prepared.canonical_root_dir.unwrap_or_else(|| {
-            daedalus_proto::strip_windows_verbatim_prefix(entry.root_dir.clone())
-        }),
-        registered_checkout_root,
-        slot_index: prepared.plan.slot_index,
-        port_offset: prepared.plan.port_offset,
-        compose_project_identity,
-        compose_project_name: prepared.plan.compose_project_name,
-        external_compose_project: prepared.external_compose_project,
-        compose_project_override: prepared.compose_project_override,
-        pending_compose_override: prepared.compose_override,
-        git_branch: prepared.git_branch,
-        git_status: prepared.git_status,
-        injected_env: prepared.plan.injected_env,
-        reserved_ports,
-        pane_ids: Vec::new(),
-        default_panes: if entry.manual_launch {
-            DefaultPanes::Manual
-        } else {
-            DefaultPanes::Pending(HashSet::new())
-        },
-        compose_removed: false,
-        worktree_removed: false,
-        lifecycle: Default::default(),
-        widget_commands: Default::default(),
-        journal: Journal::default(),
-        bound_ports: Vec::new(),
-        containers: Vec::new(),
-        external_statuses: Vec::new(),
-        manifest: prepared.manifest,
-        project: prepared.project,
     }
 }
 
@@ -462,233 +322,6 @@ impl Registry {
         self.event_tx.subscribe()
     }
 
-    pub async fn create_workspace(
-        &self,
-        name: String,
-        root_dir: PathBuf,
-        env: HashMap<String, String>,
-    ) -> Result<WorkspaceInfo, ProtoError> {
-        self.create_workspace_with_mode(name, root_dir, env, false)
-            .await
-    }
-
-    pub(crate) async fn create_workspace_with_mode(
-        &self,
-        name: String,
-        root_dir: PathBuf,
-        env: HashMap<String, String>,
-        manual_launch: bool,
-    ) -> Result<WorkspaceInfo, ProtoError> {
-        let create_guard = self.create_lock.lock().await;
-        let mut info = self
-            .register_workspace(name, root_dir, env, manual_launch)
-            .await?;
-        drop(create_guard);
-        self.attach_project_setup(&mut info).await;
-        Ok(info)
-    }
-
-    /// Registers the workspace while the caller holds `create_lock`.
-    async fn register_workspace(
-        &self,
-        name: String,
-        root_dir: PathBuf,
-        env: HashMap<String, String>,
-        manual_launch: bool,
-    ) -> Result<WorkspaceInfo, ProtoError> {
-        let root_dir =
-            std::path::absolute(root_dir).map_err(|err| ProtoError::IoError(err.to_string()))?;
-        let deferred = self.find_deferred_workspace(&root_dir).await;
-        let record = self
-            .prepare_workspace_record(name, root_dir, env, manual_launch, deferred)
-            .await?;
-        self.publish_workspace(record).await
-    }
-
-    fn available_slot(used_slots: &HashSet<u16>, preferred: Option<u16>) -> Option<u16> {
-        preferred
-            .filter(|slot| !used_slots.contains(slot))
-            .or_else(|| (0..=u16::MAX).find(|slot| !used_slots.contains(slot)))
-    }
-
-    /// Allocates a slot and prepares runtime settings without exposing the workspace.
-    /// The caller holds `create_lock` until it publishes or drops the record.
-    async fn prepare_workspace_record(
-        &self,
-        name: String,
-        root_dir: PathBuf,
-        env: HashMap<String, String>,
-        manual_launch: bool,
-        deferred: Option<PersistedWorkspace>,
-    ) -> Result<WorkspaceRecord, ProtoError> {
-        let root_dir =
-            std::path::absolute(root_dir).map_err(|err| ProtoError::IoError(err.to_string()))?;
-        if !root_dir.is_dir() {
-            return Err(ProtoError::InvalidRequest(format!(
-                "root_dir does not exist or is not a directory: {}",
-                root_dir.display()
-            )));
-        }
-
-        let (slot_index, reserved_ports, reserved_compose_projects) = {
-            let ws_map = self.workspaces.read().await;
-            let pending = self.deferred_workspaces.read().await;
-            let used_slots: HashSet<u16> = ws_map
-                .values()
-                .map(|ws| ws.slot_index)
-                .chain(
-                    pending
-                        .iter()
-                        .filter(|entry| {
-                            entry.root_dir.is_absolute()
-                                && deferred.as_ref().is_none_or(|retry| retry.id != entry.id)
-                        })
-                        .map(|entry| entry.slot_index),
-                )
-                .collect();
-            let slot_index =
-                Self::available_slot(&used_slots, deferred.as_ref().map(|entry| entry.slot_index))
-                    .ok_or_else(|| {
-                        ProtoError::Internal("no workspace slots available".to_string())
-                    })?;
-            let reserved_ports: HashSet<u16> = ws_map
-                .values()
-                .flat_map(|ws| ws.reserved_ports.iter().copied())
-                .collect();
-            let retired = self.retired_compose_projects.read().await;
-            let reserved_compose_projects = ws_map
-                .values()
-                .filter_map(|record| record.compose_project_identity.as_ref())
-                .chain(
-                    pending
-                        .iter()
-                        .filter(|entry| deferred.as_ref().is_none_or(|retry| retry.id != entry.id))
-                        .filter_map(|entry| entry.compose_project_name.as_ref()),
-                )
-                .chain(retired.iter())
-                .cloned()
-                .collect();
-            (slot_index, reserved_ports, reserved_compose_projects)
-        };
-
-        let new_registration = deferred.is_none();
-        let mut entry = deferred.unwrap_or_else(|| PersistedWorkspace {
-            id: WorkspaceId::new(),
-            name,
-            root_dir,
-            registered_checkout_root: None,
-            awaiting_checkout_target: false,
-            slot_index,
-            manual_launch,
-            agent_preset: None,
-            compose_project_name: None,
-            compose_project_override: None,
-        });
-        entry.slot_index = slot_index;
-        Self::prepare_registered_workspace(
-            &entry,
-            env,
-            reserved_ports,
-            &reserved_compose_projects,
-            new_registration,
-        )
-        .await
-    }
-
-    async fn prepare_registered_workspace(
-        entry: &PersistedWorkspace,
-        mut env: HashMap<String, String>,
-        reserved_ports: HashSet<u16>,
-        reserved_compose_projects: &HashSet<String>,
-        new_registration: bool,
-    ) -> Result<WorkspaceRecord, ProtoError> {
-        let id = entry.id;
-        let root_dir = entry.root_dir.clone();
-        let slot_index = entry.slot_index;
-        let preferred = entry
-            .compose_project_name
-            .clone()
-            .unwrap_or_else(|| isolation::sanitize_compose_project(&entry.name, slot_index));
-        let compose_project =
-            isolation::available_compose_project(preferred, id, reserved_compose_projects);
-        let saved_compose_project = entry
-            .compose_project_name
-            .is_some()
-            .then(|| compose_project.clone());
-        if let Some(project) = &entry.compose_project_override {
-            env.entry(isolation::COMPOSE_PROJECT_NAME_ENV.to_string())
-                .or_insert_with(|| project.clone());
-        }
-        let expected_checkout = entry.awaiting_registered_checkout().map(Path::to_path_buf);
-        let prepared = tokio::task::spawn_blocking(move || {
-            let check_checkout = |current: Option<&Path>| {
-                if expected_checkout
-                    .as_deref()
-                    .is_some_and(|expected| Some(expected) != current)
-                {
-                    Err(ProtoError::InvalidRequest(format!(
-                        "The registered workspace checkout target changed: {}",
-                        root_dir.display()
-                    )))
-                } else {
-                    Ok(())
-                }
-            };
-            if expected_checkout.is_some() {
-                let current = std::fs::canonicalize(&root_dir)
-                    .map(daedalus_proto::strip_windows_verbatim_prefix);
-                check_checkout(current.as_deref().ok())?;
-            }
-            let prepared = prepare_workspace_components(
-                id,
-                compose_project,
-                &root_dir,
-                slot_index,
-                env,
-                &reserved_ports,
-            )
-            .map_err(|error| ProtoError::IoError(error.to_string()))?;
-            check_checkout(prepared.canonical_root_dir.as_deref())?;
-            Ok::<_, ProtoError>(prepared)
-        })
-        .await
-        .map_err(|error| {
-            ProtoError::Internal(format!("workspace preparation task failed: {error}"))
-        })??;
-
-        let registered_checkout_root = entry.registered_checkout_root.clone().or_else(|| {
-            let canonical = prepared.canonical_root_dir.as_ref()?;
-            if new_registration {
-                return Some(canonical.clone());
-            }
-            // A legacy entry can only identify its registration target if its
-            // persisted path already names the canonical checkout directly.
-            let lexical = daedalus_proto::strip_windows_verbatim_prefix(
-                entry.root_dir.components().collect(),
-            );
-            (lexical.is_absolute() && &lexical == canonical).then(|| canonical.clone())
-        });
-        Ok(build_workspace_record(
-            entry,
-            prepared,
-            saved_compose_project,
-            registered_checkout_root,
-        ))
-    }
-
-    async fn publish_workspace(
-        &self,
-        record: WorkspaceRecord,
-    ) -> Result<WorkspaceInfo, ProtoError> {
-        let info = {
-            let reserved = self.retired_compose_projects.read().await;
-            record.to_info(Vec::new(), &reserved)
-        };
-        self.commit_workspace_change(WorkspaceChange::Register(Box::new(record)))
-            .await?;
-        Ok(info)
-    }
-
     pub async fn discover_worktrees(
         &self,
         repo_dir: PathBuf,
@@ -704,78 +337,6 @@ impl Registry {
             .await
             .map_err(|e| ProtoError::Internal(format!("worktree discovery task failed: {e}")))?
             .map_err(ProtoError::InvalidRequest)
-    }
-
-    pub async fn create_worktree_workspace(
-        &self,
-        repo_dir: PathBuf,
-        branch: String,
-        create_branch: bool,
-        env: HashMap<String, String>,
-    ) -> Result<WorkspaceInfo, ProtoError> {
-        if !repo_dir.is_dir() {
-            return Err(ProtoError::InvalidRequest(format!(
-                "repo_dir does not exist or is not a directory: {}",
-                repo_dir.display()
-            )));
-        }
-
-        let base_dir = self.worktrees_base_dir();
-        let branch_clone = branch.clone();
-        let wt = tokio::task::spawn_blocking(move || {
-            worktree::create_worktree_for_registration(
-                &repo_dir,
-                &branch_clone,
-                create_branch,
-                &base_dir,
-            )
-        })
-        .await
-        .map_err(|e| ProtoError::Internal(format!("worktree creation task failed: {e}")))?
-        .map_err(ProtoError::InvalidRequest)?;
-
-        let path = wt.info.path.clone();
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .or_else(|| wt.info.branch.clone())
-            .unwrap_or(branch);
-
-        // Git hooks can run while other workspace requests proceed. Serialize registration
-        // and rollback from here, and check whether a request already claimed this checkout.
-        let create_guard = self.create_lock.lock().await;
-        let mut info = match self
-            .register_workspace(name, path.clone(), env, false)
-            .await
-        {
-            Ok(info) => info,
-            Err(error) => {
-                let already_registered = self
-                    .workspaces
-                    .read()
-                    .await
-                    .values()
-                    .any(|record| record.canonical_root_dir == wt.canonical_target);
-                let cleanup_error = if already_registered {
-                    "another workspace is using the checkout".into()
-                } else {
-                    match tokio::task::spawn_blocking(move || wt.rollback()).await {
-                        Ok(Ok(())) => return Err(error),
-                        Ok(Err(reason)) => reason,
-                        Err(task_error) => task_error.to_string(),
-                    }
-                };
-                return Err(ProtoError::IoError(format!(
-                    "{error}. Worktree cleanup at {} failed: {cleanup_error}. Inspect the checkout and branch with git worktree list before retrying.",
-                    path.display()
-                )));
-            }
-        };
-        drop(create_guard);
-        self.attach_project_setup(&mut info).await;
-        Ok(info)
     }
 
     pub async fn list_workspaces(&self) -> Vec<WorkspaceInfo> {
@@ -854,293 +415,6 @@ impl Registry {
         let _ = self.event_tx.send(ServerEvent::WorkspaceMembershipChanged);
     }
 
-    pub async fn close_workspace(
-        &self,
-        workspace_id: WorkspaceId,
-        compose_down: bool,
-        remove_worktree: bool,
-        force_remove_worktree: bool,
-    ) -> Result<(), ProtoError> {
-        self.close_workspace_tracked(
-            workspace_id,
-            compose_down,
-            remove_worktree,
-            force_remove_worktree,
-        )
-        .await
-        .0
-    }
-
-    pub(crate) async fn close_workspace_tracked(
-        &self,
-        workspace_id: WorkspaceId,
-        compose_down: bool,
-        remove_worktree: bool,
-        force_remove_worktree: bool,
-    ) -> (Result<(), ProtoError>, bool) {
-        let mut committed = false;
-        let result = self
-            .close_workspace_internal(
-                workspace_id,
-                WorkspaceCloseOptions {
-                    compose_down,
-                    remove_worktree,
-                    force_remove_worktree,
-                    persist: true,
-                },
-                WorkspaceCleanupCommands::default(),
-                &mut committed,
-            )
-            .await;
-        (result, committed)
-    }
-
-    async fn close_workspace_internal(
-        &self,
-        workspace_id: WorkspaceId,
-        options: WorkspaceCloseOptions,
-        commands: WorkspaceCleanupCommands,
-        committed: &mut bool,
-    ) -> Result<(), ProtoError> {
-        let WorkspaceCloseOptions {
-            compose_down,
-            remove_worktree,
-            force_remove_worktree,
-            persist,
-        } = options;
-        let create_guard = if remove_worktree || compose_down {
-            Some(self.create_lock.clone().lock_owned().await)
-        } else {
-            None
-        };
-        let lifecycle = self.lock_workspace_lifecycle(workspace_id).await?;
-        let (root_dir, registered_root, project, remove_worktree) = {
-            let workspaces = self.workspaces.read().await;
-            let ws = workspaces
-                .get(&workspace_id)
-                .ok_or(ProtoError::WorkspaceNotFound(workspace_id))?;
-            let project = if compose_down {
-                let reserved = self.retired_compose_projects.read().await;
-                ws.compose_teardown_project(&reserved)?
-            } else {
-                None
-            };
-            (
-                ws.root_dir.clone(),
-                ws.registered_checkout_root.clone(),
-                project,
-                remove_worktree && !ws.worktree_removed,
-            )
-        };
-        let cleanup_root = if remove_worktree || project.is_some() {
-            self.validate_cleanup_root(
-                workspace_id,
-                root_dir,
-                registered_root,
-                remove_worktree.then_some(force_remove_worktree),
-            )
-            .await?
-        } else {
-            root_dir
-        };
-
-        // Keep the workspace and its slot reserved until cleanup succeeds. On failure,
-        // clients can inspect the remaining record and retry with the same workspace ID.
-        let handles: Vec<_> = {
-            let mut workspaces = self.workspaces.write().await;
-            let ws = workspaces
-                .get_mut(&workspace_id)
-                .ok_or(ProtoError::WorkspaceNotFound(workspace_id))?;
-            let mut panes = self.panes.write().await;
-            let handles: Vec<_> = ws
-                .pane_ids
-                .drain(..)
-                .filter_map(|id| panes.remove(&id))
-                .collect();
-            if persist {
-                ws.default_panes.record_drained(&handles);
-            }
-            handles
-        };
-        let had_panes = !handles.is_empty();
-        *committed = had_panes;
-        for handle in handles {
-            self.stop_workspace_pane(&handle).await;
-        }
-
-        let (create_guard, _lifecycle) = if project.is_some() || remove_worktree {
-            let workspaces = self.workspaces.clone();
-            let (result, cleaned, guards) = tokio::task::spawn_blocking(move || {
-                // Hold both guards if the blocking operation outlives its caller.
-                let mut cleaned = false;
-                let result = (|| {
-                    if let Some(project) = project {
-                        (commands.compose_down)(&cleanup_root, &project).map_err(|error| {
-                            ProtoError::IoError(format!(
-                                "panes stopped; workspace retained for retry after Compose teardown failed: {error}"
-                            ))
-                        })?;
-                        // Record each completed step before attempting another side effect.
-                        if let Some(ws) = workspaces.blocking_write().get_mut(&workspace_id) {
-                            ws.compose_removed = true;
-                        }
-                        cleaned = true;
-                    }
-                    if remove_worktree {
-                        (commands.remove_worktree)(&cleanup_root, force_remove_worktree)
-                            .map_err(map_worktree_error)?;
-                        if let Some(ws) = workspaces.blocking_write().get_mut(&workspace_id) {
-                            ws.worktree_removed = true;
-                        }
-                        cleaned = true;
-                    }
-                    Ok(())
-                })();
-                (result, cleaned, (create_guard, lifecycle))
-            })
-            .await
-            .map_err(|error| {
-                if *committed {
-                    self.notify_membership();
-                }
-                ProtoError::Internal(format!("workspace cleanup task failed: {error}"))
-            })?;
-            *committed |= cleaned;
-            if let Err(error) = result {
-                if *committed {
-                    self.notify_membership();
-                }
-                return Err(error);
-            }
-            guards
-        } else {
-            (create_guard, lifecycle)
-        };
-        // Cleanup has recorded its effects. Other registrations can proceed
-        // while this workspace publishes its close and evicts cached state.
-        drop(create_guard);
-
-        if persist {
-            if let Err(error) = self
-                .commit_workspace_change(WorkspaceChange::Close(workspace_id))
-                .await
-            {
-                if *committed {
-                    self.notify_membership();
-                    return Err(ProtoError::IoError(format!(
-                        "Workspace cleanup completed and the registration was retained for retry. {error}"
-                    )));
-                }
-                return Err(error);
-            }
-        } else {
-            let workspace = self.workspaces.write().await.remove(&workspace_id);
-            if let Some(workspace) = workspace {
-                workspace.widget_commands.close();
-                let store = self.workbench_store.clone();
-                let _ =
-                    tokio::task::spawn_blocking(move || store.evict_workspace(workspace_id)).await;
-            }
-            self.project_setups
-                .write()
-                .await
-                .forget_workspace(workspace_id);
-            self.notify_membership();
-        }
-        *committed = true;
-        Ok(())
-    }
-
-    async fn validate_cleanup_root(
-        &self,
-        id: WorkspaceId,
-        root_dir: PathBuf,
-        registered_root: Option<PathBuf>,
-        force_worktree_removal: Option<bool>,
-    ) -> Result<PathBuf, ProtoError> {
-        let advice = if force_worktree_removal.is_some() {
-            "Close without removing the worktree."
-        } else {
-            "Close without Compose teardown."
-        };
-        let Some(registered_root) = registered_root else {
-            return Err(ProtoError::InvalidRequest(format!(
-                "Workspace has no recorded checkout target. {advice} Reopen the workspace to register its current directory."
-            )));
-        };
-        let siblings: Vec<_> = if force_worktree_removal.is_some() {
-            self.workspaces
-                .read()
-                .await
-                .values()
-                .filter(|record| record.id != id)
-                .map(|record| {
-                    (
-                        record.root_dir.clone(),
-                        record.canonical_root_dir.clone(),
-                        record.name.clone(),
-                    )
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        tokio::task::spawn_blocking(move || {
-            let canonicalize = |path: &Path| {
-                std::fs::canonicalize(path).map(daedalus_proto::strip_windows_verbatim_prefix)
-            };
-            let target = canonicalize(&root_dir).map_err(|error| {
-                if force_worktree_removal.is_some() {
-                    map_worktree_error(WorktreeError::NotAWorktree(root_dir))
-                } else {
-                    ProtoError::InvalidRequest(format!(
-                        "Cannot resolve the workspace directory for Compose teardown: {error}. {advice}"
-                    ))
-                }
-            })?;
-            if target != registered_root {
-                return Err(ProtoError::InvalidRequest(format!(
-                    "Workspace checkout target changed since registration. {advice}"
-                )));
-            }
-            if let Some(force) = force_worktree_removal {
-                if let Some((_, _, name)) = siblings.iter().find(|(root, canonical, _)| {
-                    canonical.starts_with(&target)
-                        || canonicalize(root).is_ok_and(|path| path.starts_with(&target))
-                }) {
-                    return Err(ProtoError::InvalidRequest(format!(
-                        "Workspace {name:?} also uses this checkout. Close without removing the worktree."
-                    )));
-                }
-                worktree::validate_worktree_removal(&target, force).map_err(map_worktree_error)?;
-            }
-            Ok(target)
-        })
-        .await
-        .map_err(|error| ProtoError::Internal(format!("workspace cleanup validation task failed: {error}")))?
-    }
-
-    /// Closes all active workspaces and their PTY panes during daemon shutdown
-    /// without clearing persisted `state.json`.
-    pub async fn close_all(&self) {
-        let ws_ids: Vec<WorkspaceId> = self.workspaces.read().await.keys().copied().collect();
-        for id in ws_ids {
-            let _ = self
-                .close_workspace_internal(
-                    id,
-                    WorkspaceCloseOptions {
-                        compose_down: false,
-                        remove_worktree: false,
-                        force_remove_worktree: false,
-                        persist: false,
-                    },
-                    WorkspaceCleanupCommands::default(),
-                    &mut false,
-                )
-                .await;
-        }
-    }
-
     async fn canonicalize_target(
         workspace_id: Option<WorkspaceId>,
         root_dir: Option<&Path>,
@@ -1185,372 +459,6 @@ impl Registry {
             ))
         }
     }
-
-    pub async fn preview_image(
-        &self,
-        id: WorkspaceId,
-        path: String,
-    ) -> Result<daedalus_proto::rpc::ImagePreview, ProtoError> {
-        let root = self
-            .workspaces
-            .read()
-            .await
-            .get(&id)
-            .ok_or(ProtoError::WorkspaceNotFound(id))?
-            .canonical_root_dir
-            .clone();
-        tokio::task::spawn_blocking(move || crate::preview::load(&root, &path))
-            .await
-            .map_err(|e| ProtoError::Internal(e.to_string()))?
-    }
-
-    /// Sends a manifest action to the first live pane with its target role.
-    pub async fn run_workspace_action(
-        &self,
-        workspace_id: WorkspaceId,
-        action_id: &str,
-    ) -> Result<(), ProtoError> {
-        let (action, candidates) = {
-            let ws_map = self.workspaces.read().await;
-            let pane_map = self.panes.read().await;
-            let ws = ws_map
-                .get(&workspace_id)
-                .ok_or(ProtoError::WorkspaceNotFound(workspace_id))?;
-            let action = ws
-                .manifest
-                .as_ref()
-                .and_then(|m| m.actions.iter().find(|a| a.id == action_id))
-                .cloned()
-                .ok_or_else(|| {
-                    ProtoError::InvalidRequest(format!("unknown action '{action_id}'"))
-                })?;
-            let candidates = ws
-                .pane_ids
-                .iter()
-                .filter_map(|pid| pane_map.get(pid))
-                .filter(|handle| handle.role() == action.target)
-                .cloned()
-                .collect::<Vec<_>>();
-            (action, candidates)
-        };
-        if candidates.is_empty() {
-            return Err(ProtoError::InvalidRequest(format!(
-                "no {} pane in workspace",
-                action.target
-            )));
-        }
-        let pane_handle = Self::first_live_action_pane(candidates)
-            .await
-            .ok_or_else(|| {
-                ProtoError::InvalidRequest(format!("no live {} pane in workspace", action.target))
-            })?;
-
-        let mut data = action.command.into_bytes();
-        if action.target == PaneRole::Agent {
-            return pane_handle.paste_and_submit(data).await;
-        }
-        #[cfg(windows)]
-        data.extend_from_slice(b"\r\n");
-        #[cfg(not(windows))]
-        data.push(b'\n');
-        pane_handle.send_input(data).await
-    }
-
-    async fn first_live_action_pane(candidates: Vec<PaneHandle>) -> Option<PaneHandle> {
-        for handle in candidates {
-            if let Ok(summary) = handle.summary().await
-                && !matches!(summary.status, PaneStatus::Exited { .. })
-            {
-                return Some(handle);
-            }
-        }
-        None
-    }
-
-    pub async fn get_failure_trace(
-        &self,
-        pane_id: PaneId,
-    ) -> Result<Option<FailureTrace>, ProtoError> {
-        let handle = self.get_pane(pane_id).await?;
-        let Some(mut trace) = handle.failure_trace().await? else {
-            return Ok(None);
-        };
-
-        let checkout_root = self
-            .workspaces
-            .read()
-            .await
-            .get(&handle.workspace_id())
-            .map(|ws| {
-                ws.registered_checkout_root
-                    .as_ref()
-                    .unwrap_or(&ws.canonical_root_dir)
-                    .clone()
-            });
-        let captured_dir = trace.cwd.clone();
-        if let Some(root) = checkout_root
-            && let Ok((git_branch, git_diff_stat)) = tokio::task::spawn_blocking(move || {
-                worktree::workspace_git_failure_context(&root, captured_dir.as_deref())
-            })
-            .await
-        {
-            trace.git_branch = git_branch;
-            trace.git_diff_stat = git_diff_stat;
-        }
-
-        Ok(Some(trace))
-    }
-
-    pub async fn monitor_targets(&self) -> Vec<WorkspaceMonitorTarget> {
-        self.monitor_targets_with_roots()
-            .await
-            .into_iter()
-            .map(|target| target.snapshot)
-            .collect()
-    }
-
-    pub(crate) async fn monitor_targets_with_roots(&self) -> Vec<ActiveMonitorTarget> {
-        let ws_map = self.workspaces.read().await;
-        let pane_map = self.panes.read().await;
-        ws_map
-            .values()
-            .map(|ws| {
-                let monitor_roots: Vec<_> = ws
-                    .pane_ids
-                    .iter()
-                    .filter_map(|pid| pane_map.get(pid))
-                    .filter_map(PaneHandle::monitor_root)
-                    .collect();
-                let root_pids = monitor_roots
-                    .iter()
-                    .filter_map(|root| root.live_pid())
-                    .collect();
-                ActiveMonitorTarget {
-                    snapshot: WorkspaceMonitorTarget {
-                        workspace_id: ws.id,
-                        root_dir: ws.root_dir.clone(),
-                        compose_project_name: ws.compose_project_name.clone(),
-                        root_pids,
-                    },
-                    monitor_roots,
-                }
-            })
-            .collect()
-    }
-
-    pub(crate) async fn git_monitor_targets(&self) -> HashMap<WorkspaceId, PathBuf> {
-        self.workspaces
-            .read()
-            .await
-            .values()
-            .map(|workspace| (workspace.id, workspace.root_dir.clone()))
-            .collect()
-    }
-
-    pub(crate) async fn update_local_ports(
-        &self,
-        workspace_id: WorkspaceId,
-        local_ports: Vec<PortMapping>,
-    ) -> bool {
-        self.apply_runtime_observation(workspace_id, |ws| {
-            let mut bound_ports: Vec<_> = ws
-                .bound_ports
-                .iter()
-                .filter(|port| port.source == PortSource::Docker)
-                .cloned()
-                .collect();
-            bound_ports.extend(local_ports);
-            Some(RuntimeObservation {
-                bound_ports,
-                containers: ws.containers.clone(),
-                git_status: ws.git_status,
-                git_branch: ws.git_branch.clone(),
-            })
-        })
-        .await
-    }
-
-    pub(crate) async fn update_git_observation(
-        &self,
-        workspace_id: WorkspaceId,
-        root: &Path,
-        (git_status, git_branch): crate::runtime_monitor::GitSample,
-    ) -> bool {
-        self.apply_runtime_observation(workspace_id, |ws| {
-            (ws.root_dir == root).then(|| RuntimeObservation {
-                bound_ports: ws.bound_ports.clone(),
-                containers: ws.containers.clone(),
-                git_status,
-                git_branch,
-            })
-        })
-        .await
-    }
-
-    pub(crate) async fn compose_monitor_targets(&self) -> HashMap<WorkspaceId, String> {
-        self.workspaces
-            .read()
-            .await
-            .values()
-            .filter_map(|workspace| Some((workspace.id, workspace.compose_project_name.clone()?)))
-            .collect()
-    }
-
-    pub async fn update_workspace_runtime(
-        &self,
-        workspace_id: WorkspaceId,
-        bound_ports: Vec<PortMapping>,
-        containers: Vec<ContainerHealth>,
-        git_status: Option<GitWorkspaceStatus>,
-        git_branch: Option<String>,
-    ) -> bool {
-        self.update_runtime_observations(
-            workspace_id,
-            Some((containers, bound_ports)),
-            Vec::new(),
-            git_status,
-            git_branch,
-        )
-        .await
-    }
-
-    /// An unavailable Docker sample retains the last Docker observations. The
-    /// local sample is independent and replaces the last local ports.
-    pub(crate) async fn update_runtime_observations(
-        &self,
-        workspace_id: WorkspaceId,
-        compose: Option<ComposeObservation>,
-        local_ports: Vec<PortMapping>,
-        git_status: Option<GitWorkspaceStatus>,
-        git_branch: Option<String>,
-    ) -> bool {
-        self.apply_runtime_observation(workspace_id, |ws| {
-            let (containers, mut bound_ports) = compose.unwrap_or_else(|| {
-                let docker_ports = ws
-                    .bound_ports
-                    .iter()
-                    .filter(|port| port.source == PortSource::Docker)
-                    .cloned()
-                    .collect();
-                (ws.containers.clone(), docker_ports)
-            });
-            bound_ports.extend(local_ports);
-            Some(RuntimeObservation {
-                bound_ports,
-                containers,
-                git_status,
-                git_branch,
-            })
-        })
-        .await
-    }
-
-    /// Merge a completed Compose poll with the latest local sample if its
-    /// workspace still owns the project that was queried.
-    pub(crate) async fn update_compose_observation(
-        &self,
-        workspace_id: WorkspaceId,
-        project: &str,
-        (containers, mut bound_ports): ComposeObservation,
-    ) -> bool {
-        self.apply_runtime_observation(workspace_id, |ws| {
-            if ws.compose_project_name.as_deref() != Some(project) {
-                return None;
-            }
-            bound_ports.extend(
-                ws.bound_ports
-                    .iter()
-                    .filter(|port| port.source != PortSource::Docker)
-                    .cloned(),
-            );
-            Some(RuntimeObservation {
-                bound_ports,
-                containers,
-                git_status: ws.git_status,
-                git_branch: ws.git_branch.clone(),
-            })
-        })
-        .await
-    }
-
-    async fn apply_runtime_observation(
-        &self,
-        workspace_id: WorkspaceId,
-        observe: impl FnOnce(&WorkspaceRecord) -> Option<RuntimeObservation>,
-    ) -> bool {
-        let mut ws_map = self.workspaces.write().await;
-        let Some(ws) = ws_map.get_mut(&workspace_id) else {
-            return false;
-        };
-        let Some(RuntimeObservation {
-            bound_ports,
-            containers,
-            git_status,
-            git_branch,
-        }) = observe(ws)
-        else {
-            return false;
-        };
-        if ws.bound_ports == bound_ports
-            && ws.containers == containers
-            && ws.git_status == git_status
-            && ws.git_branch == git_branch
-        {
-            return false;
-        }
-
-        // Publish in merge order so a delayed local or Docker event cannot
-        // overwrite a more recent snapshot in subscribed clients.
-        let mut action_log = self.action_log.lock().await;
-        use daedalus_proto::ActivityKind;
-        if ws.bound_ports != bound_ports {
-            ws.journal.record(ActivityKind::Ports {
-                bound: bound_ports.len(),
-            });
-        }
-        if ws.containers != containers {
-            ws.journal.record(ActivityKind::Containers {
-                total: containers.len(),
-                unhealthy: containers
-                    .iter()
-                    .filter(|c| c.health.as_deref() == Some("unhealthy"))
-                    .count(),
-            });
-        }
-        if ws.git_status != git_status || ws.git_branch != git_branch {
-            ws.journal.record(ActivityKind::Git);
-        }
-        ws.bound_ports = bound_ports.clone();
-        ws.containers = containers.clone();
-        ws.git_status = git_status;
-        ws.git_branch = git_branch.clone();
-        action_log.record_runtime_update(workspace_id);
-        let _ = self.event_tx.send(ServerEvent::WorkspaceRuntimeUpdated {
-            workspace_id,
-            bound_ports,
-            containers,
-            git_status,
-            git_branch,
-        });
-        true
-    }
-}
-
-struct RuntimeObservation {
-    bound_ports: Vec<PortMapping>,
-    containers: Vec<ContainerHealth>,
-    git_status: Option<GitWorkspaceStatus>,
-    git_branch: Option<String>,
-}
-
-fn map_worktree_error(err: WorktreeError) -> ProtoError {
-    match err {
-        WorktreeError::PrimaryCheckout(_)
-        | WorktreeError::NotAWorktree(_)
-        | WorktreeError::LockedWorktree(_)
-        | WorktreeError::DirtyWorktree(_) => ProtoError::InvalidRequest(err.to_string()),
-        WorktreeError::GitFailed(_) => ProtoError::Internal(err.to_string()),
-    }
 }
 
 fn find_longest_prefix_workspace(
@@ -1583,7 +491,9 @@ fn find_longest_prefix_workspace(
 mod tests {
     mod agent_availability;
 
+    use super::workspace_close::{WorkspaceCleanupCommands, WorkspaceCloseOptions};
     use super::*;
+    use crate::worktree::WorktreeError;
     use daedalus_proto::PortSource;
     use daedalus_proto::StatusLevel;
     use std::time::Duration;
@@ -2349,6 +1259,61 @@ mod tests {
         assert_eq!(
             ws2.injected_env.get("PORT").map(String::as_str),
             Some("18300")
+        );
+    }
+
+    #[tokio::test]
+    async fn dormant_primary_and_reused_slot_respect_reserved_ports() {
+        let dir = TempDir::new().unwrap();
+        let primary_dir = dir.path().join("primary");
+        let sibling_dir = dir.path().join("sibling");
+        let replacement_dir = dir.path().join("replacement");
+        for root in [&primary_dir, &sibling_dir, &replacement_dir] {
+            std::fs::create_dir(root).unwrap();
+        }
+        let primary_port = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        std::fs::write(primary_dir.join(".env"), format!("PORT={primary_port}\n")).unwrap();
+        std::fs::write(
+            sibling_dir.join(".env"),
+            format!("PORT={}\n", primary_port - 100),
+        )
+        .unwrap();
+        let registry = test_registry(dir.path());
+
+        let primary = registry
+            .create_workspace("primary".into(), primary_dir, HashMap::new())
+            .await
+            .unwrap();
+        assert_eq!(primary.port_offset, 0);
+        let sibling = registry
+            .create_workspace("sibling".into(), sibling_dir, HashMap::new())
+            .await
+            .unwrap();
+        let sibling_port = sibling.injected_env["PORT"].parse::<u16>().unwrap();
+        assert_ne!(sibling_port, primary_port);
+
+        registry
+            .close_workspace(primary.id, false, false, false)
+            .await
+            .unwrap();
+        std::fs::write(
+            replacement_dir.join(".env"),
+            format!("PORT={sibling_port}\n"),
+        )
+        .unwrap();
+        let replacement = registry
+            .create_workspace("replacement".into(), replacement_dir, HashMap::new())
+            .await
+            .unwrap();
+
+        assert_eq!(replacement.slot_index, 0);
+        assert_ne!(
+            replacement.injected_env["PORT"].parse::<u16>().unwrap(),
+            sibling_port
         );
     }
 
@@ -3244,15 +2209,16 @@ SHARED_KEY = "from_manifest"
             .await
             .unwrap();
         assert_eq!(ws1.slot_index, 1);
-        assert_eq!(ws1.port_offset, 100);
-        // ws1 reserved 17000+100=17100 and 17100+100=17200.
-        // ws2 starts at slot 2 (offset 200 -> 17200 and 17300), must skip 17200 -> offset 300.
+        // The primary reserves 17000 and its extra port 17100. Slot 1
+        // skips 17100 and reserves 17200 and 17300.
+        assert_eq!(ws1.port_offset, 200);
         let ws2 = registry
             .create_workspace("wt2".to_string(), app_dir, HashMap::new())
             .await
             .unwrap();
         assert_eq!(ws2.slot_index, 2);
-        assert_eq!(ws2.port_offset, 300);
+        // Both candidate blocks at offsets 200 and 300 overlap slot 1.
+        assert_eq!(ws2.port_offset, 400);
     }
 
     #[tokio::test]

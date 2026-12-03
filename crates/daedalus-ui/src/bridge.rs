@@ -19,6 +19,7 @@ mod terminal_reads;
 mod typed_actions;
 mod widget_lane;
 mod workspace;
+mod worktree_creation;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -38,10 +39,7 @@ use session_init::initialize_session;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tracing::{debug, info, warn};
-use workspace::{
-    create_and_populate_workspace, create_worktree_and_populate_workspace, ensure_workspace_panes,
-    replace_agent_preset,
-};
+use workspace::{create_and_populate_workspace, ensure_workspace_panes, replace_agent_preset};
 
 use crate::state::AgentPreset;
 
@@ -300,6 +298,14 @@ pub enum UiCommand {
         intent: Option<daedalus_proto::actions_v2::BranchIntent>,
         default_agent: AgentPreset,
     },
+    CreateWorktreeFromModal {
+        repo_dir: PathBuf,
+        branch: String,
+        intent: Option<daedalus_proto::actions_v2::BranchIntent>,
+        default_agent: AgentPreset,
+        origin: Option<WorkspaceId>,
+        navigation: u64,
+    },
     ClosePane(PaneId),
     CloseWorkspace {
         id: WorkspaceId,
@@ -541,6 +547,11 @@ pub enum UiEvent {
     WorkspaceCloseFailed(Vec<WorkspaceInfo>),
     WorkspaceCloseFinished(WorkspaceId),
     WorkspaceCreated(WorkspaceInfo),
+    WorktreeWorkspaceCreated {
+        workspace: WorkspaceInfo,
+        origin: Option<WorkspaceId>,
+        navigation: u64,
+    },
     WorkspaceOnlyResult {
         session: u64,
         result: Result<WorkspaceInfo, String>,
@@ -867,45 +878,22 @@ async fn session_loop(
     let mut inspections = inspection::Lane::default();
     let mut agent_board = JoinSet::new();
     let mut action_feed = JoinSet::new();
-    let mut recents = JoinSet::new();
+    let mut recents = recent_projects::Lane::new(conn);
     let mut worktrees = JoinSet::new();
-    let mut images = JoinSet::new();
-    let mut next_image: Option<image_requests::ImageRequest> = None;
-    // A queued startup read has no composer session. Explicit refreshes carry the dialog session.
-    let mut refresh_recents = (conn.capabilities.recent_projects_supported
-        || conn.supports("workspace.recent"))
-    .then_some(None);
-    let mut recent_session = None;
+    let (mut worktree_creations, mut worktree_events) = worktree_creation::Lane::new();
+    let mut membership_pending = false;
+    let mut images = image_requests::Lane::default();
     loop {
-        if recents.is_empty()
-            && let Some(session) = refresh_recents.take()
-        {
-            recent_session = session;
-            let request = conn.prepare_background(ClientMessage::ListRecentProjects);
-            recent_projects::request(&mut recents, endpoint, auth_token, request);
-        }
-        if images.is_empty()
-            && let Some(request) = next_image.take()
-        {
-            let message = conn.prepare_background(ClientMessage::PreviewImage {
-                workspace_id: request.workspace_id,
-                path: request.path,
-            });
-            image_requests::start(
-                &mut images,
-                endpoint,
-                auth_token,
-                message,
-                request.pane_id,
-                request.token,
-            );
-        }
+        recents.start_pending(conn, endpoint, auth_token);
+        images.start_pending(conn, endpoint, auth_token);
+        worktree_creations.start_pending(conn, endpoint, auth_token);
         tokio::select! {
             biased;
             _ = conn.disconnected() => {
                 return;
             }
             Some(event) = worker_event_rx.recv() => sink.emit(event),
+            Some(event) = worktree_events.recv() => sink.emit(event),
             _ = hydration.join_next(), if !hydration.is_empty() => {}
             _ = widgets.join_next(), if widgets.has_jobs() => {}
             _ = terminal_reads.complete_next(), if terminal_reads.has_jobs() => {}
@@ -924,25 +912,34 @@ async fn session_loop(
                     sink.emit(event);
                 }
             }
-            Some(result) = images.join_next(), if !images.is_empty() => {
-                match result {
-                    Ok(event) => sink.emit(event),
-                    Err(error) => warn!(%error, "image preview task failed"),
+            result = images.complete(), if images.has_jobs() => {
+                if let Some(event) = result {
+                    sink.emit(event);
                 }
             }
-            Some(result) = recents.join_next(), if !recents.is_empty() => {
-                let result = result.map_err(|error| error.to_string()).and_then(|result| result);
-                if let Err(error) = &result {
-                    warn!(%error, "listing recent projects failed");
+            result = recents.complete(), if recents.has_jobs() => {
+                if let Some(event) = result {
+                    sink.emit(event);
                 }
-                if let Some(session) = recent_session.take() {
-                    sink.emit(UiEvent::RecentProjectsFinished { session, result });
-                } else if let Ok(projects) = result {
-                    sink.emit(UiEvent::RecentProjectsLoaded(projects));
+            }
+            reconcile = worktree_creations.complete(), if worktree_creations.has_job() => {
+                // A worker can finish after the event receiver was polled in this select.
+                while let Ok(event) = worktree_events.try_recv() {
+                    sink.emit(event);
+                }
+                let membership_changed = std::mem::take(&mut membership_pending);
+                if (reconcile || membership_changed)
+                    && let Err(error) = reconcile_membership(conn, sink).await
+                {
+                    debug!("membership reconciliation interrupted: {error:?}");
+                    return;
                 }
             }
             _ = membership.notified() => {
-                if let Err(error) = reconcile_membership(conn, sink).await {
+                if worktree_creations.has_job() {
+                    // Reconcile after the creation and pane events, as on the primary stream.
+                    membership_pending = true;
+                } else if let Err(error) = reconcile_membership(conn, sink).await {
                     debug!("membership reconciliation interrupted: {error:?}");
                     return;
                 }
@@ -954,6 +951,17 @@ async fn session_loop(
                 if matches!(cmd, UiCommand::Shutdown) {
                     return;
                 }
+                let cmd = match cmd {
+                    UiCommand::CreateWorktreeWorkspace { repo_dir, branch, intent, default_agent } => {
+                        worktree_creations.enqueue(repo_dir, branch, intent, default_agent, None, sink);
+                        continue;
+                    }
+                    UiCommand::CreateWorktreeFromModal { repo_dir, branch, intent, default_agent, origin, navigation } => {
+                        worktree_creations.enqueue(repo_dir, branch, intent, default_agent, Some((origin, navigation)), sink);
+                        continue;
+                    }
+                    cmd => cmd,
+                };
                 if let Some(read) = terminal_reads::Read::prepare(&cmd, conn) {
                     terminal_reads.enqueue(read);
                     continue;
@@ -971,10 +979,8 @@ async fn session_loop(
                     continue;
                 }
                 if let UiCommand::RefreshRecentProjects { session } = cmd {
-                    if conn.capabilities.recent_projects_supported || conn.supports("workspace.recent") {
-                        refresh_recents = Some(Some(session));
-                    } else {
-                        sink.emit(UiEvent::RecentProjectsFinished { session, result: Ok(Vec::new()) });
+                    if let Some(event) = recents.enqueue(conn, session) {
+                        sink.emit(event);
                     }
                     continue;
                 }
@@ -1001,16 +1007,8 @@ async fn session_loop(
                     continue;
                 }
                 if let UiCommand::PreviewImage { workspace_id, pane_id, token, path } = cmd {
-                    if conn.capabilities.image_preview_supported || conn.supports("terminal.preview_image") {
-                        next_image = Some(image_requests::ImageRequest {
-                            workspace_id, pane_id, token, path,
-                        });
-                    } else {
-                        sink.emit(UiEvent::ImagePreview {
-                            pane_id,
-                            token,
-                            result: Err("This daemon does not support workspace image previews.".into()),
-                        });
+                    if let Some(event) = images.enqueue(conn, workspace_id, pane_id, token, path) {
+                        sink.emit(event);
                     }
                     continue;
                 }
@@ -1296,22 +1294,8 @@ async fn handle_command(
         UiCommand::DiscoverWorktrees { .. } => {
             unreachable!("worktree discovery uses a separate session lane")
         }
-        UiCommand::CreateWorktreeWorkspace {
-            repo_dir,
-            branch,
-            intent,
-            default_agent,
-        } => {
-            create_worktree_and_populate_workspace(
-                conn,
-                sink,
-                repo_dir,
-                branch,
-                intent,
-                default_agent,
-                (DEFAULT_PANE_COLS, DEFAULT_PANE_ROWS),
-            )
-            .await?;
+        UiCommand::CreateWorktreeWorkspace { .. } | UiCommand::CreateWorktreeFromModal { .. } => {
+            unreachable!("worktree creation uses a separate session lane")
         }
         UiCommand::ClosePane(pane_id) => {
             terminal::close(conn, pane_id).await?;

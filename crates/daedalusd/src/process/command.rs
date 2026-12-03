@@ -1,8 +1,5 @@
 #[cfg(all(unix, any(test, not(any(target_os = "macos", target_os = "linux")))))]
-use nix::{
-    sys::signal::{Signal, killpg},
-    unistd::Pid,
-};
+use super::capture::{Stream, capture_sync};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
@@ -45,54 +42,14 @@ pub(crate) fn run_command_until(cmd: &mut Command, deadline: Instant) -> Option<
 
 #[cfg(all(unix, any(test, not(any(target_os = "macos", target_os = "linux")))))]
 pub(crate) fn run_command_stdout_with_timeout(
-    cmd: &mut Command,
+    cmd: Command,
     timeout: Duration,
     allow_nonzero_exit: bool,
 ) -> Option<String> {
-    use std::os::unix::process::CommandExt;
-
-    let mut child = cmd
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let pgid = Pid::from_raw(child.id() as i32);
-    let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        std::io::Read::read_to_end(&mut stdout, &mut buf).ok()?;
-        Some(String::from_utf8_lossy(&buf).into_owned())
-    });
-
-    let deadline = Instant::now() + timeout;
-    let completed = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break allow_nonzero_exit || status.success(),
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = killpg(pgid, Signal::SIGKILL);
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break false;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(_) => {
-                let _ = killpg(pgid, Signal::SIGKILL);
-                let _ = child.kill();
-                let _ = child.wait();
-                break false;
-            }
-        }
-    };
-
-    if !completed {
-        return None;
-    }
-
-    reader.join().ok().flatten()
+    let captured = capture_sync(cmd, timeout, Stream::Full, None).ok()?;
+    let status = captured.status.ok()?;
+    (allow_nonzero_exit || status.success())
+        .then(|| String::from_utf8_lossy(&captured.stdout).into_owned())
 }
 
 #[cfg(all(test, unix))]
@@ -136,21 +93,21 @@ mod tests {
         let mut ok_cmd = Command::new("/bin/sh");
         ok_cmd.args(["-c", "printf 'hello\\n'"]);
         assert_eq!(
-            run_command_stdout_with_timeout(&mut ok_cmd, Duration::from_secs(2), false),
+            run_command_stdout_with_timeout(ok_cmd, Duration::from_secs(2), false),
             Some("hello\n".to_string())
         );
 
         let mut nonzero_cmd = Command::new("/bin/sh");
         nonzero_cmd.args(["-c", "printf 'partial'; exit 1"]);
         assert_eq!(
-            run_command_stdout_with_timeout(&mut nonzero_cmd, Duration::from_secs(2), false),
+            run_command_stdout_with_timeout(nonzero_cmd, Duration::from_secs(2), false),
             None
         );
 
         let mut allowed_nonzero_cmd = Command::new("/bin/sh");
         allowed_nonzero_cmd.args(["-c", "printf 'partial'; exit 1"]);
         assert_eq!(
-            run_command_stdout_with_timeout(&mut allowed_nonzero_cmd, Duration::from_secs(2), true),
+            run_command_stdout_with_timeout(allowed_nonzero_cmd, Duration::from_secs(2), true),
             Some("partial".to_string())
         );
 
@@ -158,9 +115,21 @@ mod tests {
         let mut hang_cmd = Command::new("/bin/sh");
         hang_cmd.args(["-c", "sleep 10"]);
         assert_eq!(
-            run_command_stdout_with_timeout(&mut hang_cmd, Duration::from_millis(150), true),
+            run_command_stdout_with_timeout(hang_cmd, Duration::from_millis(150), true),
             None
         );
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn command_stdout_deadline_includes_output_inherited_after_exit() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "sleep 4 & exit 0"]);
+
+        let start = Instant::now();
+        let output = run_command_stdout_with_timeout(command, Duration::from_millis(150), false);
+
+        assert_eq!(output, None);
         assert!(start.elapsed() < Duration::from_secs(2));
     }
 }

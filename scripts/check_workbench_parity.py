@@ -12,9 +12,11 @@ from pathlib import Path
 RUST_PASS = re.compile(r"^test (.+) \.\.\. ok$", re.MULTILINE)
 TAP_PASS = re.compile(r"^ok \d+ - (.+)$", re.MULTILINE)
 TAP_DIRECTIVE = re.compile(r"\s+#\s+(?:skip|todo)(?:\s|$)", re.IGNORECASE)
+BROWSER_TEST_FILE = re.compile(r".+\.(?:cjs|js|mjs)")
 SURFACES = ("native", "browser", "typed")
 FRAMED_ACTIONS = {
     "app.open_editor",
+    "app.open_url",
     "file.pick_save",
     "setup.launch_assignment",
     "setup.launch_reviewed",
@@ -61,6 +63,10 @@ def check(
             test = row.get(f"{surface}_test")
             if test in (None, "", "pending"):
                 failures.append(f"{action} has no {surface} scenario")
+            elif surface == "browser" and BROWSER_TEST_FILE.fullmatch(test):
+                failures.append(
+                    f"{action} browser scenario must name a test, not a file: {test}"
+                )
             elif test not in executed.get(surface, set()):
                 failures.append(f"{action} {surface} scenario did not pass: {test}")
             elif (
@@ -101,7 +107,10 @@ def main() -> int:
         print(failure, file=sys.stderr)
     if failures:
         return 1
-    print(f"Verified {len(rows)} workbench actions")
+    print(
+        f"Verified passing scenario mappings for {len(rows)} workbench actions "
+        f"and framed IPC evidence for {len(FRAMED_ACTIONS)} actions"
+    )
     return 0
 
 

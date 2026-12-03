@@ -2129,6 +2129,146 @@ async fn held_worktree_discovery_does_not_delay_terminal_input() {
 }
 
 #[tokio::test]
+async fn held_worktree_creation_does_not_delay_terminal_input() {
+    use daedalus_proto::PaneId;
+    use daedalus_proto::ProtoError;
+    use daedalus_proto::actions_v2::{ActionReply, ActionRequest, BranchIntent, EventCursor};
+    use tokio::net::{TcpListener, TcpStream};
+
+    async fn reply(peer: &mut TcpStream, request: &Request, value: ResponsePayload) {
+        write_frame(
+            peer,
+            &ServerMessage::Response {
+                id: request.id,
+                result: Ok(value),
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    const TOKEN: &str = "worktree-create-test-token";
+    for typed in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let bridge = DaemonBridge::start(
+            BridgeConfig {
+                socket_path: format!("tcp://{}", listener.local_addr().unwrap()).into(),
+                initial_dir: ".".into(),
+                bootstrap_explicit_dir: false,
+                default_agent: AgentPreset::Shell,
+                auto_spawn_daemon: false,
+                auth_token: Some(TOKEN.into()),
+            },
+            Arc::new(ChannelSink { tx }),
+        );
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let (mut main, _) = listener.accept().await.unwrap();
+            let auth = ClientMessage::Authenticate { token: TOKEN.into() };
+            for (expected, response) in [
+                (auth.clone(), ResponsePayload::Ok),
+                (
+                    ClientMessage::Ping,
+                    ResponsePayload::Pong(daedalus_proto::PongInfo {
+                        version: "test".into(),
+                        action_v2_ids: if typed {
+                            vec!["worktree.create".into(), "terminal.send_bytes".into()]
+                        } else {
+                            Vec::new()
+                        },
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    ClientMessage::Subscribe { pane_ids: None, project_setup_events: false },
+                    ResponsePayload::Ok,
+                ),
+                (ClientMessage::ListWorkspaces, ResponsePayload::Workspaces(vec![])),
+            ] {
+                let request: Request = read_frame(&mut main).await.unwrap().unwrap();
+                assert_eq!(request.payload, expected);
+                reply(&mut main, &request, response).await;
+            }
+            while !matches!(events.recv().await.unwrap(), UiEvent::Connected) {}
+
+            let repo_dir = std::path::PathBuf::from("sample-worktree");
+            assert!(bridge.send(UiCommand::CreateWorktreeWorkspace {
+                repo_dir: repo_dir.clone(),
+                branch: "topic".into(),
+                intent: Some(BranchIntent::Create),
+                default_agent: AgentPreset::Shell,
+            }));
+            let (mut background, _) = tokio::select! {
+                accepted = listener.accept() => accepted.unwrap(),
+                request = read_frame::<_, Request>(&mut main) => {
+                    panic!("worktree creation occupied the terminal connection: {:?}", request.unwrap());
+                }
+            };
+            let request: Request = read_frame(&mut background).await.unwrap().unwrap();
+            assert_eq!(request.payload, auth);
+            reply(&mut background, &request, ResponsePayload::Ok).await;
+            let creation: Request = read_frame(&mut background).await.unwrap().unwrap();
+            let creation_session = if typed {
+                let ClientMessage::ExecuteActionV2(ref call) = creation.payload else {
+                    panic!("expected typed worktree creation");
+                };
+                assert!(call.session_id.is_some());
+                assert!(call.request_id.is_some());
+                assert!(matches!(&call.request, ActionRequest::CreateWorktree {
+                    repo_dir: target, branch, intent: BranchIntent::Create, ..
+                } if target == &repo_dir && branch == "topic"));
+                call.session_id
+            } else {
+                assert!(matches!(&creation.payload, ClientMessage::CreateWorktreeWorkspace {
+                    repo_dir: target, branch, create_branch: true, ..
+                } if target == &repo_dir && branch == "topic"));
+                None
+            };
+
+            let pane_id = PaneId::new();
+            let data = b"next input\n".to_vec();
+            assert!(bridge.send(UiCommand::SendInput { pane_id, data: data.clone() }));
+            let input: Request = read_frame(&mut main).await.unwrap().unwrap();
+            let response = if typed {
+                let ClientMessage::ExecuteActionV2(ref call) = input.payload else {
+                    panic!("expected typed terminal input");
+                };
+                assert_eq!(call.session_id, creation_session);
+                assert_eq!(call.request, ActionRequest::TerminalBytes { pane_id, data });
+                ResponsePayload::ActionV2(Box::new(ActionReply {
+                    result: ResponsePayload::Ok.into(),
+                    cursor: EventCursor { epoch: uuid::Uuid::new_v4(), sequence: 0 },
+                }))
+            } else {
+                assert_eq!(input.payload, ClientMessage::SendInput { pane_id, data });
+                ResponsePayload::Ok
+            };
+            reply(&mut main, &input, response).await;
+
+            write_frame(
+                &mut background,
+                &ServerMessage::Response {
+                    id: creation.id,
+                    result: Err(ProtoError::InvalidRequest("fixture rejected the worktree".into())),
+                },
+            )
+            .await
+            .unwrap();
+            loop {
+                if let UiEvent::Toast { message, is_error } = events.recv().await.unwrap() {
+                    assert!(is_error);
+                    assert!(message.contains("fixture rejected the worktree"));
+                    break;
+                }
+            }
+            tokio::task::spawn_blocking(move || bridge.shutdown()).await.unwrap();
+        })
+        .await
+        .expect("worktree creation delayed terminal input");
+    }
+}
+
+#[tokio::test]
 async fn managed_plan_write_checks_workspace_after_authentication() {
     use daedalus_proto::WorkspaceId;
     use daedalus_proto::actions_v2::{ActionReply, ActionRequest, EventCursor};

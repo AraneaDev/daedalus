@@ -1,11 +1,9 @@
-use crate::process::tree::ProcessTree;
+use crate::process::capture::{CaptureError, Stream, capture_sync};
 use noyalib::compat::serde_yaml::{self, Mapping, Sequence, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Duration;
-use tokio::io::AsyncReadExt;
 
 const COMPOSE_FILENAMES: [&str; 4] = [
     "compose.yml",
@@ -18,12 +16,20 @@ const COMPOSE_DOWN_TIMEOUT: Duration = Duration::from_secs(15);
 #[derive(Debug, Clone)]
 pub(super) enum ParsedPortEntry {
     Remappable {
-        host_ip: Option<String>,
         host_port: u16,
+        spec: RemappablePortSpec,
+    },
+    Passthrough(Value),
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum RemappablePortSpec {
+    Short {
+        host_ip: Option<String>,
         container_port: String,
         protocol: Option<String>,
     },
-    Passthrough(Value),
+    Long(Mapping),
 }
 
 /// Runs `docker compose -p <compose_project_name> down` inside `root_dir` with a 15-second timeout.
@@ -46,101 +52,29 @@ fn compose_down(
         .arg("-p")
         .arg(compose_project_name)
         .arg("down")
-        .current_dir(root_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    // The synchronous cleanup seam can be used by Tokio blocking workers or
-    // directly by tests. Drive cancellable pipe reads without nesting runtimes.
-    if tokio::runtime::Handle::try_current().is_ok() {
-        return std::thread::Builder::new()
-            .spawn(move || capture_compose(cmd, timeout))
-            .map_err(|error| format!("failed to start docker compose capture: {error}"))?
-            .join()
-            .map_err(|_| "docker compose capture thread panicked".to_string())?;
-    }
-    capture_compose(cmd, timeout)
-}
-
-fn capture_compose(cmd: std::process::Command, timeout: Duration) -> Result<(), String> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| format!("failed to start docker compose capture: {error}"))?;
-    let result = runtime.block_on(wait_for_compose(cmd.into(), timeout));
-    // Windows wraps synchronous pipes in blocking tasks. Do not wait on a
-    // canceled pipe read if a helper still holds its write end.
-    runtime.shutdown_background();
-    result
-}
-
-async fn wait_for_compose(
-    mut command: tokio::process::Command,
-    timeout: Duration,
-) -> Result<(), String> {
-    let deadline = tokio::time::Instant::now() + timeout;
-    let (mut child, tree) = ProcessTree::spawn(command.kill_on_drop(true))
-        .await
-        .map_err(|error| format!("failed to spawn docker compose: {error}"))?;
-    let mut stdout = child
-        .stdout
-        .take()
-        .ok_or("docker compose stdout not captured")?;
-    let mut stderr = child
-        .stderr
-        .take()
-        .ok_or("docker compose stderr not captured")?;
-    let mut diagnostic = Vec::new();
-    let execution = async {
-        // Reap the direct child after both pipes close. If a helper still has
-        // a pipe open, the original process group remains identifiable.
-        tokio::try_join!(
-            async { tokio::io::copy(&mut stdout, &mut tokio::io::sink()).await },
-            read_compose_diagnostic(&mut stderr, &mut diagnostic),
-        )?;
-        child.wait().await
-    };
-    let reason = match tokio::time::timeout_at(deadline, execution).await {
-        Ok(Ok(status)) => {
-            tree.complete();
-            if status.success() {
-                return Ok(());
-            }
-            return Err(compose_error(
-                format!("docker compose down failed ({status})"),
-                &diagnostic,
-            ));
+        .current_dir(root_dir);
+    let captured = capture_sync(
+        cmd,
+        timeout,
+        Stream::Drain,
+        Some(Stream::Truncate(COMPOSE_DIAGNOSTIC_LIMIT)),
+    )
+    .map_err(|error| format!("failed to start docker compose capture: {error}"))?;
+    let reason = match captured.status {
+        Ok(status) if status.success() => return Ok(()),
+        Ok(status) => format!("docker compose down failed ({status})"),
+        Err(CaptureError::Spawn(error)) => {
+            return Err(format!("failed to spawn docker compose: {error}"));
         }
-        Ok(Err(error)) => format!("failed to collect docker compose output: {error}"),
-        Err(_) => format!("docker compose down timed out after {timeout:?}"),
+        Err(CaptureError::Collect(error)) => {
+            format!("failed to collect docker compose output: {error}")
+        }
+        Err(CaptureError::Deadline) => format!("docker compose down timed out after {timeout:?}"),
     };
-    drop(stdout);
-    drop(stderr);
-    drop(tree);
-    let _ = child.start_kill();
-    let _ = tokio::time::timeout(Duration::from_millis(100), child.wait()).await;
-    Err(compose_error(reason, &diagnostic))
+    Err(compose_error(reason, &captured.stderr))
 }
 
 const COMPOSE_DIAGNOSTIC_LIMIT: usize = 64 * 1024;
-
-async fn read_compose_diagnostic(
-    mut stderr: impl tokio::io::AsyncRead + Unpin,
-    diagnostic: &mut Vec<u8>,
-) -> io::Result<()> {
-    let mut buffer = [0; 4096];
-    loop {
-        let read = stderr.read(&mut buffer).await?;
-        if read == 0 {
-            return Ok(());
-        }
-        // Keep a truncation sentinel byte and drain the rest to avoid blocking
-        // the subprocess on a full stderr pipe.
-        let remaining = (COMPOSE_DIAGNOSTIC_LIMIT + 1).saturating_sub(diagnostic.len());
-        diagnostic.extend_from_slice(&buffer[..read.min(remaining)]);
-    }
-}
 
 fn compose_error(mut reason: String, diagnostic: &[u8]) -> String {
     let truncated = diagnostic.len() > COMPOSE_DIAGNOSTIC_LIMIT;
@@ -280,20 +214,24 @@ fn parse_short_port_spec(
         [host_expr, container_port] => {
             let host_port = resolve_port_expr(host_expr, env_lookup)?;
             Some(ParsedPortEntry::Remappable {
-                host_ip: None,
                 host_port,
-                container_port: (*container_port).to_string(),
-                protocol,
+                spec: RemappablePortSpec::Short {
+                    host_ip: None,
+                    container_port: (*container_port).to_string(),
+                    protocol,
+                },
             })
         }
         [host_ip, host_expr, container_port] => {
             let host_port = resolve_port_expr(host_expr, env_lookup)?;
             let ip = (!host_ip.is_empty()).then(|| (*host_ip).to_string());
             Some(ParsedPortEntry::Remappable {
-                host_ip: ip,
                 host_port,
-                container_port: (*container_port).to_string(),
-                protocol,
+                spec: RemappablePortSpec::Short {
+                    host_ip: ip,
+                    container_port: (*container_port).to_string(),
+                    protocol,
+                },
             })
         }
         _ => None,
@@ -304,27 +242,16 @@ fn parse_long_port_spec(
     map: &Mapping,
     env_lookup: &HashMap<String, String>,
 ) -> Option<ParsedPortEntry> {
-    let published_val = map.get("published")?;
-    let target_val = map.get("target")?;
-
-    let host_port = value_to_port(untag_value(published_val), env_lookup)?;
-    let container_port = value_to_scalar_string(untag_value(target_val))?;
-    let protocol = map
-        .get("protocol")
-        .and_then(|v| untag_value(v).as_str())
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let host_ip = map
-        .get("host_ip")
-        .and_then(|v| untag_value(v).as_str())
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+    let host_port = value_to_port(untag_value(map.get("published")?), env_lookup)?;
+    match untag_value(map.get("target")?) {
+        Value::Number(_) => {}
+        Value::String(target) if !target.is_empty() => {}
+        _ => return None,
+    }
 
     Some(ParsedPortEntry::Remappable {
-        host_ip,
         host_port,
-        container_port,
-        protocol,
+        spec: RemappablePortSpec::Long(map.clone()),
     })
 }
 
@@ -335,14 +262,6 @@ fn value_to_port(val: &Value, env_lookup: &HashMap<String, String>) -> Option<u1
             .and_then(|v| u16::try_from(v).ok())
             .filter(|&p| p > 0),
         Value::String(s) => resolve_port_expr(s, env_lookup),
-        _ => None,
-    }
-}
-
-fn value_to_scalar_string(val: &Value) -> Option<String> {
-    match val {
-        Value::Number(n) => Some(n.to_string()),
-        Value::String(s) if !s.is_empty() => Some(s.clone()),
         _ => None,
     }
 }
@@ -429,25 +348,31 @@ pub(super) fn render_compose_override(
         let mut port_seq = Sequence::with_capacity(entries.len());
         for entry in entries {
             match entry {
-                ParsedPortEntry::Remappable {
-                    host_ip,
-                    host_port,
-                    container_port,
-                    protocol,
-                } => {
+                ParsedPortEntry::Remappable { host_port, spec } => {
                     let new_host_port = host_port.checked_add(port_offset).ok_or_else(|| {
                         io::Error::new(
                             ErrorKind::InvalidInput,
                             format!("port {host_port} + offset {port_offset} overflows u16"),
                         )
                     })?;
-                    let formatted = format_remapped_port(
-                        host_ip.as_deref(),
-                        new_host_port,
-                        container_port,
-                        protocol.as_deref(),
-                    );
-                    port_seq.push(Value::String(formatted));
+                    let port = match spec {
+                        RemappablePortSpec::Short {
+                            host_ip,
+                            container_port,
+                            protocol,
+                        } => Value::String(format_remapped_port(
+                            host_ip.as_deref(),
+                            new_host_port,
+                            container_port,
+                            protocol.as_deref(),
+                        )),
+                        RemappablePortSpec::Long(mapping) => {
+                            let mut mapping = mapping.clone();
+                            mapping.insert("published", Value::String(new_host_port.to_string()));
+                            Value::Mapping(mapping)
+                        }
+                    };
+                    port_seq.push(port);
                 }
                 ParsedPortEntry::Passthrough(raw) => {
                     port_seq.push(raw.clone());
@@ -629,7 +554,13 @@ services:
   api:
     ports: !override
       - '[::1]:${HTTP:-80}:80/tcp'
-      - {published: '$DNS', target: '53', protocol: udp, host_ip: '127.0.0.1'}
+      - published: '$DNS'
+        target: '53'
+        protocol: udp
+        host_ip: '127.0.0.1'
+        name: '$${PORT_NAME}'
+        app_protocol: dns
+        mode: host
       - '${UNKNOWN}:90'
       - {published: true, target: 12}
       - 123
@@ -640,41 +571,47 @@ services:
         let env = HashMap::from([
             ("HTTP".into(), "8000".into()),
             ("DNS".into(), "5300".into()),
+            ("PORT_NAME".into(), "expanded".into()),
         ]);
         let ports = parse_compose_ports(&path, &env).unwrap();
-        let output = write_compose_override(dir.path(), &ports, 1).unwrap();
-        let saved = std::fs::read_to_string(&output).unwrap();
-        let doc: Value = serde_yaml::from_str(&saved).unwrap();
-        let services = doc
-            .as_mapping()
-            .unwrap()
-            .get("services")
-            .unwrap()
-            .as_mapping()
+        for (offset, short, published) in [
+            (0, "[::1]:8000:80/tcp", "5300"),
+            (1, "[::1]:8001:80/tcp", "5301"),
+        ] {
+            let output = write_compose_override(dir.path(), &ports, offset).unwrap();
+            let saved = std::fs::read_to_string(&output).unwrap();
+            let doc: Value = serde_yaml::from_str(&saved).unwrap();
+            assert!(doc["services"].get("untouched").is_none());
+            let seq = untag_value(&doc["services"]["api"]["ports"])
+                .as_sequence()
+                .unwrap();
+            let expected: Value = serde_yaml::from_str(&format!(
+                r#"
+published: '{published}'
+target: '53'
+protocol: udp
+host_ip: '127.0.0.1'
+name: '$${{PORT_NAME}}'
+app_protocol: dns
+mode: host
+"#
+            ))
             .unwrap();
-        assert!(services.get("untouched").is_none());
-        let api = services
-            .get("api")
-            .unwrap()
-            .as_mapping()
-            .unwrap()
-            .get("ports")
-            .unwrap();
-        let seq = untag_value(api).as_sequence().unwrap();
-        assert_eq!(seq[0].as_str(), Some("[::1]:8001:80/tcp"));
-        assert_eq!(seq[1].as_str(), Some("127.0.0.1:5301:53/udp"));
-        assert_eq!(seq[2].as_str(), Some("${UNKNOWN}:90"));
-        assert_eq!(
-            seq[3].as_mapping().unwrap().get("published"),
-            Some(&Value::Bool(true))
-        );
-        assert_eq!(seq[4].as_u64(), Some(123));
-        assert_eq!(
-            write_compose_override(dir.path(), &ports, u16::MAX)
-                .unwrap_err()
-                .kind(),
-            ErrorKind::InvalidInput
-        );
-        assert_eq!(std::fs::read_to_string(output).unwrap(), saved);
+            assert_eq!(seq[0].as_str(), Some(short));
+            assert_eq!(seq[1], expected, "offset {offset}");
+            assert_eq!(seq[2].as_str(), Some("${UNKNOWN}:90"));
+            assert_eq!(
+                seq[3].as_mapping().unwrap().get("published"),
+                Some(&Value::Bool(true))
+            );
+            assert_eq!(seq[4].as_u64(), Some(123));
+            assert_eq!(
+                write_compose_override(dir.path(), &ports, u16::MAX)
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::InvalidInput
+            );
+            assert_eq!(std::fs::read_to_string(output).unwrap(), saved);
+        }
     }
 }

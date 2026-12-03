@@ -1,4 +1,12 @@
-"use strict";
+import { actionRpc, execute, rpc } from "./workbench-connection.js";
+import {
+  button, byId, element, labeledInput, on, stableList, storageGet, storageSet,
+} from "./workbench-ui.js";
+import {
+  activeWorkspace, announce, captureTerminalNavigation, chooseWorkspace, errorLabels, inDialog, paneSummary,
+  parseEnvironment, refreshWorkspace, roleLabels, setPane, showDialog, swapDialog, terminalSize,
+  workspaceGeneration, workspaceId,
+} from "./workbench.js";
 
 const reviewLabels = { agent: "Coding agent", service: "Development server", runner: "Tests" };
 const initialSize = { cols: 120, rows: 40 };
@@ -597,3 +605,8 @@ on("provision", "click", async (event) => {
   } catch (error) { announce(error.message, true); }
   finally { control.disabled = false; }
 });
+
+export {
+  askWorkspace, assignmentArguments, assignmentFieldValue, createManual, launchSavedRunner,
+  matchesSavedAssignment, presetEditorField, provisionOptions, reportProvision,
+};

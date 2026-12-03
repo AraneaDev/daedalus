@@ -609,6 +609,82 @@ async fn image_preview_keeps_terminal_input_moving_and_checks_capability_and_rep
 }
 
 #[tokio::test]
+async fn recent_projects_keep_startup_result_and_only_refresh_latest_session() {
+    use tokio::net::TcpListener;
+
+    tokio::time::timeout(WAIT, async {
+        let (mut conn, _, _, daemon, mut seen, _events) = handshake(pong(true)).await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = PathBuf::from(format!("tcp://{}", listener.local_addr().unwrap()));
+        let (tx, mut ui) = mpsc::unbounded_channel();
+        let sink: Arc<dyn UiEventSink> = Arc::new(ChannelSink(tx));
+        let (commands, mut incoming) = mpsc::unbounded_channel();
+        let bridge = tokio::spawn(async move {
+            session_loop(&mut conn, &sink, &mut incoming, &endpoint, None, Vec::new()).await;
+            conn.close().await;
+        });
+
+        let (mut startup_peer, _) = listener.accept().await.unwrap();
+        let startup: Request = read_frame(&mut startup_peer).await.unwrap().unwrap();
+        assert_eq!(startup.payload, ClientMessage::ListRecentProjects);
+
+        for session in [11, 12] {
+            commands
+                .send(UiCommand::RefreshRecentProjects { session })
+                .unwrap();
+        }
+        let pane_id = PaneId::new();
+        commands
+            .send(UiCommand::SendInput {
+                pane_id,
+                data: b"typing".to_vec(),
+            })
+            .unwrap();
+        // The terminal input is a barrier for consumption of the two refresh commands.
+        while !matches!(seen.recv().await.unwrap(), ClientMessage::SendInput { pane_id: target, .. } if target == pane_id)
+        {}
+
+        write_frame(
+            &mut startup_peer,
+            &ServerMessage::Response {
+                id: startup.id,
+                result: Ok(ResponsePayload::RecentProjects(vec![recent()])),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            ui.recv().await.unwrap(),
+            UiEvent::RecentProjectsLoaded(projects) if projects == vec![recent()]
+        ));
+
+        let (mut refresh_peer, _) = listener.accept().await.unwrap();
+        let refresh: Request = read_frame(&mut refresh_peer).await.unwrap().unwrap();
+        assert_eq!(refresh.payload, ClientMessage::ListRecentProjects);
+        write_frame(
+            &mut refresh_peer,
+            &ServerMessage::Response {
+                id: refresh.id,
+                result: Ok(ResponsePayload::RecentProjects(Vec::new())),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            ui.recv().await.unwrap(),
+            UiEvent::RecentProjectsFinished { session: 12, result: Ok(projects) }
+                if projects.is_empty()
+        ));
+
+        commands.send(UiCommand::Shutdown).unwrap();
+        bridge.await.unwrap();
+        daemon.abort();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn saved_non_runner_launch_negotiates_reviewed_assignment_or_legacy_spawn() {
     use daedalus_proto::actions_v2::ActionRequest;
 

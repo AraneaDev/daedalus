@@ -2,7 +2,7 @@ use super::Registry;
 use crate::pane_actor::PaneHandle;
 use crate::workbench::documents::validate_definition;
 use crate::workbench::runtime::{SourceFields, WidgetInputs, evaluate_widget};
-use crate::workbench::scheduler::{Trigger, WidgetCommands, WidgetSchedule};
+use crate::workbench::widget_refresh::{Trigger, WidgetCommands, WidgetSchedule};
 use crate::workbench::{command, sources};
 use daedalus_proto::workbench::{WidgetDefinition, WidgetResult, WidgetSnapshot, WidgetSource};
 use daedalus_proto::{PaneRole, ProtoError, WorkspaceId, WorkspaceInfo};
@@ -359,11 +359,10 @@ mod tests {
         id: WorkspaceId,
         jobs: &mut tokio::task::JoinSet<()>,
     ) {
-        registry
-            .load_widget_schedule(id)
-            .await
-            .unwrap()
-            .schedule(crate::workbench::scheduler::ScheduledRefresh::Runner, jobs);
+        registry.load_widget_schedule(id).await.unwrap().schedule(
+            crate::workbench::widget_refresh::ScheduledRefresh::Runner,
+            jobs,
+        );
     }
 
     async fn hold_queued_refresh(

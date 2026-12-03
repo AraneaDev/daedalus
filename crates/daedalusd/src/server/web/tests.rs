@@ -572,7 +572,24 @@ async fn live_http_assets_and_sessions_respect_workbench_origin_and_bearer_roles
         ("/workbench-icons/pin.svg", "image/svg+xml", "<svg"),
         ("/workbench.css", "text/css", "--accent:"),
         ("/workbench-agent-board.css", "text/css", "#agent-board"),
+        ("/workbench-entry.js", "text/javascript", "startWorkbench"),
+        (
+            "/workbench-connection.js",
+            "text/javascript",
+            "function execute",
+        ),
+        ("/workbench-ui.js", "text/javascript", "function stableList"),
         ("/workbench.js", "text/javascript", "terminal.updates"),
+        (
+            "/workbench-workspace-rail.js",
+            "text/javascript",
+            "export function renderWorkspaces",
+        ),
+        (
+            "/workbench-terminal-rendering.js",
+            "text/javascript",
+            "export function reconcileTerminalRows",
+        ),
         (
             "/workbench-setup.js",
             "text/javascript",

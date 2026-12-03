@@ -84,8 +84,7 @@ pub fn collect_descendant_pids(root_pid: u32) -> Vec<u32> {
     }
     let mut cmd = Command::new("ps");
     cmd.args(["-axo", "pid=,ppid="]);
-    let Some(output) = run_command_stdout_with_timeout(&mut cmd, Duration::from_secs(2), false)
-    else {
+    let Some(output) = run_command_stdout_with_timeout(cmd, Duration::from_secs(2), false) else {
         return Vec::new();
     };
     let edges = parse_ps_ppid_table(&output);
@@ -245,8 +244,7 @@ pub(crate) fn descendant_pids_with_comms(roots: &[u32]) -> (HashSet<u32>, HashMa
 
     let mut cmd = std::process::Command::new("ps");
     cmd.args(["-axo", "pid=,ppid=,comm="]);
-    let Some(output) = run_command_stdout_with_timeout(&mut cmd, Duration::from_secs(2), false)
-    else {
+    let Some(output) = run_command_stdout_with_timeout(cmd, Duration::from_secs(2), false) else {
         return (HashSet::new(), HashMap::new());
     };
 

@@ -9,8 +9,12 @@ pub(crate) use observation::{GitObservation, git_observation, probe_git_status_a
 pub use observation::{current_branch, git_workspace_status, git_workspace_status_and_branch};
 
 use daedalus_proto::GitWorktreeInfo;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::ffi::OsStr;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
 use thiserror::Error;
 
@@ -222,7 +226,7 @@ fn list_worktrees(repo_dir: &Path, timeout: Duration) -> Result<Vec<WorktreeEntr
     Ok(parse_worktree_porcelain(&out.stdout))
 }
 
-/// Creates a new Git worktree for `branch` under `<base_dir>/<repo_name>/<slug>` and returns its metadata.
+/// Creates a Git worktree for `branch` under `<base_dir>/<repo_name>` and returns its metadata.
 pub fn create_worktree(
     repo_dir: &Path,
     branch: &str,
@@ -251,23 +255,34 @@ pub(crate) fn create_worktree_for_registration(
     create_branch: bool,
     base_dir: &Path,
 ) -> Result<CreatedWorktree, String> {
-    let target = prepare_worktree_target(repo_dir, branch, base_dir)?;
-    let new_branch = add_worktree(&target.repo_root, &target.path, branch, create_branch)
-        .map_err(|error| describe_failed_worktree_add(&target, error))?;
-    confirm_created_worktree(target, new_branch)
+    let location = prepare_worktree_location(repo_dir, branch, base_dir)?;
+    let allocation = worktree_allocation_lock(&location.parent_dir);
+    // Keep allocation and Git's creation of the checkout in the same critical
+    // section. Two repositories sharing the directory can race inside Git.
+    let _guard = allocation.lock().unwrap_or_else(|error| error.into_inner());
+    let path = allocate_worktree_path(
+        &location.parent_dir,
+        &location.primary_root,
+        branch,
+        &location.slug,
+    )?;
+    let new_branch = add_worktree(&location.repo_dir, &path, branch, create_branch)
+        .map_err(|error| describe_failed_worktree_add(&location.repo_dir, &path, error))?;
+    confirm_created_worktree(&path, location.primary_root, new_branch)
 }
 
-struct WorktreeTarget {
-    repo_root: PathBuf,
+struct WorktreeLocation {
+    repo_dir: PathBuf,
     primary_root: PathBuf,
-    path: PathBuf,
+    parent_dir: PathBuf,
+    slug: String,
 }
 
-fn prepare_worktree_target(
+fn prepare_worktree_location(
     repo_dir: &Path,
     branch: &str,
     base_dir: &Path,
-) -> Result<WorktreeTarget, String> {
+) -> Result<WorktreeLocation, String> {
     if !repo_dir.is_dir() {
         return Err(format!(
             "repository path is not a directory: {}",
@@ -279,18 +294,26 @@ fn prepare_worktree_target(
     }
     let slug = sanitize_slug(branch)?;
 
-    let toplevel_args = [OsStr::new("rev-parse"), OsStr::new("--show-toplevel")];
-    let toplevel_out = run_git_with_timeout(repo_dir, &toplevel_args)?;
-    if !toplevel_out.status.success() {
+    let repo_dir = canonicalize_path(repo_dir);
+    let worktree_args = [OsStr::new("rev-parse"), OsStr::new("--is-inside-work-tree")];
+    let worktree = run_git_with_timeout(&repo_dir, &worktree_args)?;
+    if !worktree.status.success() {
         return Err(format!(
             "failed to resolve git repository root: {}",
-            toplevel_out.stderr.trim()
+            worktree.stderr.trim()
         ));
     }
+    if worktree.stdout.trim() != "true" {
+        return Err("failed to resolve git repository root: not inside a Git worktree".into());
+    }
 
-    let repo_root_raw = PathBuf::from(toplevel_out.stdout.trim_end_matches(['\r', '\n']));
-    let repo_root = canonicalize_path(&repo_root_raw);
-    let primary_root = primary_checkout(&repo_root).unwrap_or_else(|| repo_root.clone());
+    // The porcelain list is NUL-delimited, so a repository name can end in
+    // newlines without being mistaken for the command's output terminator.
+    let primary_root = list_worktrees(&repo_dir, GIT_TIMEOUT)?
+        .into_iter()
+        .find(|entry| entry.info.is_primary)
+        .map(|entry| canonicalize_path(&entry.info.path))
+        .ok_or("failed to resolve git repository root: primary checkout not listed")?;
     let repo_name = primary_root
         .file_name()
         .and_then(|n| n.to_str())
@@ -302,26 +325,106 @@ fn prepare_worktree_target(
             )
         })?;
 
-    let parent_dir = base_dir.join(repo_name);
+    // Git interprets relative worktree paths from its own working directory.
+    let parent_dir = std::path::absolute(base_dir.join(repo_name))
+        .map_err(|error| format!("failed to resolve worktree directory: {error}"))?;
     std::fs::create_dir_all(&parent_dir).map_err(|e| {
         format!(
             "failed to create worktree directory {}: {e}",
             parent_dir.display()
         )
     })?;
+    let parent_dir = std::fs::canonicalize(&parent_dir)
+        .map(daedalus_proto::strip_windows_verbatim_prefix)
+        .map_err(|error| {
+            format!(
+                "failed to resolve worktree directory {}: {error}",
+                parent_dir.display()
+            )
+        })?;
 
-    let target = parent_dir.join(&slug);
-    if target.exists() {
+    Ok(WorktreeLocation {
+        repo_dir,
+        primary_root,
+        parent_dir,
+        slug,
+    })
+}
+
+fn worktree_allocation_lock(parent_dir: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: LazyLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> =
+        LazyLock::new(Mutex::default);
+    let mut locks = LOCKS.lock().unwrap_or_else(|error| error.into_inner());
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    if let Some(lock) = locks.get(parent_dir).and_then(Weak::upgrade) {
+        return lock;
+    }
+    let lock = Arc::default();
+    locks.insert(parent_dir.to_path_buf(), Arc::downgrade(&lock));
+    lock
+}
+
+fn allocate_worktree_path(
+    parent: &Path,
+    primary_root: &Path,
+    branch: &str,
+    slug: &str,
+) -> Result<PathBuf, String> {
+    let preferred = parent.join(slug);
+    let Some(occupied) = worktree_path_occupant(&preferred)? else {
+        return Ok(preferred);
+    };
+    if occupied.is_dir() && is_distinct_checkout(&preferred, primary_root, branch) {
+        let mut digest = Sha256::new();
+        digest.update(primary_root.as_os_str().as_encoded_bytes());
+        digest.update([0]);
+        digest.update(branch.as_bytes());
+        let fingerprint = format!("{:x}", digest.finalize());
+        let prefix = &slug[..slug.len().min(220)];
+        let alternate = parent.join(format!("{prefix}-{}", &fingerprint[..16]));
+        if worktree_path_occupant(&alternate)?.is_none() {
+            return Ok(alternate);
+        }
         return Err(format!(
             "worktree target directory already exists: {}",
-            target.display()
+            alternate.display()
         ));
     }
-    Ok(WorktreeTarget {
-        repo_root,
-        primary_root,
-        path: target,
-    })
+    Err(format!(
+        "worktree target directory already exists: {}",
+        preferred.display()
+    ))
+}
+
+fn worktree_path_occupant(path: &Path) -> Result<Option<std::fs::Metadata>, String> {
+    match path.symlink_metadata() {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!(
+            "failed to inspect worktree target {}: {error}",
+            path.display()
+        )),
+    }
+}
+
+fn is_distinct_checkout(path: &Path, primary_root: &Path, branch: &str) -> bool {
+    let Ok(entries) = discover_worktrees(path) else {
+        return false;
+    };
+    let canonical = canonicalize_path(path);
+    let Some(occupant) = entries
+        .iter()
+        .find(|entry| !entry.is_primary && canonicalize_path(&entry.path) == canonical)
+    else {
+        return false;
+    };
+    entries
+        .iter()
+        .find(|entry| entry.is_primary)
+        .is_some_and(|entry| {
+            canonicalize_path(&entry.path) != primary_root
+                || occupant.branch.as_deref() != Some(branch)
+        })
 }
 
 fn add_worktree(
@@ -385,9 +488,9 @@ fn find_added_worktree(
         .find(|worktree| canonicalize_path(&worktree.path) == canonical_target))
 }
 
-fn describe_failed_worktree_add(target: &WorktreeTarget, error: String) -> String {
-    let path = target.path.display();
-    match find_added_worktree(&target.repo_root, &canonicalize_path(&target.path)) {
+fn describe_failed_worktree_add(repo_dir: &Path, target: &Path, error: String) -> String {
+    let path = target.display();
+    match find_added_worktree(repo_dir, &canonicalize_path(target)) {
         Ok(Some(worktree)) => {
             let branch = worktree
                 .branch
@@ -397,7 +500,7 @@ fn describe_failed_worktree_add(target: &WorktreeTarget, error: String) -> Strin
                 "{error}. Git still lists a checkout at {path}{branch}. Inspect it with git worktree list, then open the checkout or clean it up before retrying"
             )
         }
-        Ok(None) if !target.path.exists() => error,
+        Ok(None) if !target.exists() => error,
         Ok(None) | Err(_) => {
             format!(
                 "{error}. A checkout may remain at {path}. Inspect it with git worktree list before retrying"
@@ -407,18 +510,35 @@ fn describe_failed_worktree_add(target: &WorktreeTarget, error: String) -> Strin
 }
 
 fn confirm_created_worktree(
-    target: WorktreeTarget,
+    path: &Path,
+    primary_root: PathBuf,
     new_branch: Option<CreatedBranch>,
 ) -> Result<CreatedWorktree, String> {
-    let canonical_target = canonicalize_path(&target.path);
+    let canonical_target = canonicalize_path(path);
     let recovery = || {
         format!(
             "git added the checkout at {}. Inspect it with git worktree list before retrying",
-            target.path.display()
+            path.display()
         )
     };
-    let info = find_added_worktree(&target.repo_root, &canonical_target)
-        .map_err(|error| format!("{error}. {}", recovery()))?
+    // Check Git from the new checkout so a stale record in the original
+    // repository cannot confirm a destination that belongs to another checkout.
+    if !path.join(".git").is_file() {
+        return Err(format!("created worktree has no Git link. {}", recovery()));
+    }
+    let entries = discover_worktrees(path).map_err(|error| format!("{error}. {}", recovery()))?;
+    if !entries
+        .iter()
+        .any(|entry| entry.is_primary && canonicalize_path(&entry.path) == primary_root)
+    {
+        return Err(format!(
+            "created worktree belongs to another repository. {}",
+            recovery()
+        ));
+    }
+    let info = entries
+        .into_iter()
+        .find(|entry| !entry.is_primary && canonicalize_path(&entry.path) == canonical_target)
         .ok_or_else(|| {
             format!(
                 "created worktree was not found in git worktree list. {}",
@@ -428,7 +548,7 @@ fn confirm_created_worktree(
     Ok(CreatedWorktree {
         info,
         canonical_target,
-        primary_root: target.primary_root,
+        primary_root,
         new_branch,
     })
 }
@@ -792,6 +912,145 @@ detached\0";
     }
 
     #[test]
+    fn creates_worktree_under_relative_base_in_daemon_directory() {
+        let current_dir = std::env::current_dir().unwrap();
+        let base = tempfile::tempdir_in(&current_dir).unwrap();
+        let relative = base.path().strip_prefix(&current_dir).unwrap();
+        let root = TempDir::new().unwrap();
+        let repo = init_temp_repo(root.path(), "project");
+
+        let created = create_worktree(&repo, "feature/relative", true, relative).unwrap();
+
+        assert_eq!(
+            canonicalize_path(&created.path),
+            canonicalize_path(&base.path().join("project/feature-relative"))
+        );
+        assert!(!repo.join(relative).exists());
+    }
+
+    #[test]
+    fn creates_worktrees_for_distinct_branches_with_the_same_slug() {
+        let root = TempDir::new().unwrap();
+        let base = TempDir::new().unwrap();
+        let repo = init_temp_repo(root.path(), "project");
+        let first = create_worktree(&repo, "feature/payments", true, base.path()).unwrap();
+
+        let second = create_worktree(&repo, "feature-payments", true, base.path()).unwrap();
+
+        assert_ne!(first.path, second.path);
+        assert_eq!(
+            current_branch(&first.path).as_deref(),
+            Some("feature/payments")
+        );
+        assert_eq!(
+            current_branch(&second.path).as_deref(),
+            Some("feature-payments")
+        );
+    }
+
+    #[test]
+    fn creates_worktrees_for_distinct_repositories_with_the_same_name() {
+        let first_root = TempDir::new().unwrap();
+        let second_root = TempDir::new().unwrap();
+        let base = TempDir::new().unwrap();
+        let first_repo = init_temp_repo(first_root.path(), "project");
+        let second_repo = init_temp_repo(second_root.path(), "project");
+        let first = create_worktree(&first_repo, "topic", true, base.path()).unwrap();
+
+        let second = create_worktree(&second_repo, "topic", true, base.path()).unwrap();
+
+        assert_ne!(first.path, second.path);
+        assert_eq!(
+            primary_checkout(&first.path),
+            Some(canonicalize_path(&first_repo))
+        );
+        assert_eq!(
+            primary_checkout(&second.path),
+            Some(canonicalize_path(&second_repo))
+        );
+    }
+
+    #[test]
+    fn concurrent_worktrees_keep_each_checkout_in_its_own_repository() {
+        let root = TempDir::new().unwrap();
+        let base = root.path().join("worktrees");
+        std::fs::create_dir(&base).unwrap();
+        let first_repo = init_temp_repo(&root.path().join("first"), "project");
+        let second_repo = init_temp_repo(&root.path().join("second"), "project");
+        #[cfg(unix)]
+        let second_base = {
+            let alias = root.path().join("worktrees-alias");
+            std::os::unix::fs::symlink(&base, &alias).unwrap();
+            alias
+        };
+        #[cfg(not(unix))]
+        let second_base = base.clone();
+
+        for index in 0..8 {
+            let first_branch = format!("feature/topic-{index}");
+            let second_branch = format!("feature-topic-{index}");
+            let start = std::sync::Barrier::new(2);
+            let (first, second) = std::thread::scope(|scope| {
+                let first = scope.spawn(|| {
+                    start.wait();
+                    create_worktree(&first_repo, &first_branch, true, &base)
+                });
+                let second = scope.spawn(|| {
+                    start.wait();
+                    create_worktree(&second_repo, &second_branch, true, &second_base)
+                });
+                (
+                    first.join().unwrap().unwrap(),
+                    second.join().unwrap().unwrap(),
+                )
+            });
+
+            assert_ne!(
+                canonicalize_path(&first.path),
+                canonicalize_path(&second.path)
+            );
+            assert_eq!(
+                primary_checkout(&first.path),
+                Some(canonicalize_path(&first_repo))
+            );
+            assert_eq!(
+                primary_checkout(&second.path),
+                Some(canonicalize_path(&second_repo))
+            );
+            assert_eq!(
+                current_branch(&first.path).as_deref(),
+                Some(first_branch.as_str())
+            );
+            assert_eq!(
+                current_branch(&second.path).as_deref(),
+                Some(second_branch.as_str())
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn creates_worktree_from_nested_path_in_a_repository_ending_with_newlines() {
+        let root = TempDir::new().unwrap();
+        let repo = init_temp_repo(root.path(), "project\r\n");
+        let nested = repo.join("src");
+        std::fs::create_dir(&nested).unwrap();
+        let base = root.path().join("worktrees");
+
+        let checkout = create_worktree(&nested, "topic", true, &base).unwrap();
+
+        assert_eq!(
+            checkout.path,
+            canonicalize_path(&base.join("project\r\n/topic"))
+        );
+        assert_eq!(
+            primary_checkout(&checkout.path),
+            Some(canonicalize_path(&repo))
+        );
+        assert_eq!(current_branch(&checkout.path).as_deref(), Some("topic"));
+    }
+
+    #[test]
     fn discovers_and_creates_worktrees_for_new_and_existing_branches() {
         let root = TempDir::new().unwrap();
         let base_dir = TempDir::new().unwrap();
@@ -884,6 +1143,14 @@ detached\0";
         ));
         assert!(
             create_worktree(dir.path(), "a", true, dir.path())
+                .unwrap_err()
+                .contains("failed to resolve git repository root")
+        );
+        let bare = dir.path().join("bare.git");
+        std::fs::create_dir(&bare).unwrap();
+        run_git_test(&bare, &["init", "--bare"]);
+        assert!(
+            create_worktree(&bare, "a", true, dir.path())
                 .unwrap_err()
                 .contains("failed to resolve git repository root")
         );

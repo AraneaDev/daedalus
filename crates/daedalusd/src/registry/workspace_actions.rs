@@ -1,5 +1,6 @@
 use super::Registry;
 use super::actions::{send_terminal_input, validate_dimensions};
+use crate::pane_actor::PaneHandle;
 use daedalus_proto::actions::{PaneProvisionOutcome, ProvisionState};
 use daedalus_proto::actions_v2::{ActionRequest, ActionValue, BranchIntent, ProvisionedWorkspace};
 use daedalus_proto::{
@@ -459,6 +460,69 @@ impl Registry {
             })?;
         agent.paste(trace.prompt_text().into_bytes()).await?;
         Ok((workspace_id, trace.exit_code))
+    }
+
+    /// Sends a manifest action to the first live pane with its target role.
+    pub async fn run_workspace_action(
+        &self,
+        workspace_id: WorkspaceId,
+        action_id: &str,
+    ) -> Result<(), ProtoError> {
+        let (action, candidates) = {
+            let ws_map = self.workspaces.read().await;
+            let pane_map = self.panes.read().await;
+            let ws = ws_map
+                .get(&workspace_id)
+                .ok_or(ProtoError::WorkspaceNotFound(workspace_id))?;
+            let action = ws
+                .manifest
+                .as_ref()
+                .and_then(|m| m.actions.iter().find(|a| a.id == action_id))
+                .cloned()
+                .ok_or_else(|| {
+                    ProtoError::InvalidRequest(format!("unknown action '{action_id}'"))
+                })?;
+            let candidates = ws
+                .pane_ids
+                .iter()
+                .filter_map(|pid| pane_map.get(pid))
+                .filter(|handle| handle.role() == action.target)
+                .cloned()
+                .collect::<Vec<_>>();
+            (action, candidates)
+        };
+        if candidates.is_empty() {
+            return Err(ProtoError::InvalidRequest(format!(
+                "no {} pane in workspace",
+                action.target
+            )));
+        }
+        let pane_handle = Self::first_live_action_pane(candidates)
+            .await
+            .ok_or_else(|| {
+                ProtoError::InvalidRequest(format!("no live {} pane in workspace", action.target))
+            })?;
+
+        let mut data = action.command.into_bytes();
+        if action.target == PaneRole::Agent {
+            return pane_handle.paste_and_submit(data).await;
+        }
+        #[cfg(windows)]
+        data.extend_from_slice(b"\r\n");
+        #[cfg(not(windows))]
+        data.push(b'\n');
+        pane_handle.send_input(data).await
+    }
+
+    async fn first_live_action_pane(candidates: Vec<PaneHandle>) -> Option<PaneHandle> {
+        for handle in candidates {
+            if let Ok(summary) = handle.summary().await
+                && !matches!(summary.status, PaneStatus::Exited { .. })
+            {
+                return Some(handle);
+            }
+        }
+        None
     }
 }
 

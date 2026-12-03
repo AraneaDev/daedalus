@@ -131,6 +131,22 @@ impl Routes {
                     "text/css; charset=utf-8",
                     include_bytes!("web/workbench-agent-board.css"),
                 )),
+                "/workbench-entry.js" => Some((
+                    "text/javascript; charset=utf-8",
+                    include_bytes!("web/workbench-entry.js"),
+                )),
+                "/workbench-connection.js" => Some((
+                    "text/javascript; charset=utf-8",
+                    include_bytes!("web/workbench-connection.js"),
+                )),
+                "/workbench-ui.js" => Some((
+                    "text/javascript; charset=utf-8",
+                    include_bytes!("web/workbench-ui.js"),
+                )),
+                "/workbench-workspace-rail.js" => Some((
+                    "text/javascript; charset=utf-8",
+                    include_bytes!("web/workbench-workspace-rail.js"),
+                )),
                 "/workbench.js" => Some((
                     "text/javascript; charset=utf-8",
                     include_bytes!("web/workbench.js"),
@@ -138,6 +154,10 @@ impl Routes {
                 "/workbench-terminal-input.js" => Some((
                     "text/javascript; charset=utf-8",
                     include_bytes!("web/workbench-terminal-input.js"),
+                )),
+                "/workbench-terminal-rendering.js" => Some((
+                    "text/javascript; charset=utf-8",
+                    include_bytes!("web/workbench-terminal-rendering.js"),
                 )),
                 "/workbench-setup.js" => Some((
                     "text/javascript; charset=utf-8",

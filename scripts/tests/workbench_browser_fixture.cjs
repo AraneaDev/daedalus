@@ -1,13 +1,34 @@
 const assert = require("node:assert/strict");
 const { createServer } = require("node:http");
-const { readFileSync } = require("node:fs");
-const { join } = require("node:path");
+const { readFileSync, readdirSync } = require("node:fs");
+const { join, resolve } = require("node:path");
 const { test } = require("node:test");
 const { chromium } = require(process.env.DAEDALUS_PLAYWRIGHT_MODULE || "playwright");
 const fixture = require("./fixtures/workbench-actions-v2.json");
 const { agentBoardReply, emptyAgentBoard } = require("./fixtures/agent-board.cjs");
 
 const assets = join(__dirname, "../../crates/daedalusd/src/server/web");
+const iconDirectory = join(assets, "../../../../../assets/workbench-icons");
+const iconAssets = Object.fromEntries(readdirSync(iconDirectory, { withFileTypes: true })
+  .filter((entry) => entry.isFile() && entry.name.endsWith(".svg"))
+  .map(({ name }) => ["/workbench-icons/" + name, [join(iconDirectory, name), "image/svg+xml"]]));
+// Publish live bindings only when the fixture serves the modules.
+const moduleProbes = {
+  "/workbench.js": [
+    "activeWorkspace", "announce", "chooseWorkspace", "eventCursor", "pollTerminal",
+    "refreshAll", "refreshEvents", "refreshWorkspace", "resizeOwnedTerminal", "scheduleResize", "screen",
+    "setPane", "setWorkspaceRail", "showDialog", "showTerminalRow", "stateFlight", "swapDialog", "terminal", "workspaceId",
+  ],
+  "/workbench-connection.js": ["daemonEpoch"],
+  "/workbench-ui.js": ["byId"],
+  "/workbench-settings.js": ["recordSettings", "refreshLibrary", "refreshWorkspaceSurface"],
+  "/workbench-split-layout.js": ["renderSplitLayout"],
+  "/workbench-agent-board.js": ["boardView", "refreshBoard"],
+};
+const probeModule = Object.keys(moduleProbes).flatMap((path, index) => [
+  `import { fixtureProbe as probe${index} } from "${path}";`,
+  `Object.defineProperties(window, Object.getOwnPropertyDescriptors(probe${index}));`,
+]).join("\n");
 const token = "b".repeat(32);
 const secondPane = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const spawnedPane = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -86,69 +107,50 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
     state.workspace = { ...state.workspace, panes: [...state.workspace.panes, pane] };
     return rpc("PaneSpawned", pane);
   };
+  const { deviceScaleFactor = 1, hasTouch = false, exposeBindings = true, ...launchOptions } = browserOptions;
   const server = createServer(async (request, response) => {
     const path = new URL(request.url, "http://localhost").pathname;
-    const asset = {
+    const asset = iconAssets[path] ?? {
       "/": ["index.html", "text/html"], "/workbench.css": ["workbench.css", "text/css"],
       "/workbench-agent-board.css": ["workbench-agent-board.css", "text/css"],
       "/daedalus.png": ["../../../../../packaging/daedalus.png", "image/png"],
       "/favicon.svg": ["../../../../../packaging/daedalus.svg", "image/svg+xml"],
+      "/workbench-entry.js": ["workbench-entry.js", "text/javascript"],
+      "/workbench-connection.js": ["workbench-connection.js", "text/javascript"],
+      "/workbench-ui.js": ["workbench-ui.js", "text/javascript"],
+      "/workbench-workspace-rail.js": ["workbench-workspace-rail.js", "text/javascript"],
       "/workbench.js": ["workbench.js", "text/javascript"],
       "/workbench-terminal-input.js": ["workbench-terminal-input.js", "text/javascript"],
+      "/workbench-terminal-rendering.js": ["workbench-terminal-rendering.js", "text/javascript"],
       "/workbench-setup.js": ["workbench-setup.js", "text/javascript"],
       "/workbench-split-layout.js": ["workbench-split-layout.js", "text/javascript"],
       "/workbench-widget-surfaces.js": ["workbench-widget-surfaces.js", "text/javascript"],
       "/workbench-settings.js": ["workbench-settings.js", "text/javascript"],
       "/workbench-coordination.js": ["workbench-coordination.js", "text/javascript"],
       "/workbench-client-local.js": ["workbench-client-local.js", "text/javascript"],
-      "/workbench-icons/tasks.svg": ["../../../../../assets/workbench-icons/tasks.svg", "image/svg+xml"],
-      "/workbench-icons/participants.svg": ["../../../../../assets/workbench-icons/participants.svg", "image/svg+xml"],
-      "/workbench-icons/inbox.svg": ["../../../../../assets/workbench-icons/inbox.svg", "image/svg+xml"],
-      "/workbench-icons/activity.svg": ["../../../../../assets/workbench-icons/activity.svg", "image/svg+xml"],
-      "/workbench-icons/command-search.svg": ["../../../../../assets/workbench-icons/command-search.svg", "image/svg+xml"],
-      "/workbench-icons/split.svg": ["../../../../../assets/workbench-icons/split.svg", "image/svg+xml"],
-      "/workbench-icons/forward.svg": ["../../../../../assets/workbench-icons/forward.svg", "image/svg+xml"],
-      "/workbench-icons/focus.svg": ["../../../../../assets/workbench-icons/focus.svg", "image/svg+xml"],
-      "/workbench-icons/board.svg": ["../../../../../assets/workbench-icons/board.svg", "image/svg+xml"],
-      "/workbench-icons/sun.svg": ["../../../../../assets/workbench-icons/sun.svg", "image/svg+xml"],
-      "/workbench-icons/moon.svg": ["../../../../../assets/workbench-icons/moon.svg", "image/svg+xml"],
-      "/workbench-icons/settings.svg": ["../../../../../assets/workbench-icons/settings.svg", "image/svg+xml"],
-      "/workbench-icons/folder.svg": ["../../../../../assets/workbench-icons/folder.svg", "image/svg+xml"],
-      "/workbench-icons/branch.svg": ["../../../../../assets/workbench-icons/branch.svg", "image/svg+xml"],
-      "/workbench-icons/add.svg": ["../../../../../assets/workbench-icons/add.svg", "image/svg+xml"],
-      "/workbench-icons/launch.svg": ["../../../../../assets/workbench-icons/launch.svg", "image/svg+xml"],
-      "/workbench-icons/close.svg": ["../../../../../assets/workbench-icons/close.svg", "image/svg+xml"],
-      "/workbench-icons/check.svg": ["../../../../../assets/workbench-icons/check.svg", "image/svg+xml"],
-      "/workbench-icons/save.svg": ["../../../../../assets/workbench-icons/save.svg", "image/svg+xml"],
-      "/workbench-icons/refresh.svg": ["../../../../../assets/workbench-icons/refresh.svg", "image/svg+xml"],
-      "/workbench-icons/output.svg": ["../../../../../assets/workbench-icons/output.svg", "image/svg+xml"],
-      "/workbench-icons/history.svg": ["../../../../../assets/workbench-icons/history.svg", "image/svg+xml"],
-      "/workbench-icons/clipboard.svg": ["../../../../../assets/workbench-icons/clipboard.svg", "image/svg+xml"],
-      "/workbench-icons/copy.svg": ["../../../../../assets/workbench-icons/copy.svg", "image/svg+xml"],
-      "/workbench-icons/edit.svg": ["../../../../../assets/workbench-icons/edit.svg", "image/svg+xml"],
-      "/workbench-icons/pin.svg": ["../../../../../assets/workbench-icons/pin.svg", "image/svg+xml"],
-      "/workbench-icons/image.svg": ["../../../../../assets/workbench-icons/image.svg", "image/svg+xml"],
-      "/workbench-icons/sharing.svg": ["../../../../../assets/workbench-icons/sharing.svg", "image/svg+xml"],
-      "/workbench-icons/warning.svg": ["../../../../../assets/workbench-icons/warning.svg", "image/svg+xml"],
-      "/workbench-icons/terminal-actions.svg": ["../../../../../assets/workbench-icons/terminal-actions.svg", "image/svg+xml"],
-      "/workbench-icons/agent-claude.svg": ["../../../../../assets/workbench-icons/agent-claude.svg", "image/svg+xml"],
-      "/workbench-icons/agent-codex.svg": ["../../../../../assets/workbench-icons/agent-codex.svg", "image/svg+xml"],
-      "/workbench-icons/agent-agy.svg": ["../../../../../assets/workbench-icons/agent-agy.svg", "image/svg+xml"],
-      "/workbench-icons/agent-shell.svg": ["../../../../../assets/workbench-icons/agent-shell.svg", "image/svg+xml"],
-      "/workbench-icons/search.svg": ["../../../../../assets/workbench-icons/search.svg", "image/svg+xml"],
-      "/workbench-icons/chevron-up.svg": ["../../../../../assets/workbench-icons/chevron-up.svg", "image/svg+xml"],
-      "/workbench-icons/chevron-down.svg": ["../../../../../assets/workbench-icons/chevron-down.svg", "image/svg+xml"],
-      "/workbench-icons/chevron-left.svg": ["../../../../../assets/workbench-icons/chevron-left.svg", "image/svg+xml"],
-      "/workbench-icons/chevron-right.svg": ["../../../../../assets/workbench-icons/chevron-right.svg", "image/svg+xml"],
       "/workbench-agent-board.js": ["workbench-agent-board.js", "text/javascript"],
       "/workbench-agent-plans.js": ["workbench-agent-plans.js", "text/javascript"],
     }[path];
+    if (exposeBindings && path === "/fixture-probes.js") {
+      response.writeHead(200, { "Content-Type": "text/javascript" });
+      response.end(probeModule);
+      return;
+    }
     if (asset) {
       response.writeHead(200, {
         "Content-Type": asset[1],
         "Content-Security-Policy": "default-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
       });
-      response.end(readFileSync(join(assets, asset[0])));
+      const source = readFileSync(resolve(assets, asset[0]));
+      if (exposeBindings && path === "/") {
+        response.end(source.toString().replace("</head>",
+          '<script type="module" src="/fixture-probes.js"></script></head>'));
+      } else if (exposeBindings && Object.hasOwn(moduleProbes, path)) {
+        const accessors = moduleProbes[path].map((name) => `get ${name}() { return ${name}; }`);
+        response.end(source.toString() + `\nexport const fixtureProbe = { ${accessors.join(", ")} };\n`);
+      } else {
+        response.end(source);
+      }
       return;
     }
     const send = (body, status = 200) => {
@@ -656,7 +658,6 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
       }
     }
   });
-  const { deviceScaleFactor = 1, hasTouch = false, ...launchOptions } = browserOptions;
   browser = await chromium.launch({ executablePath: process.env.DAEDALUS_CHROMIUM, headless: true, ...launchOptions });
   page = await browser.newPage({ viewport: { width: 320, height: 720 }, deviceScaleFactor, hasTouch });
   page.setDefaultTimeout(3000);
@@ -665,6 +666,24 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
   await configurePage?.(page, state);
   await page.goto("http://127.0.0.1:" + server.address().port + "/#" + token);
   return { page, calls, state, errors };
+}
+
+test("the workbench starts from one module with private application bindings", async (t) => {
+  const { page, errors } = await start(t, userWorkspace, undefined, { exposeBindings: false });
+  await page.getByRole("heading", { name: userWorkspace.name }).waitFor();
+  assert.deepEqual(await page.locator("script[src]").evaluateAll((scripts) =>
+    scripts.map(({ type, src }) => [type, new URL(src).pathname])), [["module", "/workbench-entry.js"]]);
+  assert.equal(await page.evaluate(() => typeof refreshAll), "undefined");
+  assert.deepEqual(errors, []);
+});
+
+async function suppressBackgroundWorkspacePoll(page) {
+  await page.addInitScript(() => {
+    // Leave terminal polling active while a test reserves a workspace reply for preflight.
+    const schedule = window.setInterval;
+    window.setInterval = (callback, delay, ...args) =>
+      delay === 1250 ? null : schedule(callback, delay, ...args);
+  });
 }
 
 async function poll(fn) {
@@ -1083,6 +1102,15 @@ test("Terminal actions share toolbar shortcuts and keyboard navigation", async (
     assert((await row.boundingBox()).height >= 44);
     const mask = await row.evaluate((node) => getComputedStyle(node, "::before").maskImage);
     assert(mask.includes("/workbench-icons/" + icon + ".svg"));
+  }
+  for (const css of ["workbench.css", "workbench-agent-board.css"]) {
+    const source = readFileSync(join(assets, css), "utf8");
+    const icons = new Set(source.match(/\/workbench-icons\/[a-z\d-]+\.svg/g));
+    for (const icon of icons) {
+      const response = await page.request.get(new URL(icon, page.url()).href);
+      assert.equal(response.status(), 200, icon);
+      assert.match(response.headers()["content-type"], /^image\/svg\+xml\b/);
+    }
   }
   await page.keyboard.press("ArrowDown");
   assert(await focused(action("Older output")));
@@ -2056,6 +2084,34 @@ test("workspace composer scrolls to older projects without moving the form actio
   await dialog.getByRole("button", { name: "Project 2 · Open saved setup", exact: true }).click();
   await page.getByRole("dialog", { name: "Review setup" }).waitFor();
   assert(calls.some(({ request }) => request.action === "setup.inspect" && request.root_dir === projects[1].root_dir));
+});
+
+test("a delayed recent-project reply cannot restore the previous daemon epoch", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  const workspace = { ...userWorkspace, panes: [] };
+  const { page, state } = await start(t, workspace, suppressBackgroundWorkspacePoll);
+  await page.waitForFunction((epoch) => daemonEpoch === epoch && eventCursor?.epoch === epoch, fixture.cursor.epoch);
+  let awaiting = false;
+  await page.route("**/api/v2/actions/workspace.recent", async (route) => {
+    const response = await route.fetch();
+    awaiting = true;
+    await held;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await page.getByRole("button", { name: "New workspace", exact: true }).click();
+  await poll(() => awaiting);
+
+  const nextEpoch = "77777777-7777-4777-8777-777777777777";
+  state.daemonCursor = { ...fixture.cursor, epoch: nextEpoch };
+  await page.evaluate(() => Promise.all([refreshWorkspace(true), refreshEvents()]));
+  await page.waitForFunction((epoch) => daemonEpoch === epoch && eventCursor?.epoch === epoch, nextEpoch);
+  release();
+
+  const dialog = page.getByRole("dialog", { name: "New workspace" });
+  await dialog.getByRole("button", { name: workspace.name, exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => daemonEpoch), nextEpoch);
 });
 
 test("recent project refresh keeps cached rows and the workspace draft through failure and retry", async (t) => {
@@ -3935,21 +3991,14 @@ test("a deferred Activity jump cannot apply on a later terminal visit", async (t
 
 test("a stale setup can adopt the current baseline and retry only failed assignments", async (t) => {
   const { page, calls, errors } = await start(t, null, async (page) => {
-    await page.addInitScript(() => {
-      const originalFetch = window.fetch;
-      window.fetch = (...args) => {
-        window.setupReadyAtFirstFetch ??= typeof window.askWorkspace === "function";
-        return originalFetch(...args);
-      };
-    });
+    let startupRequest = false;
+    page.on("request", (request) => { startupRequest ||= new URL(request.url()).pathname.startsWith("/api/"); });
     await page.route("**/workbench-setup.js", async (route) => {
-      await page.waitForFunction(() => typeof window.refreshAll === "function");
-      await route.continue();
+      const response = await route.fetch();
+      assert.equal(startupRequest, false);
+      await route.fulfill({ response });
     });
   });
-  const scripts = await page.locator("script[defer][src]").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("src")));
-  assert(scripts.indexOf("/workbench-setup.js") > scripts.indexOf("/workbench.js"));
-  assert.equal(await page.evaluate(() => window.setupReadyAtFirstFetch), true);
   await page.setViewportSize({ width: 1200, height: 820 });
   await page.getByTestId("open-commands").click();
   await page.getByTestId("command-palette").getByRole("button", { name: "New workspace", exact: true }).click();
@@ -7962,7 +8011,7 @@ test("a delayed Agent preflight cannot publish into a reopened status form", asy
   t.after(release);
   let delayed = false;
   const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
-  const { page, calls } = await start(t, workspace);
+  const { page, calls } = await start(t, workspace, suppressBackgroundWorkspacePoll);
   const open = async () => {
     await page.getByRole("button", { name: "Workspace actions" }).click();
     await page.getByRole("button", { name: "Manage status" }).click();
@@ -7976,11 +8025,6 @@ test("a delayed Agent preflight cannot publish into a reopened status form", asy
   const picker = status.getByLabel("Agent terminal");
   const submit = status.getByRole("button", { name: "Set agent state" });
   await picker.selectOption(secondPane);
-  // Reserve the held reply for the submit preflight and keep explicit refreshes available.
-  await page.evaluate(() => {
-    const refresh = refreshWorkspace;
-    window.refreshWorkspace = (force) => force ? refresh(force) : Promise.resolve();
-  });
   await page.waitForFunction(() => !stateFlight);
   await page.route("**/api/v2/actions/workspace.state", async (route) => {
     const response = await route.fetch();
@@ -8028,7 +8072,7 @@ for (const heldAction of ["workspace.state", "status.publish"]) {
     let release;
     const held = new Promise((resolve) => { release = resolve; });
     t.after(release);
-    const { page, state, calls } = await start(t);
+    const { page, state, calls } = await start(t, userWorkspace, suppressBackgroundWorkspacePoll);
     await page.getByRole("button", { name: "Workspace actions" }).click();
     await page.getByRole("button", { name: "Manage status" }).click();
     const settings = page.getByRole("dialog", { name: "Workspace settings" });
@@ -8036,10 +8080,6 @@ for (const heldAction of ["workspace.state", "status.publish"]) {
     await status.getByLabel("Agent terminal").selectOption(fixture.pane);
     await status.getByLabel("Source", { exact: true }).fill("ci");
     await status.getByLabel("Label", { exact: true }).fill("Verified");
-    await page.evaluate(() => {
-      const refresh = refreshWorkspace;
-      window.refreshWorkspace = (force) => force ? refresh(force) : Promise.resolve();
-    });
     await page.waitForFunction(() => !stateFlight);
     let awaiting = false;
     await page.route(`**/api/v2/actions/${heldAction}`, async (route) => {
@@ -9556,10 +9596,6 @@ test("split layout and font preference survive a reload and passive panes stay p
   const { page, calls } = await start(t, userWorkspace, (_, state) => {
     state.copyRows = [row("reports/plot.png", 0, 12)];
   });
-  const scripts = await page.locator("script[defer][src]").evaluateAll((elements) =>
-    elements.map((element) => element.getAttribute("src")));
-  const splitScript = scripts.indexOf("/workbench-split-layout.js");
-  assert(splitScript > scripts.indexOf("/workbench.js") && splitScript < scripts.indexOf("/workbench-settings.js"));
   await page.emulateMedia({ colorScheme: "dark" });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByRole("heading", { name: userWorkspace.name }).waitFor();
@@ -10844,10 +10880,6 @@ test("template instantiation keeps the reference and separates displayed and oth
   });
   assert.deepEqual(activation, { ...direct, action: "widget.activate", action_id: "visible" });
   assert(Number.isInteger(cols) && Number.isInteger(rows));
-  const scripts = await page.locator("script[defer][src]").evaluateAll((elements) =>
-    elements.map((element) => element.getAttribute("src")));
-  const surfaces = scripts.indexOf("/workbench-widget-surfaces.js");
-  assert(surfaces > scripts.indexOf("/workbench.js") && surfaces < scripts.indexOf("/workbench-settings.js"));
 });
 
 test("pane widget settings keep Cargo shortcuts reachable and save visibility by keyboard", async (t) => {

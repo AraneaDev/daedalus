@@ -1,6 +1,22 @@
-"use strict";
+import {
+  actionRpc, execute, parseWorkbenchJson, rpc, stringifyWorkbenchJson,
+} from "./workbench-connection.js";
+import { localReadToml } from "./workbench-client-local.js";
+import { assignmentArguments, assignmentFieldValue, presetEditorField } from "./workbench-setup.js";
+import {
+  clearSplitPaneCache, currentSplitPercent, renderSplitLayout,
+} from "./workbench-split-layout.js";
+import {
+  button, byId, downloadToml, element, labeledInput, on, scrollViewportWithKey, selectOptions, setValue, stableList,
+  storageGet, storageSet, terminalRunnerLabels, textInput, valueOf,
+} from "./workbench-ui.js";
+import { createWidgetSurfaces } from "./workbench-widget-surfaces.js";
+import {
+  activeWorkspace, currentTerminalGrid, errorLabels, eventCursor, inDialog, paneId, paneSummary,
+  refreshDiagnostics, refreshWorkspace, roleLabels, scheduleResize, setTheme, showDialog, swapDialog,
+  terminalSize, workspaceGeneration, workspaceId,
+} from "./workbench.js";
 
-const actionRpc = async (action, fields, key) => rpc(await execute(action, fields), key);
 const sharedStates = new Map();
 const browserSettings = {
   workspace: null, baseline: null, conflict: null, section: "shared", sectionGeneration: 0,
@@ -19,27 +35,6 @@ let surfaceWorkspace = null;
 let surfaceWorkspaceGeneration = -1;
 let surfaceLastRead = 0;
 
-function valueOf(id) { return byId(id).value; }
-function setValue(id, value) { byId(id).value = value ?? ""; }
-function textInput(placeholder = "") {
-  const input = element("input");
-  input.type = "text";
-  input.placeholder = placeholder;
-  return input;
-}
-function selectOptions(options, value) {
-  const select = element("select");
-  for (const [key, label] of options) select.add(new Option(label, key));
-  if (value != null) select.value = value;
-  return select;
-}
-function labeledArea(parent, id, label, value = "", rows = 2) {
-  const area = element("textarea");
-  area.rows = rows;
-  area.value = value;
-  labeledInput(parent, label, id, area);
-  return area;
-}
 function loadSettingsState(workspace) {
   return actionRpc("settings.get", { workspace_id: workspace }, "Workbench");
 }
@@ -71,10 +66,17 @@ function settingsStatus(text) {
   status.textContent = text;
 }
 
-const widgetSurfaces = createWidgetSurfaces({
-  actionRpc, currentDefinition, renderWidgetResult, stableList, refreshWorkspaceSurface, settingsStatus,
-  currentWidgetSettingsView, captureWidgetSettingsNavigation, openWidgetSettings,
-});
+let widgetSurfaces;
+let navigation;
+
+function startSettings(controls) {
+  navigation = controls;
+  widgetSurfaces = createWidgetSurfaces({
+    actionRpc, currentDefinition, renderWidgetResult, stableList, refreshWorkspaceSurface, settingsStatus,
+    currentWidgetSettingsView, captureWidgetSettingsNavigation, openWidgetSettings,
+    cachedSettingsState, renderWidgetDetails, renderWidgetStatus, widgetLevels, widgetStatusText,
+  });
+}
 
 function readBrowserPreference(key, fallback) {
   return storageGet(localStorage, "daedalus.browser." + key) ?? fallback;
@@ -135,7 +137,7 @@ function showSettingsSection(section) {
   if (changed) {
     browserSettings.sectionGeneration++;
     if (section !== "widgets") browserSettings.widgetReportToReveal = null;
-    if (browserSettings.section === "sharing") clearSharingReview();
+    if (browserSettings.section === "sharing") navigation.clearSharingReview();
   }
   browserSettings.section = section;
   for (const name of settingsTabs) byId("settings-" + name).hidden = name !== section;
@@ -158,7 +160,7 @@ function showSettingsSection(section) {
   if (section === "widgets") renderWidgetSettings();
   widgetSurfaces.syncWidgetActionProgress();
   if (section === "diagnostics" && changed && byId("settings").open) void refreshDiagnostics();
-  if (section === "status-editor" && (changed || !byId("settings").open)) resetStatusEditor();
+  if (section === "status-editor" && (changed || !byId("settings").open)) navigation.resetStatusEditor();
   if (section === "templates") {
     renderLibrary();
     void refreshLibrary();
@@ -171,7 +173,7 @@ for (const control of settingsDestinations) {
 on("settings-open-board", "click", () => {
   if (!canOpenBoardFromSettings()) return;
   byId("settings").close();
-  showAgentBoard();
+  navigation.showAgentBoard();
 });
 const settingsBusyObserver = new MutationObserver(syncSettingsBoardShortcut);
 settingsBusyObserver.observe(byId("settings"), { attributeFilter: ["data-busy"] });
@@ -183,6 +185,33 @@ byId("shared-settings-form").addEventListener("invalid", (event) => {
   const assignment = event.target.closest("#assignment-settings > fieldset");
   if (assignment?.hidden) selectSettingsAssignment(assignment);
 }, true);
+
+function currentSettingsView() {
+  return browserSettings.view;
+}
+
+function captureSettingsSectionVisit(section) {
+  const { sectionGeneration } = browserSettings;
+  return () => byId("settings").open && browserSettings.section === section &&
+    browserSettings.sectionGeneration === sectionGeneration;
+}
+
+function captureSettingsPanel() {
+  const view = currentSettingsView();
+  const currentSection = captureSettingsSectionVisit(browserSettings.section);
+  return () => currentSection() && currentSettingsView() === view;
+}
+
+function recordSettingsConflict(state) {
+  if (browserSettings.baseline?.revision < state.revision) {
+    browserSettings.conflict = state;
+    settingsStatus("Workspace settings were imported. Load the current settings before saving a draft.");
+  }
+}
+
+function syncWidgetActionProgress() {
+  widgetSurfaces.syncWidgetActionProgress();
+}
 
 function isCurrentSettingsView(view) {
   return byId("settings").open && browserSettings.view === view &&
@@ -788,26 +817,6 @@ function renderWidgetStatus(label, level, presentation = "light_and_text") {
 
 function currentDefinition(document, widget) {
   return widget.definition ?? document.templates.find(({ id }) => id === widget.template)?.definition;
-}
-
-function stableList(parent, signature, render, selector = "button, input, select, a[href], summary", focusFallback = parent) {
-  if (parent.dataset.signature === signature) return;
-  const active = document.activeElement;
-  const focused = parent.contains(active) && active.matches(selector);
-  const key = (control) => JSON.stringify([
-    control.closest("[data-focus-group]")?.dataset.focusGroup,
-    control.dataset.agentAction,
-    control.dataset.focusKey ?? control.getAttribute("aria-label") ?? control.textContent,
-  ]);
-  const focusedKey = focused ? key(active) : null;
-  parent.dataset.signature = signature;
-  parent.replaceChildren(...render());
-  if (focusedKey) {
-    const replacement = [...parent.querySelectorAll(selector)]
-      .find((control) => !control.disabled && key(control) === focusedKey);
-    if (!replacement && focusFallback === parent) parent.tabIndex = -1;
-    (replacement ?? focusFallback).focus({ preventScroll: true });
-  }
 }
 
 function renderWidgetSettings() {
@@ -2280,16 +2289,6 @@ async function readTomlFile(input, missing) {
   if (!file) throw new Error(missing);
   return localReadToml(file, 2 * 1024 * 1024, false);
 }
-function downloadToml(text, name) {
-  const url = URL.createObjectURL(new Blob([text], { type: "application/toml" }));
-  const link = element("a");
-  link.href = url;
-  link.download = name;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
 
 function currentWidgetResultCache() {
   if (widgetResultCache?.workspace !== workspaceId || widgetResultCache?.generation !== workspaceGeneration) {
@@ -2398,10 +2397,18 @@ function renderWorkspaceSurfaces() {
 }
 
 function renderPaneWidgetSummary() {
+  const grid = currentTerminalGrid();
   widgetSurfaces.renderPaneSummary({
     workspace: activeWorkspace,
     config: cachedSettingsState(workspaceId)?.document.pane_widgets ?? {},
     pane: paneSummary(),
-    insight: terminal.grid?.pane_id === paneId ? terminal.grid.insight : null,
+    insight: grid?.pane_id === paneId ? grid.insight : null,
   });
 }
+
+export {
+  cachedSettingsState, captureSettingsPanel, captureSettingsSectionVisit, currentDefinition,
+  currentSettingsView, isCurrentSettingsView, readBrowserPreference, readTomlFile, recordSettings,
+  recordSettingsConflict, replaceSettingsDraft, showSettings, showSettingsSection, startSettings,
+  syncBrowserPreferences, syncWidgetActionProgress, writeBrowserPreference,
+};

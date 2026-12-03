@@ -3,12 +3,10 @@ mod json_fields;
 mod output;
 
 use super::runtime::SourceFields;
-use crate::process::tree::ProcessTree;
+use crate::process::capture::{CaptureError, Stream, capture};
 use daedalus_proto::WorkspaceInfo;
 use daedalus_proto::workbench::{CommandOutput, WorkspaceCommand};
-use std::process::Stdio;
 use std::time::{Duration, Instant};
-use tokio::io::AsyncReadExt;
 
 pub(crate) use git::git_diff;
 
@@ -30,38 +28,26 @@ async fn execute(
     spec: &WorkspaceCommand,
     output: &CommandOutput,
 ) -> Result<SourceFields, String> {
-    let (program, mut process) = prepare_widget_command(workspace, spec)?;
+    let (program, process) = prepare_widget_command(workspace, spec)?;
     let start = Instant::now();
-    let (mut child, process_tree) = ProcessTree::spawn(&mut process)
-        .await
-        .map_err(|error| format!("Could not start '{program}': {error}"))?;
-    let stdout = child.stdout.take().ok_or("Could not read command output")?;
-    let stderr = child.stderr.take().ok_or("Could not read command errors")?;
     let limit = Duration::from_secs(u64::from(spec.timeout_seconds.unwrap_or(15)));
-    let execution = async {
-        // Keep the process ID allocated while output is still open so cleanup
-        // always addresses the original process group.
-        let (stdout, stderr) = tokio::try_join!(read_output(stdout), read_output(stderr))?;
-        let status = child.wait().await?;
-        Ok::<_, std::io::Error>((status, stdout, stderr))
+    let stream = Stream::Limit {
+        bytes: OUTPUT_LIMIT,
+        message: "Command output exceeded 64 KiB",
     };
-    let (status, stdout, stderr) = match tokio::time::timeout(limit, execution).await {
-        Ok(Ok(result)) => {
-            process_tree.complete();
-            result
-        }
-        Ok(Err(error)) => {
-            drop(process_tree);
-            let _ = child.kill().await;
-            return Err(error.to_string());
-        }
-        Err(_) => {
-            drop(process_tree);
-            let _ = child.kill().await;
-            return Err(format!("Command exceeded {} seconds", limit.as_secs()));
-        }
-    };
-    output::project_fields(output, status, stdout, stderr, start.elapsed())
+    let captured = capture(process, limit, stream, Some(stream)).await;
+    let status = captured.status.map_err(|error| match error {
+        CaptureError::Spawn(error) => format!("Could not start '{program}': {error}"),
+        CaptureError::Collect(error) => error.to_string(),
+        CaptureError::Deadline => format!("Command exceeded {} seconds", limit.as_secs()),
+    })?;
+    output::project_fields(
+        output,
+        status,
+        String::from_utf8_lossy(&captured.stdout).into_owned(),
+        String::from_utf8_lossy(&captured.stderr).into_owned(),
+        start.elapsed(),
+    )
 }
 
 fn prepare_widget_command<'a>(
@@ -76,10 +62,6 @@ fn prepare_widget_command<'a>(
     process
         .args(args)
         .current_dir(&workspace.root_dir)
-        .kill_on_drop(true)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
         .envs(&workspace.injected_env)
         .env("DAEDALUS_WORKSPACE_DIR", &workspace.root_dir)
         .env(
@@ -98,37 +80,11 @@ fn prepare_widget_command<'a>(
     Ok((program, process))
 }
 
-async fn read_output(input: impl tokio::io::AsyncRead + Unpin) -> std::io::Result<String> {
-    let mut bytes = Vec::new();
-    input
-        .take((OUTPUT_LIMIT + 1) as u64)
-        .read_to_end(&mut bytes)
-        .await?;
-    if bytes.len() > OUTPUT_LIMIT {
-        return Err(std::io::Error::other("Command output exceeded 64 KiB"));
-    }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     #[cfg(any(unix, windows))]
     use crate::workbench::test_workspace;
-
-    #[tokio::test]
-    async fn output_reader_accepts_exact_limit_and_rejects_one_more_byte() {
-        let mut input = vec![b'x'; OUTPUT_LIMIT];
-        assert_eq!(
-            read_output(input.as_slice()).await.unwrap().len(),
-            OUTPUT_LIMIT
-        );
-        input.push(b'x');
-        assert_eq!(
-            read_output(input.as_slice()).await.unwrap_err().to_string(),
-            "Command output exceeded 64 KiB"
-        );
-    }
 
     #[cfg(unix)]
     fn shell(script: &str) -> WorkspaceCommand {

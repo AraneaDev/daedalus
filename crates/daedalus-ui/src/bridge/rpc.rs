@@ -293,12 +293,21 @@ impl RpcConnection {
         }
     }
 
-    pub(super) async fn close(self) {
-        drop(self.write_tx);
+    pub(super) async fn close(mut self) {
+        self.abort_io();
+        let _ = (&mut self.reader_task).await;
+        let _ = (&mut self.writer_task).await;
+    }
+
+    fn abort_io(&self) {
         self.reader_task.abort();
         self.writer_task.abort();
-        let _ = self.reader_task.await;
-        let _ = self.writer_task.await;
+    }
+}
+
+impl Drop for RpcConnection {
+    fn drop(&mut self) {
+        self.abort_io();
     }
 }
 

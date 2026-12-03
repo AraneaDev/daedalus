@@ -1,6 +1,4 @@
-"use strict";
-
-function createTerminalInput({
+export function createTerminalInput({
   screen, viewport, capture, currentPane, currentGrid, historyOffset,
   execute, announce, pollTerminal, followLiveForInput, showHistory, historyPageSize, metrics,
   openSearch, focusTerminalCapture, selectedTerminalText, hasTerminalSelection, writeClipboard,

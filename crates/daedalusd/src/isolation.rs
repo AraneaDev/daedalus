@@ -31,6 +31,12 @@ pub(crate) struct PreparedComposeOverride {
     yaml: String,
 }
 
+pub(crate) struct PlannedIsolation {
+    pub(crate) plan: IsolationPlan,
+    pub(crate) compose_override: Option<PreparedComposeOverride>,
+    pub(crate) reserved_ports: HashSet<u16>,
+}
+
 impl PreparedComposeOverride {
     pub(crate) fn install(self) -> io::Result<()> {
         crate::persistence::write_bytes_atomic(&self.path, self.yaml.as_bytes())
@@ -109,7 +115,11 @@ pub fn prepare_workspace_isolation_with_extra_ports(
     reserved_ports: &HashSet<u16>,
     extra_ports: &[u16],
 ) -> io::Result<IsolationPlan> {
-    let (plan, compose_override) = plan_workspace_isolation(
+    let PlannedIsolation {
+        plan,
+        compose_override,
+        ..
+    } = plan_workspace_isolation(
         sanitize_compose_project(name, slot_index),
         root_dir,
         slot_index,
@@ -133,7 +143,7 @@ pub(crate) fn plan_workspace_isolation(
     reserved_ports: &HashSet<u16>,
     extra_ports: &[u16],
     override_path: PathBuf,
-) -> io::Result<(IsolationPlan, Option<PreparedComposeOverride>)> {
+) -> io::Result<PlannedIsolation> {
     let env_scan = scan_env_file(root_dir)?;
     let mut env_lookup = env_scan.all_vars.clone();
     for (k, v) in caller_env {
@@ -169,14 +179,16 @@ pub(crate) fn plan_workspace_isolation(
     let port_offset = allocate_port_offset(slot_index, &base_ports, reserved_ports)?;
 
     let mut remapped_ports = HashMap::new();
-    if port_offset > 0 {
-        for &base in &base_ports {
-            let mapped = base.checked_add(port_offset).ok_or_else(|| {
-                io::Error::new(
-                    ErrorKind::InvalidInput,
-                    format!("port {base} + offset {port_offset} overflows u16"),
-                )
-            })?;
+    let mut reserved_ports = HashSet::new();
+    for base in base_ports {
+        let mapped = base.checked_add(port_offset).ok_or_else(|| {
+            io::Error::new(
+                ErrorKind::InvalidInput,
+                format!("port {base} + offset {port_offset} overflows u16"),
+            )
+        })?;
+        reserved_ports.insert(mapped);
+        if port_offset > 0 {
             remapped_ports.insert(base, mapped);
         }
     }
@@ -237,12 +249,17 @@ pub(crate) fn plan_workspace_isolation(
         injected_env,
         remapped_ports,
     };
-    Ok((plan, compose_override))
+    Ok(PlannedIsolation {
+        plan,
+        compose_override,
+        reserved_ports,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use compose::RemappablePortSpec;
     use noyalib::compat::serde_yaml::{self, Value};
     use std::net::TcpListener;
     use tempfile::tempdir;
@@ -282,37 +299,45 @@ services:
         assert!(matches!(
             &web[0],
             ParsedPortEntry::Remappable {
-                host_ip: None,
                 host_port: 8080,
-                container_port,
-                protocol: None,
+                spec: RemappablePortSpec::Short {
+                    host_ip: None,
+                    container_port,
+                    protocol: None,
+                },
             } if container_port == "80"
         ));
         assert!(matches!(
             &web[1],
             ParsedPortEntry::Remappable {
-                host_ip: Some(ip),
                 host_port: 5432,
-                container_port,
-                protocol: None,
+                spec: RemappablePortSpec::Short {
+                    host_ip: Some(ip),
+                    container_port,
+                    protocol: None,
+                },
             } if ip == "127.0.0.1" && container_port == "5432"
         ));
         assert!(matches!(
             &web[2],
             ParsedPortEntry::Remappable {
-                host_ip: None,
                 host_port: 3000,
-                container_port,
-                protocol: Some(proto),
+                spec: RemappablePortSpec::Short {
+                    host_ip: None,
+                    container_port,
+                    protocol: Some(proto),
+                },
             } if container_port == "3000" && proto == "tcp"
         ));
         assert!(matches!(
             &web[3],
             ParsedPortEntry::Remappable {
-                host_ip: None,
                 host_port: 4000,
-                container_port,
-                protocol: None,
+                spec: RemappablePortSpec::Short {
+                    host_ip: None,
+                    container_port,
+                    protocol: None,
+                },
             } if container_port == "4000"
         ));
         assert!(matches!(&web[4], ParsedPortEntry::Passthrough(_)));
@@ -322,11 +347,11 @@ services:
         assert!(matches!(
             &db[0],
             ParsedPortEntry::Remappable {
-                host_ip: Some(ip),
                 host_port: 15432,
-                container_port,
-                protocol: Some(proto),
-            } if ip == "127.0.0.1" && container_port == "5432" && proto == "tcp"
+                spec: RemappablePortSpec::Long(port),
+            } if port.get("host_ip").and_then(Value::as_str) == Some("127.0.0.1")
+                && port.get("target").and_then(Value::as_u64) == Some(5432)
+                && port.get("protocol").and_then(Value::as_str) == Some("tcp")
         ));
     }
 
@@ -503,11 +528,6 @@ services:
             "yaml was:\n{yaml_text}"
         );
         assert!(yaml_text.contains("9090"), "yaml was:\n{yaml_text}");
-        assert!(
-            yaml_text.contains("127.0.0.1:5732:5432/tcp"),
-            "yaml was:\n{yaml_text}"
-        );
-
         // Verify the YAML parses back with `!override` tags intact.
         let parsed: Value = serde_yaml::from_str(&yaml_text).unwrap();
         let web_ports = &parsed["services"]["web"]["ports"];
@@ -515,6 +535,16 @@ services:
             web_ports,
             Value::Tagged(tagged) if tagged.tag().nobang() == "override"
         ));
+        let Value::Tagged(db_ports) = &parsed["services"]["db"]["ports"] else {
+            panic!("expected tagged database ports");
+        };
+        assert_eq!(db_ports.tag().nobang(), "override");
+        let db_port = &db_ports.value()[0];
+        let expected: Value = serde_yaml::from_str(
+            "{target: 5432, published: '5732', host_ip: 127.0.0.1, protocol: tcp}",
+        )
+        .unwrap();
+        assert_eq!(db_port, &expected);
     }
 
     #[test]

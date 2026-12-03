@@ -330,11 +330,9 @@ pub fn discover_local_ports_for_roots(root_pids: &[u32]) -> Vec<PortMapping> {
         "-F",
         "pcn",
     ]);
-    let Some(output) = crate::process::command::run_command_stdout_with_timeout(
-        &mut cmd,
-        Duration::from_secs(2),
-        true,
-    ) else {
+    let Some(output) =
+        crate::process::command::run_command_stdout_with_timeout(cmd, Duration::from_secs(2), true)
+    else {
         return Vec::new();
     };
 

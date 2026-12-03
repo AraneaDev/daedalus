@@ -1,10 +1,8 @@
-use crate::process::tree::ProcessTree;
+use crate::process::capture::{CaptureError, Stream, capture_sync};
 use std::ffi::OsStr;
 use std::path::Path;
-use std::process::{ExitStatus, Stdio};
+use std::process::ExitStatus;
 use std::time::Duration;
-use tokio::io::AsyncReadExt;
-use tokio::process::Command;
 
 pub(super) const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) const GIT_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -30,72 +28,19 @@ pub(super) fn run_git_with_timeout_for(
         .arg(repo_dir)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    // These public Git helpers are synchronous. Calls from within a Tokio
-    // runtime need a separate thread to drive cancellable pipe reads.
-    if tokio::runtime::Handle::try_current().is_ok() {
-        return std::thread::Builder::new()
-            .spawn(move || capture_git(command, timeout))
-            .map_err(|error| format!("failed to start Git capture: {error}"))?
-            .join()
-            .map_err(|_| "Git capture thread panicked".to_string())?;
-    }
-    capture_git(command, timeout)
-}
-
-fn capture_git(command: std::process::Command, timeout: Duration) -> Result<GitOutput, String> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
+        .env("LC_ALL", "C");
+    let captured = capture_sync(command, timeout, Stream::Full, Some(Stream::Full))
         .map_err(|error| format!("failed to start Git capture: {error}"))?;
-    let result = runtime.block_on(capture_git_output(Command::from(command), timeout));
-    // Windows wraps synchronous process pipes in blocking tasks. Avoid
-    // waiting for them on runtime drop if an inherited pipe remains open.
-    runtime.shutdown_background();
-    result
-}
-
-async fn capture_git_output(mut command: Command, timeout: Duration) -> Result<GitOutput, String> {
-    let (mut child, tree) = ProcessTree::spawn(command.kill_on_drop(true))
-        .await
-        .map_err(|error| format!("failed to spawn git: {error}"))?;
-    let mut stdout = child.stdout.take().ok_or("Git stdout was not captured")?;
-    let mut stderr = child.stderr.take().ok_or("Git stderr was not captured")?;
-    let mut stdout_bytes = Vec::new();
-    let mut stderr_bytes = Vec::new();
-    let execution = async {
-        // Wait for both pipes before reaping the root, keeping its process
-        // group ID allocated if a descendant is still holding a pipe open.
-        tokio::try_join!(
-            stdout.read_to_end(&mut stdout_bytes),
-            stderr.read_to_end(&mut stderr_bytes),
-        )?;
-        child.wait().await
-    };
-    let error = match tokio::time::timeout(timeout, execution).await {
-        Ok(Ok(status)) => {
-            tree.complete();
-            return Ok(GitOutput {
-                status,
-                stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
-                stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
-            });
-        }
-        Ok(Err(error)) => format!("failed to collect git output: {error}"),
-        Err(_) => format!("git command timed out after {}s", timeout.as_secs()),
-    };
-    drop(stdout);
-    drop(stderr);
-    drop(tree);
-    let _ = child.start_kill();
-    // Reap the terminated direct child without extending the capture into an
-    // unbounded wait. The pipe reads are already canceled.
-    let _ = tokio::time::timeout(Duration::from_millis(100), child.wait()).await;
-    Err(error)
+    let status = captured.status.map_err(|error| match error {
+        CaptureError::Spawn(error) => format!("failed to spawn git: {error}"),
+        CaptureError::Collect(error) => format!("failed to collect git output: {error}"),
+        CaptureError::Deadline => format!("git command timed out after {}s", timeout.as_secs()),
+    })?;
+    Ok(GitOutput {
+        status,
+        stdout: String::from_utf8_lossy(&captured.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&captured.stderr).into_owned(),
+    })
 }
 
 #[cfg(all(test, unix))]

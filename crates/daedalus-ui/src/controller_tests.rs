@@ -1240,7 +1240,7 @@ fn palette_presets_worktrees_and_confirmation_send_the_selected_workspace_ids() 
         .handle_ui_action(UiAction::WorktreeModalSetText("topic".into()));
     w.app.handle_ui_action(UiAction::WorktreeModalConfirm);
     assert!(
-        matches!(w.command(), UiCommand::CreateWorktreeWorkspace {repo_dir, branch, .. }
+        matches!(w.command(), UiCommand::CreateWorktreeFromModal {repo_dir, branch, .. }
             if repo_dir == std::path::Path::new("/project") && branch == "topic")
     );
     assert!(!w.app.state.worktree_modal.open);
@@ -3271,7 +3271,7 @@ fn worktree_fallback_uses_folder_suggestion() {
     w.app.handle_ui_action(UiAction::WorktreeModalConfirm);
     assert!(matches!(
         w.command(),
-        UiCommand::CreateWorktreeWorkspace { repo_dir, branch, intent, .. }
+        UiCommand::CreateWorktreeFromModal { repo_dir, branch, intent, origin: None, .. }
             if repo_dir == std::path::Path::new("/home/dev")
                 && branch == "topic"
                 && intent.is_none()
@@ -3286,9 +3286,97 @@ fn worktree_fallback_uses_folder_suggestion() {
     w.app.handle_ui_action(UiAction::WorktreeModalConfirm);
     assert!(matches!(
         w.command(),
-        UiCommand::CreateWorktreeWorkspace { branch, intent, .. }
+        UiCommand::CreateWorktreeFromModal { branch, intent, .. }
             if branch == "main" && intent == Some(daedalus_proto::actions_v2::BranchIntent::Existing)
     ));
+}
+
+#[test]
+fn late_worktree_result_preserves_workspace_and_terminal_search() {
+    let mut w = Workbench::new();
+    let first = workspace("Original workspace");
+    let second = workspace("Another workspace");
+    let (first_id, second_id) = (first.id, second.id);
+    let pane = first.panes[0].id;
+    w.app.state.set_workspaces(vec![first, second]);
+    w.app.handle_ui_action(UiAction::ToggleWorktreeModal);
+    w.app
+        .handle_ui_action(UiAction::WorktreeModalSetText("topic".into()));
+    w.app.handle_ui_action(UiAction::WorktreeModalConfirm);
+    let UiCommand::CreateWorktreeFromModal {
+        origin, navigation, ..
+    } = w.command()
+    else {
+        panic!("expected scoped worktree creation");
+    };
+    assert_eq!(origin, Some(first_id));
+    w.app.state.select_workspace(second_id);
+    w.app.state.select_workspace(first_id);
+    w.app.state.toggle_search(pane);
+
+    let worktree = workspace("New worktree");
+    let worktree_id = worktree.id;
+    w.app
+        .handle_daemon_event(UiEvent::WorktreeWorkspaceCreated {
+            workspace: worktree,
+            origin,
+            navigation,
+        });
+
+    assert_eq!(w.app.state.active_workspace_id, Some(first_id));
+    assert_eq!(
+        w.app.state.search.as_ref().map(|search| search.pane_id),
+        Some(pane)
+    );
+    assert!(
+        w.app
+            .state
+            .workspaces
+            .iter()
+            .any(|workspace| workspace.id == worktree_id)
+    );
+}
+
+#[test]
+fn first_worktree_selects_only_the_current_creation() {
+    let mut w = Workbench::new();
+    let mut submit = || {
+        w.app.handle_ui_action(UiAction::ToggleWorktreeModal);
+        w.app
+            .handle_ui_action(UiAction::WorktreeModalSetText("topic".into()));
+        w.app.handle_ui_action(UiAction::WorktreeModalConfirm);
+        let UiCommand::CreateWorktreeFromModal {
+            origin: None,
+            navigation,
+            ..
+        } = w.command()
+        else {
+            panic!("expected scoped worktree creation without an active workspace");
+        };
+        navigation
+    };
+    let stale = submit();
+    let current = submit();
+    let older = workspace("Older worktree");
+    w.app
+        .handle_daemon_event(UiEvent::WorktreeWorkspaceCreated {
+            workspace: older.clone(),
+            origin: None,
+            navigation: stale,
+        });
+    w.app
+        .handle_daemon_event(UiEvent::WorkspaceMembershipLoaded(vec![older]));
+    assert_eq!(w.app.state.active_workspace_id, None);
+
+    let latest = workspace("Latest worktree");
+    let latest_id = latest.id;
+    w.app
+        .handle_daemon_event(UiEvent::WorktreeWorkspaceCreated {
+            workspace: latest,
+            origin: None,
+            navigation: current,
+        });
+    assert_eq!(w.app.state.active_workspace_id, Some(latest_id));
 }
 
 fn stored_setup() -> Vec<daedalus_ui::assignments::Assignment> {

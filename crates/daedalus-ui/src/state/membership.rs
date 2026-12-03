@@ -7,6 +7,16 @@ use super::{AppState, PaneViewState, WorkspaceView};
 impl AppState {
     /// Replaces the workspace list while preserving cached `PaneViewState` for still-existing panes.
     pub fn set_workspaces(&mut self, workspaces: Vec<WorkspaceInfo>) {
+        self.set_workspace_list(workspaces, false);
+    }
+
+    pub fn update_workspace_membership(&mut self, workspaces: Vec<WorkspaceInfo>) {
+        // A stale creation can leave a workspace registered without a selection.
+        let preserve_unselected = self.active_workspace_id.is_none() && !self.workspaces.is_empty();
+        self.set_workspace_list(workspaces, preserve_unselected);
+    }
+
+    fn set_workspace_list(&mut self, workspaces: Vec<WorkspaceInfo>, preserve_unselected: bool) {
         self.workspace_list_loaded = true;
         let previous_focus = self.focused_pane_id();
         let previously_empty = self
@@ -68,7 +78,7 @@ impl AppState {
                 self.retire_workspace_navigation();
             }
             self.focused_role = PaneRole::Agent;
-            if let Some(ws) = self.workspaces.first() {
+            if !preserve_unselected && let Some(ws) = self.workspaces.first() {
                 self.select_workspace(ws.id);
             }
         }
@@ -76,6 +86,14 @@ impl AppState {
 
     /// Inserts or updates a single workspace and synchronizes its pane summaries.
     pub fn upsert_workspace(&mut self, ws: WorkspaceInfo) {
+        self.upsert_workspace_inner(ws, true);
+    }
+
+    pub fn upsert_workspace_preserving_selection(&mut self, ws: WorkspaceInfo) {
+        self.upsert_workspace_inner(ws, false);
+    }
+
+    fn upsert_workspace_inner(&mut self, ws: WorkspaceInfo, select_if_empty: bool) {
         let ws = self.cache_workspace(ws);
         self.panes
             .retain(|id, pane| pane.summary.workspace_id != ws.id || ws.panes.contains(id));
@@ -94,7 +112,7 @@ impl AppState {
         } else {
             self.workspaces.push(ws);
         }
-        if self.active_workspace_id.is_none() {
+        if select_if_empty && self.active_workspace_id.is_none() {
             self.retire_workspace_navigation();
             self.active_workspace_id = Some(ws_id);
         }

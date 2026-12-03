@@ -5154,6 +5154,9 @@ async fn client_local_ipc_routes_privately_and_reconciles_disconnect() {
             line: Some(2),
             column: Some(3),
         },
+        ActionRequest::OpenUrl {
+            url: "https://example.invalid/review".into(),
+        },
     ] {
         let call = ActionCall {
             request_id: Some(Uuid::new_v4()),

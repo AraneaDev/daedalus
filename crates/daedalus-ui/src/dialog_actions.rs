@@ -174,11 +174,15 @@ impl DaedalusApp {
             self.request_redraw();
             return;
         };
-        if self.send_command(UiCommand::CreateWorktreeWorkspace {
+        let origin = self.state.active_workspace_id;
+        let navigation = self.state.advance_terminal_navigation();
+        if self.send_command(UiCommand::CreateWorktreeFromModal {
             repo_dir,
             branch,
             intent: self.state.worktree_modal.intent,
             default_agent: self.config.default_agent,
+            origin,
+            navigation,
         }) {
             self.state.worktree_modal.close();
         }

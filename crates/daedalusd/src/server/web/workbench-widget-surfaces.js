@@ -1,8 +1,15 @@
-"use strict";
+import { stringifyWorkbenchJson } from "./workbench-connection.js";
+import { button, byId, element, safeHttpUrl, terminalRunnerLabels } from "./workbench-ui.js";
+import {
+  activeWorkspace, announce, captureTerminalNavigation, dialogOrigins, dialogs, invalidateTerminalNavigation,
+  labeledPanes, paneId, paneSessionName, paneSummary, refreshWorkspace, roleLabels, setPane,
+  showDialog, swapDialog, terminalSize, workspaceGeneration, workspaceId,
+} from "./workbench.js";
 
-function createWidgetSurfaces({
+export function createWidgetSurfaces({
   actionRpc, currentDefinition, renderWidgetResult, stableList, refreshWorkspaceSurface, settingsStatus,
   currentWidgetSettingsView, captureWidgetSettingsNavigation, openWidgetSettings,
+  cachedSettingsState, renderWidgetDetails, renderWidgetStatus, widgetLevels, widgetStatusText,
 }) {
   const pinned = byId("pinned-widgets");
   const footer = byId("workbench-footer");
@@ -545,7 +552,7 @@ function createWidgetSurfaces({
         return;
       }
       if (result.OpenUrl) {
-        const href = safeTerminalLink(result.OpenUrl);
+        const href = safeHttpUrl(result.OpenUrl);
         if (!href) throw new Error("Open a supported HTTP or HTTPS address.");
         const link = element("a", "Open " + href);
         link.href = href;
@@ -686,7 +693,7 @@ function createWidgetSurfaces({
   async function launchCargo(workspace, generation, command, label, key) {
     if (workspace !== workspaceId || workspace !== activeWorkspace?.id ||
         generation !== workspaceGeneration || pendingCargo.has(key)) return;
-    terminal.navigation++;
+    invalidateTerminalNavigation();
     const canSelect = captureTerminalNavigation(workspace);
     const canPublish = () => canSelect() && !dialogs.some((dialog) => dialog.open) && byId("agent-board").hidden;
     pendingCargo.add(key);

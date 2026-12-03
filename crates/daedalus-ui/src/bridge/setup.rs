@@ -450,7 +450,7 @@ pub(super) async fn save_workspace_settings(
         result: result.map_err(SetupSaveError::message),
     });
     if conflict {
-        super::reconcile_membership(conn, sink).await?;
+        super::reconcile_membership(conn, sink, false).await?;
     }
     Ok(())
 }
@@ -494,7 +494,7 @@ pub(super) async fn apply(
             }),
         });
         if conflict && conn.capabilities.project_setup_supported {
-            super::reconcile_membership(conn, sink).await?;
+            super::reconcile_membership(conn, sink, false).await?;
         }
         return Ok(());
     }
@@ -614,7 +614,7 @@ async fn publish_setup_result(
             workspace_id,
             error: Some("Pane setup changed on another client. Close the review and open Settings to review the saved setup.".into()),
         });
-        return super::reconcile_membership(conn, sink).await;
+        return super::reconcile_membership(conn, sink, false).await;
     }
     let mut failures = Vec::new();
     for outcome in result.outcomes {

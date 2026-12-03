@@ -428,12 +428,16 @@ impl DaedalusApp {
                 self.setup_creation_failed(session, message)
             }
             UiEvent::WorkspaceCreated(ws) => {
-                let ws_id = ws.id;
-                self.project_setups.absorb(std::slice::from_ref(&ws));
-                self.state.upsert_workspace(ws);
-                self.state.select_workspace(ws_id);
-                self.state.close_search();
-                self.schedule_resize_flush();
+                self.workspace_created(ws, true);
+            }
+            UiEvent::WorktreeWorkspaceCreated {
+                workspace,
+                origin,
+                navigation,
+            } => {
+                let select = self.state.active_workspace_id == origin
+                    && self.state.terminal_navigation() == navigation;
+                self.workspace_created(workspace, select);
             }
             UiEvent::WorkspacePanesEnsured {
                 workspace_id,
@@ -613,6 +617,19 @@ impl DaedalusApp {
         self.request_redraw();
     }
 
+    fn workspace_created(&mut self, workspace: WorkspaceInfo, select: bool) {
+        let id = workspace.id;
+        self.project_setups.absorb(std::slice::from_ref(&workspace));
+        if select {
+            self.state.upsert_workspace(workspace);
+            self.state.select_workspace(id);
+            self.state.close_search();
+            self.schedule_resize_flush();
+        } else {
+            self.state.upsert_workspace_preserving_selection(workspace);
+        }
+    }
+
     fn apply_workspace_list(&mut self, workspaces: Vec<WorkspaceInfo>, initialize: bool) {
         let previously_active = self.state.active_workspace_id;
         let new_panes = if initialize {
@@ -629,7 +646,11 @@ impl DaedalusApp {
             self.send_setup_migration(migration);
         }
         self.restore_session_names(&workspaces);
-        self.state.set_workspaces(workspaces);
+        if initialize {
+            self.state.set_workspaces(workspaces);
+        } else {
+            self.state.update_workspace_membership(workspaces);
+        }
         self.resize_requests
             .retain(|pane_id, _| self.state.panes.contains_key(pane_id));
         self.deferred_snapshot_needed

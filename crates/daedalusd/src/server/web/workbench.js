@@ -1,61 +1,22 @@
-"use strict";
+import {
+  actionRpc, daemonEpoch, execute, observeEventEpoch, observeWorkspaceEpoch, request, rpc, sessionId,
+} from "./workbench-connection.js";
+import { createTerminalInput } from "./workbench-terminal-input.js";
+import {
+  reconcileTerminalRows, selectedTerminalText, terminalSelectionRange,
+} from "./workbench-terminal-rendering.js";
+import {
+  argumentLines, button, byId, element, markCurrent, on, scrollViewportWithKey, storageGet, storageSet,
+  terminalRunnerLabels,
+} from "./workbench-ui.js";
 
-const byId = (id) => document.getElementById(id);
-const on = (id, type, listener) => byId(id).addEventListener(type, listener);
-const element = (tag, text) => {
-  const node = document.createElement(tag);
-  if (text != null) node.textContent = text;
-  return node;
-};
-function button(label, run, action, icon) {
-  const node = element("button", label);
-  node.type = "button";
-  if (action) node.dataset.agentAction = action;
-  if (icon) {
-    node.classList.add("dialog-icon");
-    node.dataset.icon = icon;
-  }
-  node.addEventListener("click", run);
-  return node;
-}
+import {
+  focusWorkspaceRailControl, renderWorkspaces, workspaceCheckLabel, workspaceChecks, workspaceInRail,
+  workspaceRailLabel, workspaceRunner, workspaceToolRows,
+} from "./workbench-workspace-rail.js";
 
-function scrollViewportWithKey(viewport, key, lineHeight = 24) {
-  const maximum = viewport.scrollHeight - viewport.clientHeight;
-  if (maximum <= 0) return false;
-  const page = Math.max(1, viewport.clientHeight - lineHeight);
-  let top = viewport.scrollTop;
-  switch (key) {
-    case "ArrowUp": top -= lineHeight; break;
-    case "ArrowDown": top += lineHeight; break;
-    case "PageUp": top -= page; break;
-    case "PageDown": top += page; break;
-    case "Home": top = 0; break;
-    case "End": top = maximum; break;
-    default: return false;
-  }
-  const next = Math.max(0, Math.min(top, maximum));
-  if (next === viewport.scrollTop) return false;
-  viewport.scrollTop = next;
-  return true;
-}
+let features;
 
-function storageGet(storage, key) {
-  try { return storage.getItem(key); } catch { return null; }
-}
-
-function storageSet(storage, key, value) {
-  try { storage.setItem(key, value); } catch { /* Storage may be disabled. */ }
-}
-
-const suppliedToken = location.hash.slice(1);
-let token = storageGet(sessionStorage, "daedalus.web-token");
-if (/^[0-9a-f]{32}$/.test(suppliedToken)) {
-  token = suppliedToken;
-  storageSet(sessionStorage, "daedalus.web-token", token);
-  history.replaceState(null, "", location.pathname + location.search);
-}
-
-const sessionId = crypto.randomUUID();
 let workspaceId = new URLSearchParams(location.search).get("workspace");
 let activeWorkspace = null;
 let paneId = null;
@@ -64,22 +25,11 @@ let stateFlight;
 let workspaceReadSequence = 0;
 let workspacePublishedSequence = 0;
 let eventCursor = null;
-let daemonEpoch = null;
 let actionEvents = [];
 let eventsFlight;
 let noticeExpiry = null;
 const roleLabels = { agent: "Agent", service: "Service", runner: "Runner" };
 const errorLabels = { spawn_failed: "Spawn failed", invalid_request: "Invalid request", io_error: "I/O error" };
-const knownReads = new Set([
-  "workspace.list", "workspace.state", "workspace.inspect", "workspace.recent", "session.inspect",
-  "worktree.list", "setup.inspect",
-  "terminal.snapshot", "terminal.updates", "terminal.scrollback", "terminal.scrollback_at", "terminal.search",
-  "terminal.failure_trace", "terminal.preview_image",
-  "settings.get", "widget.preview", "widget.results", "widget.template.list", "widget.template.decode", "widget.template.encode",
-  "sharing.preview_import", "sharing.resolve_import", "sharing.export", "sharing.preview_creation", "sharing.repo_status",
-  "agent.list", "agent.board", "agent.inbox", "agent.timeline", "agent.plan.get", "workspace.activity",
-]);
-
 function announce(message, error = false, widgetLevel = null) {
   clearTimeout(noticeExpiry?.timer);
   noticeExpiry = error || !message ? null : { remaining: 5000 };
@@ -126,118 +76,6 @@ function updateConnectionNotice(id, message) {
   }
 }
 
-const workbenchJsonStrings = /"(?:[^"\\]|\\[\s\S])*"/g;
-const workbenchJsonTokens = /"(?:[^"\\]|\\[\s\S])*"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
-
-// Preserve integer tokens that Number cannot represent. Temporary marker strings
-// are checked against the document so literal user strings keep their own type.
-function parseWorkbenchJson(source) {
-  const parsed = JSON.parse(source);
-  if (!/\d{16}/.test(source)) return parsed;
-  for (;;) {
-    const marker = "\0" + crypto.randomUUID() + ":";
-    let converted = false;
-    let collision = false;
-    const json = source.replace(workbenchJsonTokens, (token) => {
-      if (token[0] === '"') {
-        if (token.includes("\\") && JSON.parse(token).startsWith(marker)) collision = true;
-      } else if (/^-?\d+$/.test(token) && !Number.isSafeInteger(Number(token))) {
-        converted = true;
-        return JSON.stringify(marker + token);
-      }
-      return token;
-    });
-    if (!converted) return parsed;
-    if (!collision) return JSON.parse(json, (_, value) =>
-      typeof value === "string" && value.startsWith(marker) ? BigInt(value.slice(marker.length)) : value);
-  }
-}
-
-function stringifyWorkbenchJson(value, space) {
-  for (;;) {
-    const marker = "\0" + crypto.randomUUID() + ":";
-    let converted = false;
-    let collision = false;
-    const json = JSON.stringify(value, (key, item) => {
-      if (key.startsWith(marker) || (typeof item === "string" && item.startsWith(marker))) collision = true;
-      if (typeof item !== "bigint") return item;
-      converted = true;
-      return marker + item;
-    }, space);
-    if (!converted) return json;
-    if (!collision) {
-      const prefix = JSON.stringify(marker).slice(0, -1);
-      return json.replace(workbenchJsonStrings, (token) => token.startsWith(prefix) ? token.slice(prefix.length, -1) : token);
-    }
-  }
-}
-
-async function request(path, payload, mutates = false) {
-  if (!token) throw new Error("Open the workbench link printed by the daemon to connect.");
-  const headers = { Authorization: "Bearer " + token };
-  const options = { headers, signal: AbortSignal.timeout(mutates ? 120000 : 6000) };
-  const workbenchData = /^\/api\/v2\/actions\/(?:settings\.|widget\.|sharing\.|workspace\.inspect$)/.test(path);
-  if (payload) {
-    options.method = "POST";
-    headers["Content-Type"] = "application/json";
-    options.body = workbenchData ? stringifyWorkbenchJson(payload) : JSON.stringify(payload);
-    if (new TextEncoder().encode(options.body).length > 2 * 1024 * 1024) {
-      throw new Error("This action exceeds the daemon’s 2 MiB request limit.");
-    }
-  }
-  let response;
-  try {
-    response = await fetch(path, options);
-  } catch {
-    const error = new Error(mutates
-      ? "The daemon did not confirm the action. Refresh to see whether it took effect."
-      : "Cannot reach the daemon. Check that it is running, then refresh.");
-    error.unconfirmed = mutates;
-    throw error;
-  }
-  const readBody = workbenchData ? response.text().then(parseWorkbenchJson) : response.json();
-  const body = await readBody.catch(() => null);
-  if (!response.ok || !body) {
-    const error = new Error(body?.error?.message || "Unexpected response. Refresh and try again.");
-    error.code = body?.error?.code;
-    error.unconfirmed = mutates && (!body || [502, 504].includes(response.status));
-    throw error;
-  }
-  return body;
-}
-
-async function execute(action, fields = {}, { replayUnconfirmed = true, includeEpoch = false } = {}) {
-  const mutates = !knownReads.has(action);
-  const path = "/api/v2/actions/" + action;
-  const payload = { request_id: mutates ? crypto.randomUUID() : null, session_id: sessionId, request: { action, ...fields } };
-  const epoch = daemonEpoch;
-  let reply;
-  try {
-    reply = await request(path, payload, mutates);
-  } catch (error) {
-    if (!replayUnconfirmed || !error.unconfirmed || !epoch) throw error;
-    // Reconcile through read endpoints before replaying the same request ID.
-    // A daemon restart loses the original deduplication record.
-    try {
-      const page = await refreshEvents();
-      if (page.cursor.epoch !== epoch) throw error;
-      if (!await loadWorkspace(beginWorkspaceRead(), epoch)) throw error;
-    } catch {
-      throw error;
-    }
-    reply = await request(path, payload, mutates);
-  }
-  const value = reply.result.value;
-  if (includeEpoch) return { value, epoch: reply.cursor?.epoch };
-  daemonEpoch = reply.cursor.epoch;
-  return value;
-}
-
-function rpc(result, key) {
-  if (result && Object.hasOwn(result, key)) return result[key];
-  throw new Error("Unexpected response. Refresh and try again.");
-}
-
 function updateUrl() {
   const url = new URL(location.href);
   if (workspaceId) url.searchParams.set("workspace", workspaceId);
@@ -258,363 +96,9 @@ function chooseWorkspace(id) {
     updateUrl();
     byId("activity").hidden = true;
     byId("workspace-services").hidden = true;
-    syncWorkspaceRecap(null);
+    features.coordination.syncWorkspaceRecap(null);
   }
   return refreshWorkspace();
-}
-
-function markCurrent(parent, active) {
-  for (const node of parent.querySelectorAll("button[data-id]")) {
-    if (node.dataset.id === active) node.setAttribute("aria-current", "true");
-    else node.removeAttribute("aria-current");
-  }
-}
-
-function workspacePathSuffixes(path) {
-  const separators = /^[A-Za-z]:|^\\\\/.test(path) ? /[\\/]/g : /\//g;
-  return [...path.matchAll(separators)].reverse()
-    .map(({ index }) => path.slice(index + 1)).filter(Boolean);
-}
-
-function workspaceGroups(entries) {
-  const repositories = new Map();
-  for (const workspace of entries) {
-    const repository = workspace.project?.repository ?? "";
-    if (!repositories.has(repository)) repositories.set(repository, []);
-    repositories.get(repository).push(workspace);
-  }
-  const suffixCounts = new Map();
-  const suffixes = new Map();
-  for (const repository of repositories.keys()) {
-    if (!repository) continue;
-    const candidates = workspacePathSuffixes(repository);
-    suffixes.set(repository, candidates);
-    for (const suffix of candidates) suffixCounts.set(suffix, (suffixCounts.get(suffix) ?? 0) + 1);
-  }
-  return [...repositories].map(([repository, group]) => {
-    const suffix = suffixes.get(repository)?.find((candidate) => suffixCounts.get(candidate) === 1);
-    const label = repository ? suffix ?? repository : (suffixes.size ? "Other workspaces" : "");
-    const safeLabel = /^"|[\x00-\x1f\x7f]/.test(label) ? JSON.stringify(label) : label;
-    return [entries.length === 1 && group[0].name === safeLabel ? "" : safeLabel, group];
-  });
-}
-
-function workspaceBranch(workspace) {
-  const git = workspace.git_status;
-  const slot = workspace.slot_index > 0 ? "wt" + workspace.slot_index : "";
-  const name = [slot, workspace.git_branch].filter(Boolean).join(" · ");
-  const flags = [git?.dirty && "*", git?.ahead && "↑" + git.ahead, git?.behind && "↓" + git.behind];
-  return { name, suffix: name ? flags.filter(Boolean).join(" ") : "" };
-}
-
-const workspaceAgentLabels = {
-  starting: ["Starting", "accent"], busy: ["Busy", "warning"], idle: ["Idle", "success"],
-  thinking: ["Thinking", "accent"], waiting_for_approval: ["Needs reply", "warning"], error: ["Error", "danger"],
-};
-
-function workspaceAgent(workspace) {
-  const agents = (workspace.panes ?? []).filter(({ role }) => role === "agent");
-  if (agents.some((pane) => typeof pane.status === "string" && pane.agent_state === "waiting_for_approval")) {
-    return workspaceAgentLabels.waiting_for_approval;
-  }
-  const latest = agents.at(-1);
-  if (!latest) return ["No Agent terminal", "muted"];
-  const state = latest.agent_state === "waiting_for_approval" ? latest.status : latest.agent_state ?? latest.status;
-  return Object.hasOwn(workspaceAgentLabels, state) ? workspaceAgentLabels[state] : ["Exited", "muted"];
-}
-
-function workspaceRunner(workspace) {
-  const runners = (workspace.panes ?? []).filter(({ role }) => role === "runner").reverse();
-  const exitCode = (pane) => pane.status?.exited?.code ?? pane.last_exit_code;
-  if (runners[0] && exitCode(runners[0]) === 0) return [null, true];
-  const failed = runners.find((pane) => exitCode(pane) == null ? pane.has_failure_trace : exitCode(pane) !== 0);
-  return [failed?.id ?? null, false];
-}
-
-function workspaceLabel(workspace, workspaces) {
-  const duplicate = workspaces.filter(({ name }) => name === workspace.name);
-  if (duplicate.length < 2) return workspace.name;
-  const sameFolder = duplicate.filter(({ root_dir }) => root_dir === workspace.root_dir).length > 1;
-  return [workspace.name, workspace.root_dir, sameFolder ? workspace.id : null].filter(Boolean).join(" · ");
-}
-
-function workspaceLocation(workspace, workspaces) {
-  const others = workspaces.filter(({ id, name }) => id !== workspace.id && name === workspace.name);
-  if (!others.length) return "";
-
-  const id = workspace.id.replaceAll("-", "");
-  const otherIds = others.map(({ id }) => id.replaceAll("-", ""));
-  let prefix = id.slice(0, 8);
-  while (prefix.length < id.length && otherIds.some((other) => other.startsWith(prefix))) {
-    prefix = id.slice(0, prefix.length + 1);
-  }
-  const shortId = "#" + prefix;
-  if (others.some(({ root_dir }) => root_dir === workspace.root_dir)) return shortId;
-
-  const otherSuffixes = new Set(others.flatMap(({ root_dir }) => [root_dir, ...workspacePathSuffixes(root_dir ?? "")]));
-  const root = workspace.root_dir ?? "";
-  const suffix = workspacePathSuffixes(root).find((candidate) => !otherSuffixes.has(candidate)) ?? root;
-  if (!suffix) return shortId;
-  return [...suffix].length > 24 ? shortId + " · " + suffix : suffix;
-}
-
-function workspaceRowModel(workspace, workspaces) {
-  const branch = workspaceBranch(workspace);
-  const [agent, tone] = workspaceAgent(workspace);
-  const ports = new Set((workspace.bound_ports ?? []).map(({ host_port }) => host_port)).size;
-  const state = ports ? agent + " · " + ports + (ports === 1 ? " port" : " ports") : agent;
-  const [failed, passed] = workspaceRunner(workspace);
-  const label = workspaceLabel(workspace, workspaces);
-  return { id: workspace.id, name: workspace.name, label, location: workspaceLocation(workspace, workspaces), branch, state, tone, failed, passed };
-}
-
-const workspaceStatusLevels = { info: "Info", ok: "OK", warn: "Warning", error: "Error" };
-
-function updateWorkspaceDocker(row, containers = []) {
-  const total = containers.length;
-  const up = containers.filter(({ state, health }) =>
-    state.toLowerCase() === "running" && health !== "unhealthy").length;
-  const label = total ? `${up}/${total} up${up === total ? "" : " !"}` : "";
-  const badge = row.querySelector(".workspace-docker-badge");
-  if (badge.textContent === label) return;
-  badge.textContent = label;
-  badge.hidden = !total;
-  badge.dataset.tone = up === total ? "success" : "danger";
-  row.querySelector(".workspace-docker-description").textContent =
-    total ? `Docker: ${up} of ${total} containers up` : "";
-}
-
-function workspacePublisherTag(source) {
-  const name = source.trim();
-  if (name.toLowerCase() === "phrourion") return "[PHR]";
-  if (name.toLowerCase() === "cassandra") return "[CAS]";
-  const short = [...name.replace(/\s/gu, "")].slice(0, 3).join("").toUpperCase();
-  return "[" + (short || "EXT") + "]";
-}
-
-function updateWorkspacePublishers(row, workspace, isActive) {
-  const statuses = workspace.external_statuses ?? [];
-  const reports = statuses.slice(-2).map(({ source, label, level }) => [source, label, level]);
-  const latestDetail = statuses.findLast(({ detail }) => detail?.trim());
-  const detail = latestDetail && [latestDetail.source, latestDetail.detail.trim()];
-  const signature = JSON.stringify([reports, detail, Boolean(detail && isActive)]);
-  if (row.dataset.publisherSignature === signature) return false;
-  row.dataset.publisherSignature = signature;
-  const badges = row.querySelector(".workspace-publisher-badges");
-  const preview = row.querySelector(".workspace-publisher-detail");
-  const description = row.querySelector(".workspace-publisher-description");
-  badges.hidden = !reports.length;
-  const descriptions = [];
-  badges.replaceChildren(...reports.map(([source, label, level]) => {
-    const text = [source, workspaceStatusLevels[level] ?? level, label].filter(Boolean).join(" · ");
-    const badge = element("span", workspacePublisherTag(source) + " " + label);
-    badge.className = "workspace-publisher-badge";
-    badge.dataset.tone = level;
-    badge.title = text;
-    descriptions.push(text);
-    return badge;
-  }));
-  preview.hidden = !detail;
-  preview.textContent = detail && isActive ? workspacePublisherTag(detail[0]) + " " + detail[1] : "";
-  if (detail && isActive) descriptions.push(detail.join(" · "));
-  description.textContent = descriptions.join(" · ");
-  return true;
-}
-
-function workspaceToolRows(workspace) {
-  const tools = workspace.project?.tools ?? [];
-  const rows = [];
-  for (let i = 0; i < tools.length; i += 2) rows.push(tools.slice(i, i + 2).join(" · "));
-  return rows;
-}
-
-function workspaceChecks(workspace) {
-  const statuses = workspace.external_statuses ?? [];
-  return (workspace.manifest?.sidebar_widgets ?? []).map(({ title, provider, statuses: keys }) =>
-    [title, keys.map((key) => [key, statuses.find(({ source }) => source === provider + "." + key)])]);
-}
-
-function workspaceCheckLabel(key, status) {
-  if (!status) return key + " · No report";
-  return (workspaceStatusLevels[status.level] ?? status.level) + " · " + key + " · " + status.label;
-}
-
-function updateWorkspaceChecks(list, workspace) {
-  const rows = workspaceToolRows(workspace).map((text) => [text]);
-  for (const [title, checks] of workspaceChecks(workspace)) {
-    rows.push([title, "heading"]);
-    for (const [key, status] of checks) rows.push([workspaceCheckLabel(key, status), status?.level]);
-  }
-  const signature = JSON.stringify(rows);
-  if (list.dataset.signature === signature) return false;
-  list.dataset.signature = signature;
-  list.hidden = !rows.length;
-  list.replaceChildren(...rows.map(([text, tone]) => {
-    const row = element("li", text);
-    if (tone) row.dataset.tone = tone;
-    return row;
-  }));
-  return true;
-}
-
-let sidebarWorkspaces = new Map();
-function renderWorkspaceRow(model) {
-  const { id, name, label, location, branch, state, tone, failed, passed } = model;
-  const row = element("div");
-  row.className = "workspace-row";
-  row.dataset.workspaceRow = id;
-  const open = button("", () => chooseWorkspace(id));
-  open.className = "workspace-row-open";
-  open.dataset.id = id;
-  open.dataset.testid = "workspace-" + id;
-  open.setAttribute("aria-label", label);
-  const title = element("span");
-  title.className = "workspace-row-name rail-icon";
-  title.dataset.icon = "folder";
-  title.title = label;
-  title.append(element("span", name));
-  const branchLine = element("span");
-  branchLine.className = branch.name ? "workspace-row-branch rail-icon" : "workspace-row-branch";
-  branchLine.dataset.icon = "branch";
-  branchLine.title = [branch.name, branch.suffix].filter(Boolean).join(" ");
-  branchLine.id = "workspace-branch-" + id;
-  branchLine.append(element("span", branch.name));
-  if (branch.suffix) {
-    const suffix = element("span", " " + branch.suffix);
-    suffix.className = "workspace-row-branch-suffix";
-    branchLine.append(suffix);
-  }
-  const status = element("span");
-  status.className = "workspace-row-state";
-  status.dataset.tone = tone;
-  const statusLabel = element("span", state);
-  statusLabel.className = "workspace-row-state-label";
-  statusLabel.id = "workspace-state-" + id;
-  const dockerBadge = element("span");
-  dockerBadge.className = "workspace-docker-badge";
-  dockerBadge.hidden = true;
-  dockerBadge.setAttribute("aria-hidden", "true");
-  status.append(statusLabel, dockerBadge);
-  const dockerDescription = element("span");
-  dockerDescription.className = "workspace-docker-description sr-only";
-  dockerDescription.id = "workspace-docker-" + id;
-  const publisherDescription = element("span");
-  publisherDescription.className = "workspace-publisher-description sr-only";
-  publisherDescription.id = "workspace-publishers-" + id;
-  const description = [branch.name ? branchLine.id : null, statusLabel.id, dockerDescription.id, publisherDescription.id];
-  const publisherBadges = element("span");
-  publisherBadges.className = "workspace-publisher-badges";
-  publisherBadges.hidden = true;
-  const publisherDetail = element("span");
-  publisherDetail.className = "workspace-publisher-detail";
-  publisherDetail.hidden = true;
-  open.append(title, branchLine, status, publisherBadges, publisherDetail);
-  if (location) {
-    const context = element("span", location);
-    context.className = "workspace-row-location";
-    context.setAttribute("aria-hidden", "true");
-    open.append(context);
-  }
-  row.append(open, dockerDescription, publisherDescription);
-  if (failed || passed) {
-    const result = failed
-      ? button("Failed", () => void inspectWorkspaceFailure(id, failed), undefined, "chevron-right")
-      : element("span", "Passed");
-    result.classList.add("workspace-row-result");
-    result.dataset.result = failed ? "failed" : "passed";
-    if (failed) {
-      result.dataset.rowAction = "failure";
-      result.setAttribute("aria-label", "Inspect runner failure in " + label);
-    } else {
-      result.id = "workspace-result-" + id;
-      description.push(result.id);
-    }
-    row.append(result);
-  }
-  open.setAttribute("aria-describedby", description.filter(Boolean).join(" "));
-  const close = button("", (event) => confirmWorkspaceClose(sidebarWorkspaces.get(id), event.currentTarget));
-  close.className = "workspace-row-close rail-icon";
-  close.dataset.icon = "close";
-  close.dataset.rowAction = "close";
-  close.title = "Close " + label;
-  close.setAttribute("aria-label", close.title);
-  row.append(close);
-  return row;
-}
-
-function workspaceChecksList({ id, label }) {
-  const list = element("ul");
-  list.className = "workspace-checks";
-  list.dataset.workspaceChecks = id;
-  list.setAttribute("role", "list");
-  list.setAttribute("aria-label", "Status details for " + label);
-  list.hidden = true;
-  return list;
-}
-
-function replacementWorkspaceControl(parent, control, active) {
-  const previous = control.closest(".workspace-row")?.dataset.workspaceRow;
-  const stillPresent = sidebarWorkspaces.has(previous);
-  const id = stillPresent ? previous : active;
-  const row = [...parent.querySelectorAll(".workspace-row")].find((item) => item.dataset.workspaceRow === id);
-  const action = stillPresent ? control.dataset.rowAction : null;
-  const target = action && row?.querySelector(`[data-row-action="${action}"]`);
-  return target || row?.querySelector("[data-id]") || (workspaceRail.hidden ? railToggle : byId("new-workspace"));
-}
-
-function focusWorkspaceRailControl(control) {
-  control.focus({ preventScroll: true });
-  const rail = byId("workspace-rail");
-  if (!rail.contains(control) || rail.scrollHeight <= rail.clientHeight) return;
-  const top = rail.getBoundingClientRect().top + rail.clientTop;
-  const bottom = top + rail.clientHeight;
-  const row = control.closest(".workspace-row");
-  const rect = row && row.offsetHeight <= rail.clientHeight
-    ? row.getBoundingClientRect() : control.getBoundingClientRect();
-  if (rect.top < top) rail.scrollTop += rect.top - top;
-  else if (rect.bottom > bottom) rail.scrollTop += rect.bottom - bottom;
-}
-
-function renderWorkspaces(entries, active) {
-  sidebarWorkspaces = new Map(entries.map((workspace) => [workspace.id, workspace]));
-  const parent = byId("workspaces");
-  const groups = workspaceGroups(entries).map(([label, group]) =>
-    [label, group.map((workspace) => workspaceRowModel(workspace, entries))]);
-  const signature = JSON.stringify(groups);
-  if (parent.dataset.signature !== signature) {
-    const focused = document.activeElement;
-    const restoreFocus = parent.contains(focused);
-    const origins = dialogs.filter((dialog) => dialog.open).map((dialog) => [dialog, dialogOrigins.get(dialog)])
-      .filter(([, origin]) => origin && parent.contains(origin));
-    parent.replaceChildren(...groups.flatMap(([label, workspaces]) => {
-      const rows = workspaces.flatMap((model) => [renderWorkspaceRow(model), workspaceChecksList(model)]);
-      if (!label) return rows;
-      const heading = element("h2", label);
-      heading.className = "workspace-repository rail-icon";
-      heading.dataset.icon = "folder";
-      heading.title = label;
-      return [heading, ...rows];
-    }));
-    parent.dataset.signature = signature;
-    if (restoreFocus) focusWorkspaceRailControl(replacementWorkspaceControl(parent, focused, active));
-    for (const [dialog, origin] of origins) {
-      dialogOrigins.set(dialog, replacementWorkspaceControl(parent, origin, active));
-    }
-  }
-  let rowsChanged = false;
-  for (const row of parent.querySelectorAll(".workspace-row")) {
-    const id = row.dataset.workspaceRow;
-    const workspace = sidebarWorkspaces.get(id);
-    updateWorkspaceDocker(row, workspace.containers);
-    if (updateWorkspacePublishers(row, workspace, id === active)) rowsChanged = true;
-  }
-  for (const list of parent.querySelectorAll("[data-workspace-checks]")) {
-    if (updateWorkspaceChecks(list, sidebarWorkspaces.get(list.dataset.workspaceChecks))) rowsChanged = true;
-  }
-  if (rowsChanged && parent.contains(document.activeElement)) focusWorkspaceRailControl(document.activeElement);
-  markCurrent(parent, active);
-  const target = closingWorkspace && sidebarWorkspaces.get(closingWorkspace.id);
-  if (closingWorkspace) updateWorkspaceCloseReview(target);
 }
 
 const terminalProcessDescriptions = { starting: "Starting", idle: "Idle", busy: "Busy" };
@@ -664,7 +148,6 @@ function agentTabMark(pane, status) {
   return pane.tab_activity ? pane.tab_activity.working_frame
     : pane.agent_state === "thinking" ? "•" : null;
 }
-
 
 function renderNavigation(id, entries, active, select) {
   const parent = byId(id);
@@ -830,7 +313,6 @@ function paneSessionName(pane) {
 const terminalAgentLabels = new Map([
   ["claude", "Claude"], ["codex", "Codex"], ["agy", "Antigravity"], ["shell", "Agent"],
 ]);
-const terminalRunnerLabels = new Map([["cargo-test", "Cargo Test"], ["cargo-check", "Cargo Check"]]);
 
 function terminalAgentPreset(pane) {
   if (pane.role !== "agent") return null;
@@ -977,7 +459,9 @@ async function loadWorkspace(read, recoveryEpoch) {
   const entries = rpc(list.value, "Workspaces");
   const next = entries.some(({ id }) => id === workspaceId) ? workspaceId : entries[0]?.id ?? null;
   workspacePublishedSequence = read.sequence;
-  renderWorkspaces(entries, next);
+  renderWorkspaces(entries, next, { chooseWorkspace, confirmWorkspaceClose, inspectWorkspaceFailure },
+    dialogs, dialogOrigins);
+  if (closingWorkspace) updateWorkspaceCloseReview(workspaceInRail(closingWorkspace.id));
   const state = next ? await execute("workspace.state", { workspace_id: next }, { includeEpoch: true }) : null;
   if (!workspaceReadIsCurrent(read)) return false;
   if (recoveryEpoch && (eventCursor?.epoch !== recoveryEpoch || (state && state.epoch !== recoveryEpoch))) return false;
@@ -985,7 +469,7 @@ async function loadWorkspace(read, recoveryEpoch) {
     throw new Error("The daemon connection changed while reading the workspace. Refresh to try again.");
   }
   const workspace = state ? rpc(state.value, "WorkspaceResolved") : null;
-  daemonEpoch = state?.epoch ?? list.epoch ?? daemonEpoch;
+  observeWorkspaceEpoch(state?.epoch ?? list.epoch);
   if (workspaceId !== next) {
     workspaceId = next;
     setPane(null);
@@ -998,6 +482,10 @@ async function loadWorkspace(read, recoveryEpoch) {
   renderWorkspace(workspace);
   renderActivity();
   return true;
+}
+
+function reconcileWorkspace(epoch) {
+  return loadWorkspace(beginWorkspaceRead(), epoch);
 }
 
 function refreshWorkspace(force = false) {
@@ -1069,6 +557,7 @@ function refreshEvents() {
   const after = eventCursor ? "?epoch=" + eventCursor.epoch + "&after=" + eventCursor.sequence : "";
   eventsFlight = request("/api/v2/events" + after).then((page) => {
     eventCursor = page.cursor;
+    observeEventEpoch(eventCursor.epoch);
     actionEvents = [...(page.gap ? [] : actionEvents), ...page.events].slice(-256);
     renderActivity();
     document.dispatchEvent(new CustomEvent("workbench:events", { detail: page }));
@@ -1091,6 +580,19 @@ const resizeFlights = new Set();
 let resizeAttempt;
 const maxResizeAttempts = 2;
 let renderDeferred = false;
+
+function currentTerminalGrid() {
+  return terminal.grid;
+}
+
+function invalidateTerminalNavigation() {
+  terminal.navigation++;
+}
+
+function captureTerminalHistoryRequest() {
+  const request = terminal.historyRequest;
+  return () => request === terminal.historyRequest;
+}
 
 function captureTerminalNavigation(workspace) {
   const { navigation } = terminal;
@@ -1159,253 +661,10 @@ const ansiLight = [
   "#162330", "#a1322b", "#2c6323", "#74510c", "#2c4994", "#80458c", "#1b6365", "#526476",
   "#566879", "#9f3931", "#336b24", "#775711", "#335bac", "#895294", "#256e70", "#243043",
 ];
-function terminalColor(color, fallback) {
-  if (!color || color === "Default") return fallback;
-  if (color.Rgb) return "rgb(" + color.Rgb.join(" ") + ")";
-  const index = color.Indexed;
-  if (index < 16) return "var(--ansi-" + index + ")";
-  if (index < 232) {
-    const value = index - 16;
-    const channel = (component) => component === 0 ? 0 : 55 + 40 * component;
-    return "rgb(" + [Math.floor(value / 36), Math.floor(value / 6) % 6, value % 6].map(channel).join(" ") + ")";
-  }
-  const gray = 8 + (index - 232) * 10;
-  return "rgb(" + [gray, gray, gray].join(" ") + ")";
-}
-
-function safeTerminalLink(url) {
-  try {
-    const link = new URL(url);
-    return ["http:", "https:"].includes(link.protocol) ? link.href : null;
-  } catch { return null; }
-}
-
-function printedUrl(value) {
-  if (value.length > 8192 || /\p{Cc}/u.test(value)) return null;
-  const pairs = { ")": "(", "]": "[", "}": "{" };
-  const balance = { ")": 0, "]": 0, "}": 0 };
-  for (const [close, open] of Object.entries(pairs)) {
-    balance[close] = value.split(close).length - value.split(open).length;
-  }
-  let end = value.length;
-  while (end) {
-    const last = value[end - 1];
-    if (".,;:!?".includes(last)) {
-      end--;
-    } else if (balance[last] > 0) {
-      balance[last]--;
-      end--;
-    } else {
-      break;
-    }
-  }
-  const url = value.slice(0, end);
-  return /^https?:\/\/[^./?#]/.test(url) && safeTerminalLink(url) ? url : null;
-}
-
-const linkRowText = new WeakMap();
-function terminalRowLinkText(row) {
-  if (linkRowText.has(row)) return linkRowText.get(row);
-  let text = "";
-  const end = row.wrap_column ?? row.cells.length;
-  for (let col = 0; col < end; col++) {
-    const cell = row.cells[col];
-    if (cell?.width) text += cell.text || " ";
-  }
-  linkRowText.set(row, text);
-  return text;
-}
-
-function printedLinkColumns(row, start, end, link) {
-  let offset = 0;
-  let span;
-  for (let col = 0; offset < end && col < row.cells.length; col++) {
-    const cell = row.cells[col];
-    if (!cell.width) continue;
-    offset += (cell.text || " ").length;
-    if (offset > start) {
-      span ??= { start: col, ...link };
-      span.end = col + cell.width;
-    }
-  }
-  return span;
-}
-
-function* printedLinksInText(text, truncated) {
-  for (const match of text.matchAll(/https?:\/\/[^\s<>"'`]+/g)) {
-    if (truncated && match.index + match[0].length === text.length) continue;
-    const url = printedUrl(match[0]);
-    if (url) yield { start: match.index, length: url.length, link: { url } };
-  }
-  if (!/\.png/i.test(text)) return;
-  for (const match of text.matchAll(/\S+/g)) {
-    if (truncated && match.index + match[0].length === text.length) continue;
-    const leading = match[0].match(/^[([{<"'`]+/)?.[0].length ?? 0;
-    const path = match[0].slice(leading).replace(/[)\]}>"'`,;:.]+$/, "");
-    if (!validWorkspacePngPath(path) || /[:?#]/.test(path)) continue;
-    yield { start: match.index + leading, length: path.length, link: { imagePath: path } };
-  }
-}
-
-function filePngLink(url) {
-  const raw = /^file:\/\/(?:localhost)?(\/[^?#]*)$/.exec(url)?.[1];
-  if (!raw) return null;
-  try {
-    const path = decodeURIComponent(raw);
-    return validWorkspacePngPath(path) ? path : null;
-  } catch {
-    return null;
-  }
-}
-
-function printedTerminalLinks(rows) {
-  const links = new Map();
-  for (let first = 0; first < rows.length; ) {
-    if (!rows[first]) {
-      first++;
-      continue;
-    }
-    let last = first;
-    const segments = [];
-    let text = "";
-    do {
-      const row = rows[last];
-      const line = terminalRowLinkText(row);
-      segments.push({ row, offset: text.length, length: line.length });
-      text += line;
-      last++;
-    } while (rows[last]?.abs_row === rows[last - 1].abs_row + 1
-      && (rows[last - 1].wraps || rows[last - 1].wrap_column != null));
-    if (text.includes("http") || /\.png/i.test(text)) {
-      const final = rows[last - 1];
-      for (const { start, length: linkLength, link } of printedLinksInText(text, final.wraps || final.wrap_column != null)) {
-        const end = start + linkLength;
-        for (const { row, offset, length } of segments) {
-          if (offset >= end || offset + length <= start) continue;
-          const span = printedLinkColumns(row, start - offset, Math.min(end - offset, length), link);
-          if (!links.has(row)) links.set(row, []);
-          links.get(row).push(span);
-        }
-      }
-    }
-    first = last;
-  }
-  return links;
-}
-
-function rowNode(row, cursor, highlights = [], printedLinks = []) {
-  const node = element("span");
-  node.className = "terminal-row";
-  node.dataset.row = row.abs_row;
-  const runs = [];
-  const explicitLinks = (row.links ?? []).map((link) => ({ ...link, imagePath: filePngLink(link.url) }));
-  for (let col = 0; col < row.cells.length; col++) {
-    const cell = row.cells[col];
-    if (!cell.width) continue;
-    const flags = new Set(typeof cell.flags === "string" ? cell.flags.split(" | ") : []);
-    let fg = terminalColor(cell.fg, "var(--terminal-text)");
-    let bg = terminalColor(cell.bg, "var(--well)");
-    if (flags.has("INVERSE")) [fg, bg] = [bg, fg];
-    const includesCell = ({ start, end }) => start <= col && col < end;
-    const explicitLink = explicitLinks.find(includesCell);
-    const printedLink = explicitLink ? undefined : printedLinks.find(includesCell);
-    const url = (explicitLink ?? printedLink)?.url;
-    const imagePath = (explicitLink ?? printedLink)?.imagePath;
-    const isCursor = cursor != null && col <= cursor && cursor < col + cell.width;
-    let highlighted = 0;
-    for (const [start, end, active] of highlights) {
-      if (col + cell.width <= start || col >= end) continue;
-      highlighted = active ? 2 : 1;
-      if (active) break;
-    }
-    const key = JSON.stringify([cell.flags, fg, bg, url, imagePath, Boolean(printedLink), isCursor, highlighted, cell.width]);
-    const previous = runs.at(-1);
-    if (previous?.key === key && cell.width === 1) {
-      previous.text += cell.text || " ";
-    } else {
-      runs.push({ key, col, fg, bg, flags, url, imagePath, printedLink, isCursor, highlighted, width: cell.width, text: cell.text || " " });
-    }
-  }
-  for (const run of runs) {
-    const external = run.url && safeTerminalLink(run.url);
-    const href = run.imagePath ? "#image-peek" : external;
-    const part = element(href ? "a" : "span", run.text);
-    part.className = "terminal-cells";
-    if (href) {
-      part.href = href;
-      part.dataset.column = run.col;
-      if (run.imagePath) {
-        part.dataset.previewImage = run.imagePath;
-        part.dataset.agentAction = "terminal.preview_image";
-      }
-      if (external) {
-        part.target = "_blank";
-        part.rel = "noopener noreferrer";
-      }
-      part.title = run.imagePath || href;
-      if (run.printedLink) part.draggable = false;
-    }
-    if (run.width > 1) {
-      part.classList.add("fixed-cell");
-      part.style.setProperty("--cells", run.width);
-    }
-    if (run.isCursor) part.classList.add("terminal-cursor");
-    if (run.highlighted) part.classList.add("terminal-match");
-    if (run.highlighted === 2) part.classList.add("terminal-match-active");
-    if (run.fg !== "var(--terminal-text)") part.style.color = run.fg;
-    if (run.bg !== "var(--well)") part.style.backgroundColor = run.bg;
-    if (run.flags.has("BOLD")) part.style.fontWeight = "bold";
-    if (run.flags.has("ITALIC")) part.style.fontStyle = "italic";
-    const decoration = [run.flags.has("UNDERLINE") || href ? "underline" : "", run.flags.has("STRIKETHROUGH") ? "line-through" : ""].filter(Boolean);
-    if (decoration.length) part.style.textDecoration = decoration.join(" ");
-    if (run.flags.has("DIM")) part.style.opacity = ".65";
-    node.append(part);
-  }
-  return node;
-}
-
-function terminalSelectionRange(output = screen) {
-  const selection = getSelection();
-  if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return null;
-  const range = selection.getRangeAt(0);
-  return output.contains(range.startContainer) && output.contains(range.endContainer) ? range : null;
-}
-
-function terminalRowTextOffset(row, container, offset) {
-  const prefix = document.createRange();
-  prefix.selectNodeContents(row);
-  prefix.setEnd(container, offset);
-  return prefix.toString().length;
-}
-
-function selectedTerminalText(output = screen) {
-  const range = terminalSelectionRange(output);
-  if (!range) return null;
-  const parts = [];
-  let previous = null;
-  for (const node of output.children) {
-    if (!range.intersectsNode(node)) continue;
-    const row = node.row;
-    if (!row) return null;
-    const text = node.textContent;
-    const start = node.contains(range.startContainer) ? terminalRowTextOffset(node, range.startContainer, range.startOffset) : 0;
-    let end = node.contains(range.endContainer) ? terminalRowTextOffset(node, range.endContainer, range.endOffset) : text.length;
-    if (row.wrap_column != null) {
-      const retained = row.cells.slice(0, row.wrap_column).reduce((length, cell) =>
-        cell.width ? length + (cell.text || " ").length : length, 0);
-      end = Math.min(end, retained);
-    }
-    if (previous && !previous.wraps && previous.wrap_column == null) parts.push("\n");
-    parts.push(text.slice(start, end));
-    previous = row;
-  }
-  return previous ? parts.join("") : null;
-}
-
 function drawTerminal() {
   const grid = terminal.grid;
   if (!grid) return;
-  if (terminalSelectionRange()) {
+  if (terminalSelectionRange(screen)) {
     renderDeferred = true;
     return;
   }
@@ -1447,41 +706,8 @@ function revealCurrentCursor() {
   else if (cell.bottom > bottom) viewport.scrollTop += cell.bottom - bottom;
 }
 
-function reconcileTerminalRows(output, rows, focusFallback, cursor, highlights) {
-  const focused = document.activeElement;
-  const focusedLink = focused instanceof HTMLAnchorElement && output.contains(focused) ? {
-    row: focused.closest(".terminal-row")?.dataset.row,
-    column: focused.dataset.column,
-    href: focused.href,
-    imagePath: focused.dataset.previewImage,
-  } : null;
-  const printedLinks = printedTerminalLinks(rows);
-  rows.forEach((row, index) => {
-    if (!row) return;
-    const column = cursor?.visible && index === cursor.row ? cursor.col : null;
-    const spans = highlights?.get(row.abs_row);
-    const highlight = spans?.length ? JSON.stringify(spans) : null;
-    const links = printedLinks.get(row);
-    const printed = links ? JSON.stringify(links) : null;
-    const old = output.children[index];
-    if (old?.row === row && old.cursor === column && old.highlight === highlight && old.printed === printed) return;
-    const node = rowNode(row, column, spans, links);
-    Object.assign(node, { row, cursor: column, highlight, printed });
-    if (old) old.replaceWith(node);
-    else output.append(node);
-  });
-  while (output.children.length > rows.length) output.lastElementChild.remove();
-  if (focusedLink && !output.contains(focused)) {
-    const row = [...output.children].find((node) => node.dataset.row === focusedLink.row);
-    const replacement = row && [...row.querySelectorAll("a")].find((link) =>
-      link.href === focusedLink.href && link.dataset.column === focusedLink.column
-        && link.dataset.previewImage === focusedLink.imagePath);
-    (replacement ?? focusFallback).focus({ preventScroll: true });
-  }
-}
-
 document.addEventListener("selectionchange", () => {
-  if (renderDeferred && !terminalSelectionRange()) drawTerminal();
+  if (renderDeferred && !terminalSelectionRange(screen)) drawTerminal();
 });
 document.addEventListener("copy", (event) => {
   if (event.defaultPrevented || !event.clipboardData) return;
@@ -1954,8 +1180,8 @@ const terminalInput = createTerminalInput({
   historyOffset: () => terminal.historyOffset,
   execute, announce, pollTerminal, followLiveForInput, showHistory, historyPageSize, metrics,
   openSearch: () => toggleSearch(true),
-  focusTerminalCapture, selectedTerminalText, hasTerminalSelection: () => Boolean(terminalSelectionRange()),
-  writeClipboard: (text) => localClipboardWrite(text),
+  focusTerminalCapture, selectedTerminalText: () => selectedTerminalText(screen), hasTerminalSelection: () => Boolean(terminalSelectionRange(screen)),
+  writeClipboard: (text) => features.clipboard.localClipboardWrite(text),
 });
 
 function focusTerminalCapture(event) {
@@ -2071,18 +1297,6 @@ async function inDialog(id, statusId, trigger, run, pendingMessage = "") {
   }
 }
 
-function labeledInput(parent, label, id, input) {
-  const node = element("label", label);
-  node.htmlFor = id;
-  input.id = id;
-  parent.append(node, input);
-  return [node, input];
-}
-
-function argumentLines(value) {
-  return value ? value.split("\n") : [];
-}
-
 const savedRunnerPicker = byId("saved-runner-picker");
 const workspaceChoicePicker = byId("workspace-choice-picker");
 let workspaceActionScope;
@@ -2097,7 +1311,7 @@ function savedRunnerButton(label, { target, generation }, assignment, dialog) {
   return button(label, () => {
     savedRunnerReturn = null;
     dialog.close();
-    void launchSavedRunner(target, generation, assignment);
+    void features.setup.launchSavedRunner(target, generation, assignment);
   }, "setup.launch_runner", "launch");
 }
 
@@ -2125,7 +1339,7 @@ function runSavedTests(scope = workspaceMenuScope(), opener) {
   if (!scope.runners.length) announce("No saved runners are available for this workspace.", true);
   else if (scope.runners.length === 1) {
     if (opener) byId("workspace-menu").close();
-    void launchSavedRunner(scope.target, scope.generation, scope.runners[0]);
+    void features.setup.launchSavedRunner(scope.target, scope.generation, scope.runners[0]);
   } else openSavedRunnerPicker(scope, opener);
 }
 
@@ -2214,14 +1428,14 @@ on("workspace-choice-picker", "cancel", (event) => {
 async function launchWorkspaceSession(scope, assignment) {
   workspaceChoicePicker.close();
   if (assignment.role === "runner") {
-    await launchSavedRunner(scope.target, scope.generation, assignment);
+    await features.setup.launchSavedRunner(scope.target, scope.generation, assignment);
     return;
   }
   const canSelect = captureTerminalNavigation(scope.target);
   const { paneSelection } = terminal;
   try {
     const current = activeWorkspace.setup?.find(({ id }) => id === assignment.id);
-    if (!matchesSavedAssignment(current, assignment)) {
+    if (!features.setup.matchesSavedAssignment(current, assignment)) {
       throw new Error("This saved assignment changed. Open Launch again.");
     }
     const pane = await actionRpc("setup.launch_assignment", {
@@ -2274,7 +1488,7 @@ function openProjectActions(scope, opener) {
 
 on("open-workspace-sessions", "click", (event) => openWorkspaceSessions(workspaceActionScope, event.currentTarget));
 on("open-project-actions", "click", (event) => openProjectActions(workspaceActionScope, event.currentTarget));
-on("workspace-menu-settings", "click", () => void showSettings(undefined, "workspace-menu"));
+on("workspace-menu-settings", "click", () => void features.settings.showSettings(undefined, "workspace-menu"));
 
 function openWorkspaceActions() {
   if (!activeWorkspace || byId("workspace-menu").open) return;
@@ -2346,7 +1560,7 @@ const diagnosticsRefreshMessage = "The daemon connection changed while reading d
 const diagnosticsWorkspaceMessage = "The workspace changed. Refresh diagnostics to try again.";
 
 function showDiagnostics() {
-  void showSettings("diagnostics", byId("workspace-menu").open ? "workspace-menu" : undefined);
+  void features.settings.showSettings("diagnostics", byId("workspace-menu").open ? "workspace-menu" : undefined);
 }
 
 function diagnosticsSections(session, state) {
@@ -2393,12 +1607,11 @@ function clearDiagnosticsReport() {
 async function refreshDiagnostics() {
   const dialog = byId("settings");
   if (!dialog.open || byId("settings-diagnostics").hidden) return;
-  const { view, sectionGeneration } = browserSettings;
+  const settingsPanelIsCurrent = features.settings.captureSettingsPanel();
   const target = workspaceId;
   const generation = workspaceGeneration;
   const ticket = ++diagnosticsRequest;
-  const isCurrentPanel = () => dialog.open && view === browserSettings.view &&
-    sectionGeneration === browserSettings.sectionGeneration && ticket === diagnosticsRequest;
+  const isCurrentPanel = () => settingsPanelIsCurrent() && ticket === diagnosticsRequest;
   const isCurrentWorkspace = () => target === workspaceId && generation === workspaceGeneration;
   const isCurrent = () => isCurrentPanel() && isCurrentWorkspace();
   const startingEpoch = eventCursor?.epoch;
@@ -2465,7 +1678,7 @@ async function copyDiagnostics() {
   if (!report?.isCurrent()) return;
   let message = "Copied diagnostics to clipboard.";
   try {
-    await localClipboardWrite(report.text);
+    await features.clipboard.localClipboardWrite(report.text);
   } catch {
     message = "Could not copy diagnostics to the clipboard.";
   }
@@ -2519,7 +1732,7 @@ async function listWorktrees(view) {
       const control = button(null, (event) => void inDialog("worktrees", "worktree-status", event.currentTarget, async () => {
         if (!isCurrentWorktrees(view)) throw new Error("The workspace changed. Reopen Worktrees to continue.");
         const entries = rpc(await execute("workspace.list"), "Workspaces");
-        const workspace = entries.find(({ root_dir: root }) => root === path) ?? await createManual(branch ?? head.slice(0, 8), path);
+        const workspace = entries.find(({ root_dir: root }) => root === path) ?? await features.setup.createManual(branch ?? head.slice(0, 8), path);
         byId("worktrees").close();
         await chooseWorkspace(workspace.id);
       }, "Opening checkout…"), "workspace.create_manual", "chevron-right");
@@ -2549,10 +1762,10 @@ on("worktree-form", "submit", (event) => {
   const view = worktreeView;
   void inDialog("worktrees", "worktree-status", event.submitter, async () => {
     if (!view || !isCurrentWorktrees(view)) throw new Error("The workspace changed. Reopen Worktrees to continue.");
-    const result = await execute("worktree.create", { repo_dir: view.repo, branch, intent, options: provisionOptions() });
+    const result = await execute("worktree.create", { repo_dir: view.repo, branch, intent, options: features.setup.provisionOptions() });
     byId("worktrees").close();
     await chooseWorkspace(result.workspace_id);
-    reportProvision(result, "Worktree opened.");
+    features.setup.reportProvision(result, "Worktree opened.");
   }, "Creating worktree…");
 });
 
@@ -2570,7 +1783,7 @@ function updateComposeCloseOption(workspace) {
 }
 function renderWorkspaceCloseTarget(workspace) {
   const name = byId("close-workspace-name");
-  const label = workspaceLabel(workspace, [...sidebarWorkspaces.values()]);
+  const label = workspaceRailLabel(workspace);
   if (name.textContent !== label) name.textContent = label;
   const branch = byId("close-workspace-branch");
   const branchName = workspace.git_branch ?? "";
@@ -2630,7 +1843,7 @@ on("workspace-close-form", "submit", (event) => {
   event.preventDefault();
   const target = closingWorkspace;
   void inDialog("workspace-close-dialog", "workspace-close-status", event.submitter, async () => {
-    if (!target || !sidebarWorkspaces.has(target.id)) throw new Error("This workspace is no longer available.");
+    if (!target || !workspaceInRail(target.id)) throw new Error("This workspace is no longer available.");
     if (!byId("force-worktree-option").hidden && !byId("force-worktree").checked) {
       throw new Error("Confirm removal of the worktree with local changes before closing.");
     }
@@ -2690,7 +1903,7 @@ function openPaneForm(replace = false, reviewedPane = null, from, { agentOnly = 
   }
   if (agentOnly) {
     byId("pane-role").value = "agent";
-    const preferred = readBrowserPreference("default-agent", "shell");
+    const preferred = features.settings.readBrowserPreference("default-agent", "shell");
     if (["shell", "codex", "claude", "agy"].includes(preferred)) presets.value = preferred;
   } else if (!replace && paneSummary()) byId("pane-role").value = paneSummary().role;
   if (replace && ["shell", "codex", "claude", "agy"].includes(oldPane?.launch_preset)) presets.value = oldPane.launch_preset;
@@ -2718,7 +1931,7 @@ function launchCommand(preset, reviewed) {
   if (preset === "custom") return [byId("pane-command").value.trim(), ...argumentLines(byId("pane-arguments").value)];
   if (preset.startsWith("saved:")) {
     const current = activeWorkspace.setup?.find(({ id }) => id === reviewed?.id);
-    if (!matchesSavedAssignment(current, reviewed)) {
+    if (!features.setup.matchesSavedAssignment(current, reviewed)) {
       throw new Error("This saved assignment changed. Reopen the terminal dialog.");
     }
     if (reviewed.role === "agent" && /^manifest-agent-*$/.test(reviewed.id) &&
@@ -2806,7 +2019,7 @@ function showTerminalMenu() {
   terminalMenuOpening++;
   menuPane = pane.id;
   menuNavigation = captureTerminalNavigation(workspaceId);
-  const text = selectedTerminalText();
+  const text = selectedTerminalText(screen);
   menuSelection = text === null ? null : { text, isCurrent: menuNavigation };
   byId("copy-selection").disabled = !menuSelection;
   const exited = typeof pane.status !== "string";
@@ -2838,7 +2051,7 @@ on("paste-clipboard", "click", async () => {
   const isCurrent = menuNavigation;
   byId("terminal-menu").close();
   try {
-    const text = await localClipboardRead();
+    const text = await features.clipboard.localClipboardRead();
     if (isCurrent() && !capture.readOnly) terminalInput.paste(text);
     else announce("The selected terminal changed or is unavailable. Open Terminal actions to paste again.", true);
   } catch {
@@ -2962,8 +2175,8 @@ function renderFailureAvailability() {
 }
 
 function updateFailureAgents(workspace, initial = false) {
-  const agents = eligibleAgentPanes(workspace);
-  updateAgentPicker("failure-agent", paneOptions(agents));
+  const agents = features.coordination.eligibleAgentPanes(workspace);
+  features.coordination.updateAgentPicker("failure-agent", features.coordination.paneOptions(agents));
   if (initial && agents.length === 1) byId("failure-agent").value = agents[0].id;
   renderFailureAvailability();
 }
@@ -2980,10 +2193,10 @@ async function inspectWorkspaceFailure(workspace, runner, from) {
   const refresh = chooseWorkspace(workspace);
   const generation = workspaceGeneration;
   const { paneSelection } = terminal;
-  const board = boardView;
+  const boardIsCurrent = features.board.captureBoardVisit();
   await refresh;
   if (generation !== workspaceGeneration || paneSelection !== terminal.paneSelection ||
-      board !== boardView || dialogs.some((dialog) => dialog.open)) return;
+      !boardIsCurrent() || dialogs.some((dialog) => dialog.open)) return;
   if (activeWorkspace?.id !== workspace || workspaceRunner(activeWorkspace)[0] !== runner) {
     announce("This Runner failure is no longer available.", true);
     return;
@@ -3002,8 +2215,8 @@ async function showFailure(from) {
   byId("failure-metadata").hidden = true;
   byId("failure-output-section").hidden = true;
   byId("failure-diff-section").hidden = true;
-  resetAgentPicker("failure-agent");
-  fillSelect(byId("failure-agent"), []);
+  features.coordination.resetAgentPicker("failure-agent");
+  features.coordination.fillSelect(byId("failure-agent"), []);
   if (from) swapDialog(from, "failure-dialog");
   else if (byId("terminal-menu").open) swapDialog("terminal-menu", "failure-dialog");
   else showDialog("failure-dialog");
@@ -3073,13 +2286,13 @@ on("failure-form", "submit", (event) => {
       view.ready = false;
       throw new Error("The Runner is no longer available.");
     }
-    if (byId("failure-agent").value !== agent || !eligibleAgentPanes(workspace).some(({ id }) => id === agent)) {
+    if (byId("failure-agent").value !== agent || !features.coordination.eligibleAgentPanes(workspace).some(({ id }) => id === agent)) {
       throw new Error("Select an available Agent terminal.");
     }
     await execute("terminal.forward_failure", { runner_pane_id: view.runner, agent_pane_id: agent });
     if (!currentFailure(view)) return;
     byId("failure-dialog").close();
-    if (eligibleAgentPanes().some(({ id }) => id === agent)) setPane(agent);
+    if (features.coordination.eligibleAgentPanes().some(({ id }) => id === agent)) setPane(agent);
     announce("Failure forwarded to the agent.");
   }).finally(renderFailureAvailability);
 });
@@ -3090,11 +2303,6 @@ const imageTargetChanged = "The terminal changed before the image opened.";
 let imageRequest = 0;
 let imageTab = null;
 let imageTabSelected = false;
-
-function validWorkspacePngPath(text) {
-  return /[^/]+\.png$/i.test(text) && !text.startsWith("//") && !text.split("/").includes("..")
-    && !/[\\\p{Cc}]/u.test(text) && new TextEncoder().encode(text).length <= 4096;
-}
 
 function currentTerminalTab() {
   return imageTabSelected ? imageTabId : paneId;
@@ -3224,7 +2432,7 @@ const toggleTheme = () => setTheme(document.documentElement.dataset.theme === "l
 on("theme", "click", toggleTheme);
 on("diagnostics-theme", "click", () => {
   toggleTheme();
-  syncBrowserPreferences();
+  features.settings.syncBrowserPreferences();
 });
 
 async function refreshAll(forcePersistence = false) {
@@ -3241,7 +2449,7 @@ async function refreshAll(forcePersistence = false) {
 }
 on("refresh", "click", () => void refreshAll(true));
 on("empty-retry", "click", () => void refreshAll(true));
-on("empty-create-workspace", "click", () => void askWorkspace());
+on("empty-create-workspace", "click", () => void features.setup.askWorkspace());
 
 const commands = byId("commands");
 const commandQuery = byId("command-query");
@@ -3266,7 +2474,7 @@ const commandIcons = {
 function renderCommands() {
   const query = commandQuery.value.trim().toLowerCase();
   const entries = [
-    ["New workspace", askWorkspace, true, "workspace.create_manual"],
+    ["New workspace", features.setup.askWorkspace, true, "workspace.create_manual"],
     ["Refresh workspace", refreshAll, true, "workspace.state"],
     [byId("theme-tooltip").textContent, toggleTheme, true, null, "change theme", byId("theme").dataset.icon],
     ["Diagnostics", showDiagnostics, true, "session.inspect"],
@@ -3338,8 +2546,8 @@ document.addEventListener("keydown", (event) => {
     if (!event.repeat) toggleCommands();
   }
 });
-// Workspace refresh can call helpers from the other deferred scripts.
-document.addEventListener("DOMContentLoaded", () => {
+function startWorkbench(services) {
+  features = services;
   window.addEventListener("focus", refreshVisitedAgentTab);
   capture.addEventListener("focus", refreshVisitedAgentTab);
   document.addEventListener("close", refreshVisitedAgentTab, true);
@@ -3350,4 +2558,14 @@ document.addEventListener("DOMContentLoaded", () => {
   setInterval(() => { if (!document.hidden) void refreshAll(); }, 1250);
   setInterval(() => { void pollTerminal(); }, 220);
   void refreshAll();
-}, { once: true });
+}
+
+export {
+  activeWorkspace, announce, captureTerminalHistoryRequest, captureTerminalNavigation, chooseWorkspace,
+  currentTerminalGrid, dialogOrigins, dialogs, errorLabels, eventCursor, focusTerminalCapture, inDialog,
+  invalidateTerminalNavigation, labeledPanes, originLabels, paneId, paneRequest, paneSessionName, paneSummary,
+  parseEnvironment, reconcileWorkspace, refreshDiagnostics, refreshEvents,
+  refreshWorkspace, revealTerminalTab, roleLabels, scheduleResize, screen, setPane, setTheme,
+  setUtilityAction, showDialog, showTerminalRow, startWorkbench, swapDialog, terminalGridSize, terminalSize,
+  terminalTabCloseFocus, terminalViewportSize, viewport, workspaceGeneration, workspaceId,
+};

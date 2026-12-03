@@ -10,11 +10,11 @@ pub(super) fn allocate_port_offset(
     base_ports: &BTreeSet<u16>,
     reserved_ports: &HashSet<u16>,
 ) -> io::Result<u16> {
-    if slot_index == 0 {
+    if slot_index == 0 && base_ports.iter().all(|port| !reserved_ports.contains(port)) {
         return Ok(0);
     }
 
-    let mut offset = match slot_index.checked_mul(PORT_BLOCK_SIZE) {
+    let mut offset = match slot_index.max(1).checked_mul(PORT_BLOCK_SIZE) {
         Some(o) => o,
         None => {
             return Err(io::Error::new(
