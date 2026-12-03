@@ -1206,6 +1206,12 @@ mod tests {
                 "Require approval",
                 Some("an orchestrator with a long display name"),
             ),
+            (
+                1.5,
+                ApprovalMode::RequireApproval,
+                "Require approval",
+                Some("release-coordination-lead"),
+            ),
         ] {
             state.agent_board.snapshot = Some(daedalus_proto::agent_bus::Board {
                 mode,

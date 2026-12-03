@@ -4538,7 +4538,7 @@ fn compact_agent_board_keeps_the_orchestrator_and_policy_readable() {
         "the context needs space for multiple lines"
     );
     assert!(context.rect.right() < approval.rect.x);
-    assert!(approval.rect.width / 1.5 >= 106.);
+    assert!(approval.rect.right() <= board.bounds.right());
     assert!(context.rect.bottom() <= refresh.rect.y);
     assert!(refresh.rect.bottom() <= tabs.rect.y);
 }
