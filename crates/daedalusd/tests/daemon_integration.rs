@@ -1272,6 +1272,150 @@ done
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn graceful_shutdown_persists_a_close_after_compose_teardown() {
+    use daedalusd::persistence::StateStore;
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::time::{sleep, timeout};
+
+    let dir = TempDir::new().unwrap();
+    let workspace = dir.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    std::fs::write(workspace.join("compose.yaml"), "services: {}\n").unwrap();
+    let docker = dir.path().join("docker");
+    std::fs::write(
+        &docker,
+        r#"#!/bin/sh
+set -eu
+test "$*" = "compose -p shutdown-test down"
+: > "$DAEDALUS_TEST_TEARDOWN_DIR/started"
+while [ ! -f "$DAEDALUS_TEST_TEARDOWN_DIR/release" ]; do
+    sleep 0.02
+done
+: > "$DAEDALUS_TEST_TEARDOWN_DIR/completed"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(docker, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(
+        std::iter::once(dir.path().to_owned()).chain(std::env::split_paths(&path)),
+    )
+    .unwrap();
+    let socket = dir.path().join("daemon.sock");
+    let state_path = dir.path().join("state.json");
+    let mut daemon = tokio::process::Command::new(env!("CARGO_BIN_EXE_daedalusd"))
+        .arg("--socket")
+        .arg(&socket)
+        .arg("--events-socket")
+        .arg(dir.path().join("events.sock"))
+        .arg("--runtime-dir")
+        .arg(dir.path().join("runtime"))
+        .arg("--state-file")
+        .arg(&state_path)
+        .env("PATH", path)
+        .env("DAEDALUS_TEST_TEARDOWN_DIR", dir.path())
+        .env_remove("DAEDALUS_AUTH_TOKEN")
+        .env_remove("DAEDALUS_HUMAN_TOKEN")
+        .env_remove("DAEDALUS_AUTOMATION_TOKEN")
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let deadline = Duration::from_secs(5);
+    let mut client = timeout(deadline, async {
+        loop {
+            if let Ok(stream) = IpcStream::connect(&socket).await {
+                break stream;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("daemon startup timed out");
+    let ResponsePayload::WorkspaceCreated(created) = timeout(
+        deadline,
+        send_rpc(
+            &mut client,
+            1,
+            ClientMessage::CreateWorkspace {
+                name: "shutdown-test".into(),
+                root_dir: workspace.clone(),
+                env: HashMap::new(),
+            },
+        ),
+    )
+    .await
+    .unwrap() else {
+        panic!("expected workspace");
+    };
+    assert_eq!(
+        created.compose_project_name.as_deref(),
+        Some("shutdown-test")
+    );
+    let store = StateStore::new(state_path);
+    assert_eq!(store.load().unwrap().workspaces[0].id, created.id);
+
+    // Keep an idle connection so EOF confirms that shutdown has stopped intake.
+    let mut idle = timeout(deadline, IpcStream::connect(&socket))
+        .await
+        .unwrap()
+        .unwrap();
+    timeout(deadline, send_rpc(&mut idle, 1, ClientMessage::Ping))
+        .await
+        .unwrap();
+    timeout(
+        deadline,
+        write_frame(
+            &mut client,
+            &Request {
+                id: 2,
+                payload: ClientMessage::CloseWorkspace {
+                    id: created.id,
+                    compose_down: true,
+                    remove_worktree: false,
+                    force_remove_worktree: false,
+                },
+            },
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    timeout(deadline, async {
+        while !dir.path().join("started").is_file() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("workspace close should reach the fake Compose teardown");
+
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(daemon.id().unwrap() as i32),
+        nix::sys::signal::Signal::SIGTERM,
+    )
+    .unwrap();
+    let idle_result = timeout(deadline, read_frame::<_, ServerMessage>(&mut idle)).await;
+    let before_release = timeout(Duration::from_millis(200), daemon.wait()).await;
+    std::fs::write(dir.path().join("release"), "").unwrap();
+    assert!(
+        matches!(idle_result, Ok(Ok(None))),
+        "idle peer should disconnect"
+    );
+    assert!(before_release.is_err(), "shutdown should wait for teardown");
+    let status = timeout(deadline, daemon.wait())
+        .await
+        .expect("daemon should finish after Compose teardown is released")
+        .unwrap();
+    assert!(status.success(), "daemon exited with {status}");
+    assert!(dir.path().join("completed").is_file());
+    assert!(workspace.is_dir());
+    assert!(
+        store.load().unwrap().workspaces.is_empty(),
+        "a successful Compose teardown should durably close the workspace"
+    );
+}
+
 #[tokio::test]
 async fn create_worktree_workspace_isolates_ports_and_injects_env() {
     let dir = TempDir::new().unwrap();

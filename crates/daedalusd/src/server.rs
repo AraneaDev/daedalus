@@ -281,7 +281,7 @@ impl DaemonServer {
         }
 
         let _ = shutdown_tx.send(true);
-        // Let admitted worktree creations settle before closing their workspaces.
+        // Settle admitted Git and Compose operations before closing the remaining workspaces.
         while let Some(result) = client_tasks.join_next().await {
             report_task_exit("rpc_client", false, true, result);
         }
@@ -318,6 +318,29 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
         diff |= usize::from(byte_a ^ byte_b);
     }
     diff == 0
+}
+
+fn must_finish_during_shutdown(payload: &ClientMessage) -> bool {
+    use daedalus_proto::actions_v2::ActionRequest;
+
+    match payload {
+        ClientMessage::CreateWorktreeWorkspace { .. } => true,
+        ClientMessage::CloseWorkspace {
+            compose_down,
+            remove_worktree,
+            ..
+        } => *compose_down || *remove_worktree,
+        ClientMessage::ExecuteActionV2(call) => match &call.request {
+            ActionRequest::CreateWorktree { .. } => true,
+            ActionRequest::CloseWorkspace {
+                compose_down,
+                remove_worktree,
+                ..
+            } => *compose_down || *remove_worktree,
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 async fn handle_client(
@@ -379,10 +402,7 @@ async fn handle_client(
             };
             match frame {
                 Ok(Some(req)) => {
-                    let creates_worktree =
-                        matches!(&req.payload, ClientMessage::CreateWorktreeWorkspace { .. })
-                            || matches!(&req.payload, ClientMessage::ExecuteActionV2(call)
-                                if call.request.kind() == ActionKind::CreateWorktree);
+                    let finish_during_shutdown = must_finish_during_shutdown(&req.payload);
                     let dispatch = async {
                         match req.payload {
                             ClientMessage::Authenticate { token } => {
@@ -436,9 +456,9 @@ async fn handle_client(
                             },
                         }
                     };
-                    let result = if creates_worktree {
-                        // Git can finish creating the checkout after a cancelled await.
-                        // Let the registry publish it or complete its rollback.
+                    let result = if finish_during_shutdown {
+                        // Blocking Git and Compose commands can outlive their await.
+                        // Let the registry settle their effects before shutting down.
                         dispatch.await
                     } else {
                         tokio::select! {
@@ -889,6 +909,39 @@ mod tests {
     use std::time::Duration;
     #[cfg(unix)]
     use tempfile::TempDir;
+
+    #[test]
+    fn both_close_routes_drain_only_when_cleanup_was_requested() {
+        use daedalus_proto::WorkspaceId;
+        use daedalus_proto::actions_v2::{ActionCall, ActionRequest};
+
+        let id = WorkspaceId::new();
+        for (compose_down, remove_worktree, drain) in [
+            (false, false, false),
+            (true, false, true),
+            (false, true, true),
+            (true, true, true),
+        ] {
+            let legacy = ClientMessage::CloseWorkspace {
+                id,
+                compose_down,
+                remove_worktree,
+                force_remove_worktree: false,
+            };
+            let typed = ClientMessage::ExecuteActionV2(Box::new(ActionCall {
+                request_id: None,
+                session_id: None,
+                request: ActionRequest::CloseWorkspace {
+                    workspace_id: id,
+                    compose_down,
+                    remove_worktree,
+                    force_remove_worktree: false,
+                },
+            }));
+            assert_eq!(must_finish_during_shutdown(&legacy), drain);
+            assert_eq!(must_finish_during_shutdown(&typed), drain);
+        }
+    }
 
     #[cfg(unix)]
     #[tokio::test]

@@ -1725,6 +1725,9 @@ async function listWorktrees(view) {
   const pending = element("p", "Discovering worktrees…");
   pending.setAttribute("role", "status");
   pending.tabIndex = -1;
+  view.listRequest = pending;
+  const connection = captureConnection();
+  const isCurrent = () => isCurrentWorktrees(view) && view.listRequest === pending;
   target.replaceChildren(pending);
   if (hadFocus) pending.focus();
   const finish = (nodes, next) => {
@@ -1733,14 +1736,22 @@ async function listWorktrees(view) {
     if (restoreFocus) next.focus();
   };
   try {
-    const result = rpc(await execute("worktree.list", { repo_dir: view.repo }), "Worktrees");
-    if (!isCurrentWorktrees(view)) return;
+    const reply = await execute("worktree.list", { repo_dir: view.repo }, { includeEpoch: true });
+    if (!isCurrent()) return;
+    const result = rpc(reply.value, "Worktrees");
+    if (!observeConnectionEpoch(connection, reply.epoch) || !isCurrent()) return;
     const controls = result.map(({ branch, path, is_primary: primary, head }) => {
       const label = (branch ?? ("Detached HEAD · " + head.slice(0, 8))) + (primary ? " · Primary checkout" : "") + " · " + path;
       const control = button(null, (event) => void inDialog("worktrees", "worktree-status", event.currentTarget, async () => {
-        if (!isCurrentWorktrees(view)) throw new Error("The workspace changed. Reopen Worktrees to continue.");
-        const entries = rpc(await execute("workspace.list"), "Workspaces");
+        if (!isCurrent()) throw new Error("The workspace changed. Reopen Worktrees to continue.");
+        const openingConnection = captureConnection();
+        const reply = await execute("workspace.list", {}, { includeEpoch: true });
+        const entries = rpc(reply.value, "Workspaces");
+        if (!observeConnectionEpoch(openingConnection, reply.epoch) || !isCurrent()) {
+          throw new Error("The checkout list changed. Select a current checkout.");
+        }
         const workspace = entries.find(({ root_dir: root }) => root === path) ?? await features.setup.createManual(branch ?? head.slice(0, 8), path);
+        if (!isCurrent()) throw new Error("The checkout list changed. Select a current checkout.");
         byId("worktrees").close();
         await chooseWorkspace(workspace.id);
       }, "Opening checkout…"), "workspace.create_manual", "chevron-right");
@@ -1755,7 +1766,7 @@ async function listWorktrees(view) {
       finish([empty], empty);
     }
   } catch (error) {
-    if (isCurrentWorktrees(view)) {
+    if (isCurrent()) {
       const status = element("p", error.message);
       status.setAttribute("role", "status");
       const retry = button("Retry loading checkouts", () => void listWorktrees(view), "worktree.list", "refresh");
@@ -1763,6 +1774,13 @@ async function listWorktrees(view) {
     }
   }
 }
+
+function refreshWorktreesAfterReconnect() {
+  if (!byId("worktrees").open) return;
+  if (worktreeView && isCurrentWorktrees(worktreeView)) void listWorktrees(worktreeView);
+  else byId("worktree-list").replaceChildren();
+}
+
 on("worktree-form", "submit", (event) => {
   event.preventDefault();
   const branch = byId("branch").value.trim();
@@ -1770,7 +1788,14 @@ on("worktree-form", "submit", (event) => {
   const view = worktreeView;
   void inDialog("worktrees", "worktree-status", event.submitter, async () => {
     if (!view || !isCurrentWorktrees(view)) throw new Error("The workspace changed. Reopen Worktrees to continue.");
-    const result = await execute("worktree.create", { repo_dir: view.repo, branch, intent, options: features.setup.provisionOptions() });
+    const connection = captureConnection();
+    const reply = await execute("worktree.create", {
+      repo_dir: view.repo, branch, intent, options: features.setup.provisionOptions(),
+    }, { includeEpoch: true });
+    if (!isCurrentWorktrees(view) || !observeConnectionEpoch(connection, reply.epoch)) {
+      throw new Error("The worktree view changed. Refresh the workspace to see whether it was created.");
+    }
+    const result = reply.value;
     byId("worktrees").close();
     await chooseWorkspace(result.workspace_id);
     features.setup.reportProvision(result, "Worktree opened.");
@@ -2573,7 +2598,7 @@ export {
   currentTerminalGrid, dialogOrigins, dialogs, errorLabels, eventCursor, focusTerminalCapture, inDialog,
   invalidateTerminalNavigation, labeledPanes, originLabels, paneId, paneRequest, paneSessionName, paneSummary,
   parseEnvironment, reconcileWorkspace, refreshDiagnostics, refreshEvents,
-  refreshWorkspace, revealTerminalTab, roleLabels, scheduleResize, screen, setPane, setTheme,
+  refreshWorkspace, refreshWorktreesAfterReconnect, revealTerminalTab, roleLabels, scheduleResize, screen, setPane, setTheme,
   setUtilityAction, showDialog, showTerminalRow, startWorkbench, swapDialog, terminalGridSize, terminalSize,
   terminalTabCloseFocus, terminalViewportSize, viewport, workspaceGeneration, workspaceId,
 };

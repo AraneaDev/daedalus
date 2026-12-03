@@ -2086,33 +2086,108 @@ test("workspace composer scrolls to older projects without moving the form actio
   assert(calls.some(({ request }) => request.action === "setup.inspect" && request.root_dir === projects[1].root_dir));
 });
 
-test("a delayed worktree-list reply cannot restore the previous daemon epoch", async (t) => {
-  let release;
-  const held = new Promise((resolve) => { release = resolve; });
-  t.after(release);
-  const workspace = { ...userWorkspace, panes: [] };
-  const { page, state } = await start(t, workspace, suppressBackgroundWorkspacePoll);
-  await page.waitForFunction((epoch) => daemonEpoch === epoch && eventCursor?.epoch === epoch, fixture.cursor.epoch);
-  let awaiting = false;
-  await page.route("**/api/v2/actions/worktree.list", async (route) => {
-    const response = await route.fetch();
-    awaiting = true;
-    await held;
-    await route.fulfill({ response });
-  }, { times: 1 });
-  await page.locator("#quick-worktrees").click();
-  await poll(() => awaiting);
+for (const stateAtReconnect of ["pending", "loaded"]) {
+  test(`reconnecting replaces a ${stateAtReconnect} checkout list without losing its branch draft`, async (t) => {
+    let releaseOld;
+    let releaseNew;
+    const oldReply = new Promise((resolve) => { releaseOld = resolve; });
+    const newReply = new Promise((resolve) => { releaseNew = resolve; });
+    t.after(releaseOld);
+    t.after(releaseNew);
+    const workspace = { ...userWorkspace, panes: [] };
+    const { page, state } = await start(t, workspace, suppressBackgroundWorkspacePoll);
+    await page.waitForFunction((epoch) => daemonEpoch === epoch && eventCursor?.epoch === epoch, fixture.cursor.epoch);
+    let reads = 0;
+    await page.route("**/api/v2/actions/worktree.list", async (route) => {
+      reads++;
+      const cursor = state.daemonCursor ?? fixture.cursor;
+      const isOld = cursor.epoch === fixture.cursor.epoch;
+      const branch = isOld ? "old-checkout" : "current-checkout";
+      if (!isOld) await newReply;
+      else if (stateAtReconnect === "pending") await oldReply;
+      await route.fulfill({ headers: { "x-fixture-checkout": branch }, json: {
+        cursor,
+        result: rpc("Worktrees", [{ branch, path: "/fixture/" + branch, head: "abc", is_primary: false }]),
+      } });
+    });
+    await page.locator("#quick-worktrees").click();
+    await poll(() => reads === 1);
+    const dialog = page.getByRole("dialog", { name: "New Git Worktree" });
+    const oldChoice = dialog.getByRole("button", { name: /^old-checkout/ });
+    if (stateAtReconnect === "loaded") await oldChoice.waitFor();
+    const branch = dialog.getByLabel("Branch", { exact: true });
+    await branch.fill("feature/unsaved");
 
-  const nextEpoch = "77777777-7777-4777-8777-777777777777";
-  state.daemonCursor = { ...fixture.cursor, epoch: nextEpoch };
-  await page.evaluate(() => Promise.all([refreshWorkspace(true), refreshEvents()]));
-  await page.waitForFunction((epoch) => daemonEpoch === epoch && eventCursor?.epoch === epoch, nextEpoch);
-  release();
+    const nextEpoch = "77777777-7777-4777-8777-777777777777";
+    state.daemonCursor = { ...fixture.cursor, epoch: nextEpoch };
+    await page.evaluate(() => refreshEvents());
+    if (stateAtReconnect === "pending") {
+      const delayed = page.waitForResponse((response) => response.headers()["x-fixture-checkout"] === "old-checkout");
+      releaseOld();
+      await afterBrowserReply(page, await delayed);
+    }
+    assert.equal(await oldChoice.count(), 0);
+    releaseNew();
+    await dialog.getByRole("button", { name: /^current-checkout/ }).waitFor();
+    assert.equal(await oldChoice.count(), 0);
+    assert.equal(await branch.inputValue(), "feature/unsaved");
+    assert(await branch.evaluate((field) => document.activeElement === field));
+    assert.deepEqual(await page.evaluate(() => [daemonEpoch, eventCursor.epoch]), [nextEpoch, nextEpoch]);
+    assert.equal(reads, 2);
+  });
+}
 
-  const dialog = page.getByRole("dialog", { name: "New Git Worktree" });
-  await dialog.getByRole("button", { name: /main · Primary checkout/ }).waitFor();
-  assert.equal(await page.evaluate(() => daemonEpoch), nextEpoch);
-});
+for (const heldAction of ["workspace.list", "workspace.create_manual", "worktree.create"]) {
+  test(`a pending ${heldAction} cannot open a worktree on a newer daemon`, async (t) => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    const workspace = { ...userWorkspace, panes: [] };
+    const { page, state, calls } = await start(t, workspace, suppressBackgroundWorkspacePoll);
+    await page.waitForFunction((epoch) => daemonEpoch === epoch && eventCursor?.epoch === epoch, fixture.cursor.epoch);
+    await page.route("**/api/v2/actions/worktree.list", (route) => {
+      const cursor = state.daemonCursor ?? fixture.cursor;
+      const branch = cursor.epoch === fixture.cursor.epoch ? "old-checkout" : "current-checkout";
+      return route.fulfill({ json: {
+        cursor, result: rpc("Worktrees", [{ branch, path: "/fixture/" + branch, head: "abc", is_primary: false }]),
+      } });
+    });
+    await page.locator("#quick-worktrees").click();
+    const dialog = page.getByRole("dialog", { name: "New Git Worktree" });
+    let awaiting = false;
+    await page.route(`**/api/v2/actions/${heldAction}`, async (route) => {
+      const response = await route.fetch();
+      assert(response.ok());
+      awaiting = true;
+      await held;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    const oldCheckout = dialog.getByRole("button", { name: /^old-checkout/ });
+    if (heldAction === "worktree.create") {
+      await oldCheckout.waitFor();
+      state.treeAttempts = 1;
+      await dialog.getByLabel("Branch", { exact: true }).fill("feature/held-creation");
+      await dialog.getByRole("button", { name: "Create worktree" }).click();
+    } else {
+      await oldCheckout.click();
+    }
+    await poll(() => awaiting);
+    state.daemonCursor = { ...fixture.cursor, epoch: "77777777-7777-4777-8777-777777777777" };
+    state.workspace = workspace;
+    await page.evaluate(() => refreshEvents());
+    const currentCheckout = dialog.getByRole("button", { name: /^current-checkout/ });
+    await currentCheckout.waitFor();
+    const workspaceReads = calls.filter(({ request }) => request.action === "workspace.list").length;
+    release();
+
+    await page.waitForFunction(() => !document.getElementById("worktrees").dataset.busy);
+    assert.equal(calls.filter(({ request }) => request.action === "workspace.create_manual").length, heldAction === "workspace.create_manual" ? 1 : 0);
+    assert.equal(calls.filter(({ request }) => request.action === "worktree.create").length, heldAction === "worktree.create" ? 1 : 0);
+    assert(await dialog.isVisible());
+    assert(await currentCheckout.isVisible());
+    assert.equal(calls.filter(({ request }) => request.action === "workspace.list").length, workspaceReads);
+  });
+}
 
 test("recent projects reload after a delayed reply from the previous daemon", async (t) => {
   let release;

@@ -6,10 +6,16 @@ import * as coordination from "./workbench-coordination.js";
 import * as settings from "./workbench-settings.js";
 import * as setup from "./workbench-setup.js";
 import { startSplitLayout } from "./workbench-split-layout.js";
-import { reconcileWorkspace, refreshEvents, startWorkbench } from "./workbench.js";
+import { reconcileWorkspace, refreshEvents, refreshWorktreesAfterReconnect, startWorkbench } from "./workbench.js";
 
 // Connect feature callbacks before any polling begins.
-startConnection({ refreshEvents, reconcileWorkspace, onReconnect: setup.refreshRecentProjectsAfterReconnect });
+startConnection({
+  refreshEvents, reconcileWorkspace,
+  onReconnect() {
+    setup.refreshRecentProjectsAfterReconnect();
+    refreshWorktreesAfterReconnect();
+  },
+});
 startSplitLayout({ cachedSettingsState: settings.cachedSettingsState, recordSettings: settings.recordSettings });
 settings.startSettings({
   clearSharingReview: coordination.clearSharingReview,
