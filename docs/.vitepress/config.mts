@@ -46,5 +46,9 @@ export default defineConfig({
     search: { provider: 'local' },
     socialLinks: [{ icon: 'github', link: repository }],
     editLink: { pattern: `${repository}/edit/master/docs/:path` },
+    footer: {
+      message: 'Built by <a href="https://tim-schipper.nl/en">Tim Schipper</a> and released as open source under <a href="https://aranea.dev">aranea.dev</a>.',
+      copyright: '<a href="https://aranea.dev/tools/daedalus">Daedalus on aranea.dev</a> · Released under the MIT license.',
+    },
   },
 })
