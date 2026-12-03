@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.34](https://github.com/AraneaDev/daedalus/compare/v0.0.33...v0.0.34) (2026-12-03)
+
+
+### Bug Fixes
+
+* **workbench:** align dialog layout and keyboard controls ([#96](https://github.com/AraneaDev/daedalus/issues/96)) ([b221864](https://github.com/AraneaDev/daedalus/commit/b221864dc65eeab850e26239ef28df559ba42e44))
+
 ## [0.0.33](https://github.com/AraneaDev/daedalus/compare/v0.0.32...v0.0.33) (2026-12-03)
 
 
