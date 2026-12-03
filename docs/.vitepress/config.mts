@@ -8,6 +8,7 @@ export default defineConfig({
   title: 'Daedalus',
   description: 'A workbench for coding agents, development services, and tests.',
   base,
+  srcExclude: ['superpowers/**'],
   head: [['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}favicon.svg` }]],
   markdown: {
     theme: { light: 'github-light', dark: 'github-dark-default' },

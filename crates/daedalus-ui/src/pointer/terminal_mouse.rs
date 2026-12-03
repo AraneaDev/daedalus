@@ -1,5 +1,5 @@
 use super::DaedalusApp;
-use crate::ScrollTarget;
+use super::wheel::ScrollTarget;
 use daedalus_proto::{MouseTracking, PaneId, PaneRole, PaneStatus, TerminalModes};
 use daedalus_ui::bridge::UiCommand;
 use daedalus_ui::{layout::HitTarget, state::PaneViewState};

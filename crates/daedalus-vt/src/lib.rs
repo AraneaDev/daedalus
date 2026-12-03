@@ -2,6 +2,7 @@ pub mod builtin;
 #[cfg(feature = "ghostty-vt")]
 pub mod ghostty;
 mod runner;
+mod search;
 pub mod semantic;
 mod terminal_modes;
 
@@ -11,8 +12,8 @@ use daedalus_proto::{
 use std::path::PathBuf;
 
 pub use builtin::BuiltinVt;
-pub use builtin::grid::{MAX_SEARCH_MATCHES, MAX_TRACE_BYTES};
-pub use semantic::{CommandTracker, TrackedOutcome};
+pub use search::MAX_SEARCH_MATCHES;
+pub use semantic::{CommandTracker, MAX_TRACE_BYTES, TrackedOutcome};
 
 #[derive(Debug, Clone, Copy)]
 pub struct VtConfig {

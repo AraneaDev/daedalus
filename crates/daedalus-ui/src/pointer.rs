@@ -2,6 +2,7 @@ mod dividers;
 mod overlays;
 mod selection;
 mod terminal_mouse;
+mod wheel;
 
 use super::agent_coordination::BoardScrollRegion;
 use super::{DaedalusApp, ViewportMetrics};
@@ -19,6 +20,7 @@ use std::time::Instant;
 use dividers::{DividerDrag, divider_at};
 use overlays::search_click;
 use terminal_mouse::TerminalPress;
+pub(super) use wheel::WheelScroll;
 
 pub(super) fn preview_at(layout: &WorkspaceLayout, state: &AppState, (x, y): (f32, f32)) -> bool {
     layout

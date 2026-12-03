@@ -2516,7 +2516,7 @@ fn wheel_gestures_target_hovered_panel_and_modal_without_scrolling_the_terminal_
     w.app.handle_ui_action(UiAction::PickerCancel);
     w.app.handle_ui_action(UiAction::NewWorkspace);
     wheel(&mut w.app, 1.);
-    assert!(w.app.wheel_scroll.target.is_none());
+    assert!(!w.app.wheel_scroll.has_target());
     assert!(w.idle());
 }
 

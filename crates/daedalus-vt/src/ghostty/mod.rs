@@ -1,8 +1,8 @@
 mod native;
 
 use crate::{
-    MAX_TRACE_BYTES, SemanticEvent, VtConfig, VtEngine,
-    builtin::grid::{search_rows, truncate_utf8_tail},
+    MAX_TRACE_BYTES, SemanticEvent, VtConfig, VtEngine, search::search_rows,
+    semantic::truncate_utf8_tail,
 };
 use daedalus_proto::{CursorState, GridDelta, GridRow, GridSnapshot, PaneId, SearchMatch};
 use native::{Info, Terminal};

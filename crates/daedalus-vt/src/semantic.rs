@@ -1,8 +1,20 @@
-use crate::builtin::grid::truncate_utf8_tail;
-use crate::{MAX_TRACE_BYTES, SemanticEvent, VtEngine};
+use crate::{SemanticEvent, VtEngine};
 use daedalus_proto::{FailureTrace, PaneId, PaneStatus};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const MAX_TRACE_BYTES: usize = 64 * 1024;
+
+pub fn truncate_utf8_tail(s: String, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut start = s.len() - max_bytes;
+    while !s.is_char_boundary(start) {
+        start += 1;
+    }
+    s[start..].to_string()
+}
 
 pub(crate) fn soft_wrapped_command_text<C: AsRef<str>, I: IntoIterator<Item = C>>(
     rows: impl IntoIterator<Item = (bool, I)>,

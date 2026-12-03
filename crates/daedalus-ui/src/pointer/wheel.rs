@@ -1,0 +1,371 @@
+use super::preview_at;
+use crate::{DaedalusApp, agent_coordination::BoardScrollRegion, viewport::ViewportMetrics};
+use daedalus_proto::PaneId;
+use daedalus_ui::layout::{
+    HitTarget, SIDEBAR_ROW_LOGICAL_GAP, SIDEBAR_ROW_LOGICAL_HEIGHT, hit_test,
+    overlays::picker_row_stride,
+};
+use daedalus_ui::state::{ActiveOverlay, AgentPreset};
+use winit::event::MouseScrollDelta;
+
+const WHEEL_SCROLL_LINES: isize = 3;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ScrollTarget {
+    Presets,
+    Settings,
+    Recipients,
+    LocalApproval,
+    WorkspaceRecent,
+    WorktreeCheckouts,
+    Actions,
+    Pane(PaneId),
+    TerminalMouse(PaneId),
+}
+
+#[derive(Default)]
+pub(crate) struct WheelScroll {
+    target: Option<ScrollTarget>,
+    remainder: f64,
+}
+
+impl WheelScroll {
+    #[cfg(test)]
+    pub(crate) fn has_target(&self) -> bool {
+        self.target.is_some()
+    }
+
+    pub(super) fn steps(
+        &mut self,
+        target: ScrollTarget,
+        delta: MouseScrollDelta,
+        physical_step_height: f32,
+    ) -> isize {
+        if self.target != Some(target) {
+            self.target = Some(target);
+            self.remainder = 0.0;
+        }
+        self.remainder += match delta {
+            MouseScrollDelta::LineDelta(_, y) => match target {
+                ScrollTarget::Pane(_) => f64::from(y) * WHEEL_SCROLL_LINES as f64,
+                _ => f64::from(y),
+            },
+            MouseScrollDelta::PixelDelta(pos) => pos.y / f64::from(physical_step_height.max(1.0)),
+        };
+        let whole = self.remainder.trunc();
+        self.remainder -= whole;
+        whole as isize
+    }
+}
+
+impl DaedalusApp {
+    pub(crate) fn handle_mouse_wheel(&mut self, delta: MouseScrollDelta) {
+        self.scroll_at(self.viewport_metrics(), delta);
+    }
+
+    fn scroll_overlay(
+        &mut self,
+        overlay: ActiveOverlay,
+        metrics: Option<ViewportMetrics>,
+        delta: MouseScrollDelta,
+    ) {
+        let scale = metrics.map_or(1., |metrics| metrics.scale_factor);
+        match overlay {
+            ActiveOverlay::LocalAction => {
+                let steps =
+                    self.wheel_scroll
+                        .steps(ScrollTarget::LocalApproval, delta, 19. * scale);
+                self.scroll_local_prompt(steps.saturating_neg());
+            }
+            ActiveOverlay::FailureRecipients => {
+                if let Some(choices) = &mut self.state.failure_recipients {
+                    let steps = self.wheel_scroll.steps(
+                        ScrollTarget::Recipients,
+                        delta,
+                        picker_row_stride(scale),
+                    );
+                    choices.advance(steps.saturating_neg());
+                    self.request_redraw();
+                }
+            }
+            ActiveOverlay::Worktree => {
+                let Some(metrics) = metrics else { return };
+                let (x, y) = self.pointer.position;
+                let list = self.worktree_list_layout(metrics);
+                if list.viewport.contains(x, y) {
+                    let steps = self.wheel_scroll.steps(
+                        ScrollTarget::WorktreeCheckouts,
+                        delta,
+                        list.row_stride,
+                    );
+                    if self
+                        .state
+                        .worktree_modal
+                        .scroll_checkouts(steps.saturating_neg(), list.capacity)
+                    {
+                        self.request_redraw();
+                    }
+                } else {
+                    self.wheel_scroll = WheelScroll::default();
+                }
+            }
+            ActiveOverlay::SetupReview => {
+                let Some(metrics) = metrics else { return };
+                let (x, y) = self.pointer.position;
+                let review = &mut self.state.setup_review;
+                let layout = review.layout(metrics.setup_review_modal(), scale);
+                let delta = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => -y * 36. * scale,
+                    MouseScrollDelta::PixelDelta(position) => -position.y as f32,
+                };
+                if layout.body.contains(x, y) && review.scroll_body(&layout, delta) {
+                    self.request_redraw();
+                }
+            }
+            ActiveOverlay::WorkspaceForm => {
+                let Some(metrics) = metrics else { return };
+                let (x, y) = self.pointer.position;
+                let form = &mut self.state.workspace_form;
+                let modal =
+                    form.modal_rect(metrics.size.width as f32, metrics.size.height as f32, scale);
+                if form
+                    .recent_viewport(modal)
+                    .is_some_and(|viewport| viewport.contains(x, y))
+                {
+                    let steps = self.wheel_scroll.steps(
+                        ScrollTarget::WorkspaceRecent,
+                        delta,
+                        form.recent_row_height(modal),
+                    );
+                    if form.scroll_recent(steps.saturating_neg()) {
+                        self.request_redraw();
+                    }
+                } else {
+                    self.wheel_scroll = WheelScroll::default();
+                }
+            }
+            ActiveOverlay::Settings => {
+                let steps = self.wheel_scroll.steps(ScrollTarget::Settings, delta, 30.);
+                if steps != 0
+                    && let Some(metrics) = metrics
+                {
+                    self.state.settings.scroll_at_with_pointer(
+                        steps,
+                        metrics.size.width as f32,
+                        metrics.size.height as f32,
+                        scale,
+                        Some(self.pointer.position),
+                    );
+                    self.request_redraw();
+                }
+            }
+            ActiveOverlay::ActionPalette | ActiveOverlay::AgentPicker if metrics.is_some() => {
+                let (target, count, selected) = if overlay == ActiveOverlay::AgentPicker {
+                    (
+                        ScrollTarget::Presets,
+                        AgentPreset::ALL.len(),
+                        &mut self.state.picker.selected_index,
+                    )
+                } else {
+                    (
+                        ScrollTarget::Actions,
+                        self.state.palette_len(),
+                        &mut self.state.action_palette.selected_index,
+                    )
+                };
+                let steps = self
+                    .wheel_scroll
+                    .steps(target, delta, picker_row_stride(scale));
+                let next = selected
+                    .saturating_add_signed(steps.saturating_neg())
+                    .min(count.saturating_sub(1));
+                if next != *selected {
+                    *selected = next;
+                    self.request_redraw();
+                }
+            }
+            _ => self.wheel_scroll = WheelScroll::default(),
+        }
+    }
+
+    pub(crate) fn scroll_at(&mut self, metrics: Option<ViewportMetrics>, delta: MouseScrollDelta) {
+        if let Some(overlay) = self
+            .state
+            .active_overlay()
+            .filter(|overlay| *overlay != ActiveOverlay::Search)
+        {
+            self.scroll_overlay(overlay, metrics, delta);
+            return;
+        }
+        let Some(metrics) = metrics else {
+            return;
+        };
+        let scale_factor = metrics.scale_factor;
+        let (cell_w, cell_h) = metrics.cell;
+        let layout = self.layout_for(metrics);
+        if let Some(board) = &layout.agent_board
+            && board
+                .bounds
+                .contains(self.pointer.position.0, self.pointer.position.1)
+        {
+            let inspector = board.inspector_scroll.as_ref().filter(|_| {
+                board.inspector.is_some_and(|bounds| {
+                    bounds.contains(self.pointer.position.0, self.pointer.position.1)
+                })
+            });
+            let (region, scroll) = if let Some(scroll) = inspector {
+                (BoardScrollRegion::Inspector, Some(scroll))
+            } else {
+                (BoardScrollRegion::List, board.list_scroll.as_ref())
+            };
+            self.wheel_scroll = WheelScroll::default();
+            if let Some(scroll) = scroll {
+                let distance = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y * 24.,
+                    MouseScrollDelta::PixelDelta(position) => position.y as f32 / scale_factor,
+                };
+                self.scroll_agent_board(region, scroll, scroll.offset - distance);
+            }
+            return;
+        }
+
+        if preview_at(&layout, &self.state, self.pointer.position) {
+            return;
+        }
+        if let Some(list) = layout.sidebar_content.as_ref()
+            && layout.sidebar.is_some_and(|sidebar| {
+                sidebar.contains(self.pointer.position.0, self.pointer.position.1)
+            })
+        {
+            let distance = match delta {
+                MouseScrollDelta::LineDelta(_, y) => {
+                    y * (SIDEBAR_ROW_LOGICAL_HEIGHT + SIDEBAR_ROW_LOGICAL_GAP)
+                }
+                MouseScrollDelta::PixelDelta(position) => position.y as f32 / scale_factor,
+            };
+            self.wheel_scroll = WheelScroll::default();
+            self.scroll_sidebar(list, list.scroll_offset - distance);
+            return;
+        }
+
+        let target = hit_test(
+            &layout,
+            self.state.workspaces.len(),
+            scale_factor,
+            cell_w,
+            cell_h,
+            self.pointer.position.0,
+            self.pointer.position.1,
+        );
+        if let HitTarget::PaneViewport { role, col, row } = target
+            && self.report_terminal_wheel(role, (col, row), delta, cell_h)
+        {
+            return;
+        }
+        let target_role = match target {
+            HitTarget::PaneViewport { role, .. }
+            | HitTarget::PaneHeader(role)
+            | HitTarget::PaneHeaderAction(role) => Some(role),
+            _ => None,
+        };
+
+        if let Some(role) = target_role
+            && let Some(pane_id) = self.state.pane_id_for_role(role)
+        {
+            let steps = self
+                .wheel_scroll
+                .steps(ScrollTarget::Pane(pane_id), delta, cell_h);
+            self.scroll_pane(pane_id, steps, layout.pane(role).map(|pane| pane.rows));
+        } else {
+            self.wheel_scroll = WheelScroll::default();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use daedalus_ui::{bridge::BridgeConfig, config::UiConfig};
+    use std::path::PathBuf;
+
+    #[test]
+    fn wheel_targets_only_the_frontmost_overlay() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut app = DaedalusApp::new(
+            BridgeConfig {
+                socket_path: profile.path().join("daemon.sock"),
+                auth_token: None,
+                initial_dir: PathBuf::new(),
+                bootstrap_explicit_dir: false,
+                default_agent: AgentPreset::Shell,
+                auto_spawn_daemon: false,
+            },
+            UiConfig::default(),
+            None,
+            &profile.path().join("config.toml"),
+            None,
+        );
+        let metrics = ViewportMetrics {
+            size: (1200, 720).into(),
+            scale_factor: 1.,
+            cell: (8., 16.),
+        };
+        let scroll = MouseScrollDelta::LineDelta(0., -1.);
+        app.state.settings.open = true;
+        app.state.workspace_form.open = true;
+        app.scroll_at(Some(metrics), scroll);
+        assert!(app.wheel_scroll.target.is_none());
+
+        app.state.workspace_form.open = false;
+        app.state.settings.open = false;
+        app.state.picker.open = true;
+        app.state.action_palette.open = true;
+        app.scroll_at(Some(metrics), scroll);
+        assert!(app.wheel_scroll.target == Some(ScrollTarget::Actions));
+        assert_eq!(app.state.picker.selected_index, 0);
+    }
+
+    #[test]
+    fn precision_scrolling_moves_by_rendered_rows_and_keeps_fractional_remainders_local() {
+        let pane = ScrollTarget::Pane(PaneId::new());
+        let other = ScrollTarget::Pane(PaneId::new());
+        let pixels = |y| MouseScrollDelta::PixelDelta(winit::dpi::PhysicalPosition::new(0.0, y));
+        let mut wheel = WheelScroll::default();
+
+        assert_eq!(wheel.steps(pane, pixels(1.0), 20.0), 0);
+        assert_eq!(wheel.steps(pane, pixels(49.0), 20.0), 2);
+        assert_eq!(wheel.steps(pane, pixels(-30.0), 20.0), -1);
+        assert_eq!(wheel.steps(pane, pixels(19.0), 20.0), 0);
+        assert_eq!(wheel.steps(other, pixels(1.0), 20.0), 0);
+        assert_eq!(wheel.steps(ScrollTarget::Settings, pixels(60.0), 120.0), 0);
+        assert_eq!(wheel.steps(ScrollTarget::Settings, pixels(60.0), 120.0), 1);
+
+        let stride = picker_row_stride(2.0);
+        assert_eq!(
+            wheel.steps(ScrollTarget::Presets, pixels(stride as f64 / 2.0), stride),
+            0
+        );
+        assert_eq!(
+            wheel.steps(ScrollTarget::Actions, pixels(stride as f64 / 2.0), stride),
+            0
+        );
+        assert_eq!(
+            wheel.steps(ScrollTarget::Actions, pixels(stride as f64 / 2.0), stride),
+            1
+        );
+
+        // These independent dialogs must each accumulate their own first complete step.
+        for target in [
+            ScrollTarget::Settings,
+            ScrollTarget::Recipients,
+            ScrollTarget::Actions,
+        ] {
+            assert_eq!(wheel.steps(target, pixels(stride as f64 * 0.75), stride), 0);
+        }
+
+        let lines = |y| MouseScrollDelta::LineDelta(0.0, y);
+        assert_eq!(wheel.steps(pane, lines(0.25), 20.0), 0);
+        assert_eq!(wheel.steps(pane, lines(0.25), 20.0), 1);
+        assert_eq!(wheel.steps(other, lines(-1.0), 40.0), -3);
+    }
+}
