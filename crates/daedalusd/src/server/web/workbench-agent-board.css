@@ -1,6 +1,6 @@
 
-.plan-board:not(:empty) { display: grid; gap: var(--space-2); margin-block-end: var(--space-4); }
-.plan-board > button { justify-self: start; }
+.plan-board:not(:empty) { display: grid; gap: var(--space-1); }
+.plan-board > button { justify-self: stretch; }
 .plan-overview {
   min-width: 0; padding: var(--space-3);
   border: 1px solid var(--line); border-radius: var(--radius);
@@ -23,9 +23,10 @@
 .plan-task-details :is(ol, ul) { padding-inline-start: var(--space-6); }
 .plan-task-details li + li { margin-block-start: var(--space-1); }
 .plan-cli code, .plan-task-details code { font-family: var(--mono); font-size: .85em; }
-#board-operation-fields label.checkbox { display: flex; }
+#board-operation-fields label.checkbox { display: flex; min-block-size: var(--button-height); }
+#board-operation-fields fieldset label.checkbox + label.checkbox { margin-block-start: var(--space-1); }
 @media (pointer: coarse) {
-  #board-operation-fields label.checkbox { min-height: var(--control-touch-height); }
+  #board-operation-fields label.checkbox { min-block-size: var(--control-touch-height); }
 }
 #terminals-view:not([hidden]) { display: contents; }
 body:has(#agent-board:not([hidden])) {
@@ -212,8 +213,6 @@ body:has(#agent-board:not([hidden])) > .layout > main {
 #board-attention-list article > :is(h3, p) { grid-column: 1; }
 #board-attention-list article > button { grid-column: 2; grid-row: 1 / span 2; }
 #board-attention-list article > p { font-size: 12px; }
-#agent-board .plan-board:not(:empty) { gap: 4px; margin-block-end: 4px; }
-#agent-board .plan-board > button { justify-self: stretch; }
 #agent-board .plan-overview { padding: 8px; background: var(--board-panel); }
 #board-plan:has(.plan-overview[data-expanded]) ~ :is(.board-task-filter, #board-task-list) { display: none; }
 #board-plan[data-overview] ~ :is(.board-task-filter, #board-claim-controls, #board-task-list),

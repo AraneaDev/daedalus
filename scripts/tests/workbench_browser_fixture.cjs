@@ -7550,13 +7550,16 @@ test("Agent Board creates goals and refreshes a stale proposal before approval",
   const create = board.getByRole("region", { name: "New goal", exact: true });
   await create.getByLabel("Goal", { exact: true }).fill("Prepare a verified patch");
   assert.equal(await create.getByLabel("Lead", { exact: true }).inputValue(), "planner");
-  const touch = await page.context().newCDPSession(page);
-  await touch.send("Emulation.setTouchEmulationEnabled", { enabled: true });
   const builder = create.getByRole("checkbox", { name: "builder", exact: true });
   const reviewer = create.getByRole("checkbox", { name: "reviewer", exact: true });
-  const teammate = builder.locator("..");
-  assert((await teammate.boundingBox()).height >= 44);
+  const row = (checkbox) => checkbox.locator("..").boundingBox();
+  const [builderRow, reviewerRow] = await Promise.all([row(builder), row(reviewer)]);
+  assert.deepEqual([builderRow.height, reviewerRow.height, reviewerRow.y - builderRow.y - builderRow.height], [29, 29, 4]);
+  const touch = await page.context().newCDPSession(page);
+  await touch.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  assert.deepEqual([(await row(builder)).height, (await row(reviewer)).height], [44, 44]);
   await touch.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await touch.detach();
   assert(await builder.isChecked());
   assert(await reviewer.isChecked());
   assert.equal(await create.getByRole("checkbox", { name: "planner", exact: true }).count(), 0);
@@ -11496,6 +11499,14 @@ test("Agent Board opens Workspace plans and returns to the task list", async (t)
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   const goal = board.getByRole("button", { name: "New goal", exact: true });
   await goal.waitFor();
+  const assertPlanGap = async () => {
+    const [plansBox, filterBox] = await Promise.all([plans.boundingBox(), filter.boundingBox()]);
+    assert.equal(filterBox.y - plansBox.y - plansBox.height, 4);
+  };
+  await assertPlanGap();
+  await page.setViewportSize({ width: 940, height: 780 });
+  await assertPlanGap();
+  await page.setViewportSize({ width: 320, height: 780 });
   const actions = board.locator("#board-header-actions button:visible");
   const assertHeaderActions = async (targetHeight) => {
     const geometry = await actions.evaluateAll((buttons) => buttons.map((button) => {
