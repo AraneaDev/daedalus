@@ -1491,6 +1491,65 @@ fn footer_overflow_opens_the_custom_list_and_details_actions_restore_terminal_fo
 }
 
 #[test]
+fn settings_keyboard_follows_the_widget_action_when_its_ordinal_changes() {
+    for changed in [false, true] {
+        let mut w = Workbench::new();
+        let ws = workspace("Widget action focus");
+        let id = ws.id;
+        w.app.state.set_workspaces(vec![ws]);
+        w.app
+            .handle_daemon_event(UiEvent::WorkbenchCapability(true));
+        let mut first = widgets(&[true]);
+        first.document.widgets[0]
+            .definition
+            .as_mut()
+            .unwrap()
+            .actions
+            .push(NamedAction {
+                id: "service".into(),
+                label: "Open service terminal".into(),
+                action: WidgetAction::Terminal {
+                    role: PaneRole::Service,
+                },
+            });
+        w.app.state.workbench = Some((id, first.clone()));
+        w.app.open_widget_details(Some(0));
+        w.app.state.settings.set_focus(Control::CustomViewAction(0));
+        w.commands.try_iter().for_each(drop);
+
+        let mut next = first;
+        next.revision += 1;
+        let actions = &mut next.document.widgets[0]
+            .definition
+            .as_mut()
+            .unwrap()
+            .actions;
+        actions.swap(0, 1);
+        if changed {
+            actions[1].action = WidgetAction::Diff;
+        }
+        w.app.workbench_response(
+            id,
+            WorkbenchOperation::Read,
+            Ok(ResponsePayload::Workbench(next)),
+        );
+        w.commands.try_iter().for_each(drop);
+        if changed {
+            assert_eq!(w.app.state.settings.focus, Control::CustomRefresh);
+        } else {
+            w.app.key_pressed(
+                winit::keyboard::KeyCode::Enter.into(),
+                &Key::Named(NamedKey::Enter),
+                None,
+                false,
+            );
+            assert!(matches!(w.command(), UiCommand::Workbench { request, .. }
+                if matches!(request.as_ref(), ClientMessage::InvokeWidgetAction { action, .. } if action == "terminal")));
+        }
+    }
+}
+
+#[test]
 fn settings_accessibility_does_not_retarget_a_reordered_widget_action() {
     let mut w = Workbench::new();
     let ws = workspace("Settings action identity");

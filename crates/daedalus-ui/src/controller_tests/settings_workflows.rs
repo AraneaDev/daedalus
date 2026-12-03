@@ -1390,6 +1390,96 @@ fn widget_details_hold_action_output_until_explicit_refresh() {
 }
 
 #[test]
+fn widget_action_runner_opens_the_terminal_when_promoted() {
+    use daedalus_proto::workbench::{
+        NamedAction, WidgetAction, WidgetActionResult, WidgetDefinition, WidgetDisplay,
+        WidgetElement, WidgetInstance, WorkspaceCommand,
+    };
+
+    for (primary, displayed) in [(true, false), (true, true), (false, true), (false, false)] {
+        let ws = workspace("Widget runner action");
+        let id = ws.id;
+        let mut started = ws.panes[2].clone();
+        started.id = PaneId::new();
+        let started_id = started.id;
+        let mut w = modern_client(ws);
+        let mut snapshot = workbench_snapshot(4);
+        snapshot.document.widgets.push(WidgetInstance {
+            id: "checks".into(),
+            name: "Checks".into(),
+            pinned: true,
+            template: None,
+            definition: Some(WidgetDefinition {
+                actions: vec![NamedAction {
+                    id: "check".into(),
+                    label: "Run checks".into(),
+                    action: WidgetAction::Command {
+                        command: WorkspaceCommand {
+                            argv: vec!["check".into()],
+                            env: vec![],
+                            timeout_seconds: None,
+                        },
+                        run_in_runner: true,
+                    },
+                }],
+                display: WidgetDisplay {
+                    primary_action: primary.then(|| "check".into()),
+                    elements: if displayed {
+                        vec![WidgetElement::Button {
+                            action: "check".into(),
+                        }]
+                    } else {
+                        Vec::new()
+                    },
+                    ..WidgetDisplay::default()
+                },
+                ..WidgetDefinition::default()
+            }),
+        });
+        daemon_workbench_reply(
+            &mut w,
+            id,
+            WorkbenchOperation::Read,
+            Ok(ResponsePayload::Workbench(snapshot)),
+        );
+        w.app.open_widget_details(Some(0));
+        w.commands.try_iter().for_each(drop);
+
+        let (expected_cols, expected_rows) = w.app.launch_pane_size();
+        apply_control(&mut w, Control::CustomViewAction(0));
+        let UiCommand::Workbench {
+            operation, request, ..
+        } = w.command()
+        else {
+            panic!("expected a widget action");
+        };
+        if primary || displayed {
+            assert!(matches!(request.as_ref(), ClientMessage::ActivateWidget {
+                workspace_id, widget, revision: 4, action, cols, rows,
+            } if *workspace_id == id && widget == "checks" && action.as_deref() == displayed.then_some("check")
+                && (*cols, *rows) == (expected_cols, expected_rows)));
+            daemon_workbench_reply(
+                &mut w,
+                id,
+                operation,
+                Ok(ResponsePayload::WidgetAction(
+                    WidgetActionResult::RunnerStarted(started),
+                )),
+            );
+            assert!(!w.app.state.settings.open);
+            assert_eq!(w.app.state.focused_pane_id(), Some(started_id));
+        } else {
+            assert!(
+                matches!(request.as_ref(), ClientMessage::InvokeWidgetAction {
+                workspace_id, widget, action,
+            } if *workspace_id == id && widget == "checks" && action == "check")
+            );
+            assert!(w.app.state.settings.open);
+        }
+    }
+}
+
+#[test]
 fn delayed_widget_action_cannot_close_or_report_into_reopened_settings() {
     use daedalus_proto::workbench::{
         NamedAction, WidgetAction, WidgetActionResult, WidgetDefinition, WidgetInstance,

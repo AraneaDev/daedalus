@@ -7724,6 +7724,64 @@ async function refreshAttentionFixture(page) {
   await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
 }
 
+test("Agent Board restores approval focus only when the inspector still owns it", async (t) => {
+  for (const moveFocus of [false, true]) {
+    const { page, state, calls } = await start(t);
+    setupAttentionFixture(state);
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    state.agentAfterRequest = ({ action }) => action === "agent.approve" ? held : undefined;
+    await page.getByRole("button", { name: "Agent Board", exact: true }).press("Enter");
+    const board = page.getByRole("region", { name: "Agent Board", exact: true });
+    await board.getByRole("button", { name: "Review task", exact: true }).press("Enter");
+    await page.keyboard.press("Tab");
+    const approve = board.getByRole("button", { name: "Approve task", exact: true });
+    const focused = (control) => control.evaluate((node) => node === document.activeElement);
+    assert(await focused(approve));
+    await page.keyboard.press("Enter");
+    await poll(() => calls.some(({ request }) => request.action === "agent.approve"));
+    const activity = board.getByRole("button", { name: "Activity", exact: true });
+    if (moveFocus) {
+      await page.keyboard.press("Shift+Tab");
+      await page.keyboard.press("Shift+Tab");
+      assert(await focused(activity));
+    } else {
+      assert(await focused(approve));
+    }
+    release();
+    await board.getByText("Task approved.", { exact: true }).waitFor();
+    await page.waitForFunction(() => !document.getElementById("agent-board").hasAttribute("aria-busy"));
+    await board.getByRole("region", { name: "Task details", exact: true }).waitFor({ state: "hidden" });
+    const revision = board.getByRole("button", { name: "Review revision", exact: true });
+    assert(await focused(moveFocus ? activity : revision));
+    if (moveFocus) {
+      await page.keyboard.press("Enter");
+      await board.getByRole("region", { name: "Activity", exact: true }).waitFor();
+    }
+  }
+});
+
+test("Agent Board Inbox keeps keyboard focus when the last sender disconnects", async (t) => {
+  const { page, state } = await start(t);
+  const lead = { name: "lead", pane: fixture.pane, online: true };
+  state.board.orchestrator = lead.name;
+  state.board.participants = [lead, { name: "worker", pane: secondPane, online: false }];
+  await page.getByRole("button", { name: "Agent Board", exact: true }).press("Enter");
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Inbox", exact: true }).press("Enter");
+  const compose = board.getByRole("button", { name: "Send a message", exact: true });
+  await compose.waitFor();
+  await compose.focus();
+  const currentInbox = board.getByRole("button", { name: "Open inbox · lead", exact: true });
+  assert.equal(await currentInbox.getAttribute("aria-current"), "true");
+  lead.online = false;
+  await refreshAttentionFixture(page);
+  await compose.waitFor({ state: "hidden" });
+  assert(await currentInbox.evaluate((node) => node === document.activeElement));
+  assert(await board.getByRole("button", { name: "Refresh inbox", exact: true }).isEnabled());
+});
+
 test("Agent Board explains managed claim blockers and keeps standalone work queued", async (t) => {
   const { page, state, calls } = await start(t);
   state.board.participants = [{ name: "worker", pane: fixture.pane, online: true }];
@@ -11310,6 +11368,64 @@ test("Custom widgets scroll to later choices and open the selected editor", asyn
   await settings.getByRole("button", { name: "Edit widget", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "Edit widget", exact: true });
   assert.equal(await editor.getByRole("textbox", { name: "Widget name", exact: true }).inputValue(), names.at(-1));
+});
+
+test("short widget Settings can swipe from the report back to navigation", async (t) => {
+  const name = "Validate config";
+  const { page } = await start(t, userWorkspace, async (page, state) => {
+    const actions = Array.from({ length: 12 }, (_, index) => ({
+      id: "inspect-" + (index + 1), label: "Inspect change " + (index + 1), kind: "diff",
+    }));
+    state.settings.document.widgets = [{
+      id: "validate", name, pinned: true,
+      definition: {
+        sources: [], rules: [],
+        actions: [{ id: "validate", label: name, kind: "diff" }, ...actions],
+        display: { style: "button", primary_action: "validate" },
+      },
+    }];
+    await page.route("**/api/v2/actions/widget.results", (route) => route.fulfill({ json: {
+      cursor: fixture.cursor, result: rpc("WidgetResults", [{ id: "validate", result: {
+        label: "Configuration needs review", level: "error", details: [["Check", "Config paths"]],
+      } }]),
+    } }));
+  }, { hasTouch: true, ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.setViewportSize({ width: 320, height: 262 });
+  await page.getByRole("region", { name: "Pinned widgets" }).getByRole("button", { name: "Details for " + name }).tap();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByText("Other declared actions", { exact: true }).tap();
+  await settings.getByRole("button", { name: "Inspect change 12", exact: true }).waitFor();
+  const preferences = settings.getByRole("button", { name: "Preferences", exact: true });
+  const hitPoint = () => preferences.evaluate((node) => {
+    const bounds = node.getBoundingClientRect();
+    const x = bounds.x + bounds.width / 2;
+    const y = bounds.y + bounds.height / 2;
+    return node.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
+  });
+  assert.equal(await hitPoint(), null);
+  const background = await page.evaluate(() => window.scrollY);
+  const cdp = await page.context().newCDPSession(page);
+  let point;
+  for (let swipe = 0; swipe < 6 && !point; swipe++) {
+    const { x, y, distance } = await settings.evaluate((dialog) => {
+      const body = dialog.querySelector("#settings-content").getBoundingClientRect();
+      const y = Math.round(Math.max(body.top, dialog.querySelector("header").getBoundingClientRect().bottom) + 20);
+      return { x: Math.round(body.left + 40), y, distance: Math.min(96, Math.round(dialog.getBoundingClientRect().bottom - y - 8)) };
+    });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    for (let step = 1; step <= 8; step++) {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y + Math.round(distance * step / 8) }] });
+    }
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    // Let Chromium finish the swipe before measuring the next hit target.
+    await page.waitForTimeout(140);
+    point = await hitPoint();
+  }
+  assert(point, "swiping from the report should reveal Preferences without programmatic scrolling");
+  assert.equal(await page.evaluate(() => window.scrollY), background);
+  await page.touchscreen.tap(point.x, point.y);
+  await settings.getByRole("heading", { name: "Preferences", exact: true }).waitFor();
+  assert.equal(await preferences.getAttribute("aria-current"), "true");
 });
 
 test("widget details scroll to the final declared action", async (t) => {

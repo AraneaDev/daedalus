@@ -128,9 +128,14 @@ impl SettingsDialog {
         } else {
             None
         };
+        let detail_focus = self.widget_action_focus_in(&snapshot);
         self.custom.accept_snapshot(snapshot);
         if let Some(target) = picker_focus {
             self.set_focus(target);
+        } else if let Some(target) = detail_focus.filter(|target| *target != self.focus) {
+            let navigation_focus_visible = self.navigation_focus_visible;
+            self.set_focus(target);
+            self.navigation_focus_visible = navigation_focus_visible;
         } else if matches!(self.focus, CustomMove | CustomMoveLater) && !self.enabled(self.focus) {
             let target = self.custom.selected_index().map_or(CustomNew, SelectWidget);
             self.set_focus(target);

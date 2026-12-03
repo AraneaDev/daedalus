@@ -1222,7 +1222,7 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
   #settings:has(#settings-widgets:not([hidden])) > #settings-content {
     /* Keep room for long readings and their actions when the dialog is short. */
     flex: 1 1 auto; min-block-size: min(20rem, 65dvh);
-    overflow: auto; scrollbar-gutter: stable; overscroll-behavior: contain;
+    overflow: auto; scrollbar-gutter: stable; overscroll-behavior-x: contain;
     scroll-padding-block-start: var(--settings-section-heading-space);
     --settings-section-heading-position: sticky;
   }

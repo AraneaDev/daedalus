@@ -759,7 +759,7 @@ function renderTaskDetails(view) {
           requireBoard(proposalById(view, task.id), "This proposal is no longer pending.");
           return { task: task.id };
         }, (_, selected) => {
-          if (selected) closeTaskDetails(view);
+          if (selected) closeTaskDetails(view, byId("board-detail").contains(document.activeElement));
           return message;
         }), action, icon));
       }
@@ -891,6 +891,7 @@ function renderMembers(view) {
   renderParticipantCards(view, view.state);
   renderRegistrationEntries(view);
   const compose = byId("send-agent-message");
+  const focusedCompose = document.activeElement === compose;
   compose.disabled = !onlineMembers(view).length;
   compose.hidden = compose.disabled;
   const previousInbox = view.inboxSelection;
@@ -909,7 +910,8 @@ function renderMembers(view) {
   renderInboxChooser(view);
   if (view.section === "inbox") {
     if (previousInbox !== view.inboxSelection) void readInbox(view);
-    if ((focusedChoice && document.activeElement === chooser) || (focusedThread && !view.inboxSelection)) {
+    if ((focusedCompose && compose.hidden) || (focusedChoice && document.activeElement === chooser) ||
+        (focusedThread && !view.inboxSelection)) {
       (chooser.querySelector('[aria-current="true"]') ?? boardDestination(view)).focus();
     }
   }

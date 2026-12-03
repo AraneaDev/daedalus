@@ -442,7 +442,15 @@ impl DaedalusApp {
                         self.request_status_update(*id, token, Some(*request));
                     }
                 } else if let Some(id) = self.state.settings.widget_workspace {
-                    self.request_workbench_as(id, operation, *request);
+                    let request = if matches!(operation, WorkbenchOperation::WidgetAction { .. }) {
+                        self.state
+                            .settings
+                            .widget_runner_request(&request, self.launch_pane_size())
+                            .unwrap_or(*request)
+                    } else {
+                        *request
+                    };
+                    self.request_workbench_as(id, operation, request);
                 }
                 self.request_redraw();
                 return;
