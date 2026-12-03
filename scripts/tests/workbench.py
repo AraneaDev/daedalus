@@ -122,10 +122,16 @@ class Accessibility:
                 return window
         return None
 
-    def focused(self, node):
+    def has_state(self, node, state):
         reply = self.call(node, "org.a11y.atspi.Accessible.GetState")
         words = re.findall(r"uint32 (\d+)", reply)
-        return bool(words and int(words[0]) & (1 << 12))  # ATSPI_STATE_FOCUSED
+        return bool(words and int(words[0]) & (1 << state))
+
+    def focused(self, node):
+        return self.has_state(node, 12)  # ATSPI_STATE_FOCUSED
+
+    def checked(self, node):
+        return self.has_state(node, 4)  # ATSPI_STATE_CHECKED
 
     def center(self, node, *, button):
         if button:
@@ -401,6 +407,16 @@ def exercise(binaries, scratch, screen):
             ui.wait_control(project_name_field)
             ui.key("Return")
             ui.wait_control("Review setup")
+            launch = ui.wait_control("Start coding agent")
+            assert ui.a11y.checked(launch)
+            ui.click_control("Start coding agent")
+            until("launch checkbox cleared", lambda: not ui.a11y.checked(launch))
+            ui.wait_focus("Start coding agent")
+            ui.key("space")
+            until(
+                "launch checkbox restored from the keyboard",
+                lambda: ui.a11y.checked(launch),
+            )
             if desktop_captures:
                 capture_setup_review(ui, desktop_captures)
             ui.click_control("Install here")

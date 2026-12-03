@@ -2,6 +2,7 @@ use super::{
     AppState, ChromeLineSpec, Rect, TextRenderer, Theme, rect_to_bounds,
     truncate_right_with_ellipsis,
 };
+use crate::layout::overlays::modal_choice_box;
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::setup_review::{Control, modal_rect, role_label};
 use unicode_width::UnicodeWidthStr;
@@ -69,9 +70,10 @@ impl TextRenderer {
         for i in 0..3 {
             let status = review.status(i);
             let y = 0.165 + i as f32 * 0.135;
+            let (role_width, status_end) = if i == 0 { (0.485, 0.73) } else { (0.60, 1.) };
             line(
                 role_label(i),
-                layout.body_region(0., y, 0.485, 0.056),
+                layout.body_region(0., y, role_width, 0.056),
                 layout.body,
                 14.,
                 theme.text_primary,
@@ -81,7 +83,7 @@ impl TextRenderer {
             let attention = matches!(status, "Missing" | "Needs check" | "Incomplete command");
             line(
                 status,
-                layout.body_region(0.485, y, 0.245, 0.056),
+                layout.body_region(role_width, y, status_end - role_width, 0.056),
                 layout.body,
                 12.,
                 if attention {
@@ -94,14 +96,52 @@ impl TextRenderer {
             );
         }
         let mut actions = Vec::new();
+        let mut checks = Vec::new();
         for &(control, rect) in &layout.controls {
             let Some(visible) = layout.visible_control(control, rect) else {
                 continue;
             };
             let active = review.focus == control;
-            if control == Control::Tool && !review.busy && !review.enabled(control) {
+            if let Control::Launch(index) = control {
+                let square = modal_choice_box(rect, scale);
+                let label = Rect::new(
+                    square.right(),
+                    rect.y,
+                    (rect.right() - square.right()).max(0.),
+                    rect.height,
+                );
+                let color = if review.enabled(control) {
+                    theme.text_primary
+                } else {
+                    theme.text_muted
+                };
                 line(
-                    &format!("Missing tool · {}", review.label(control)),
+                    "Start",
+                    label,
+                    visible,
+                    super::CHROME_FONT_SIZE_LOGICAL,
+                    color,
+                    false,
+                    false,
+                );
+                if review.starts_on_open(index)
+                    && square.y >= visible.y
+                    && square.bottom() <= visible.bottom()
+                    && square.right() <= visible.right()
+                {
+                    checks.push(square);
+                }
+                continue;
+            }
+            if control == Control::Tool && !review.busy && !review.enabled(control) {
+                let tool = review.label(control);
+                let text = if layout.compact {
+                    tool
+                } else {
+                    format!("Missing tool · {tool}")
+                };
+                line(
+                    &text,
                     rect,
                     visible,
                     super::CHROME_FONT_SIZE_LOGICAL,
@@ -128,6 +168,9 @@ impl TextRenderer {
                     format!("{before}│{after}")
                 }
                 Control::Command(i) if review.command(i).is_empty() => "Add command…".into(),
+                Control::Agent if layout.compact => "Agent".into(),
+                Control::Install if layout.compact => "Install".into(),
+                Control::Guide if layout.compact => "Guide".into(),
                 _ => control
                     .footer_caption(layout.compact)
                     .map_or_else(|| review.label(control), str::to_owned),
@@ -140,6 +183,8 @@ impl TextRenderer {
                 theme.text_primary
             };
             let icon = match control {
+                Control::Agent => Some(WorkbenchIcon::Refresh),
+                Control::Tool => Some(WorkbenchIcon::ChevronRight),
                 Control::Back => Some(WorkbenchIcon::ChevronLeft),
                 Control::Check => Some(WorkbenchIcon::Search),
                 Control::Open | Control::Install | Control::Guide | Control::Dependencies => {
@@ -187,6 +232,9 @@ impl TextRenderer {
             false,
             false,
         );
+        for rect in checks {
+            self.modal_icon(WorkbenchIcon::Check, rect, 12. * scale, theme.bg_pane);
+        }
         for (text, rect, icon, color, unit) in actions {
             self.modal_icon_button(&text, rect, icon, unit, color);
         }
@@ -234,7 +282,30 @@ mod tests {
             320.,
             420.,
         );
+        assert!(
+            renderer
+                .modal_items
+                .iter()
+                .any(|item| item.buffer.lines[0].text() == "Development server")
+        );
+        assert_eq!(
+            renderer
+                .modal_items
+                .iter()
+                .filter(|item| item.buffer.lines[0].text() == "Start")
+                .count(),
+            3
+        );
+        assert_eq!(
+            renderer
+                .modal_glyphs
+                .iter()
+                .filter(|glyph| glyph.id == WorkbenchIcon::Check as u16)
+                .count(),
+            1
+        );
         for (caption, icon) in [
+            ("Agent", WorkbenchIcon::Refresh),
             ("Back", WorkbenchIcon::ChevronLeft),
             ("Cancel", WorkbenchIcon::Close),
             ("Check", WorkbenchIcon::Search),

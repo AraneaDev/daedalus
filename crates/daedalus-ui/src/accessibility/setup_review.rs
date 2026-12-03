@@ -1,5 +1,5 @@
 use super::{SETUP_REVIEW, bounds, editable_field, named};
-use accesskit::{Action, ActionData, ActionRequest, Live, Node, NodeId, Role, TreeId};
+use accesskit::{Action, ActionData, ActionRequest, Live, Node, NodeId, Role, Toggled, TreeId};
 use daedalus_ui::layout::Rect;
 use daedalus_ui::setup_review::{Control, SetupAction, SetupReview, role_label};
 use daedalus_ui::state::{ActiveOverlay, AppState};
@@ -50,13 +50,21 @@ pub(super) fn fields(
                 n.set_description(review.status(i));
                 n
             }
-            _ => {
-                let label = if let Control::Launch(i) = c {
-                    format!("{} · {}", role_label(i), review.label(c))
+            Control::Launch(i) => {
+                let mut n = named(
+                    Role::CheckBox,
+                    format!("Start {}", role_label(i).to_ascii_lowercase()),
+                );
+                n.set_toggled(if review.starts_on_open(i) {
+                    Toggled::True
                 } else {
-                    review.label(c)
-                };
-                let mut n = named(Role::Button, label);
+                    Toggled::False
+                });
+                n.add_action(Action::Click);
+                n
+            }
+            _ => {
+                let mut n = named(Role::Button, review.label(c));
                 n.add_action(Action::Click);
                 n
             }
@@ -229,6 +237,38 @@ mod tests {
         assert!(nodes.iter().any(|(id, n)| *id == field
             && n.label() == Some("Coding agent command")
             && n.supports_action(Action::SetValue)));
+        let launch = id(&state.setup_review, Control::Launch(0));
+        let check_launch = |nodes: &[(NodeId, Node)], toggled| {
+            let node = &nodes
+                .iter()
+                .find(|(node_id, _)| *node_id == launch)
+                .unwrap()
+                .1;
+            assert_eq!(node.role(), Role::CheckBox);
+            assert_eq!(node.label(), Some("Start coding agent"));
+            assert_eq!(node.toggled(), Some(toggled));
+        };
+        check_launch(&nodes, Toggled::True);
+        let toggle_launch = ActionRequest {
+            target_tree: TreeId::ROOT,
+            target_node: launch,
+            action: Action::Click,
+            data: None,
+        };
+        assert_eq!(
+            setup_action(&mut state, &toggle_launch, None),
+            Some(SetupAction::None)
+        );
+        let mut dialog = named(Role::Dialog, "Review setup");
+        nodes.clear();
+        fields(
+            &state.setup_review,
+            &mut dialog,
+            &mut nodes,
+            Rect::new(0., 0., 640., 500.),
+            1.,
+        );
+        check_launch(&nodes, Toggled::False);
         let install = ActionRequest {
             target_tree: TreeId::ROOT,
             target_node: id(&state.setup_review, Control::Install),

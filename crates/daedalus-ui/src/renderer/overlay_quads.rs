@@ -167,6 +167,26 @@ impl OverlayQuads<'_> {
             if control == Control::Tool && !review.busy && !review.enabled(control) {
                 continue;
             }
+            if let Control::Launch(index) = control {
+                let square = modal_choice_box(rect, layout.body_unit);
+                if let Some(square) = square.intersection(visible) {
+                    let accent = if review.enabled(control) {
+                        theme.border_focused
+                    } else {
+                        theme.text_muted
+                    };
+                    let (fill, edge) = if review.starts_on_open(index) {
+                        (accent, accent)
+                    } else {
+                        (theme.bg_pane, theme.border_unfocused)
+                    };
+                    push_control(quads, square, fill, edge, border_w, 3. * layout.body_unit);
+                }
+                if review.focus == control && rect.bottom() <= layout.body.bottom() {
+                    push_focus_underline(quads, visible, layout.unit, theme.text_muted);
+                }
+                continue;
+            }
             let primary = control == Control::Open && review.enabled(control);
             let fill = if primary {
                 selection_background(theme)

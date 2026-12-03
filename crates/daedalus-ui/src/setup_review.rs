@@ -165,10 +165,14 @@ impl SetupReview {
         self.inspection.as_ref()?.dependency_install.as_ref()
     }
 
+    pub fn starts_on_open(&self, index: usize) -> bool {
+        self.launch[index]
+    }
+
     pub fn label(&self, c: Control) -> String {
         match c {
             Control::Command(i) => self.command(i).into(),
-            Control::Launch(i) => if self.launch[i] {
+            Control::Launch(i) => if self.starts_on_open(i) {
                 "Start on open"
             } else {
                 "On demand"
@@ -279,7 +283,7 @@ impl SetupReview {
                         .iter()
                         .find(|(_, a, start)| *start && !self.available(&a[0]))
                     {
-                        self.feedback = format!("Check {} or set {} to On demand.", argv[0], role);
+                        self.feedback = format!("Check {} or clear Start for {}.", argv[0], role);
                     } else {
                         return SetupAction::Open;
                     }

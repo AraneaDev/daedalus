@@ -1846,27 +1846,48 @@ pub(crate) mod tests {
         state
             .setup_review
             .set_focus(crate::setup_review::Control::Command(1));
+        use crate::layout::overlays::modal_choice_box;
+        use crate::setup_review::Control as ReviewControl;
+        let review = &state.setup_review;
+        let form = review.layout(crate::setup_review::modal_rect(w, h, 1.), 1.);
         assert_focus(
             &state,
-            state
-                .setup_review
-                .layout(crate::setup_review::modal_rect(w, h, 1.), 1.)
-                .controls
-                .into_iter()
-                .filter(|(c, _)| {
-                    *c != crate::setup_review::Control::Tool || state.setup_review.enabled(*c)
+            form.controls
+                .iter()
+                .copied()
+                .filter(|(control, _)| {
+                    !matches!(control, ReviewControl::Launch(_))
+                        && (*control != ReviewControl::Tool || review.enabled(*control))
                 })
-                .map(|(c, r)| (c == state.setup_review.focus, r, theme.border_unfocused))
+                .map(|(control, rect)| (control == review.focus, rect, theme.border_unfocused))
                 .collect(),
         );
-        let (_, open) = state
-            .setup_review
-            .layout(crate::setup_review::modal_rect(w, h, 1.), 1.)
+        let (_, open) = form
             .controls
-            .into_iter()
-            .find(|(control, _)| *control == crate::setup_review::Control::Open)
+            .iter()
+            .copied()
+            .find(|(control, _)| *control == ReviewControl::Open)
             .unwrap();
         let (quads, base) = collect_quads(&state, &layout, &theme, w, h, 1., (8., 19.));
+        let overlay = &quads[base as usize..];
+        for &(control, rect) in &form.controls {
+            let ReviewControl::Launch(index) = control else {
+                continue;
+            };
+            let edge = if !review.starts_on_open(index) {
+                theme.border_unfocused
+            } else if review.enabled(control) {
+                theme.border_focused
+            } else {
+                theme.text_muted
+            };
+            assert_control_frame(overlay, modal_choice_box(rect, form.body_unit), edge);
+            assert!(
+                !overlay
+                    .iter()
+                    .any(|quad| quad.rect == [rect.x, rect.y, rect.width, rect.height])
+            );
+        }
         assert!(
             quads[base as usize..]
                 .iter()
