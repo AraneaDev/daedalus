@@ -10594,6 +10594,16 @@ test("a pending Widget action blocks duplicate activation and leaves Agent Board
   const held = new Promise((resolve) => { release = resolve; });
   t.after(release);
   const { page, calls } = await start(t, userWorkspace, async (page, state) => {
+    await page.addInitScript(() => {
+      const observe = ResizeObserver.prototype.observe;
+      ResizeObserver.prototype.observe = function (target, options) {
+        if (target.id === "workbench-footer") {
+          window.resumeFooterObservation = () => observe.call(this, target, options);
+          return;
+        }
+        observe.call(this, target, options);
+      };
+    });
     state.settings.document.widgets = [
       { id: "worktree", name: "Worktree", action: "diff", label: "View diff" },
       { id: "checks", name: "Checks", action: "test", label: "Run tests" },
@@ -10624,6 +10634,7 @@ test("a pending Widget action blocks duplicate activation and leaves Agent Board
   const pendingBounds = await progress.boundingBox();
   const footerBounds = await page.locator("#workbench-footer").boundingBox();
   assert(pendingBounds.y + pendingBounds.height <= footerBounds.y, "progress should clear the widget footer");
+  await page.evaluate(() => window.resumeFooterObservation());
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   if (capture) await page.screenshot({ path: join(capture, "browser-widget-action-pending.png") });
   await page.evaluate(() => announce("A remote workspace action returned a long error message. ".repeat(5), true));

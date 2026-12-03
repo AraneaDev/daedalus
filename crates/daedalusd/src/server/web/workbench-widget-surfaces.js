@@ -35,9 +35,7 @@ export function createWidgetSurfaces({
   const observer = new ResizeObserver(layoutPinnedWidgets);
   observer.observe(pinned);
   const notices = byId("workbench-notices");
-  new ResizeObserver(() => {
-    notices.style.setProperty("--workbench-footer-height", footer.offsetHeight + "px");
-  }).observe(footer);
+  new ResizeObserver(syncFooterHeight).observe(footer);
   touchControls.addEventListener("change", layoutPinnedWidgets);
   forcedColors.addEventListener("change", layoutPinnedWidgets);
   document.addEventListener("workbench:workspace", syncWidgetActionProgress);
@@ -76,6 +74,10 @@ export function createWidgetSurfaces({
     settingsResultBody.replaceChildren();
   }
 
+  function syncFooterHeight() {
+    notices.style.setProperty("--workbench-footer-height", footer.offsetHeight + "px");
+  }
+
   function syncWidgetActionProgress() {
     if (settingsOutputOwner && !settingsOutputOwner()) clearSettingsActionOutput();
     const active = pendingActions.get(workspaceId);
@@ -86,7 +88,9 @@ export function createWidgetSurfaces({
     ]) {
       const notice = byId(id);
       const message = visible ? progressMessage : "";
-      if (notice.textContent !== message) notice.textContent = message;
+      if (notice.textContent === message) continue;
+      if (visible && !active.view) syncFooterHeight();
+      notice.textContent = message;
     }
     for (const control of document.querySelectorAll("button[data-widget-action-workspace]")) showActionPending(control);
   }
