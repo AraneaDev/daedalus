@@ -1015,7 +1015,7 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
 @media (max-width: 780px), (pointer: coarse) {
   :is(#terminal-menu .button-list, #pane-form .dialog-actions, #terminal-input-form) button,
   #pane-form summary { min-height: 44px; }
-  #pane-preset option { min-height: 44px; align-content: center; }
+  #pane-preset option { min-height: 44px; align-content: center; white-space: normal; overflow-wrap: anywhere; }
 }
 .workspace-composer {
   display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; font-size: 13px;
@@ -1068,8 +1068,11 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
   gap: var(--space-1); min-width: 0;
 }
 .recent-project::before { margin-inline-end: 0; }
+.recent-project-saved { --button-icon: url("/workbench-icons/save.svg"); }
 .recent-project > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .recent-project-path { direction: rtl; text-align: left; }
+.recent-project-duplicate { grid-template-columns: 12px minmax(0, 3fr) minmax(0, 5fr) max-content; }
+.recent-project-duplicate .recent-project-path { direction: ltr; text-align: start; }
 .recent-project-path, .recent-project-age { color: var(--muted); }
 .worktree-fields { grid-template-rows: auto auto minmax(76px, 1fr); align-content: normal; }
 #worktree-form .worktree-branch-intent {

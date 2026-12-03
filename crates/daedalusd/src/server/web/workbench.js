@@ -276,6 +276,11 @@ function workspacePathSuffixes(path) {
     .map(({ index }) => path.slice(index + 1)).filter(Boolean);
 }
 
+function distinctWorkspacePath(path, otherPaths) {
+  const otherSuffixes = new Set(otherPaths.flatMap((other) => [other, ...workspacePathSuffixes(other)]));
+  return workspacePathSuffixes(path).find((candidate) => !otherSuffixes.has(candidate)) ?? path;
+}
+
 function workspaceGroups(entries) {
   const repositories = new Map();
   for (const workspace of entries) {
@@ -351,9 +356,8 @@ function workspaceLocation(workspace, workspaces) {
   const shortId = "#" + prefix;
   if (others.some(({ root_dir }) => root_dir === workspace.root_dir)) return shortId;
 
-  const otherSuffixes = new Set(others.flatMap(({ root_dir }) => [root_dir, ...workspacePathSuffixes(root_dir ?? "")]));
   const root = workspace.root_dir ?? "";
-  const suffix = workspacePathSuffixes(root).find((candidate) => !otherSuffixes.has(candidate)) ?? root;
+  const suffix = distinctWorkspacePath(root, others.map(({ root_dir }) => root_dir ?? ""));
   if (!suffix) return shortId;
   return [...suffix].length > 24 ? shortId + " · " + suffix : suffix;
 }

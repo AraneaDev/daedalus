@@ -190,15 +190,37 @@ impl WorkspaceForm {
         "New workspace"
     }
 
-    /// One recent row: name, folder (shortened from the left to fit) and when it was last used.
+    /// One recent row with a project name, folder, and time last used.
     pub(crate) fn recent_label(&self, index: usize, columns: usize, now: u64) -> String {
         use crate::renderer::text::{truncate_left_with_ellipsis, truncate_right_with_ellipsis};
         use unicode_width::UnicodeWidthStr;
         let Some(project) = self.recent.get(index) else {
             return String::new();
         };
-        let prefix = format!("{}   ", project.name);
         let suffix = format!("   {}", relative_time(project.last_used, now));
+        let other_folders = self
+            .recent
+            .iter()
+            .filter(|other| other.name == project.name && other.root_dir != project.root_dir)
+            .map(|other| other.root_dir.as_path());
+        if other_folders.clone().next().is_some() {
+            use crate::sidebar_content::path_suffixes;
+            let folder = path_suffixes(&project.root_dir)
+                .find(|candidate| {
+                    !other_folders.clone().any(|other| {
+                        other == *candidate || path_suffixes(other).any(|path| path == *candidate)
+                    })
+                })
+                .unwrap_or(&project.root_dir);
+            let available = columns.saturating_sub(3 + suffix.width());
+            let name = truncate_right_with_ellipsis(&project.name, available / 2);
+            let folder = truncate_right_with_ellipsis(
+                &folder.to_string_lossy(),
+                available.saturating_sub(name.width()),
+            );
+            return truncate_right_with_ellipsis(&format!("{name}   {folder}{suffix}"), columns);
+        }
+        let prefix = format!("{}   ", project.name);
         let folder = project.root_dir.to_string_lossy();
         let available = columns.saturating_sub(prefix.width() + suffix.width());
         let folder = truncate_left_with_ellipsis(&folder, available);
@@ -787,6 +809,31 @@ mod tests {
                 .iter()
                 .all(|(_, r)| r.bottom() <= small.bottom() + 0.01)
         );
+    }
+
+    #[test]
+    fn equally_recent_projects_with_the_same_name_keep_distinct_folders() {
+        let mut form = WorkspaceForm::default();
+        form.begin(Path::new(""));
+        form.set_recent(
+            ["team-a", "team-b"]
+                .map(|team| RecentProject {
+                    name: "API".into(),
+                    root_dir: PathBuf::from(format!(
+                        "/srv/{team}/projects/daedalus-suite/services/api"
+                    )),
+                    last_used: 1_000,
+                    has_setup: true,
+                })
+                .into(),
+        );
+        let labels = [
+            form.recent_label(0, 29, 1_000),
+            form.recent_label(1, 29, 1_000),
+        ];
+        assert!(labels[0].starts_with("API   team-a"));
+        assert!(labels[1].starts_with("API   team-b"));
+        assert!(labels.iter().all(|label| label.ends_with("   just now")));
     }
 
     #[test]

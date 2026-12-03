@@ -18,6 +18,7 @@ Use **Search commands** or **Ctrl/Cmd+K** to find actions.
 
 In **Workspace settings**, use **Workspace** for the name and terminal layout, **Launch presets**
 for saved commands, and **Pane widgets** or **Custom widgets** to configure workbench controls.
+Press **Ctrl/Cmd+S** to save changes in Workspace, Launch presets, or Pane widgets.
 **Preferences** sets the theme, terminal font size, default agent, and which sections of the
 workspace rail open by default in this browser.
 

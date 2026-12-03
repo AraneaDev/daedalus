@@ -70,22 +70,25 @@ function recentProjectAge(lastUsed, now) {
   return count(86400, "day");
 }
 
-function recentProjectRow(project, now) {
+function recentProjectRow(project, now, otherPaths) {
   const { name, root_dir: root, last_used: lastUsed, has_setup: saved } = project;
   const label = name + (saved ? " · Open saved setup" : "");
   const age = recentProjectAge(lastUsed, now);
   const node = button("", (event) => openRecentProject(project, event.currentTarget));
   node.className = "recent-project";
+  const duplicate = otherPaths.length > 0;
+  node.classList.toggle("recent-project-duplicate", duplicate);
+  node.classList.toggle("recent-project-saved", saved);
   node.title = root;
   node.dataset.focusKey = root;
   node.setAttribute("aria-label", label);
   node.setAttribute("aria-description", age ? root + " · " + age : root);
 
-  const nameText = element("span", label);
+  const nameText = element("span", duplicate ? name : label);
   nameText.className = "recent-project-name";
   const path = element("span");
   path.className = "recent-project-path";
-  const isolatedPath = element("bdi", root);
+  const isolatedPath = element("bdi", duplicate ? distinctWorkspacePath(root, otherPaths) : root);
   path.append(isolatedPath);
   const time = element("span", age);
   time.className = "recent-project-age";
@@ -127,7 +130,11 @@ async function listRecentProjects() {
     if (!isCurrent()) return;
     const now = Math.floor(Date.now() / 1000);
     const signature = JSON.stringify(projects.map((project) => [project, recentProjectAge(project.last_used, now)]));
-    stableList(list, signature, () => projects.map((project) => recentProjectRow(project, now)), "button", byId("new-directory"));
+    stableList(list, signature, () => projects.map((project) => {
+      const otherPaths = projects.filter(({ name, root_dir: root }) => name === project.name && root !== project.root_dir)
+        .map(({ root_dir: root }) => root);
+      return recentProjectRow(project, now, otherPaths);
+    }), "button", byId("new-directory"));
     status.textContent = "";
     recent.hidden = projects.length === 0;
   } catch {

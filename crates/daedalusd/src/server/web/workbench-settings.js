@@ -269,9 +269,17 @@ function openWidgetSettings(widgetId, origin) {
 }
 
 on("settings", "keydown", (event) => {
+  if (!browserSettings.view || !isCurrentSettingsView(browserSettings.view)) return;
+  if (event.isComposing || event.keyCode === 229) return;
+  if (event.ctrlKey !== event.metaKey && !event.altKey && !event.shiftKey &&
+      event.key.toLowerCase() === "s" && !settingsActions.hidden) {
+    event.preventDefault();
+    const save = byId("settings-save");
+    if (!event.repeat && !save.disabled && !event.currentTarget.dataset.busy) save.form.requestSubmit(save);
+    return;
+  }
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
       !event.target.matches("button, summary")) return;
-  if (!browserSettings.view || !isCurrentSettingsView(browserSettings.view)) return;
   const boundary = event.key === "Home" || event.key === "End";
   for (const area of [byId("settings-content"), event.currentTarget]) {
     if (getComputedStyle(area).overflowY !== "auto" || !scrollViewportWithKey(area, event.key)) continue;
@@ -974,12 +982,14 @@ async function refreshSettingsWidgetResult(widgetId) {
 
 function widgetOperation(action, fields, trigger, message) {
   const restoreFocus = document.activeElement === trigger;
+  const canSelectCopy = action === "widget.duplicate" ? captureWidgetSettingsNavigation(fields.widget_id) : null;
   void inDialog("settings", "settings-status", trigger, async () => {
     const workspace = currentSettingsWorkspace();
     const result = await execute(action, { workspace_id: workspace, revision: browserSettings.baseline.revision, ...fields });
+    const selectCopy = canSelectCopy?.();
     const committed = adoptSettingsReply(result, workspace, "Workspace settings changed. Load the current widgets before trying again.");
     if (!committed) return;
-    if (action === "widget.duplicate") browserSettings.widgetSelection = fields.new_id;
+    if (selectCopy) browserSettings.widgetSelection = fields.new_id;
     renderWidgetSettings();
     if (restoreFocus && !trigger.isConnected && document.activeElement === document.body &&
         byId("settings").open && browserSettings.section === "widgets") {
