@@ -392,35 +392,91 @@ impl ActionPaletteState {
     }
 }
 
-/// State of the interactive Agent preset picker modal (`Ctrl+Shift+P`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentPickerChoice {
+    Preset(AgentPreset),
+    Custom,
+    Saved(Assignment),
+}
+
+impl AgentPickerChoice {
+    pub fn label(&self) -> String {
+        match self {
+            Self::Preset(preset) => preset.label().into(),
+            Self::Custom => "Custom command".into(),
+            Self::Saved(assignment) => format!("{} · Saved", assignment.name),
+        }
+    }
+}
+
+/// State of the interactive Agent picker modal (`Ctrl+Shift+P`).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PickerState {
     pub open: bool,
     pub selected_index: usize,
     pub target: Option<(daedalus_proto::WorkspaceId, Option<daedalus_proto::PaneId>)>,
     session: u64,
+    choices: Vec<AgentPickerChoice>,
+}
+
+impl Default for PickerState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            selected_index: 0,
+            target: None,
+            session: 0,
+            choices: AgentPreset::ALL
+                .into_iter()
+                .map(AgentPickerChoice::Preset)
+                .collect(),
+        }
+    }
 }
 
 impl PickerState {
     pub fn choice_count(&self) -> usize {
-        AgentPreset::ALL.len() + usize::from(self.target.is_some())
+        self.choices.len()
+    }
+
+    pub fn choices(&self) -> &[AgentPickerChoice] {
+        &self.choices
     }
 
     pub fn is_custom_choice(&self, index: usize) -> bool {
-        index == AgentPreset::ALL.len() && index < self.choice_count()
+        matches!(self.choices.get(index), Some(AgentPickerChoice::Custom))
     }
 
-    pub fn option_label(&self, index: usize) -> &'static str {
-        AgentPreset::ALL
+    pub fn option_label(&self, index: usize) -> String {
+        self.choices
             .get(index)
-            .map_or("Custom command", |preset| preset.label())
+            .map(AgentPickerChoice::label)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn set_target(&mut self, target: Option<(WorkspaceId, Option<PaneId>)>) {
+        self.target = target;
+        self.choices.truncate(AgentPreset::ALL.len());
+        if target.is_some() {
+            self.choices.push(AgentPickerChoice::Custom);
+        }
+    }
+
+    pub fn set_saved_agents(&mut self, assignments: Vec<Assignment>) {
+        self.set_target(self.target);
+        if self.target.is_some() {
+            self.choices
+                .extend(assignments.into_iter().map(AgentPickerChoice::Saved));
+        }
     }
 
     pub fn toggle(&mut self) {
-        self.open = !self.open;
         if self.open {
-            self.session = self.session.wrapping_add(1);
+            self.close();
+            return;
         }
+        self.open = true;
+        self.session = self.session.wrapping_add(1);
         if self.selected_index >= self.choice_count() {
             self.selected_index = 0;
         }
@@ -441,7 +497,8 @@ impl PickerState {
 
     pub fn close(&mut self) {
         self.open = false;
-        self.target = None;
+        self.set_target(None);
+        self.selected_index = self.selected_index.min(self.choice_count() - 1);
     }
 
     pub fn move_up(&mut self) {

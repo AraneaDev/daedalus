@@ -51,6 +51,7 @@ Choose **Custom command** to run a different executable on the daemon host. Ente
 per line.
 **Advanced launch options** lets you set a shell override and environment variables for a new Agent.
 These commands are for the current launch. Use Workspace Settings to save a reusable preset.
+Agent presets saved for the workspace also appear in **Add agent**.
 On desktop, `Enter` in the picker adds an agent and `Shift+Enter` replaces the selected Agent
 pane. On either client, **Terminal actions** offers **Replace agent** for the selected Agent.
 Docker and Compose are needed only for container workflows.

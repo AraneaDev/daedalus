@@ -1258,6 +1258,126 @@ fn custom_replacement_can_retry_only_while_the_reviewed_agent_is_current() {
 }
 
 #[test]
+fn agent_picker_adds_or_replaces_only_the_reviewed_saved_agent() {
+    use accesskit::{Action, ActionRequest, TreeId};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Saved Agent picker");
+    let other = workspace("Other workspace");
+    let other_id = other.id;
+    let workspace_id = ws.id;
+    let pane = ws.panes[0].id;
+    let mut saved = Assignment {
+        id: "agent-review".into(),
+        name: "Code reviewer".into(),
+        role: PaneRole::Agent,
+        argv: vec!["local-agent".into(), "with spaces".into()],
+    };
+    w.app.project_setups.set_daemon_backed(true);
+    w.app
+        .project_setups
+        .workspace_changed(workspace_id, vec![runner(), saved.clone()]);
+    w.app.state.set_workspaces(vec![ws, other]);
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Agent, pane);
+
+    let select_saved = |workbench: &mut Workbench| {
+        workbench.app.handle_ui_action(UiAction::ToggleAgentPicker);
+        let picker = &mut workbench.app.state.picker;
+        let names: Vec<_> = (0..picker.choice_count())
+            .map(|index| (index, picker.option_label(index)))
+            .collect();
+        assert!(
+            !names
+                .iter()
+                .any(|(_, label)| label.contains("Project checks"))
+        );
+        picker.selected_index = names
+            .iter()
+            .find(|(_, label)| label == &"Code reviewer · Saved")
+            .expect("Add agent displays the saved Agent assignment")
+            .0;
+    };
+    select_saved(&mut w);
+    saved.argv[1] = "changed arguments".into();
+    w.app
+        .project_setups
+        .workspace_changed(workspace_id, vec![runner(), saved.clone()]);
+    w.app.handle_ui_action(UiAction::PickerAdd);
+    assert!(w.idle(), "the original picker choice no longer matches");
+
+    select_saved(&mut w);
+    w.app.handle_ui_action(UiAction::PickerAdd);
+    assert!(matches!(w.command(), UiCommand::LaunchAssignment {
+        workspace_id: workspace, assignment, launch: AssignmentLaunch::ReviewedAssignment, ..
+    } if workspace == workspace_id && assignment == saved));
+    select_saved(&mut w);
+    w.app.handle_ui_action(UiAction::PickerConfirm);
+    assert!(matches!(w.command(), UiCommand::ReplaceSavedAgent {
+        workspace_id: workspace, old_pane_id: Some(old_pane), assignment, ..
+    } if workspace == workspace_id && old_pane == pane && assignment == saved));
+    select_saved(&mut w);
+    w.app.state.picker.selected_index = 0;
+    let compact = ViewportMetrics {
+        size: (420, 168).into(),
+        ..metrics(420, 1)
+    };
+    let mut controls = crate::accessibility::TerminalControls::default();
+    let picker_tree =
+        crate::accessibility::workbench_tree(&w.app.state, 420., 168., 1., &mut controls);
+    let (row, node) = picker_tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Code reviewer · Saved"))
+        .unwrap();
+    assert!(
+        node.bounds().is_none(),
+        "a saved agent can start below the fold"
+    );
+    let request = |action| ActionRequest {
+        action,
+        target_tree: TreeId::ROOT,
+        target_node: *row,
+        data: None,
+    };
+    assert_eq!(
+        controls.choice_action(&mut w.app.state, &request(Action::Focus)),
+        Some(UiAction::Ignore)
+    );
+    let picker_tree =
+        crate::accessibility::workbench_tree(&w.app.state, 420., 168., 1., &mut controls);
+    let bounds = picker_tree
+        .nodes
+        .iter()
+        .find(|(id, _)| id == row)
+        .unwrap()
+        .1
+        .bounds()
+        .unwrap();
+    assert_eq!(picker_tree.focus, *row);
+    assert_eq!(
+        controls.choice_action(&mut w.app.state, &request(Action::Click)),
+        Some(UiAction::PickerAdd)
+    );
+    let target = Rect::new(
+        bounds.x0 as f32,
+        bounds.y0 as f32,
+        bounds.width() as f32,
+        bounds.height() as f32,
+    );
+    click(&mut w.app, compact, target);
+    assert!(matches!(w.command(), UiCommand::LaunchAssignment {
+        workspace_id: workspace, assignment, launch: AssignmentLaunch::ReviewedAssignment, ..
+    } if workspace == workspace_id && assignment == saved));
+
+    select_saved(&mut w);
+    w.app.state.select_workspace(other_id);
+    w.app.handle_ui_action(UiAction::PickerAdd);
+    assert!(w.idle());
+}
+
+#[test]
 fn terminal_actions_replace_the_selected_agent_with_a_pointer() {
     let mut w = Workbench::new();
     let mut ws = workspace("Replace agent");

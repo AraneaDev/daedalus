@@ -420,7 +420,7 @@ impl TextRenderer {
             } else {
                 (
                     idx == state.picker.selected_index,
-                    state.picker.option_label(idx).to_owned(),
+                    state.picker.option_label(idx),
                 )
             };
             let session_action = sessions.and_then(|rows| rows.get(idx));

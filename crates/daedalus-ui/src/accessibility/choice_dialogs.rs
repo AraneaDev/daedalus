@@ -7,7 +7,9 @@ use daedalus_ui::input::{UiAction, filter_modal_text};
 use daedalus_ui::layout::overlays::{
     action_palette_layout, choice_picker_layout, picker_item_rect,
 };
-use daedalus_ui::state::{ActiveOverlay, AgentPreset, AppState, GlobalCommand, SessionAction};
+use daedalus_ui::state::{
+    ActiveOverlay, AgentPickerChoice, AppState, GlobalCommand, SessionAction,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scope {
@@ -33,8 +35,7 @@ impl Scope {
 }
 
 enum Choice {
-    Preset(AgentPreset),
-    CustomAgent,
+    Agent(AgentPickerChoice),
     Action(CustomAction),
     Session(SessionAction),
     Global(GlobalCommand),
@@ -96,14 +97,13 @@ impl ChoiceControls {
             self.list = Some(next_control_group(serial));
             if is_picker {
                 self.rows.extend(
-                    AgentPreset::ALL
-                        .into_iter()
-                        .map(|preset| (next_control_group(serial), Choice::Preset(preset))),
+                    state
+                        .picker
+                        .choices()
+                        .iter()
+                        .cloned()
+                        .map(|choice| (next_control_group(serial), Choice::Agent(choice))),
                 );
-                if state.picker.is_custom_choice(AgentPreset::ALL.len()) {
-                    self.rows
-                        .push((next_control_group(serial), Choice::CustomAgent));
-                }
             } else if global {
                 self.rows.extend(
                     commands
@@ -190,7 +190,7 @@ impl ChoiceControls {
         );
         for (index, (node_id, choice)) in self.rows.iter().enumerate() {
             let label = match choice {
-                Choice::Preset(_) | Choice::CustomAgent => state.picker.option_label(index).into(),
+                Choice::Agent(choice) => choice.label(),
                 Choice::Action(action) => action.label.clone(),
                 Choice::Session(action) => action.label(),
                 Choice::Global(command) => command.label().into(),
@@ -278,11 +278,7 @@ impl ChoiceControls {
             .enumerate()
             .find(|(_, (node_id, _))| *node_id == request.target_node)?;
         let confirm = match choice {
-            Choice::Preset(preset) if AgentPreset::ALL.get(index) == Some(preset) => {
-                state.picker.selected_index = index;
-                UiAction::PickerAdd
-            }
-            Choice::CustomAgent if state.picker.is_custom_choice(index) => {
+            Choice::Agent(choice) if state.picker.choices().get(index) == Some(choice) => {
                 state.picker.selected_index = index;
                 UiAction::PickerAdd
             }

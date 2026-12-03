@@ -3,8 +3,8 @@ use daedalus_proto::{Assignment, FailureTrace, PaneId, PaneRole, PaneStatus, Wor
 use daedalus_ui::bridge::{AssignmentLaunch, UiCommand};
 use daedalus_ui::input::UiAction;
 use daedalus_ui::state::{
-    AgentPreset, AgentReplacement, ConnectionState, SessionAction, WorkspaceLaunchAction,
-    WorktreeControl,
+    AgentPickerChoice, AgentPreset, AgentReplacement, ConnectionState, SessionAction,
+    WorkspaceLaunchAction, WorktreeControl,
 };
 
 pub(super) struct RunnerFailureReview {
@@ -29,6 +29,12 @@ impl DaedalusApp {
             .and_then(|p| p.agent_preset)
             .unwrap_or(self.config.default_agent);
         self.state.open_picker_with(current);
+        if let Some(workspace) = self.state.active_workspace_id {
+            match self.saved_agent_assignments(workspace) {
+                Ok(assignments) => self.state.picker.set_saved_agents(assignments),
+                Err(error) => self.show_toast(error, true),
+            }
+        }
         self.request_redraw();
     }
 
@@ -112,20 +118,31 @@ impl DaedalusApp {
             self.show_toast("The agent terminal changed. Reopen Terminal actions.", true);
             return;
         }
-        if let AgentReplacement::Saved(assignment) = &replacement {
-            match self.saved_agent_assignments(workspace) {
-                Ok(assignments) if assignments.contains(assignment) => {}
-                Ok(_) => {
-                    self.show_toast("The saved agent changed. Reopen Terminal actions.", true);
-                    return;
-                }
-                Err(error) => {
-                    self.show_toast(error, true);
-                    return;
-                }
-            }
+        if let AgentReplacement::Saved(assignment) = &replacement
+            && !self.review_saved_agent(
+                workspace,
+                assignment,
+                "The saved agent changed. Reopen Terminal actions.",
+            )
+        {
+            return;
         }
         self.replace_agent(workspace, Some(pane), replacement);
+    }
+
+    fn review_saved_agent(
+        &mut self,
+        workspace: WorkspaceId,
+        assignment: &Assignment,
+        stale: &str,
+    ) -> bool {
+        let message = match self.saved_agent_assignments(workspace) {
+            Ok(assignments) if assignments.contains(assignment) => return true,
+            Ok(_) => stale.into(),
+            Err(error) => error,
+        };
+        self.show_toast(message, true);
+        false
     }
 
     pub(super) fn open_worktree_modal(&mut self) {
@@ -300,12 +317,14 @@ impl DaedalusApp {
         self.request_redraw();
     }
 
-    pub(super) fn apply_agent_preset(&mut self, preset: AgentPreset, add: bool) {
-        if !self.state.picker.open {
+    fn confirm_agent_picker(&mut self, add: bool) {
+        let picker = &mut self.state.picker;
+        if !picker.open {
             return;
         }
-        let target = self.state.picker.target;
-        self.state.picker.close();
+        let choice = picker.choices().get(picker.selected_index).cloned();
+        let target = picker.target;
+        picker.close();
         let Some((workspace_id, old_pane_id)) =
             target.filter(|(id, _)| self.state.active_workspace_id == Some(*id))
         else {
@@ -316,38 +335,57 @@ impl DaedalusApp {
             self.show_toast("The agent terminal changed. Open the picker again.", true);
             return;
         }
-        if add {
-            let (cols, rows) = self.agent_pane_size();
-            let navigation = self.state.advance_terminal_navigation();
-            self.send_command(UiCommand::AddAgent {
-                workspace_id,
-                preset,
-                cols,
-                rows,
-                navigation,
-            });
-            self.state.focused_role = PaneRole::Agent;
-            self.request_redraw();
-        } else {
-            self.replace_agent(workspace_id, old_pane_id, AgentReplacement::Preset(preset));
+        match choice {
+            Some(AgentPickerChoice::Preset(preset)) if add => {
+                let (cols, rows) = self.agent_pane_size();
+                let navigation = self.state.advance_terminal_navigation();
+                self.send_command(UiCommand::AddAgent {
+                    workspace_id,
+                    preset,
+                    cols,
+                    rows,
+                    navigation,
+                });
+                self.state.focused_role = PaneRole::Agent;
+            }
+            Some(AgentPickerChoice::Preset(preset)) => {
+                self.replace_agent(workspace_id, old_pane_id, AgentReplacement::Preset(preset));
+            }
+            Some(AgentPickerChoice::Custom) => {
+                let replace = if add { None } else { old_pane_id };
+                self.open_custom_agent(workspace_id, replace, self.state.terminal_navigation());
+            }
+            Some(AgentPickerChoice::Saved(assignment)) => {
+                if !self.review_saved_agent(
+                    workspace_id,
+                    &assignment,
+                    "The saved agent changed. Reopen Add agent.",
+                ) {
+                    return;
+                }
+                if add {
+                    let launch = if self
+                        .project_setups
+                        .is_daemon_assignment(workspace_id, &assignment)
+                    {
+                        AssignmentLaunch::ReviewedAssignment
+                    } else {
+                        AssignmentLaunch::Direct
+                    };
+                    if !self.launch_assignment(workspace_id, assignment, launch) {
+                        self.show_toast("Reconnect to launch the saved agent.", true);
+                    }
+                } else {
+                    self.replace_agent(
+                        workspace_id,
+                        old_pane_id,
+                        AgentReplacement::Saved(assignment),
+                    );
+                }
+            }
+            None => {}
         }
-    }
-
-    fn open_custom_agent_from_picker(&mut self, add: bool) {
-        let target = self.state.picker.target;
-        self.state.picker.close();
-        let Some((workspace, old_pane)) =
-            target.filter(|(id, _)| self.state.active_workspace_id == Some(*id))
-        else {
-            self.show_toast("Open a workspace to launch an agent.", true);
-            return;
-        };
-        if !add && self.state.pane_id_for_role(PaneRole::Agent) != old_pane {
-            self.show_toast("The agent terminal changed. Open the picker again.", true);
-            return;
-        }
-        let replace = if add { None } else { old_pane };
-        self.open_custom_agent(workspace, replace, self.state.terminal_navigation());
+        self.request_redraw();
     }
 
     fn open_custom_agent(
@@ -944,17 +982,7 @@ impl DaedalusApp {
                 self.request_redraw();
             }
             UiAction::PickerConfirm | UiAction::PickerAdd => {
-                let add = action == UiAction::PickerAdd;
-                if self.state.picker.open
-                    && self
-                        .state
-                        .picker
-                        .is_custom_choice(self.state.picker.selected_index)
-                {
-                    self.open_custom_agent_from_picker(add);
-                } else {
-                    self.apply_agent_preset(self.state.picker.selected_preset(), add);
-                }
+                self.confirm_agent_picker(action == UiAction::PickerAdd);
             }
             UiAction::PickerCancel => {
                 self.state.picker.close();

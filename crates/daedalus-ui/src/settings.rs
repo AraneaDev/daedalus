@@ -351,7 +351,7 @@ impl Control {
             Name => "Name".into(),
             Executable => "Executable".into(),
             AgentArguments => "Arguments, one per line".into(),
-            AgentShell => "Shell path on daemon host".into(),
+            AgentShell => "Shell path".into(),
             AgentEnvironment => "Environment, NAME=value per line".into(),
             Argument(i) => format!("Argument {}", i + 1),
             ServiceLabel => "Service label".into(),

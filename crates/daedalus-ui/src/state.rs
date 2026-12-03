@@ -19,9 +19,9 @@ mod widgets;
 
 pub use activity::WorkspaceActivityRow;
 pub use dialogs::{
-    ActionPaletteState, AgentReplacement, CloseTerminalModalState, CloseWorkspaceControl,
-    CloseWorkspaceModalState, GlobalCommand, PickerState, SessionAction, TerminalMenuAction,
-    WorkspaceLaunchAction, WorktreeControl, WorktreeModalState,
+    ActionPaletteState, AgentPickerChoice, AgentReplacement, CloseTerminalModalState,
+    CloseWorkspaceControl, CloseWorkspaceModalState, GlobalCommand, PickerState, SessionAction,
+    TerminalMenuAction, WorkspaceLaunchAction, WorktreeControl, WorktreeModalState,
 };
 pub use pane::PaneViewState;
 pub use search::SearchState;
@@ -492,9 +492,10 @@ impl AppState {
         self.close_modal.close();
         self.action_palette.close();
         self.picker.open_with(preset);
-        self.picker.target = self
-            .active_workspace_id
-            .map(|id| (id, self.pane_id_for_role(PaneRole::Agent)));
+        self.picker.set_target(
+            self.active_workspace_id
+                .map(|id| (id, self.pane_id_for_role(PaneRole::Agent))),
+        );
     }
 
     /// Opens the Git worktree creator modal while ensuring other modals are closed.

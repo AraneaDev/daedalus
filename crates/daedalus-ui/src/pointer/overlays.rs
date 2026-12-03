@@ -8,9 +8,7 @@ use daedalus_ui::layout::overlays::{
     worktree_branch_intents, worktree_button_rects, worktree_input_rect,
 };
 use daedalus_ui::settings::SettingsAction;
-use daedalus_ui::state::{
-    ActiveOverlay, AgentPreset, AppState, ConnectionState, WorktreeModalState,
-};
+use daedalus_ui::state::{ActiveOverlay, AppState, ConnectionState, WorktreeModalState};
 use daedalus_ui::workspace_form::WorkspaceFormAction;
 
 enum OverlayClick {
@@ -20,7 +18,6 @@ enum OverlayClick {
     WorkspaceForm(WorkspaceFormAction),
     Settings(SettingsAction),
     ConfirmAction,
-    ApplyPreset(AgentPreset),
     Action(UiAction),
 }
 
@@ -117,10 +114,7 @@ fn handle_overlay_click(
             OverlayClick::Redraw
         } else if let Some(index) = clicked_item(&layout) {
             state.picker.selected_index = index;
-            AgentPreset::ALL.get(index).copied().map_or(
-                OverlayClick::Action(UiAction::PickerAdd),
-                OverlayClick::ApplyPreset,
-            )
+            OverlayClick::Action(UiAction::PickerAdd)
         } else {
             OverlayClick::Consumed
         }
@@ -273,7 +267,6 @@ impl DaedalusApp {
             Some(OverlayClick::WorkspaceForm(action)) => self.handle_workspace_form(action),
             Some(OverlayClick::Settings(action)) => self.handle_settings_action(action),
             Some(OverlayClick::ConfirmAction) => self.confirm_workspace_action(),
-            Some(OverlayClick::ApplyPreset(preset)) => self.apply_agent_preset(preset, true),
             Some(OverlayClick::Action(action)) => self.handle_ui_action(action),
             None => return false,
         }
@@ -342,8 +335,9 @@ mod tests {
         );
         assert!(matches!(
             handle_overlay_click(&mut state, target, width, height, scale),
-            Some(OverlayClick::ApplyPreset(preset)) if preset == AgentPreset::ALL[3]
+            Some(OverlayClick::Action(UiAction::PickerAdd))
         ));
+        assert_eq!(state.picker.selected_index, 3);
     }
 
     #[test]

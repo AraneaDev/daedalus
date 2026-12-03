@@ -268,7 +268,7 @@ fn overlay(state: &AppState) -> Option<(NodeId, Node)> {
             "Add agent",
             format!(
                 "Selected {}. Use Up and Down to choose, Enter to add, Shift+Enter to replace the current agent, or Escape to cancel.",
-                state.picker.selected_preset().label()
+                state.picker.option_label(state.picker.selected_index)
             ),
         )
     } else if overlay == Some(ActiveOverlay::ActionPalette) {
