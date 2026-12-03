@@ -372,6 +372,9 @@ impl TextRenderer {
             Some(Action::Inbox(_)) => {
                 self.board_editor_label(spec, WorkbenchIcon::ChevronRight, true);
             }
+            Some(Action::ResultDetails(_)) => {
+                self.board_editor_label(spec, WorkbenchIcon::ChevronRight, false);
+            }
             Some(Action::Mode(daedalus_proto::agent_bus::ApprovalMode::RequireApproval)) => {
                 self.board_editor_label(spec, WorkbenchIcon::Check, true);
             }
@@ -571,12 +574,22 @@ impl TextRenderer {
         icon: WorkbenchIcon,
         centered: bool,
     ) {
-        let Some(mut item) = self.build_chrome_item(spec, centered) else {
-            return;
-        };
         let scale = self.scale_factor;
         let size = 14. * scale;
         let span = size + 7. * scale;
+        let icon_top = spec.bounds.y + (spec.bounds.height - size) / 2.;
+        if !centered && spec.max_w > span + 1. && size <= spec.bounds.height {
+            self.workspace_glyph(icon, spec.left, icon_top, size, spec.color);
+            self.push_chrome_line(ChromeLineSpec {
+                left: spec.left + span,
+                max_w: spec.max_w - span,
+                ..spec
+            });
+            return;
+        }
+        let Some(mut item) = self.build_chrome_item(spec, centered) else {
+            return;
+        };
         let text_width = item
             .buffer
             .layout_runs()
@@ -584,19 +597,13 @@ impl TextRenderer {
             .map_or(0., |run| run.line_w);
         if text_width > 0. && text_width + span <= spec.max_w && size <= spec.bounds.height {
             let left = item.left - if centered { span / 2. } else { 0. };
-            self.workspace_glyph(
-                icon,
-                left,
-                spec.bounds.y + (spec.bounds.height - size) / 2.,
-                size,
-                spec.color,
-            );
+            self.workspace_glyph(icon, left, icon_top, size, spec.color);
             item.left = left + span;
         } else if centered && size <= spec.bounds.width && size <= spec.bounds.height {
             self.workspace_glyph(
                 icon,
                 spec.bounds.x + (spec.bounds.width - size) / 2.,
-                spec.bounds.y + (spec.bounds.height - size) / 2.,
+                icon_top,
                 size,
                 spec.color,
             );
@@ -1079,6 +1086,12 @@ mod tests {
         for (width, label, action, appearance) in [
             (44., "Refresh board", Action::CheckBoard, Appearance::Button),
             (
+                140.,
+                "Blocked · reviewer-with-a-long-name",
+                Action::ResultDetails(1),
+                Appearance::Button,
+            ),
+            (
                 130.,
                 "Propose task",
                 Action::Edit(EditorKind::Dispatch),
@@ -1131,6 +1144,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 WorkbenchIcon::Refresh as u16,
+                WorkbenchIcon::ChevronRight as u16,
                 WorkbenchIcon::Forward as u16,
                 WorkbenchIcon::Add as u16,
                 WorkbenchIcon::Add as u16,
@@ -1138,6 +1152,9 @@ mod tests {
                 WorkbenchIcon::Save as u16,
             ]
         );
+        let outcome_icon = &renderer.toolbar_glyphs[1];
+        assert!((outcome_icon.left - BOARD_TEXT_INSET * 1.5).abs() <= 0.5);
+        assert!((outcome_icon.top + outcome_icon.height / 2. - 29. * 1.5 / 2.).abs() <= 0.5);
         let labels: Vec<_> = renderer
             .chrome_items
             .iter()
@@ -1146,6 +1163,7 @@ mod tests {
         assert_eq!(
             labels,
             [
+                "Blocked · reviewer-with-a-long-name",
                 "Propose task",
                 "New goal",
                 "Register participant",

@@ -1483,7 +1483,8 @@ function renderTimeline(view) {
     const item = element("li");
     item.className = "board-timeline-result";
     item.dataset.focusGroup = event.sequence;
-    const open = button(resultLabel(event), () => openResultDetails(view, event.sequence));
+    const open = button(null, () => openResultDetails(view, event.sequence), null, "chevron-right");
+    open.append(element("span", resultLabel(event)));
     open.dataset.resultSequence = event.sequence;
     const preview = element("p", event.result.split(/\r?\n/, 1)[0]);
     preview.className = "board-meta";

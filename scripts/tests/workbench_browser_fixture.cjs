@@ -12019,13 +12019,38 @@ test("Agent Board Activity uses the shared event labels", async (t) => {
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   await board.getByRole("button", { name: "Activity", exact: true }).press("Enter");
   const list = board.locator("#board-timeline-list");
-  await list.getByRole("button", { name: "Blocked · reviewer", exact: true }).waitFor();
+  const result = list.getByRole("button", { name: "Blocked · reviewer", exact: true });
+  await result.waitFor();
+  assert.deepEqual(await result.evaluate((node) => {
+    const style = getComputedStyle(node);
+    const icon = getComputedStyle(node, "::before");
+    return {
+      alignment: style.justifyContent, height: node.offsetHeight, iconHeight: icon.height,
+      icon: icon.maskImage.includes("/workbench-icons/chevron-right.svg"),
+    };
+  }), { alignment: "flex-start", height: 29, iconHeight: "14px", icon: true });
   const labels = await list.getByRole("listitem").evaluateAll((items) => items.map((item) =>
     (item.querySelector("button") ?? item).textContent));
   assert.deepEqual(labels, cases.map(({ label }) => label).reverse());
   await list.getByText("Suite failed", { exact: true }).waitFor();
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   if (capture) await page.screenshot({ path: join(capture, "browser-board-activity-labels.png") });
+
+  await page.setViewportSize({ width: 320, height: 720 });
+  const name = "a".repeat(64);
+  state.board.recent = [...state.board.recent, { ...cases.at(-1).event, sequence: 13, name }];
+  await board.getByRole("button", { name: "Refresh board", exact: true }).press("Enter");
+  const longResult = list.getByRole("button", { name: `Blocked · ${name}`, exact: true });
+  assert.deepEqual(await longResult.evaluate((node) => {
+    const caption = node.querySelector("span");
+    const board = node.closest("#agent-board");
+    return {
+      height: node.offsetHeight,
+      fitsBoard: node.getBoundingClientRect().right <= board.getBoundingClientRect().right,
+      clipped: caption.scrollWidth > caption.clientWidth,
+      overflow: getComputedStyle(caption).textOverflow,
+    };
+  }), { height: 29, fitsBoard: true, clipped: true, overflow: "ellipsis" });
 });
 
 test("Agent Board Activity distinguishes loading, failure, and an empty result", async (t) => {
