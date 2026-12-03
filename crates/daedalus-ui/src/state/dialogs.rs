@@ -1,7 +1,7 @@
-use super::{AgentPreset, WorkspaceView, remove_last_grapheme};
+use super::{AgentPreset, WorkspaceActivityRow, WorkspaceView, remove_last_grapheme};
 use crate::input::UiAction;
 use daedalus_proto::actions_v2::BranchIntent;
-use daedalus_proto::{Assignment, CustomAction, PaneId, WorkspaceId};
+use daedalus_proto::{ActivityCursor, Assignment, CustomAction, PaneId, WorkspaceId};
 
 #[derive(Debug, Default)]
 pub struct CloseTerminalModalState {
@@ -82,6 +82,10 @@ pub enum SessionAction {
         navigation: u64,
         replacement: AgentReplacement,
     },
+    WorkspaceActivity {
+        workspace: WorkspaceId,
+        row: WorkspaceActivityRow,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,6 +135,17 @@ impl SessionAction {
                 AgentReplacement::Preset(preset) => preset.label().into(),
                 AgentReplacement::Saved(assignment) => format!("{} · Saved", assignment.name),
             },
+            Self::WorkspaceActivity { row, .. } => row.label(),
+        }
+    }
+
+    pub fn activity_cursor(&self) -> Option<ActivityCursor> {
+        match self {
+            Self::WorkspaceActivity {
+                row: WorkspaceActivityRow::Entry { cursor, .. },
+                ..
+            } => Some(*cursor),
+            _ => None,
         }
     }
 }
@@ -145,6 +160,7 @@ pub enum WorkspaceLaunchAction {
     Worktrees,
     Status,
     Diagnostics,
+    Activity,
     StartDefaultTerminals,
     Close,
 }
@@ -160,6 +176,7 @@ impl WorkspaceLaunchAction {
             Self::Worktrees => "Worktrees",
             Self::Status => "Manage status",
             Self::Diagnostics => "Diagnostics",
+            Self::Activity => "Activity",
             Self::StartDefaultTerminals => "Start default terminals",
             Self::Close => "Close workspace",
         }
@@ -173,6 +190,7 @@ pub enum GlobalCommand {
     NewWorktree,
     WorkspaceSettings,
     WorkspaceActions,
+    WorkspaceActivity,
     WorkspaceSessions,
     NextWorkspace,
     PreviousWorkspace,
@@ -196,6 +214,7 @@ impl GlobalCommand {
             Self::NewWorktree => "New Git worktree",
             Self::WorkspaceSettings => "Workspace settings",
             Self::WorkspaceActions => "Workspace actions",
+            Self::WorkspaceActivity => "Workspace activity",
             Self::WorkspaceSessions => "Launch or stop sessions",
             Self::NextWorkspace => "Next workspace",
             Self::PreviousWorkspace => "Previous workspace",
@@ -219,6 +238,7 @@ impl GlobalCommand {
             Self::NewWorktree => UiAction::ToggleWorktreeModal,
             Self::WorkspaceSettings => UiAction::WorkspaceSettings,
             Self::WorkspaceActions => UiAction::OpenWorkspaceActions,
+            Self::WorkspaceActivity => UiAction::OpenWorkspaceActivity,
             Self::WorkspaceSessions => UiAction::OpenSessions,
             Self::NextWorkspace => UiAction::SwitchWorkspaceNext,
             Self::PreviousWorkspace => UiAction::SwitchWorkspacePrev,
@@ -304,6 +324,15 @@ impl ActionPaletteState {
                 .as_deref()
                 .and_then(|actions| actions.first()),
             Some(SessionAction::ReplaceAgent { .. })
+        )
+    }
+
+    pub fn is_workspace_activity(&self) -> bool {
+        matches!(
+            self.session_actions
+                .as_deref()
+                .and_then(|actions| actions.first()),
+            Some(SessionAction::WorkspaceActivity { .. })
         )
     }
 

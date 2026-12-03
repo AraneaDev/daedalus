@@ -88,6 +88,10 @@ and press Enter.
 When you reopen the UI, the daemon can replay recent activity for each workspace. A gap is shown
 if the daemon restarted or older events expired.
 
+Open **Activity** in the workspace rail to browse recorded events with the newest first. Use
+**Check for new activity** to refresh the list. Select an output event to reopen its recorded
+terminal row while it is still available. Other pane events open the terminal that produced them.
+
 A worktree card shows **Failed →** when one of its runner terminals has failed. Select it to
 select that Runner and open its captured failure details, even from another worktree.
 The details show the exit code and any captured output. Use **Forward failure** to send the

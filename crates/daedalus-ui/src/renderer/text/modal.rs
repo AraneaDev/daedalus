@@ -29,6 +29,7 @@ enum PickerKind {
     TerminalActions,
     SavedRunners,
     WorkspaceActions,
+    WorkspaceActivity,
     Recipient,
     ReportRecipient,
 }
@@ -69,10 +70,14 @@ fn session_action_icon(action: &SessionAction) -> WorkbenchIcon {
             WorkspaceLaunchAction::Settings => WorkbenchIcon::Settings,
             WorkspaceLaunchAction::Sharing => WorkbenchIcon::Sharing,
             WorkspaceLaunchAction::Worktrees => WorkbenchIcon::Branch,
-            WorkspaceLaunchAction::Status | WorkspaceLaunchAction::Diagnostics => {
-                WorkbenchIcon::Activity
-            }
+            WorkspaceLaunchAction::Status
+            | WorkspaceLaunchAction::Diagnostics
+            | WorkspaceLaunchAction::Activity => WorkbenchIcon::Activity,
             WorkspaceLaunchAction::Close => WorkbenchIcon::Close,
+        },
+        SessionAction::WorkspaceActivity { row, .. } => match row {
+            crate::state::WorkspaceActivityRow::Refresh { .. } => WorkbenchIcon::Refresh,
+            _ => WorkbenchIcon::History,
         },
     }
 }
@@ -88,6 +93,7 @@ impl PickerKind {
             Self::Global => WorkbenchIcon::CommandSearch,
             Self::Sessions => WorkbenchIcon::Split,
             Self::TerminalActions => WorkbenchIcon::TerminalActions,
+            Self::WorkspaceActivity => WorkbenchIcon::Activity,
             Self::Recipient | Self::ReportRecipient => WorkbenchIcon::Forward,
         }
     }
@@ -103,6 +109,7 @@ impl PickerKind {
             Self::TerminalActions => ("Terminal actions", "↑↓ choose · Enter confirms · Esc"),
             Self::SavedRunners => ("Saved runners", "↑↓ choose · Enter starts · Esc"),
             Self::WorkspaceActions => ("Workspace actions", "↑↓ choose · Enter opens · Esc"),
+            Self::WorkspaceActivity => ("Workspace activity", "↑↓ scroll · Enter opens · Esc"),
             Self::Recipient => ("Send failure to agent", "↑↓ choose · Enter sends · Esc"),
             Self::ReportRecipient => (
                 "Choose failure recipient",
@@ -298,6 +305,8 @@ impl TextRenderer {
             PickerKind::Global
         } else if state.action_palette.is_replace_agent_picker() {
             PickerKind::ReplacePreset
+        } else if state.action_palette.is_workspace_activity() {
+            PickerKind::WorkspaceActivity
         } else if state.action_palette.is_saved_runner_picker() {
             PickerKind::SavedRunners
         } else if state.action_palette.is_workspace_actions_picker() {
@@ -423,6 +432,7 @@ impl TextRenderer {
                     GlobalCommand::NewWorkspace => Some(WorkbenchIcon::Folder),
                     GlobalCommand::NewWorktree => Some(WorkbenchIcon::Branch),
                     GlobalCommand::WorkspaceActions => Some(WorkbenchIcon::Launch),
+                    GlobalCommand::WorkspaceActivity => Some(WorkbenchIcon::Activity),
                     GlobalCommand::WorkspaceSettings => Some(WorkbenchIcon::Settings),
                     GlobalCommand::WorkspaceSessions | GlobalCommand::ToggleTerminalLayout => {
                         Some(WorkbenchIcon::Split)
@@ -448,6 +458,14 @@ impl TextRenderer {
                         crate::sidebar_content::SidebarPanel::RecentActions,
                     ) => Some(WorkbenchIcon::Activity),
                 }
+            } else if matches!(
+                session_action,
+                Some(SessionAction::WorkspaceActivity {
+                    row: crate::state::WorkspaceActivityRow::Notice(_),
+                    ..
+                })
+            ) {
+                None
             } else {
                 session_action.map(session_action_icon).or(Some(if palette {
                     WorkbenchIcon::Launch
@@ -1093,6 +1111,7 @@ mod picker_tests {
                 PickerKind::TerminalActions,
                 PickerKind::SavedRunners,
                 PickerKind::WorkspaceActions,
+                PickerKind::WorkspaceActivity,
                 PickerKind::Recipient,
                 PickerKind::ReportRecipient,
             ] {

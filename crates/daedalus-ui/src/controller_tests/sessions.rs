@@ -720,6 +720,370 @@ fn late_assignment_keeps_new_search_and_still_registers_the_session() {
 }
 
 #[test]
+fn workspace_launch_opens_workspace_activity() {
+    let mut w = Workbench::new();
+    let ws = workspace("Workspace activity");
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.handle_daemon_event(UiEvent::JournalCapability(true));
+    w.app.handle_ui_action(UiAction::OpenWorkspaceActions);
+    let menu = &mut w.app.state.action_palette;
+    menu.selected_index = menu
+        .session_actions
+        .as_ref()
+        .unwrap()
+        .iter()
+        .position(|action| action.label() == "Activity")
+        .expect("workspace actions should open the full Activity journal");
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(
+        w.app
+            .state
+            .action_palette
+            .session_actions
+            .as_ref()
+            .is_some_and(|actions| {
+                actions
+                    .iter()
+                    .any(|action| action.label() == "Check for new activity")
+            })
+    );
+}
+
+#[test]
+fn workspace_rail_activity_and_sharing_have_distinct_targets() {
+    let mut w = Workbench::new();
+    let workspace = workspace("Workspace rail activity");
+    let workspace_id = workspace.id;
+    w.app.state.set_workspaces(vec![workspace]);
+    w.app.state.sidebar_override = Some(true);
+    w.app.handle_daemon_event(UiEvent::JournalCapability(true));
+    w.app.state.workbench_capable = true;
+    for scale in [1, 2] {
+        let viewport = metrics(1000, scale);
+        let layout = w.app.layout_for(viewport);
+        let list = layout.sidebar_content.as_ref().unwrap();
+        let (_, sharing) = layout.sidebar_sharing.unwrap();
+        let (_, activity) = layout.sidebar_activity.unwrap();
+        assert!(list.new_worktree.right() <= sharing.x);
+        assert!(sharing.right() <= activity.x);
+        assert!(activity.right() <= layout.sidebar.unwrap().right());
+        assert_eq!(activity.height, sharing.height);
+        assert_eq!(layout.sidebar_activity.unwrap().0, workspace_id);
+    }
+    let viewport = metrics(1000, 1);
+    let (_, activity) = w.app.layout_for(viewport).sidebar_activity.unwrap();
+    click(&mut w.app, viewport, activity);
+    assert!(
+        matches!(w.command(), UiCommand::ReadWorkspaceActivity { workspace_id: workspace, .. } if workspace == workspace_id)
+    );
+}
+
+#[test]
+fn workspace_activity_replays_events_between_overlapping_first_reads() {
+    use daedalus_proto::{ActivityCursor, ActivityPage};
+
+    let mut w = Workbench::new();
+    let workspace = workspace("Overlapping activity baselines");
+    let workspace_id = workspace.id;
+    let epoch = daedalus_proto::WorkspaceId::new();
+    let cursor = |seq| ActivityCursor { epoch, seq };
+    w.app.focused = true;
+    w.app.state.set_workspaces(vec![workspace]);
+    w.app.handle_daemon_event(UiEvent::JournalCapability(true));
+    w.app.sync_history_visit();
+    let UiCommand::ReadActivity { token, .. } = w
+        .app
+        .history
+        .request(w.app.history.deadline().unwrap())
+        .unwrap()
+    else {
+        panic!("expected recap baseline read");
+    };
+    w.app.handle_ui_action(UiAction::OpenWorkspaceActivity);
+    let UiCommand::ReadWorkspaceActivity {
+        cursor: None,
+        ticket,
+        ..
+    } = w.command()
+    else {
+        panic!("expected first Activity read");
+    };
+    let baseline = |seq| ActivityPage {
+        workspace_id,
+        cursor: cursor(seq),
+        gap: false,
+        entries: vec![],
+    };
+    w.app.handle_daemon_event(UiEvent::ActivityRead {
+        token,
+        page: baseline(10),
+    });
+    w.app.handle_daemon_event(UiEvent::WorkspaceActivityRead {
+        workspace_id,
+        ticket,
+        result: Ok(baseline(11)),
+    });
+    assert!(
+        matches!(w.command(), UiCommand::ReadWorkspaceActivity { cursor: Some(after), .. } if after == cursor(10))
+    );
+}
+
+#[test]
+fn workspace_activity_uses_its_own_cursor_and_opens_the_exact_selected_recording() {
+    use daedalus_proto::{
+        ActivityCursor, ActivityEntry, ActivityKind, ActivityPage, GridRow, GridSnapshot,
+    };
+    use daedalus_ui::bridge::AnchoredScrollback;
+
+    let mut w = Workbench::new();
+    let workspace = workspace("Recorded activity");
+    let workspace_id = workspace.id;
+    let agent = workspace.panes[0].id;
+    let runner = workspace.panes[2].id;
+    let epoch = daedalus_proto::WorkspaceId::new();
+    let cursor = |seq| ActivityCursor { epoch, seq };
+    let row = |abs_row| GridRow {
+        abs_row,
+        row_index: 0,
+        cells: vec![],
+        links: vec![],
+        wraps: false,
+        wrap_column: None,
+    };
+    w.app.focused = true;
+    w.app.state.set_workspaces(vec![workspace]);
+    w.app.handle_daemon_event(UiEvent::JournalCapability(true));
+    w.app
+        .handle_daemon_event(UiEvent::AnchoredScrollbackCapability(true));
+    w.app.handle_daemon_event(UiEvent::Snapshot(GridSnapshot {
+        terminal_modes: Default::default(),
+        pane_id: agent,
+        seq: 5,
+        cols: 80,
+        rows: 24,
+        cursor: Default::default(),
+        rows_data: vec![row(9000)],
+        history_generation: 2,
+        scrollback_len: 1000,
+        insight: None,
+        activity: None,
+    }));
+    w.app.history.visit(Some(workspace_id));
+    let UiCommand::ReadActivity { token, .. } = w
+        .app
+        .history
+        .request(w.app.history.deadline().unwrap())
+        .unwrap()
+    else {
+        panic!("expected recap baseline read");
+    };
+    w.app.handle_daemon_event(UiEvent::ActivityRead {
+        token,
+        page: ActivityPage {
+            workspace_id,
+            cursor: cursor(10),
+            gap: false,
+            entries: vec![ActivityEntry {
+                seq: 10,
+                at_ms: 0,
+                kind: ActivityKind::Git,
+            }],
+        },
+    });
+    let recap = w
+        .app
+        .state
+        .recap_rows(w.app.state.active_workspace().unwrap());
+    w.commands.try_iter().for_each(drop);
+    let open = |w: &mut Workbench, expected| {
+        w.app.handle_ui_action(UiAction::OpenWorkspaceActivity);
+        let UiCommand::ReadWorkspaceActivity {
+            workspace_id: workspace,
+            cursor: after,
+            ticket,
+        } = w.command()
+        else {
+            panic!("expected a workspace activity read");
+        };
+        assert_eq!(workspace, workspace_id);
+        assert_eq!(after, Some(cursor(expected)));
+        ticket
+    };
+    let recording = |seq, abs_row| ActivityEntry {
+        seq,
+        at_ms: 0,
+        kind: ActivityKind::AgentOutput {
+            pane_id: agent,
+            abs_row,
+            pane_seq: 4,
+            history_generation: 2,
+        },
+    };
+    let receive = |w: &mut Workbench, ticket, seq, entries| {
+        w.app.handle_daemon_event(UiEvent::WorkspaceActivityRead {
+            workspace_id,
+            ticket,
+            result: Ok(ActivityPage {
+                workspace_id,
+                cursor: cursor(seq),
+                gap: false,
+                entries,
+            }),
+        });
+    };
+    let entries = |w: &Workbench| {
+        w.app
+            .state
+            .action_palette
+            .session_actions
+            .as_ref()
+            .unwrap()
+            .iter()
+            .filter_map(|row| row.activity_cursor())
+            .collect::<Vec<_>>()
+    };
+    let stale_read = open(&mut w, 10);
+    w.app.handle_ui_action(UiAction::ActionPaletteCancel);
+    let current = open(&mut w, 10);
+    receive(&mut w, stale_read, 11, vec![recording(11, 42)]);
+    assert!(entries(&w).is_empty());
+    receive(
+        &mut w,
+        current,
+        12,
+        vec![recording(11, 102), recording(12, 103)],
+    );
+    assert_eq!(entries(&w), [cursor(12), cursor(11)]);
+    assert_eq!(
+        w.app
+            .state
+            .recap_rows(w.app.state.active_workspace().unwrap()),
+        recap
+    );
+    w.app
+        .handle_ui_action(UiAction::ActionPaletteBoundary { end: false });
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    let UiCommand::ReadWorkspaceActivity {
+        ticket: refresh,
+        cursor: Some(after),
+        ..
+    } = w.command()
+    else {
+        panic!("refresh should read from the activity cursor without closing the list");
+    };
+    assert_eq!(after, cursor(12));
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(
+        w.idle(),
+        "duplicate activation should not restart a pending refresh"
+    );
+    w.app
+        .handle_ui_action(UiAction::ActionPaletteBoundary { end: true });
+    receive(&mut w, refresh, 13, vec![recording(13, 104)]);
+    let palette = &w.app.state.action_palette;
+    assert_eq!(
+        palette.session_actions.as_ref().unwrap()[palette.selected_index].activity_cursor(),
+        Some(cursor(11))
+    );
+
+    let open_recording = |w: &mut Workbench| {
+        let palette = &mut w.app.state.action_palette;
+        palette.selected_index = palette
+            .session_actions
+            .as_ref()
+            .unwrap()
+            .iter()
+            .position(|row| row.activity_cursor() == Some(cursor(11)))
+            .unwrap();
+        w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+        assert!(!w.app.state.action_palette.open);
+        assert_eq!(w.app.state.focused_pane_id(), Some(agent));
+        w.commands
+            .try_iter()
+            .find_map(|command| match command {
+                UiCommand::RequestScrollbackAt {
+                    pane_id,
+                    ticket,
+                    abs_row: 102,
+                    history_generation: 2,
+                    count,
+                } => {
+                    assert_eq!(pane_id, agent);
+                    assert_eq!(count, w.app.state.panes[&agent].history_page_rows());
+                    Some(ticket)
+                }
+                _ => None,
+            })
+            .expect("selected recording should request its exact terminal row")
+    };
+    let reply = |ticket| UiEvent::ScrollbackAt {
+        pane_id: agent,
+        ticket,
+        result: Ok(AnchoredScrollback {
+            history_generation: 2,
+            total_scrollback: 1000,
+            offset_from_bottom: Some(87),
+            rows: vec![row(102)],
+        }),
+    };
+    let old_anchor = open_recording(&mut w);
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Runner, runner);
+    w.app.handle_daemon_event(reply(old_anchor));
+    assert!(w.app.state.panes[&agent].follows_live());
+    assert_eq!(w.app.state.focused_pane_id(), Some(runner));
+    w.commands.try_iter().for_each(drop);
+
+    let current = open(&mut w, 13);
+    receive(&mut w, current, 13, vec![]);
+    let anchor = open_recording(&mut w);
+    w.app.handle_ui_action(UiAction::ScrollToBottom);
+    w.app.handle_daemon_event(reply(anchor));
+    assert!(w.app.state.panes[&agent].follows_live());
+
+    let current = open(&mut w, 13);
+    receive(&mut w, current, 13, vec![]);
+    let anchor = open_recording(&mut w);
+    w.app.handle_daemon_event(reply(anchor));
+    assert_eq!(w.app.state.panes[&agent].visible_rows()[0].abs_row, 102);
+
+    w.app.handle_ui_action(UiAction::ScrollToBottom);
+    let current = open(&mut w, 13);
+    receive(&mut w, current, 13, vec![]);
+    let anchor = open_recording(&mut w);
+    w.app.handle_daemon_event(UiEvent::ScrollbackAt {
+        pane_id: agent,
+        ticket: anchor,
+        result: Ok(AnchoredScrollback {
+            history_generation: 2,
+            total_scrollback: 1000,
+            offset_from_bottom: Some(0),
+            rows: vec![],
+        }),
+    });
+    assert!(matches!(w.command(), UiCommand::RecoverSnapshot { pane_id } if pane_id == agent));
+    w.app.handle_daemon_event(UiEvent::RecoveredSnapshot {
+        pane_id: agent,
+        snapshot: Some(GridSnapshot {
+            terminal_modes: Default::default(),
+            pane_id: agent,
+            seq: 6,
+            cols: 80,
+            rows: 24,
+            cursor: Default::default(),
+            rows_data: vec![row(102)],
+            history_generation: 2,
+            scrollback_len: 1000,
+            insight: None,
+            activity: None,
+        }),
+    });
+    assert_eq!(w.app.state.panes[&agent].visible_rows()[0].abs_row, 102);
+    assert!(w.idle());
+}
+
+#[test]
 fn terminal_actions_replace_the_selected_agent_with_a_pointer() {
     let mut w = Workbench::new();
     let mut ws = workspace("Replace agent");

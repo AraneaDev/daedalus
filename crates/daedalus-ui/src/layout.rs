@@ -344,6 +344,7 @@ pub struct WorkspaceLayout {
     pub widget_details: Vec<(usize, Rect)>,
     pub failed_run_buttons: Vec<(WorkspaceId, Rect)>,
     pub sidebar_sharing: Option<(WorkspaceId, Rect)>,
+    pub sidebar_activity: Option<(WorkspaceId, Rect)>,
     pub sidebar_first: usize,
     pub sidebar_content: Option<std::sync::Arc<crate::sidebar_content::SidebarContent>>,
     pub sidebar_toggle: Option<Rect>,
@@ -782,6 +783,7 @@ pub enum HitTarget {
     SidebarNewWorkspace,
     SidebarNewWorktree,
     SidebarSharing(WorkspaceId),
+    SidebarActivity(WorkspaceId),
     RunTests,
     OpenWorkspaceActions,
     OpenCommands,
@@ -1295,6 +1297,7 @@ pub fn compute_split_layout(input: &LayoutInput, splits: &PaneSplits) -> Workspa
         cargo_presets: [true; 2],
         failed_run_buttons: Vec::new(),
         sidebar_sharing: None,
+        sidebar_activity: None,
         sidebar_first: 0,
         sidebar_content: None,
         stacked: canvas.stacked,
@@ -1500,6 +1503,11 @@ fn sidebar_target(
         && rect.contains(x, y)
     {
         return HitTarget::SidebarSharing(workspace);
+    }
+    if let Some((workspace, rect)) = layout.sidebar_activity
+        && rect.contains(x, y)
+    {
+        return HitTarget::SidebarActivity(workspace);
     }
     HitTarget::None
 }

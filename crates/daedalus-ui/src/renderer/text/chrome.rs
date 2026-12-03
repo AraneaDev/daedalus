@@ -541,17 +541,30 @@ impl TextRenderer {
                     theme.text_primary,
                 );
             }
-            if let Some((_, rect)) = layout.sidebar_sharing {
-                self.sidebar_glyph(
+            for (control, icon, hovered) in [
+                (
+                    layout.sidebar_sharing,
                     WorkbenchIcon::Sharing,
-                    rect,
-                    rect.x + (rect.width - 14. * s) / 2.,
-                    if state.hovered_sidebar_sharing {
-                        theme.text_primary
-                    } else {
-                        theme.text_muted
-                    },
-                );
+                    state.hovered_sidebar_sharing,
+                ),
+                (
+                    layout.sidebar_activity,
+                    WorkbenchIcon::Activity,
+                    state.hovered_sidebar_activity,
+                ),
+            ] {
+                if let Some((_, rect)) = control {
+                    self.sidebar_glyph(
+                        icon,
+                        rect,
+                        rect.x + (rect.width - 14. * s) / 2.,
+                        if hovered {
+                            theme.text_primary
+                        } else {
+                            theme.text_muted
+                        },
+                    );
+                }
             }
             if !list
                 .rows

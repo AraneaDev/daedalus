@@ -170,6 +170,8 @@ impl ChoiceControls {
                 "Commands"
             } else if state.action_palette.is_replace_agent_picker() {
                 "Agent choices"
+            } else if state.action_palette.is_workspace_activity() {
+                "Recent workspace activity"
             } else if state.action_palette.is_saved_runner_picker() {
                 "Runner choices"
             } else if state.action_palette.is_workspace_actions_picker() {
@@ -189,15 +191,36 @@ impl ChoiceControls {
             };
             // A row executes an action when activated. An item-selection role would also
             // invoke its Click handler when a platform selection API just selects it.
-            let mut node = named(Role::Button, label);
+            let activity = match choice {
+                Choice::Session(SessionAction::WorkspaceActivity { row, .. }) => Some(row),
+                _ => None,
+            };
+            let enabled = activity.is_none_or(|row| row.can_activate());
+            let role = match activity {
+                Some(daedalus_ui::state::WorkspaceActivityRow::Notice(_)) => Role::Status,
+                Some(daedalus_ui::state::WorkspaceActivityRow::Entry {
+                    has_terminal: false,
+                    ..
+                }) => Role::Label,
+                _ => Role::Button,
+            };
+            let mut node = named(role, label);
+            if role == Role::Button && !enabled {
+                node.set_disabled();
+            }
+            if let Some(action) = activity.and_then(|row| row.action_label()) {
+                node.set_description(action);
+            }
             if let Choice::Action(action) = choice {
                 node.set_description(format!("{} pane", action.target));
                 if let Some(shortcut) = &action.shortcut {
                     node.set_keyboard_shortcut(shortcut.as_str());
                 }
             }
-            node.add_action(Action::Focus);
-            node.add_action(Action::Click);
+            if enabled {
+                node.add_action(Action::Focus);
+                node.add_action(Action::Click);
+            }
             if layout.visible.contains(&index) {
                 node.set_bounds(bounds(layout.row(index - layout.visible.start)));
             }

@@ -8,6 +8,7 @@ use daedalus_proto::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+mod activity;
 mod daemon_updates;
 mod dialogs;
 pub(crate) mod line_cursor;
@@ -16,6 +17,7 @@ mod pane;
 mod search;
 mod widgets;
 
+pub use activity::WorkspaceActivityRow;
 pub use dialogs::{
     ActionPaletteState, AgentReplacement, CloseTerminalModalState, CloseWorkspaceControl,
     CloseWorkspaceModalState, GlobalCommand, PickerState, SessionAction, TerminalMenuAction,
@@ -216,6 +218,7 @@ pub struct AppState {
     terminal_tab_scroll: Option<(TerminalTabScope, f32)>,
     pub hovered_workspace_control: Option<crate::layout::WorkspaceControl>,
     pub hovered_sidebar_sharing: bool,
+    pub hovered_sidebar_activity: bool,
     pub hovered_diagnostic_action: Option<crate::settings::Control>,
     pub hovered_terminal_tool: Option<crate::layout::TerminalTool>,
     pub image_preview: Option<WorkspaceImageTab>,
@@ -236,6 +239,7 @@ pub struct AppState {
     pub agent_board: crate::agent_board::AgentBoard,
     pub workspace_widgets: HashMap<WorkspaceId, crate::workspace_widgets::WorkspaceWidgets>,
     pub workbench_capable: bool,
+    pub workspace_activity_supported: bool,
     pub workbench: Option<(WorkspaceId, daedalus_proto::workbench::WorkbenchState)>,
     pub widget_results: Vec<daedalus_proto::workbench::WidgetSnapshot>,
     pub workbench_repo_update: bool,
@@ -319,6 +323,7 @@ impl AppState {
             focused_role: PaneRole::Agent,
             hovered_workspace_control: None,
             hovered_sidebar_sharing: false,
+            hovered_sidebar_activity: false,
             hovered_diagnostic_action: None,
             hovered_terminal_tool: None,
             image_preview: None,
@@ -343,6 +348,7 @@ impl AppState {
             agent_board: Default::default(),
             workspace_widgets: HashMap::new(),
             workbench_capable: false,
+            workspace_activity_supported: false,
             workbench: None,
             widget_results: Vec::new(),
             workbench_repo_update: false,
@@ -722,6 +728,10 @@ impl AppState {
             (NewWorktree, connected && workspace),
             (WorkspaceSettings, true),
             (WorkspaceActions, connected && workspace),
+            (
+                WorkspaceActivity,
+                connected && workspace && self.workspace_activity_supported,
+            ),
             (WorkspaceSessions, connected && workspace),
             (NextWorkspace, self.workspaces.len() > 1),
             (PreviousWorkspace, self.workspaces.len() > 1),

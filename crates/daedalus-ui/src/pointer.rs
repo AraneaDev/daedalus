@@ -522,6 +522,7 @@ impl DaedalusApp {
             HitTarget::SidebarNewWorkspace => self.create_new_workspace(),
             HitTarget::SidebarNewWorktree => self.open_worktree_modal(),
             HitTarget::SidebarSharing(workspace) => self.open_workspace_sharing(workspace),
+            HitTarget::SidebarActivity(workspace) => self.open_workspace_activity(workspace),
             HitTarget::PaneHeaderAction(PaneRole::Agent) => self.activate_session(target),
             HitTarget::TerminalTool(_) => self.activate_session(target),
             HitTarget::PaneHeaderAction(PaneRole::Runner) => {
@@ -582,7 +583,7 @@ impl DaedalusApp {
         self.update_link_hover(None);
         self.update_board_action_hover(None);
         self.update_workspace_control_hover(None);
-        self.update_sidebar_sharing_hover(false);
+        self.update_sidebar_action_hover(HitTarget::None);
         self.update_terminal_tool_hover(None);
         self.update_diagnostic_action_hover(None);
     }
@@ -632,9 +633,14 @@ impl DaedalusApp {
         }
     }
 
-    fn update_sidebar_sharing_hover(&mut self, hovered: bool) {
-        if self.state.hovered_sidebar_sharing != hovered {
-            self.state.hovered_sidebar_sharing = hovered;
+    fn update_sidebar_action_hover(&mut self, target: HitTarget) {
+        let sharing = matches!(target, HitTarget::SidebarSharing(_));
+        let activity = matches!(target, HitTarget::SidebarActivity(_));
+        if self.state.hovered_sidebar_sharing != sharing
+            || self.state.hovered_sidebar_activity != activity
+        {
+            self.state.hovered_sidebar_sharing = sharing;
+            self.state.hovered_sidebar_activity = activity;
             self.request_redraw();
         }
     }
@@ -711,9 +717,11 @@ impl DaedalusApp {
         self.update_link_hover(url);
         self.update_board_action_hover(hit.board_hover);
         self.update_workspace_control_hover(hit.workspace_control);
-        self.update_sidebar_sharing_hover(
-            hit.viewport_available && matches!(hit.target, HitTarget::SidebarSharing(_)),
-        );
+        self.update_sidebar_action_hover(if hit.viewport_available {
+            hit.target
+        } else {
+            HitTarget::None
+        });
         let terminal_tool = match hit.target {
             HitTarget::TerminalTool(tool) if hit.viewport_available => Some(tool),
             _ => None,

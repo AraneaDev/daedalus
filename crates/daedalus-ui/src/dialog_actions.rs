@@ -437,6 +437,7 @@ impl DaedalusApp {
             (Worktrees, true),
             (Status, true),
             (Diagnostics, true),
+            (Activity, self.state.workspace_activity_supported),
             (Sharing, self.state.workbench_capable),
             (
                 StartDefaultTerminals,
@@ -468,6 +469,7 @@ impl DaedalusApp {
             WorkspaceLaunchAction::Settings => self.open_workspace_settings(),
             WorkspaceLaunchAction::Sharing => self.open_workspace_sharing(workspace),
             WorkspaceLaunchAction::Worktrees => self.open_worktree_modal(),
+            WorkspaceLaunchAction::Activity => self.open_workspace_activity(workspace),
             WorkspaceLaunchAction::Status | WorkspaceLaunchAction::Diagnostics => {
                 self.open_workspace_settings();
                 let settings = &mut self.state.settings;
@@ -492,6 +494,7 @@ impl DaedalusApp {
                 WorkspaceLaunchAction::Sessions
                     | WorkspaceLaunchAction::RunTests
                     | WorkspaceLaunchAction::ProjectActions
+                    | WorkspaceLaunchAction::Activity
             )
         {
             self.state.action_palette.workspace_launch_origin = Some((workspace, action));
@@ -616,7 +619,9 @@ impl DaedalusApp {
                     FailureReviewOrigin::Sessions,
                 )
             }
-            SessionAction::Terminal { .. } => unreachable!(),
+            SessionAction::Terminal { .. } | SessionAction::WorkspaceActivity { .. } => {
+                unreachable!()
+            }
         };
         if !sent {
             self.show_toast("Reconnect to manage sessions.", true);
@@ -721,6 +726,16 @@ impl DaedalusApp {
             }
             return;
         }
+        if let Some(SessionAction::WorkspaceActivity { workspace, row }) = self
+            .state
+            .action_palette
+            .session_actions
+            .as_ref()
+            .and_then(|actions| actions.get(selected))
+        {
+            self.activate_workspace_activity_row(*workspace, row.clone());
+            return;
+        }
         if let Some(actions) = self.state.action_palette.session_actions.take() {
             self.state.action_palette.close();
             if let Some(action) = actions.into_iter().nth(selected) {
@@ -814,6 +829,12 @@ impl DaedalusApp {
                 } else {
                     self.state.action_palette.move_down(count);
                 }
+                self.request_redraw();
+            }
+            UiAction::ActionPaletteBoundary { end } if !self.state.action_palette.global => {
+                let count = self.state.palette_len();
+                self.state.action_palette.selected_index =
+                    if end { count.saturating_sub(1) } else { 0 };
                 self.request_redraw();
             }
             UiAction::ActionPaletteConfirm => self.confirm_workspace_action(),

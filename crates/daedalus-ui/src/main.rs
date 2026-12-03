@@ -13,6 +13,7 @@ mod terminal_commands;
 mod terminal_search;
 mod viewport;
 mod window_events;
+mod workspace_activity;
 mod workspace_settings;
 mod workspace_sharing;
 
@@ -173,6 +174,7 @@ struct DaedalusApp {
     daemon_home: Option<PathBuf>,
     setup: setup::SetupFlow,
     history: daedalus_ui::activity_history::ActivityHistory,
+    workspace_activity: workspace_activity::WorkspaceActivity,
     action_feed: daedalus_ui::action_feed::ActionFeed,
     preferences: daedalus_ui::view_preferences::ViewPreferences,
     diagnostic_ticket: Option<(WorkspaceId, uuid::Uuid)>,
@@ -275,6 +277,7 @@ impl DaedalusApp {
                 profile,
                 &config.socket_path,
             ),
+            workspace_activity: Default::default(),
             action_feed: daedalus_ui::action_feed::ActionFeed::new(profile, &config.socket_path),
             preferences,
             diagnostic_ticket: None,
@@ -673,6 +676,11 @@ impl DaedalusApp {
             UiAction::ToggleSidebarPanel(panel) => self.toggle_sidebar_panel(panel),
             UiAction::RunTests => self.run_saved_tests(),
             UiAction::OpenWorkspaceActions => self.open_workspace_actions(),
+            UiAction::OpenWorkspaceActivity => {
+                if let Some(workspace) = self.state.active_workspace_id {
+                    self.open_workspace_activity(workspace);
+                }
+            }
             UiAction::OpenSessions => self.open_sessions(),
             UiAction::RunCargo(preset) => self.run_cargo_preset(preset),
             UiAction::WorkspaceSettings => self.open_workspace_settings(),
@@ -736,6 +744,7 @@ impl DaedalusApp {
             | UiAction::CommandPaletteCycleFocus
             | UiAction::ActionPaletteUp
             | UiAction::ActionPaletteDown
+            | UiAction::ActionPaletteBoundary { .. }
             | UiAction::ActionPaletteConfirm
             | UiAction::ActionPaletteCancel
             | UiAction::ToggleAgentPicker

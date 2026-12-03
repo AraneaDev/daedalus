@@ -123,6 +123,8 @@ impl DaedalusApp {
                 Some("Connection lost before the widget save was confirmed.".into());
         }
         self.history.connection(false);
+        self.state.workspace_activity_supported = false;
+        self.interrupt_workspace_activity();
         self.action_feed.connection(false);
         self.diagnostic_ticket = None;
         self.diagnostic_report = None;
@@ -279,7 +281,10 @@ impl DaedalusApp {
             } => {
                 self.receive_diagnostics(workspace_id, ticket, *result);
             }
-            UiEvent::JournalCapability(supported) => self.history.connection(supported),
+            UiEvent::JournalCapability(supported) => {
+                self.history.connection(supported);
+                self.state.workspace_activity_supported = supported;
+            }
             UiEvent::AnchoredScrollbackCapability(supported) => {
                 self.anchored_scrollback_supported = supported;
             }
@@ -389,7 +394,18 @@ impl DaedalusApp {
             }
             UiEvent::ActivityRead { token, page } => {
                 use daedalus_ui::activity_history::PageUpdate;
-                match self.history.received(token, &page) {
+                let update = self.history.received(token, &page);
+                if self.state.workspace_activity_supported
+                    && self
+                        .state
+                        .workspaces
+                        .iter()
+                        .any(|workspace| workspace.id == page.workspace_id)
+                {
+                    self.workspace_activity
+                        .observe(page.workspace_id, page.cursor);
+                }
+                match update {
                     Some(PageUpdate::Recap { first, gap }) => {
                         self.state
                             .recap
@@ -403,6 +419,13 @@ impl DaedalusApp {
                 }
             }
             UiEvent::ActivityReadFailed(token) => self.history.failed(token),
+            UiEvent::WorkspaceActivityRead {
+                workspace_id,
+                ticket,
+                result,
+            } => {
+                self.receive_workspace_activity(workspace_id, ticket, result);
+            }
             UiEvent::Connected => self.on_daemon_connected(),
             UiEvent::Disconnected => self.on_daemon_disconnected(),
             UiEvent::WorkspaceCloseFinished(id) => {
@@ -516,6 +539,7 @@ impl DaedalusApp {
                     self.request_recovery_snapshot(pane_id);
                 } else {
                     self.deferred_snapshot_needed.remove(&pane_id);
+                    self.workspace_activity_snapshot_finished(pane_id, true);
                     self.request_scrollback_if_needed(pane_id);
                 }
             }
@@ -557,7 +581,11 @@ impl DaedalusApp {
                 ticket,
                 result,
             } => {
-                self.complete_find_anchor(pane_id, ticket, result);
+                if self.is_workspace_activity_reply(pane_id, ticket) {
+                    self.complete_workspace_activity_anchor(result);
+                } else {
+                    self.complete_find_anchor(pane_id, ticket, result);
+                }
             }
             UiEvent::SearchFailed {
                 pane_id,
@@ -635,6 +663,7 @@ impl DaedalusApp {
             self.sync_status_targets();
         }
         self.pointer.retire_selection_gestures(&self.state);
+        self.advance_workspace_activity_anchor();
         self.flush_due_resizes(false);
         self.request_redraw();
     }

@@ -332,17 +332,36 @@ impl DaedalusApp {
                 .active_workspace_id
                 .filter(|_| self.state.sidebar_panels[SidebarPanel::RecentActions.index()])
                 .map_or_else(Vec::new, |id| self.action_feed.sidebar_rows(id));
-            let list = SidebarContent::for_workbench(&self.state, sidebar, scale_factor, recent);
+            let mut list =
+                SidebarContent::for_workbench(&self.state, sidebar, scale_factor, recent);
             if self.state.connection == ConnectionState::Connected
-                && self.state.workbench_capable
                 && let Some(workspace) = self.state.active_workspace_id
             {
-                let button = list.new_worktree;
-                let x = button.right() + 3. * scale_factor;
+                let sharing = self.state.workbench_capable;
+                let activity = self.state.workspace_activity_supported;
+                let controls = usize::from(sharing) + usize::from(activity);
+                let gap = 3. * scale_factor;
                 let width = 24. * scale_factor;
-                if x + width <= sidebar.right() && button.height >= 20. * scale_factor {
-                    layout.sidebar_sharing =
-                        Some((workspace, Rect::new(x, button.y, width, button.height)));
+                if controls > 0 && list.new_worktree.height >= 20. * scale_factor {
+                    let extra = controls as f32 * (width + gap);
+                    let reduction =
+                        ((list.new_worktree.right() + extra - sidebar.right()).max(0.)) / 2.;
+                    if reduction < list.new_worktree.width {
+                        list.new_workspace.width -= reduction;
+                        list.new_worktree.x -= reduction;
+                        list.new_worktree.width -= reduction;
+                        let button = list.new_worktree;
+                        let x = button.right() + gap;
+                        if sharing {
+                            layout.sidebar_sharing =
+                                Some((workspace, Rect::new(x, button.y, width, button.height)));
+                        }
+                        if activity {
+                            let x = x + if sharing { width + gap } else { 0. };
+                            layout.sidebar_activity =
+                                Some((workspace, Rect::new(x, button.y, width, button.height)));
+                        }
+                    }
                 }
             }
             for (row, rect) in list.rows[list.visible.clone()].iter().zip(&list.rects) {

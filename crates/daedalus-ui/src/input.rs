@@ -43,9 +43,13 @@ pub enum UiAction {
     CommandPaletteFocusQuery,
     CommandPaletteCycleFocus,
     OpenWorkspaceActions,
+    OpenWorkspaceActivity,
     OpenSessions,
     ActionPaletteUp,
     ActionPaletteDown,
+    ActionPaletteBoundary {
+        end: bool,
+    },
     ActionPaletteConfirm,
     ActionPaletteCancel,
     ToggleWorktreeModal,

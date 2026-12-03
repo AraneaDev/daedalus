@@ -275,6 +275,11 @@ pub enum UiCommand {
         cursor: Option<daedalus_proto::ActivityCursor>,
         token: u64,
     },
+    ReadWorkspaceActivity {
+        workspace_id: WorkspaceId,
+        cursor: Option<daedalus_proto::ActivityCursor>,
+        ticket: uuid::Uuid,
+    },
     CreateWorkspaceOnly {
         session: u64,
         name: String,
@@ -546,6 +551,11 @@ pub enum UiEvent {
         page: daedalus_proto::ActivityPage,
     },
     ActivityReadFailed(u64),
+    WorkspaceActivityRead {
+        workspace_id: WorkspaceId,
+        ticket: uuid::Uuid,
+        result: Result<daedalus_proto::ActivityPage, String>,
+    },
     /// The session has loaded initial terminal snapshots and can dispatch commands.
     Connected,
     Disconnected,
@@ -1135,6 +1145,7 @@ async fn handle_command(
         UiCommand::InspectSetup { .. }
         | UiCommand::InspectDiagnostics { .. }
         | UiCommand::ReadActivity { .. }
+        | UiCommand::ReadWorkspaceActivity { .. }
         | UiCommand::InspectFailureTrace { .. } => {
             unreachable!("inspections use the background lane")
         }

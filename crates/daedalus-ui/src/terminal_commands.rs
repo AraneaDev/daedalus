@@ -322,7 +322,7 @@ impl DaedalusApp {
         if delta == 0 {
             return;
         }
-        self.cancel_find_anchor_for(pane_id);
+        self.cancel_manual_history_anchors(pane_id);
         let Some(pane) = self.state.panes.get_mut(&pane_id) else {
             return;
         };
@@ -356,6 +356,11 @@ impl DaedalusApp {
         })
     }
 
+    fn cancel_manual_history_anchors(&mut self, pane_id: PaneId) {
+        self.cancel_find_anchor_for(pane_id);
+        self.cancel_workspace_activity_anchor_for(pane_id);
+    }
+
     pub(super) fn send_focused_terminal_input(
         &mut self,
         command: impl FnOnce(PaneId) -> UiCommand,
@@ -364,7 +369,7 @@ impl DaedalusApp {
             return;
         };
         if self.send_command(command(pane_id)) {
-            self.cancel_find_anchor_for(pane_id);
+            self.cancel_manual_history_anchors(pane_id);
             if let Some(pane) = self.state.panes.get_mut(&pane_id) {
                 pane.reset_scroll();
                 pane.selection = None;
@@ -461,7 +466,7 @@ impl DaedalusApp {
             }
             UiAction::ScrollToBottom => {
                 if let Some(pane_id) = self.state.focused_pane_id() {
-                    self.cancel_find_anchor_for(pane_id);
+                    self.cancel_manual_history_anchors(pane_id);
                     if let Some(pane) = self.state.panes.get_mut(&pane_id) {
                         pane.reset_scroll();
                     }

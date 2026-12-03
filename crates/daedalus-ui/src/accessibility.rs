@@ -289,6 +289,13 @@ fn overlay(state: &AppState) -> Option<(NodeId, Node)> {
                 "Replace agent",
                 "Use Up and Down to choose, Enter to replace the selected agent, or Escape to close.".into(),
             )
+        } else if state.action_palette.is_workspace_activity() {
+            (
+                ACTIONS,
+                "Workspace activity",
+                "Use Up and Down to scroll activity, Enter to activate a row, or Escape to close."
+                    .into(),
+            )
         } else if state.action_palette.is_saved_runner_picker() {
             (
                 ACTIONS,

@@ -105,6 +105,12 @@ pub(super) fn translate_palette_key(key: &Key, mods: ModifiersState, is_macos: b
     match key {
         Key::Named(NamedKey::ArrowUp) => UiAction::ActionPaletteUp,
         Key::Named(NamedKey::ArrowDown) => UiAction::ActionPaletteDown,
+        Key::Named(NamedKey::Home) if mods.is_empty() => {
+            UiAction::ActionPaletteBoundary { end: false }
+        }
+        Key::Named(NamedKey::End) if mods.is_empty() => {
+            UiAction::ActionPaletteBoundary { end: true }
+        }
         Key::Named(NamedKey::Enter) => UiAction::ActionPaletteConfirm,
         Key::Named(NamedKey::Escape) => UiAction::ActionPaletteCancel,
         _ => UiAction::Ignore,

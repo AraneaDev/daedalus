@@ -23,6 +23,18 @@ pub struct ActivityEntry {
     pub kind: ActivityKind,
 }
 
+impl ActivityEntry {
+    pub fn pane_id(&self) -> Option<PaneId> {
+        match self.kind {
+            ActivityKind::AgentOutput { pane_id, .. }
+            | ActivityKind::Agent { pane_id, .. }
+            | ActivityKind::Command { pane_id, .. }
+            | ActivityKind::Exit { pane_id, .. } => Some(pane_id),
+            _ => None,
+        }
+    }
+}
+
 /// Bounded metadata only. Terminal bytes, commands, paths, status labels and details
 /// are deliberately absent from the history representation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
