@@ -24,6 +24,13 @@ impl DaedalusApp {
                 self.refresh_diagnostics();
             }
         }
+        if previous == ConnectionState::Reconnecting
+            && self.state.settings.open
+            && (self.state.settings.is_templates_page() || self.state.settings.is_custom_page())
+            && let Some(id) = self.state.settings.widget_workspace
+        {
+            self.request_workbench(id, daedalus_proto::ClientMessage::ListWidgetTemplates);
+        }
         if self.state.workspace_list_loaded {
             self.refresh_inactive_layout_saves();
             self.ensure_active_workspace_panes();
@@ -40,6 +47,7 @@ impl DaedalusApp {
         board.deferred = None;
         board.refresh_queued = false;
         board.activity_refresh_pending = false;
+        board.timeline_loading = false;
         if board.confirmed
             && let (Some(workspace), Some(ticket)) = (board.workspace, board.pending)
         {
@@ -59,6 +67,9 @@ impl DaedalusApp {
         board.write_view = None;
         board.checking = false;
         board.snapshot = None;
+        board.participant_roster = None;
+        board.participant_notice = None;
+        board.approval_draft = None;
         board.submitted_editor = None;
         board.redispatch = None;
         board.cancel_stage = None;
@@ -71,7 +82,7 @@ impl DaedalusApp {
         board.refresh_at = None;
         board.plans.disconnected();
         self.state.pending_image_preview = None;
-        self.state.pending_widget_action = None;
+        self.state.pending_widget_actions.clear();
         self.state.toast_widget_level = None;
         self.cancel_find_anchor();
         self.anchored_scrollback_supported = false;
@@ -79,6 +90,7 @@ impl DaedalusApp {
         self.seeding_workbench.clear();
         self.watched_workbench = None;
         self.widget_refresh_at = None;
+        self.state.settings.custom.interrupt_report_refresh();
         self.setup_disconnected();
         self.workspace_settings_disconnected();
         self.state.settings.interrupt_workspace_settings_save();
@@ -94,6 +106,7 @@ impl DaedalusApp {
             self.state.settings.error =
                 Some("Connection lost. Check the template library before trying again.".into());
         }
+        self.state.settings.template_library_disconnected();
         if self.state.settings.custom.cancel_widget_save(None) && self.state.settings.open {
             self.state.settings.error =
                 Some("Connection lost before the widget save was confirmed.".into());
@@ -107,6 +120,7 @@ impl DaedalusApp {
         self.update_diagnostics_rows();
         self.state.workspace_list_loaded = false;
         let form = &mut self.state.workspace_form;
+        form.finish_recent_refresh(form.session(), true);
         form.finish_submission(
             form.session(),
             Some("Connection lost. Check the workspace list before retrying.".into()),
@@ -262,13 +276,10 @@ impl DaedalusApp {
                 let modal = &mut self.state.worktree_modal;
                 if modal.open && modal.session() == session {
                     modal.discovery_pending = false;
-                    modal.worktree_index = 0;
+                    modal.reset_checkouts();
                     match result {
                         Ok(worktrees) => {
-                            modal.worktrees = worktrees
-                                .into_iter()
-                                .filter(|tree| !tree.is_primary)
-                                .collect();
+                            modal.worktrees = worktrees;
                             modal.discovery_error = None;
                         }
                         Err(error) => modal.discovery_error = Some(error),
@@ -294,6 +305,17 @@ impl DaedalusApp {
             UiEvent::RecentProjectsLoaded(projects) => {
                 self.hide_open_recent_projects();
                 self.state.workspace_form.set_recent(projects);
+            }
+            UiEvent::RecentProjectsFinished { session, result } => {
+                if self
+                    .state
+                    .workspace_form
+                    .finish_recent_refresh(session, result.is_err())
+                    && let Ok(projects) = result
+                {
+                    self.hide_open_recent_projects();
+                    self.state.workspace_form.set_recent(projects);
+                }
             }
             UiEvent::ProjectSetupChanged {
                 root_dir,
@@ -451,6 +473,15 @@ impl DaedalusApp {
                 self.live_snapshot_retries.remove(&pane_id);
                 self.setup_installer_finished(pane_id, None);
                 self.state.remove_session(pane_id);
+                if let Some(daedalus_ui::agent_board::Action::Attention(target)) =
+                    &self.state.agent_board.focused
+                    && target.resolve(&self.state).is_none()
+                {
+                    self.state.agent_board.focused = Some(daedalus_ui::agent_board::Action::Tab(
+                        daedalus_ui::agent_board::Tab::Tasks,
+                    ));
+                    self.state.agent_board.list_offset = 0.;
+                }
                 self.schedule_resize_flush();
             }
             UiEvent::Snapshot(snapshot) => {

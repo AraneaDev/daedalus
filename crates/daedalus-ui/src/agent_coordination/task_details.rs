@@ -1,11 +1,26 @@
 use super::DaedalusApp;
 use daedalus_proto::agent_bus::{EventKind, Request};
-use daedalus_ui::agent_board::{self, Action, Details, Editor, Field};
+use daedalus_ui::agent_board::{self, Action, Details, Editor, EditorKind, Field};
 use uuid::Uuid;
 
 impl DaedalusApp {
     pub(super) fn open_task_details(&mut self, task: Uuid) {
         let panel = &mut self.state.agent_board;
+        if panel
+            .editor
+            .as_ref()
+            .is_some_and(|editor| editor.kind == EditorKind::NewGoal)
+        {
+            if panel
+                .snapshot
+                .as_ref()
+                .and_then(|board| agent_board::task(board, task))
+                .is_none()
+            {
+                return;
+            }
+            panel.editor = None;
+        }
         if panel
             .attention_return
             .as_ref()
@@ -14,7 +29,8 @@ impl DaedalusApp {
             panel.attention_return = None;
         }
         panel.details = Some(Details::Task(task));
-        panel.first = 0;
+        panel.inspector_offset = 0.;
+        panel.list_offset = 0.;
         panel.focused = Some(Action::CloseDetails);
     }
 
@@ -22,21 +38,20 @@ impl DaedalusApp {
         let panel = &mut self.state.agent_board;
         panel.attention_return = None;
         panel.details = Some(Details::Result(sequence));
-        panel.first = 0;
+        panel.inspector_offset = 0.;
+        panel.list_offset = 0.;
         panel.focused = Some(Action::CloseDetails);
     }
 
     pub(super) fn close_task_details(&mut self) {
         let panel = &mut self.state.agent_board;
-        panel.details = match panel.details {
-            Some(Details::Cancel { task, .. }) => Some(Details::Task(task)),
-            _ => None,
-        };
-        panel.first = 0;
-        if panel.details.is_some() {
+        if let Some(Details::Cancel { task, .. }) = panel.details {
+            panel.details = Some(Details::Task(task));
+            panel.inspector_offset = 0.;
+            panel.list_offset = 0.;
             panel.focused = Some(Action::CloseDetails);
-        } else if !panel.restore_attention_focus() {
-            panel.focused = Some(Action::Tab(panel.tab));
+        } else {
+            panel.dismiss_details(true);
         }
     }
 
@@ -52,7 +67,8 @@ impl DaedalusApp {
                 redispatch,
                 stage,
             });
-            panel.first = 0;
+            panel.inspector_offset = 0.;
+            panel.list_offset = 0.;
             panel.focused = Some(Action::CloseDetails);
         }
     }
@@ -61,12 +77,13 @@ impl DaedalusApp {
         let panel = &mut self.state.agent_board;
         if let Some(Details::Cancel {
             task: reviewed,
+            redispatch: reviewed_redispatch,
             stage,
-            ..
         }) = panel.details
             && reviewed == task
+            && reviewed_redispatch == redispatch
             && let Some(board) = &panel.snapshot
-            && agent_board::stage(board, task) == Some(stage)
+            && agent_board::cancellation_blocker(board, task, stage, redispatch).is_none()
             && let Some(brief) = agent_board::task(board, task)
             && let Some(from) = &board.orchestrator
         {
@@ -93,7 +110,7 @@ impl DaedalusApp {
             );
             panel.focused = Some(Action::ParticipantPicker(Field::To, editor.session));
             panel.editor = Some(editor);
-            panel.first = 0;
+            panel.list_offset = 0.;
         }
     }
 }

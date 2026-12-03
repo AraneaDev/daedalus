@@ -32,10 +32,10 @@ without discarding your command edits. For supported tools you can also open the
 installation guide and select **Check again**. A locked npm project without installed dependencies
 offers a separate `npm ci` action.
 
-You can skip setup and reopen it from **+ Workspace**. The start screen lists your recent projects
-above the form for a new one. Choosing a project that already has a saved setup opens its workspace
-and starts only its agent. A project without one goes through the environment review. To use the
-existing direct-start flow from a terminal in a repository, run:
+You can skip setup and reopen it from **+ Workspace**. Scroll **Recent projects** below the folder
+and name fields, or use the arrow keys after focusing a project. On desktop, selecting a project
+with a saved setup reopens its workspace and starts only its agent. In the browser, **Open saved
+setup** opens the environment review. To start directly from a terminal in a repository, run:
 
 ```sh
 daedalus-ui --dir . --agent shell

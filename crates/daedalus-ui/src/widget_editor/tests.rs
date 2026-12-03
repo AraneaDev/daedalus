@@ -22,13 +22,172 @@ fn snapshot(revision: u64, ids: &[&str]) -> WorkbenchState {
 }
 
 #[test]
+fn widget_template_selection_checks_the_reviewed_definition_and_unlinks_without_losing_edits() {
+    let template = WidgetTemplate {
+        id: "health".into(),
+        name: "Library health".into(),
+        definition: WidgetDefinition::default(),
+    };
+    let mut embedded = template.clone();
+    embedded.name = "Workspace health".into();
+    let mut state = snapshot(1, &[]);
+    state.document.templates.push(embedded.clone());
+    let mut editor = WidgetEditor::default();
+    editor.accept_snapshot(state.clone());
+    editor.accept_template_library(WidgetLibrary {
+        revision: 1,
+        templates: vec![template],
+    });
+    editor.create();
+    assert_eq!(
+        editor.widget_template_options().collect::<Vec<_>>(),
+        [&embedded]
+    );
+    editor.stage_widget_template(Some(0));
+    state.revision += 1;
+    state.document.templates[0].name = "Updated workspace health".into();
+    editor.accept_snapshot(state);
+    assert!(
+        editor
+            .load_widget_template()
+            .unwrap_err()
+            .contains("changed")
+    );
+    let draft = editor.draft.as_ref().unwrap();
+    assert!(draft.widget.template.is_none());
+    assert!(draft.widget.name.is_empty());
+
+    editor.stage_widget_template(Some(0));
+    editor.load_widget_template().unwrap();
+    let draft = editor.draft.as_mut().unwrap();
+    assert_eq!(draft.widget.name, "Updated workspace health");
+    assert_eq!(draft.widget.template.as_deref(), Some("health"));
+    draft.summary = "scope=Current scope".into();
+    let summary = draft.summary.clone();
+    editor.stage_widget_template(None);
+    editor.load_widget_template().unwrap();
+    let draft = editor.draft.as_ref().unwrap();
+    assert!(draft.widget.template.is_none());
+    assert!(draft.template.is_none());
+    assert_eq!(draft.summary, summary);
+}
+
+#[test]
+fn draft_exit_reversions_ignore_inactive_quick_fields() {
+    let mut editor = WidgetEditor::default();
+    editor.accept_snapshot(snapshot(1, &["Health"]));
+    editor.edit();
+    let draft = editor.draft.as_mut().unwrap();
+    draft.open_advanced_fields().unwrap();
+    let field = AdvancedField::Sources;
+    *draft.advanced_fields.as_mut().unwrap().value_mut(field) =
+        r#"[{"id":"health","kind":"published","key":"ci.health"}]"#.into();
+    draft.commit_advanced_fields().unwrap();
+    draft.advanced_fields = None;
+    assert_eq!(draft.publish_key, "ci.health");
+    assert!(draft.has_unsaved_edits());
+    draft.open_advanced_fields().unwrap();
+    *draft.advanced_fields.as_mut().unwrap().value_mut(field) = "[]".into();
+    assert_eq!(draft.publish_key, "ci.health");
+    assert!(!draft.has_unsaved_edits());
+}
+
+#[test]
+fn draft_exit_protects_inheritance_restoration_and_deleted_widget_copies() {
+    let mut state = snapshot(1, &["Health"]);
+    state.document.widgets[0].template = Some("health-template".into());
+    state.document.templates.push(WidgetTemplate {
+        id: "health-template".into(),
+        name: "Health".into(),
+        definition: WidgetDefinition::default(),
+    });
+    let mut editor = WidgetEditor::default();
+    editor.accept_snapshot(state.clone());
+    editor.edit();
+    assert!(!editor.draft.as_ref().unwrap().has_unsaved_edits());
+    editor.load_widget_template().unwrap();
+    assert!(editor.draft.as_ref().unwrap().has_unsaved_edits());
+
+    editor.edit();
+    state.revision += 1;
+    state.document.widgets.clear();
+    editor.accept_snapshot(state);
+    assert!(!editor.draft.as_ref().unwrap().has_unsaved_edits());
+    assert_eq!(editor.reload_widget_draft(), Some(false));
+    assert!(editor.draft.as_ref().unwrap().has_unsaved_edits());
+}
+
+#[test]
+fn widget_chooser_scrolls_directly_to_later_entries_and_keeps_focus_by_identity() {
+    use winit::keyboard::{Key, ModifiersState, NamedKey};
+
+    let mut dialog = SettingsDialog::default();
+    dialog.begin(vec![]);
+    dialog.custom_supported = true;
+    dialog.widget_workspace = Some(WorkspaceId::new());
+    dialog.open_custom_page();
+    let names = [
+        "Build", "Checks", "Health", "Worktree", "Lint", "Release", "Preview", "Deploy",
+    ];
+    dialog.accept_widget_snapshot(snapshot(1, &names));
+    let choices: Vec<_> = dialog
+        .control_order()
+        .filter_map(|control| match control {
+            Control::SelectWidget(index) => Some(index),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(choices, (0..names.len()).collect::<Vec<_>>());
+
+    let (width, height) = (350., 650.);
+    let rect = |dialog: &SettingsDialog, control| {
+        dialog
+            .layout(dialog.modal_rect(width, height, 1.), 1.)
+            .controls
+            .into_iter()
+            .find_map(|(candidate, area)| (candidate == control).then_some(area))
+    };
+    dialog.set_focus(Control::SelectWidget(0));
+    let first = rect(&dialog, Control::SelectWidget(0)).unwrap();
+    let second = rect(&dialog, Control::SelectWidget(1)).unwrap();
+    assert_eq!(first.x, second.x);
+    assert!(first.bottom() <= second.y);
+    assert!(rect(&dialog, Control::SelectWidget(7)).is_none());
+    for index in 1..names.len() {
+        dialog.key(&Key::Named(NamedKey::Tab), ModifiersState::empty());
+        assert_eq!(dialog.focus, Control::SelectWidget(index));
+        assert!(rect(&dialog, dialog.focus).is_some());
+    }
+    assert_eq!(dialog.custom.selected().unwrap().id, "Build");
+    assert!(rect(&dialog, Control::SelectWidget(0)).is_none());
+
+    let mut reordered = names;
+    reordered.swap(5, 7);
+    dialog.accept_widget_snapshot(snapshot(2, &reordered));
+    assert_eq!(dialog.focus, Control::SelectWidget(5));
+    assert_eq!(dialog.label(dialog.focus), "Deploy");
+    dialog.key(&Key::Named(NamedKey::Enter), ModifiersState::empty());
+    dialog.activate(Control::CustomEdit);
+    assert_eq!(dialog.custom.draft.as_ref().unwrap().widget.id, "Deploy");
+    dialog.activate(Control::CustomBack);
+    dialog.set_focus(Control::SelectWidget(5));
+    let remaining: Vec<_> = reordered
+        .into_iter()
+        .filter(|name| *name != "Deploy")
+        .collect();
+    dialog.accept_widget_snapshot(snapshot(3, &remaining));
+    assert_eq!(dialog.focus, Control::CustomNew);
+    assert!(dialog.custom.selected().is_none());
+}
+
+#[test]
 fn decompose_widget_remove_keeps_its_target_across_snapshot_changes() {
     let mut dialog = SettingsDialog::default();
     dialog.begin(vec![]);
     dialog.widget_workspace = Some(WorkspaceId::new());
     dialog.open_custom_page();
     dialog.custom.accept_snapshot(snapshot(1, &["a", "b"]));
-    dialog.activate(Control::CustomNext);
+    dialog.activate(Control::SelectWidget(1));
     dialog.custom.accept_snapshot(snapshot(2, &["c", "a", "b"]));
 
     let SettingsAction::Workbench { request, .. } = dialog.activate(Control::CustomRemove) else {
@@ -56,7 +215,7 @@ fn decompose_widget_remove_keeps_its_target_across_snapshot_changes() {
         dialog.activate(Control::CustomRemove),
         SettingsAction::None
     ));
-    dialog.activate(Control::CustomNext);
+    dialog.activate(Control::SelectWidget(0));
     assert_eq!(dialog.custom.selected().unwrap().id, "a");
 }
 

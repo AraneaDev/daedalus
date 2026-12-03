@@ -64,6 +64,7 @@ function drawSplitValues(values) {
     if (key === "lower") handle.setAttribute("aria-valuetext", `${(1000 - lower) / 10}% Runner height`);
     else handle.removeAttribute("aria-valuetext");
   }
+  updateSplitDimensions();
 }
 function stopSplitDrag() {
   if (!splitDrag) return false;
@@ -197,6 +198,7 @@ function renderSplitLayout() {
   else if (focused && document.activeElement !== focused) {
     (paneArea.contains(focused) ? focused : toggle).focus({ preventScroll: true });
   }
+  updateSplitDimensions();
   if (starting || changed) void refreshSplitPanes();
 }
 
@@ -332,16 +334,30 @@ async function refreshSplitPane(card, workspace, generation) {
       if (selection && !selection.isCollapsed && selection.containsNode(view, true)) return;
       if (!card.previewed) view.textContent = "";
       reconcileTerminalRows(view, grid.rows_data, view);
-      const footer = card.querySelector(".terminal-footer");
-      footer.textContent = terminalGridSize(grid);
-      footer.hidden = false;
+      card.querySelector(".terminal-footer").hidden = false;
       card.previewed = true;
+      updateSplitDimension(card);
       splitPaneCache.set(target, grid);
     }
   } catch {
     if (isCurrent() && !previous) card.querySelector("pre").textContent = "Terminal output unavailable.";
   } finally { splitFlights.delete(card); }
 }
+function updateSplitDimension(card) {
+  if (!card.previewed) return;
+  const size = terminalViewportSize(card.querySelector("pre"));
+  if (!size) return;
+  const footer = card.querySelector(".terminal-footer");
+  const text = terminalGridSize(size);
+  if (footer.textContent !== text) footer.textContent = text;
+}
+
+function updateSplitDimensions() {
+  const panes = byId("split-terminals");
+  if (panes.hidden) return;
+  for (const card of panes.querySelectorAll(".split-pane")) updateSplitDimension(card);
+}
+
 setInterval(() => void refreshSplitPanes(), 1100);
 
 function queueSplitWrite(key, value) {
@@ -466,6 +482,8 @@ for (const handle of splitHandles) {
   });
 }
 
-new ResizeObserver(() => {
+const splitSizeObserver = new ResizeObserver(() => {
   if (splitHolder.dataset.split === "true") syncSplitHandles(true);
-}).observe(byId("workbench"));
+});
+splitSizeObserver.observe(splitHolder);
+splitSizeObserver.observe(byId("terminal-measure"));

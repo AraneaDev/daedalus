@@ -48,33 +48,72 @@ When an agent asks for input, its workspace is highlighted in amber with a **Nee
 
 ## Create custom widgets
 
+Open **Workspace settings → Templates** and choose **Use template** to add a library template
+as an unpinned widget. You can edit or pin it under **Custom widgets**. Use **New template** or
+**Edit template** to change the library. In the browser, use **Select TOML file** to pick an
+import file. **Review template file** opens the definition in the editor for review before you
+choose **Save template**. **Export template TOML** saves a copy of the selected definition.
+In narrow windows, these actions are labeled **Review file** and **Export TOML**.
+
 Open **Settings → Custom widgets → New widget** to start from a blank widget or an
-editable template. The built-in templates include Git Worktree, Cargo Test, Cargo
-Check, Clippy, Dev Server, Docker Compose, and Custom Status. Use **Preview widget**
+editable template. Select a template and choose **Load template** to copy its definition
+into the draft. To unlink the current template and keep your draft, select **No template**
+and choose **Load template**. The built-in templates include Git Worktree, Cargo Test,
+Cargo Check, Clippy, Dev Server, Docker Compose, and Custom Status. Use **Preview widget**
 to check the result, then pin the widget to the bottom bar or leave it in Settings.
+In **Custom widgets**, scroll through the saved widgets or use **Tab** to move between them.
+Select a widget to see **Edit widget**, **Duplicate**, and **Pin to bar** or **Unpin** together.
+Use **Move earlier** or **Move later** to change its position in the list and, when pinned, on
+the bottom bar. **Remove widget** removes it from the workspace.
+
+When a widget or template draft has unsaved changes, **Back to Settings** and **Escape**
+ask whether to leave. Choose **Keep editing** to return to the draft or **Discard draft**
+to return to the widget or template list.
+
 Use **On click** in the widget editor to choose between opening details and running
-an action directly from the bottom bar. Open **View widget details** in Custom widgets
-to inspect status and other actions for a button widget. The Cargo Test and Cargo Check
-templates start a runner terminal when clicked.
+an action directly from the bottom bar. When a button widget has a report, use its
+**Details** icon beside the primary action to read it. On desktop, select **View widget details**
+in **Custom widgets** to see status, readings, and actions. The browser shows the result below
+the widget picker. Expand **Other declared actions** there to see additional actions. The Cargo
+Test and Cargo Check templates start a runner terminal when clicked.
+Drag the scrollbar, use the mouse wheel, or press **Page Up** and **Page Down** to
+move through a widget report, including wrapped lines in long readings. **Home**
+and **End** jump to the first and last readings. **Refresh** keeps the recorded
+result visible until the refresh finishes.
 An action on the bottom bar shows a short status notice or opens **Widget output** for a
-detailed result, such as a Git patch. Scroll or page through longer output. In **Custom widgets**,
-action results appear in the widget details.
+detailed result, such as a Git patch. Long lines wrap, and the result status stays
+visible as you scroll. Press **Home** or **End** to jump to the beginning or end of
+the output. In **Custom widgets**, action results appear in the widget details.
 
 Under **Appearance**, choose a **Badge**, a **Button**, or an **LED** with
 a status light and label. The LED uses the widget's current status and theme colors.
+Use **Tab** to move between appearance groups and the arrow keys to select within a group.
 Choose the click action separately. **Save as template** saves the style, sources, and
 actions together for reuse.
 
-Set an icon, a `#RRGGBB` accent, density, preferred width, surface, or status presentation.
-The appearance editor shows a local sample as you edit. **Preview widget** evaluates live data.
-A preferred width is measured in logical pixels and can shrink with the bottom bar. The accent
-styles borders and controls.
-Status presentation applies to standalone LEDs and Status elements. They use the theme's
-status colors and keep their text available to assistive technology in light-only mode.
+In **Elements**, choose an entry under **Go to element** and press **Go** to jump to it.
+Definitions with multiple elements open as one scrollable list. Use **Show selected element**
+for a focused view, or **Show all elements** to return to the list.
+Use **Element type** to change an entry in place. Switching between **Counter** and
+**Progress** keeps its source, field, and label. For a button, choose an **Action** by
+name or enter its **Action ID**.
 
-Use **Elements** in the widget editor to build an ordered row. Add the type you need,
-then use **Previous element** and **Next element** to move through the row. The browser also
-offers **Show all elements** for editing several elements from one view.
+Set an icon, a `#RRGGBB` accent, density, preferred width, surface, or status presentation.
+The appearance editor shows a local sample as you edit. **Preview widget** evaluates live data
+and shows the current status and readings before you save the widget. Preview again after editing
+the draft to check the new definition.
+A preferred width is measured in logical pixels and can shrink with the bottom bar. **Automatic**
+leaves the background clear except for a subtle tint on standalone button widgets. **Flat**
+also leaves standalone buttons clear. **Outline** draws an accent border.
+Status presentation applies to all pinned widgets. A composed row shows the widget's status
+automatically when it has no Status element. Standalone widgets keep the widget name or primary
+action visible as status changes. Status lights use the theme's status colors and keep their text
+available to assistive technology in light-only mode. In narrow widgets, Warning and Error take
+priority over the longer status message.
+
+Use **Elements** in the widget editor to build an ordered row. Add the type you need.
+In the focused element view, use **Previous element** and **Next element** to move
+the selection. Choose **Show all elements** to scroll through the full list.
 
 | Element | What it shows |
 | --- | --- |
@@ -84,19 +123,21 @@ offers **Show all elements** for editing several elements from one view.
 | Progress | A source value against a positive maximum |
 | Button | A named action you can run directly |
 
-When the row needs more space than the bottom bar has, choose a compact widget shortcut or
-**More widgets** to see its elements and run its actions in **Custom widgets**. Templates store
-the row in `display.elements`.
+The bottom bar keeps pinned widgets in one row, including on phones. A compact shortcut
+keeps the widget icon and status visible when its elements need more room. Choose that
+shortcut or **More widgets** to see readings and run actions in **Custom widgets**.
+Templates store the row in `display.elements`. The report lists each counter and
+progress reading, including unavailable readings.
 Each button in the row runs its named action. Clicking the rest of the widget opens its details.
 
-The **Advanced** editor accepts the full widget definition, including multiple
-sources, highlight rules, icons, and actions. In the browser, choose **Edit full definition**
-to work in one JSON document. Choose **Apply draft** to bring JSON changes into the widget
-editor, then save the widget. Set `display.style` to `badge`, `button`,
+Under **Advanced**, edit structured fields for multiple sources, highlight rules, icons, and
+actions. Choose **Edit full definition** to work in one JSON document. Use **Apply draft** to
+bring JSON changes into the widget editor, or **Discard JSON** to return without applying them.
+Choose **Save widget** to save the applied draft. Set `display.style` to `badge`, `button`,
 or `led` and `display.primary_action` to a named action ID. Set `run_in_runner` on a
 command action to run its arguments in a terminal.
 
-![Worktree widget open in the editor with appearance and element controls](../screenshots/widget-editor.png)
+![Worktree widget open on the Definition page of the desktop editor](../screenshots/widget-editor.png)
 
 Commands run from the workspace directory on the daemon host. Configure a refresh
 interval or use manual refresh. Advanced definitions also support refreshing when a
@@ -151,6 +192,9 @@ Both `widget create` and `widget edit` accept `--style badge|button|led`.
 Use `--elements` with a JSON array to set the ordered row from the CLI. Use `[]` to
 clear it. Counter and progress elements use the widget's source and field IDs, and
 button elements use its action IDs. Set `max` to the value at full completion for a progress bar.
+Progress readings can be whole numbers or decimals. The bar stops at zero or `max` for readings
+outside that range, while the text shows the reported value. Blank or invalid decimal readings
+display as unavailable.
 
 ```sh
 daedalus-ctl widget edit demo-runner --elements \

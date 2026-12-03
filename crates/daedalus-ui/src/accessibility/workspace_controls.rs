@@ -116,8 +116,8 @@ impl WorkspaceControls {
                             }
                             _ => None,
                         })?;
-                    option.set_bounds(bounds(rect));
-                    Some(sidebar_workspace_close_rect(rect, scale))
+                    option.set_bounds(bounds(rect.intersection(list.viewport)?));
+                    sidebar_workspace_close_rect(rect, scale).intersection(list.viewport)
                 });
                 list.push_child(id);
                 nodes.push((id, option));
@@ -171,7 +171,9 @@ impl WorkspaceControls {
             let slot = &mut self.panels[panel.index()];
             let visible = &list.rows[list.visible.clone()];
             let header = visible.iter().zip(&list.rects).find_map(|(row, rect)| {
-                matches!(row, SidebarRow::Disclosure(kind, _) if *kind == panel).then_some(*rect)
+                matches!(row, SidebarRow::Disclosure(kind, _) if *kind == panel)
+                    .then(|| rect.intersection(list.viewport))
+                    .flatten()
             });
             let visible_lines = visible
                 .iter()

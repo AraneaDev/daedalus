@@ -35,6 +35,24 @@ impl Frame {
         }
     }
 
+    fn widget_editor() -> Self {
+        use daedalus_proto::workbench::{WorkbenchState, WorkspaceDocument};
+
+        let mut frame = Self::new();
+        let settings = &mut frame.state.settings;
+        settings.begin(vec![]);
+        settings.custom_supported = true;
+        settings.widget_workspace = frame.state.active_workspace_id;
+        settings.custom.accept_snapshot(WorkbenchState {
+            revision: 1,
+            document: WorkspaceDocument::new("Orbit".into()),
+            repo_baseline: None,
+        });
+        settings.open_custom_page();
+        settings.activate(Control::CustomNew);
+        frame
+    }
+
     fn labels(&mut self, w: f32, h: f32) -> Vec<String> {
         self.renderer.prepare(
             &self.device,
@@ -78,9 +96,8 @@ fn diagnostics_render_compact_actions_and_name_the_focused_action() {
             .find(|(kind, _)| *kind == control)
             .unwrap()
             .1;
-        if control != Control::DiagnosticTheme {
-            assert_eq!(rect.width, rect.height);
-        }
+        assert_eq!(rect.height, crate::layout::BUTTON_HEIGHT * layout.unit);
+        assert!(rect.width >= rect.height);
         assert!(
             frame
                 .renderer
@@ -125,6 +142,660 @@ fn dialog_titles_and_actions_share_their_type_scale() {
 }
 
 #[test]
+fn desktop_modal_titles_share_the_left_inset_and_center_of_the_header() {
+    use crate::layout::overlays::{
+        choice_picker_layout, worktree_content_scale, worktree_modal_rect,
+    };
+    use crate::renderer::workbench_icons::WorkbenchIcon;
+
+    let mut frame = Frame::new();
+    let (width, height) = (1000., 700.);
+    let assert_title = |frame: &mut Frame,
+                        label: &str,
+                        icon: WorkbenchIcon,
+                        modal: Rect,
+                        header_height: f32,
+                        unit: f32| {
+        frame.labels(width, height);
+        let title = frame
+            .renderer
+            .modal_items
+            .iter()
+            .find(|item| item.buffer.lines[0].text() == label)
+            .expect("visible title");
+        let glyph = frame
+            .renderer
+            .modal_glyphs
+            .iter()
+            .find(|glyph| glyph.id == icon as u16)
+            .expect("visible title icon");
+        let expected_left = modal.x + 13. * unit;
+        // The visible title band starts inside the outer border.
+        let expected_middle = modal.y + (header_height + 1.) / 2.;
+        assert!(
+            (glyph.left - expected_left).abs() <= 0.5,
+            "{label} icon inset"
+        );
+        assert!(
+            (glyph.top + glyph.height / 2. - expected_middle).abs() <= 0.5,
+            "{label} icon center"
+        );
+        let middle = title.top + title.buffer.metrics().line_height / 2.;
+        assert!(
+            (middle - expected_middle).abs() <= 0.5,
+            "{label} title center"
+        );
+        assert!(
+            (title.left - glyph.left - glyph.width - 7. * unit).abs() <= 0.5,
+            "{label} icon gap"
+        );
+    };
+
+    frame.state.settings.begin(vec![]);
+    let modal = frame.state.settings.modal_rect(width, height, 1.);
+    let layout = frame.state.settings.layout(modal, 1.);
+    assert_title(
+        &mut frame,
+        "Workspace settings",
+        WorkbenchIcon::Settings,
+        modal,
+        layout.title.height,
+        layout.unit,
+    );
+    frame.state.settings.open = false;
+
+    frame
+        .state
+        .workspace_form
+        .begin(std::path::Path::new("/repo"));
+    let form = &frame.state.workspace_form;
+    let modal = form.modal_rect(width, height, 1.);
+    assert_title(
+        &mut frame,
+        "New workspace",
+        WorkbenchIcon::Folder,
+        modal,
+        38.,
+        1.,
+    );
+    frame.state.workspace_form.open = false;
+
+    frame.state.setup_review.begin(
+        "Demo".into(),
+        "/repo".into(),
+        daedalus_proto::SetupInspection {
+            commands: vec![],
+            available: vec!["sh".into()],
+            host: "local".into(),
+            platform: "linux".into(),
+            dependency_install: None,
+        },
+    );
+    let modal = crate::setup_review::modal_rect(width, height, 1.);
+    assert_title(
+        &mut frame,
+        "Review setup",
+        WorkbenchIcon::Clipboard,
+        modal,
+        38.,
+        1.,
+    );
+    frame.state.setup_review.open = false;
+
+    frame.state.worktree_modal.open();
+    let modal = worktree_modal_rect(width, height, 1.);
+    let unit = worktree_content_scale(modal, 1.);
+    assert_title(
+        &mut frame,
+        "New Git Worktree",
+        WorkbenchIcon::Branch,
+        modal,
+        38. * unit,
+        unit,
+    );
+
+    frame.state.worktree_modal.open = false;
+
+    frame
+        .state
+        .terminal_close_modal
+        .open(frame.state.focused_pane_id().unwrap());
+    let (modal, _) = crate::layout::overlays::confirmation_rects(width, height, 1.);
+    assert_title(
+        &mut frame,
+        "Close terminal?",
+        WorkbenchIcon::Close,
+        modal,
+        38.,
+        1.,
+    );
+    frame.state.terminal_close_modal = Default::default();
+
+    frame.state.picker.toggle();
+    let picker = choice_picker_layout(
+        width,
+        height,
+        1.,
+        crate::state::AgentPreset::ALL.len(),
+        0,
+        false,
+    );
+    assert_title(
+        &mut frame,
+        "Add agent",
+        WorkbenchIcon::Launch,
+        picker.modal,
+        38. * picker.unit,
+        picker.unit,
+    );
+
+    frame.state.picker.close();
+    frame.state.action_palette.open();
+    frame.state.action_palette.global = true;
+    frame.state.action_palette.commands = frame.state.global_palette_commands();
+    let picker = choice_picker_layout(width, height, 1., frame.state.palette_len(), 0, true);
+    assert_title(
+        &mut frame,
+        "Command palette",
+        WorkbenchIcon::CommandSearch,
+        picker.modal,
+        32. * picker.unit,
+        picker.unit,
+    );
+}
+
+#[test]
+fn short_picker_titles_keep_the_standard_icon_gap_and_align_with_close() {
+    use crate::layout::overlays::choice_picker_layout;
+    use crate::renderer::workbench_icons::WorkbenchIcon;
+
+    let mut frame = Frame::new();
+    let (width, height, dpi) = (480., 134., 1.5);
+    frame
+        .renderer
+        .resize(&frame.queue, width as u32, height as u32, dpi);
+    frame.state.action_palette.open();
+    frame.state.action_palette.global = true;
+    frame.state.action_palette.commands = frame.state.global_palette_commands();
+    let picker = choice_picker_layout(width, height, dpi, frame.state.palette_len(), 0, true);
+    assert!(picker.unit < dpi);
+
+    frame.labels(width, height);
+    let header = picker.title();
+    let close = picker.close();
+    let title = frame
+        .renderer
+        .modal_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text() == "Command palette")
+        .expect("visible heading");
+    let icon = |icon: WorkbenchIcon| {
+        frame
+            .renderer
+            .modal_glyphs
+            .iter()
+            .find(|glyph| glyph.id == icon as u16)
+            .expect("visible header icon")
+    };
+    let heading_icon = icon(WorkbenchIcon::CommandSearch);
+    let close_icon = icon(WorkbenchIcon::Close);
+    let center = header.y + (header.height + dpi.round()) / 2.;
+    let inset = 12. * dpi + dpi.round();
+
+    assert_eq!(title.buffer.metrics().font_size, 14. * dpi);
+    assert_eq!(heading_icon.width, (14. * dpi).round());
+    assert_eq!(close_icon.width, heading_icon.width);
+    assert_eq!(heading_icon.left, (header.x + inset).round());
+    assert_eq!(close.right(), (header.right() - inset).round());
+    assert_eq!(
+        title.left,
+        heading_icon.left + heading_icon.width + (7. * dpi).round()
+    );
+    for glyph in [heading_icon, close_icon] {
+        assert!((glyph.top + glyph.height / 2. - center).abs() <= 0.5);
+    }
+    assert!((title.top + title.buffer.metrics().line_height / 2. - center).abs() <= 0.5);
+    assert_eq!(
+        title.top + title.buffer.metrics().line_height / 2.,
+        heading_icon.top.round() + heading_icon.height / 2.
+    );
+    assert!(close.bottom() <= picker.query().y);
+}
+
+#[test]
+fn compact_settings_and_setup_keep_title_and_icons_at_browser_header_metrics() {
+    use crate::renderer::workbench_icons::WorkbenchIcon;
+
+    let mut frame = Frame::new();
+    let (width, height) = (320., 420.);
+    let assert_header =
+        |frame: &mut Frame, text: &str, icon: WorkbenchIcon, modal: Rect, height: f32| {
+            let title = frame
+                .renderer
+                .modal_items
+                .iter()
+                .find(|item| item.buffer.lines[0].text() == text)
+                .expect("visible heading");
+            let glyph = frame
+                .renderer
+                .modal_glyphs
+                .iter()
+                .find(|glyph| glyph.id == icon as u16)
+                .expect("visible heading icon");
+            let center = modal.y + (height + 1.) / 2.;
+            assert!((title.top + title.buffer.metrics().line_height / 2. - center).abs() <= 0.5);
+            assert!((glyph.top + glyph.height / 2. - center).abs() <= 0.5);
+            assert_eq!(glyph.left, modal.x + 13.);
+            assert_eq!(glyph.width, 14.);
+            assert_eq!(title.left, glyph.left + glyph.width + 7.);
+        };
+
+    frame.state.settings.begin(vec![]);
+    let modal = frame.state.settings.modal_rect(width, height, 1.);
+    frame.labels(width, height);
+    assert_header(
+        &mut frame,
+        "Workspace settings",
+        WorkbenchIcon::Settings,
+        modal,
+        54.,
+    );
+    let close = frame
+        .renderer
+        .modal_glyphs
+        .iter()
+        .find(|glyph| glyph.id == WorkbenchIcon::Close as u16 && glyph.top < modal.y + 54.)
+        .expect("visible header close icon");
+    assert_eq!(close.width, 14.);
+    assert!((close.top + close.height / 2. - modal.y - 27.5).abs() <= 0.5);
+
+    frame.state.settings.open = false;
+    frame.state.setup_review.begin(
+        "Demo".into(),
+        "/repo".into(),
+        daedalus_proto::SetupInspection {
+            commands: vec![],
+            available: vec!["sh".into()],
+            host: "local".into(),
+            platform: "linux".into(),
+            dependency_install: None,
+        },
+    );
+    let modal = crate::setup_review::modal_rect(width, height, 1.);
+    assert_eq!((modal.x, modal.y), (12., 12.));
+    frame.labels(width, height);
+    assert_header(
+        &mut frame,
+        "Review setup",
+        WorkbenchIcon::Clipboard,
+        modal,
+        38.,
+    );
+    let context = frame
+        .renderer
+        .modal_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text().starts_with("Demo ·"))
+        .expect("visible setup context");
+    assert!(context.top >= modal.y + 38.);
+}
+
+#[test]
+fn compact_workspace_dialog_keeps_the_standard_title_inset_and_size() {
+    use crate::renderer::workbench_icons::WorkbenchIcon;
+
+    for dpi in [1., 1.25] {
+        let mut frame = Frame::new();
+        let (width, height) = (320. * dpi, 640. * dpi);
+        frame
+            .renderer
+            .resize(&frame.queue, width as u32, height as u32, dpi);
+        frame
+            .state
+            .workspace_form
+            .begin(std::path::Path::new("/repo"));
+        let form = &frame.state.workspace_form;
+        let header = form.title_rect(form.modal_rect(width, height, dpi));
+        frame.labels(width, height);
+        let glyph = frame
+            .renderer
+            .modal_glyphs
+            .iter()
+            .find(|glyph| glyph.id == WorkbenchIcon::Folder as u16)
+            .expect("visible title icon");
+        let title = frame
+            .renderer
+            .modal_items
+            .iter()
+            .find(|item| item.buffer.lines[0].text() == "New workspace")
+            .expect("visible title");
+        let metrics = title.buffer.metrics();
+        let border = dpi.round();
+        let center = header.y + (header.height + border) / 2.;
+        assert_eq!(glyph.left, (header.x + border + 12. * dpi).round());
+        assert_eq!(glyph.width, (14. * dpi).round());
+        assert!((glyph.top + glyph.height / 2. - center).abs() <= 0.5);
+        let icon_center = glyph.top + glyph.height / 2.;
+        assert!((title.top + metrics.line_height / 2. - icon_center).abs() < 0.01);
+        assert_eq!(metrics.font_size, 14. * dpi);
+        assert_eq!(title.left, glyph.left + (21. * dpi).round());
+    }
+}
+
+#[test]
+fn short_worktree_keeps_the_standard_header_above_its_controls() {
+    use crate::layout::overlays::{WorktreeListLayout, worktree_button_rects, worktree_input_rect};
+    use crate::renderer::workbench_icons::WorkbenchIcon;
+
+    let mut frame = Frame::new();
+    let (width, height, dpi) = (400., 225., 1.25);
+    frame
+        .renderer
+        .resize(&frame.queue, width as u32, height as u32, dpi);
+    frame.state.worktree_modal.open();
+
+    let (modal, list) = WorktreeListLayout::for_view(width, height, dpi, 1, 0);
+    let input = worktree_input_rect(modal, dpi);
+    let (cancel, _) = worktree_button_rects(modal, dpi);
+    frame.labels(width, height);
+
+    let title = frame
+        .renderer
+        .modal_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text() == "New Git Worktree")
+        .expect("visible heading");
+    let icon = frame
+        .renderer
+        .modal_glyphs
+        .iter()
+        .find(|glyph| glyph.id == WorkbenchIcon::Branch as u16)
+        .expect("visible heading icon");
+    let header_bottom = modal.y + 38. * dpi;
+    let center = (modal.y + dpi.round() + header_bottom) / 2.;
+    assert!((icon.top + icon.height / 2. - center).abs() <= 0.5);
+    assert!((title.top + title.buffer.metrics().line_height / 2. - center).abs() <= 0.5);
+    assert_eq!(icon.left, (modal.x + 12. * dpi + dpi.round()).round());
+    assert!(input.y >= header_bottom);
+    assert!(input.bottom() < list.panel.y);
+    assert!(list.panel.bottom() < cancel.y);
+}
+
+#[test]
+fn compact_template_library_keeps_visible_action_captions_and_icons() {
+    use crate::renderer::workbench_icons::WorkbenchIcon;
+    use daedalus_proto::workbench::{WidgetLibrary, WidgetTemplate};
+
+    let mut frame = Frame::new();
+    let settings = &mut frame.state.settings;
+    settings.begin(vec![]);
+    settings.custom_supported = true;
+    settings.activate(Control::TemplatesPage);
+    settings.receive_template_library(WidgetLibrary {
+        revision: 1,
+        templates: vec![WidgetTemplate {
+            id: "git-worktree".into(),
+            name: "Git Worktree".into(),
+            definition: Default::default(),
+        }],
+    });
+
+    for width in [320., 360., 400., 816.] {
+        frame.labels(width, 640.);
+        let settings = &frame.state.settings;
+        let modal = settings.modal_rect(width, 640., 1.);
+        let layout = settings.layout(modal, 1.);
+        for (control, complete, compact, icon) in [
+            (
+                Control::ReviewLibraryTemplate,
+                "Review template file",
+                "Review file",
+                WorkbenchIcon::Folder,
+            ),
+            (
+                Control::ExportLibraryTemplate,
+                "Export template TOML",
+                "Export TOML",
+                WorkbenchIcon::Sharing,
+            ),
+            (
+                Control::RemoveLibraryTemplate,
+                "Remove template",
+                "Remove",
+                WorkbenchIcon::Close,
+            ),
+        ] {
+            let caption = if width < 500. { compact } else { complete };
+            let rect = layout
+                .controls
+                .iter()
+                .find(|(candidate, _)| *candidate == control)
+                .unwrap()
+                .1;
+            assert_eq!(rect.height, 29.);
+            assert_eq!(settings.label(control), complete);
+            let item = frame
+                .renderer
+                .modal_items
+                .iter()
+                .find(|item| item.buffer.lines[0].text() == caption)
+                .unwrap_or_else(|| panic!("expected {caption} at {width}px"));
+            let run = item.buffer.layout_runs().next().unwrap();
+            assert!(run.glyphs.iter().all(|glyph| glyph.start < glyph.end));
+            assert_eq!(run.glyphs.last().unwrap().end, caption.len());
+            assert!(item.left + run.line_w <= rect.right());
+            let glyph = frame
+                .renderer
+                .modal_glyphs
+                .iter()
+                .find(|glyph| glyph.id == icon as u16 && rect.contains(glyph.left, glyph.top))
+                .expect("visible icon in the same button");
+            assert!(glyph.left + glyph.width < item.left);
+        }
+    }
+}
+
+#[test]
+fn compact_widget_definition_draws_the_bar_field_and_its_syntax_example() {
+    use daedalus_proto::workbench::WidgetLibrary;
+
+    let mut frame = Frame::widget_editor();
+    frame
+        .state
+        .settings
+        .receive_template_library(WidgetLibrary {
+            revision: 1,
+            templates: vec![],
+        });
+
+    let labels = frame.labels(320., 640.);
+    assert!(labels.iter().any(|label| label == "Bar fields"));
+    assert!(labels.iter().any(|label| label == "source:field"));
+    let template_status = "No templates available";
+    let status = frame
+        .renderer
+        .modal_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text() == template_status)
+        .expect("compact template placeholder");
+    let run = status.buffer.layout_runs().next().unwrap();
+    assert_eq!(run.glyphs.last().unwrap().end, template_status.len());
+    assert!(status.left + run.line_w <= status.bounds.right as f32);
+    let caption = frame
+        .renderer
+        .modal_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text() == "Template")
+        .expect("compact template caption");
+    let run = caption.buffer.layout_runs().next().unwrap();
+    assert_eq!(run.glyphs.last().unwrap().end, "Template".len());
+    assert!(caption.left + run.line_w < status.left);
+    let settings = &mut frame.state.settings;
+    let layout = settings.layout(settings.modal_rect(320., 640., 1.), 1.);
+    let bar = layout
+        .controls
+        .iter()
+        .find(|(control, _)| *control == Control::CustomSummary)
+        .expect("Bar fields")
+        .1;
+    assert_eq!(bar.height, crate::layout::FIELD_HEIGHT * layout.unit);
+    assert!(bar.bottom() <= layout.hint.y);
+    assert_eq!(settings.value(Control::CustomSummary), Some(""));
+    settings.set_value(Control::CustomSummary, "ci:status");
+    assert_eq!(settings.value(Control::CustomSummary), Some("ci:status"));
+    let labels = frame.labels(320., 640.);
+    assert!(
+        labels.iter().any(|label| label.contains("ci:status")),
+        "{labels:?}"
+    );
+    assert!(!labels.iter().any(|label| label == "source:field"));
+}
+
+#[test]
+fn widget_appearance_fits_full_choice_labels_and_stacks_compact_fields() {
+    let mut frame = Frame::widget_editor();
+    frame.state.settings.activate(Control::CustomAppearance);
+    for (width, height) in [(320., 640.), (900., 720.)] {
+        frame.labels(width, height);
+        let settings = &frame.state.settings;
+        let layout = settings.layout(settings.modal_rect(width, height, 1.), 1.);
+        let bounds = |control| {
+            layout
+                .controls
+                .iter()
+                .find(|(kind, _)| *kind == control)
+                .unwrap()
+                .1
+        };
+        let choices = &layout.widget_appearance_groups;
+        assert_eq!(choices.len(), 4);
+        let badge = bounds(Control::StyleChoice(
+            daedalus_proto::workbench::WidgetStyle::Badge,
+        ));
+        assert_eq!(badge.height, crate::layout::BUTTON_HEIGHT * layout.unit);
+        for label in ["Automatic", "Light + text"] {
+            let item = frame
+                .renderer
+                .modal_items
+                .iter()
+                .find(|item| item.buffer.lines[0].text() == label)
+                .unwrap();
+            let run = item.buffer.layout_runs().next().unwrap();
+            assert_eq!(
+                run.glyphs.last().unwrap().end,
+                label.len(),
+                "{label} at {width}px"
+            );
+        }
+        let (icon, width_field) = (bounds(Control::CustomIcon), bounds(Control::CustomWidth));
+        if width == 320. {
+            assert_eq!(icon.x, width_field.x);
+            assert!(icon.bottom() < width_field.y);
+        } else {
+            assert_eq!(icon.y, width_field.y);
+            assert!(icon.right() < width_field.x);
+        }
+        assert!(width_field.bottom() <= layout.hint.y);
+    }
+}
+
+#[test]
+fn compact_widget_elements_keeps_the_selected_element_and_its_actions_in_view() {
+    let mut frame = Frame::widget_editor();
+    frame.state.settings.activate(Control::CustomElements);
+    frame
+        .state
+        .settings
+        .activate(Control::CustomElementAddLabel);
+    frame
+        .state
+        .settings
+        .activate(Control::CustomElementAddLabel);
+
+    let labels = frame.labels(320., 640.);
+    for label in ["Previous", "Next", "Remove"] {
+        assert!(labels.iter().any(|text| text == label), "{labels:?}");
+    }
+    let settings = &frame.state.settings;
+    assert_eq!(
+        settings.label(Control::CustomElementPrev),
+        "Previous element"
+    );
+    assert_eq!(
+        settings.label(Control::CustomElementRemove),
+        "Remove element"
+    );
+    let layout = settings.layout(settings.modal_rect(320., 640., 1.), 1.);
+    let bounds = |control| {
+        layout
+            .controls
+            .iter()
+            .find(|(kind, _)| *kind == control)
+            .unwrap()
+            .1
+    };
+    let add = bounds(Control::CustomElementAddLabel);
+    let add_button = bounds(Control::CustomElementAddButton);
+    let remove = bounds(Control::CustomElementRemove);
+    let earlier = bounds(Control::CustomElementEarlier);
+    assert_eq!(
+        add_button.height,
+        crate::layout::BUTTON_HEIGHT * layout.unit
+    );
+    assert!(add_button.width >= 2. * add.width);
+    assert_eq!(earlier.y, remove.y);
+    assert!(remove.bottom() <= layout.hint.y);
+    assert!(layout.scrollbar.is_none());
+}
+
+#[test]
+fn compact_widget_json_error_shows_the_complete_message() {
+    let mut frame = Frame::widget_editor();
+    frame.state.settings.activate(Control::CustomAdvanced);
+    let actions = Control::CustomAdvancedField(crate::settings::AdvancedField::Actions);
+    frame.state.settings.set_value(actions, "[{");
+    frame.state.settings.activate(Control::CustomPreview);
+    let error = frame.state.settings.error.clone().expect("invalid JSON");
+    frame.labels(320., 640.);
+    assert_eq!(frame.state.settings.focus, actions);
+    let message = frame
+        .renderer
+        .modal_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text() == error)
+        .unwrap();
+    let lines: Vec<_> = message.buffer.layout_runs().collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(
+        lines.last().unwrap().glyphs.last().unwrap().end,
+        error.len()
+    );
+}
+
+#[test]
+fn compact_widget_id_error_shows_the_remedy() {
+    let mut frame = Frame::widget_editor();
+    frame.state.settings.activate(Control::CustomAdvanced);
+    let id = Control::CustomAdvancedField(crate::settings::AdvancedField::Id);
+    let error = "A widget with that ID already exists. Choose a different ID.";
+    frame.state.settings.invalid_field = Some(id);
+    frame.state.settings.error = Some(error.into());
+    frame.labels(320., 640.);
+    let message = frame
+        .renderer
+        .modal_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text() == error)
+        .unwrap();
+    let lines: Vec<_> = message.buffer.layout_runs().collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(
+        lines.last().unwrap().glyphs.last().unwrap().end,
+        error.len()
+    );
+}
+
+#[test]
 fn settings_navigation_draws_shared_icons_before_its_labels() {
     use crate::renderer::workbench_icons::WorkbenchIcon;
     use daedalus_proto::workbench::{WorkbenchState, WorkspaceDocument};
@@ -139,8 +810,14 @@ fn settings_navigation_draws_shared_icons_before_its_labels() {
         repo_baseline: None,
     });
     let check = |frame: &mut Frame, controls: &[(Control, WorkbenchIcon)]| {
-        for width in [320., 584., 640., 743., 1200.] {
-            let height = 460.;
+        for (width, height) in [
+            (320., 460.),
+            (320., 640.),
+            (584., 460.),
+            (640., 460.),
+            (743., 460.),
+            (1200., 460.),
+        ] {
             frame.labels(width, height);
             let settings = &frame.state.settings;
             let layout = settings.layout(settings.modal_rect(width, height, 1.), 1.);
@@ -167,6 +844,13 @@ fn settings_navigation_draws_shared_icons_before_its_labels() {
                             && item.left > glyph.left + glyph.width
                     })
                     .unwrap_or_else(|| panic!("missing label for {control:?} at width {width}"));
+                assert_eq!(
+                    label.buffer.metrics().font_size,
+                    super::MODAL_BUTTON_FONT_SIZE_LOGICAL * layout.unit
+                );
+                if width == 320. && control == Control::AssignmentsPage {
+                    assert_eq!(label.buffer.layout_runs().count(), 1);
+                }
                 let last = label.buffer.layout_runs().last().unwrap();
                 assert!(
                     label
@@ -194,6 +878,7 @@ fn settings_navigation_draws_shared_icons_before_its_labels() {
             (Control::CustomWidgetsPage, WorkbenchIcon::Board),
             (Control::DiagnosticsPage, WorkbenchIcon::Activity),
             (Control::PreferencesPage, WorkbenchIcon::Settings),
+            (Control::TemplatesPage, WorkbenchIcon::Copy),
             (Control::AgentDispatch, WorkbenchIcon::Board),
         ],
     );
@@ -234,25 +919,131 @@ fn settings_navigation_draws_shared_icons_before_its_labels() {
 }
 
 #[test]
-fn terminal_footer_shows_the_daemons_grid_dimensions() {
+fn widget_management_draws_shared_icons_next_to_action_labels() {
+    use crate::renderer::workbench_icons::WorkbenchIcon;
+    use daedalus_proto::workbench::{WidgetInstance, WorkbenchState, WorkspaceDocument};
+
     let mut frame = Frame::new();
-    let pane = frame
-        .layout
-        .panes
-        .iter_mut()
-        .find(|pane| pane.role == PaneRole::Agent)
-        .unwrap();
-    let cell = (8., 19.);
-    let before = pane.rows;
-    pane.reserve_terminal_footer(1., cell);
-    assert!(pane.rows < before);
-    let footer = pane.terminal_footer.unwrap();
-    assert!(pane.viewport.bottom() <= footer.y);
-    frame.labels(1200., 800.);
-    assert!(frame.renderer.chrome_items.iter().any(|item| {
-        item.buffer.lines[0].text() == "20 × 5"
-            && item.buffer.lines[0].attrs_list().defaults().weight == glyphon::Weight::NORMAL
-    }));
+    frame.state.settings.begin(vec![]);
+    frame.state.settings.custom_supported = true;
+    frame.state.settings.widget_workspace = frame.state.active_workspace_id;
+    let mut document = WorkspaceDocument::new("Orbit".into());
+    document.widgets.push(WidgetInstance {
+        id: "worktree".into(),
+        name: "Worktree".into(),
+        pinned: false,
+        template: None,
+        definition: Some(Default::default()),
+    });
+    frame.state.settings.custom.accept_snapshot(WorkbenchState {
+        revision: 1,
+        document,
+        repo_baseline: None,
+    });
+    frame.state.settings.open_custom_page();
+    let labels = frame.labels(1000., 800.);
+    let settings = &frame.state.settings;
+    let layout = settings.layout(settings.modal_rect(1000., 800., 1.), 1.);
+
+    let action_rows = [
+        [
+            Control::CustomEdit,
+            Control::CustomDuplicate,
+            Control::CustomPin,
+        ],
+        [
+            Control::CustomMove,
+            Control::CustomMoveLater,
+            Control::CustomRemove,
+        ],
+    ];
+    let rect_for = |control| {
+        layout
+            .controls
+            .iter()
+            .find(|(kind, _)| *kind == control)
+            .unwrap()
+            .1
+    };
+    for row in action_rows {
+        let [first, second, third] = row.map(rect_for);
+        assert!(first.x < second.x && second.x < third.x);
+        assert_eq!([first.y, second.y], [third.y; 2]);
+    }
+    assert!(rect_for(Control::CustomMove).y > rect_for(Control::CustomEdit).y);
+    assert!(rect_for(Control::CustomInspect).y > rect_for(Control::CustomRemove).y);
+
+    for (control, icon) in [
+        (Control::CustomInspect, WorkbenchIcon::Output),
+        (Control::CustomEdit, WorkbenchIcon::Edit),
+        (Control::CustomDuplicate, WorkbenchIcon::Copy),
+        (Control::CustomPin, WorkbenchIcon::Pin),
+        (Control::CustomRemove, WorkbenchIcon::Close),
+    ] {
+        let rect = layout
+            .controls
+            .iter()
+            .find(|(kind, _)| *kind == control)
+            .unwrap()
+            .1;
+        assert!(labels.contains(&settings.label(control)));
+        assert!(
+            frame
+                .renderer
+                .modal_glyphs
+                .iter()
+                .any(|glyph| { glyph.id == icon as u16 && rect.contains(glyph.left, glyph.top) }),
+            "missing {icon:?} for {control:?}"
+        );
+    }
+}
+
+#[test]
+fn terminal_footer_follows_viewport_capacity_independently_of_the_daemon_grid() {
+    use crate::layout::{LayoutInput, compute_layout};
+
+    let mut frame = Frame::new();
+    let cell = frame.renderer.cell_size();
+    let configure = |frame: &mut Frame, width, height| {
+        frame.layout = compute_layout(&LayoutInput {
+            window_w: width,
+            window_h: height,
+            scale_factor: 1.,
+            cell_w: cell.0,
+            cell_h: cell.1,
+            sidebar_override: Some(true),
+            has_top_banner: false,
+            zoomed: false,
+            focused_role: PaneRole::Agent,
+            runner_has_failure: false,
+        });
+        let pane = frame
+            .layout
+            .panes
+            .iter_mut()
+            .find(|pane| pane.role == PaneRole::Agent)
+            .unwrap();
+        let before = pane.rows;
+        pane.reserve_terminal_footer(1., cell);
+        assert!(pane.rows < before);
+        assert!(pane.viewport.bottom() <= pane.terminal_footer.unwrap().y);
+        format!("{} × {}", pane.cols, pane.rows)
+    };
+    let shows_capacity = |frame: &mut Frame, width, height, expected: &str| {
+        frame.labels(width, height);
+        assert!(
+            frame.renderer.chrome_items.iter().any(|item| {
+                item.buffer.lines[0].text() == expected
+                    && item.buffer.lines[0].attrs_list().defaults().weight
+                        == glyphon::Weight::NORMAL
+            }),
+            "expected visible pane capacity {expected}"
+        );
+    };
+    let expected = configure(&mut frame, 1200., 800.);
+    assert_ne!(expected, "20 × 5");
+    shows_capacity(&mut frame, 1200., 800., &expected);
+
     let pane_id = frame.state.pane_id_for_role(PaneRole::Agent).unwrap();
     frame
         .state
@@ -272,21 +1063,11 @@ fn terminal_footer_shows_the_daemons_grid_dimensions() {
             insight: None,
             activity: None,
         });
-    frame.labels(1200., 800.);
-    assert!(
-        frame
-            .renderer
-            .chrome_items
-            .iter()
-            .any(|item| item.buffer.lines[0].text() == "76 × 14")
-    );
-    assert!(
-        !frame
-            .renderer
-            .chrome_items
-            .iter()
-            .any(|item| item.buffer.lines[0].text() == "20 × 5")
-    );
+    shows_capacity(&mut frame, 1200., 800., &expected);
+
+    let resized = configure(&mut frame, 1024., 640.);
+    assert_ne!(resized, expected);
+    shows_capacity(&mut frame, 1024., 640., &resized);
 }
 
 #[test]
@@ -304,6 +1085,17 @@ fn add_agent_header_button_uses_the_workbench_control_weight() {
         glyphon::Weight::NORMAL
     );
     assert_eq!(label.buffer.metrics().font_size, 12.);
+    let button = frame
+        .layout
+        .pane(PaneRole::Agent)
+        .unwrap()
+        .action_pill
+        .unwrap();
+    assert_eq!(button.height, crate::layout::BUTTON_HEIGHT);
+    assert!(frame.renderer.toolbar_glyphs.iter().any(|glyph| {
+        glyph.id == crate::renderer::workbench_icons::WorkbenchIcon::Add as u16
+            && button.contains(glyph.left, glyph.top)
+    }));
 }
 
 #[test]
@@ -433,10 +1225,9 @@ fn search_frame_displays_query_case_and_received_empty_result() {
     search.set_results(32, vec![]);
     frame.state.search = Some(search);
     let labels = frame.labels(1200., 800.);
-    for expected in ["Search: compile|", "No matches"] {
+    for expected in ["Search: compile|", "No matches", "Match case (F4)"] {
         assert!(labels.contains(&expected.to_owned()), "{labels:?}");
     }
-    assert!(labels.iter().any(|s| s.contains("On")));
     assert_eq!(
         frame
             .renderer
@@ -447,7 +1238,61 @@ fn search_frame_displays_query_case_and_received_empty_result() {
         [
             crate::renderer::workbench_icons::WorkbenchIcon::ChevronUp as u16,
             crate::renderer::workbench_icons::WorkbenchIcon::ChevronDown as u16,
+            crate::renderer::workbench_icons::WorkbenchIcon::Search as u16,
+            crate::renderer::workbench_icons::WorkbenchIcon::Check as u16,
         ]
+    );
+}
+
+#[test]
+fn runner_dialog_scrolls_through_a_single_long_output_line() {
+    let mut frame = Frame::new();
+    let prefix = "step 🚀 ".repeat(180);
+    let output = format!("{prefix}FINAL_MARKER");
+    frame.state.settings.open_runner_failure(
+        frame.state.active_workspace_id.unwrap(),
+        daedalus_proto::FailureTrace {
+            pane_id: frame.state.focused_pane_id().unwrap(),
+            exit_code: 9,
+            command: None,
+            cwd: None,
+            output: output.clone(),
+            captured_at_ms: 7,
+            git_branch: None,
+            git_diff_stat: None,
+        },
+    );
+    let (width, height) = (420., 360.);
+    let actions = |settings: &crate::settings::SettingsDialog| {
+        let layout = settings.layout(settings.modal_rect(width, height, 1.), 1.);
+        assert!(
+            layout.scrollbar.is_some(),
+            "a single line may exceed the viewport"
+        );
+        layout
+            .controls
+            .into_iter()
+            .filter(|(control, _)| matches!(control, Control::Cancel | Control::ForwardOutput))
+            .collect::<Vec<_>>()
+    };
+    let before = actions(&frame.state.settings);
+    assert!(frame.state.settings.scroll_output_key(
+        &winit::keyboard::Key::Named(winit::keyboard::NamedKey::End),
+        width,
+        height,
+        1.
+    ));
+    assert_eq!(frame.state.settings.focus, Control::Cancel);
+    assert_eq!(actions(&frame.state.settings), before);
+    frame.labels(width, height);
+    assert!(
+        frame
+            .renderer
+            .modal_items
+            .iter()
+            .any(|item| item.buffer.layout_runs().any(|run| {
+                run.text == output && run.glyphs.iter().any(|glyph| glyph.start >= prefix.len())
+            }))
     );
 }
 
@@ -469,6 +1314,7 @@ fn runner_output_groups_metadata_and_output_in_compact_rows() {
     );
     let labels = frame.labels(1200., 800.);
     assert!(labels.windows(2).any(|pair| pair == ["Exit status", "9"]));
+    assert!(labels.iter().any(|label| label == "Send to agent"));
     assert!(!labels.iter().any(|label| label == "Close"));
     let index = |name| labels.iter().position(|label| label == name).unwrap();
     assert!(index("Branch") < index("Output"));
@@ -486,6 +1332,7 @@ fn runner_output_groups_metadata_and_output_in_compact_rows() {
         icons,
         [
             WorkbenchIcon::Warning as u16,
+            WorkbenchIcon::ChevronDown as u16,
             WorkbenchIcon::Close as u16,
             WorkbenchIcon::Forward as u16
         ]
@@ -519,10 +1366,11 @@ fn runner_output_groups_metadata_and_output_in_compact_rows() {
         .unwrap()
         .1;
     assert!((8. ..=14.).contains(&(layout.hint.y - diff.bottom())));
+    let theme = Theme::dark();
     let (quads, base) = crate::renderer::collect_quads(
         &frame.state,
         &frame.layout,
-        &Theme::dark(),
+        &theme,
         1200.,
         800.,
         1.,
@@ -534,29 +1382,35 @@ fn runner_output_groups_metadata_and_output_in_compact_rows() {
         .find(|(control, _)| *control == Control::Cancel)
         .unwrap()
         .1;
-    assert!(close.width <= 44.);
+    assert_eq!((close.width, close.height), (29., 29.));
     assert_eq!(settings.label(Control::Cancel), "Close");
-    let close_paint: Vec<_> = quads[base as usize..]
-        .iter()
-        .filter(|quad| quad.rect == [close.x, close.y, close.width, close.height])
-        .collect();
-    assert_eq!(close_paint.len(), 1);
-    assert_eq!(close_paint[0].style, [4., 1., 0.]);
+    assert_eq!(settings.focus, Control::Cancel);
+    let overlay = &quads[base as usize..];
+    assert!(
+        !overlay
+            .iter()
+            .any(|quad| quad.rect == [close.x, close.y, close.width, close.height])
+    );
+    assert!(overlay.iter().any(|quad| {
+        quad.rect == [close.x + 9.5, close.y + 23.5, 10., 1.]
+            && quad.style[1] == 0.
+            && quad.color == theme.text_primary.to_array()
+    }));
     for (control, rect) in &layout.controls {
         if matches!(control, Control::CustomDetail(0..=3)) {
-            assert!(!quads[base as usize..].iter().any(|quad| {
+            assert!(!overlay.iter().any(|quad| {
                 quad.rect[0] == rect.x + 11.
                     && quad.rect[1] + quad.rect[3] == rect.bottom()
-                    && quad.color == Theme::dark().border_unfocused.to_array()
+                    && quad.color == theme.border_unfocused.to_array()
             }));
         }
     }
-    assert!(quads[base as usize..].iter().any(|quad| {
+    assert!(overlay.iter().any(|quad| {
         quad.rect[0] == body.x
             && quad.rect[0] + quad.rect[2] == body.right()
             && quad.rect[1] == body.y - 2.
             && quad.rect[1] + quad.rect[3] >= body.bottom()
-            && quad.color == Theme::dark().bg_pane.to_array()
+            && quad.color == theme.bg_pane.to_array()
     }));
 }
 
@@ -613,6 +1467,42 @@ fn widget_output_uses_a_header_close_and_monospace_wells() {
     assert!(close.y >= layout.title.y && close.bottom() <= layout.title.bottom());
     assert_eq!(settings.label(Control::Cancel), "Close");
     assert_eq!(settings.focus, Control::Cancel);
+    let theme = Theme::dark();
+    let (quads, base) = crate::renderer::collect_quads(
+        &frame.state,
+        &frame.layout,
+        &theme,
+        1000.,
+        700.,
+        1.,
+        frame.renderer.cell_size(),
+    );
+    let focus = [
+        close.x + (close.width - 10.) * 0.5,
+        close.y + close.height * 0.5 + 9.,
+        10.,
+        1.,
+    ];
+    let overlay = &quads[base as usize..];
+    let code_row = layout
+        .controls
+        .iter()
+        .find(|(control, _)| *control == Control::CustomDetail(1))
+        .unwrap()
+        .1;
+    assert!(overlay.iter().any(|quad| {
+        quad.color == theme.bg_pane.to_array()
+            && quad.rect[0] == code_row.x
+            && quad.rect[1] <= code_row.y
+            && quad.rect[2] == code_row.width
+            && quad.rect[3] >= 2. * code_row.height
+    }));
+    assert!(overlay.iter().any(|quad| quad.rect == focus));
+    assert!(
+        !overlay
+            .iter()
+            .any(|quad| { quad.rect == [close.x, close.y, close.width, close.height] })
+    );
     assert_eq!(layout.hint.height, 0.);
     let status = frame
         .renderer
@@ -766,7 +1656,8 @@ fn compact_launch_preset_labels_stay_above_the_focused_fields() {
                 .iter()
                 .find(|(item, _)| *item == Control::DropArgument(0))
                 .unwrap();
-            assert_eq!(edit.y, remove.y);
+            assert!(remove.y >= edit.y && remove.bottom() <= edit.bottom());
+            assert_eq!(remove.height, crate::layout::BUTTON_HEIGHT * layout.unit);
             assert!(edit.right() < remove.x);
         }
     }
@@ -1163,6 +2054,192 @@ fn widget_editor_aligns_full_width_field_values() {
         });
         assert_eq!(value_positions, [value_positions[0]; 3]);
     }
+}
+
+#[test]
+fn widget_report_uses_flat_readings_and_wraps_long_values() {
+    use daedalus_proto::{
+        StatusLevel,
+        workbench::{WidgetDisplay, WidgetResult, WorkbenchState, WorkspaceDocument},
+    };
+    let mut frame = Frame::new();
+    let settings = &mut frame.state.settings;
+    settings.begin(vec![]);
+    settings.custom_supported = true;
+    settings.open_custom_page();
+    let mut document = WorkspaceDocument::new("Build".into());
+    document
+        .widgets
+        .push(pinned_widget("Pipeline", WidgetDisplay::default()));
+    settings.custom.accept_snapshot(WorkbenchState {
+        revision: 1,
+        document,
+        repo_baseline: None,
+    });
+    assert!(settings.custom.open_details(0));
+    let value = "Workspace settings contain an invalid reference. Open the saved launch preset and review its arguments before continuing.";
+    settings.custom.preview = Some(WidgetResult {
+        label: "Needs review".into(),
+        level: StatusLevel::Warn,
+        details: vec![("Config check".into(), value.into())],
+        element_values: Default::default(),
+    });
+    settings.set_focus(Control::CloseSettings);
+
+    let (width, height) = (400., 640.);
+    frame.labels(width, height);
+    let status = frame
+        .renderer
+        .modal_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text() == "Warning · Needs review")
+        .unwrap();
+    let caption = frame
+        .renderer
+        .modal_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text() == "Config check")
+        .unwrap();
+    let reading = frame
+        .renderer
+        .modal_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text() == value)
+        .unwrap();
+    let theme = Theme::dark();
+    assert_eq!(caption.default_color, theme.text_muted.to_glyphon_color());
+    assert_eq!(reading.default_color, theme.text_primary.to_glyphon_color());
+    assert!(status.top < caption.top && caption.top < reading.top);
+    assert_eq!(caption.left, reading.left);
+    let runs = reading.buffer.layout_runs().collect::<Vec<_>>();
+    assert!(runs.len() > 1);
+    assert!(
+        runs.last()
+            .unwrap()
+            .glyphs
+            .iter()
+            .any(|glyph| glyph.end == value.len())
+    );
+
+    let settings = &frame.state.settings;
+    let (_, row) = settings
+        .controls(settings.modal_rect(width, height, 1.))
+        .find(|(control, _)| *control == Control::CustomDetail(0))
+        .unwrap();
+    let (quads, base) = crate::renderer::collect_quads(
+        &frame.state,
+        &frame.layout,
+        &theme,
+        width,
+        height,
+        1.,
+        frame.renderer.cell_size(),
+    );
+    assert!(!quads[base as usize..].iter().any(|quad| {
+        let [x, y, w, h] = quad.rect;
+        x >= row.x && y >= row.y && x + w <= row.right() && y + h <= row.bottom()
+    }));
+}
+
+#[test]
+fn compact_widget_report_scrolls_through_every_wrapped_line_of_one_reading() {
+    use daedalus_proto::{
+        StatusLevel,
+        workbench::{WidgetDisplay, WidgetResult, WorkbenchState, WorkspaceDocument},
+    };
+    use winit::keyboard::{Key, NamedKey};
+
+    let mut frame = Frame::new();
+    let settings = &mut frame.state.settings;
+    settings.begin(vec![]);
+    settings.custom_supported = true;
+    settings.open_custom_page();
+    let mut document = WorkspaceDocument::new("Build".into());
+    document
+        .widgets
+        .push(pinned_widget("Pipeline", WidgetDisplay::default()));
+    settings.custom.accept_snapshot(WorkbenchState {
+        revision: 1,
+        document,
+        repo_baseline: None,
+    });
+    assert!(settings.open_widget_report(0));
+    let value = format!(
+        "{}End of the report.",
+        "Check the configured workspace. ".repeat(18)
+    );
+    settings.update_widget_detail_result(WidgetResult {
+        label: "Needs review".into(),
+        level: StatusLevel::Warn,
+        details: vec![("Config check".into(), value.clone())],
+        element_values: Default::default(),
+    });
+
+    let (width, height, dpi) = (600., 480., 1.5);
+    frame
+        .renderer
+        .resize(&frame.queue, width as u32, height as u32, dpi);
+    let visible_glyphs = |frame: &Frame| {
+        let reading = frame
+            .renderer
+            .modal_items
+            .iter()
+            .find(|item| item.buffer.lines[0].text() == value)
+            .expect("report reading is visible");
+        reading
+            .buffer
+            .layout_runs()
+            .filter(|run| {
+                (reading.top + run.line_top).round() >= reading.bounds.top as f32
+                    && (reading.top + run.line_top + run.line_height).round()
+                        <= reading.bounds.bottom as f32 + 1.
+            })
+            .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.start..glyph.end))
+            .collect::<Vec<_>>()
+    };
+    let scroll = |frame: &mut Frame, key| {
+        assert!(
+            frame
+                .state
+                .settings
+                .scroll_output_key(&Key::Named(key), width, height, dpi)
+        );
+        frame.labels(width, height);
+    };
+
+    frame.labels(width, height);
+    let start = visible_glyphs(&frame);
+    assert!(start.iter().any(|range| range.start == 0));
+    assert!(!start.iter().any(|range| range.end == value.len()));
+    let mut visited = start.clone();
+    for _ in 0..value.len() {
+        scroll(&mut frame, NamedKey::ArrowDown);
+        visited.extend(visible_glyphs(&frame));
+        if visited.iter().any(|range| range.end == value.len()) {
+            break;
+        }
+    }
+    assert!(
+        value
+            .char_indices()
+            .all(|(at, ch)| ch.is_whitespace() || visited.iter().any(|range| range.contains(&at)))
+    );
+    scroll(&mut frame, NamedKey::End);
+    assert!(
+        visible_glyphs(&frame)
+            .iter()
+            .any(|range| range.end == value.len())
+    );
+    let settings = &frame.state.settings;
+    assert_eq!(
+        settings
+            .controls(settings.modal_rect(width, height, dpi))
+            .filter(|(control, _)| *control == Control::CustomDetail(0))
+            .count(),
+        1
+    );
+    scroll(&mut frame, NamedKey::Home);
+    assert_eq!(visible_glyphs(&frame), start);
 }
 
 #[test]
@@ -1657,23 +2734,15 @@ fn custom_widget_chrome_renders_reports_icons_overflow_and_action_details() {
     let id = frame.state.active_workspace_id.unwrap();
     let theme = Theme::dark();
     let cases = [
-        (None, "Pending report", theme.text_primary),
-        (
-            Some(StatusLevel::Info),
-            "Status received",
-            theme.text_primary,
-        ),
-        (Some(StatusLevel::Ok), "Ready", theme.status_ok),
-        (
-            Some(StatusLevel::Warn),
-            "Needs attention",
-            theme.status_busy,
-        ),
-        (Some(StatusLevel::Error), "Failed", theme.status_err),
+        (None, "Pending report"),
+        (Some(StatusLevel::Info), "Status received"),
+        (Some(StatusLevel::Ok), "Ready"),
+        (Some(StatusLevel::Warn), "Needs attention"),
+        (Some(StatusLevel::Error), "Failed"),
     ];
     let mut document = WorkspaceDocument::new("Widget reports".into());
     frame.layout.widget_bar = Some(Rect::new(0., 766., 1200., 34.));
-    for (index, (level, label, _)) in cases.into_iter().enumerate() {
+    for (index, (level, label)) in cases.into_iter().enumerate() {
         let widget = WidgetInstance {
             id: format!("check-{index}"),
             name: if level.is_none() {
@@ -1764,6 +2833,28 @@ fn custom_widget_chrome_renders_reports_icons_overflow_and_action_details() {
         item.buffer.lines[0].attrs_list().defaults().family,
         glyphon::Family::Monospace
     );
+    let more = frame
+        .layout
+        .widget_buttons
+        .iter()
+        .find_map(|(slot, rect)| slot.is_none().then_some(*rect))
+        .expect("visible More widgets button");
+    let more_icon = frame
+        .renderer
+        .toolbar_glyphs
+        .iter()
+        .find(|glyph| {
+            glyph.id == crate::renderer::workbench_icons::WorkbenchIcon::Board as u16
+                && more.contains(glyph.left, glyph.top)
+        })
+        .expect("visible More widgets icon");
+    let more_label = frame
+        .renderer
+        .chrome_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text() == "More widgets")
+        .expect("visible More widgets label");
+    assert!((more_label.left - more_icon.left - more_icon.width - 7.).abs() <= 0.5);
     let footer_items: Vec<_> = frame
         .renderer
         .chrome_items
@@ -1771,24 +2862,50 @@ fn custom_widget_chrome_renders_reports_icons_overflow_and_action_details() {
         .filter(|item| item.bounds.top == 771)
         .map(|item| (item.buffer.lines[0].text(), item.default_color))
         .collect();
-    assert_eq!(footer_items.len(), 6);
-    for (index, ((_, label, color), (text, actual_color))) in
-        cases.iter().zip(&footer_items).enumerate()
-    {
-        let expected = if index == 2 {
-            format!("★ {label}")
-        } else {
-            (*label).into()
-        };
-        assert_eq!(
-            (*text, *actual_color),
-            (expected.as_str(), color.to_glyphon_color())
-        );
-    }
+    let primary = theme.text_primary.to_glyphon_color();
+    let muted = theme.text_muted.to_glyphon_color();
     assert_eq!(
-        footer_items[5],
-        ("More widgets", theme.text_primary.to_glyphon_color())
+        footer_items,
+        [
+            ("Pending report", primary),
+            ("Check 1", primary),
+            ("Status · Status received", muted),
+            ("★ Check 2", primary),
+            ("OK · Ready", muted),
+            ("Check 3", primary),
+            ("Warning · Needs attention", muted),
+            ("Check 4", primary),
+            ("Error · Failed", muted),
+            ("More widgets", primary),
+        ],
     );
+
+    let prefix = "directory/".repeat(220);
+    let path = format!("{prefix}config.toml");
+    frame
+        .state
+        .settings
+        .custom
+        .preview
+        .as_mut()
+        .unwrap()
+        .details = vec![("Path".into(), path.clone())];
+    let (width, height) = (600., 700.);
+    let modal = frame.labels(width, height);
+    assert!(modal.iter().any(|label| label == "Path"));
+    assert!(frame.state.settings.scroll_output_key(
+        &winit::keyboard::Key::Named(winit::keyboard::NamedKey::End),
+        width,
+        height,
+        1.,
+    ));
+    let modal = frame.labels(width, height);
+    assert!(!modal.iter().any(|label| label == "Path"));
+    assert!(frame.renderer.modal_items.iter().any(|item| {
+        item.buffer.layout_runs().any(|run| {
+            run.text == path && run.glyphs.iter().any(|glyph| glyph.start >= prefix.len())
+        })
+    }));
 }
 
 #[test]
@@ -1855,7 +2972,7 @@ fn styled_footer_renders_a_button_and_a_labeled_led() {
         .renderer
         .chrome_items
         .iter()
-        .find(|item| item.buffer.lines[0].text() == "OK · Ready · Endpoint")
+        .find(|item| item.buffer.lines[0].text() == "Endpoint")
         .unwrap();
     assert_eq!(led_text.left, led.x + 20.);
     let rendered = led_text.buffer.layout_runs().next().unwrap();
@@ -1869,15 +2986,21 @@ fn styled_footer_renders_a_button_and_a_labeled_led() {
         1.,
         (8., 19.),
     );
-    assert!(quads.iter().any(|quad| quad.rect == [8., 771., 200., 24.]
-        && quad.color == theme.border_focused.with_alpha(0.24).to_array()
-        && quad.style[1] == 1.));
+    let mut button_quads = quads
+        .iter()
+        .filter(|quad| quad.rect == [8., 771., 200., 24.]);
+    assert!(button_quads.clone().any(|quad| quad.color
+        == theme.border_focused.with_alpha(0.035).to_array()
+        && quad.style[1] == 0.));
+    assert!(button_quads.all(|quad| quad.style[1] == 0.));
     assert!(quads.iter().any(|quad| quad.rect == [223., 780., 6., 6.]
         && quad.color == theme.status_ok.to_array()
         && quad.style[0] == 3.));
 
     let (_, workspace) = frame.state.workbench.as_mut().unwrap();
-    workspace.document.widgets[1]
+    let endpoint = &mut workspace.document.widgets[1];
+    endpoint.name = "Endpoint readiness and response time".into();
+    endpoint
         .definition
         .as_mut()
         .unwrap()
@@ -1886,13 +3009,15 @@ fn styled_footer_renders_a_button_and_a_labeled_led() {
         .status = daedalus_proto::workbench::WidgetStatusPresentation::Text;
     frame.state.widget_results[0].result.level = StatusLevel::Warn;
     frame.labels(1200., 800.);
-    assert!(
-        frame
-            .renderer
-            .chrome_items
-            .iter()
-            .any(|item| item.buffer.lines[0].text() == "Warning · Ready · Endpoint")
-    );
+    let warning = frame
+        .renderer
+        .chrome_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text() == "Warning")
+        .expect("narrow widget should show its complete severity word");
+    let run = warning.buffer.layout_runs().next().unwrap();
+    assert!(warning.left + run.line_w <= led.right());
+    assert_eq!(warning.default_color, theme.status_busy.to_glyphon_color());
 }
 
 #[test]
@@ -1918,6 +3043,7 @@ fn composed_footer_paints_ordered_text_and_a_progress_fill() {
         template: None,
         definition: Some(WidgetDefinition {
             display: WidgetDisplay {
+                icon: Some("✓".into()),
                 elements: vec![
                     WidgetElement::Label {
                         text: "Build pipeline".into(),
@@ -1954,7 +3080,11 @@ fn composed_footer_paints_ordered_text_and_a_progress_fill() {
             details: Vec::new(),
             element_values: [(
                 "build".into(),
-                [("failed".into(), "3".into()), ("passed".into(), "5".into())].into(),
+                [
+                    ("failed".into(), "3".into()),
+                    ("passed".into(), "5.5".into()),
+                ]
+                .into(),
             )]
             .into(),
         },
@@ -1985,13 +3115,37 @@ fn composed_footer_paints_ordered_text_and_a_progress_fill() {
     assert_eq!(
         footer,
         [
-            "Build pipeline",
+            "✓ Build pipeline",
             "Warning · Checks pending",
             "Failures: 3",
-            "Passed: 5/20",
+            "Passed: 5.5/20",
             "Open logs"
         ]
     );
+    for (text, prefix) in [
+        ("Failures: 3", "Failures: "),
+        ("Passed: 5.5/20", "Passed: "),
+    ] {
+        let metric = frame
+            .renderer
+            .chrome_items
+            .iter()
+            .find(|item| item.buffer.lines[0].text() == text)
+            .unwrap();
+        let glyphs = metric.buffer.layout_runs().next().unwrap().glyphs;
+        assert_eq!(glyphs.last().unwrap().end, text.len());
+        for glyph in glyphs {
+            let expected = if glyph.start < prefix.len() {
+                theme.text_muted
+            } else {
+                theme.text_primary
+            };
+            assert_eq!(
+                glyph.color_opt.unwrap_or(metric.default_color),
+                expected.to_glyphon_color()
+            );
+        }
+    }
     let (quads, _) = crate::renderer::collect_quads(
         &frame.state,
         &frame.layout,
@@ -2001,6 +3155,14 @@ fn composed_footer_paints_ordered_text_and_a_progress_fill() {
         1.,
         (8., 19.),
     );
+    let details = frame
+        .layout
+        .widget_details_rect(0)
+        .expect("visible widget details");
+    assert!(frame.renderer.toolbar_glyphs.iter().any(|glyph| {
+        glyph.id == crate::renderer::workbench_icons::WorkbenchIcon::Output as u16
+            && details.contains(glyph.left, glyph.top)
+    }));
     let row = frame.layout.widget_row(Some(0)).unwrap();
     let status = row.cells[1].bounds;
     let dot = quads
@@ -2027,25 +3189,26 @@ fn composed_footer_paints_ordered_text_and_a_progress_fill() {
     let action = row.cells[4].bounds;
     assert!(quads.iter().any(|quad| quad.rect
         == [action.x, action.y + 2., action.width, action.height - 4.]
-        && quad.color == theme.border_focused.with_alpha(0.40).to_array()
+        && quad.color == theme.border_focused.with_alpha(0.035).to_array()
+        && quad.style[1] == 0.));
+    assert!(!quads.iter().any(|quad| quad.rect
+        == [action.x, action.y + 2., action.width, action.height - 4.]
         && quad.style[1] > 0.));
     let counter = row.cells[2].bounds;
-    assert!(quads.iter().any(|quad| quad.rect
+    assert!(!quads.iter().any(|quad| quad.rect
         == [
             counter.x,
             counter.y + 2.,
             counter.width,
             counter.height - 4.
-        ]
-        && quad.color == theme.text_primary.with_alpha(0.012).to_array()
-        && quad.style[0] > 0.));
+        ]));
     let progress = row.cells[3].bounds;
     assert!(quads.iter().any(|quad| {
         let [x, y, width, _] = quad.rect;
         progress.contains(x, y)
             && quad.color == theme.border_focused.with_alpha(0.62).to_array()
             && width > 0.
-            && (width * 4. - (progress.width - (x - progress.x) * 2.)).abs() < 0.1
+            && (width - (progress.width - (x - progress.x) * 2.) * (5.5 / 20.)).abs() < 0.1
     }));
 }
 
@@ -2065,6 +3228,80 @@ fn pinned_widget(
             ..Default::default()
         }),
     }
+}
+
+#[test]
+fn collapsed_composed_footer_keeps_its_implicit_status() {
+    use daedalus_proto::{
+        StatusLevel,
+        workbench::{
+            WidgetDisplay, WidgetElement, WidgetResult, WidgetSnapshot, WorkbenchState,
+            WorkspaceDocument,
+        },
+    };
+
+    let mut frame = Frame::new();
+    let mut document = WorkspaceDocument::new("Compact".into());
+    let mut widget = pinned_widget(
+        "Pipeline",
+        WidgetDisplay {
+            elements: vec![WidgetElement::Label {
+                text: "Long configured title ".repeat(20),
+            }],
+            ..Default::default()
+        },
+    );
+    let display = &mut widget.definition.as_mut().unwrap().display;
+    display.icon = Some("✓".into());
+    document.widgets.push(widget);
+    frame.state.widget_results.push(WidgetSnapshot {
+        id: "Pipeline".into(),
+        result: WidgetResult {
+            label: "Needs review".into(),
+            level: StatusLevel::Error,
+            details: vec![],
+            element_values: Default::default(),
+        },
+    });
+    frame.layout.cargo_bar = None;
+    frame.layout.set_widget_footer(
+        Rect::new(0., 766., 190., 34.),
+        &document,
+        &frame.state.widget_results,
+        1.,
+    );
+    frame.state.workbench = Some((
+        frame.state.active_workspace_id.unwrap(),
+        WorkbenchState {
+            revision: 1,
+            document,
+            repo_baseline: None,
+        },
+    ));
+    assert!(frame.layout.widget_row(Some(0)).is_none());
+
+    frame.labels(1200., 800.);
+    let labels: Vec<_> = frame
+        .renderer
+        .chrome_items
+        .iter()
+        .filter(|item| item.bounds.top == 771)
+        .map(|item| item.buffer.lines[0].text())
+        .collect();
+    assert_eq!(labels, ["✓ Pipeline", "Error · Needs review"]);
+    let theme = Theme::dark();
+    let (quads, _) = crate::renderer::collect_quads(
+        &frame.state,
+        &frame.layout,
+        &theme,
+        1200.,
+        800.,
+        1.,
+        (8., 19.),
+    );
+    assert!(quads.iter().any(|quad| quad.rect[1] == 780.
+        && quad.rect[2..] == [6., 6.]
+        && quad.color == theme.status_err.to_array()));
 }
 
 #[test]
@@ -2112,7 +3349,8 @@ fn footer_width_preferences_leave_room_for_composed_content_and_overflow() {
     assert!(roomy.widget_buttons[1].1.width > 110.);
     assert!(roomy.widget_row(Some(1)).is_some());
 
-    let crowded = layout_at(460.);
+    // Keep room for the entire composition, including the report shortcut.
+    let crowded = layout_at(690.);
     assert_eq!(crowded.widget_buttons.len(), 3);
     assert!(crowded.widget_buttons[0].1.width < 500.);
     assert_eq!(
@@ -2124,11 +3362,14 @@ fn footer_width_preferences_leave_room_for_composed_content_and_overflow() {
         roomy.widget_row(Some(1)).unwrap().cells[0].bounds.width
     );
     assert!(crowded.widget_buttons[2].1.width >= 110.);
-    assert!(crowded.widget_buttons[2].1.right() < 460.);
+    assert!(crowded.widget_buttons[2].1.right() < 690.);
+    let details = crowded.widget_details_rect(1).unwrap();
+    assert!(crowded.widget_row(Some(1)).unwrap().cells[0].bounds.right() <= details.x);
 
     let compact = layout_at(360.);
     assert_eq!(compact.widget_buttons[1].0, Some(1));
     assert!(compact.widget_row(Some(1)).is_none());
+    assert!(compact.widget_details_rect(1).is_none());
 
     let narrow = layout_at(340.);
     assert_eq!(narrow.widget_buttons.len(), 2);
@@ -2265,9 +3506,9 @@ fn widget_appearance_styles_footer_controls_and_preserves_status_meaning() {
         .renderer
         .chrome_items
         .iter()
-        .find(|item| item.buffer.lines[0].text() == "OK · Serving · Endpoint")
+        .find(|item| item.buffer.lines[0].text() == "OK · Serving")
         .unwrap();
-    assert!(endpoint_text.left > endpoint.x + 6. && endpoint_text.left < endpoint.x + 20.);
+    assert!(endpoint_text.left > endpoint.x + 20.);
     assert_eq!(
         endpoint_text.default_color,
         theme.status_ok.to_glyphon_color()
@@ -2284,12 +3525,23 @@ fn widget_appearance_styles_footer_controls_and_preserves_status_meaning() {
     );
     let button = row.cells[2].bounds;
     let button_surface = Rect::new(button.x, button.y + 2., button.width, button.height - 4.);
-    for (bounds, opacity) in [(build, 1.), (button_surface, 0.40)] {
-        assert!(quads.iter().any(|quad| quad.rect
-            == [bounds.x, bounds.y, bounds.width, bounds.height]
-            && quad.color == Rgba(accent).with_alpha(opacity).to_array()
-            && quad.style[1] > 0.));
-    }
+    assert!(quads.iter().any(
+        |quad| quad.rect == [build.x, build.y, build.width, build.height]
+            && quad.color == accent
+            && quad.style[1] > 0.
+    ));
+    assert!(
+        quads
+            .iter()
+            .filter(|quad| quad.rect
+                == [
+                    button_surface.x,
+                    button_surface.y,
+                    button_surface.width,
+                    button_surface.height
+                ])
+            .all(|quad| quad.style[1] == 0.)
+    );
     assert_eq!(
         quads
             .iter()
@@ -2307,7 +3559,9 @@ fn widget_appearance_styles_footer_controls_and_preserves_status_meaning() {
     }));
     let progress = row.cells[1].bounds;
     assert!(progress.width > build.width * 0.5);
-    assert_eq!(button.right(), build.right() - 2.);
+    let details = frame.layout.widget_details_rect(0).unwrap();
+    assert_eq!(button.right(), details.x - 2.);
+    assert_eq!(details.right(), build.right());
     assert!(quads.iter().any(|quad| {
         let [x, y, _, height] = quad.rect;
         x == progress.x + 4.
@@ -2316,10 +3570,11 @@ fn widget_appearance_styles_footer_controls_and_preserves_status_meaning() {
             && quad.color == Rgba(accent).with_alpha(0.62).to_array()
             && quad.style[0] > 0.
     }));
-    assert!(quads.iter().any(|quad| quad.rect
-        == [endpoint.x, endpoint.y, endpoint.width, endpoint.height]
-        && quad.color == theme.text_primary.with_alpha(0.012).to_array()
-        && quad.style[1] == 0.));
+    assert!(
+        !quads
+            .iter()
+            .any(|quad| quad.rect == [endpoint.x, endpoint.y, endpoint.width, endpoint.height])
+    );
     assert!(
         !quads
             .iter()
@@ -2328,7 +3583,12 @@ fn widget_appearance_styles_footer_controls_and_preserves_status_meaning() {
 
     let action = row.cells[2].bounds;
     frame.state.widget_results[0].result.label = "A refreshed report with a longer label".into();
-    frame.state.widget_results[0].result.element_values.clear();
+    frame.state.widget_results[0]
+        .result
+        .element_values
+        .get_mut("build")
+        .unwrap()
+        .insert("passed".into(), "0x10".into());
     let document = &frame.state.workbench.as_ref().unwrap().1.document;
     frame.layout.set_widget_footer(
         Rect::new(0., 766., 1200., 34.),
@@ -2336,8 +3596,7 @@ fn widget_appearance_styles_footer_controls_and_preserves_status_meaning() {
         &frame.state.widget_results,
         1.,
     );
-    assert_eq!(
-        frame.layout.widget_row(Some(0)).unwrap().cells[2].bounds,
-        action
-    );
+    let row = frame.layout.widget_row(Some(0)).unwrap();
+    assert_eq!(row.cells[1].text, "Passed: Unavailable");
+    assert_eq!(row.cells[2].bounds, action);
 }

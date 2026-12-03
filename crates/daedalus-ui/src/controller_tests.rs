@@ -22,12 +22,67 @@ mod widget_library;
 mod widget_viewport;
 
 #[test]
+fn setup_review_wheel_does_not_retarget_a_click_in_the_painted_form() {
+    use daedalus_ui::setup_review::Control;
+    let mut w = Workbench::new();
+    w.app.state.setup_review.begin(
+        "Demo".into(),
+        "/repo".into(),
+        SetupInspection {
+            host: "dev".into(),
+            platform: "linux".into(),
+            commands: vec![],
+            available: vec!["codex".into()],
+            dependency_install: None,
+        },
+    );
+    let metrics = ViewportMetrics {
+        size: (320, 420).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let modal = metrics.setup_review_modal();
+    let bounds = |w: &Workbench, control| {
+        w.app
+            .state
+            .setup_review
+            .layout(modal, 1.)
+            .controls
+            .into_iter()
+            .find_map(|(candidate, rect)| (candidate == control).then_some(rect))
+            .unwrap()
+    };
+    let service = bounds(&w, Control::Command(1));
+    let tests = bounds(&w, Control::Command(2));
+    w.app.pointer.position = (
+        service.x + service.width / 2.,
+        service.y + service.height / 2.,
+    );
+    w.app.record_painted_setup_controls(metrics);
+    w.app.scroll_at(
+        Some(metrics),
+        winit::event::MouseScrollDelta::PixelDelta(winit::dpi::PhysicalPosition::new(
+            0.0,
+            f64::from(service.y - tests.y),
+        )),
+    );
+    let (x, y) = w.app.pointer.position;
+    assert!(bounds(&w, Control::Command(2)).contains(x, y));
+    w.app.click_at(metrics);
+    assert_eq!(w.app.state.setup_review.focus, Control::Open);
+    w.app.record_painted_setup_controls(metrics);
+    w.app.click_at(metrics);
+    assert_eq!(w.app.state.setup_review.focus, Control::Command(2));
+}
+
+#[test]
 fn widget_editor_builds_previews_and_saves_a_daemon_definition() {
     use daedalus_proto::workbench::{
-        WidgetAction, WidgetResult, WidgetSource, WorkbenchState, WorkspaceDocument,
+        CommandOutput, WidgetAction, WidgetResult, WidgetSource, WorkbenchState, WorkspaceDocument,
     };
     use daedalus_proto::{ClientMessage, ResponsePayload, StatusLevel};
     use daedalus_ui::settings::Control;
+    use winit::keyboard::{Key, ModifiersState, NamedKey};
 
     let mut workbench = Workbench::new();
     let workspace = workspace("Widget editor");
@@ -55,15 +110,71 @@ fn widget_editor_builds_previews_and_saves_a_daemon_definition() {
     settings.set_value(Control::CustomArguments, r#"["ready"]"#);
     settings.set_value(Control::CustomInterval, "5");
     settings.activate(Control::CustomOutput);
+    assert_eq!(settings.picker_expanded(Control::CustomOutput), Some(true));
+    assert_eq!(
+        settings.label(Control::CustomOutput),
+        "Output · Exit status"
+    );
+    let menu = settings.layout(settings.modal_rect(1224., 852., 1.5), 1.5);
+    let output = menu
+        .controls
+        .iter()
+        .find(|(control, _)| *control == Control::CustomOutput)
+        .unwrap()
+        .1;
+    let choices: Vec<_> = menu
+        .controls
+        .iter()
+        .filter(|(control, _)| matches!(control, Control::ChooseWidgetOutput(_)))
+        .collect();
+    assert_eq!(
+        settings
+            .control_order()
+            .filter(|control| matches!(control, Control::ChooseWidgetOutput(_)))
+            .count(),
+        4
+    );
+    assert!(!choices.is_empty());
+    for (_, rect) in choices {
+        assert_eq!(rect.x, output.x);
+        assert_eq!(rect.width, output.width);
+    }
+    let key = |settings: &mut daedalus_ui::settings::SettingsDialog, key| {
+        settings.key(&Key::Named(key), ModifiersState::empty())
+    };
+    key(settings, NamedKey::Escape);
+    assert_eq!(settings.picker_expanded(Control::CustomOutput), Some(false));
+    assert_eq!(
+        settings.label(Control::CustomOutput),
+        "Output · Exit status"
+    );
+    key(settings, NamedKey::Enter);
+    key(settings, NamedKey::ArrowDown);
+    assert_eq!(settings.label(settings.focus), "Exit status");
+    key(settings, NamedKey::ArrowDown);
+    assert_eq!(settings.label(settings.focus), "Text");
+    key(settings, NamedKey::Enter);
+    assert_eq!(settings.picker_expanded(Control::CustomOutput), Some(false));
+    assert_eq!(settings.focus, Control::CustomOutput);
     settings.set_value(Control::CustomSummary, "main:text");
     let url = "https://example.invalid/health";
     settings.set_value(Control::CustomUrl, url);
     settings.activate(Control::CustomPrimaryAction);
+    assert_eq!(
+        settings.picker_expanded(Control::CustomPrimaryAction),
+        Some(true)
+    );
+    let open = settings
+        .control_order()
+        .find(|&choice| settings.label(choice) == "Open link")
+        .expect("Open link action choice");
+    settings.activate(open);
+    assert_eq!(settings.focus, Control::CustomPrimaryAction);
     settings.activate(Control::CustomStyle);
     assert_eq!(settings.label(Control::CustomStyle), "Style · Button ↻");
     assert_eq!(
         settings.label(Control::CustomPrimaryAction),
-        "On click · Open link ↻"
+        "On click · Open link"
     );
     let preview = settings.activate(Control::CustomPreview);
     workbench.app.handle_settings_action(preview);
@@ -77,8 +188,10 @@ fn widget_editor_builds_previews_and_saves_a_daemon_definition() {
         panic!("expected a widget definition")
     };
     assert!(
-        matches!(&definition.sources[0].source, WidgetSource::Command { command, refresh, .. }
-            if command.argv == ["printf", "ready"] && refresh.interval_seconds == Some(5))
+        matches!(&definition.sources[0].source, WidgetSource::Command { command, refresh, output }
+            if command.argv == ["printf", "ready"]
+                && refresh.interval_seconds == Some(5)
+                && *output == CommandOutput::Text { contains: None })
     );
     assert_eq!(
         definition.actions[0].action,
@@ -317,7 +430,7 @@ impl Workbench {
     fn idle(&self) -> bool {
         self.commands
             .try_iter()
-            .all(|command| matches!(command, UiCommand::RefreshRecentProjects))
+            .all(|command| matches!(command, UiCommand::RefreshRecentProjects { .. }))
     }
 
     /// The next command, past the recent-project refresh every opened form asks for.
@@ -328,7 +441,7 @@ impl Workbench {
                 .try_recv()
                 .expect("expected controller command")
             {
-                UiCommand::RefreshRecentProjects => continue,
+                UiCommand::RefreshRecentProjects { .. } => continue,
                 command => return command,
             }
         }
@@ -836,7 +949,7 @@ fn search_rejects_stale_results_and_routes_input_and_scrollback_to_the_selected_
     assert!(matches!(w.command(), UiCommand::SearchPane { query, .. } if query == "test"));
     w.app.handle_ui_action(UiAction::SearchToggleCase);
     let UiCommand::SearchPane {
-        generation,
+        generation: before_submit,
         case_sensitive,
         ..
     } = w.command()
@@ -844,6 +957,19 @@ fn search_rejects_stale_results_and_routes_input_and_scrollback_to_the_selected_
         panic!("expected search")
     };
     assert!(case_sensitive);
+    w.app.handle_ui_action(UiAction::SearchSubmit);
+    let UiCommand::SearchPane {
+        generation,
+        query,
+        case_sensitive,
+        ..
+    } = w.command()
+    else {
+        panic!("expected an explicit search request");
+    };
+    assert_eq!(query, "test");
+    assert!(case_sensitive);
+    assert_ne!(before_submit, generation);
     let results = |generation| UiEvent::SearchResults {
         pane_id: pane,
         generation,
@@ -859,6 +985,7 @@ fn search_rejects_stale_results_and_routes_input_and_scrollback_to_the_selected_
             .collect(),
     };
     w.app.handle_daemon_event(results(old));
+    w.app.handle_daemon_event(results(before_submit));
     assert!(w.app.state.search.as_ref().unwrap().matches.is_empty());
     w.app.handle_daemon_event(results(generation));
     assert_eq!(w.app.state.search.as_ref().unwrap().current_index, 0);
@@ -912,7 +1039,7 @@ fn search_rejects_stale_results_and_routes_input_and_scrollback_to_the_selected_
 
 #[test]
 fn command_palette_query_focus_keeps_selected_commands_and_ime_routing() {
-    use daedalus_ui::layout::overlays::{action_palette_layout, command_palette_query_rect};
+    use daedalus_ui::layout::overlays::choice_picker_layout;
     use winit::keyboard::{KeyCode, PhysicalKey};
 
     let mut w = Workbench::new();
@@ -935,8 +1062,8 @@ fn command_palette_query_focus_keeps_selected_commands_and_ime_routing() {
         scale_factor: 1.,
         cell: (8., 16.),
     };
-    let (modal, _) = action_palette_layout(320., 460., 1., w.app.state.palette_len(), selected);
-    let query = command_palette_query_rect(modal, 1.);
+    let query =
+        choice_picker_layout(320., 460., 1., w.app.state.palette_len(), selected, true).query();
     w.app
         .handle_cursor_moved(query.x + 5., query.y + query.height * 0.5);
     w.app.click_at(viewport);
@@ -1602,13 +1729,7 @@ fn pointer_routes_header_sidebar_and_overlay_clicks_using_the_rendered_layout() 
             && node.label() == Some("Start an Agent to forward this failure.")
     }));
     w.app.state.panes.get_mut(&agent).unwrap().summary.status = original;
-    assert!(
-        w.app
-            .state
-            .runner_forwarding_hint()
-            .unwrap()
-            .starts_with("Forward to ")
-    );
+    assert_eq!(w.app.state.runner_report_recipient(), Ok(Some(agent)));
     w.app
         .handle_settings_action(daedalus_ui::settings::SettingsAction::Cancel);
     assert_eq!(w.app.state.focused_pane_id(), Some(runner));
@@ -2223,6 +2344,134 @@ fn daemon_activity_updates_the_visible_workspace_and_invalidates_a_search_when_h
 }
 
 #[test]
+fn workspace_rail_moves_on_a_subrow_trackpad_delta() {
+    let metrics = ViewportMetrics {
+        size: (1440, 900).into(),
+        scale_factor: 1.5,
+        cell: (12., 24.),
+    };
+    let mut w = Workbench::new();
+    let workspaces = (0..20)
+        .map(|n| workspace(&format!("project-{n}")))
+        .collect();
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(workspaces));
+    w.app.state.sidebar_override = Some(true);
+    let initial = w.app.layout_for(metrics).sidebar_content.unwrap();
+    let row = initial.rects[0];
+    w.app.pointer.position = (row.x + 8., row.y + 32.);
+    w.app.scroll_at(
+        Some(metrics),
+        MouseScrollDelta::PixelDelta((0., -12.).into()),
+    );
+    let layout = w.app.layout_for(metrics);
+    let scrolled = layout.sidebar_content.as_ref().unwrap();
+    assert_eq!(scrolled.visible.start, initial.visible.start);
+    assert_eq!(scrolled.rects[0].y, row.y - 12.);
+    let hit = |y| {
+        daedalus_ui::layout::hit_test(&layout, 20, metrics.scale_factor, 12., 24., row.x + 8., y)
+    };
+    assert_ne!(
+        hit(scrolled.rects[0].y + 3.),
+        HitTarget::SidebarWorkspace(0)
+    );
+    assert_eq!(
+        hit(scrolled.viewport.y + 3.),
+        HitTarget::SidebarWorkspace(0)
+    );
+    assert!(w.idle());
+}
+
+#[test]
+fn workspace_rail_scrollbar_drags_without_activating_a_workspace() {
+    let metrics = ViewportMetrics {
+        size: (1440, 600).into(),
+        scale_factor: 1.5,
+        cell: (12., 24.),
+    };
+    let mut w = Workbench::new();
+    let workspaces = (0..24)
+        .map(|n| workspace(&format!("project-{n}")))
+        .collect();
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(workspaces));
+    w.app.state.sidebar_override = Some(true);
+    let active = w.app.state.active_workspace_id;
+    let pane = w.app.state.focused_pane_id();
+    let layout = w.app.layout_for(metrics);
+    let sidebar = layout.sidebar.unwrap();
+    let list = layout.sidebar_content.unwrap();
+    let gutter_x = sidebar.right() - 3. * metrics.scale_factor;
+    let top = list.rects[0].y + 3. * metrics.scale_factor;
+
+    w.app.move_pointer(gutter_x, top, Some(metrics));
+    w.app.click_at(metrics);
+    w.app
+        .move_pointer(gutter_x, sidebar.bottom(), Some(metrics));
+    assert_eq!(w.app.state.sidebar_scroll, list.max_scroll);
+    assert!(list.max_scroll > 0.);
+    w.app.handle_left_mouse_up();
+    w.app.move_pointer(gutter_x, top, Some(metrics));
+    assert_eq!(w.app.state.sidebar_scroll, list.max_scroll);
+
+    w.app.click_at(metrics);
+    assert_eq!(w.app.state.sidebar_scroll, 0.);
+    w.app.handle_left_mouse_up();
+    assert_eq!(w.app.state.active_workspace_id, active);
+    assert_eq!(w.app.state.focused_pane_id(), pane);
+    assert!(w.idle());
+}
+
+#[test]
+fn overflowing_tall_workspace_cards_leave_creation_controls_reachable() {
+    let metrics = ViewportMetrics {
+        size: (1440, 1830).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let mut w = Workbench::new();
+    let workspaces = (0..18)
+        .map(|n| {
+            let mut workspace = workspace(&format!("project-{n}"));
+            workspace
+                .external_statuses
+                .push(daedalus_proto::ExternalStatus {
+                    source: "checks.build".into(),
+                    label: "Ready".into(),
+                    level: daedalus_proto::StatusLevel::Ok,
+                    detail: Some("Build succeeded".into()),
+                    updated_at_ms: 0,
+                });
+            workspace
+        })
+        .collect();
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(workspaces));
+    w.app.state.sidebar_override = Some(true);
+    let layout = w.app.layout_for(metrics);
+    let rail = layout.sidebar_content.as_ref().unwrap();
+    assert!(rail.max_scroll > 0.);
+    for (bounds, target) in [
+        (rail.new_workspace, HitTarget::SidebarNewWorkspace),
+        (rail.new_worktree, HitTarget::SidebarNewWorktree),
+    ] {
+        assert!(bounds.y >= rail.viewport.bottom());
+        assert_eq!(
+            daedalus_ui::layout::hit_test(
+                &layout,
+                18,
+                1.,
+                8.,
+                16.,
+                bounds.x + bounds.width / 2.,
+                bounds.y + bounds.height / 2.
+            ),
+            target
+        );
+    }
+}
+
+#[test]
 fn wheel_gestures_target_hovered_panel_and_modal_without_scrolling_the_terminal_behind_it() {
     let metrics = ViewportMetrics {
         size: (1440, 600).into(),
@@ -2243,10 +2492,10 @@ fn wheel_gestures_target_hovered_panel_and_modal_without_scrolling_the_terminal_
         app.scroll_at(Some(metrics), MouseScrollDelta::LineDelta(0., lines))
     };
     wheel(&mut w.app, -1.);
-    assert!(w.app.state.sidebar_first > 0);
+    assert!(w.app.state.sidebar_scroll > 0.);
     assert!(w.idle());
     wheel(&mut w.app, 1.);
-    assert_eq!(w.app.state.sidebar_first, 0);
+    assert_eq!(w.app.state.sidebar_scroll, 0.);
     let viewport = layout.pane(PaneRole::Agent).unwrap().viewport;
     w.app.pointer.position = (viewport.x + 3., viewport.y + 3.);
     wheel(&mut w.app, 1.);
@@ -2808,7 +3057,7 @@ fn startup_without_dir_never_uses_working_directory() {
     assert_eq!(form_folder(&w), "");
     assert!(matches!(
         w.commands.try_recv(),
-        Ok(UiCommand::RefreshRecentProjects)
+        Ok(UiCommand::RefreshRecentProjects { .. })
     ));
     w.app.handle_daemon_event(UiEvent::DaemonCapabilities {
         persistence_health: None,
@@ -2821,7 +3070,7 @@ fn startup_without_dir_never_uses_working_directory() {
     assert_eq!(form_folder(&w), "/home/dev");
     assert!(matches!(
         w.commands.try_recv(),
-        Ok(UiCommand::RefreshRecentProjects)
+        Ok(UiCommand::RefreshRecentProjects { .. })
     ));
 
     let mut w = Workbench::new();
@@ -2836,6 +3085,172 @@ fn startup_without_dir_never_uses_working_directory() {
     });
     w.app.handle_ui_action(UiAction::NewWorkspace);
     assert_eq!(form_folder(&w), "/p");
+}
+
+#[test]
+fn recent_refresh_preserves_the_workspace_draft_and_ignores_a_stale_dialog_reply() {
+    use daedalus_ui::workspace_form::Control;
+    use winit::keyboard::{Key, ModifiersState, NamedKey};
+
+    let mut w = Workbench::new();
+    let cached = recent_project("Cached project", "/cached", false);
+    w.app
+        .handle_daemon_event(UiEvent::RecentProjectsLoaded(vec![cached.clone()]));
+    w.app.handle_ui_action(UiAction::NewWorkspace);
+    let earlier = w.app.state.workspace_form.session();
+    assert!(
+        matches!(w.commands.try_recv(), Ok(UiCommand::RefreshRecentProjects { session }) if session == earlier)
+    );
+    w.app.handle_ui_action(UiAction::NewWorkspace);
+    let session = w.app.state.workspace_form.session();
+    assert!(
+        matches!(w.commands.try_recv(), Ok(UiCommand::RefreshRecentProjects { session: queued }) if queued == session)
+    );
+    w.app
+        .state
+        .workspace_form
+        .set_value(Control::Folder, "/draft");
+    w.app.handle_daemon_event(UiEvent::RecentProjectsFinished {
+        session: earlier,
+        result: Ok(vec![recent_project("Stale project", "/stale", false)]),
+    });
+    assert_eq!(
+        w.app.state.workspace_form.recent_message(),
+        Some("Loading recent projects…")
+    );
+    assert_eq!(
+        w.app.state.workspace_form.recent(),
+        std::slice::from_ref(&cached)
+    );
+
+    w.app.handle_daemon_event(UiEvent::RecentProjectsFinished {
+        session,
+        result: Err("Fixture unavailable".into()),
+    });
+    let form = &mut w.app.state.workspace_form;
+    assert_eq!(
+        form.recent_message(),
+        Some("Could not load recent projects.")
+    );
+    assert!(form.error.is_none());
+    assert_eq!(form.recent(), std::slice::from_ref(&cached));
+    form.set_focus(Control::RetryRecent);
+    let retry = form.key(&Key::Named(NamedKey::Enter), ModifiersState::empty());
+    w.app.handle_workspace_form(retry);
+    assert!(
+        matches!(w.commands.try_recv(), Ok(UiCommand::RefreshRecentProjects { session: queued }) if queued == session)
+    );
+    assert_eq!(w.app.state.workspace_form.focus, Control::Folder);
+    assert_eq!(form_folder(&w), "/draft");
+    assert_eq!(
+        w.app.state.workspace_form.recent(),
+        std::slice::from_ref(&cached)
+    );
+
+    let fresh = recent_project("Fresh project", "/fresh", false);
+    w.app.handle_daemon_event(UiEvent::RecentProjectsFinished {
+        session,
+        result: Ok(vec![fresh.clone()]),
+    });
+    assert_eq!(w.app.state.workspace_form.recent_message(), None);
+    assert_eq!(w.app.state.workspace_form.recent(), &[fresh]);
+    assert_eq!(form_folder(&w), "/draft");
+}
+
+#[test]
+fn workspace_recent_projects_scroll_with_wheel_and_thumb() {
+    use daedalus_ui::workspace_form::Control;
+
+    let mut w = Workbench::new();
+    let form = &mut w.app.state.workspace_form;
+    form.begin(std::path::Path::new("/projects"));
+    form.set_recent(
+        (0..8)
+            .map(|i| daedalus_proto::RecentProject {
+                name: format!("Project {i}"),
+                root_dir: format!("/projects/{i}").into(),
+                last_used: 100 - i,
+                has_setup: false,
+            })
+            .collect(),
+    );
+    let metrics = ViewportMetrics {
+        size: (800, 600).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let modal = form.modal_rect(800., 600., 1.);
+    let visible = |app: &DaedalusApp, index| {
+        app.state
+            .workspace_form
+            .controls(modal)
+            .into_iter()
+            .any(|(control, _)| control == Control::Recent(index))
+    };
+    let viewport = form.recent_viewport(modal).unwrap();
+    w.app.pointer.position = (viewport.x + 10., viewport.y + 10.);
+    w.app
+        .scroll_at(Some(metrics), MouseScrollDelta::LineDelta(0., -1.));
+    assert!(!visible(&w.app, 0));
+    assert!(visible(&w.app, 5));
+    let (track, thumb) = w.app.state.workspace_form.recent_scrollbar(modal).unwrap();
+    let x = track.x - 2.;
+    w.app.pointer.position = (x, thumb.y + thumb.height / 2.);
+    w.app.click_at(metrics);
+    w.app.move_pointer(x, track.bottom(), Some(metrics));
+    assert!(visible(&w.app, 7));
+    w.app.pointer.end_drag();
+    w.app.pointer.position = (x, track.y + 1.);
+    w.app.click_at(metrics);
+    assert!(visible(&w.app, 0));
+    assert_eq!(w.app.state.workspace_form.focus, Control::Folder);
+}
+
+#[test]
+fn worktree_checkouts_scroll_and_open_the_clicked_path() {
+    let mut w = Workbench::new();
+    w.app.state.worktree_discovery_supported = true;
+    w.app.state.worktree_modal.open();
+    let session = w.app.state.worktree_modal.session();
+    w.app.handle_daemon_event(UiEvent::WorktreesDiscovered {
+        session,
+        result: Ok((0..7)
+            .map(|index| daedalus_proto::GitWorktreeInfo {
+                path: format!("/project/checkouts/{index}").into(),
+                branch: Some(format!("topic-{index}")),
+                head: "revision".into(),
+                is_primary: index == 0,
+                is_detached: false,
+            })
+            .collect()),
+    });
+    let metrics = ViewportMetrics {
+        size: (816, 493).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let list = w.app.worktree_list_layout(metrics);
+    assert_eq!(list.visible, 0..4);
+    w.app.pointer.position = (list.viewport.x + 3., list.viewport.y + 3.);
+    w.app
+        .scroll_at(Some(metrics), MouseScrollDelta::LineDelta(0., -1.));
+    let list = w.app.worktree_list_layout(metrics);
+    assert_eq!(list.visible, 1..5);
+    let (track, thumb) = list.scrollbar.unwrap();
+    w.app.pointer.position = (track.x + 1., thumb.y + thumb.height / 2.);
+    w.app.click_at(metrics);
+    w.app
+        .move_pointer(track.x + 1., track.bottom(), Some(metrics));
+    w.app.pointer.end_drag();
+    let list = w.app.worktree_list_layout(metrics);
+    assert_eq!(list.visible, 3..7);
+    let row = list.row(6);
+    w.app.pointer.position = (row.x + 3., row.y + 3.);
+    w.app.click_at(metrics);
+    assert!(
+        matches!(w.command(), UiCommand::CreateWorkspace { root_dir, .. }
+        if root_dir == std::path::Path::new("/project/checkouts/6"))
+    );
 }
 
 #[test]
@@ -2856,8 +3271,23 @@ fn worktree_fallback_uses_folder_suggestion() {
     w.app.handle_ui_action(UiAction::WorktreeModalConfirm);
     assert!(matches!(
         w.command(),
-        UiCommand::CreateWorktreeWorkspace { repo_dir, branch, .. }
-            if repo_dir == std::path::Path::new("/home/dev") && branch == "topic"
+        UiCommand::CreateWorktreeWorkspace { repo_dir, branch, intent, .. }
+            if repo_dir == std::path::Path::new("/home/dev")
+                && branch == "topic"
+                && intent.is_none()
+    ));
+    w.app.handle_ui_action(UiAction::ToggleWorktreeModal);
+    w.app
+        .handle_ui_action(UiAction::WorktreeModalSetText("main".into()));
+    w.app.handle_ui_action(UiAction::WorktreeFocusBranch(None));
+    w.app.handle_ui_action(UiAction::WorktreeMoveBranch(1));
+    w.app
+        .handle_ui_action(UiAction::WorktreeModalText("a".into()));
+    w.app.handle_ui_action(UiAction::WorktreeModalConfirm);
+    assert!(matches!(
+        w.command(),
+        UiCommand::CreateWorktreeWorkspace { branch, intent, .. }
+            if branch == "main" && intent == Some(daedalus_proto::actions_v2::BranchIntent::Existing)
     ));
 }
 
@@ -2894,7 +3324,7 @@ fn start_screen_with_recent(w: &mut Workbench, has_setup: bool) {
         ]));
     assert!(matches!(
         w.commands.try_recv(),
-        Ok(UiCommand::RefreshRecentProjects)
+        Ok(UiCommand::RefreshRecentProjects { .. })
     ));
     assert_eq!(w.app.state.workspace_form.recent().len(), 2);
 }
@@ -3066,7 +3496,7 @@ fn reopen_without_setup_opens_review() {
         w.app.handle_ui_action(UiAction::NewWorkspace);
         assert!(matches!(
             w.commands.try_recv(),
-            Ok(UiCommand::RefreshRecentProjects)
+            Ok(UiCommand::RefreshRecentProjects { .. })
         ));
     }
 }

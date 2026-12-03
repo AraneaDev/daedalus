@@ -8,8 +8,15 @@ use unicode_width::UnicodeWidthStr;
 
 pub(crate) const STATUS_DOT_SIZE_LOGICAL: f32 = 8.;
 const WIDGET_BUTTON_MAX_LOGICAL_WIDTH: f32 = 190.;
+const DETAILS_WIDTH: f32 = 26.;
 const CHROME_GLYPH_LOGICAL_WIDTH: f32 = 9.;
 const UNAVAILABLE: &str = "Unavailable";
+
+pub(crate) fn widget_progress_reading(reading: &str, max: u64) -> Option<(&str, f64)> {
+    let reading = reading.trim();
+    let value = reading.parse::<f64>().ok()?;
+    (value.is_finite() && max > 0).then_some((reading, value))
+}
 
 pub(crate) fn widget_text_inset(density: WidgetDensity) -> f32 {
     match density {
@@ -23,12 +30,12 @@ pub(crate) fn widget_status_text_inset(inset: f32) -> f32 {
     2. * inset + STATUS_DOT_SIZE_LOGICAL
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum WidgetFooterCellKind {
     Text,
     Counter,
     Status(Option<StatusLevel>),
-    Progress { value: Option<u64>, max: u64 },
+    Progress { value: Option<f64>, max: u64 },
     Button,
 }
 
@@ -48,6 +55,8 @@ impl WidgetFooterCellKind {
 pub struct WidgetFooterCell {
     pub bounds: Rect,
     pub text: String,
+    pub(crate) icon: Option<String>,
+    pub(crate) value_start: Option<usize>,
     pub kind: WidgetFooterCellKind,
 }
 
@@ -57,6 +66,164 @@ pub struct WidgetFooterRow {
     pub cells: Vec<WidgetFooterCell>,
     pub(crate) text_inset: f32,
     pub(crate) status: WidgetStatusPresentation,
+    leading_status: Option<usize>,
+}
+
+impl WidgetFooterRow {
+    /// Returns cells in visual order with their stable storage indices.
+    pub fn cells_in_reading_order(&self) -> impl Iterator<Item = (usize, &WidgetFooterCell)> {
+        let (configured, implicit) = self
+            .cells
+            .split_at(self.leading_status.unwrap_or(self.cells.len()));
+        implicit
+            .iter()
+            .enumerate()
+            .map(|(index, cell)| (configured.len() + index, cell))
+            .chain(configured.iter().enumerate())
+    }
+}
+
+pub struct WidgetFooterPreview {
+    pub bounds: Rect,
+    pub rows: Vec<WidgetFooterRow>,
+    pub standalone: Option<WidgetFooterCell>,
+}
+
+impl WidgetFooterPreview {
+    pub(crate) fn build(
+        name: &str,
+        definition: &WidgetDefinition,
+        result: &WidgetResult,
+        available_width: f32,
+        scale: f32,
+    ) -> Option<Self> {
+        if available_width <= 0. {
+            return None;
+        }
+        if definition.display.elements.is_empty() {
+            let width = definition
+                .display
+                .appearance
+                .width
+                .map_or(WIDGET_BUTTON_MAX_LOGICAL_WIDTH, f32::from)
+                * scale;
+            let bounds = Rect::new(0., 0., width.min(available_width), 24. * scale);
+            let action = definition.primary_action();
+            let title = action.filter(|action| action.label != name).map_or_else(
+                || name.to_owned(),
+                |action| format!("{name} · {}", action.label),
+            );
+            let text = if definition.display.appearance.status == WidgetStatusPresentation::Light
+                || result.level != StatusLevel::Info
+                || result.label != name
+                || !result.details.is_empty()
+            {
+                format!("{title} · {}", result.status_text())
+            } else {
+                title
+            };
+            return Some(Self {
+                bounds,
+                rows: Vec::new(),
+                standalone: Some(WidgetFooterCell {
+                    bounds,
+                    text,
+                    icon: None,
+                    value_start: None,
+                    kind: action
+                        .map_or(WidgetFooterCellKind::Text, |_| WidgetFooterCellKind::Button),
+                }),
+            });
+        }
+        let mut definition = definition.clone();
+        let elements = &mut definition.display.elements;
+        let prepend_name = !elements
+            .iter()
+            .any(|element| matches!(element, WidgetElement::Label { text } if text == name));
+        if prepend_name {
+            elements.insert(0, WidgetElement::Label { text: name.into() });
+        }
+        if let Some(action) = &definition.display.primary_action
+            && !elements
+                .iter()
+                .any(|element| element.action_id() == Some(action.as_str()))
+        {
+            elements.push(WidgetElement::Button {
+                action: action.clone(),
+            });
+        }
+        let content = RowContent::build(name, &definition, Some(result))?;
+        let width = definition
+            .display
+            .appearance
+            .width
+            .map_or_else(|| content.width(scale), |width| f32::from(width) * scale)
+            .min(available_width);
+        let RowContent {
+            mut cells,
+            gutter,
+            text_inset,
+            status,
+            implicit_status,
+        } = content;
+        if implicit_status {
+            let status = cells.pop().expect("implicit status cell");
+            cells.insert(usize::from(prepend_name), status);
+        }
+        let inset = 2. * gutter;
+        let row_height = 24. * scale;
+        let usable = (width / scale - inset).max(0.);
+        let mut rows = Vec::new();
+        let mut line = Vec::new();
+        let mut used = 0.;
+        let append = |cells, rows: &mut Vec<WidgetFooterRow>| {
+            let y = rows.len() as f32 * row_height;
+            rows.push(
+                RowContent {
+                    cells,
+                    gutter,
+                    text_inset,
+                    status,
+                    implicit_status: false,
+                }
+                .into_row(0, Rect::new(0., y, width, row_height), scale),
+            );
+        };
+        for mut cell in cells {
+            cell.min_logical_width = cell.min_logical_width.min(usable);
+            if !line.is_empty() && used + gutter + cell.min_logical_width > usable {
+                append(std::mem::take(&mut line), &mut rows);
+                used = 0.;
+            }
+            if !line.is_empty() {
+                used += gutter;
+            }
+            used += cell.min_logical_width;
+            line.push(cell);
+        }
+        if !line.is_empty() {
+            append(line, &mut rows);
+        }
+        Some(Self {
+            bounds: Rect::new(0., 0., width, rows.len() as f32 * row_height),
+            rows,
+            standalone: None,
+        })
+    }
+
+    pub(crate) fn place(&mut self, x: f32, y: f32) {
+        self.bounds.x = x;
+        self.bounds.y = y;
+        if let Some(cell) = &mut self.standalone {
+            cell.bounds = self.bounds;
+        }
+        for row in &mut self.rows {
+            for cell in &mut row.cells {
+                cell.bounds.x += x;
+                cell.bounds.y += y;
+            }
+        }
+    }
 }
 
 struct FooterSlot {
@@ -64,6 +231,7 @@ struct FooterSlot {
     width: f32,
     preferred_width: Option<f32>,
     row: Option<RowContent>,
+    details: bool,
 }
 
 impl FooterSlot {
@@ -77,10 +245,15 @@ struct RowContent {
     gutter: f32,
     text_inset: f32,
     status: WidgetStatusPresentation,
+    implicit_status: bool,
 }
 
 impl RowContent {
-    fn build(definition: &WidgetDefinition, result: Option<&WidgetResult>) -> Option<Self> {
+    fn build(
+        name: &str,
+        definition: &WidgetDefinition,
+        result: Option<&WidgetResult>,
+    ) -> Option<Self> {
         let display = &definition.display;
         if display.elements.is_empty() {
             return None;
@@ -93,19 +266,49 @@ impl RowContent {
             WidgetDensity::Standard => 3.,
             WidgetDensity::Spacious => 5.,
         };
-        let cells = display
+        let title = display
+            .elements
+            .iter()
+            .position(|element| matches!(element, WidgetElement::Label { text } if text == name));
+        let mut cells: Vec<_> = display
             .elements
             .iter()
             .enumerate()
             .map(|(index, element)| {
-                CellContent::build(definition, result, index, element, text_inset, status)
+                let mut cell =
+                    CellContent::build(definition, result, index, element, text_inset, status);
+                if title == Some(index)
+                    && let Some(icon) = &display.icon
+                {
+                    cell.min_logical_width = cell.min_logical_width.max(
+                        text_width(icon)
+                            + text_width(" ")
+                            + text_width(&cell.text)
+                            + 2. * text_inset,
+                    );
+                    cell.icon = Some(icon.clone());
+                }
+                cell
             })
             .collect();
+        let implicit_status = !display.elements.contains(&WidgetElement::Status);
+        if implicit_status {
+            // Keep the configured cells at their original indices for pointer and keyboard actions.
+            cells.push(CellContent::build(
+                definition,
+                result,
+                cells.len(),
+                &WidgetElement::Status,
+                text_inset,
+                status,
+            ));
+        }
         Some(Self {
             cells,
             gutter,
             text_inset,
             status,
+            implicit_status,
         })
     }
 
@@ -132,19 +335,33 @@ impl RowContent {
                         && matches!(cell.kind, WidgetFooterCellKind::Status(_))
                 })
             });
-        let mut left = bounds.x + gutter;
+        let width_of = |index, cell: &CellContent| {
+            cell.min_logical_width * scale + if flexible == Some(index) { extra } else { 0. }
+        };
+        let row_left = bounds.x + gutter;
+        let leading_status = self.implicit_status.then(|| self.cells.len() - 1);
+        let mut configured_left = leading_status.map_or(row_left, |index| {
+            row_left + width_of(index, &self.cells[index]) + gutter
+        });
         let cells = self
             .cells
             .into_iter()
             .enumerate()
             .map(|(index, cell)| {
-                let width = cell.min_logical_width * scale
-                    + if flexible == Some(index) { extra } else { 0. };
+                let width = width_of(index, &cell);
+                let left = if leading_status == Some(index) {
+                    row_left
+                } else {
+                    let left = configured_left;
+                    configured_left += width + gutter;
+                    left
+                };
                 let bounds = Rect::new(left, bounds.y, width, bounds.height);
-                left += width + gutter;
                 WidgetFooterCell {
                     bounds,
                     text: cell.text,
+                    icon: cell.icon,
+                    value_start: cell.value_start,
                     kind: cell.kind,
                 }
             })
@@ -154,12 +371,15 @@ impl RowContent {
             cells,
             text_inset: self.text_inset,
             status: self.status,
+            leading_status,
         }
     }
 }
 
 struct CellContent {
     text: String,
+    icon: Option<String>,
+    value_start: Option<usize>,
     kind: WidgetFooterCellKind,
     min_logical_width: f32,
 }
@@ -174,6 +394,12 @@ impl CellContent {
         status: WidgetStatusPresentation,
     ) -> Self {
         use WidgetFooterCellKind as Kind;
+        let mut value_start = None;
+        let mut metric_text = |label: &str, value: &str| {
+            let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
+            value_start = Some(label.len() + ": ".len());
+            format!("{label}: {value}")
+        };
         // Only configured strings and fixed allowances determine the dimensions.
         // Refreshing a report must leave button hit targets in place.
         let (text, kind, reserved_text_width) = match element {
@@ -194,25 +420,27 @@ impl CellContent {
                     .unwrap_or(UNAVAILABLE);
                 let label = field.label.as_deref().unwrap_or(&field.field);
                 (
-                    format!("{label}: {value}"),
+                    metric_text(label, value),
                     Kind::Counter,
                     text_width(label) + text_width(": 00000"),
                 )
             }
             WidgetElement::Progress { field, max } => {
-                let value = result
+                let reading = result
                     .and_then(|result| result.element_value(field))
-                    .and_then(|value| value.parse::<u64>().ok())
-                    .filter(|_| *max > 0);
+                    .and_then(|reading| widget_progress_reading(reading, *max));
                 let label = field.label.as_deref().unwrap_or(&field.field);
-                let text = value.map_or_else(
-                    || format!("{label}: {UNAVAILABLE}"),
-                    |value| format!("{label}: {value}/{max}"),
-                );
+                let text = match reading {
+                    Some((reading, _)) => metric_text(label, &format!("{reading}/{max}")),
+                    None => metric_text(label, UNAVAILABLE),
+                };
                 let value_width = text_width(&format!(": {max}/{max}"));
                 (
                     text,
-                    Kind::Progress { value, max: *max },
+                    Kind::Progress {
+                        value: reading.map(|(_, value)| value),
+                        max: *max,
+                    },
                     text_width(label) + value_width.max(text_width(": —")),
                 )
             }
@@ -231,6 +459,8 @@ impl CellContent {
         };
         Self {
             text: text.split_whitespace().collect::<Vec<_>>().join(" "),
+            icon: None,
+            value_start,
             kind,
             min_logical_width: (reserved_text_width
                 + kind.leading_text_inset(text_inset, status)
@@ -271,6 +501,7 @@ fn allocate_footer_slots(
             width: minimum,
             preferred_width: None,
             row: None,
+            details: false,
         };
         if let Some(definition) = document.widget_definition(widget) {
             slot.preferred_width = definition
@@ -282,14 +513,18 @@ fn allocate_footer_slots(
                 .iter()
                 .find(|report| report.id == widget.id)
                 .map(|report| &report.result);
-            if let Some(row) = RowContent::build(definition, result) {
-                let width = row.width(scale).max(minimum);
+            if let Some(row) = RowContent::build(&widget.name, definition, result) {
+                let width = (row.width(scale) + DETAILS_WIDTH * scale).max(minimum);
                 let extra = width - minimum;
                 if extra <= spare {
                     spare -= extra;
                     slot.width = width;
                     slot.row = Some(row);
+                    slot.details = true;
                 }
+            } else {
+                slot.details = definition.primary_action().is_some()
+                    && result.is_some_and(|result| !result.details.is_empty());
             }
         }
         slots.push(slot);
@@ -300,6 +535,7 @@ fn allocate_footer_slots(
             width: minimum,
             preferred_width: None,
             row: None,
+            details: false,
         });
     }
 
@@ -326,6 +562,13 @@ impl WorkspaceLayout {
         self.widget_rows.iter().find(|row| row.widget == index)
     }
 
+    pub fn widget_details_rect(&self, widget: usize) -> Option<Rect> {
+        self.widget_details
+            .iter()
+            .find(|(index, _)| *index == widget)
+            .map(|(_, rect)| *rect)
+    }
+
     pub fn set_widget_footer(
         &mut self,
         bar: Rect,
@@ -335,6 +578,7 @@ impl WorkspaceLayout {
     ) {
         self.widget_buttons.clear();
         self.widget_rows.clear();
+        self.widget_details.clear();
         let pinned: Vec<_> = document
             .widgets
             .iter()
@@ -353,8 +597,19 @@ impl WorkspaceLayout {
         for slot in slots {
             let bounds = Rect::new(x, bar.y + gap, slot.width, bar.height - gap * 2.);
             self.widget_buttons.push((slot.widget, bounds));
-            if let (Some(widget), Some(row)) = (slot.widget, slot.row) {
-                self.widget_rows.push(row.into_row(widget, bounds, scale));
+            if let Some(widget) = slot.widget {
+                let mut content = bounds;
+                if slot.details {
+                    let width = DETAILS_WIDTH * scale;
+                    content.width -= width;
+                    self.widget_details.push((
+                        widget,
+                        Rect::new(content.right(), bounds.y, width, bounds.height),
+                    ));
+                }
+                if let Some(row) = slot.row {
+                    self.widget_rows.push(row.into_row(widget, content, scale));
+                }
             }
             x += slot.width + gap;
         }

@@ -19,6 +19,26 @@ function button(label, run, action, icon) {
   return node;
 }
 
+function scrollViewportWithKey(viewport, key, lineHeight = 24) {
+  const maximum = viewport.scrollHeight - viewport.clientHeight;
+  if (maximum <= 0) return false;
+  const page = Math.max(1, viewport.clientHeight - lineHeight);
+  let top = viewport.scrollTop;
+  switch (key) {
+    case "ArrowUp": top -= lineHeight; break;
+    case "ArrowDown": top += lineHeight; break;
+    case "PageUp": top -= page; break;
+    case "PageDown": top += page; break;
+    case "Home": top = 0; break;
+    case "End": top = maximum; break;
+    default: return false;
+  }
+  const next = Math.max(0, Math.min(top, maximum));
+  if (next === viewport.scrollTop) return false;
+  viewport.scrollTop = next;
+  return true;
+}
+
 function storageGet(storage, key) {
   try { return storage.getItem(key); } catch { return null; }
 }
@@ -497,8 +517,10 @@ function renderWorkspaceRow(model) {
   }
   row.append(open, dockerDescription, publisherDescription);
   if (failed || passed) {
-    const result = failed ? button("Failed →", () => void inspectWorkspaceFailure(id, failed)) : element("span", "Passed");
-    result.className = "workspace-row-result";
+    const result = failed
+      ? button("Failed", () => void inspectWorkspaceFailure(id, failed), undefined, "chevron-right")
+      : element("span", "Passed");
+    result.classList.add("workspace-row-result");
     result.dataset.result = failed ? "failed" : "passed";
     if (failed) {
       result.dataset.rowAction = "failure";
@@ -979,24 +1001,24 @@ async function loadWorkspace(read, recoveryEpoch) {
 }
 
 function refreshWorkspace(force = false) {
-  if (stateFlight) {
-    const needsReload = force || workspaceGeneration !== stateFlightGeneration;
-    return stateFlight.then(() => needsReload ? refreshWorkspace() : undefined);
+  const generation = workspaceGeneration;
+  if (stateFlight?.generation === generation) {
+    return stateFlight.promise.then(() => force && generation === workspaceGeneration ? refreshWorkspace() : undefined);
   }
   const read = beginWorkspaceRead();
-  stateFlightGeneration = read.generation;
-  stateFlight = loadWorkspace(read).catch((error) => {
+  const promise = loadWorkspace(read).catch((error) => {
     if (workspaceReadIsCurrent(read) && error.code !== "workspace_not_found") {
       updateConnectionNotice("workspace-connection-status", error.message);
       if (!activeWorkspace) renderWorkspaceEmptyState("unavailable");
     }
   }).finally(() => {
+    if (stateFlight?.promise !== promise) return;
     stateFlight = null;
     byId("workspaces").setAttribute("aria-busy", "false");
   });
-  return stateFlight;
+  stateFlight = { generation, promise };
+  return promise;
 }
-let stateFlightGeneration = -1;
 
 const actionLabels = {
   "workspace.create_manual": "Opened workspace", "workspace.create": "Opened workspace",
@@ -1498,10 +1520,18 @@ function updateTerminalMeta() {
   history.hidden = !terminal.historyOffset;
   const position = terminal.historyOffset ? "[SCROLL -" + terminal.historyOffset + "]" : "";
   if (history.textContent !== position) history.textContent = position;
-  byId("terminal-meta").textContent = grid
-    ? terminalGridSize(grid) + (grid.activity?.title ? " · " + grid.activity.title : "") +
-      (terminal.owner && !own ? " · Size controlled by another session" : "")
-    : paneId ? "Loading terminal…" : "";
+  updateTerminalDimensions();
+}
+
+function updateTerminalDimensions() {
+  const size = terminalViewportSize(viewport);
+  const grid = terminal.grid;
+  const meta = byId("terminal-meta");
+  const text = grid && size
+    ? terminalGridSize(size) + (grid.activity?.title ? " · " + grid.activity.title : "") +
+      (terminal.owner && terminal.owner !== sessionId ? " · Size controlled by another session" : "")
+    : paneId && !grid ? "Loading terminal…" : "";
+  if (meta.textContent !== text) meta.textContent = text;
 }
 
 function renderLiveOutput(revealCursor = false) {
@@ -1730,6 +1760,10 @@ on("search-form", "keydown", (event) => {
   if (event.key === "Escape") {
     event.stopPropagation();
     toggleSearch(false);
+  } else if (event.key === "F4" && !event.isComposing && !event.ctrlKey &&
+      !event.altKey && !event.metaKey && !event.shiftKey) {
+    event.preventDefault();
+    byId("case-sensitive").click();
   } else if (event.target === byId("search") && event.key === "Enter"
       && !event.isComposing && !event.ctrlKey && !event.altKey && !event.metaKey
       && terminal.matches.length) {
@@ -1825,14 +1859,26 @@ function metrics() {
   const measured = byId("terminal-measure").getBoundingClientRect();
   return { cell: measured.width, line: measured.height };
 }
-function terminalSize() {
-  const base = terminal.grid ?? { cols: 120, rows: 40 };
-  if (viewport.hidden || !viewport.clientWidth) return { cols: base.cols, rows: base.rows };
+function terminalViewportSize(surface) {
+  if (!surface.clientWidth || !surface.clientHeight) return null;
   const { cell, line } = metrics();
-  const css = getComputedStyle(viewport);
+  if (cell <= 0 || line <= 0) return null;
+  const css = getComputedStyle(surface);
   return {
-    cols: Math.max(12, Math.min(300, Math.floor((viewport.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)) / cell))),
-    rows: Math.max(4, Math.min(120, Math.floor((viewport.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom)) / line))),
+    cols: Math.max(0, Math.floor((surface.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)) / cell)),
+    rows: Math.max(0, Math.floor((surface.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom)) / line)),
+  };
+}
+
+function terminalSize() {
+  const size = terminalViewportSize(viewport);
+  if (!size) {
+    const base = terminal.grid ?? { cols: 120, rows: 40 };
+    return { cols: base.cols, rows: base.rows };
+  }
+  return {
+    cols: Math.max(12, Math.min(300, size.cols)),
+    rows: Math.max(4, Math.min(120, size.rows)),
   };
 }
 function scheduleResize(delay = 90) {
@@ -1871,7 +1917,12 @@ async function resizeOwnedTerminal() {
     }
   }
 }
-new ResizeObserver(() => scheduleResize()).observe(viewport);
+const terminalSizeObserver = new ResizeObserver(() => {
+  updateTerminalDimensions();
+  scheduleResize();
+});
+terminalSizeObserver.observe(viewport);
+terminalSizeObserver.observe(byId("terminal-measure"));
 on("take-size", "click", async () => {
   const id = paneId;
   const generation = terminal.generation;
@@ -1921,9 +1972,21 @@ const dialogs = [...document.querySelectorAll("dialog")];
 const noticeVisibility = new MutationObserver(syncWorkspaceNoticeTimer);
 for (const dialog of dialogs) noticeVisibility.observe(dialog, { attributeFilter: ["open"] });
 const dialogOrigins = new WeakMap();
+window.addEventListener("resize", () => {
+  if (dialogs.some((dialog) => dialog.open)) {
+    const root = document.documentElement;
+    root.toggleAttribute("data-modal-scroll-gutter", root.scrollHeight > root.clientHeight);
+  }
+});
+
 function showDialog(id, origin = document.activeElement) {
   const dialog = byId(id);
   if (dialog.open) return;
+  if (!dialogs.some((item) => item.open)) {
+    // Locking page scroll should not change the terminal viewport width.
+    const root = document.documentElement;
+    root.toggleAttribute("data-modal-scroll-gutter", innerWidth > root.clientWidth);
+  }
   dialogOrigins.set(dialog, origin);
   dialog.showModal();
 }
@@ -1933,15 +1996,49 @@ function swapDialog(from, to) {
   dialog.close();
   showDialog(to, origin);
 }
+for (const picker of document.querySelectorAll("[data-file-picker]")) {
+  const input = byId(picker.dataset.filePicker);
+  const filename = picker.querySelector("[data-file-name]");
+  const placeholder = filename.textContent;
+  const syncFilename = () => {
+    const name = input.files[0]?.name;
+    filename.textContent = name ?? placeholder;
+    picker.title = name ?? "";
+    if (name) picker.setAttribute("aria-describedby", filename.id);
+    else picker.removeAttribute("aria-describedby");
+  };
+  picker.addEventListener("click", () => input.click());
+  picker.addEventListener("dragover", (event) => {
+    if (event.dataTransfer.types.includes("Files")) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+    }
+  });
+  picker.addEventListener("drop", (event) => {
+    const file = event.dataTransfer.files[0];
+    if (!file) return;
+    event.preventDefault();
+    const selection = new DataTransfer();
+    selection.items.add(file);
+    input.files = selection.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  input.addEventListener("change", syncFilename);
+  input.form?.addEventListener("reset", () => requestAnimationFrame(syncFilename));
+  syncFilename();
+}
+
 for (const dialog of dialogs) {
   dialog.addEventListener("cancel", (event) => {
     if (dialog.dataset.busy) event.preventDefault();
   });
   dialog.addEventListener("close", () => {
+    if (dialogs.some((dialog) => dialog.open)) return;
+    document.documentElement.removeAttribute("data-modal-scroll-gutter");
     const origin = dialogOrigins.get(dialog);
     const target = origin?.matches(".terminal-tab-close") ? terminalTabCloseFocus(origin) : origin;
     const focused = document.activeElement;
-    if (!dialogs.some((dialog) => dialog.open) && target?.isConnected && target.getClientRects().length && !target.disabled &&
+    if (target?.isConnected && target.getClientRects().length && !target.disabled &&
         (focused === document.body || focused === origin || dialog.contains(focused))) {
       focusWorkspaceRailControl(target);
     }
@@ -2390,7 +2487,6 @@ function showWorktrees(event) {
   byId("worktree-form").reset();
   byId("worktree-root").textContent = repo;
   byId("worktree-status").textContent = "";
-  byId("worktree-list").textContent = "Discovering worktrees…";
   if (byId("workspace-menu").open) swapDialog("workspace-menu", "worktrees");
   else showDialog("worktrees", event.currentTarget);
   void listWorktrees(view);
@@ -2402,22 +2498,48 @@ function isCurrentWorktrees(view) {
     view.generation === workspaceGeneration && activeWorkspace?.project?.repository === view.repo;
 }
 async function listWorktrees(view) {
+  if (!isCurrentWorktrees(view)) return;
   const target = byId("worktree-list");
+  const hadFocus = target.contains(document.activeElement);
+  const pending = element("p", "Discovering worktrees…");
+  pending.setAttribute("role", "status");
+  pending.tabIndex = -1;
+  target.replaceChildren(pending);
+  if (hadFocus) pending.focus();
+  const finish = (nodes, next) => {
+    const restoreFocus = document.activeElement === pending;
+    target.replaceChildren(...nodes);
+    if (restoreFocus) next.focus();
+  };
   try {
     const result = rpc(await execute("worktree.list", { repo_dir: view.repo }), "Worktrees");
     if (!isCurrentWorktrees(view)) return;
-    const controls = result.map(({ branch, path, is_primary: primary, head }) => button(
-      (branch ?? head.slice(0, 8)) + (primary ? " · Primary checkout" : "") + " · " + path,
-      (event) => void inDialog("worktrees", "worktree-status", event.currentTarget, async () => {
+    const controls = result.map(({ branch, path, is_primary: primary, head }) => {
+      const label = (branch ?? ("Detached HEAD · " + head.slice(0, 8))) + (primary ? " · Primary checkout" : "") + " · " + path;
+      const control = button(null, (event) => void inDialog("worktrees", "worktree-status", event.currentTarget, async () => {
         if (!isCurrentWorktrees(view)) throw new Error("The workspace changed. Reopen Worktrees to continue.");
         const entries = rpc(await execute("workspace.list"), "Workspaces");
         const workspace = entries.find(({ root_dir: root }) => root === path) ?? await createManual(branch ?? head.slice(0, 8), path);
         byId("worktrees").close();
         await chooseWorkspace(workspace.id);
-      }), "workspace.create_manual"));
-    target.replaceChildren(...(controls.length ? controls : [element("p", "No worktrees found.")]));
+      }, "Opening checkout…"), "workspace.create_manual", "chevron-right");
+      control.append(element("span", label));
+      control.title = label;
+      return control;
+    });
+    if (controls.length) finish(controls, controls[0]);
+    else {
+      const empty = element("p", "No worktrees found.");
+      empty.tabIndex = -1;
+      finish([empty], empty);
+    }
   } catch (error) {
-    if (isCurrentWorktrees(view)) target.textContent = error.message;
+    if (isCurrentWorktrees(view)) {
+      const status = element("p", error.message);
+      status.setAttribute("role", "status");
+      const retry = button("Retry loading checkouts", () => void listWorktrees(view), "worktree.list", "refresh");
+      finish([status, retry], retry);
+    }
   }
 }
 on("worktree-form", "submit", (event) => {
@@ -2431,7 +2553,7 @@ on("worktree-form", "submit", (event) => {
     byId("worktrees").close();
     await chooseWorkspace(result.workspace_id);
     reportProvision(result, "Worktree opened.");
-  });
+  }, "Creating worktree…");
 });
 
 let closingWorkspace;
@@ -2921,12 +3043,16 @@ on("show-failure", "click", () => {
 on("failure-agent", "change", renderFailureAvailability);
 for (const id of ["failure-dialog", "widget-result-dialog"]) {
   on(id, "keydown", (event) => {
-    if (!["PageUp", "PageDown"].includes(event.key) || !event.target.matches("button") ||
-        event.altKey || event.ctrlKey || event.metaKey) return;
-    const body = event.currentTarget.querySelector(".tool-output-content");
-    if (body.clientHeight >= body.scrollHeight) return;
+    const { key, target } = event;
+    if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey ||
+        event.metaKey || event.shiftKey || !target.matches("button, #failure-heading") ||
+        !["ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(key)) return;
+    const dialog = event.currentTarget;
+    const body = dialog.querySelector(".tool-output-content");
+    const viewport = getComputedStyle(body).overflowY === "auto" ? body : dialog;
+    if (viewport.scrollHeight <= viewport.clientHeight) return;
     event.preventDefault();
-    body.scrollTop += (event.key === "PageDown" ? 1 : -1) * body.clientHeight;
+    scrollViewportWithKey(viewport, key, 22);
   });
 }
 document.addEventListener("workbench:workspace", ({ detail }) => {

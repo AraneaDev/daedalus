@@ -3,7 +3,7 @@ use accesskit::{Action, ActionData, ActionRequest, Live, Node, NodeId, Role, Tre
 use daedalus_ui::input::{UiAction, filter_modal_text};
 use daedalus_ui::layout::{
     Rect,
-    overlays::{search_controls, search_query_rect},
+    overlays::{search_controls, search_query_rect, search_submit_rect},
 };
 use daedalus_ui::state::AppState;
 
@@ -68,11 +68,23 @@ pub(super) fn append(
     if let Some(bar) = bar {
         query.set_bounds(bounds(search_query_rect(bar)));
     }
-    let children: Vec<_> = std::iter::once(query_id)
+    let submit_id = NodeId(base.0 + 6);
+    let mut submit = named(Role::Button, "Search terminal");
+    if let Some(bar) = bar {
+        submit.set_bounds(bounds(search_submit_rect(bar)));
+    }
+    if search.query.is_empty() {
+        submit.set_disabled();
+    } else {
+        submit.add_action(Action::Click);
+    }
+    let children: Vec<_> = [query_id, submit_id]
+        .into_iter()
         .chain(search_node.children().iter().copied())
         .collect();
     search_node.set_children(children);
     nodes.push((query_id, query));
+    nodes.push((submit_id, submit));
     if let Some(label) = search.status_label(rendered_cols) {
         let mut status = named(Role::Status, label);
         status.set_live(Live::Polite);
@@ -119,6 +131,7 @@ pub(super) fn action(
         0 if !search.matches.is_empty() => Some(UiAction::SearchPrev),
         1 if !search.matches.is_empty() || search.error.is_some() => Some(UiAction::SearchNext),
         2 => Some(UiAction::SearchToggleCase),
+        6 if !search.query.is_empty() => Some(UiAction::SearchSubmit),
         _ => None,
     }
 }

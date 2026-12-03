@@ -11,6 +11,74 @@ use daedalus_ui::layout::{
 use daedalus_ui::settings::Control;
 
 #[test]
+fn widget_editor_ignores_stale_clicks_between_save_and_discard() {
+    let mut w = Workbench::new();
+    let ws = workspace("Widget editor");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.state.workbench_capable = true;
+    w.app.open_workspace_settings();
+    w.app.workbench_response(
+        id,
+        WorkbenchOperation::Read,
+        Ok(ResponsePayload::Workbench(WorkbenchState {
+            revision: 1,
+            document: WorkspaceDocument::new("Widget editor".into()),
+            repo_baseline: None,
+        })),
+    );
+    w.commands.try_iter().for_each(drop);
+    let settings = &mut w.app.state.settings;
+    settings.activate(Control::CustomWidgetsPage);
+    settings.activate(Control::CustomNew);
+    settings.set_value(Control::CustomName, "Draft");
+
+    let metrics = metrics(320, 640, 1);
+    let bounds = |w: &Workbench, action| {
+        let settings = &w.app.state.settings;
+        settings
+            .layout(settings.modal_rect(320., 640., 1.), 1.)
+            .controls
+            .into_iter()
+            .find_map(|(control, rect)| (control == action).then_some(rect))
+            .expect("visible footer action")
+    };
+    let escape = Key::Named(NamedKey::Escape);
+    let save = bounds(&w, Control::CustomSave);
+    w.app.record_painted_settings_controls(metrics);
+    w.app.settings_key(&escape);
+    let discard = bounds(&w, Control::CustomDiscardDraft);
+    w.app.pointer.position = (
+        (save.x.max(discard.x) + save.right().min(discard.right())) / 2.,
+        (save.y.max(discard.y) + save.bottom().min(discard.bottom())) / 2.,
+    );
+    let (x, y) = w.app.pointer.position;
+    assert!(save.contains(x, y) && discard.contains(x, y));
+
+    w.app.click_at(metrics);
+    assert_eq!(w.app.state.settings.focus, Control::CustomKeepEditing);
+    assert_eq!(
+        w.app.state.settings.value(Control::CustomName),
+        Some("Draft")
+    );
+
+    w.app.record_painted_settings_controls(metrics);
+    w.app.settings_key(&escape);
+    w.app.click_at(metrics);
+    assert_eq!(w.app.state.settings.focus, Control::CustomName);
+    assert!(w.idle(), "the stale click must not save the draft");
+
+    w.app.settings_key(&escape);
+    w.app.record_painted_settings_controls(metrics);
+    w.app.click_at(metrics);
+    assert!(w.app.state.settings.widget_editor_page().is_none());
+    assert!(
+        w.idle(),
+        "the painted discard button only closes the editor"
+    );
+}
+
+#[test]
 fn terminal_header_tools_have_live_targets_and_keep_terminal_space() {
     let mut workbench = Workbench::new();
     let workspace = workspace("Build");
@@ -292,8 +360,6 @@ fn widget_button_activates_from_the_bottom_bar_and_accessibility_tree() {
     w.app.state.workbench = Some((id, state));
     let viewport = metrics(700, 460, 1);
     let layout = w.app.layout_for(viewport);
-    click(&mut w.app, viewport, layout.widget_buttons[0].1);
-
     let mut controls = accessibility::TerminalControls::default();
     let tree = accessibility::workbench_tree(&w.app.state, 700., 460., 1., &mut controls);
     let (target_node, _) = tree
@@ -301,22 +367,29 @@ fn widget_button_activates_from_the_bottom_bar_and_accessibility_tree() {
         .iter()
         .find(|(_, node)| node.label() == Some("Open runner terminal"))
         .unwrap();
-    let target = controls
-        .action(
-            &w.app.state,
-            &ActionRequest {
-                target_node: *target_node,
-                target_tree: TreeId::ROOT,
-                action: Action::Click,
-                data: None,
-            },
-        )
-        .unwrap();
+    let request = ActionRequest {
+        target_node: *target_node,
+        target_tree: TreeId::ROOT,
+        action: Action::Click,
+        data: None,
+    };
+    click(&mut w.app, viewport, layout.widget_buttons[0].1);
     for index in 0..2 {
         if index == 1 {
-            // Accessibility can initiate a new action once the first reply arrives.
+            // The same accessibility control works again once the first reply arrives.
+            let target = controls.action(&w.app.state, &request).unwrap();
             w.app.activate_session(target);
         }
+        let tree = accessibility::workbench_tree(&w.app.state, 700., 460., 1., &mut controls);
+        let button = &tree
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == request.target_node)
+            .unwrap()
+            .1;
+        assert!(button.is_disabled());
+        assert!(!button.supports_action(Action::Click));
+        assert!(controls.action(&w.app.state, &request).is_none());
         let UiCommand::Workbench {
             request, operation, ..
         } = w.command()
@@ -393,6 +466,59 @@ fn button_details_show_cached_status_and_the_primary_action_beyond_the_first_fou
 }
 
 #[test]
+fn pending_widget_actions_are_independent_across_workspaces() {
+    let mut w = Workbench::new();
+    let first = workspace("First widget workspace");
+    let second = workspace("Second widget workspace");
+    let first_id = first.id;
+    let second_id = second.id;
+    w.app.state.set_workspaces(vec![first, second]);
+    let mut stored = widgets(&[true]);
+    stored.document.widgets[0]
+        .definition
+        .as_mut()
+        .unwrap()
+        .display
+        .primary_action = Some("terminal".into());
+    let start = |w: &mut Workbench, workspace_id| {
+        w.app.state.select_workspace(workspace_id);
+        w.app.state.workbench = Some((workspace_id, stored.clone()));
+        assert!(!w.app.state.widget_actions_pending());
+        w.app.activate_session(HitTarget::CustomWidget(Some(0)));
+        let UiCommand::Workbench {
+            operation,
+            workspace_id: owner,
+            ..
+        } = w.command()
+        else {
+            panic!("expected an action in the selected workspace");
+        };
+        assert_eq!(owner, workspace_id);
+        assert!(w.app.state.widget_actions_pending());
+        operation
+    };
+    let first_action = start(&mut w, first_id);
+    let second_action = start(&mut w, second_id);
+    w.app
+        .workbench_response(first_id, first_action, Err("Old action failed".into()));
+    assert!(w.app.state.widget_actions_pending());
+    assert!(w.app.state.toast.is_none());
+    w.app.workbench_response(
+        second_id,
+        second_action,
+        Err("Current action failed".into()),
+    );
+    assert!(!w.app.state.widget_actions_pending());
+    assert!(
+        w.app
+            .state
+            .toast
+            .as_ref()
+            .is_some_and(|(message, _, _)| message == "Current action failed")
+    );
+}
+
+#[test]
 fn inline_widget_button_sends_its_named_action_and_group_click_opens_details() {
     let mut w = Workbench::new();
     let ws = workspace("Widget elements");
@@ -433,6 +559,40 @@ fn inline_widget_button_sends_its_named_action_and_group_click_opens_details() {
     assert!(!w.app.state.settings.open);
 
     assert!(w.app.state.widget_action_in_view());
+    let layout = w.app.layout_for(metrics(1000, 660, 1));
+    let mut controls = accessibility::TerminalControls::default();
+    let tree = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        1000.,
+        660.,
+        1.,
+        &mut controls,
+        None,
+        Some(&layout),
+    );
+    let (button_id, button) = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("View diff"))
+        .unwrap();
+    assert!(button.is_disabled());
+    assert!(!button.supports_action(Action::Click));
+    assert!(
+        controls
+            .action(
+                &w.app.state,
+                &ActionRequest {
+                    target_node: *button_id,
+                    target_tree: TreeId::ROOT,
+                    action: Action::Click,
+                    data: None,
+                }
+            )
+            .is_none()
+    );
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.label() == Some("Open Widget 0 widget") && node.supports_action(Action::Click)
+    }));
     w.app.activate_session(HitTarget::WidgetElementAction {
         widget: 0,
         element: 1,
@@ -452,7 +612,7 @@ fn inline_widget_button_sends_its_named_action_and_group_click_opens_details() {
             }),
         ))),
     });
-    assert!(w.app.state.pending_widget_action.is_none());
+    assert!(w.app.state.pending_widget_actions.is_empty());
     assert_eq!(
         w.app.state.toast.as_ref().map(|toast| toast.0.as_str()),
         Some("An unrelated notice")
@@ -730,6 +890,102 @@ fn footer_widget_summaries_announce_severity_without_opening_a_dialog() {
         assert_eq!(w.app.state.focused_pane_id(), Some(focused));
         assert!(!w.app.state.settings.open);
     }
+}
+
+#[test]
+fn footer_details_open_a_report_without_invoking_the_primary_action() {
+    let mut w = Workbench::new();
+    let ws = workspace("Widget report");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .handle_daemon_event(UiEvent::WorkbenchCapability(true));
+    let mut state = widgets(&[true]);
+    let definition = state.document.widgets[0].definition.as_mut().unwrap();
+    definition.display.primary_action = Some(definition.actions[0].id.clone());
+    w.app.state.workbench = Some((id, state));
+    let result = WidgetResult {
+        label: "Checks completed".into(),
+        level: StatusLevel::Ok,
+        details: vec![("Output".into(), "Report contents".into())],
+        element_values: Default::default(),
+    };
+    w.app.state.widget_results = vec![WidgetSnapshot {
+        id: "widget-0".into(),
+        result: result.clone(),
+    }];
+    let metrics = metrics(1120, 720, 1);
+    let mut controls = accessibility::TerminalControls::default();
+    let layout = w.app.layout_for(metrics);
+    let tree = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        1120.,
+        720.,
+        1.,
+        &mut controls,
+        None,
+        Some(&layout),
+    );
+    let (details_id, details) = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| {
+            node.role() == Role::Button && node.label() == Some("Details for Widget 0")
+        })
+        .expect("widget report has a separate Details button");
+    let action = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| {
+            node.role() == Role::Button && node.label() == Some("Open runner terminal")
+        })
+        .unwrap()
+        .1
+        .bounds()
+        .unwrap();
+    assert!(action.x1 <= details.bounds().unwrap().x0);
+    let (x, y) = center(layout.widget_details_rect(0).unwrap());
+    assert_eq!(
+        hit_test(&layout, 1, 1., 8., 16., x, y),
+        HitTarget::WidgetDetails(0)
+    );
+    let request = ActionRequest {
+        action: Action::Click,
+        target_node: *details_id,
+        target_tree: TreeId::ROOT,
+        data: None,
+    };
+    let target = controls
+        .action_with_layout(&w.app.state, &request, || Some(w.app.layout_for(metrics)))
+        .unwrap();
+    w.app.activate_session(target);
+    assert_eq!(w.app.state.settings.custom.preview, Some(result));
+    assert!(
+        !w.commands
+            .try_iter()
+            .any(|command| matches!(command, UiCommand::Workbench {
+        request, ..
+    } if matches!(*request, ClientMessage::ActivateWidget { .. })))
+    );
+    w.app
+        .handle_settings_action(daedalus_ui::settings::SettingsAction::Cancel);
+    assert_eq!(
+        w.app
+            .state
+            .output_focus_target(&w.app.layout_for(metrics))
+            .map(|(hit, _)| hit),
+        Some(target)
+    );
+
+    w.app.state.widget_results.clear();
+    let updated = w.app.layout_for(metrics);
+    assert!(updated.widget_details_rect(0).is_none());
+    assert!(w.app.state.output_focus_target(&updated).is_none());
+    assert!(
+        controls
+            .action_with_layout(&w.app.state, &request, || Some(updated))
+            .is_none()
+    );
 }
 
 #[test]
@@ -1091,7 +1347,7 @@ fn footer_overflow_opens_the_custom_list_and_details_actions_restore_terminal_fo
     w.commands.try_iter().for_each(drop);
     let settings = &w.app.state.settings;
     assert_eq!(settings.heading(), "Widget 1");
-    assert_eq!(settings.focus, Control::CustomRefresh);
+    assert_eq!(settings.focus, Control::CloseSettings);
     assert_eq!(settings.label(Control::CustomDetail(0)), "Passed · 12");
 
     let mut controls = accessibility::TerminalControls::default();
@@ -1102,9 +1358,14 @@ fn footer_overflow_opens_the_custom_list_and_details_actions_restore_terminal_fo
             .find(|(_, node)| node.label() == Some(name))
             .unwrap()
     };
-    assert_eq!(node("Refresh widget").0, tree.focus);
-    assert_eq!(node("Passed · 12").1.role(), Role::Button);
-    assert!(node("Passed · 12").1.is_disabled());
+    assert_eq!(node("Close").0, tree.focus);
+    let reading = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.value() == Some("Passed · 12"))
+        .unwrap();
+    assert_eq!(reading.1.role(), Role::Label);
+    assert!(!reading.1.is_disabled());
     let (target_node, action_node) = node("Open runner terminal");
     assert_eq!(action_node.role(), Role::Button);
     assert!(action_node.supports_action(Action::Click));
@@ -1259,4 +1520,43 @@ fn settings_accessibility_does_not_retarget_a_reordered_widget_action() {
     w.app.handle_settings_action(action);
     assert!(matches!(w.command(), UiCommand::Workbench { request, .. }
         if matches!(request.as_ref(), ClientMessage::InvokeWidgetAction { action, .. } if action == "terminal")));
+    let tree = draw(&w.app.state, &mut controls);
+    let runner = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Open runner terminal"))
+        .unwrap();
+    assert!(runner.1.is_disabled());
+    assert!(!runner.1.supports_action(Action::Click));
+    let pending_click = ActionRequest {
+        target_node: runner.0,
+        ..current
+    };
+    assert!(accessibility::settings_action(&mut w.app.state, &pending_click).is_none());
+    let control = w.app.state.settings.focus;
+    let viewport = metrics(960, 640, 1);
+    let modal = w.app.state.settings.modal_rect(960., 640., 1.);
+    let button = w
+        .app
+        .state
+        .settings
+        .layout(modal, 1.)
+        .controls
+        .into_iter()
+        .find(|(candidate, _)| *candidate == control)
+        .unwrap()
+        .1;
+    let revision = w.app.state.settings.revision();
+    w.app.state.settings.error = Some("Widget report refresh failed".into());
+    click(&mut w.app, viewport, button);
+    w.app.settings_key(&Key::Named(NamedKey::Enter));
+    assert_eq!(
+        w.app.state.settings.error.as_deref(),
+        Some("Widget report refresh failed")
+    );
+    assert_eq!(w.app.state.settings.revision(), revision);
+    assert!(w.commands.try_recv().is_err());
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.label() == Some("Refresh widget") && node.supports_action(Action::Click)
+    }));
 }

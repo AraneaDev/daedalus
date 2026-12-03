@@ -3,6 +3,7 @@ mod overlays;
 mod selection;
 mod terminal_mouse;
 
+use super::agent_coordination::BoardScrollRegion;
 use super::{DaedalusApp, ViewportMetrics};
 use daedalus_proto::{PaneId, PaneRole, WorkspaceId};
 use daedalus_ui::agent_board::{Action, Appearance};
@@ -32,12 +33,19 @@ pub(super) struct PointerState {
     pub(super) splits: PaneSplits,
     pub(super) hovered_url: Option<String>,
     divider_drag: Option<DividerDrag>,
+    board_scroll_drag: Option<(BoardScrollRegion, f32)>,
+    settings_scroll_drag: Option<(u64, f32)>,
+    setup_scroll_drag: Option<(u64, f32)>,
+    recent_scroll_drag: Option<(u64, f32)>,
+    worktree_scroll_drag: Option<(u64, f32)>,
+    sidebar_scroll_drag: Option<(Option<WorkspaceId>, f32)>,
     drag_anchor: Option<(SelectionSurface, CellPos)>,
     last_click: Option<(Instant, SelectionSurface, u16, u16)>,
     terminal_press: Option<TerminalPress>,
     terminal_hover: Option<(PaneId, u16, u16)>,
     painted_widget_footer: Option<PaintedWidgetFooter>,
     painted_settings_controls: Option<PaintedSettingsControls>,
+    painted_setup_controls: Option<PaintedSetupControls>,
     pub(super) painted_agent_board: Option<(WorkspaceId, daedalus_ui::agent_board::BoardLayout)>,
 }
 
@@ -54,19 +62,44 @@ struct PaintedWidgetFooter {
     buttons: Vec<(HitTarget, Rect)>,
 }
 
-struct PaintedSettingsControls {
-    workspace: Option<WorkspaceId>,
-    revision: u64,
-    buttons: Vec<(daedalus_ui::settings::Control, Rect)>,
+type PaintedSettingsControls =
+    PaintedControls<daedalus_ui::settings::Control, (Option<WorkspaceId>, u64)>;
+type PaintedSetupControls = PaintedControls<daedalus_ui::setup_review::Control, (u64, u64)>;
+
+struct PaintedControls<C, E> {
+    epoch: E,
+    controls: Vec<(C, Rect)>,
+}
+
+impl<C: Copy, E: Copy> PaintedControls<C, E> {
+    fn hit(&self, (x, y): (f32, f32)) -> Option<(E, C)> {
+        self.controls
+            .iter()
+            .find(|(_, bounds)| bounds.contains(x, y))
+            .map(|(control, _)| (self.epoch, *control))
+    }
 }
 
 struct PointerHit {
     divider: Option<Divider>,
     target: HitTarget,
-    approval: Option<Action>,
+    board_hover: Option<Action>,
     over_board_action: bool,
     workspace_control: Option<WorkspaceControl>,
     viewport_available: bool,
+}
+
+fn scrollbar_motion(track: Rect, thumb: Rect, y: f32, grab: Option<f32>) -> (f32, Option<f32>) {
+    let grab = grab.unwrap_or_else(|| {
+        if (thumb.y..=thumb.bottom()).contains(&y) {
+            y - thumb.y
+        } else {
+            thumb.height / 2.
+        }
+    });
+    let travel = track.height - thumb.height;
+    let fraction = (travel > 0.).then(|| (y - track.y - grab) / travel);
+    (grab, fraction)
 }
 
 impl PointerState {
@@ -77,6 +110,11 @@ impl PointerState {
     pub(super) fn end_drag(&mut self) {
         self.divider_drag = None;
         self.drag_anchor = None;
+        self.settings_scroll_drag = None;
+        self.setup_scroll_drag = None;
+        self.recent_scroll_drag = None;
+        self.worktree_scroll_drag = None;
+        self.sidebar_scroll_drag = None;
     }
 
     pub(super) fn cancel_gestures(&mut self) {
@@ -99,8 +137,9 @@ impl DaedalusApp {
         use daedalus_ui::settings::Control;
         let settings = &self.state.settings;
         let assignments = settings.is_assignments_page();
+        let widget_editor = settings.widget_editor_page().is_some();
         if self.state.active_overlay() != Some(ActiveOverlay::Settings)
-            || !(assignments || settings.is_status_page())
+            || !(assignments || settings.is_status_page() || widget_editor)
         {
             return None;
         }
@@ -112,6 +151,20 @@ impl DaedalusApp {
             .controls
             .into_iter()
             .filter(|(control, _)| {
+                if widget_editor {
+                    // Save and Discard draft can occupy the same space during a footer transition.
+                    return matches!(
+                        control,
+                        Control::CustomBack
+                            | Control::CustomPreview
+                            | Control::CustomSave
+                            | Control::CustomKeepEditing
+                            | Control::CustomDiscardDraft
+                            | Control::CustomReloadDefinition
+                            | Control::CustomApplyDefinition
+                            | Control::CustomDiscardDefinition
+                    );
+                }
                 // Focus, expansion and pagination can all shift assignment rows between frames.
                 assignments
                     || control.picker().is_some()
@@ -123,34 +176,64 @@ impl DaedalusApp {
                     )
             })
             .collect();
-        Some(PaintedSettingsControls {
-            workspace: settings.widget_workspace,
-            revision: settings.revision(),
-            buttons,
+        Some(PaintedControls {
+            epoch: (settings.widget_workspace, settings.revision()),
+            controls: buttons,
         })
     }
 
     fn confirm_painted_settings_control(&self, metrics: ViewportMetrics) -> bool {
-        let (x, y) = self.pointer.position;
-        let hit = |frame: &PaintedSettingsControls| {
-            frame
-                .buttons
-                .iter()
-                .find(|(_, bounds)| bounds.contains(x, y))
-                .map(|(control, _)| (frame.workspace, frame.revision, *control))
-        };
-        let painted = self
-            .pointer
-            .painted_settings_controls
-            .as_ref()
-            .and_then(hit);
-        let current = self
-            .guarded_settings_controls(metrics)
-            .as_ref()
-            .and_then(hit);
+        self.confirm_painted_overlay_control(
+            self.pointer.painted_settings_controls.as_ref(),
+            self.guarded_settings_controls(metrics),
+        )
+    }
+
+    pub(super) fn record_painted_setup_controls(&mut self, metrics: ViewportMetrics) {
+        self.pointer.painted_setup_controls = self.guarded_setup_controls(metrics);
+    }
+
+    fn guarded_setup_controls(&self, metrics: ViewportMetrics) -> Option<PaintedSetupControls> {
+        if self.state.active_overlay() != Some(ActiveOverlay::SetupReview) {
+            return None;
+        }
+        let review = &self.state.setup_review;
+        let layout = review.layout(metrics.setup_review_modal(), metrics.scale_factor);
+        let controls = layout
+            .controls
+            .iter()
+            .filter_map(|&(control, rect)| {
+                review
+                    .enabled(control)
+                    .then(|| layout.visible_control(control, rect))
+                    .flatten()
+                    .map(|visible| (control, visible))
+            })
+            .collect();
+        Some(PaintedControls {
+            epoch: (review.revision(), review.tool_revision()),
+            controls,
+        })
+    }
+
+    fn confirm_painted_setup_control(&self, metrics: ViewportMetrics) -> bool {
+        self.confirm_painted_overlay_control(
+            self.pointer.painted_setup_controls.as_ref(),
+            self.guarded_setup_controls(metrics),
+        )
+    }
+
+    fn confirm_painted_overlay_control<C: Copy + PartialEq, E: Copy + PartialEq>(
+        &self,
+        painted: Option<&PaintedControls<C, E>>,
+        current: Option<PaintedControls<C, E>>,
+    ) -> bool {
         // Test rigs without a window compute a fresh layout for their synthetic clicks.
-        self.window.is_none() && self.pointer.painted_settings_controls.is_none()
-            || painted == current
+        if self.window.is_none() && painted.is_none() {
+            return true;
+        }
+        let hit = |snapshot: &PaintedControls<C, E>| snapshot.hit(self.pointer.position);
+        painted.and_then(hit) == current.as_ref().and_then(hit)
     }
 
     pub(super) fn record_painted_widget_footer(&mut self, layout: &WorkspaceLayout) {
@@ -182,6 +265,9 @@ impl DaedalusApp {
                                     )
                                 })
                         })
+                        .chain(layout.widget_details.iter().map(|(widget, rect)| {
+                            (HitTarget::WidgetDetails(*widget), *rect)
+                        }))
                         .collect();
                     Some(PaintedWidgetFooter {
                         workspace: *workspace,
@@ -199,11 +285,19 @@ impl DaedalusApp {
 
     pub(super) fn click_at(&mut self, metrics: ViewportMetrics) {
         self.pointer.retire_selection_gestures(&self.state);
-        if self.dispatch_overlay_click(metrics) {
+        if self.drag_settings_scrollbar(metrics, None)
+            || self.drag_setup_scrollbar(metrics, None)
+            || self.drag_recent_scrollbar(metrics, None)
+            || self.drag_worktree_scrollbar(metrics, None)
+            || self.dispatch_overlay_click(metrics)
+        {
             return;
         }
         if self.state.focused_output_opener.take().is_some() {
             self.request_redraw();
+        }
+        if self.drag_board_scrollbar(metrics, None) {
+            return;
         }
         if let Some(action) = self.agent_board_action_at(metrics) {
             if !matches!(action, daedalus_ui::agent_board::Action::Field(..)) {
@@ -224,7 +318,9 @@ impl DaedalusApp {
         } = metrics;
         let (x, y) = self.pointer.position;
         let layout = self.layout_for(metrics);
-        if self.handle_viewport_controls(&layout, scale_factor) {
+        if self.drag_sidebar_scrollbar(&layout, scale_factor, None)
+            || self.handle_viewport_controls(&layout, scale_factor)
+        {
             return;
         }
         let target = hit_test(
@@ -258,7 +354,10 @@ impl DaedalusApp {
                 Some((footer.workspace, footer.revision, *hit))
             });
         match (painted, target) {
-            (Some((id, revision, hit)), HitTarget::WidgetElementAction { .. }) => {
+            (
+                Some((id, revision, hit)),
+                HitTarget::WidgetElementAction { .. } | HitTarget::WidgetDetails(_),
+            ) => {
                 hit == target
                     && self
                         .state
@@ -268,7 +367,8 @@ impl DaedalusApp {
                             id == *current_id && revision == current.revision
                         })
             }
-            (None, HitTarget::WidgetElementAction { .. }) | (Some(_), _) => false,
+            (None, HitTarget::WidgetElementAction { .. } | HitTarget::WidgetDetails(_))
+            | (Some(_), _) => false,
             _ => true,
         }
     }
@@ -312,15 +412,12 @@ impl DaedalusApp {
         match target {
             HitTarget::SidebarPageUp | HitTarget::SidebarPageDown => {
                 if let Some(list) = &layout.sidebar_content {
-                    let page = list.visible.len() as isize;
-                    self.scroll_sidebar(
-                        list,
-                        if target == HitTarget::SidebarPageUp {
-                            -page
-                        } else {
-                            page
-                        },
-                    );
+                    let direction = if target == HitTarget::SidebarPageUp {
+                        -1.
+                    } else {
+                        1.
+                    };
+                    self.scroll_sidebar(list, list.scroll_offset + direction * list.page_height());
                 }
             }
             HitTarget::ToggleLayout => self.handle_ui_action(UiAction::ToggleZoom),
@@ -356,6 +453,7 @@ impl DaedalusApp {
             HitTarget::OpenAgentBoard => self.activate_agent_board(Action::Toggle),
             HitTarget::ToggleTheme => self.handle_ui_action(UiAction::ToggleStandardTheme),
             HitTarget::CustomWidget(index) => self.activate_widget(index),
+            HitTarget::WidgetDetails(widget) => self.open_widget_details(Some(widget)),
             HitTarget::WidgetElementAction { widget, element } => {
                 self.activate_widget_element(widget, element)
             }
@@ -383,6 +481,7 @@ impl DaedalusApp {
     }
 
     pub(super) fn handle_left_mouse_up(&mut self) {
+        self.pointer.board_scroll_drag = None;
         let resized = self
             .pointer
             .divider_drag
@@ -420,7 +519,7 @@ impl DaedalusApp {
     pub(super) fn leave_pointer(&mut self) {
         self.pointer.inside_window = false;
         self.update_link_hover(None);
-        self.update_approval_hover(None);
+        self.update_board_action_hover(None);
         self.update_workspace_control_hover(None);
         self.update_sidebar_sharing_hover(false);
         self.update_terminal_tool_hover(None);
@@ -479,9 +578,9 @@ impl DaedalusApp {
         }
     }
 
-    fn update_approval_hover(&mut self, action: Option<Action>) {
-        if self.state.agent_board.hovered_approval != action {
-            self.state.agent_board.hovered_approval = action;
+    fn update_board_action_hover(&mut self, action: Option<Action>) {
+        if self.state.agent_board.hovered_action != action {
+            self.state.agent_board.hovered_action = action;
             self.request_redraw();
         }
     }
@@ -508,14 +607,12 @@ impl DaedalusApp {
             .agent_board
             .as_ref()
             .filter(|_| viewport_available)
-            .and_then(|board| {
-                board
-                    .items
-                    .iter()
-                    .find(|item| item.action.is_some() && item.rect.contains(x, y))
-            });
-        let approval = board_action
-            .filter(|item| item.appearance == Appearance::Approval)
+            .and_then(|board| board.action_at(x, y));
+        let board_hover = board_action
+            .filter(|item| {
+                item.appearance == Appearance::Approval
+                    || item.refresh_icon_only(metrics.scale_factor)
+            })
             .and_then(|item| item.action.clone());
         let workspace_control = layout
             .workspace_toolbar(metrics.scale_factor)
@@ -530,7 +627,7 @@ impl DaedalusApp {
         PointerHit {
             divider,
             target,
-            approval,
+            board_hover,
             over_board_action: board_action.is_some(),
             workspace_control,
             viewport_available,
@@ -551,7 +648,7 @@ impl DaedalusApp {
             None
         };
         self.update_link_hover(url);
-        self.update_approval_hover(hit.approval);
+        self.update_board_action_hover(hit.board_hover);
         self.update_workspace_control_hover(hit.workspace_control);
         self.update_sidebar_sharing_hover(
             hit.viewport_available && matches!(hit.target, HitTarget::SidebarSharing(_)),
@@ -561,6 +658,15 @@ impl DaedalusApp {
             _ => None,
         };
         self.update_terminal_tool_hover(terminal_tool);
+        let widget_action_pending = match hit.target {
+            HitTarget::CustomWidget(Some(widget)) => {
+                self.state.widget_footer_action_pending(widget, None)
+            }
+            HitTarget::WidgetElementAction { widget, element } => self
+                .state
+                .widget_footer_action_pending(widget, Some(element)),
+            _ => false,
+        };
         if let Some(window) = &self.window {
             use winit::window::CursorIcon;
             window.set_cursor(match hit.divider {
@@ -574,9 +680,11 @@ impl DaedalusApp {
                     CursorIcon::Pointer
                 }
                 None if hit.viewport_available
+                    && !widget_action_pending
                     && matches!(
                         hit.target,
                         HitTarget::CustomWidget(_)
+                            | HitTarget::WidgetDetails(_)
                             | HitTarget::WidgetElementAction { .. }
                             | HitTarget::SidebarFailedRun(_)
                     ) =>
@@ -604,6 +712,53 @@ impl DaedalusApp {
     pub(super) fn move_pointer(&mut self, x: f32, y: f32, metrics: Option<ViewportMetrics>) {
         self.pointer.position = (x, y);
         self.pointer.inside_window = true;
+        if let Some(drag) = self.pointer.settings_scroll_drag
+            && let Some(metrics) = metrics
+            && self.drag_settings_scrollbar(metrics, Some(drag))
+        {
+            return;
+        }
+        self.pointer.settings_scroll_drag = None;
+        if let Some(drag) = self.pointer.setup_scroll_drag
+            && let Some(metrics) = metrics
+            && self.drag_setup_scrollbar(metrics, Some(drag))
+        {
+            return;
+        }
+        self.pointer.setup_scroll_drag = None;
+        if let Some(drag) = self.pointer.recent_scroll_drag
+            && let Some(metrics) = metrics
+            && self.drag_recent_scrollbar(metrics, Some(drag))
+        {
+            return;
+        }
+        self.pointer.recent_scroll_drag = None;
+        if let Some(drag) = self.pointer.worktree_scroll_drag
+            && let Some(metrics) = metrics
+            && self.drag_worktree_scrollbar(metrics, Some(drag))
+        {
+            return;
+        }
+        self.pointer.worktree_scroll_drag = None;
+        if let Some(grab) = self.pointer.board_scroll_drag
+            && let Some(metrics) = metrics
+            && self.drag_board_scrollbar(metrics, Some(grab))
+        {
+            return;
+        }
+        self.pointer.board_scroll_drag = None;
+        if let Some((workspace, grab)) = self.pointer.sidebar_scroll_drag
+            && workspace == self.state.active_workspace_id
+            && let Some(metrics) = metrics
+            && self.drag_sidebar_scrollbar(
+                &self.layout_for(metrics),
+                metrics.scale_factor,
+                Some(grab),
+            )
+        {
+            return;
+        }
+        self.pointer.sidebar_scroll_drag = None;
         self.update_diagnostic_action_hover(metrics);
         self.pointer.retire_selection_gestures(&self.state);
         if self.drag_divider(x, y) {
@@ -623,5 +778,220 @@ impl DaedalusApp {
         {
             self.drag_selection(metrics);
         }
+    }
+
+    fn drag_sidebar_scrollbar(
+        &mut self,
+        layout: &WorkspaceLayout,
+        scale: f32,
+        grab: Option<f32>,
+    ) -> bool {
+        if self
+            .state
+            .active_overlay()
+            .is_some_and(|overlay| overlay != ActiveOverlay::Search)
+        {
+            return false;
+        }
+        let Some(list) = layout.sidebar_content.as_ref() else {
+            return false;
+        };
+        let Some((track, thumb)) = list.scrollbar else {
+            return false;
+        };
+        let (x, y) = self.pointer.position;
+        if grab.is_none() && !list.scrollbar_hit(x, y, scale) {
+            return false;
+        }
+        let grab = grab.unwrap_or_else(|| {
+            if y >= thumb.y && y < thumb.bottom() {
+                y - thumb.y
+            } else {
+                thumb.height / 2.
+            }
+        });
+        self.pointer.sidebar_scroll_drag = Some((self.state.active_workspace_id, grab));
+        let travel = track.height - thumb.height;
+        if travel > 0. {
+            self.scroll_sidebar(list, (y - track.y - grab) / travel * list.max_scroll);
+        }
+        true
+    }
+
+    fn drag_settings_scrollbar(
+        &mut self,
+        metrics: ViewportMetrics,
+        drag: Option<(u64, f32)>,
+    ) -> bool {
+        if self.state.active_overlay() != Some(ActiveOverlay::Settings)
+            || drag.is_some_and(|(revision, _)| revision != self.state.settings.revision())
+        {
+            return false;
+        }
+        let settings = &mut self.state.settings;
+        let dpi = metrics.scale_factor;
+        let modal = settings.modal_rect(metrics.size.width as f32, metrics.size.height as f32, dpi);
+        let layout = settings.layout(modal, dpi);
+        let (x, y) = self.pointer.position;
+        let Some((track, thumb)) = layout.scrollbar else {
+            return false;
+        };
+        if drag.is_none() && !layout.scrollbar_hit(x, y) {
+            return false;
+        }
+        let (grab, fraction) = scrollbar_motion(track, thumb, y, drag.map(|(_, grab)| grab));
+        if let Some(fraction) = fraction {
+            settings.scroll_to_fraction(fraction, &layout, dpi);
+        }
+        self.pointer.settings_scroll_drag = Some((settings.revision(), grab));
+        self.request_redraw();
+        true
+    }
+
+    fn drag_setup_scrollbar(&mut self, metrics: ViewportMetrics, drag: Option<(u64, f32)>) -> bool {
+        if self.state.active_overlay() != Some(ActiveOverlay::SetupReview)
+            || drag.is_some_and(|(revision, _)| revision != self.state.setup_review.revision())
+        {
+            return false;
+        }
+        let review = &mut self.state.setup_review;
+        let dpi = metrics.scale_factor;
+        let layout = review.layout(metrics.setup_review_modal(), dpi);
+        let Some((track, thumb)) = layout.scrollbar else {
+            return false;
+        };
+        let (x, y) = self.pointer.position;
+        if drag.is_none() && !layout.scrollbar_hit(x, y) {
+            return false;
+        }
+        let (grab, fraction) = scrollbar_motion(track, thumb, y, drag.map(|(_, grab)| grab));
+        self.pointer.setup_scroll_drag = Some((review.revision(), grab));
+        if let Some(fraction) = fraction
+            && review.scroll_body_to_fraction(&layout, fraction)
+        {
+            self.request_redraw();
+        }
+        true
+    }
+
+    fn drag_recent_scrollbar(
+        &mut self,
+        metrics: ViewportMetrics,
+        drag: Option<(u64, f32)>,
+    ) -> bool {
+        if self.state.active_overlay() != Some(ActiveOverlay::WorkspaceForm) {
+            return false;
+        }
+        let form = &mut self.state.workspace_form;
+        if drag.is_some_and(|(session, _)| session != form.session()) {
+            return false;
+        }
+        let modal = form.modal_rect(
+            metrics.size.width as f32,
+            metrics.size.height as f32,
+            metrics.scale_factor,
+        );
+        let Some((track, thumb)) = form.recent_scrollbar(modal) else {
+            return false;
+        };
+        let (x, y) = self.pointer.position;
+        if drag.is_none() && !form.recent_scrollbar_hit(modal, x, y) {
+            return false;
+        }
+        let (grab, fraction) = scrollbar_motion(track, thumb, y, drag.map(|(_, grab)| grab));
+        if let Some(fraction) = fraction {
+            form.scroll_recent_to_fraction(fraction);
+        }
+        self.pointer.recent_scroll_drag = Some((form.session(), grab));
+        self.request_redraw();
+        true
+    }
+
+    fn drag_worktree_scrollbar(
+        &mut self,
+        metrics: ViewportMetrics,
+        drag: Option<(u64, f32)>,
+    ) -> bool {
+        if self.state.active_overlay() != Some(ActiveOverlay::Worktree) {
+            return false;
+        }
+        let list = self.worktree_list_layout(metrics);
+        let worktree = &mut self.state.worktree_modal;
+        if drag.is_some_and(|(session, _)| session != worktree.session()) {
+            return false;
+        }
+        let count = worktree.worktrees.len();
+        let Some((track, thumb)) = list.scrollbar else {
+            return false;
+        };
+        let (x, y) = self.pointer.position;
+        if drag.is_none() && (!list.viewport.contains(x, y) || x < list.row(0).right()) {
+            return false;
+        }
+        let (grab, fraction) = scrollbar_motion(track, thumb, y, drag.map(|(_, grab)| grab));
+        if let Some(fraction) = fraction {
+            worktree.checkout_scroll = (fraction.clamp(0., 1.)
+                * count.saturating_sub(list.capacity) as f32)
+                .round() as usize;
+        }
+        self.pointer.worktree_scroll_drag = Some((worktree.session(), grab));
+        self.request_redraw();
+        true
+    }
+
+    fn drag_board_scrollbar(
+        &mut self,
+        metrics: ViewportMetrics,
+        drag: Option<(BoardScrollRegion, f32)>,
+    ) -> bool {
+        if self.state.active_overlay().is_some()
+            || !daedalus_ui::agent_board::is_visible(&self.state)
+        {
+            return false;
+        }
+        let Some(board) = self.layout_for(metrics).agent_board else {
+            return false;
+        };
+        let (x, y) = self.pointer.position;
+        let gutter = 10. * metrics.scale_factor;
+        let Some((region, scroll, track, thumb)) = [
+            (
+                BoardScrollRegion::Inspector,
+                board.inspector_scroll.as_ref(),
+            ),
+            (BoardScrollRegion::List, board.list_scroll.as_ref()),
+        ]
+        .into_iter()
+        .find_map(|(region, scroll)| {
+            let scroll = scroll?;
+            let (track, thumb) = scroll.scrollbar?;
+            let hit_zone = Rect::new(
+                scroll.viewport.right() - gutter,
+                track.y,
+                gutter,
+                track.height,
+            );
+            drag.map_or_else(|| hit_zone.contains(x, y), |(target, _)| target == region)
+                .then_some((region, scroll, track, thumb))
+        }) else {
+            return false;
+        };
+        let grab = drag.map_or_else(
+            || {
+                if y >= thumb.y && y <= thumb.bottom() {
+                    y - thumb.y
+                } else {
+                    thumb.height * 0.5
+                }
+            },
+            |(_, grab)| grab,
+        );
+        self.pointer.board_scroll_drag = Some((region, grab));
+        let travel = track.height - thumb.height;
+        if travel > 0. {
+            let fraction = ((y - track.y - grab) / travel).clamp(0., 1.);
+            self.scroll_agent_board(region, scroll, fraction * scroll.max_offset);
+        }
+        true
     }
 }

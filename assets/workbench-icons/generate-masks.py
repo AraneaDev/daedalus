@@ -48,6 +48,8 @@ ICON_NAMES = (
     "check",
     "save",
     "refresh",
+    "edit",
+    "pin",
 )
 MASK_SIZE = "48"
 

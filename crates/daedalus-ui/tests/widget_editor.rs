@@ -31,6 +31,134 @@ fn widget(definition: WidgetDefinition) -> WidgetInstance {
 }
 
 #[test]
+fn advanced_fields_share_one_draft_with_full_json_and_save() {
+    use daedalus_ui::settings::AdvancedField::*;
+
+    let mut dialog = SettingsDialog::default();
+    dialog.begin(vec![]);
+    dialog.custom_supported = true;
+    dialog.widget_workspace = Some(WorkspaceId::new());
+    dialog.custom.state = Some(WorkbenchState {
+        revision: 1,
+        document: {
+            let mut document = WorkspaceDocument::new("Editor".into());
+            document.widgets.push(widget(WidgetDefinition::default()));
+            document
+        },
+        repo_baseline: None,
+    });
+    dialog.open_custom_page();
+    dialog.activate(CustomNew);
+    dialog.set_value(CustomName, "Health");
+    dialog.activate(CustomAdvanced);
+    let field = CustomAdvancedField;
+    assert_eq!(dialog.focus, CustomOpenDefinition);
+    for (control, value) in [
+        (Id, "  health-check  "),
+        (PrimaryAction, "open"),
+        (
+            Sources,
+            r#"[{"id":"build","kind":"published","key":"ci.health"}]"#,
+        ),
+        (Summary, r#"[{"source":"build","field":"state"}]"#),
+        (Details, r#"[{"source":"build","field":"message"}]"#),
+        (
+            Rules,
+            r#"[{"field":{"source":"build","field":"state"},"condition":{"kind":"equals","value":"failed"},"level":"error"}]"#,
+        ),
+        (
+            Actions,
+            r#"[{"id":"open","label":"Open","kind":"open_url","url":"https://example.invalid"}]"#,
+        ),
+    ] {
+        dialog.set_value(field(control), value);
+    }
+
+    let detail = dialog.value(field(Details)).unwrap().to_owned();
+    let original_actions = dialog.value(field(Actions)).unwrap().to_owned();
+    dialog.set_value(field(Actions), "{invalid");
+    for action in [
+        CustomSave,
+        CustomPreview,
+        CustomOpenDefinition,
+        CustomAppearance,
+    ] {
+        assert!(matches!(dialog.activate(action), SettingsAction::None));
+        assert!(dialog.page_selected(CustomAdvanced));
+        assert_eq!(dialog.focus, field(Actions));
+        assert_eq!(dialog.value(field(Actions)), Some("{invalid"));
+        assert_eq!(dialog.value(field(Details)), Some(detail.as_str()));
+    }
+    dialog.set_value(field(Actions), &original_actions);
+    dialog.activate(CustomOpenDefinition);
+    let mut full: WidgetDefinition =
+        serde_json::from_str(dialog.value(CustomDefinition).unwrap()).unwrap();
+    assert_eq!(full.sources[0].id, "build");
+    assert_eq!(full.rules[0].level, StatusLevel::Error);
+    assert_eq!(full.display.primary_action.as_deref(), Some("open"));
+    full.display.icon = Some("◆".into());
+    dialog.set_value(CustomDefinition, &serde_json::to_string(&full).unwrap());
+    dialog.activate(CustomApplyDefinition);
+    assert_eq!(dialog.focus, CustomOpenDefinition);
+    assert_eq!(dialog.value(field(Id)), Some("health-check"));
+    assert_eq!(dialog.value(field(PrimaryAction)), Some("open"));
+
+    dialog.set_value(field(Id), "check");
+    assert!(matches!(dialog.activate(CustomSave), SettingsAction::None));
+    assert_eq!(
+        dialog.error.as_deref(),
+        Some("A widget with that ID already exists. Choose a different ID.")
+    );
+    assert_eq!(dialog.focus, field(Id));
+    assert_eq!(dialog.invalid_field, Some(field(Id)));
+    dialog.set_value(field(Id), "concurrent");
+    assert!(matches!(
+        dialog.activate(CustomPreview),
+        SettingsAction::Workbench { .. }
+    ));
+    let mut concurrent = dialog.custom.state.clone().unwrap();
+    concurrent.revision += 1;
+    concurrent.document.widgets.push(WidgetInstance {
+        id: "concurrent".into(),
+        name: "Other saved definition".into(),
+        ..widget(WidgetDefinition::default())
+    });
+    dialog.custom.accept_snapshot(concurrent);
+    assert_eq!(dialog.label(CustomReloadDefinition), "Keep as new widget");
+    dialog.activate(CustomReloadDefinition);
+    assert_eq!(dialog.value(field(Id)), Some("concurrent"));
+    assert_eq!(dialog.value(CustomName), Some("Health"));
+    assert!(matches!(dialog.activate(CustomSave), SettingsAction::None));
+    dialog.set_value(field(Id), "health-check");
+    let SettingsAction::Workbench { request, operation } = dialog.activate(CustomSave) else {
+        panic!("expected widget save");
+    };
+    let ClientMessage::UpdateWorkbench { document, .. } = *request else {
+        panic!("expected workbench update");
+    };
+    assert_eq!(document.widgets[0], widget(WidgetDefinition::default()));
+    assert_eq!(document.widgets[1].name, "Other saved definition");
+    assert_eq!(document.widgets[2].id, "health-check");
+    assert_eq!(document.widgets[2].definition.as_ref(), Some(&full));
+    assert!(!dialog.enabled(field(Id)));
+    let reflowed = format!("\n{}", dialog.value(field(Rules)).unwrap());
+    dialog.set_value(field(Rules), &reflowed);
+    let accepted = WorkbenchState {
+        revision: 3,
+        document,
+        repo_baseline: None,
+    };
+    dialog.custom.accept_snapshot(accepted.clone());
+    assert!(matches!(
+        dialog
+            .custom
+            .finish_widget_save(operation.widget_save_token().unwrap(), &accepted),
+        Some(daedalus_ui::widget_editor::WidgetSaveOutcome::Retained)
+    ));
+    assert_eq!(dialog.value(field(Rules)), Some(reflowed.as_str()));
+}
+
+#[test]
 fn command_form_preserves_advanced_fields_and_rejects_invalid_input() {
     let command = WorkspaceCommand {
         argv: vec!["cargo".into(), "check".into()],
@@ -152,6 +280,210 @@ fn published_source_fields_and_url_edits_preserve_other_actions() {
 }
 
 #[test]
+fn element_navigation_reviews_a_target_and_converts_a_counter_in_place() {
+    use daedalus_ui::settings::WidgetElementKind;
+
+    let mut dialog = SettingsDialog::default();
+    dialog.custom_supported = true;
+    dialog.widget_workspace = Some(WorkspaceId::new());
+    dialog.custom.state = Some(WorkbenchState {
+        revision: 1,
+        document: WorkspaceDocument::new("Editor".into()),
+        repo_baseline: None,
+    });
+    dialog.open_custom_page();
+    dialog.activate(CustomNew);
+    dialog.set_value(CustomUrl, "https://example.invalid");
+    dialog.activate(CustomElements);
+    dialog.activate(CustomElementAddCounter);
+    dialog.set_value(CustomElementSource, "build");
+    dialog.set_value(CustomElementField, "passed");
+    dialog.set_value(CustomElementCaption, "Passing checks");
+    dialog.activate(CustomElementAddLabel);
+    dialog.set_value(CustomElementText, "Local draft");
+
+    assert!(!dialog.enabled(GoToWidgetElement));
+    dialog.activate(CustomElementTarget);
+    assert_eq!(dialog.picker_expanded(CustomElementTarget), Some(true));
+    assert_eq!(dialog.label(ChooseWidgetElement(0)), "Element 1 · Counter");
+    dialog.activate(ChooseWidgetElement(0));
+    assert_eq!(dialog.value(CustomElementText), Some("Local draft"));
+    dialog.activate(GoToWidgetElement);
+    assert_eq!(dialog.focus, CustomElementField);
+    assert_eq!(dialog.value(CustomElementField), Some("passed"));
+
+    dialog.activate(CustomElementType);
+    assert_eq!(
+        dialog.picker_option_selected(ChooseWidgetElementKind(WidgetElementKind::Counter)),
+        Some(true)
+    );
+    dialog.activate(ChooseWidgetElementKind(WidgetElementKind::Progress));
+    assert_eq!(dialog.label(CustomElementType), "Element type · Progress");
+    assert_eq!(dialog.value(CustomElementSource), Some("build"));
+    assert_eq!(dialog.value(CustomElementField), Some("passed"));
+    assert_eq!(dialog.value(CustomElementCaption), Some("Passing checks"));
+    assert_eq!(dialog.value(CustomElementMax), Some("100"));
+    dialog.activate(CustomElementLater);
+    assert_eq!(
+        dialog.label(CustomElementTarget),
+        "Go to element · Element 2 · Progress"
+    );
+    dialog.activate(CustomElementPrev);
+    assert_eq!(dialog.value(CustomElementText), Some("Local draft"));
+    dialog.activate(GoToWidgetElement);
+    assert_eq!(dialog.value(CustomElementField), Some("passed"));
+    dialog.activate(CustomElementEarlier);
+    dialog.activate(CustomElementNext);
+    assert_eq!(dialog.value(CustomElementText), Some("Local draft"));
+    dialog.activate(CustomElementAddButton);
+    let action_id = dialog.value(CustomElementActionId).unwrap().to_owned();
+    assert!(!action_id.is_empty());
+    dialog.set_value(CustomElementActionId, "");
+    dialog.activate(CustomElementAction);
+    assert_eq!(dialog.label(ChooseWidgetElementAction(0)), "Open link");
+    dialog.activate(ChooseWidgetElementAction(0));
+    assert_eq!(
+        dialog.value(CustomElementActionId),
+        Some(action_id.as_str())
+    );
+}
+
+#[test]
+fn all_elements_are_editable_and_the_active_element_survives_reordering() {
+    use daedalus_ui::settings::{ElementCardControl as Card, WidgetElementKind};
+
+    let mut dialog = SettingsDialog::default();
+    dialog.custom_supported = true;
+    dialog.widget_workspace = Some(WorkspaceId::new());
+    dialog.custom.state = Some(WorkbenchState {
+        revision: 1,
+        document: WorkspaceDocument::new("Editor".into()),
+        repo_baseline: None,
+    });
+    dialog.open_custom_page();
+    dialog.activate(CustomNew);
+    dialog.set_value(CustomName, "Widget");
+    dialog.activate(CustomElements);
+    for label in ["First", "Second", "Third"] {
+        dialog.activate(CustomElementAddLabel);
+        dialog.set_value(CustomElementText, label);
+    }
+
+    dialog.activate(ToggleAllWidgetElements);
+    assert_eq!(
+        dialog.label(ToggleAllWidgetElements),
+        "Show selected element"
+    );
+    let text = |index| ElementCard(index, Card::Text);
+    dialog.set_value(text(0), "Edited first");
+    dialog.set_value(text(2), "Edited third");
+    assert_eq!(dialog.value(text(0)), Some("Edited first"));
+    assert_eq!(dialog.value(text(1)), Some("Second"));
+    assert_eq!(dialog.value(text(2)), Some("Edited third"));
+
+    let selector = ElementCard(1, Card::Type);
+    dialog.activate(selector);
+    let choice = ElementCard(1, Card::ChooseKind(WidgetElementKind::Status));
+    assert!(dialog.enabled(choice));
+    assert!(!dialog.enabled(ElementCard(0, Card::ChooseKind(WidgetElementKind::Status))));
+    dialog.activate(choice);
+    assert_eq!(dialog.label(selector), "Element type · Status");
+    assert_eq!(dialog.value(text(0)), Some("Edited first"));
+    dialog.activate(ElementCard(0, Card::MoveDown));
+    assert_eq!(dialog.value(text(1)), Some("Edited first"));
+
+    dialog.activate(CustomAppearance);
+    dialog.activate(CustomElements);
+    dialog.activate(ToggleAllWidgetElements);
+    assert_eq!(dialog.value(CustomElementText), Some("Edited third"));
+    assert!(!dialog.enabled(text(0)));
+    let SettingsAction::Workbench { request, .. } = dialog.activate(CustomSave) else {
+        panic!("expected the workspace update")
+    };
+    let ClientMessage::UpdateWorkbench { document, .. } = *request else {
+        panic!("expected the saved widget")
+    };
+    assert_eq!(
+        document.widgets[0]
+            .definition
+            .as_ref()
+            .unwrap()
+            .display
+            .elements,
+        [
+            WidgetElement::Status,
+            WidgetElement::Label {
+                text: "Edited first".into()
+            },
+            WidgetElement::Label {
+                text: "Edited third".into()
+            },
+        ]
+    );
+    let mut reopened = SettingsDialog::default();
+    reopened.custom_supported = true;
+    reopened.widget_workspace = Some(WorkspaceId::new());
+    reopened.custom.state = Some(WorkbenchState {
+        revision: 2,
+        document,
+        repo_baseline: None,
+    });
+    reopened.open_custom_page();
+    reopened.activate(SelectWidget(0));
+    reopened.activate(CustomEdit);
+    reopened.activate(CustomElements);
+    assert_eq!(
+        reopened.label(ToggleAllWidgetElements),
+        "Show selected element"
+    );
+    assert_eq!(reopened.value(text(1)), Some("Edited first"));
+    assert_eq!(reopened.value(text(2)), Some("Edited third"));
+}
+
+#[test]
+fn all_elements_scroll_to_an_invalid_maximum_and_keep_the_actions_visible() {
+    use daedalus_ui::settings::ElementCardControl as Card;
+
+    let mut dialog = SettingsDialog::default();
+    dialog.custom_supported = true;
+    dialog.widget_workspace = Some(WorkspaceId::new());
+    dialog.custom.state = Some(WorkbenchState {
+        revision: 1,
+        document: WorkspaceDocument::new("Editor".into()),
+        repo_baseline: None,
+    });
+    dialog.open_custom_page();
+    dialog.activate(CustomNew);
+    dialog.set_value(CustomName, "Widget");
+    dialog.activate(CustomElements);
+    for _ in 0..14 {
+        dialog.activate(CustomElementAddStatus);
+    }
+    dialog.activate(CustomElementAddProgress);
+    dialog.activate(ToggleAllWidgetElements);
+    let maximum = ElementCard(14, Card::Maximum);
+    dialog.set_value(maximum, "0");
+    dialog.activate(CustomAppearance);
+    assert!(matches!(dialog.activate(CustomSave), SettingsAction::None));
+    assert_eq!(dialog.focus, maximum);
+    let layout = dialog.layout(dialog.modal_rect(350., 650., 1.), 1.);
+    assert!(layout.scrollbar.is_some());
+    assert!(
+        layout
+            .controls
+            .iter()
+            .any(|(control, _)| *control == maximum)
+    );
+    assert!(
+        layout
+            .controls
+            .iter()
+            .any(|(control, _)| *control == CustomSave)
+    );
+    assert!(!layout.element_cards.iter().any(|(index, _)| *index == 0));
+}
+
+#[test]
 fn settings_saves_ordered_elements_through_advanced_and_template_edits() {
     let mut dialog = SettingsDialog::default();
     dialog.custom_supported = true;
@@ -198,7 +530,9 @@ fn settings_saves_ordered_elements_through_advanced_and_template_edits() {
     dialog.activate(CustomEditorDefinition);
     dialog.set_value(CustomName, "");
     dialog.activate(CustomAdvanced);
+    dialog.activate(CustomOpenDefinition);
     dialog.activate(CustomApplyDefinition);
+    dialog.activate(CustomEditorDefinition);
     dialog.set_value(CustomName, "Build");
 
     dialog
@@ -256,6 +590,8 @@ fn settings_saves_ordered_elements_through_advanced_and_template_edits() {
     dialog.activate(CustomBack);
     dialog.activate(CustomNew);
     dialog.activate(CustomTemplate);
+    dialog.activate(ChooseWidgetTemplate(Some(0)));
+    dialog.activate(LoadWidgetTemplate);
     let SettingsAction::Workbench { request, .. } = dialog.activate(CustomSave) else {
         panic!("expected the workspace update")
     };
@@ -294,12 +630,12 @@ fn appearance_form_validates_and_preserves_widget_edits() {
 
     let accent = control(&dialog, "Accent (#RRGGBB)");
     let width = control(&dialog, "Width (px)");
-    let icon = control(&dialog, "Icon (optional)");
+    let icon = control(&dialog, "Icon");
     let style = control(&dialog, "Button");
     let density = control(&dialog, "Spacious");
-    let surface = control(&dialog, "Flat surface");
+    let surface = control(&dialog, "Flat");
     let status = control(&dialog, "Light only");
-    for label in ["Badge", "Standard", "Automatic surface", "Light + text"] {
+    for label in ["Badge", "Standard", "Automatic", "Light + text"] {
         assert!(dialog.page_selected(control(&dialog, label)));
     }
     let back = control(&dialog, "Definition");
@@ -330,7 +666,9 @@ fn appearance_form_validates_and_preserves_widget_edits() {
     }
     dialog.activate(back);
     dialog.activate(CustomAdvanced);
+    dialog.activate(CustomOpenDefinition);
     dialog.activate(CustomApplyDefinition);
+    dialog.activate(CustomEditorDefinition);
 
     let SettingsAction::Workbench { request, .. } = dialog.activate(CustomPreview) else {
         panic!("expected widget preview")
@@ -366,8 +704,16 @@ fn appearance_form_validates_and_preserves_widget_edits() {
         templates,
     });
     dialog.activate(CustomBack);
+    // Saving a template copy leaves the workspace widget draft unsaved.
+    assert_eq!(
+        dialog.widget_exit_prompt(),
+        Some("Discard unsaved changes?")
+    );
+    dialog.activate(CustomDiscardDraft);
     dialog.activate(CustomNew);
     dialog.activate(CustomTemplate);
+    dialog.activate(ChooseWidgetTemplate(Some(0)));
+    dialog.activate(LoadWidgetTemplate);
     dialog.activate(appearance);
     assert_eq!(dialog.value(accent), Some("#3e62ff"));
     assert_eq!(dialog.value(width), Some("232"));
@@ -395,7 +741,9 @@ fn appearance_form_validates_and_preserves_widget_edits() {
 }
 
 #[test]
-fn widget_details_show_composed_values_and_referenced_actions() {
+fn widget_details_keep_every_action_in_one_scrollable_list() {
+    use winit::keyboard::{Key, NamedKey};
+
     let mut definition = WidgetDefinition {
         actions: (0..14)
             .map(|index| NamedAction {
@@ -435,7 +783,7 @@ fn widget_details_show_composed_values_and_referenced_actions() {
     dialog.widget_workspace = Some(WorkspaceId::new());
     dialog.custom = editor(widget(definition));
     dialog.open_custom_page();
-    assert!(dialog.custom.open_details(0));
+    assert!(dialog.open_widget_report(0));
     dialog.custom.preview = Some(WidgetResult {
         label: "Ready".into(),
         level: StatusLevel::Ok,
@@ -458,31 +806,58 @@ fn widget_details_show_composed_values_and_referenced_actions() {
             "Log · Done"
         ]
     );
-    assert!(controls.contains(&CustomViewAction(5)));
-    assert!(!controls.contains(&CustomViewAction(4)));
-    let SettingsAction::Workbench { request, .. } = dialog.activate(CustomViewAction(5)) else {
-        panic!("expected a widget action")
+    let actions: Vec<_> = controls
+        .iter()
+        .filter_map(|control| match control {
+            CustomViewAction(index) => Some(*index),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(actions, [5, 6, 7, 8, 9, 10, 11, 12, 13, 0, 1, 2, 3, 4]);
+
+    let (width, height, dpi) = (640., 480., 1.);
+    let visible_last_action = |dialog: &SettingsDialog| {
+        dialog
+            .layout(dialog.modal_rect(width, height, dpi), dpi)
+            .controls
+            .into_iter()
+            .find_map(|(control, rect)| (control == CustomViewAction(4)).then_some(rect))
+    };
+    assert!(visible_last_action(&dialog).is_none());
+    let mut visited = Vec::new();
+    for _ in 0..controls.len() {
+        let layout = dialog.layout(dialog.modal_rect(width, height, dpi), dpi);
+        for (control, _) in layout.controls {
+            if let CustomViewAction(index) = control
+                && !visited.contains(&index)
+            {
+                visited.push(index);
+            }
+        }
+        if visible_last_action(&dialog).is_some() {
+            break;
+        }
+        assert!(dialog.scroll_output_key(&Key::Named(NamedKey::ArrowDown), width, height, dpi));
+    }
+    assert_eq!(visited, actions);
+    assert_eq!(dialog.focus, CloseSettings);
+    let rect = visible_last_action(&dialog).expect("last action after scrolling");
+    let SettingsAction::Workbench { request, .. } = dialog.click(
+        rect.x + rect.width * 0.5,
+        rect.y + rect.height * 0.5,
+        width,
+        height,
+        dpi,
+    ) else {
+        panic!("expected the last widget action");
     };
     assert!(
-        matches!(*request, ClientMessage::InvokeWidgetAction { action, .. } if action == "action-5")
+        matches!(*request, ClientMessage::InvokeWidgetAction { action, .. } if action == "action-4")
     );
-    assert!(controls.contains(&CustomActionNext));
-    dialog.activate(CustomActionNext);
-    assert!(
-        dialog
-            .control_order()
-            .any(|control| control == CustomViewAction(13))
-    );
-    assert!(
-        dialog
-            .control_order()
-            .any(|control| control == CustomViewAction(0))
-    );
-    assert!(!dialog.enabled(CustomActionNext));
 }
 
 #[test]
-fn widget_details_return_to_first_page_when_composition_shrinks() {
+fn widget_details_update_visible_readings_when_composition_shrinks() {
     let mut definition = WidgetDefinition::default();
     definition.display.elements = (1..=9)
         .map(|index| WidgetElement::Label {
@@ -495,7 +870,6 @@ fn widget_details_return_to_first_page_when_composition_shrinks() {
     dialog.custom = editor(widget(definition));
     dialog.open_custom_page();
     assert!(dialog.custom.open_details(0));
-    dialog.activate(CustomDetailNext);
     assert!(
         dialog
             .control_order()
@@ -529,7 +903,7 @@ fn widget_details_return_to_first_page_when_composition_shrinks() {
 }
 
 #[test]
-fn widget_details_keep_a_visible_page_when_cached_results_shrink() {
+fn widget_details_remain_visible_when_cached_results_shrink() {
     let mut dialog = SettingsDialog::default();
     dialog.custom_supported = true;
     dialog.widget_workspace = Some(WorkspaceId::new());
@@ -550,29 +924,22 @@ fn widget_details_keep_a_visible_page_when_cached_results_shrink() {
         element_values: Default::default(),
     };
     dialog.update_widget_detail_result(result(17));
-    dialog.activate(CustomDetailNext);
-    dialog.activate(CustomDetailNext);
-    assert!(
+    let (width, height, dpi) = (600., 480., 1.);
+    let visible = |dialog: &SettingsDialog, control| {
         dialog
-            .control_order()
-            .any(|control| control == CustomDetail(16))
-    );
+            .layout(dialog.modal_rect(width, height, dpi), dpi)
+            .controls
+            .iter()
+            .any(|&(candidate, _)| candidate == control)
+    };
+    dialog.scroll_at(-100, width, height, dpi);
+    assert!(visible(&dialog, CustomDetail(16)));
 
     dialog.update_widget_detail_result(result(10));
-    assert!(
-        dialog
-            .control_order()
-            .any(|control| control == CustomDetail(8))
-    );
+    assert!(visible(&dialog, CustomDetail(8)));
     assert_eq!(dialog.label(CustomDetail(8)), "Line 9");
-    assert!(!dialog.enabled(CustomDetailNext));
 
     dialog.update_widget_detail_result(result(1));
-    assert!(
-        dialog
-            .control_order()
-            .any(|control| control == CustomDetail(0))
-    );
+    assert!(visible(&dialog, CustomDetail(0)));
     assert_eq!(dialog.label(CustomDetail(0)), "Log · Line 1");
-    assert!(!dialog.enabled(CustomDetailPrev));
 }

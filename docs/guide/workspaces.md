@@ -8,8 +8,9 @@ processes running as you switch workspaces or close a client.
 Choose **+ Workspace** to enter a name and a project folder on the daemon host. Select
 **Create only** to save the workspace without starting any terminals. If the daemon refuses
 the folder, the form keeps your entries and selects the folder for correction.
-The workspace rail groups linked worktrees by repository. **Workspace details** shows the
-selected workspace’s folder, Git state, detected tools, and reported checks. Daedalus recognizes
+The workspace rail groups linked worktrees by repository. When the rail fills, scroll over it or
+drag its scrollbar to reach the lower entries. **Workspace details** shows the selected workspace’s
+folder, Git state, detected tools, and reported checks. Daedalus recognizes
 Compose, Cargo, npm, Composer, Python, and Make, and preserves the commands you set in
 `.daedalus.toml`.
 
@@ -18,12 +19,16 @@ Compose, Cargo, npm, Composer, Python, and Make, and preserves the commands you 
 In **Workspace settings → Launch presets**, add a named agent or command. You could save a
 Codex agent named “Reviewer” and a Runner named “Unit tests”. For the Runner, enter `cargo` as
 the executable and `test` as its first argument. Each argument has its own field, so a value
-containing spaces stays a single argument. Use **Previous**, **Next**, or **Show all** to
-switch between presets.
+containing spaces stays a single argument. Scroll through the fields or use **Tab** to move to
+the next argument. Scroll the preset list or use **Previous** and **Next** to select a preset.
+For a shorter list around the current preset, choose **Show fewer**. **Show all** restores
+the full list.
 **Save** records the presets on the daemon so its clients share them. With an older daemon that
 lacks project setup support, Daedalus saves them in the client’s local configuration.
 **Save & launch** starts the presets marked **Launch after saving**, or the open preset if none
 are marked.
+
+![Launch presets in Workspace settings with the navigation sidebar visible](../screenshots/workspace-settings.png)
 
 Open **Launch** in the workspace rail to find session controls, saved runners, project actions,
 and workspace settings. Choose **Launch or stop sessions** to launch a preset, stop a live
@@ -36,14 +41,13 @@ Choose **Run saved tests** in Launch or in the command palette to start a saved 
 If the workspace has more than one, **Saved runners** lists the presets by name. Use Up or Down
 to choose one and press Enter to start it.
 
-![Launch presets in Workspace settings with the navigation sidebar visible](../screenshots/workspace-settings.png)
-
 ## Workspace settings and preferences
 
 Open **Workspace settings → Workspace** to rename the workspace, set its preferred terminal
 layout, or adjust the Agent column width. Choose **Save** to share those settings through the
 daemon. The **Focus terminal** and **Split terminals** toolbar controls switch layouts while
-you work. Split view keeps Agent, Service, and Runner in separate slots.
+you work. Split view keeps Agent, Service, and Runner in separate slots. Each pane footer
+shows how many columns and rows fit in the visible pane at the current font size.
 
 Open **Preferences** to change the theme, terminal font size, or default agent for new
 workspaces on this client. Use **Open workspace details by default** and

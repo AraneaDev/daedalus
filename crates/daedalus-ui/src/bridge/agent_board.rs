@@ -163,6 +163,9 @@ fn validate(board: &Board, request: &Request, check: AgentBoardCheck) -> Result<
                 return Err("Choose an online recipient and check the current orchestrator.");
             }
         }
+        Request::SetApprovalMode { .. } if check.mode.is_some_and(|mode| mode != board.mode) => {
+            return Err("The approval policy changed. Review the current policy before saving.");
+        }
         Request::Approve { task } | Request::Reject { task }
             if !board.proposals.iter().any(|proposal| proposal.id == *task) =>
         {
@@ -280,11 +283,19 @@ impl Operation {
                 return None;
             }
             match read_reply(endpoint, token, action, || self.scope.is_current()).await {
-                Ok(reply) => detail(UiEvent::AgentBoardDetail {
-                    workspace_id: self.workspace_id,
-                    ticket: self.ticket,
-                    reply: Box::new(reply),
-                }),
+                Ok(reply) => {
+                    if self.request == Request::List && !matches!(reply, Reply::Members { .. }) {
+                        return Some(result_event(Err("Unexpected participant roster.".into())));
+                    }
+                    detail(UiEvent::AgentBoardDetail {
+                        workspace_id: self.workspace_id,
+                        ticket: self.ticket,
+                        reply: Box::new(reply),
+                    });
+                    if self.request == Request::List {
+                        return None;
+                    }
+                }
                 Err(error) => {
                     return Some(result_event(Err(if is_write(&self.request) {
                         format!(
@@ -368,6 +379,28 @@ mod tests {
             );
         }
         connection.close().await;
+    }
+
+    #[test]
+    fn approval_policy_preflight_requires_the_reviewed_mode() {
+        let mode = ApprovalMode::AutoStart;
+        let request = Request::SetApprovalMode { mode };
+        let check = AgentBoardCheck {
+            mode: Some(ApprovalMode::RequireApproval),
+            ..AgentBoardCheck::default()
+        };
+        assert_eq!(validate(&Board::default(), &request, check), Ok(()));
+        assert_eq!(
+            validate(
+                &Board {
+                    mode,
+                    ..Board::default()
+                },
+                &request,
+                check
+            ),
+            Err("The approval policy changed. Review the current policy before saving.")
+        );
     }
 
     #[test]
@@ -502,6 +535,70 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn participant_roster_reply_does_not_require_a_board_read() {
+        let mut listener = IpcListener::bind(Path::new("tcp://127.0.0.1:0"))
+            .await
+            .unwrap();
+        let workspace_id = WorkspaceId::new();
+        let ticket = Uuid::new_v4();
+        let (send, mut receive) = tokio::sync::mpsc::unbounded_channel();
+        let operation = tokio::spawn(
+            Operation {
+                endpoint: listener.local_endpoint(),
+                token: None,
+                workspace_id,
+                ticket,
+                request: Request::List,
+                action: Some(ClientMessage::AgentBus {
+                    workspace_id,
+                    request: Request::List,
+                }),
+                board: ClientMessage::AgentBus {
+                    workspace_id,
+                    request: Request::Board,
+                },
+                check: AgentBoardCheck::default(),
+                scope: WorkspaceScope::default(),
+            }
+            .run(move |event| send.send(event).unwrap()),
+        );
+        let mut peer = listener.accept().await.unwrap();
+        let frame = read_frame::<_, Frame>(&mut peer).await.unwrap().unwrap();
+        assert!(matches!(
+            frame.payload,
+            ClientMessage::AgentBus {
+                request: Request::List,
+                ..
+            }
+        ));
+        let members = Reply::Members {
+            orchestrator: None,
+            participants: Vec::new(),
+        };
+        write_frame(
+            &mut peer,
+            &ServerMessage::Response {
+                id: frame.id,
+                result: Ok(ResponsePayload::AgentBus(members.clone())),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), operation)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            receive.recv().await,
+            Some(UiEvent::AgentBoardDetail { ticket: returned, reply, .. })
+                if returned == ticket && *reply == members
+        ));
     }
 
     #[tokio::test]

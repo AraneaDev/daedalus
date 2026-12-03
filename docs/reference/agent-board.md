@@ -17,7 +17,8 @@ snapshots change.
   tasks for In progress. A participant filter uses the recipient name. Details show goal, completion
   condition, artifacts, sender and recipient before presenting approve, reject, cancel, or report
   actions. Wide views display details alongside tasks. Narrow views provide an in-board Back
-  control.
+  control. In Participants, **Tasks** shows each participant’s standalone assignment count.
+  Open it to apply their filter and focus the participant filter control in Tasks.
 - **Needs you** appears at the top of Tasks when there is an outstanding decision or recovery.
   It links to standalone proposals, the exact managed revision awaiting approval, blocked or
   interrupted managed attempts, offline participants with pending or claimed standalone work, and
@@ -58,6 +59,11 @@ snapshots change.
   plan ID, and workspace-scoped `agent plan status` command.
 
 ## Refresh and writes
+
+In Participants, selecting an approval policy marks it **Unsaved** while the current policy
+remains active. **Save approval mode** checks the latest policy before writing. If the check
+already finds the selected policy active, clear the draft, confirm the current policy, and
+return focus to its control without sending another write.
 
 Continue refresh while details or forms are open. Immediately before writing, check the workspace
 and a fresh board snapshot. Check the relevant task state, participant eligibility, orchestrator,

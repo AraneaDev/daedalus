@@ -1,4 +1,5 @@
 use super::{AppState, ChromeLineSpec, Rect, TextRenderer, Theme};
+use crate::layout::relative_rect;
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::workspace_form::Control;
 
@@ -53,21 +54,12 @@ impl TextRenderer {
         let area = form.form_area(modal);
         let scale = dpi.min(area.height / 236.0).min(modal.width / 330.0);
         let glyph_width = self.cell_w * (14.0 * scale) / (self.font_size_logical * dpi);
-        let row = |y: f32, h: f32| {
-            Rect::new(
-                area.x + area.width * 0.04,
-                area.y + area.height * y,
-                area.width * 0.92,
-                area.height * h,
-            )
-        };
-        let title = form.title_rect(modal);
-        let title_indent = 21.0 * scale;
-        self.modal_icon(
+        self.push_dialog_title(
+            form.heading(),
             WorkbenchIcon::Folder,
-            Rect::new(title.x + 4.0 * scale, title.y, 14.0 * scale, title.height),
-            14.0 * scale,
+            form.title_rect(modal),
             theme.text_primary,
+            0.,
         );
         let mut line = |text: &str, rect: Rect, size: f32, color, bold, centered| {
             let inset = 4.0 * scale;
@@ -88,22 +80,12 @@ impl TextRenderer {
                 self.push_modal_line(spec);
             }
         };
-        line(
-            form.heading(),
-            Rect {
-                x: title.x + title_indent,
-                width: (title.width - title_indent).max(0.0),
-                ..title
-            },
-            super::MODAL_TITLE_FONT_SIZE_LOGICAL,
-            theme.text_primary,
-            false,
-            false,
-        );
+        let mut recent_heading = form.recent_heading(modal);
         let mut actions = Vec::new();
+        let mut recent_icons = Vec::new();
         for (control, rect) in form.controls(modal) {
-            if control == Control::Recent(0)
-                && let Some(band) = form.recent_heading(modal)
+            if !matches!(control, Control::Folder | Control::Name)
+                && let Some(band) = recent_heading.take()
             {
                 line(
                     "Recent projects",
@@ -113,8 +95,25 @@ impl TextRenderer {
                     false,
                     false,
                 );
+                if let Some((message, band)) =
+                    form.recent_message().zip(form.recent_feedback(modal))
+                {
+                    let color = if form.recent_failed() {
+                        theme.status_err
+                    } else {
+                        theme.text_muted
+                    };
+                    line(message, band, 12.0, color, false, false);
+                }
             }
-            let columns = ((rect.width - 8.0 * scale) / glyph_width) as usize;
+            let is_recent = matches!(control, Control::Recent(_));
+            let label_inset = if is_recent { 19. * scale } else { 0. };
+            let text_rect = Rect {
+                x: rect.x + label_inset,
+                width: (rect.width - label_inset).max(0.),
+                ..rect
+            };
+            let columns = ((text_rect.width - 8.0 * scale) / glyph_width) as usize;
             let label = form.visible_label(control, columns);
             let color = if !form.enabled(control) {
                 theme.text_muted
@@ -124,17 +123,22 @@ impl TextRenderer {
                 theme.text_primary
             };
             let icon = match control {
+                Control::Cancel => Some(WorkbenchIcon::Close),
                 Control::CreateOnly => Some(WorkbenchIcon::Folder),
                 Control::Save => Some(WorkbenchIcon::Clipboard),
+                Control::RetryRecent => Some(WorkbenchIcon::Refresh),
                 _ => None,
             };
             if let Some(icon) = icon {
                 actions.push((label, rect, icon, color));
             } else {
-                line(&label, rect, 14.0, color, false, control == Control::Cancel);
+                line(&label, text_rect, 14.0, color, false, false);
+                if is_recent {
+                    recent_icons.push((rect, color));
+                }
             }
         }
-        let feedback = row(0.59, 0.16);
+        let feedback = relative_rect(area, 0.04, 0.59, 0.92, 0.16);
         if let Some(error) = &form.error {
             let columns = ((feedback.width - 8.0 * scale) / (glyph_width * 12.0 / 14.0)) as usize;
             let lines = error_lines(error, columns);
@@ -150,6 +154,10 @@ impl TextRenderer {
             }
         } else {
             line(form.hint(), feedback, 12.0, theme.text_muted, false, false);
+        }
+        for (rect, color) in recent_icons {
+            let slot = Rect::new(rect.x + 7. * scale, rect.y, 12. * scale, rect.height);
+            self.modal_icon(WorkbenchIcon::ChevronRight, slot, 12. * scale, color);
         }
         for (label, rect, icon, color) in actions {
             self.modal_icon_button(&label, rect, icon, scale, color);

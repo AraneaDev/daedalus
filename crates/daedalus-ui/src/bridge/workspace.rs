@@ -303,10 +303,11 @@ pub(super) async fn create_worktree_and_populate_workspace(
     sink: &Arc<dyn UiEventSink>,
     repo_dir: PathBuf,
     branch: String,
+    intent: Option<BranchIntent>,
     requested_agent: AgentPreset,
-    cols: u16,
-    rows: u16,
+    (cols, rows): (u16, u16),
 ) -> Result<(), RpcError> {
+    let (intent, retry_existing) = (intent.unwrap_or(BranchIntent::Create), intent.is_none());
     if conn.supports("worktree.create") {
         let options = provision_options(requested_agent, cols, rows);
         let result = provision_result(
@@ -314,13 +315,13 @@ pub(super) async fn create_worktree_and_populate_workspace(
             ActionV2::CreateWorktree {
                 repo_dir: repo_dir.clone(),
                 branch: branch.clone(),
-                intent: BranchIntent::Create,
+                intent,
                 options: options.clone(),
             },
         )
         .await;
         let provisioned = match result {
-            Err(ref error) if branch_already_exists(error) => {
+            Err(ref error) if retry_existing && branch_already_exists(error) => {
                 provision_result(
                     conn,
                     ActionV2::CreateWorktree {
@@ -342,13 +343,13 @@ pub(super) async fn create_worktree_and_populate_workspace(
         .call(ClientMessage::CreateWorktreeWorkspace {
             repo_dir: repo_dir.clone(),
             branch: branch.clone(),
-            create_branch: true,
+            create_branch: intent == BranchIntent::Create,
             env: HashMap::new(),
         })
         .await;
 
     let response = match first_attempt {
-        Err(ref error) if branch_already_exists(error) => {
+        Err(ref error) if retry_existing && branch_already_exists(error) => {
             conn.call(ClientMessage::CreateWorktreeWorkspace {
                 repo_dir,
                 branch,

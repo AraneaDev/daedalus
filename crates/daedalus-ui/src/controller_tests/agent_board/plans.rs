@@ -87,6 +87,28 @@ fn participant(name: &str, pane: PaneId, online: bool) -> Participant {
 }
 
 #[test]
+fn refresh_in_plans_reports_a_failed_plan_read_after_the_board_reply() {
+    let mut w = Workbench::new();
+    let ws = workspace("Plan refresh feedback");
+    let id = start_managed_board(&mut w, ws, agent_plan::Board::default());
+    show_standalone_snapshot(&mut w, id, Board::default());
+    open(&mut w, PlanView::Overview);
+    click(&mut w, Action::CheckBoard);
+    let read = board_request(&w, id, Request::Board);
+    let plan = plan_read(&w, id);
+    board_reply(&mut w, id, read, Ok(Board::default()));
+    assert!(shown(&w, "Refreshing board…"));
+    assert!(!shown(&w, "Board refreshed."));
+    w.app.handle_daemon_event(UiEvent::AgentPlan {
+        workspace_id: id,
+        ticket: plan,
+        result: Box::new(Err("Plan unavailable.".into())),
+    });
+    assert!(shown(&w, "Could not refresh goal plans. Plan unavailable."));
+    assert!(!shown(&w, "Board refreshed."));
+}
+
+#[test]
 fn send_back_requires_a_note_and_refresh_retires_a_superseded_draft() {
     let mut w = Workbench::new();
     let mut plan = managed_plan(
@@ -409,11 +431,45 @@ fn reconnect_discards_retired_reads_and_preserves_new_goal_choices() {
     w.app.state.agent_board.supported = true;
     w.app.poll_agent_board(Instant::now());
     let standalone = board_request(&w, id, Request::Board);
-    board_reply(&mut w, id, standalone, Ok(Board::default()));
+    board_reply(
+        &mut w,
+        id,
+        standalone,
+        Ok(Board {
+            orchestrator: Some("reviewer".into()),
+            ..Board::default()
+        }),
+    );
     assert!(shown(&w, "Workspace plans"));
+    open(&mut w, PlanView::Overview);
+    assert!(shown(&w, "No goals yet."));
+    assert!(rendered_board(&w).items.iter().any(|item| {
+        item.action == Some(Action::Plan(PlanAction::Close)) && item.rect.width <= 88.
+    }));
+    click(&mut w, Action::Plan(PlanAction::Close));
     click(&mut w, Action::Plan(PlanAction::NewGoal));
-    let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
+    let draft = w.app.state.agent_board.editor.as_ref().unwrap();
+    assert_eq!(draft.plan_lead, "reviewer");
+    assert_eq!(draft.plan_team, ["lead", "builder"]);
+    let session = draft.session;
     w.app.commit_text("Verify reconnect".into());
+    let lead_picker = Action::Plan(PlanAction::GoalLeadPicker(session));
+    let field_height = rendered_board(&w)
+        .items
+        .iter()
+        .find(|item| item.action == Some(lead_picker.clone()))
+        .unwrap()
+        .rect
+        .height;
+    assert_eq!(field_height, 34.);
+    click(&mut w, lead_picker.clone());
+    click(
+        &mut w,
+        Action::Plan(PlanAction::SelectLead(session, "lead".into())),
+    );
+    let draft = w.app.state.agent_board.editor.as_ref().unwrap();
+    assert_eq!(draft.plan_team, ["builder"]);
+    click(&mut w, lead_picker);
     click(
         &mut w,
         Action::Plan(PlanAction::SelectLead(session, "reviewer".into())),
@@ -438,7 +494,7 @@ fn reconnect_discards_retired_reads_and_preserves_new_goal_choices() {
     assert!(w.app.state.agent_board.plans.board.is_none());
     board.participants[2].online = false;
     snapshot(&mut w, id, read, board.clone());
-    assert!(shown(&w, "Remove offline teammate builder"));
+    assert!(shown(&w, "Teammate · builder · offline"));
     assert!(!shown(&w, "Create goal"));
     click(
         &mut w,
@@ -499,27 +555,16 @@ fn narrow_plan_pages_keep_task_labels_and_navigation_visible() {
         assert!(
             page.items
                 .iter()
-                .all(|item| item.rect.bottom() <= bounds.bottom())
+                .all(|item| item.visible_rect().bottom() <= bounds.bottom())
         );
         assert!(page.items.iter().any(|item| item.label == "Back"));
-        if w.app.state.agent_board.first > 0 {
-            assert!(
-                page.items
-                    .iter()
-                    .any(|item| { matches!(item.action, Some(Action::Page(step)) if step < 0) })
-            );
-        }
         seen.extend(page.items.iter().map(|item| item.label.clone()));
-        let Some(step) = page.items.iter().find_map(|item| match item.action {
-            Some(Action::Page(step)) if step > 0 => Some(step as usize),
-            _ => None,
-        }) else {
+        let scroll = page.list_scroll.as_ref().unwrap();
+        if scroll.offset >= scroll.max_offset {
             break;
-        };
-        let panel = &mut w.app.state.agent_board;
-        let next = (panel.first + step).min(page.max_first);
-        assert!(next > panel.first, "Next must advance the visible rows");
-        panel.first = next;
+        }
+        assert!(scroll.scrollbar.is_some());
+        w.app.state.agent_board.list_offset = scroll.offset + scroll.page_step();
     }
     assert!(seen.iter().any(|label| label == "Approve revision 2"));
     assert!(
@@ -682,7 +727,10 @@ fn attention_items_route_and_deduplicate() {
                 ..proposal.clone()
             },
         ],
-        participants: vec![participant("builder", writer, false)],
+        participants: vec![
+            participant("builder", writer, false),
+            participant("someone else", live_writer, true),
+        ],
         ..Default::default()
     });
 
@@ -722,12 +770,9 @@ fn attention_items_route_and_deduplicate() {
             .iter()
             .any(|item| item.action.as_ref() == Some(&other))
     );
-    w.app.activate_agent_board(other);
+    w.app.activate_agent_board(other.clone());
     click(&mut w, Action::CloseDetails);
-    assert_eq!(
-        w.app.state.agent_board.focused,
-        Some(Action::Tab(Tab::Tasks))
-    );
+    assert_eq!(w.app.state.agent_board.focused, Some(other));
 
     click(&mut w, reconnect);
     assert_eq!(
@@ -760,7 +805,7 @@ fn attention_items_route_and_deduplicate() {
     snapshot(&mut w, id, ticket, plan_board.clone());
     w.app.activate_agent_board(revision);
     assert_eq!(w.app.state.agent_board.plans.view, None);
-    let updated_revision = attention_action(&w, "Review revision 3");
+    let updated_revision = attention_action(&w, "Review revision");
     click(&mut w, updated_revision);
     assert!(shown(&w, "Approve revision 3"));
     w.app
@@ -800,7 +845,7 @@ fn attention_items_route_and_deduplicate() {
     snapshot(&mut w, id, ticket, plan_board.clone());
     assert!(!shown(&w, "Wait for a prerequisite"));
     let recovery = attention_action(&w, "Review recovery");
-    let hold = attention_action(&w, "Review stop confirmation");
+    let hold = attention_action(&w, "Confirm terminal stopped");
     click(&mut w, recovery.clone());
     assert_eq!(
         w.app.state.agent_board.plans.view,
@@ -862,7 +907,7 @@ fn managed_attention_retains_last_snapshot_and_focus_when_refresh_fails() {
     w.app.state.agent_board.supported = true;
     w.app.state.agent_board.refresh_at = Some(Instant::now() + std::time::Duration::from_secs(60));
     w.app.state.agent_board.snapshot = Some(Board::default());
-    let revision = attention_action(&w, "Review revision 2");
+    let revision = attention_action(&w, "Review revision");
     click(&mut w, revision.clone());
     let detail_focus = w.app.state.agent_board.focused.clone();
     assert_eq!(
@@ -885,7 +930,7 @@ fn managed_attention_retains_last_snapshot_and_focus_when_refresh_fails() {
     assert!(shown(&w, "Plan read failed"));
     click(&mut w, Action::AttentionBack);
     assert_eq!(w.app.state.agent_board.focused.as_ref(), Some(&revision));
-    assert_eq!(attention_action(&w, "Review revision 2"), revision);
+    assert_eq!(attention_action(&w, "Review revision"), revision);
     assert!(shown(&w, "Goal plans · Plan read failed"));
 
     plan.revision = 3;
@@ -893,8 +938,8 @@ fn managed_attention_retains_last_snapshot_and_focus_when_refresh_fails() {
     let ticket = refresh(&mut w, id);
     snapshot(&mut w, id, ticket, board);
     assert!(!shown(&w, "Plan read failed"));
-    assert!(!shown(&w, "Review revision 2"));
-    let updated = attention_action(&w, "Review revision 3");
+    assert!(!shown(&w, "Revision 2 awaits approval."));
+    let updated = attention_action(&w, "Review revision");
     click(&mut w, updated);
     assert!(shown(&w, "Approve revision 3"));
 }
@@ -941,13 +986,12 @@ fn attention_focus_returns_to_the_available_tasks_control() {
     let (node_id, node) = tree
         .nodes
         .iter()
-        .find(|(_, node)| {
-            node.label()
-                .is_some_and(|label| label.starts_with("Review revision 2"))
-        })
+        .find(|(_, node)| node.label() == Some("Review revision") && node.description().is_some())
         .unwrap();
-    assert!(node.label().unwrap().contains(&plan.goal));
-    assert!(node.label().unwrap().contains("Awaiting approval"));
+    assert_eq!(
+        node.description(),
+        Some(format!("{}. Revision 2 awaits approval.", plan.goal).as_str()),
+    );
     assert_eq!(tree.focus, *node_id);
     plan.goal.push_str(" with a teammate");
     board.active = Some(plan.clone());
@@ -964,18 +1008,31 @@ fn attention_focus_returns_to_the_available_tasks_control() {
     assert_eq!(w.app.state.agent_board.focused.as_ref(), Some(&control));
     let bounds = Rect::new(0., 0., 420., 250.);
     let tasks = agent_board::layout(&w.app.state, bounds, 1.5);
+    let attention = tasks
+        .items
+        .iter()
+        .find(|item| item.action.as_ref() == Some(&control))
+        .unwrap();
+    let title = tasks
+        .items
+        .iter()
+        .find(|item| item.appearance == Appearance::AttentionTitle)
+        .unwrap();
+    let reason = tasks
+        .items
+        .iter()
+        .find(|item| item.label == "Revision 2 awaits approval.")
+        .unwrap();
+    assert!(title.rect.bottom() <= reason.rect.y);
+    assert!(title.rect.right() <= attention.rect.x && reason.rect.right() <= attention.rect.x);
+    assert!(attention.rect.right() <= bounds.right());
     assert!(
         tasks
             .items
             .iter()
             .any(|item| item.action.as_ref() == Some(&control))
     );
-    assert!(
-        tasks
-            .items
-            .iter()
-            .any(|item| item.action == Some(Action::Page(1)))
-    );
+    assert!(tasks.list_scroll.as_ref().unwrap().scrollbar.is_some());
 
     click(&mut w, control);
     let mut labels = Vec::new();
@@ -991,19 +1048,21 @@ fn attention_focus_returns_to_the_available_tasks_control() {
             review
                 .items
                 .iter()
-                .all(|item| item.rect.bottom() <= bounds.bottom())
+                .all(|item| item.visible_rect().bottom() <= bounds.bottom())
         );
-        let next = review
-            .items
-            .iter()
-            .any(|item| item.action == Some(Action::Page(1)));
         labels.extend(review.items.into_iter().map(|item| item.label));
-        if !next {
+        let scroll = review.list_scroll.as_ref().unwrap();
+        if scroll.offset >= scroll.max_offset {
             break back;
         }
-        w.app.state.agent_board.first += 1;
+        assert!(scroll.scrollbar.is_some());
+        w.app.state.agent_board.list_offset = scroll.offset + scroll.page_step();
     };
-    assert!(labels.iter().any(|label| label == "Next"));
+    assert!(
+        !labels
+            .iter()
+            .any(|label| matches!(label.as_str(), "Previous" | "Next"))
+    );
     assert!(labels.iter().any(|label| label == "Approve revision 2"));
     plan.status = PlanStatus::Running;
     board.active = Some(plan);
@@ -1015,6 +1074,73 @@ fn attention_focus_returns_to_the_available_tasks_control() {
         Some(Action::Tab(Tab::Tasks))
     );
     assert!(!shown(&w, "Needs you"));
+}
+
+#[test]
+fn attention_marks_a_missing_writer_terminal_unavailable() {
+    let mut w = Workbench::new();
+    let ws = workspace("Attention writer close");
+    let pane = ws.panes[0].id;
+    let mut board = agent_plan::Board {
+        write_holds: vec![WriteHold {
+            pane,
+            can_confirm: false,
+        }],
+        ..Default::default()
+    };
+    let id = start_managed_board(&mut w, ws, board.clone());
+    w.app.state.agent_board.supported = true;
+    w.app.state.agent_board.refresh_at = Some(Instant::now() + std::time::Duration::from_secs(60));
+    w.app.state.agent_board.snapshot = Some(Board::default());
+    let control = attention_action(&w, "Open terminal");
+    w.app.focus_agent_board(control.clone());
+    w.app
+        .handle_daemon_event(UiEvent::PaneClosed { pane_id: pane });
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::Tab(daedalus_ui::agent_board::Tab::Tasks))
+    );
+    let metrics = ViewportMetrics {
+        size: (440, 780).into(),
+        scale_factor: 1.,
+        cell: (8., 18.),
+    };
+    let layout = w.app.layout_for(metrics);
+    let tree = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        440.,
+        780.,
+        1.,
+        &mut accessibility::TerminalControls::default(),
+        None,
+        Some(&layout),
+    );
+    let (_, button) = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Open terminal"))
+        .unwrap();
+    assert!(button.is_disabled());
+    assert!(!button.supports_action(accesskit::Action::Click));
+    assert!(!button.supports_action(accesskit::Action::Focus));
+    assert!(
+        button
+            .description()
+            .unwrap()
+            .contains("Terminal unavailable")
+    );
+    w.app.activate_agent_board(control);
+    assert!(daedalus_ui::agent_board::is_visible(&w.app.state));
+
+    board.write_holds[0].can_confirm = true;
+    let ticket = refresh(&mut w, id);
+    snapshot(&mut w, id, ticket, board);
+    let confirm = attention_action(&w, "Confirm terminal stopped");
+    click(&mut w, confirm);
+    assert_eq!(
+        w.app.state.agent_board.editor.as_ref().unwrap().kind,
+        EditorKind::ConfirmPlanStopped(pane)
+    );
 }
 
 fn click_label(w: &mut Workbench, text: &str) {
@@ -1350,6 +1476,7 @@ fn goal_draft_survives_a_competing_plan_and_offline_roster() {
     plan_board.participants = board.participants.clone();
     let read = refresh_goal_plan(&mut w, id);
     snapshot(&mut w, id, read, plan_board.clone());
+    click_label(&mut w, "Lead · Select an online lead");
     click_label(&mut w, "Lead · builder");
 
     plan_board.participants[0].online = false;
@@ -1359,6 +1486,7 @@ fn goal_draft_survives_a_competing_plan_and_offline_roster() {
     let read = refresh_goal_plan(&mut w, id);
     snapshot(&mut w, id, read, plan_board.clone());
     assert!(shown(&w, "Another goal is active"));
+    assert!(shown(&w, "Lead · builder · offline"));
     assert!(shown(&w, "Select an online lead"));
     assert!(!shown(&w, "Open lead terminal"));
     assert!(!shown(&w, "Copy lead brief"));
@@ -1453,4 +1581,232 @@ fn goal_draft_survives_a_competing_plan_and_offline_roster() {
     assert!(!shown(&w, "Old Join failed"));
     board_reply(&mut w, id, current, Ok(board));
     snapshot(&mut w, id, current_plan, agent_plan::Board::default());
+}
+
+#[test]
+fn wide_new_goal_keeps_tasks_beside_an_independently_scrollable_draft() {
+    use daedalus_ui::agent_board::{Details, Tab, layout};
+    use daedalus_ui::layout::Rect;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Goal beside tasks");
+    let lead = ws.panes[0].id;
+    let roster: Vec<_> = (0..20)
+        .map(|index| participant(&format!("agent-{index}"), PaneId::new(), true))
+        .collect();
+    start_managed_board(
+        &mut w,
+        ws,
+        agent_plan::Board {
+            participants: roster,
+            ..Default::default()
+        },
+    );
+    let tasks: Vec<_> = (0..24)
+        .map(|index| Task {
+            id: uuid::Uuid::new_v4(),
+            from: "lead".into(),
+            to: "reviewer".into(),
+            goal: format!("Inspect change {index}"),
+            done_when: "Checks pass".into(),
+            artifacts: Vec::new(),
+            claimed: false,
+        })
+        .collect();
+    let task = Action::TaskDetails(tasks[0].id);
+    let proposal = Task {
+        id: uuid::Uuid::new_v4(),
+        goal: "Review pending change".into(),
+        ..tasks[0].clone()
+    };
+    let proposal_id = proposal.id;
+    let panel = &mut w.app.state.agent_board;
+    panel.supported = true;
+    panel.snapshot = Some(Board {
+        orchestrator: Some("lead".into()),
+        participants: vec![participant("lead", lead, true)],
+        proposals: vec![proposal],
+        tasks,
+        ..Default::default()
+    });
+    w.app
+        .activate_agent_board(Action::Plan(PlanAction::NewGoal));
+    let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
+    let goal = Action::Field(Field::Goal, session);
+    w.app.commit_text("Review the platform build".into());
+    w.app.activate_agent_board(Action::Tab(Tab::Tasks));
+    assert_eq!(
+        w.app.state.agent_board.editor.as_ref().unwrap().session,
+        session
+    );
+
+    let wide = Rect::new(0., 0., 1000., 460.);
+
+    w.app.state.agent_board.editor.as_mut().unwrap().error = Some("Enter a goal".into());
+    let board = layout(&w.app.state, wide, 1.);
+    let draft = board.inspector_scroll.as_ref().unwrap();
+    w.app.scroll_agent_board(
+        crate::agent_coordination::BoardScrollRegion::Inspector,
+        draft,
+        draft.offset + 6.,
+    );
+    let moved = layout(&w.app.state, wide, 1.);
+    assert_eq!(moved.inspector_scroll.unwrap().offset, draft.offset + 6.);
+    assert_eq!(w.app.state.agent_board.focused, Some(goal.clone()));
+    w.app.agent_board_text(" today");
+    let editor = w.app.state.agent_board.editor.as_mut().unwrap();
+    assert_eq!(editor.value(Field::Goal), "Review the platform build today");
+    editor.set_value(Field::Goal, "Review the platform build".into());
+
+    let board = layout(&w.app.state, wide, 1.);
+    let list = board.list_scroll.as_ref().expect("task list");
+    let draft = board.inspector_scroll.as_ref().expect("goal inspector");
+    assert!(list.actions.contains(&task));
+    assert!(draft.actions.contains(&goal));
+    assert!(!list.actions.contains(&goal));
+    assert!(list.viewport.right() < draft.viewport.x);
+    assert!(list.max_offset > 0. && draft.max_offset > 0.);
+    let footer = board.editor_footer.expect("fixed goal footer");
+    assert!(board.items.iter().any(|item| {
+        item.action == Some(Action::Submit) && footer.contains(item.rect.x, item.rect.y)
+    }));
+
+    w.app.scroll_agent_board(
+        crate::agent_coordination::BoardScrollRegion::List,
+        list,
+        list.max_offset,
+    );
+    let board = layout(&w.app.state, wide, 1.);
+    let draft = board.inspector_scroll.as_ref().unwrap();
+    assert_eq!(board.list_scroll.as_ref().unwrap().offset, list.max_offset);
+    assert_eq!(draft.offset, 0.);
+    assert_eq!(w.app.state.agent_board.focused, Some(goal.clone()));
+    w.app.scroll_agent_board(
+        crate::agent_coordination::BoardScrollRegion::Inspector,
+        draft,
+        draft.max_offset,
+    );
+    let scrolled = layout(&w.app.state, wide, 1.);
+    assert_eq!(
+        scrolled.list_scroll.as_ref().unwrap().offset,
+        list.max_offset
+    );
+    assert_eq!(
+        scrolled.inspector_scroll.as_ref().unwrap().offset,
+        draft.max_offset
+    );
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::CancelEdit));
+
+    w.app.activate_agent_board(goal.clone());
+    let compact = layout(&w.app.state, Rect::new(0., 0., 440., 780.), 1.);
+    assert!(
+        compact
+            .items
+            .iter()
+            .any(|item| item.action == Some(goal.clone()))
+    );
+    assert!(
+        !compact
+            .items
+            .iter()
+            .any(|item| item.action == Some(task.clone()))
+    );
+    assert_eq!(
+        w.app
+            .state
+            .agent_board
+            .editor
+            .as_ref()
+            .unwrap()
+            .value(Field::Goal),
+        "Review the platform build"
+    );
+
+    w.app
+        .activate_agent_board(Action::SetField(Field::Goal, session, String::new()));
+    w.app.state.agent_board.focused = Some(Action::Submit);
+    w.app.state.agent_board.inspector_offset = draft.max_offset;
+    w.app.activate_agent_board(Action::Submit);
+    let feedback = layout(&w.app.state, wide, 1.);
+    assert_eq!(feedback.inspector_scroll.as_ref().unwrap().offset, 0.);
+    assert_eq!(
+        feedback.list_scroll.as_ref().unwrap().offset,
+        list.max_offset
+    );
+    assert!(
+        w.app
+            .state
+            .agent_board
+            .editor
+            .as_ref()
+            .unwrap()
+            .error
+            .is_some()
+    );
+
+    w.app.state.agent_board.focused = Some(task.clone());
+    w.app.scroll_agent_board(
+        crate::agent_coordination::BoardScrollRegion::List,
+        list,
+        list.max_offset,
+    );
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::Toggle));
+
+    let attention = list
+        .actions
+        .iter()
+        .find(|action| matches!(action, Action::Attention(_)))
+        .unwrap();
+    w.app.activate_agent_board(attention.clone());
+    assert!(w.app.state.agent_board.editor.is_none());
+    assert_eq!(
+        w.app.state.agent_board.details,
+        Some(Details::Task(proposal_id))
+    );
+}
+
+#[test]
+fn goal_lead_picker_collapses_after_selection_and_updates_teammates() {
+    let mut w = Workbench::new();
+    let ws = workspace("Goal roster");
+    let lead = ws.panes[0].id;
+    start_managed_board(
+        &mut w,
+        ws,
+        agent_plan::Board {
+            participants: vec![
+                participant("builder", lead, true),
+                participant("reviewer", PaneId::new(), true),
+            ],
+            ..Default::default()
+        },
+    );
+    click_label(&mut w, "New goal");
+    assert!(!shown(&w, "Lead · reviewer"));
+    click_label(&mut w, "Lead · builder");
+    assert!(shown(&w, "Lead · reviewer"));
+    assert!(w.app.agent_board_key(
+        &winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape),
+        None,
+        false
+    ));
+    assert!(!shown(&w, "Lead · reviewer"));
+    click_label(&mut w, "Lead · builder");
+    click_label(&mut w, "Lead · reviewer");
+    assert!(!shown(&w, "Lead · builder"));
+    assert!(shown(&w, "Lead · reviewer"));
+    assert!(shown(&w, "Teammate · builder"));
+    assert!(!shown(&w, "Teammate · reviewer"));
+    let draft = w.app.state.agent_board.editor.as_ref().unwrap();
+    assert_eq!(draft.plan_lead, "reviewer");
+    assert!(draft.plan_team.is_empty());
+    assert!(rendered_board(&w).items.iter().any(|item| {
+        item.label == "Teammate · builder"
+            && item.appearance == Appearance::Checkbox { checked: false }
+    }));
+    click_label(&mut w, "Teammate · builder");
+    assert!(rendered_board(&w).items.iter().any(|item| {
+        item.label == "Teammate · builder"
+            && item.appearance == Appearance::Checkbox { checked: true }
+    }));
 }

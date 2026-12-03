@@ -355,7 +355,7 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
   await settings.getByRole("button", { name: "New widget" }).click();
   const widget = page.getByRole("dialog", { name: "New widget" });
   await widget.getByLabel("Widget name").fill("Browser widget");
-  await widget.getByLabel("Pin to workspace").check();
+  assert(await widget.getByLabel("Pin to workspace").isChecked());
   if (capture) await widget.screenshot({ path: join(capture, "browser-widget-editor.png") });
   await widget.getByRole("button", { name: "Elements", exact: true }).click();
   await widget.getByRole("button", { name: "Add label", exact: true }).click();
@@ -364,13 +364,23 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
   await settings.getByRole("heading", { name: "Browser widget" }).waitFor({ timeout: 10000 });
   const saved = (await read("settings.get", { workspace_id: workspace })).Workbench;
   assert.equal(saved.revision, before.revision + 1);
+  assert.equal(saved.document.widgets[0].pinned, true);
   assert.equal(saved.document.widgets[0].definition.display.elements[0].text, "Browser marker");
+  if (capture) {
+    await settings.getByRole("button", { name: "Duplicate", exact: true }).click();
+    await settings.getByRole("heading", { name: "Browser widget copy", exact: true }).waitFor();
+    await settings.getByRole("button", { name: "Browser widget", exact: true }).click();
+    await settings.screenshot({ path: join(capture, "browser-custom-widgets.png") });
+    await settings.getByRole("button", { name: "Browser widget copy", exact: true }).click();
+    await settings.getByRole("button", { name: "Remove widget", exact: true }).click();
+    await settings.getByText("Widget removed.", { exact: true }).waitFor();
+  }
   await settings.getByRole("button", { name: "Close", exact: true }).click();
   await page.getByRole("region", { name: "Pinned widgets" }).getByText("Browser marker").waitFor();
 
   await page.getByRole("button", { name: "Sharing", exact: true }).click();
   const sharing = page.getByRole("dialog", { name: "Workspace settings" });
-  await sharing.getByLabel("Workspace TOML file").setInputFiles({
+  await sharing.locator("#sharing-file").setInputFiles({
     name: "import.toml", mimeType: "application/toml", buffer: Buffer.from('version = 1\nname = "Browser import"\n'),
   });
   await sharing.getByRole("button", { name: "Preview import" }).click();
@@ -387,10 +397,12 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
   const control = (name, parent = board) => parent.getByRole("button", { name, exact: true });
   const readBoard = async () => (await read("agent.board", { workspace_id: workspace })).AgentBus;
   await control("Participants").click();
+  const registration = board.getByRole("region", { name: "Register participant", exact: true });
   for (const [name, pane] of [["browser-lead", lead], ["browser-worker", worker]]) {
-    await board.getByLabel("Agent terminal").selectOption(pane);
-    await board.getByLabel("Participant name").fill(name);
-    await control("Register participant").click();
+    await board.locator(`#board-registration button[data-focus-key="${pane}"]`).click();
+    assert.equal(await registration.getByLabel("Agent terminal").inputValue(), pane);
+    await registration.getByLabel("Participant name").fill(name);
+    await control("Register participant", registration).click();
     await board.getByRole("heading", { name, exact: true }).waitFor();
   }
   await control("Make browser-lead orchestrator").click();
@@ -414,6 +426,14 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
   assert.equal(proposed.mode, "require_approval");
   assert.equal(proposed.proposals.length, 2);
   assert.equal(proposed.tasks.length, 0);
+  await control("Participants").click();
+  const participantTasks = control("View tasks for browser-worker, 2 assignments");
+  if (capture) {
+    await participantTasks.waitFor();
+    await board.screenshot({ path: join(capture, "browser-agent-board-participants.png") });
+  }
+  await participantTasks.click();
+  assert.equal(await board.getByLabel("Participant filter").inputValue(), "browser-worker");
   const review = board.getByRole("region", { name: "Needs you", exact: true })
     .getByRole("article").filter({ has: page.getByRole("heading", { name: "Check terminal output", exact: true }) })
     .getByRole("button", { name: "Review task", exact: true });

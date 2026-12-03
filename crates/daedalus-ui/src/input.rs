@@ -86,10 +86,14 @@ pub enum UiAction {
     WorktreeModalText(String),
     WorktreeModalSetText(String),
     WorktreeModalBackspace,
+    WorktreeSelectBranch(daedalus_proto::actions_v2::BranchIntent),
+    WorktreeFocusBranch(Option<bool>),
+    WorktreeMoveBranch(i8),
     WorktreeModalConfirm,
     WorktreeModalCancel,
     WorktreeCycle(i8),
     WorktreeOpenExisting,
+    WorktreeOpenCheckout(std::path::PathBuf),
     WorktreeRefresh,
     CloseModalToggleCompose,
     CloseModalToggleWorktree,
@@ -111,6 +115,7 @@ pub enum UiAction {
     SearchMove(SearchMove, bool),
     SearchSelectAll,
     SearchNext,
+    SearchSubmit,
     SearchPrev,
     SearchToggleCase,
     SearchCancel,
@@ -177,9 +182,13 @@ impl KeyRepeatGuard {
                 | UiAction::PickerAdd
                 | UiAction::PickerConfirm
                 | UiAction::PickerCancel
+                | UiAction::WorktreeSelectBranch(_)
+                | UiAction::WorktreeFocusBranch(_)
+                | UiAction::WorktreeMoveBranch(_)
                 | UiAction::WorktreeModalConfirm
                 | UiAction::WorktreeModalCancel
                 | UiAction::WorktreeOpenExisting
+                | UiAction::WorktreeOpenCheckout(_)
                 | UiAction::WorktreeRefresh
                 | UiAction::CloseModalToggleCompose
                 | UiAction::CloseModalToggleWorktree

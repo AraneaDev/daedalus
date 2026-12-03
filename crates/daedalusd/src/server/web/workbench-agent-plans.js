@@ -25,6 +25,7 @@ function readPlanBoard(view) {
       view.planError = "";
       reconcileGoalCreate(view);
       renderPlanBoard(view);
+      if (view.state && view.section === "participants") renderMembers(view);
     }).catch((error) => {
       if (isCurrentBoard(view)) {
         view.planError = error.message;
@@ -339,18 +340,46 @@ function renderPlan(view, plan, active) {
   return card;
 }
 
+function setPlanOverview(view, open, focus = true) {
+  if (!isCurrentBoard(view)) return;
+  if (open) {
+    closeTaskDetails(view, false);
+    closeResultDetails(view, false);
+  }
+  view.planOverview = open;
+  view.attentionPlan = null;
+  view.planSelection.expandedPlan = null;
+  view.planSelection.expandedTask = null;
+  renderPlanBoard(view);
+  updateBoardPanel();
+  if (focus) byId("board-plan-overview")?.focus();
+}
+
 function renderPlanBoard(view) {
   renderAttention(view);
-  const { plans, planError } = view;
+  const { plans, planError, planOverview } = view;
   const { expandedPlan, expandedTask, showPlanHistory } = view.planSelection;
   renderGoalEntry(view);
   updateBoardOperationOptions(view);
   const panel = byId("board-plan");
-  stableList(panel, JSON.stringify([plans, planError, expandedPlan, expandedTask, showPlanHistory, view.goalHandoff,
+  panel.toggleAttribute("data-overview", planOverview);
+  stableList(panel, JSON.stringify([plans, planError, planOverview, expandedPlan, expandedTask, showPlanHistory, view.goalHandoff,
     activeWorkspace?.panes.map(({ id }) => id)]), () => {
     if (!plans) return [element("p", planError ? "Goal plans unavailable · " + planError : "Loading goal plan…")];
-    const nodes = plans.active ? [renderPlan(view, plans.active, true)] : [];
-    if (planError) nodes.unshift(element("p", "Could not refresh goal plans · " + planError));
+    const overview = button(planOverview ? "Back" : "Workspace plans",
+      () => setPlanOverview(view, !planOverview), null, planOverview ? "chevron-left" : "board");
+    overview.id = "board-plan-overview";
+    overview.dataset.focusKey = "plan-overview";
+    const nodes = [];
+    if (planOverview) {
+      const header = element("header");
+      header.className = "plan-detail-bar";
+      overview.setAttribute("aria-label", "Back to tasks");
+      header.append(element("h2", "Workspace plans"), overview);
+      nodes.push(header);
+    } else nodes.push(overview);
+    if (planError) nodes.push(element("p", "Could not refresh goal plans · " + planError));
+    if (plans.active) nodes.push(renderPlan(view, plans.active, true));
     for (const hold of plans.write_holds) {
       const current = plans.active?.tasks.some(({ spec, attempts, status }) => spec.access === "write" &&
         ["running", "interrupted"].includes(status) && attempts.at(-1)?.pane === hold.pane);
@@ -365,7 +394,9 @@ function renderPlanBoard(view) {
         openStopConfirmation(view, hold.pane), "agent.plan.apply"));
       nodes.push(notice);
     }
-    if (plans.history.length) {
+    if (plans.history.length && planOverview) {
+      nodes.push(element("h2", "Recent goals"), ...plans.history.map((plan) => renderPlan(view, plan, false)));
+    } else if (plans.history.length) {
       const history = button(showPlanHistory ? "Hide plan history" : "Plan history", () => {
         view.planSelection.showPlanHistory = !showPlanHistory;
         renderPlanBoard(view);
@@ -374,6 +405,11 @@ function renderPlanBoard(view) {
       history.setAttribute("aria-expanded", String(showPlanHistory));
       nodes.push(history);
       if (showPlanHistory) nodes.push(...plans.history.map((plan) => renderPlan(view, plan, false)));
+    }
+    if (planOverview && !planError && !plans.active && !plans.history.length && !plans.write_holds.length) {
+      const empty = element("p", "No goals yet.");
+      empty.className = "plan-meta";
+      nodes.push(empty);
     }
     return nodes;
   }, "button, summary, #board-goal-handoff");
@@ -425,7 +461,13 @@ function openPlanOperation(view, title, label, build, command, message) {
 function renderGoalEntry(view) {
   const { plans, planError } = view;
   const available = planOnlineMembers(view).length || availableAgentPanes(view).length;
-  byId("board-new-goal").disabled = !plans || Boolean(planError || plans.active || view.operation?.goalDraft) || !available;
+  const entry = byId("board-new-goal");
+  const hadFocus = document.activeElement === entry;
+  const drafting = Boolean(view.operation?.goalDraft);
+  const unavailable = !plans || Boolean(planError || plans.active) || !available;
+  entry.hidden = view.section !== "tasks" || (!drafting && unavailable);
+  entry.disabled = entry.hidden || drafting;
+  if (hadFocus && entry.hidden) boardDestination(view)?.focus({ preventScroll: true });
   byId("board-new-goal-status").textContent = planError ? "Goal plans are unavailable." : !plans ? "" : plans.active
     ? "This workspace already has an active goal." : available ? "" : "Open an Agent terminal to start a goal.";
 }
@@ -464,11 +506,11 @@ function openGoalDraft(view, draft) {
       unavailable.length ? unavailable.join(", ") + (unavailable.length === 1 ? " is" : " are") +
         " offline. Update your goal roles to continue." : "";
     byId("board-operation-submit").disabled = Boolean(issue.textContent) || !draft.lead;
-    addTerminal.disabled = !availableAgentPanes(view).length;
+    addTerminal.hidden = !availableAgentPanes(view).length;
   }
 
   openBoardOperation(view, "New goal", "Create goal", "agent.plan.apply", (fields) => {
-    const goal = requiredText(fields, "plan-goal", "Goal", 4096, draft.goal);
+    const goal = requiredText(fields, "plan-goal", "Goal", 4096, draft.goal, 1);
     goal.addEventListener("input", () => { draft.goal = goal.value; });
     lead = requiredSelect(fields, "plan-lead", "Lead", [], "");
     lead.addEventListener("change", () => {
@@ -551,14 +593,12 @@ function planHandoff(view, plan) {
   const copy = button("Copy lead brief", async () => {
     const brief = plan.goal + "\nWorkspace: " + view.workspace + "\nPlan: " + plan.id +
       "\n\ndaedalus-ctl agent plan status --workspace " + view.workspace;
-    let message;
     try {
       await localClipboardWrite(brief);
-      message = "Lead brief copied.";
+      if (isCurrentBoard(view)) boardStatus("Lead brief copied.");
     } catch {
-      message = "Could not copy the lead brief.";
+      if (isCurrentBoard(view)) boardStatus("Could not copy the lead brief.", true);
     }
-    if (isCurrentBoard(view)) boardStatus(message);
   });
   controls.append(open, copy);
   return controls;
@@ -571,7 +611,8 @@ on("board-new-goal", "click", (event) => {
   const online = planOnlineMembers(view);
   const preferred = view.plans.lead ?? view.state?.orchestrator;
   const lead = online.find(({ name }) => name === preferred)?.name ?? online[0]?.name ?? "";
-  openGoalDraft(view, { planId: crypto.randomUUID(), goal: "", lead, team: new Set(), origin: event.currentTarget });
+  const team = new Set(online.map(({ name }) => name).filter((name) => name !== lead));
+  openGoalDraft(view, { planId: crypto.randomUUID(), goal: "", lead, team, origin: event.currentTarget });
 });
 
 function openTaskRecovery(view, plan, task, attempt, alternatives, hold) {

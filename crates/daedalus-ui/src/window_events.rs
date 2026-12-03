@@ -166,9 +166,12 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                                     })
                                 {
                                     self.handle_ui_action(action);
-                                } else if let Some(action) =
-                                    accessibility::setup_action(&mut self.state, &request)
-                                {
+                                } else if let Some(action) = {
+                                    let geometry = self.viewport_metrics().map(|metrics| {
+                                        (metrics.setup_review_modal(), metrics.scale_factor)
+                                    });
+                                    accessibility::setup_action(&mut self.state, &request, geometry)
+                                } {
                                     self.handle_setup_action(action);
                                 } else if let Some(target) = self
                                     .terminal_controls
@@ -235,6 +238,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                     }
                     self.sync_divider_layout();
                     self.reveal_active_workspace();
+                    self.reveal_setup_focus();
                     self.schedule_resize_flush();
                     self.request_redraw();
                 }
@@ -253,6 +257,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                 if resized {
                     self.sync_divider_layout();
                     self.reveal_active_workspace();
+                    self.reveal_setup_focus();
                     self.schedule_resize_flush();
                     self.request_redraw();
                 }
@@ -374,6 +379,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                 if presented {
                     self.record_painted_widget_footer(&layout);
                     self.record_painted_settings_controls(metrics);
+                    self.record_painted_setup_controls(metrics);
                     self.pointer.painted_agent_board = self
                         .state
                         .active_workspace_id

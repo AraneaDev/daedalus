@@ -11,7 +11,6 @@ function syncSharingControls() {
   byId("sharing-new-root").hidden = !create;
   byId("sharing-root").required = create;
   byId("sharing-file-field").hidden = repository;
-  byId("sharing-file").required = !repository;
   byId("sharing-linked-label").hidden = !repository;
   byId("sharing-preview").dataset.agentAction = create ? "sharing.preview_creation" : "sharing.preview_import";
 }

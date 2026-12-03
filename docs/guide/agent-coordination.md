@@ -1,13 +1,29 @@
 # Agent coordination
 
 Open **Agent Board** from the toolbar or **Workspace settings** in either client. On desktop,
-**Ctrl+Shift+G** (**Cmd+Shift+G** on macOS) also opens it from a terminal. In **Participants**,
-register an available Agent terminal and select an online orchestrator. In **Tasks**, review
-proposals, queued work, and active claims. Direct dispatch queues work for the recipient to claim.
+**Ctrl+Shift+G** (**Cmd+Shift+G** on macOS) also opens it from a terminal. If there is no online
+orchestrator, choose **Go to Participants** to register an available Agent terminal or select an
+online orchestrator. Available Agent terminals appear above the roster. Select **Register
+participant** beside a terminal and enter a name before confirming.
 
-**Inbox** shows messages and assignments per participant. **Activity** shows results and lets you
-create a follow-up from an earlier task. Use **Back to terminals** to return to the terminal you
-were using.
+In **Tasks**, review proposals, queued work, and active claims. In **Participants**, select a
+participant’s **Tasks** count to see their proposals and assignments. Choose **All participants**
+to clear the filter.
+Task creation appears while the orchestrator is online. Direct dispatch queues work for the
+recipient to claim.
+
+![Desktop Agent Board showing Needs you and tasks grouped by status](../screenshots/agent-coordination.png)
+
+**Inbox** shows messages and assignments per participant. **Activity** shows the recipient of
+proposed, queued, and cancelled tasks, and includes the short task ID when a participant claims
+work. Open a result to see its details or create a follow-up. When multiple workspaces are open,
+select the workspace name in the Board header to switch while keeping the Board open. On desktop,
+**Ctrl+Tab** and **Ctrl+Shift+Tab** also switch workspaces from the Board. Use **Back to terminals**
+to return to the selected workspace’s terminal.
+
+With focus on an Agent Board tab, use **Page Up** and **Page Down** to scroll its list.
+**Home** and **End** jump to the beginning and end. In task or result details, focus
+**Back** and use the same keys to scroll the inspector.
 
 Use `daedalus-ctl workspace list --json` to find the workspace and pane IDs. Register your
 chosen model's pane as `lead`, register the other panes, and select the lead as orchestrator.
@@ -27,9 +43,14 @@ daedalus-ctl agent approve TASK_UUID --workspace WORKSPACE_UUID
 ```
 
 New dispatches require approval by default. Use the board to review a proposal, then approve it
-to put the task in the participant's queue or reject it with `agent reject TASK_UUID`. To queue
-new dispatches immediately, set `agent approval-mode auto-start`. Set `agent approval-mode
-require-approval` to switch back. Existing proposals remain pending until explicitly decided.
+to put the task in the participant's queue or reject it with `agent reject TASK_UUID`.
+To change the workspace policy, open **Participants** and choose **Require approval** or
+**Direct dispatch** under **Approval policy**. The board marks the choice **Unsaved** and keeps
+the current policy active until you select **Save approval mode**. Existing proposals remain
+pending until you decide them.
+
+In the CLI, use `agent approval-mode auto-start` for direct dispatch or
+`agent approval-mode require-approval` to switch back.
 
 Use **Recipient** in the task draft to choose an online participant. On desktop, press
 **Down** on the picker to open it, use the arrow keys to choose a participant, and press
@@ -44,7 +65,9 @@ On desktop, expand either picker to type a name in **From** or **To**.
 
 On desktop, **Shift+Enter** adds a line in a goal, completion condition, artifact list,
 message, result, revision note, or cancellation reason. **Page Up** and **Page Down** show
-more lines in the focused field. **Enter** submits the draft.
+more lines in the focused field. Use **Left** and **Right** to move the caret,
+or hold **Shift** to select text. **Home** and **End** move to the start and end
+of the current line. **Enter** submits the draft.
 
 In the browser, open **Board controls** in a task draft to refresh the board or switch
 sections. Switching sections discards unsaved changes in the open draft.
@@ -79,10 +102,14 @@ when it can take work.
 
 ## Run an approved plan
 
-Open the Agent Board and choose **New goal** from **Tasks**. Select a lead and teammates from
-the online participants, or choose **Add existing terminal** to register an open Agent terminal
-while you draft the goal. Select the new participant's role after registration. The participant
-stays registered if you close the draft.
+Open the Agent Board and choose **New goal** from **Tasks**. The draft prefers the saved lead,
+or the orchestrator when no lead is saved. If that choice is unavailable, the first online
+participant starts as lead. Other online participants start checked as teammates. Review these
+choices before creating the goal. Roster updates preserve your selections.
+
+Choose **Add existing terminal** to register an open Agent terminal while you draft the goal.
+Select the new participant's role after registration. The participant stays registered if you
+close the draft.
 
 After creating the goal, use **Open lead terminal** to switch to the lead's Agent terminal or
 **Copy lead brief** to share the goal, its IDs, and the status command. The lead reads the goal

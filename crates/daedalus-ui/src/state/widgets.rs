@@ -23,6 +23,22 @@ fn footer_action(
 }
 
 impl AppState {
+    pub fn widget_footer_action_pending(&self, widget: usize, element: Option<usize>) -> bool {
+        self.widget_actions_pending()
+            && self.workbench.as_ref().is_some_and(|(workspace, state)| {
+                self.active_workspace_id == Some(*workspace)
+                    && state.revision != 0
+                    && state
+                        .document
+                        .widgets
+                        .get(widget)
+                        .filter(|widget| widget.pinned)
+                        .and_then(|widget| state.document.widget_definition(widget))
+                        .and_then(|definition| footer_action(definition, element))
+                        .is_some()
+            })
+    }
+
     pub fn widget_action_origin(
         &self,
         widget: usize,
@@ -77,7 +93,13 @@ impl AppState {
             .find(|(index, _)| *index == Some(widget));
         if let Some((_, rect)) = button {
             match origin.element {
-                None => return Some((HitTarget::CustomWidget(Some(widget)), *rect)),
+                None => {
+                    let mut rect = *rect;
+                    if let Some(details) = layout.widget_details_rect(widget) {
+                        rect.width = details.x - rect.x;
+                    }
+                    return Some((HitTarget::CustomWidget(Some(widget)), rect));
+                }
                 Some(element) => {
                     if let Some(cell) = layout
                         .widget_row(Some(widget))
@@ -89,6 +111,9 @@ impl AppState {
                             cell.bounds,
                         ));
                     }
+                    if layout.widget_row(Some(widget)).is_none() {
+                        return Some((HitTarget::CustomWidget(Some(widget)), *rect));
+                    }
                     return None;
                 }
             }
@@ -97,6 +122,51 @@ impl AppState {
             .widget_buttons
             .iter()
             .find(|(index, _)| index.is_none())
+            .map(|(_, rect)| (HitTarget::CustomWidget(None), *rect))
+    }
+
+    pub(super) fn widget_details_focus_target(
+        &self,
+        layout: &WorkspaceLayout,
+        workspace: WorkspaceId,
+        widget: Option<&str>,
+    ) -> Option<(HitTarget, Rect)> {
+        let (stored_workspace, state) = self.workbench.as_ref()?;
+        if self.has_input_overlay()
+            || crate::agent_board::is_visible(self)
+            || self.active_workspace_id != Some(workspace)
+            || *stored_workspace != workspace
+            || state.revision == 0
+        {
+            return None;
+        }
+        if let Some(widget) = widget {
+            let (index, instance) = state
+                .document
+                .widgets
+                .iter()
+                .enumerate()
+                .find(|(_, instance)| instance.id == widget && instance.pinned)?;
+            if let Some(rect) = layout.widget_details_rect(index) {
+                return Some((HitTarget::WidgetDetails(index), rect));
+            }
+            if let Some((_, rect)) = layout
+                .widget_buttons
+                .iter()
+                .find(|(slot, _)| *slot == Some(index))
+            {
+                let runs_primary_action = state
+                    .document
+                    .widget_definition(instance)
+                    .is_some_and(|definition| footer_action(definition, None).is_some());
+                return (!runs_primary_action)
+                    .then_some((HitTarget::CustomWidget(Some(index)), *rect));
+            }
+        }
+        layout
+            .widget_buttons
+            .iter()
+            .find(|(slot, _)| slot.is_none())
             .map(|(_, rect)| (HitTarget::CustomWidget(None), *rect))
     }
 

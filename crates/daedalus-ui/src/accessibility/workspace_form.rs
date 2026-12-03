@@ -6,7 +6,7 @@ use daedalus_ui::workspace_form::{Control, WorkspaceForm, WorkspaceFormAction};
 
 // The high bit keeps form control IDs separate from the worktree dialog's IDs.
 pub(super) fn form_node(form: &WorkspaceForm, offset: u64) -> NodeId {
-    NodeId((1 << 63) | form.session().wrapping_mul(8) | offset)
+    NodeId((1 << 63) | form.session().wrapping_mul(16) | offset)
 }
 
 pub(super) fn control_node(form: &WorkspaceForm, control: Control) -> NodeId {
@@ -16,6 +16,7 @@ pub(super) fn control_node(form: &WorkspaceForm, control: Control) -> NodeId {
         Control::Cancel => form_node(form, 2),
         Control::Save => form_node(form, 3),
         Control::CreateOnly => form_node(form, 7),
+        Control::RetryRecent => form_node(form, 9),
         Control::Recent(i) => NodeId((0b110 << 61) | form.recent_row_id(i)),
     }
 }
@@ -34,15 +35,21 @@ pub(crate) fn workspace_action(
         return None;
     }
     let form = &mut state.workspace_form;
-    let (control, _) = form
-        .controls(Rect::new(0., 0., 1., 1.))
+    let control = form
+        .ordered_controls()
         .into_iter()
-        .find(|(c, _)| form.enabled(*c) && control_node(form, *c) == request.target_node)?;
+        .find(|c| form.enabled(*c) && control_node(form, *c) == request.target_node)?;
     match request.action {
         Action::Focus => {
-            if control != form.focus {
+            if control != form.focus || matches!(control, Control::Recent(_)) {
                 form.set_focus(control);
             }
+        }
+        Action::ScrollIntoView => {
+            let Control::Recent(index) = control else {
+                return None;
+            };
+            form.reveal_recent(index);
         }
         Action::Click if form.value(control).is_none() => return Some(form.activate(control)),
         Action::SetValue if form.value(control).is_some() => {
@@ -71,23 +78,35 @@ pub(super) fn workspace_fields(
         nodes.push((error_id, alert));
     }
     let list_id = recent_list_node(form);
-    let mut list = form.recent_heading(modal).map(|heading| {
-        let mut list = named(Role::List, "Recent projects");
-        let rows = form.controls(modal);
-        let last = rows
-            .iter()
-            .filter(|(c, _)| matches!(c, Control::Recent(_)))
-            .map(|(_, rect)| rect.bottom())
-            .fold(heading.bottom(), f32::max);
-        list.set_bounds(bounds(Rect::new(
-            heading.x,
-            heading.y,
-            heading.width,
-            last - heading.y,
-        )));
-        list
+    let mut list = form
+        .recent_heading(modal)
+        .zip(form.recent_viewport(modal))
+        .map(|(heading, viewport)| {
+            let mut list = named(Role::List, "Recent projects");
+            list.set_bounds(bounds(Rect::new(
+                heading.x,
+                heading.y,
+                heading.width,
+                viewport.bottom() - heading.y,
+            )));
+            list
+        });
+    let status = form.recent_message().zip(form.recent_feedback(modal));
+    let mut status = status.map(|(message, rect)| {
+        let mut node = named(Role::Status, message);
+        node.set_bounds(bounds(rect));
+        node.set_live(Live::Polite);
+        node
     });
-    for (control, rect) in form.controls(modal) {
+    let status_id = form_node(form, 8);
+    let visible = form.controls(modal);
+    for control in form.ordered_controls() {
+        if !matches!(control, Control::Folder | Control::Name)
+            && let Some(status) = status.take()
+        {
+            dialog.push_child(status_id);
+            nodes.push((status_id, status));
+        }
         let id = control_node(form, control);
         let label = match control {
             Control::Name if form.name_is_fixed() => "Workspace name",
@@ -97,6 +116,7 @@ pub(super) fn workspace_fields(
             Control::Cancel => "Cancel",
             Control::Save => "Review setup",
             Control::CreateOnly => "Create only",
+            Control::RetryRecent => "Retry recent projects",
             Control::Recent(_) => "",
         };
         let mut node = if let Control::Recent(i) = control {
@@ -129,9 +149,14 @@ pub(super) fn workspace_fields(
             node.add_action(Action::Click);
             node
         };
-        node.set_bounds(bounds(rect));
+        if let Some((_, rect)) = visible.iter().find(|(candidate, _)| *candidate == control) {
+            node.set_bounds(bounds(*rect));
+        }
         if form.enabled(control) {
             node.add_action(Action::Focus);
+            if matches!(control, Control::Recent(_)) {
+                node.add_action(Action::ScrollIntoView);
+            }
         } else {
             node.set_disabled();
             node.remove_action(Action::Click);

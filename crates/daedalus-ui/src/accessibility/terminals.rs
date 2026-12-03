@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::choice_dialogs::{ChoiceControls, FailureRecipientControls};
 use super::{
@@ -34,12 +35,14 @@ pub(crate) struct TerminalControls {
     local_prompt: Option<(uuid::Uuid, NodeId)>,
     search: Option<(u64, NodeId)>,
     dividers: Option<(WorkspaceId, NodeId)>,
-    worktree_open: Option<(u64, PathBuf, NodeId)>,
+    worktree_session: u64,
+    worktree_rows: HashMap<PathBuf, NodeId>,
     sidebar: WorkspaceControls,
     add_agent: Option<(WorkspaceId, Option<PaneId>, NodeId)>,
     terminal_tools: Option<(WorkspaceId, PaneId, NodeId)>,
     image_tab: Option<(uuid::Uuid, NodeId)>,
     panes: HashMap<PaneId, u64>,
+    terminal_text_runs: Option<(NodeId, Vec<NodeId>)>,
     widgets: HashMap<(WorkspaceId, String), NodeId>,
     widget_cells: HashMap<WidgetCellId, NodeId>,
     more_widgets: Option<(WorkspaceId, NodeId)>,
@@ -53,7 +56,76 @@ pub(super) fn next_control_group(serial: &mut u64) -> NodeId {
     NodeId((1 << 61) + *serial * 8)
 }
 
+fn append_text_line(line: &str, mut append: impl FnMut(Node)) {
+    let lengths = super::text_character_lengths(line);
+    if lengths.is_empty() {
+        append(super::text_run(""));
+        return;
+    }
+    let mut words = line
+        .unicode_word_indices()
+        .map(|(start, _)| start)
+        .peekable();
+    let mut byte_offset = 0;
+    // AccessKit stores word starts as u8 indices within a run.
+    for lengths in lengths.chunks(usize::from(u8::MAX)) {
+        let start = byte_offset;
+        let mut word_starts = Vec::new();
+        for (index, &length) in lengths.iter().enumerate() {
+            let end = byte_offset + usize::from(length);
+            while let Some(word) = words.next_if(|&word| word < end) {
+                if word == byte_offset {
+                    word_starts.push(index as u8);
+                }
+            }
+            byte_offset = end;
+        }
+        let mut run = Node::new(Role::TextRun);
+        run.set_value(&line[start..byte_offset]);
+        run.set_character_lengths(lengths.to_vec());
+        run.set_word_starts(word_starts);
+        append(run);
+    }
+}
+
 impl TerminalControls {
+    pub(super) fn append_terminal_text(
+        &mut self,
+        terminal_id: NodeId,
+        terminal: &mut Node,
+        text: &str,
+        nodes: &mut Vec<(NodeId, Node)>,
+    ) {
+        let (owner, ids) = self
+            .terminal_text_runs
+            .get_or_insert_with(|| (terminal_id, Vec::new()));
+        if *owner != terminal_id {
+            *owner = terminal_id;
+            ids.clear();
+        }
+        let lines = text
+            .split_inclusive('\n')
+            .chain(text.is_empty().then_some(""));
+        let mut index = 0;
+        for line in lines {
+            let first_run = nodes.len();
+            append_text_line(line, |mut run| {
+                if index == ids.len() {
+                    ids.push(next_control_group(&mut self.serial));
+                }
+                let id = ids[index];
+                index += 1;
+                if nodes.len() > first_run {
+                    let (previous_id, previous) = nodes.last_mut().expect("previous text run");
+                    previous.set_next_on_line(id);
+                    run.set_previous_on_line(*previous_id);
+                }
+                terminal.push_child(id);
+                nodes.push((id, run));
+            });
+        }
+    }
+
     pub(crate) fn register_recap(
         &mut self,
         state: &AppState,
@@ -233,17 +305,25 @@ impl TerminalControls {
     }
 
     pub(super) fn register_worktree(&mut self, session: u64, path: &Path) -> NodeId {
-        if let Some(id) = self.worktree_open_id(session, path) {
-            return id;
+        if self.worktree_session != session {
+            self.worktree_rows.clear();
+            self.worktree_session = session;
+        }
+        if let Some(id) = self.worktree_rows.get(path) {
+            return *id;
         }
         let id = next_control_group(&mut self.serial);
-        self.worktree_open = Some((session, path.to_owned(), id));
+        self.worktree_rows.insert(path.to_owned(), id);
         id
     }
 
-    pub(super) fn worktree_open_id(&self, session: u64, path: &Path) -> Option<NodeId> {
-        let (current, selected, id) = self.worktree_open.as_ref()?;
-        (*current == session && selected == path).then_some(*id)
+    pub(super) fn worktree_open_path(&self, session: u64, id: NodeId) -> Option<&Path> {
+        if self.worktree_session != session {
+            return None;
+        }
+        self.worktree_rows
+            .iter()
+            .find_map(|(path, node)| (*node == id).then_some(path.as_path()))
     }
 
     pub(super) fn register_search(&mut self, session: u64) -> NodeId {
@@ -285,32 +365,32 @@ impl TerminalControls {
                     .any(|candidate| &candidate.id == widget)
         });
         for (index, widget) in stored.document.widgets.iter().enumerate() {
+            let slot = layout.and_then(|layout| {
+                layout
+                    .widget_buttons
+                    .iter()
+                    .find_map(|(slot, rect)| (*slot == Some(index)).then_some(*rect))
+            });
+            if !widget.pinned || (layout.is_some() && slot.is_none()) {
+                continue;
+            }
             let node = *self
                 .widgets
                 .entry((*workspace, widget.id.clone()))
                 .or_insert_with(|| next_control_group(&mut self.serial));
             let definition = stored.document.widget_definition(widget);
             let action = definition
-                .filter(|definition| widget.pinned && definition.display.elements.is_empty())
+                .filter(|definition| definition.display.elements.is_empty())
                 .and_then(|definition| definition.primary_action());
             let label = action.map_or_else(
                 || format!("Open {} widget", widget.name),
                 |action| action.label.clone(),
             );
             let mut control = named(Role::Button, label);
-            let status_in_fallback = definition.is_some_and(|definition| {
-                if definition.display.elements.is_empty() {
-                    definition.display.style == daedalus_proto::workbench::WidgetStyle::Led
-                } else {
-                    layout
-                        .and_then(|layout| layout.widget_row(Some(index)))
-                        .is_none()
-                        && definition.display.elements.iter().any(|element| {
-                            matches!(element, daedalus_proto::workbench::WidgetElement::Status)
-                        })
-                }
-            });
-            if status_in_fallback {
+            if layout
+                .and_then(|layout| layout.widget_row(Some(index)))
+                .is_none()
+            {
                 let description = state
                     .widget_results
                     .iter()
@@ -321,22 +401,29 @@ impl TerminalControls {
                     );
                 control.set_description(description);
             }
-            control.add_action(Action::Click);
-            if let Some((rect, row)) = layout.and_then(|layout| {
-                let rect = layout
-                    .widget_buttons
-                    .iter()
-                    .find(|(slot, _)| *slot == Some(index))?
-                    .1;
-                Some((rect, layout.widget_row(Some(index))))
-            }) {
-                control.set_bounds(bounds(rect));
-                if let Some(row) = row {
+            if action.is_some() && state.widget_actions_pending() {
+                control.set_disabled();
+            } else {
+                control.add_action(Action::Click);
+            }
+            if let Some((layout, rect)) = layout.zip(slot) {
+                let mut control_rect = rect;
+                let details = layout.widget_details_rect(index).map(|details| {
+                    let id = NodeId(node.0 + 2);
+                    let mut button = named(Role::Button, format!("Details for {}", widget.name));
+                    button.set_bounds(bounds(details));
+                    button.add_action(Action::Click);
+                    nodes.push((id, button));
+                    control_rect.width = details.x - rect.x;
+                    id
+                });
+                control.set_bounds(bounds(control_rect));
+                if let Some(row) = layout.widget_row(Some(index)) {
                     let mut group = named(Role::Group, &widget.name);
                     group.set_bounds(bounds(rect));
                     group.push_child(node);
                     nodes.push((node, control));
-                    for (index, cell) in row.cells.iter().enumerate() {
+                    for (index, cell) in row.cells_in_reading_order() {
                         let key = WidgetCellId {
                             workspace: *workspace,
                             revision: stored.revision,
@@ -348,14 +435,27 @@ impl TerminalControls {
                             .unwrap_or_else(|| next_control_group(&mut self.serial));
                         self.widget_cells.insert(key, cell_id);
                         group.push_child(cell_id);
-                        nodes.push((
-                            cell_id,
-                            widget_cell_node(cell.bounds, &cell.text, cell.kind),
-                        ));
+                        let mut cell_node = widget_cell_node(cell.bounds, &cell.text, cell.kind);
+                        if cell.kind == WidgetFooterCellKind::Button
+                            && state.widget_actions_pending()
+                        {
+                            cell_node.clear_actions();
+                            cell_node.set_disabled();
+                        }
+                        nodes.push((cell_id, cell_node));
+                    }
+                    if let Some(details) = details {
+                        group.push_child(details);
                     }
                     let group_id = NodeId(node.0 + 1);
                     root.push_child(group_id);
                     nodes.push((group_id, group));
+                    continue;
+                }
+                if let Some(details) = details {
+                    root.push_child(node);
+                    nodes.push((node, control));
+                    root.push_child(details);
                     continue;
                 }
             }
@@ -405,6 +505,11 @@ impl TerminalControls {
                 let widget = stored.document.widgets.get(index)?;
                 self.widgets.get(&(*workspace, widget.id.clone())).copied()
             }
+            HitTarget::WidgetDetails(index) => {
+                let widget = stored.document.widgets.get(index)?;
+                let node = self.widgets.get(&(*workspace, widget.id.clone()))?;
+                Some(NodeId(node.0 + 2))
+            }
             HitTarget::WidgetElementAction { widget, element } => {
                 let instance = stored.document.widgets.get(widget)?;
                 self.widget_cells
@@ -421,6 +526,9 @@ impl TerminalControls {
     }
 
     fn widget_element_action(&self, state: &AppState, target: NodeId) -> Option<HitTarget> {
+        if state.widget_actions_pending() {
+            return None;
+        }
         let (workspace, stored) = state.workbench.as_ref()?;
         let (key, _) = self.widget_cells.iter().find(|(_, id)| **id == target)?;
         if Some(*workspace) != state.active_workspace_id
@@ -755,11 +863,14 @@ impl TerminalControls {
                         .is_some_and(|cell| cell.kind == WidgetFooterCellKind::Button)
                 })
             }
-            HitTarget::CustomWidget(None) => live_layout().is_some_and(|layout| {
+            HitTarget::WidgetDetails(widget) => live_layout()
+                .and_then(|layout| layout.widget_details_rect(widget))
+                .is_some(),
+            HitTarget::CustomWidget(widget) => live_layout().is_some_and(|layout| {
                 layout
                     .widget_buttons
                     .iter()
-                    .any(|(index, _)| index.is_none())
+                    .any(|(index, _)| *index == widget)
             }),
             HitTarget::PaneHeaderAction(PaneRole::Agent) => live_layout()
                 .as_ref()
@@ -838,11 +949,20 @@ impl TerminalControls {
         if request.action == Action::Click
             && let Some((workspace, stored)) = &state.workbench
             && Some(*workspace) == state.active_workspace_id
-            && let Some(index) = stored.document.widgets.iter().position(|widget| {
-                self.widgets.get(&(*workspace, widget.id.clone())) == Some(&request.target_node)
-            })
         {
-            return Some(HitTarget::CustomWidget(Some(index)));
+            for (index, widget) in stored.document.widgets.iter().enumerate() {
+                if widget.pinned
+                    && let Some(node) = self.widgets.get(&(*workspace, widget.id.clone()))
+                {
+                    if *node == request.target_node {
+                        let blocked = state.widget_footer_action_pending(index, None);
+                        return (!blocked).then_some(HitTarget::CustomWidget(Some(index)));
+                    }
+                    if NodeId(node.0 + 2) == request.target_node {
+                        return Some(HitTarget::WidgetDetails(index));
+                    }
+                }
+            }
         }
         if state
             .pane_id_for_role(daedalus_proto::PaneRole::Runner)
@@ -880,21 +1000,25 @@ fn agent_header_bounds(layout: &WorkspaceLayout) -> Option<Rect> {
     layout.pane(PaneRole::Agent)?.action_pill
 }
 
-fn widget_cell_node(rect: Rect, text: &str, kind: WidgetFooterCellKind) -> Node {
+pub(super) fn widget_cell_node(rect: Rect, text: &str, kind: WidgetFooterCellKind) -> Node {
     let mut node = match kind {
-        WidgetFooterCellKind::Text | WidgetFooterCellKind::Counter => {
+        WidgetFooterCellKind::Text
+        | WidgetFooterCellKind::Counter
+        | WidgetFooterCellKind::Progress { value: None, .. } => {
             let mut label = Node::new(Role::Label);
             label.set_value(text);
             label
         }
         WidgetFooterCellKind::Status(_) => named(Role::Status, text),
-        WidgetFooterCellKind::Progress { value, max } => {
+        WidgetFooterCellKind::Progress {
+            value: Some(value),
+            max,
+        } => {
             let mut progress = named(Role::ProgressIndicator, text);
-            if let Some(value) = value {
-                progress.set_numeric_value(value.min(max) as f64);
-                progress.set_min_numeric_value(0.);
-                progress.set_max_numeric_value(max as f64);
-            }
+            let max = max as f64;
+            progress.set_numeric_value(value.clamp(0., max));
+            progress.set_min_numeric_value(0.);
+            progress.set_max_numeric_value(max);
             progress
         }
         WidgetFooterCellKind::Button => {

@@ -135,7 +135,7 @@ impl DaedalusApp {
         Ok(Some(output))
     }
 
-    fn toml_dialog(&self, label: &str) -> rfd::FileDialog {
+    pub(super) fn toml_dialog(&self, label: &str) -> rfd::FileDialog {
         let mut dialog = rfd::FileDialog::new()
             .set_title(label)
             .add_filter(label, &["toml"]);

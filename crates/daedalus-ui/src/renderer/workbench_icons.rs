@@ -52,6 +52,8 @@ pub(super) enum WorkbenchIcon {
     Check,
     Save,
     Refresh,
+    Edit,
+    Pin,
 }
 
 pub(super) fn rasterize(request: RasterizeCustomGlyphRequest) -> Option<RasterizedCustomGlyph> {
@@ -98,6 +100,8 @@ pub(super) fn rasterize(request: RasterizeCustomGlyphRequest) -> Option<Rasteriz
         id if id == WorkbenchIcon::Check as u16 => mask!("check"),
         id if id == WorkbenchIcon::Save as u16 => mask!("save"),
         id if id == WorkbenchIcon::Refresh as u16 => mask!("refresh"),
+        id if id == WorkbenchIcon::Edit as u16 => mask!("edit"),
+        id if id == WorkbenchIcon::Pin as u16 => mask!("pin"),
         _ => return None,
     };
     Some(RasterizedCustomGlyph {

@@ -14,11 +14,13 @@ pub enum WorkspaceFormAction {
     Save { name: String, folder: PathBuf },
     CreateOnly { name: String, folder: PathBuf },
     Reopen(RecentProject),
+    RefreshRecent,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Control {
     Recent(usize),
+    RetryRecent,
     Name,
     #[default]
     Folder,
@@ -30,8 +32,6 @@ pub enum Control {
 const FIELDS: [Control; 2] = [Control::Folder, Control::Name];
 const ACTIONS: [Control; 3] = [Control::Cancel, Control::CreateOnly, Control::Save];
 
-/// The dialog shows this many recent projects; the rest stay available to `daedalus-ctl`.
-pub const MAX_RECENT_ROWS: usize = 5;
 static NEXT_RECENT_ROW: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn relative_time(then: u64, now: u64) -> String {
@@ -58,6 +58,14 @@ fn unix_now() -> u64 {
         .map_or(0, |elapsed| elapsed.as_secs())
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RecentStatus {
+    #[default]
+    Idle,
+    Loading,
+    Failed,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct WorkspaceForm {
     pub open: bool,
@@ -71,7 +79,9 @@ pub struct WorkspaceForm {
     cursor: usize,
     select_all: bool,
     recent: Vec<RecentProject>,
+    recent_status: RecentStatus,
     recent_row_ids: Vec<u64>,
+    recent_scroll: usize,
     /// Folders that are open as a workspace; they are never offered for reopening.
     open_roots: Vec<PathBuf>,
 }
@@ -103,7 +113,6 @@ impl WorkspaceForm {
         projects.retain(|project| {
             !self.open_roots.contains(&project.root_dir) && seen.insert(project.root_dir.clone())
         });
-        projects.truncate(MAX_RECENT_ROWS);
         let focused_root = match self.focus {
             Control::Recent(index) => self.recent.get(index).map(|project| &project.root_dir),
             _ => None,
@@ -127,14 +136,51 @@ impl WorkspaceForm {
             })
             .collect();
         self.recent = projects;
+        self.scroll_recent(0);
         if let Some(focus) = focus {
             self.set_focus(focus);
         }
     }
 
-    fn order(&self) -> Vec<Control> {
+    pub fn begin_recent_refresh(&mut self) -> bool {
+        if self.recent_status == RecentStatus::Loading {
+            return false;
+        }
+        if self.focus == Control::RetryRecent {
+            self.set_focus(Control::Folder);
+        }
+        self.recent_status = RecentStatus::Loading;
+        true
+    }
+
+    pub fn finish_recent_refresh(&mut self, session: u64, failed: bool) -> bool {
+        if self.session != session || self.recent_status != RecentStatus::Loading {
+            return false;
+        }
+        self.recent_status = if failed {
+            RecentStatus::Failed
+        } else {
+            RecentStatus::Idle
+        };
+        true
+    }
+
+    pub fn recent_message(&self) -> Option<&'static str> {
+        match self.recent_status {
+            RecentStatus::Idle => None,
+            RecentStatus::Loading => Some("Loading recent projects…"),
+            RecentStatus::Failed => Some("Could not load recent projects."),
+        }
+    }
+
+    pub fn recent_failed(&self) -> bool {
+        self.recent_status == RecentStatus::Failed
+    }
+
+    pub fn ordered_controls(&self) -> Vec<Control> {
         FIELDS
             .into_iter()
+            .chain(self.recent_failed().then_some(Control::RetryRecent))
             .chain((0..self.recent.len()).map(Control::Recent))
             .chain(ACTIONS)
             .collect()
@@ -220,6 +266,7 @@ impl WorkspaceForm {
         let available = match control {
             Control::Name => !self.name_is_fixed(),
             Control::Recent(i) => i < self.recent.len(),
+            Control::RetryRecent => self.recent_failed(),
             _ => true,
         };
         available && (!self.submitting || control == Control::Cancel)
@@ -230,6 +277,9 @@ impl WorkspaceForm {
             return;
         }
         self.focus = control;
+        if let Control::Recent(index) = control {
+            self.reveal_recent(index);
+        }
         self.cursor = self.value(self.focus).map_or(0, str::len);
         self.select_all = self.value(self.focus).is_some() && self.cursor > 0;
     }
@@ -281,6 +331,7 @@ impl WorkspaceForm {
             Control::Save => self.submit(false),
             Control::CreateOnly => self.submit(true),
             Control::Recent(i) => WorkspaceFormAction::Reopen(self.recent[i].clone()),
+            Control::RetryRecent => WorkspaceFormAction::RefreshRecent,
             _ => WorkspaceFormAction::None,
         }
     }
@@ -300,14 +351,17 @@ impl WorkspaceForm {
                 return WorkspaceFormAction::Cancel;
             }
             Key::Named(NamedKey::Enter)
-                if matches!(self.focus, Control::Recent(_) | Control::CreateOnly) =>
+                if matches!(
+                    self.focus,
+                    Control::Recent(_) | Control::CreateOnly | Control::RetryRecent
+                ) =>
             {
                 return self.activate(self.focus);
             }
             Key::Named(NamedKey::Enter) => return self.submit(false),
             Key::Named(NamedKey::Space) => match self.focus {
                 Control::Cancel => return WorkspaceFormAction::Cancel,
-                Control::Save | Control::CreateOnly | Control::Recent(_) => {
+                Control::Save | Control::CreateOnly | Control::Recent(_) | Control::RetryRecent => {
                     return self.activate(self.focus);
                 }
                 Control::Name | Control::Folder => self.insert_text(" "),
@@ -323,7 +377,7 @@ impl WorkspaceForm {
                 }
             }
             Key::Named(NamedKey::Tab) => {
-                let order = self.order();
+                let order = self.ordered_controls();
                 let i = order.iter().position(|c| *c == self.focus).unwrap_or(0);
                 let step = if mods.shift_key() { order.len() - 1 } else { 1 };
                 if let Some(control) = (1..=order.len())
@@ -348,6 +402,7 @@ impl WorkspaceForm {
             Control::Save => return "Review setup".into(),
             Control::CreateOnly => return "Create only".into(),
             Control::Recent(i) => return self.recent_label(i, columns, unix_now()),
+            Control::RetryRecent => return "Retry".into(),
         };
         if control == self.focus {
             crate::renderer::text::editable_label(label, text, self.cursor, columns)
@@ -583,6 +638,49 @@ mod tests {
     }
 
     #[test]
+    fn recent_projects_reveal_older_rows_without_moving_the_form_actions() {
+        let mut form = WorkspaceForm::default();
+        form.begin(Path::new("/home/dev"));
+        let projects: Vec<_> = (0..8)
+            .map(|i| project(&format!("Project {i}"), &format!("/projects/{i}"), 100 - i))
+            .collect();
+        form.set_recent(projects.clone());
+        assert_eq!(form.recent(), projects.as_slice());
+        let modal = form.modal_rect(800., 600., 1.);
+        let last = Control::Recent(7);
+        let rect = |form: &WorkspaceForm, control| {
+            form.controls(modal)
+                .into_iter()
+                .find_map(|(candidate, rect)| (candidate == control).then_some(rect))
+        };
+        let save = rect(&form, Control::Save).unwrap();
+        assert_eq!(
+            rect(&form, Control::Recent(0)).unwrap().height,
+            crate::layout::BUTTON_HEIGHT,
+        );
+        assert_eq!(
+            rect(&form, Control::Folder).unwrap().height,
+            crate::layout::FIELD_HEIGHT,
+        );
+        assert!(rect(&form, last).is_none());
+        form.set_focus(Control::Recent(0));
+        for _ in 0..7 {
+            form.key(&Key::Named(NamedKey::ArrowDown), ModifiersState::empty());
+        }
+        assert_eq!(form.focus, last);
+        assert!(rect(&form, Control::Recent(0)).is_none());
+        assert_eq!(rect(&form, Control::Save), Some(save));
+        let target = rect(&form, last).unwrap();
+        assert_eq!(
+            form.click(target.x + 1., target.y + 1., 800., 600., 1.),
+            WorkspaceFormAction::Reopen(projects[7].clone()),
+        );
+        form.set_recent(projects[..2].to_vec());
+        assert_eq!(form.focus, Control::Folder);
+        assert!(rect(&form, Control::Recent(0)).is_some());
+    }
+
+    #[test]
     fn open_folders_are_hidden_from_the_recent_list() {
         let mut form = WorkspaceForm::default();
         form.begin(Path::new("/home/dev"));
@@ -667,9 +765,9 @@ mod tests {
         assert_eq!(control, Control::Folder);
         for (got, want) in [
             (folder.x, 160.8),
-            (folder.y, 231.56),
+            (folder.y, 235.8),
             (folder.width, 478.4),
-            (folder.height, 42.48),
+            (folder.height, crate::layout::FIELD_HEIGHT),
         ] {
             assert!((got - want).abs() < 0.01, "{got} != {want}");
         }
@@ -680,7 +778,7 @@ mod tests {
         assert!(taller.height > modal.height);
         // Adding recent projects keeps the fields the same height.
         let name = form.controls(taller)[1].1;
-        assert!((name.height - 42.48).abs() < 0.01);
+        assert!((name.height - crate::layout::FIELD_HEIGHT).abs() < 0.01);
         // A small window shrinks the dialog instead of pushing it off screen.
         let small = form.modal_rect(320.0, 240.0, 1.0);
         assert!(small.y >= 0.0 && small.bottom() <= 240.0);
@@ -742,7 +840,9 @@ mod tests {
                     assert!(matches!(action, WorkspaceFormAction::CreateOnly { .. }))
                 }
                 Control::Cancel => assert_eq!(action, WorkspaceFormAction::Cancel),
-                Control::Recent(_) => unreachable!("no recent projects in this form"),
+                Control::Recent(_) | Control::RetryRecent => {
+                    unreachable!("no recent controls in this form")
+                }
             }
         }
     }

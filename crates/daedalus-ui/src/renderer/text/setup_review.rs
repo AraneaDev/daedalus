@@ -1,6 +1,10 @@
-use super::{AppState, ChromeLineSpec, Rect, TextRenderer, Theme, truncate_right_with_ellipsis};
+use super::{
+    AppState, ChromeLineSpec, Rect, TextRenderer, Theme, rect_to_bounds,
+    truncate_right_with_ellipsis,
+};
+use crate::layout::overlays::modal_choice_box;
 use crate::renderer::workbench_icons::WorkbenchIcon;
-use crate::setup_review::{Control, modal_rect, region, role_label};
+use crate::setup_review::{Control, modal_rect, role_label};
 use unicode_width::UnicodeWidthStr;
 
 impl TextRenderer {
@@ -14,17 +18,20 @@ impl TextRenderer {
         let review = &state.setup_review;
         let dpi = self.scale_factor;
         let modal = modal_rect(w, h, dpi);
-        let scale = dpi.min(modal.width / 400.).min(modal.height / 405.);
+        let layout = review.layout(modal, dpi);
+        let scale = layout.body_unit;
         let glyph = self.cell_w / (self.font_size_logical * dpi);
-        let title = region(modal, 0.035, 0.012, 0.93, 0.072);
-        let title_indent = 21. * scale;
-        self.modal_icon(
+        self.push_dialog_title(
+            "Review setup",
             WorkbenchIcon::Clipboard,
-            Rect::new(title.x + 6. * scale, title.y, 14. * scale, title.height),
-            14. * scale,
+            layout.header,
             theme.text_primary,
+            0.,
         );
-        let mut line = |text: &str, rect: Rect, size: f32, color, bold, centered| {
+        let mut line = |text: &str, rect: Rect, clip: Rect, size: f32, color, bold, centered| {
+            let Some(visible) = rect.intersection(clip) else {
+                return;
+            };
             let inset = 6. * scale;
             let max_w = (rect.width - 2. * inset).max(1.);
             let columns = (max_w / (glyph * size * scale)) as usize;
@@ -40,25 +47,11 @@ impl TextRenderer {
                 color,
                 bold,
             };
-            if centered {
-                self.push_modal_button(spec);
-            } else {
-                self.push_modal_line(spec);
+            if let Some(mut item) = self.build_chrome_item(spec, centered) {
+                item.clip_to(rect_to_bounds(visible));
+                self.modal_items.push(item);
             }
         };
-        line(
-            "Review setup",
-            Rect::new(
-                title.x + title_indent,
-                title.y,
-                title.width - title_indent,
-                title.height,
-            ),
-            super::MODAL_TITLE_FONT_SIZE_LOGICAL,
-            theme.text_primary,
-            false,
-            false,
-        );
         line(
             &format!(
                 "{} · {} · {}",
@@ -66,7 +59,8 @@ impl TextRenderer {
                 review.host(),
                 review.folder.display()
             ),
-            region(modal, 0.035, 0.084, 0.93, 0.052),
+            layout.context,
+            modal,
             super::CHROME_SUB_FONT_SIZE_LOGICAL,
             theme.text_muted,
             false,
@@ -75,9 +69,11 @@ impl TextRenderer {
         for i in 0..3 {
             let status = review.status(i);
             let y = 0.165 + i as f32 * 0.135;
+            let (role_width, status_end) = if i == 0 { (0.485, 0.73) } else { (0.60, 1.) };
             line(
                 role_label(i),
-                region(modal, 0.035, y, 0.39, 0.056),
+                layout.body_region(0., y, role_width, 0.056),
+                layout.body,
                 14.,
                 theme.text_primary,
                 false,
@@ -86,7 +82,8 @@ impl TextRenderer {
             let attention = matches!(status, "Missing" | "Needs check" | "Incomplete command");
             line(
                 status,
-                region(modal, 0.43, y, 0.29, 0.056),
+                layout.body_region(role_width, y, status_end - role_width, 0.056),
+                layout.body,
                 12.,
                 if attention {
                     theme.status_busy
@@ -98,12 +95,54 @@ impl TextRenderer {
             );
         }
         let mut actions = Vec::new();
-        for (control, rect) in review.controls(modal) {
+        let mut checks = Vec::new();
+        for &(control, rect) in &layout.controls {
+            let Some(visible) = layout.visible_control(control, rect) else {
+                continue;
+            };
             let active = review.focus == control;
-            if control == Control::Tool && !review.busy && !review.enabled(control) {
+            if let Control::Launch(index) = control {
+                let square = modal_choice_box(rect, scale);
+                let label = Rect::new(
+                    square.right(),
+                    rect.y,
+                    (rect.right() - square.right()).max(0.),
+                    rect.height,
+                );
+                let color = if review.enabled(control) {
+                    theme.text_primary
+                } else {
+                    theme.text_muted
+                };
                 line(
-                    &format!("Missing tool · {}", review.label(control)),
+                    "Start",
+                    label,
+                    visible,
+                    super::CHROME_FONT_SIZE_LOGICAL,
+                    color,
+                    false,
+                    false,
+                );
+                if review.starts_on_open(index)
+                    && square.y >= visible.y
+                    && square.bottom() <= visible.bottom()
+                    && square.right() <= visible.right()
+                {
+                    checks.push(square);
+                }
+                continue;
+            }
+            if control == Control::Tool && !review.busy && !review.enabled(control) {
+                let tool = review.label(control);
+                let text = if layout.compact {
+                    tool
+                } else {
+                    format!("Missing tool · {tool}")
+                };
+                line(
+                    &text,
                     rect,
+                    visible,
                     super::CHROME_FONT_SIZE_LOGICAL,
                     theme.text_primary,
                     true,
@@ -128,7 +167,12 @@ impl TextRenderer {
                     format!("{before}│{after}")
                 }
                 Control::Command(i) if review.command(i).is_empty() => "Add command…".into(),
-                _ => review.label(control),
+                Control::Agent if layout.compact => "Agent".into(),
+                Control::Install if layout.compact => "Install".into(),
+                Control::Guide if layout.compact => "Guide".into(),
+                _ => control
+                    .footer_caption(layout.compact)
+                    .map_or_else(|| review.label(control), str::to_owned),
             };
             let color = if !review.enabled(control) {
                 theme.text_muted
@@ -138,18 +182,31 @@ impl TextRenderer {
                 theme.text_primary
             };
             let icon = match control {
+                Control::Agent => Some(WorkbenchIcon::Refresh),
+                Control::Tool => Some(WorkbenchIcon::ChevronRight),
                 Control::Back => Some(WorkbenchIcon::ChevronLeft),
                 Control::Check => Some(WorkbenchIcon::Search),
-                Control::Open => Some(WorkbenchIcon::Launch),
+                Control::Open | Control::Install | Control::Guide | Control::Dependencies => {
+                    Some(WorkbenchIcon::Launch)
+                }
+                Control::Cancel => Some(WorkbenchIcon::Close),
                 _ => None,
             };
-            if let Some(icon) = icon {
-                actions.push((text, rect, icon, color));
+            if let Some(icon) = icon
+                && visible == rect
+            {
+                let unit = if control.in_body() {
+                    scale
+                } else {
+                    layout.unit
+                };
+                actions.push((text, rect, icon, color, unit));
                 continue;
             }
             line(
                 &text,
                 rect,
+                visible,
                 super::CHROME_FONT_SIZE_LOGICAL,
                 color,
                 false,
@@ -158,7 +215,8 @@ impl TextRenderer {
         }
         line(
             &review.detail(),
-            region(modal, 0.035, 0.687, 0.93, 0.057),
+            layout.body_region(0., 0.687, 1., 0.057),
+            layout.body,
             12.,
             theme.text_muted,
             false,
@@ -166,14 +224,18 @@ impl TextRenderer {
         );
         line(
             &review.feedback,
-            region(modal, 0.035, 0.806, 0.93, 0.067),
+            layout.feedback,
+            modal,
             12.,
             theme.status_busy,
             false,
             false,
         );
-        for (text, rect, icon, color) in actions {
-            self.modal_icon_button(&text, rect, icon, scale, color);
+        for rect in checks {
+            self.modal_icon(WorkbenchIcon::Check, rect, 12. * scale, theme.bg_pane);
+        }
+        for (text, rect, icon, color, unit) in actions {
+            self.modal_icon_button(&text, rect, icon, unit, color);
         }
     }
 }
@@ -184,6 +246,85 @@ mod tests {
     use crate::renderer::tests::make_state_with_agent_row;
     use crate::setup_review::SetupAction;
     use daedalus_proto::{PaneRole, SetupInspection};
+
+    #[test]
+    fn compact_setup_review_renders_short_labels_alongside_all_four_action_icons() {
+        let (device, queue) = wgpu::Device::noop(&Default::default());
+        let mut renderer = TextRenderer::new(
+            &device,
+            &queue,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            320,
+            420,
+            1.,
+            14.,
+            None,
+        );
+        let (mut state, layout) = make_state_with_agent_row();
+        state.setup_review.begin(
+            "Orbit".into(),
+            "/repo".into(),
+            SetupInspection {
+                host: "dev".into(),
+                platform: "linux".into(),
+                commands: vec![(PaneRole::Agent, vec!["codex".into()])],
+                available: vec!["codex".into()],
+                dependency_install: None,
+            },
+        );
+        renderer.prepare(
+            &device,
+            &queue,
+            &mut state,
+            &layout,
+            &Theme::dark(),
+            320.,
+            420.,
+        );
+        assert!(
+            renderer
+                .modal_items
+                .iter()
+                .any(|item| item.buffer.lines[0].text() == "Development server")
+        );
+        assert_eq!(
+            renderer
+                .modal_items
+                .iter()
+                .filter(|item| item.buffer.lines[0].text() == "Start")
+                .count(),
+            3
+        );
+        assert_eq!(
+            renderer
+                .modal_glyphs
+                .iter()
+                .filter(|glyph| glyph.id == WorkbenchIcon::Check as u16)
+                .count(),
+            1
+        );
+        for (caption, icon) in [
+            ("Agent", WorkbenchIcon::Refresh),
+            ("Back", WorkbenchIcon::ChevronLeft),
+            ("Cancel", WorkbenchIcon::Close),
+            ("Check", WorkbenchIcon::Search),
+            ("Open", WorkbenchIcon::Launch),
+        ] {
+            let text = renderer
+                .modal_items
+                .iter()
+                .find(|item| item.buffer.lines[0].text() == caption)
+                .unwrap();
+            assert!(
+                renderer.modal_glyphs.iter().any(|glyph| {
+                    glyph.id == icon as u16
+                        && glyph.top >= text.bounds.top as f32
+                        && glyph.top < text.bounds.bottom as f32
+                }),
+                "expected icon with {caption}"
+            );
+        }
+    }
 
     #[test]
     fn windows_review_displays_launch_arguments_and_routes_clicks_at_rendered_bounds() {

@@ -251,6 +251,9 @@ fn push_control(
     quads.push(QuadInstance::new(rect, edge).rounded(radius, stroke, 0.0));
 }
 
+const BOARD_ACTION_ICON_SIZE: f32 = 14.;
+const BOARD_ACTION_ICON_GAP: f32 = 7.;
+
 struct ApprovalStyle {
     rect: Rect,
     focused: bool,
@@ -271,26 +274,28 @@ fn approval_style(
     let action = item.action.as_ref()?;
     // Keep the label and focus underline compact inside the full input target.
     let hit = item.rect;
+    let icon_span = BOARD_ACTION_ICON_SIZE + BOARD_ACTION_ICON_GAP;
     let width = hit
         .width
-        .min((item.label.width() as f32 * 8. + 20.) * scale);
+        .min((item.label.width() as f32 * 8. + 20. + icon_span) * scale);
     let height = hit.height.min(23. * scale);
     Some(ApprovalStyle {
         rect: Rect::new(hit.x, hit.y + (hit.height - height) / 2., width, height),
         focused: state.agent_board.focused.as_ref() == Some(action),
-        hovered: state.agent_board.hovered_approval.as_ref() == Some(action),
+        hovered: state.agent_board.hovered_action.as_ref() == Some(action),
     })
 }
 
-fn push_inner_focus(quads: &mut Vec<QuadInstance>, rect: Rect, stroke: f32, color: Rgba) {
-    let inset = 2.0 * stroke;
-    let ring = Rect::new(
+fn push_focus_underline(quads: &mut Vec<QuadInstance>, rect: Rect, scale: f32, color: Rgba) {
+    let inset = (8. * scale).min(rect.width * 0.25);
+    let thickness = scale.max(1.).min(rect.height);
+    quads.push(QuadInstance::from_xywh(
         rect.x + inset,
-        rect.y + inset,
-        (rect.width - 2.0 * inset).max(0.0),
-        (rect.height - 2.0 * inset).max(0.0),
-    );
-    quads.push(QuadInstance::new(ring, color).rounded(4.0 * stroke, stroke, 0.0));
+        rect.bottom() - thickness,
+        rect.width - 2. * inset,
+        thickness,
+        color,
+    ));
 }
 
 fn chrome_tooltip(
@@ -301,7 +306,26 @@ fn chrome_tooltip(
     if state.has_input_overlay() {
         return None;
     }
-    let (label, button, header) = if let Some(tool) = state.hovered_terminal_tool {
+    use crate::agent_board::Action as BoardAction;
+    let refresh = [
+        (BoardAction::CheckBoard, "Refresh board", false),
+        (
+            BoardAction::Request(daedalus_proto::agent_bus::Request::List),
+            "Refresh participants",
+            true,
+        ),
+        (
+            BoardAction::RefreshActivity,
+            crate::agent_board::ACTIVITY_REFRESH_LABEL,
+            true,
+        ),
+    ]
+    .into_iter()
+    .find(|(action, _, _)| {
+        state.agent_board.hovered_action.as_ref() == Some(action)
+            || state.agent_board.focused.as_ref() == Some(action)
+    });
+    let (label, button, header, inline) = if let Some(tool) = state.hovered_terminal_tool {
         let (_, button) = layout
             .terminal_tools
             .iter()
@@ -310,6 +334,7 @@ fn chrome_tooltip(
             tool.label(),
             *button,
             layout.pane(state.focused_role)?.header,
+            false,
         )
     } else if state.hovered_sidebar_sharing {
         let (_, button) = layout.sidebar_sharing?;
@@ -318,6 +343,20 @@ fn chrome_tooltip(
             "Sharing",
             button,
             Rect::new(sidebar.x, button.y, sidebar.width, button.height),
+            false,
+        )
+    } else if let Some((action, label, inline)) = refresh {
+        let board = layout.agent_board.as_ref()?;
+        let button = board
+            .items
+            .iter()
+            .find(|item| item.action.as_ref() == Some(&action) && item.refresh_icon_only(scale))?
+            .visible_rect();
+        (
+            label,
+            button,
+            Rect::new(board.bounds.x, button.y, board.bounds.width, button.height),
+            inline,
         )
     } else {
         let control = state.hovered_workspace_control?;
@@ -326,11 +365,23 @@ fn chrome_tooltip(
         if control == crate::layout::WorkspaceControl::AgentBoard && toolbar.board_labeled {
             return None;
         }
-        (control.label(state), toolbar.rect(control), header)
+        (control.label(state), toolbar.rect(control), header, false)
     };
     let preferred_width = (label.len() as f32 * 7. + 20.) * scale;
     let width = preferred_width.min(header.width);
     let height = if width < preferred_width { 44. } else { 25. } * scale;
+    let after_button = button.right() + 4. * scale;
+    if inline && after_button + width <= header.right() {
+        return Some((
+            label,
+            Rect::new(
+                after_button,
+                button.y + (button.height - height) / 2.,
+                width,
+                height,
+            ),
+        ));
+    }
     let left = (button.x + (button.width - width) / 2.).clamp(header.x, header.right() - width);
     Some((
         label,
@@ -632,7 +683,11 @@ impl GpuRenderer {
                 layout.sidebar_content.as_ref(),
             )
         });
-        let (mut quads, mut base_quad_count) = collect_prepared_quads(
+        let frame_quads::PreparedQuads {
+            mut quads,
+            mut base_quad_count,
+            clips,
+        } = collect_prepared_quads(
             state,
             layout,
             &self.theme,
@@ -706,9 +761,27 @@ impl GpuRenderer {
                 multiview_mask: None,
             });
 
-            // Pass 1: base colored quads (sidebar, panes, merged cell backgrounds, selection, cursor, borders)
+            let mut first = 0;
+            for (range, clip) in clips {
+                self.quad_pipeline
+                    .render_range(&mut render_pass, first..range.start);
+                if let Some(bounds) = clip.intersection(Rect::new(0., 0., screen_w, screen_h)) {
+                    let x = bounds.x.floor() as u32;
+                    let y = bounds.y.floor() as u32;
+                    render_pass.set_scissor_rect(
+                        x,
+                        y,
+                        bounds.right().ceil() as u32 - x,
+                        bounds.bottom().ceil() as u32 - y,
+                    );
+                    self.quad_pipeline
+                        .render_range(&mut render_pass, range.clone());
+                    render_pass.set_scissor_rect(0, 0, self.config.width, self.config.height);
+                }
+                first = range.end;
+            }
             self.quad_pipeline
-                .render_range(&mut render_pass, 0..base_quad_count);
+                .render_range(&mut render_pass, first..base_quad_count);
 
             // Pass 2: base text (terminal rows + UI chrome)
             self.text_renderer.render_base(&mut render_pass);
@@ -1073,6 +1146,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn picker_header_divider_separates_the_heading_from_the_shortcut_hint() {
+        let (mut state, layout) = make_state_with_agent_row();
+        let theme = Theme::dark();
+        let (width, height) = (1000., 700.);
+        state.picker.toggle();
+        let picker = crate::layout::overlays::choice_picker_layout(
+            width,
+            height,
+            1.,
+            crate::state::AgentPreset::ALL.len(),
+            0,
+            false,
+        );
+        let (quads, overlay_start) =
+            collect_quads(&state, &layout, &theme, width, height, 1., (8., 19.));
+        assert!(quads[overlay_start as usize..].iter().any(|quad| {
+            quad.rect
+                == [
+                    picker.modal.x + 1.,
+                    picker.title().bottom(),
+                    picker.modal.width - 2.,
+                    1.,
+                ]
+                && quad.color == theme.border_unfocused.to_array()
+        }));
+    }
+
+    #[test]
     fn collect_quads_renders_worktree_modal_overlay_and_flat_sidebar_statuses() {
         use daedalus_proto::{ExternalStatus, PortMapping, PortSource};
 
@@ -1195,6 +1296,10 @@ pub(crate) mod tests {
                 })
         );
 
+        let overlay = &quads_with_modal[base_count_modal as usize..];
+        assert_control_frame(overlay, input, theme.border_unfocused);
+        assert!(has_focus_underline(overlay, input, &theme));
+
         // Verify port & docker formatting helpers
         let ws = state.active_workspace().unwrap();
         let cards = SidebarCards::new(&state, sidebar, 1., &theme, None);
@@ -1288,6 +1393,12 @@ pub(crate) mod tests {
                 && (q.rect[0] - bar.x).abs() < 1e-3
                 && (q.rect[1] - bar.y).abs() < 1e-3
         }));
+        let query = crate::layout::overlays::search_query_rect(bar);
+        assert!(has_focus_underline(
+            &quads[base_count as usize..],
+            query,
+            &theme
+        ));
     }
 
     #[test]
@@ -1557,23 +1668,142 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn terminal_close_focus_has_one_neutral_button_edge() {
+    fn settings_rail_uses_an_underline_for_keyboard_focus() {
+        use crate::settings::{Control, SettingsAction};
+        use winit::keyboard::{Key, ModifiersState, NamedKey};
+
+        let (mut state, layout) = make_state_with_agent_row();
+        let theme = Theme::dark();
+        let (width, height) = (1200., 800.);
+        state.settings.begin(vec![]);
+        let modal = state.settings.modal_rect(width, height, 1.);
+        assert!(state.settings.layout(modal, 1.).rail.is_some());
+        let (_, diagnostics) = state
+            .settings
+            .controls(modal)
+            .find(|(control, _)| *control == Control::DiagnosticsPage)
+            .unwrap();
+        let (x, y) = (diagnostics.x + 5., diagnostics.y + 5.);
+        let border_is_visible = |state: &AppState| {
+            let (quads, base) = collect_quads(state, &layout, &theme, width, height, 1., (8., 19.));
+            quads[base as usize..].iter().any(|quad| {
+                quad.rect
+                    == [
+                        diagnostics.x,
+                        diagnostics.y,
+                        diagnostics.width,
+                        diagnostics.height,
+                    ]
+                    && quad.color == theme.text_muted.to_array()
+                    && quad.style[1] > 0.
+            })
+        };
+        let underline_is_visible = |state: &AppState| {
+            let (quads, base) = collect_quads(state, &layout, &theme, width, height, 1., (8., 19.));
+            quads[base as usize..].iter().any(|quad| {
+                quad.rect == [diagnostics.x + 10., diagnostics.bottom() - 4., 12., 1.]
+                    && quad.color == theme.text_muted.to_array()
+            })
+        };
+        assert!(matches!(
+            state.settings.click(x, y, width, height, 1.),
+            SettingsAction::RefreshDiagnostics
+        ));
+        assert!(state.settings.page_selected(Control::DiagnosticsPage));
+        assert!(!border_is_visible(&state));
+        assert!(!underline_is_visible(&state));
+        state
+            .settings
+            .key(&Key::Named(NamedKey::Tab), ModifiersState::empty());
+        state
+            .settings
+            .key(&Key::Named(NamedKey::Tab), ModifiersState::SHIFT);
+        assert_eq!(state.settings.focus, Control::DiagnosticsPage);
+        assert!(!border_is_visible(&state));
+        assert!(underline_is_visible(&state));
+        state.settings.click(x, y, width, height, 1.);
+        assert!(!underline_is_visible(&state));
+    }
+
+    #[test]
+    fn agent_board_focus_keeps_the_button_border_and_adds_an_underline() {
+        use crate::agent_board::Action;
+
+        let (mut state, mut layout) = make_state_with_agent_row();
+        let theme = Theme::dark();
+        let (width, height) = (1200., 800.);
+        state.agent_board.workspace = state.active_workspace_id;
+        state.agent_board.supported = true;
+        state.agent_board.snapshot = Some(Default::default());
+        state.agent_board.focused = Some(Action::CheckBoard);
+        let board = crate::agent_board::layout(&state, Rect::new(0., 0., width, height), 1.);
+        let refresh = board
+            .items
+            .iter()
+            .find(|item| item.action == Some(Action::CheckBoard))
+            .unwrap()
+            .rect;
+        layout.agent_board = Some(board);
+        let (quads, _) = collect_quads(&state, &layout, &theme, width, height, 1., (8., 19.));
+        let edges: Vec<_> = quads
+            .iter()
+            .filter(|quad| {
+                quad.rect == [refresh.x, refresh.y, refresh.width, refresh.height]
+                    && quad.style[1] > 0.
+            })
+            .map(|quad| quad.color)
+            .collect();
+        assert_eq!(edges, [theme.border_unfocused.to_array()]);
+        assert!(quads.iter().any(|quad| {
+            quad.rect
+                == [
+                    refresh.x + 8.,
+                    refresh.bottom() - 1.,
+                    refresh.width - 16.,
+                    1.,
+                ]
+                && quad.color == theme.text_muted.to_array()
+        }));
+    }
+
+    #[test]
+    fn terminal_close_focus_keeps_button_edges_and_moves_the_underline() {
         let (mut state, layout) = make_state_with_agent_row();
         state
             .terminal_close_modal
             .open(state.focused_pane_id().unwrap());
         let theme = Theme::dark();
-        let (_, [cancel, _]) = crate::layout::overlays::confirmation_rects(1200., 800., 1.);
-        let (quads, base) = collect_quads(&state, &layout, &theme, 1200., 800., 1., (8., 19.));
-        let focused: Vec<_> = quads[base as usize..]
+        let (_, buttons) = crate::layout::overlays::confirmation_rects(1200., 800., 1.);
+        for confirm in [false, true] {
+            state.terminal_close_modal.confirm_focused = confirm;
+            let (quads, base) = collect_quads(&state, &layout, &theme, 1200., 800., 1., (8., 19.));
+            for (index, rect) in buttons.into_iter().enumerate() {
+                assert_control_frame(&quads[base as usize..], rect, theme.border_unfocused);
+                assert_eq!(
+                    has_focus_underline(&quads[base as usize..], rect, &theme),
+                    index == usize::from(confirm)
+                );
+            }
+        }
+    }
+
+    fn assert_control_frame(quads: &[QuadInstance], rect: Rect, color: Rgba) {
+        let edges: Vec<_> = quads
             .iter()
-            .filter(|quad| quad.color == theme.text_muted.to_array() && quad.style[1] > 0.)
+            .filter(|quad| {
+                quad.rect == [rect.x, rect.y, rect.width, rect.height] && quad.style[1] > 0.
+            })
+            .map(|quad| quad.color)
             .collect();
-        assert_eq!(focused.len(), 1);
-        assert_eq!(
-            focused[0].rect,
-            [cancel.x, cancel.y, cancel.width, cancel.height]
-        );
+        assert_eq!(edges, [color.to_array()], "control frame at {rect:?}");
+    }
+
+    fn has_focus_underline(quads: &[QuadInstance], rect: Rect, theme: &Theme) -> bool {
+        quads.iter().any(|quad| {
+            quad.rect == [rect.x + 8., rect.bottom() - 1., rect.width - 16., 1.]
+                && quad.style[1] == 0.
+                && quad.color == theme.text_muted.to_array()
+        })
     }
 
     #[test]
@@ -1614,24 +1844,17 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn setup_forms_outline_the_control_with_keyboard_focus() {
+    fn setup_forms_keep_control_frames_and_underline_keyboard_focus() {
         let (mut state, layout) = make_state_with_agent_row();
         let (w, h) = (1200., 800.);
         let theme = Theme::dark();
-        let assert_focus = |state: &AppState, controls: Vec<(bool, Rect, Rgba)>, inset: f32| {
+        let assert_focus = |state: &AppState, controls: Vec<(bool, Rect, Rgba)>| {
             let (quads, base) = collect_quads(state, &layout, &theme, w, h, 1., (8., 19.));
             assert!(controls.iter().any(|(focused, ..)| *focused));
             for (focused, rect, idle) in controls {
-                let expected = if focused { theme.text_muted } else { idle };
-                let outline = [
-                    rect.x + inset,
-                    rect.y + inset,
-                    rect.width - 2. * inset,
-                    rect.height - 2. * inset,
-                ];
-                assert!(quads[base as usize..].iter().any(|q| q.rect == outline
-                    && q.style[1] == 1.0
-                    && q.color == expected.to_array()));
+                let overlay = &quads[base as usize..];
+                assert_control_frame(overlay, rect, idle);
+                assert_eq!(has_focus_underline(overlay, rect, &theme), focused);
             }
         };
         state.workspace_form.begin(std::path::Path::new("/repo"));
@@ -1644,7 +1867,6 @@ pub(crate) mod tests {
                 .into_iter()
                 .map(|(c, r)| (c == state.workspace_form.focus, r, theme.border_unfocused))
                 .collect(),
-            2.,
         );
         state.workspace_form.open = false;
         state.setup_review.begin(
@@ -1661,26 +1883,48 @@ pub(crate) mod tests {
         state
             .setup_review
             .set_focus(crate::setup_review::Control::Command(1));
+        use crate::layout::overlays::modal_choice_box;
+        use crate::setup_review::Control as ReviewControl;
+        let review = &state.setup_review;
+        let form = review.layout(crate::setup_review::modal_rect(w, h, 1.), 1.);
         assert_focus(
             &state,
-            state
-                .setup_review
-                .controls(crate::setup_review::modal_rect(w, h, 1.))
-                .into_iter()
-                .filter(|(c, _)| {
-                    *c != crate::setup_review::Control::Tool || state.setup_review.enabled(*c)
+            form.controls
+                .iter()
+                .copied()
+                .filter(|(control, _)| {
+                    !matches!(control, ReviewControl::Launch(_))
+                        && (*control != ReviewControl::Tool || review.enabled(*control))
                 })
-                .map(|(c, r)| (c == state.setup_review.focus, r, theme.border_unfocused))
+                .map(|(control, rect)| (control == review.focus, rect, theme.border_unfocused))
                 .collect(),
-            0.,
         );
-        let (_, open) = state
-            .setup_review
-            .controls(crate::setup_review::modal_rect(w, h, 1.))
-            .into_iter()
-            .find(|(control, _)| *control == crate::setup_review::Control::Open)
+        let (_, open) = form
+            .controls
+            .iter()
+            .copied()
+            .find(|(control, _)| *control == ReviewControl::Open)
             .unwrap();
         let (quads, base) = collect_quads(&state, &layout, &theme, w, h, 1., (8., 19.));
+        let overlay = &quads[base as usize..];
+        for &(control, rect) in &form.controls {
+            let ReviewControl::Launch(index) = control else {
+                continue;
+            };
+            let edge = if !review.starts_on_open(index) {
+                theme.border_unfocused
+            } else if review.enabled(control) {
+                theme.border_focused
+            } else {
+                theme.text_muted
+            };
+            assert_control_frame(overlay, modal_choice_box(rect, form.body_unit), edge);
+            assert!(
+                !overlay
+                    .iter()
+                    .any(|quad| quad.rect == [rect.x, rect.y, rect.width, rect.height])
+            );
+        }
         assert!(
             quads[base as usize..]
                 .iter()
@@ -1713,7 +1957,6 @@ pub(crate) mod tests {
                     (c == state.settings.focus, r, idle)
                 })
                 .collect(),
-            0.,
         );
         let (_, launch) = state
             .settings
@@ -1721,38 +1964,27 @@ pub(crate) mod tests {
             .find(|(control, _)| *control == LaunchAfterSaving)
             .unwrap();
         let square = crate::layout::overlays::modal_choice_box(launch, 1.);
-        assert_focus(
-            &state,
-            vec![
-                (
-                    true,
-                    state
-                        .settings
-                        .controls(settings_rect)
-                        .find(|(control, _)| *control == state.settings.focus)
-                        .unwrap()
-                        .1,
-                    theme.border_unfocused,
-                ),
-                (false, square, theme.border_unfocused),
-            ],
-            0.,
-        );
-        state.settings.activate(LaunchAfterSaving);
-        let ring = Rect::new(
-            square.x - 2.,
-            square.y - 2.,
-            square.width + 4.,
-            square.height + 4.,
-        );
-        assert_focus(
-            &state,
-            vec![
-                (true, ring, theme.border_unfocused),
-                (false, square, theme.border_focused),
-            ],
-            0.,
-        );
+        for checked in [false, true] {
+            if checked {
+                state.settings.activate(LaunchAfterSaving);
+            }
+            let (quads, base) = collect_quads(&state, &layout, &theme, w, h, 1., (8., 19.));
+            let overlay = &quads[base as usize..];
+            let edge = if checked {
+                theme.border_focused
+            } else {
+                theme.border_unfocused
+            };
+            assert_control_frame(overlay, square, edge);
+            assert_eq!(has_focus_underline(overlay, launch, &theme), checked);
+            let ring = [
+                square.x - 2.,
+                square.y - 2.,
+                square.width + 4.,
+                square.height + 4.,
+            ];
+            assert!(!overlay.iter().any(|q| q.rect == ring && q.style[1] > 0.));
+        }
         let (_, close) = state
             .settings
             .controls(settings_rect)
@@ -1763,16 +1995,25 @@ pub(crate) mod tests {
                 state.settings.set_focus(CloseSettings);
             }
             let (quads, base) = collect_quads(&state, &layout, &theme, w, h, 1., (8., 19.));
-            let outlines = quads[base as usize..]
-                .iter()
-                .filter(|q| {
-                    q.rect == [close.x, close.y, close.width, close.height] && q.style[1] > 0.
-                })
-                .collect::<Vec<_>>();
-            assert_eq!(outlines.len(), usize::from(focused));
-            if let Some(outline) = outlines.first() {
-                assert_eq!(outline.color, theme.text_muted.to_array());
-            }
+            let quads = &quads[base as usize..];
+            assert!(
+                !quads
+                    .iter()
+                    .any(|quad| { quad.rect == [close.x, close.y, close.width, close.height] })
+            );
+            let scale = state.settings.layout(settings_rect, 1.).unit;
+            let underline = [
+                close.x + (close.width - 10. * scale) * 0.5,
+                close.y + close.height * 0.5 + 9. * scale,
+                10. * scale,
+                scale,
+            ];
+            assert_eq!(
+                quads.iter().any(|quad| {
+                    quad.rect == underline && quad.color == theme.text_primary.to_array()
+                }),
+                focused
+            );
         }
     }
 }

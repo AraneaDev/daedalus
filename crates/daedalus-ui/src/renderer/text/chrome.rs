@@ -211,9 +211,10 @@ impl TextRenderer {
             if let Some(footer) = pane_rect.terminal_footer
                 && let Some(pane) = state.pane_for_role(pane_rect.role)
             {
-                let mut label = match pane.grid_dimensions() {
-                    Some((cols, rows)) => format!("{cols} × {rows}"),
-                    None => "Loading terminal…".into(),
+                let mut label = if pane.grid_dimensions().is_some() {
+                    format!("{} × {}", pane_rect.cols, pane_rect.rows)
+                } else {
+                    "Loading terminal…".into()
                 };
                 if let Some(details) =
                     super::pane_header::split_pane_details(state, layout, pane_rect, pane)
@@ -420,8 +421,8 @@ impl TextRenderer {
             let list = &cards.list;
             if let Some((up, down)) = arrows {
                 for (rect, label, enabled) in [
-                    (up, "▲", list.visible.start > 0),
-                    (down, "▼", list.visible.end < list.rows.len()),
+                    (up, "▲", list.scroll_offset > 0.),
+                    (down, "▼", list.scroll_offset < list.max_scroll),
                 ] {
                     self.push_chrome_line(ChromeLineSpec {
                         text: label,
@@ -440,6 +441,8 @@ impl TextRenderer {
                     });
                 }
             }
+            let first_text = self.chrome_items.len();
+            let first_glyph = self.toolbar_glyphs.len();
             for (row, rect) in list.rows[list.visible.clone()].iter().zip(&list.rects) {
                 use crate::sidebar_content::SidebarRow;
                 let status_label;
@@ -468,8 +471,10 @@ impl TextRenderer {
                     }
                     SidebarRow::Recap(entry) => {
                         self.recap_drawn = true;
-                        if entry.pane.is_some() {
-                            self.recap_targets.push((*rect, entry.clone()));
+                        if entry.pane.is_some()
+                            && let Some(bounds) = rect.intersection(list.viewport)
+                        {
+                            self.recap_targets.push((bounds, entry.clone()));
                         }
                         (
                             &entry.label,
@@ -514,6 +519,13 @@ impl TextRenderer {
             }
             for (idx, card) in cards.indices.iter().copied().zip(&cards.cards) {
                 self.build_sidebar_workspace_text(&state.workspaces[idx], card, state, theme);
+            }
+
+            let clip = super::rect_to_bounds(list.viewport);
+            self.toolbar_glyph_clips
+                .push((first_glyph..self.toolbar_glyphs.len(), clip));
+            for item in &mut self.chrome_items[first_text..] {
+                item.clip_to(clip);
             }
 
             let new_btn = cards.list.new_workspace;
@@ -884,6 +896,17 @@ impl TextRenderer {
                 {
                     self.chrome_items.push(item);
                 }
+            } else if badge.kind == BadgeKind::FailedRun {
+                self.sidebar_glyph(
+                    WorkbenchIcon::ChevronRight,
+                    badge.rect,
+                    badge.rect.x + 3. * s,
+                    badge.color,
+                );
+                let mut spec = sidebar_badge_line(badge, s);
+                spec.left = badge.rect.x + 20. * s;
+                spec.max_w = (badge.rect.right() - spec.left - 3. * s).max(0.);
+                self.push_chrome_line(spec);
             } else {
                 self.push_chrome_button(sidebar_badge_line(badge, s));
             }
@@ -1473,7 +1496,7 @@ mod tests {
         standalone.project.repository = None;
         let workspaces = [main, other, linked, standalone];
         let sidebar = Rect::new(0., 0., 240., 1200.);
-        let scene = Arc::new(SidebarContent::for_workspaces(&workspaces, sidebar, 0, 1.));
+        let scene = Arc::new(SidebarContent::for_workspaces(&workspaces, sidebar, 0., 1.));
         let indices: Vec<_> = scene
             .rows
             .iter()
@@ -1528,7 +1551,7 @@ mod tests {
             height: 160.,
             ..sidebar
         };
-        let last = SidebarContent::for_workspaces(&workspaces, short, usize::MAX, 1.);
+        let last = SidebarContent::for_workspaces(&workspaces, short, f32::MAX, 1.);
         assert_eq!(last.visible.end, last.rows.len());
         assert!(last.arrows.is_some());
     }
@@ -1558,7 +1581,7 @@ mod tests {
             let card = &cards.cards[0];
             let badge = &card.badges[0];
             assert_eq!(badge.kind, BadgeKind::FailedRun);
-            assert_eq!(badge.label, "Failed →");
+            assert_eq!(badge.label, "Failed");
             assert_eq!(badge.color, theme.status_err);
             assert!(!badge.bold);
             assert_eq!(sidebar_badge_line(badge, scale).font_size_logical, 11.);

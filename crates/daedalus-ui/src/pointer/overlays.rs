@@ -2,13 +2,15 @@ use super::{DaedalusApp, ViewportMetrics};
 use daedalus_ui::input::{TerminalCloseAction, UiAction};
 use daedalus_ui::layout::Rect;
 use daedalus_ui::layout::overlays::{
-    action_palette_layout, close_modal_cancel_rect, close_modal_compose_rect,
-    close_modal_confirm_rect, close_modal_force_rect, close_modal_worktree_rect,
-    close_workspace_modal_rect, picker_item_rect, preset_picker_layout, search_controls,
-    worktree_button_rects, worktree_modal_rect,
+    ChoicePickerLayout, WorktreeListLayout, choice_picker_layout, close_modal_cancel_rect,
+    close_modal_compose_rect, close_modal_confirm_rect, close_modal_force_rect,
+    close_modal_worktree_rect, close_workspace_modal_rect, search_controls, search_submit_rect,
+    worktree_branch_intents, worktree_button_rects, worktree_input_rect,
 };
 use daedalus_ui::settings::SettingsAction;
-use daedalus_ui::state::{ActiveOverlay, AgentPreset, AppState};
+use daedalus_ui::state::{
+    ActiveOverlay, AgentPreset, AppState, ConnectionState, WorktreeModalState,
+};
 use daedalus_ui::workspace_form::WorkspaceFormAction;
 
 enum OverlayClick {
@@ -29,12 +31,12 @@ fn handle_overlay_click(
     height: f32,
     scale: f32,
 ) -> Option<OverlayClick> {
-    let clicked_item = |modal: Rect, visible: std::ops::Range<usize>| {
-        visible.enumerate().find_map(|(row, index)| {
-            picker_item_rect(modal, row, scale)
-                .contains(x, y)
-                .then_some(index)
-        })
+    let clicked_item = |layout: &ChoicePickerLayout| {
+        layout
+            .visible
+            .clone()
+            .enumerate()
+            .find_map(|(row, index)| layout.row(row).contains(x, y).then_some(index))
     };
     let overlay = state.active_overlay();
     let effect = if overlay == Some(ActiveOverlay::LocalAction) {
@@ -50,11 +52,17 @@ fn handle_overlay_click(
     } else if overlay == Some(ActiveOverlay::FailureRecipients)
         && let Some(choices) = &mut state.failure_recipients
     {
-        let (modal, visible) =
-            action_palette_layout(width, height, scale, choices.agents.len(), choices.selected);
-        if !modal.contains(x, y) {
+        let layout = choice_picker_layout(
+            width,
+            height,
+            scale,
+            choices.agents.len(),
+            choices.selected,
+            false,
+        );
+        if !layout.modal.contains(x, y) {
             OverlayClick::Action(UiAction::FailureRecipientCancel)
-        } else if let Some(index) = clicked_item(modal, visible) {
+        } else if let Some(index) = clicked_item(&layout) {
             choices.selected = index;
             OverlayClick::Action(UiAction::FailureRecipientConfirm)
         } else {
@@ -65,62 +73,83 @@ fn handle_overlay_click(
     } else if overlay == Some(ActiveOverlay::WorkspaceForm) {
         OverlayClick::WorkspaceForm(state.workspace_form.click(x, y, width, height, scale))
     } else if overlay == Some(ActiveOverlay::Settings) {
-        OverlayClick::Settings(state.settings.click(x, y, width, height, scale))
+        let pending = state.widget_actions_pending();
+        OverlayClick::Settings(
+            state
+                .settings
+                .click_with_widget_pending(x, y, width, height, scale, pending),
+        )
     } else if overlay == Some(ActiveOverlay::ActionPalette) {
-        let (modal, visible) = action_palette_layout(
+        let layout = choice_picker_layout(
             width,
             height,
             scale,
             state.palette_len(),
             state.action_palette.selected_index,
+            state.action_palette.global,
         );
-        if !modal.contains(x, y) {
+        if layout.close().contains(x, y) {
+            OverlayClick::Action(UiAction::ActionPaletteCancel)
+        } else if !layout.modal.contains(x, y) {
             state.action_palette.close();
             OverlayClick::Redraw
-        } else if state.action_palette.global
-            && daedalus_ui::layout::overlays::command_palette_query_rect(modal, scale)
-                .contains(x, y)
-        {
+        } else if state.action_palette.global && layout.query().contains(x, y) {
             OverlayClick::Action(UiAction::CommandPaletteFocusQuery)
-        } else if let Some(index) = clicked_item(modal, visible) {
+        } else if let Some(index) = clicked_item(&layout) {
             state.action_palette.selected_index = index;
             OverlayClick::ConfirmAction
         } else {
             OverlayClick::Consumed
         }
     } else if overlay == Some(ActiveOverlay::AgentPicker) {
-        let (modal, visible) =
-            preset_picker_layout(width, height, scale, state.picker.selected_index);
-        if !modal.contains(x, y) {
+        let layout = choice_picker_layout(
+            width,
+            height,
+            scale,
+            AgentPreset::ALL.len(),
+            state.picker.selected_index,
+            false,
+        );
+        if layout.close().contains(x, y) {
+            OverlayClick::Action(UiAction::PickerCancel)
+        } else if !layout.modal.contains(x, y) {
             state.picker.close();
             OverlayClick::Redraw
-        } else if let Some(index) = clicked_item(modal, visible) {
+        } else if let Some(index) = clicked_item(&layout) {
             state.picker.selected_index = index;
             OverlayClick::ApplyPreset(AgentPreset::ALL[index])
         } else {
             OverlayClick::Consumed
         }
     } else if overlay == Some(ActiveOverlay::Worktree) {
-        let modal = worktree_modal_rect(width, height, scale);
-        if state.worktree_discovery_supported
-            && state.connection == daedalus_ui::state::ConnectionState::Connected
+        let worktree = &state.worktree_modal;
+        let count = worktree.worktrees.len();
+        let (modal, list) =
+            WorktreeListLayout::for_view(width, height, scale, count, worktree.checkout_scroll);
+        if worktree_input_rect(modal, scale).contains(x, y) {
+            return Some(OverlayClick::Action(UiAction::WorktreeFocusBranch(Some(
+                false,
+            ))));
+        }
+        for (intent, rect) in WorktreeModalState::BRANCH_INTENTS
+            .into_iter()
+            .zip(worktree_branch_intents(modal, scale))
         {
-            let [previous, item, next] =
-                daedalus_ui::layout::overlays::worktree_discovery_rects(modal, scale);
-            let worktree = &state.worktree_modal;
-            let action = if item.contains(x, y) && worktree.selected_worktree().is_some() {
-                Some(UiAction::WorktreeOpenExisting)
-            } else if item.contains(x, y) && worktree.discovery_error.is_some() {
-                Some(UiAction::WorktreeRefresh)
-            } else if worktree.worktrees.len() > 1 && previous.contains(x, y) {
-                Some(UiAction::WorktreeCycle(-1))
-            } else if worktree.worktrees.len() > 1 && next.contains(x, y) {
-                Some(UiAction::WorktreeCycle(1))
-            } else {
-                None
-            };
-            if let Some(action) = action {
-                return Some(OverlayClick::Action(action));
+            if rect.contains(x, y) {
+                return Some(OverlayClick::Action(UiAction::WorktreeSelectBranch(intent)));
+            }
+        }
+        if state.worktree_discovery_supported && state.connection == ConnectionState::Connected {
+            if let Some(index) = list
+                .visible
+                .clone()
+                .find(|index| list.row(*index).contains(x, y))
+            {
+                let path = worktree.worktrees[index].path.clone();
+                return Some(OverlayClick::Action(UiAction::WorktreeOpenCheckout(path)));
+            }
+            if worktree.discovery_error.is_some() && list.row(0).contains(x, y) {
+                return Some(OverlayClick::Action(UiAction::WorktreeRefresh));
             }
         }
         OverlayClick::Action(worktree_modal_click(
@@ -152,6 +181,9 @@ fn handle_overlay_click(
 pub(super) fn search_click(bar: Rect, x: f32, y: f32) -> Option<UiAction> {
     if !bar.contains(x, y) {
         return None;
+    }
+    if search_submit_rect(bar).contains(x, y) {
+        return Some(UiAction::SearchSubmit);
     }
     let actions = [
         UiAction::SearchPrev,
@@ -209,9 +241,12 @@ fn close_modal_click(
 
 impl DaedalusApp {
     pub(super) fn dispatch_overlay_click(&mut self, metrics: ViewportMetrics) -> bool {
-        if self.state.active_overlay() == Some(ActiveOverlay::Settings)
-            && !self.confirm_painted_settings_control(metrics)
-        {
+        let painted_target_is_current = match self.state.active_overlay() {
+            Some(ActiveOverlay::Settings) => self.confirm_painted_settings_control(metrics),
+            Some(ActiveOverlay::SetupReview) => self.confirm_painted_setup_control(metrics),
+            _ => true,
+        };
+        if !painted_target_is_current {
             self.request_redraw();
             return true;
         }
@@ -247,9 +282,11 @@ mod tests {
 
     #[test]
     fn search_clicks_use_the_rendered_control_regions() {
-        let bar = Rect::new(20.0, 40.0, 340.0, 58.0);
+        let bar = Rect::new(20.0, 40.0, 340.0, 63.0);
         assert_eq!(search_click(bar, 10.0, 60.0), None);
         assert_eq!(search_click(bar, 180.0, 54.0), Some(UiAction::Ignore));
+        assert_eq!(search_click(bar, 340.0, 56.0), Some(UiAction::SearchSubmit));
+
         assert_eq!(search_click(bar, 48.0, 84.0), Some(UiAction::SearchPrev));
         assert_eq!(search_click(bar, 150.0, 84.0), Some(UiAction::SearchNext));
         assert_eq!(
@@ -309,7 +346,7 @@ mod tests {
             (192.0, 128.0, 1.0),
             (640.0, 224.0, 2.0),
         ] {
-            let modal = worktree_modal_rect(w, h, dpi);
+            let modal = daedalus_ui::layout::overlays::worktree_modal_rect(w, h, dpi);
             let (cancel, create) = worktree_button_rects(modal, dpi);
             let field = daedalus_ui::layout::overlays::worktree_input_rect(modal, dpi);
             assert!(field.bottom() < cancel.y && cancel.right() < create.x);
@@ -361,6 +398,11 @@ mod tests {
             let force = close_modal_force_rect(modal, &state, scale).unwrap();
             let cancel = close_modal_cancel_rect(modal, scale);
             let confirm = close_modal_confirm_rect(modal, scale);
+            assert!(cancel.height <= 29. * scale);
+            if height == 720. {
+                assert_eq!(cancel.height, 29.);
+            }
+            assert_eq!(confirm.height, cancel.height);
             assert!(compose.bottom() <= worktree.y && worktree.bottom() <= force.y);
             assert!(force.bottom() <= cancel.y && cancel.right() < confirm.x);
             for (target, key) in [

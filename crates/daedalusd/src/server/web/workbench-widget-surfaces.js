@@ -9,6 +9,8 @@ function createWidgetSurfaces({
   const cargoShortcuts = byId("cargo-shortcuts");
   const pendingCargo = new Set();
   const outputDialog = byId("widget-result-dialog");
+  const outputStatus = byId("widget-action-status");
+  const outputBody = byId("widget-action-result");
   const settingsOutput = byId("widget-settings-action-output");
   const settingsResultStatus = byId("widget-settings-output-status");
   const settingsResultBody = byId("widget-settings-output-body");
@@ -16,29 +18,38 @@ function createWidgetSurfaces({
   let pinnedOutputOrigin;
   let settingsOutputOwner;
   const progressMessage = "Running widget action…";
-  const compact = matchMedia("(min-width: 781px) and (not (pointer: coarse))");
-  const more = button("More widgets", () => openPinnedWidgetSettings(null, more));
-  more.className = "widget-strip-more";
+  const touchControls = matchMedia("(max-width: 780px), (pointer: coarse)");
+  const detailButtonWidth = 26;
+  const forcedColors = matchMedia("(forced-colors: active)");
+  const more = button("More widgets", () => openPinnedWidgetSettings(null, more), null, "board");
+  more.classList.add("widget-strip-more");
   more.setAttribute("aria-haspopup", "dialog");
   more.hidden = true;
   const observer = new ResizeObserver(layoutPinnedWidgets);
   observer.observe(pinned);
-  compact.addEventListener("change", layoutPinnedWidgets);
+  const notices = byId("workbench-notices");
+  new ResizeObserver(() => {
+    notices.style.setProperty("--workbench-footer-height", footer.offsetHeight + "px");
+  }).observe(footer);
+  touchControls.addEventListener("change", layoutPinnedWidgets);
+  forcedColors.addEventListener("change", layoutPinnedWidgets);
   document.addEventListener("workbench:workspace", syncWidgetActionProgress);
   document.addEventListener("workbench:pane", syncWidgetActionProgress);
   byId("settings").addEventListener("close", syncWidgetActionProgress);
   outputDialog.addEventListener("close", () => {
     if (outputDialog.open || !pinnedOutputOrigin) return;
-    const active = document.activeElement;
-    if (pinned.contains(active) && pinned.scrollHeight > pinned.clientHeight) {
-      const top = pinned.getBoundingClientRect().top + pinned.clientTop;
-      const bottom = top + pinned.clientHeight;
-      const rect = active.getBoundingClientRect();
-      if (rect.top < top) pinned.scrollTop += rect.top - top;
-      else if (rect.bottom > bottom) pinned.scrollTop += rect.bottom - bottom;
-    }
+    revealPinnedControl(document.activeElement);
     pinnedOutputOrigin = null;
   });
+
+  function revealPinnedControl(control) {
+    if (!pinned.contains(control) || pinned.scrollHeight <= pinned.clientHeight) return;
+    const top = pinned.getBoundingClientRect().top + pinned.clientTop;
+    const bottom = top + pinned.clientHeight;
+    const rect = control.getBoundingClientRect();
+    if (rect.top < top) pinned.scrollTop += rect.top - top;
+    else if (rect.bottom > bottom) pinned.scrollTop += rect.bottom - bottom;
+  }
 
   function showActionPending(control) {
     if (pendingActions.has(control.dataset.widgetActionWorkspace)) control.setAttribute("aria-disabled", "true");
@@ -51,13 +62,15 @@ function createWidgetSurfaces({
     return control;
   }
 
+  function clearSettingsActionOutput() {
+    settingsOutputOwner = null;
+    settingsOutput.hidden = true;
+    settingsResultStatus.replaceChildren();
+    settingsResultBody.replaceChildren();
+  }
+
   function syncWidgetActionProgress() {
-    if (settingsOutputOwner && !settingsOutputOwner()) {
-      settingsOutputOwner = null;
-      settingsOutput.hidden = true;
-      settingsResultStatus.replaceChildren();
-      settingsResultBody.replaceChildren();
-    }
+    if (settingsOutputOwner && !settingsOutputOwner()) clearSettingsActionOutput();
     const active = pendingActions.get(workspaceId);
     const running = Boolean(active?.isCurrent());
     for (const [id, visible] of [
@@ -100,12 +113,20 @@ function createWidgetSurfaces({
     settings.addEventListener("close", () => {
       const focused = document.activeElement;
       if (workspace !== workspaceId || generation !== workspaceGeneration ||
-          (focused !== document.body && !settings.contains(focused)) ||
-          dialogs.some((dialog) => dialog.open) || !pinned.getClientRects().length) return;
-      const card = pinnedCards().find((candidate) => !candidate.hidden && candidate.dataset.focusGroup === focusGroup);
-      const replacement = card?.querySelector(".widget-strip-detail:not([hidden])");
-      const fallback = more.hidden ? pinned.querySelector("article:not([hidden]) button") ?? pinned : more;
-      (replacement ?? fallback).focus({ preventScroll: true });
+          (focused !== document.body && focused !== origin && !settings.contains(focused)) ||
+          dialogs.some((dialog) => dialog.open)) return;
+      const terminal = byId("terminal-capture");
+      let target = terminal.getClientRects().length && paneId ? terminal : byId("toggle-workspaces");
+      if (pinned.getClientRects().length) {
+        const card = pinnedCards().find((candidate) => candidate.dataset.focusGroup === focusGroup);
+        if (card && !card.hidden) {
+          target = card.querySelector(".widget-strip-detail:not([hidden])") ?? target;
+        } else if (!more.hidden) {
+          target = more;
+        }
+      }
+      target.focus({ preventScroll: true });
+      revealPinnedControl(target);
     }, { once: true });
     void openWidgetSettings(widgetId, origin);
   }
@@ -122,21 +143,25 @@ function createWidgetSurfaces({
     for (const card of cards) {
       card.hidden = false;
       card.style.removeProperty("--widget-slot-width");
-      if (!compact.matches) showComposition(card, true);
     }
     let visible = cards.length;
-    if (compact.matches && cards.length) {
+    if (cards.length) {
       const style = getComputedStyle(pinned);
       const gap = parseFloat(style.columnGap);
       const room = pinned.clientWidth - parseFloat(style.paddingInlineStart) - parseFloat(style.paddingInlineEnd);
-      const minimum = 110;
+      const minimum = Math.min(110, room);
       const capacity = Math.max(1, Math.floor((room + gap) / (minimum + gap)));
       const overflow = capacity < cards.length;
       visible = overflow ? capacity - 1 : cards.length;
-      const slots = cards.slice(0, visible).map((card) => ({
-        card, width: minimum, preferred: Number(card.dataset.preferredWidth) || 0,
-        full: Number(card.dataset.composedWidth) || 0,
-      }));
+      const touchReserve = touchControls.matches
+        ? Math.max(0, parseFloat(style.getPropertyValue("--control-touch-height")) - detailButtonWidth) : 0;
+      const slots = cards.slice(0, visible).map((card) => {
+        const composed = Number(forcedColors.matches ? card.dataset.forcedComposedWidth : card.dataset.composedWidth);
+        return {
+          card, width: minimum, preferred: Number(card.dataset.preferredWidth) || 0,
+          full: composed ? composed + touchReserve : 0,
+        };
+      });
       if (overflow) slots.push({ card: more, width: minimum, preferred: 0, full: 0 });
       let spare = Math.max(0, room - slots.length * minimum - (slots.length - 1) * gap);
       for (const slot of slots) {
@@ -166,7 +191,8 @@ function createWidgetSurfaces({
     for (const card of cards.slice(visible)) card.hidden = true;
     if (focusedCard?.hidden) more.focus({ preventScroll: true });
     else if (focusedCard && active.hidden) {
-      focusedCard.querySelector("button:not([hidden])")?.focus({ preventScroll: true });
+      const details = focusedCard.querySelector(".widget-strip-detail:not([hidden])");
+      (details ?? focusedCard.querySelector("button:not([hidden])"))?.focus({ preventScroll: true });
     }
     else if (active === more && more.hidden) {
       const next = cards.slice(Math.max(0, firstHidden)).find((card) => card.querySelector("button:not([hidden])"));
@@ -209,7 +235,6 @@ function createWidgetSurfaces({
     card.dataset.density = appearance.density ?? "standard";
     if (/^#[0-9a-f]{6}$/i.test(appearance.accent ?? "")) {
       card.style.setProperty("--widget-accent", appearance.accent);
-      card.dataset.customAccent = "true";
     }
     if (appearance.width) {
       card.style.setProperty("--widget-width", appearance.width + "px");
@@ -220,49 +245,27 @@ function createWidgetSurfaces({
     const actions = definition?.actions ?? [];
     const primary = actions.find(({ id }) => id === display.primary_action);
     const presentation = appearance.status ?? "light_and_text";
-    if (!elements.length && primary) {
-      const chip = createWidgetAction(primary, invoke, null);
-      chip.replaceChildren();
-      chip.className = "widget-strip-chip";
-      const label = element("span", primary.label);
-      const description = name === primary.label ? name : name + " · " + primary.label;
-      chip.setAttribute("aria-label", description);
-      label.className = "widget-strip-label";
-      if (display.icon) prependWidgetIcon(label, display.icon);
-      const repeatsAction = result?.level === "info" && result.label === name && !result.details?.length;
-      chip.append(label);
-      if (!repeatsAction || presentation === "light") {
-        const statusText = result ? widgetStatusText(result) : "Widget status unavailable.";
-        const status = renderWidgetStatus(statusText, result?.level ?? "info", result ? presentation : "text");
-        if (!result) status.classList.add("sr-only");
-        status.id = "widget-chip-status-" + crypto.randomUUID();
-        chip.setAttribute("aria-describedby", status.id);
-        chip.title = description + " · " + statusText;
-        chip.append(status);
-      } else {
-        chip.title = description;
-      }
+    if (!elements.length) {
+      const chip = primary ? createWidgetAction(primary, invoke, null)
+        : openDetails ? widgetStripDetails(name, openDetails) : element("h3");
+      const label = primary?.label ?? name;
+      if (chip.matches("button")) chip.setAttribute("aria-label", name === label ? name : name + " · " + label);
+      fillWidgetChip(chip, { name, label, icon: display.icon, result, presentation });
       card.dataset.layout = "standalone";
       card.append(chip);
-      if (result?.details?.length) {
-        const details = openDetails ? widgetStripDetails(name, openDetails) : renderWidgetDetails(result.details);
+      if (result?.details?.length && (primary || !openDetails)) {
+        const details = openDetails ? widgetStripDetails(name, openDetails, true) : renderWidgetDetails(result.details);
         details.classList.add("widget-chip-details");
         card.append(details);
       }
       return card;
     }
 
-    card.dataset.layout = elements.length ? "composed" : "readout";
+    card.dataset.layout = "composed";
     const customTitle = elements.find(({ kind, text }) => kind === "label" && text === name);
     const actionIsTitle = !customTitle && ["button", "led"].includes(display.style) && primary?.label === name;
     const title = element("h3", name);
     title.className = customTitle || actionIsTitle ? "sr-only" : "widget-strip-label";
-    if (openDetails && !elements.length) {
-      const control = widgetStripDetails(name, openDetails);
-      control.textContent = name;
-      control.removeAttribute("aria-label");
-      title.replaceChildren(control);
-    }
     card.append(title);
     if (display.icon && !customTitle && !actionIsTitle) prependWidgetIcon(title.firstElementChild ?? title, display.icon);
     if (elements.length && !title.classList.contains("sr-only")) sizeWidgetCell(title, title.textContent, 24);
@@ -270,7 +273,7 @@ function createWidgetSurfaces({
     let statusShown = !elements.some(({ kind }) => kind === "status");
     if (statusShown) {
       const status = renderWidgetResult(result, presentation, !openDetails);
-      if (elements.length && openDetails) sizeWidgetCell(status, presentation === "light" ? "" : "0".repeat(18), 24);
+      if (openDetails) sizeWidgetStatusCell(status, presentation);
       card.append(status);
     }
     const handled = new Set();
@@ -298,8 +301,7 @@ function createWidgetSurfaces({
         }
         case "status": {
           const status = renderWidgetResult(result, presentation, !openDetails && !statusShown);
-          const statusAllowance = presentation === "light" ? "" : "0".repeat(18);
-          sizeWidgetCell(status, statusAllowance, 24);
+          sizeWidgetStatusCell(status, presentation);
           card.append(status);
           statusShown = true;
           break;
@@ -312,18 +314,24 @@ function createWidgetSurfaces({
     }
     if (display.primary_action) addWidgetAction(display.primary_action, null);
     if (openDetails && elements.length) {
-      const details = widgetStripDetails(name, openDetails);
-      sizeWidgetCell(details, "Details", 46);
+      const details = widgetStripDetails(name, openDetails, true);
+      sizeWidgetCell(details, "", detailButtonWidth);
       card.append(details);
       const inset = { compact: 4, spacious: 9 }[card.dataset.density] ?? 6;
       const gap = { compact: 2, spacious: 5 }[card.dataset.density] ?? 3;
       const cells = [...card.children].filter((child) => child.classList.contains("widget-strip-cell"));
-      card.dataset.composedWidth = String(cells.reduce((width, child) => width + gap + Math.max(
-        parseFloat(child.style.getPropertyValue("--widget-cell-min")),
-        parseFloat(child.style.getPropertyValue("--widget-cell-ink-width")) + 2 * inset,
-      ), gap));
+      const composedWidth = (withForcedColors) => cells.reduce((width, cell) => {
+        const minimum = parseFloat(cell.style.getPropertyValue("--widget-cell-min"));
+        const ink = (withForcedColors && cell.style.getPropertyValue("--widget-cell-forced-ink-width"))
+          || cell.style.getPropertyValue("--widget-cell-ink-width");
+        return width + gap + Math.max(minimum, parseFloat(ink) + 2 * inset);
+      }, gap);
+      card.dataset.composedWidth = String(composedWidth(false));
+      card.dataset.forcedComposedWidth = String(composedWidth(true));
       const shortcut = widgetStripDetails(name, openDetails);
-      shortcut.textContent = name;
+      fillWidgetChip(shortcut, {
+        name, icon: display.icon, result, presentation,
+      });
       shortcut.classList.add("widget-strip-compact");
       shortcut.hidden = true;
       card.append(shortcut);
@@ -331,10 +339,47 @@ function createWidgetSurfaces({
     return card;
   }
 
-  function widgetStripDetails(name, openDetails) {
+  function fillWidgetChip(chip, { name, label = name, icon, result, presentation }) {
+    chip.replaceChildren();
+    chip.classList.add("widget-strip-chip");
+    const title = element("span", label);
+    title.className = "widget-strip-label";
+    if (icon) prependWidgetIcon(title, icon);
+    chip.append(title);
+    chip.title = chip.getAttribute("aria-label") ?? label;
+    const repeatsLabel = result?.level === "info" && result.label === name && !result.details?.length;
+    if (!presentation || (repeatsLabel && presentation !== "light")) return;
+    const statusText = result ? widgetStatusText(result) : "Widget status unavailable.";
+    const status = renderWidgetStatus(statusText, result?.level ?? "info", result ? presentation : "text");
+    const light = status.querySelector(".widget-indicator");
+    if (light) {
+      chip.dataset.level = result.level;
+      chip.prepend(light);
+    }
+    if (result && presentation !== "light" && ["warn", "error"].includes(result.level)) {
+      const severity = element("span", widgetLevels[result.level]);
+      severity.className = "widget-status-severity";
+      const detail = element("span", " · " + result.label);
+      detail.className = "widget-status-detail";
+      status.replaceChildren(severity, detail);
+      status.classList.add("widget-status-priority");
+    }
+    if (!result) status.classList.add("sr-only");
+    status.id = "widget-chip-status-" + crypto.randomUUID();
+    if (chip.matches("button")) chip.setAttribute("aria-describedby", status.id);
+    chip.title += " · " + statusText;
+    chip.append(status);
+  }
+
+  function widgetStripDetails(name, openDetails, iconOnly = false) {
     const control = button("Details", (event) => openDetails(event.currentTarget));
     control.className = "widget-strip-detail";
-    control.setAttribute("aria-label", "Details for " + name);
+    const label = "Details for " + name;
+    control.setAttribute("aria-label", label);
+    if (iconOnly) {
+      control.classList.add("widget-strip-detail-icon");
+      control.title = label;
+    }
     control.setAttribute("aria-haspopup", "dialog");
     return control;
   }
@@ -356,6 +401,14 @@ function createWidgetSurfaces({
     node.style.setProperty("--widget-cell-min", minimum + "px");
   }
 
+  function sizeWidgetStatusCell(node, presentation) {
+    const statusAllowance = "0".repeat(18);
+    sizeWidgetCell(node, presentation === "light" ? "" : statusAllowance, 24);
+    if (presentation === "light") {
+      node.style.setProperty("--widget-cell-forced-ink-width", statusAllowance.length * 9 + "px");
+    }
+  }
+
   function prependWidgetIcon(label, icon) {
     const node = element("span", icon + " ");
     node.className = "widget-strip-icon";
@@ -363,37 +416,62 @@ function createWidgetSurfaces({
     label.prepend(node);
   }
 
-  function renderWidgetMetric(entry, value) {
+  function widgetMetricReading(entry, value) {
     const label = entry.label ?? entry.field;
+    const isProgress = entry.kind === "progress";
+    const maximum = Number(entry.max);
+    const validMaximum = Number.isFinite(maximum) && maximum > 0;
+    const progressText = isProgress ? String(value ?? "").trim() : "";
+    // Number() alone also accepts blank strings and non-decimal prefixes.
+    const progressValue = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(progressText)
+      ? Number(progressText) : NaN;
+    const showProgress = Number.isFinite(progressValue) && validMaximum;
+    const text = isProgress ? (showProgress ? progressText + "/" + entry.max : null) : value;
+    return { label, text, isProgress, maximum, validMaximum, progressValue, showProgress };
+  }
+
+  function reportMetrics(elements, result) {
+    return elements.filter(({ kind }) => kind === "counter" || kind === "progress").map((entry) => {
+      const reading = widgetMetricReading(entry, result?.element_values?.[entry.source]?.[entry.field]);
+      return [reading.label, reading.text ?? "Unavailable"];
+    });
+  }
+
+  function renderWidgetMetric(entry, value) {
+    const { label, text: valueText, isProgress, maximum, validMaximum, progressValue, showProgress } =
+      widgetMetricReading(entry, value);
     const metric = element("div");
     metric.className = "widget-strip-metric";
-    const maximum = Number(entry.max);
-    const showProgress = entry.kind === "progress" && value != null && Number.isFinite(Number(value)) && maximum > 0;
+    const unavailable = valueText == null;
     const text = element("p", label + ": ");
-    const reading = element("span", showProgress ? value + "/" + entry.max : value ?? "Unavailable");
+    const reading = element("span", valueText ?? "—");
     reading.className = "widget-strip-value";
     text.append(reading);
+    if (unavailable) {
+      reading.setAttribute("aria-hidden", "true");
+      const description = element("span", "Unavailable");
+      description.className = "sr-only";
+      text.append(description);
+    }
     metric.append(text);
-    if (entry.kind === "progress") {
+    if (isProgress) {
       sizeWidgetCell(metric, label + ": " + entry.max + "/" + entry.max, 66);
       metric.classList.add("widget-strip-progress");
+      const progress = element("progress");
+      progress.max = validMaximum ? maximum : 1;
+      progress.value = showProgress ? Math.max(0, Math.min(maximum, progressValue)) : 0;
+      if (showProgress) progress.setAttribute("aria-label", label);
+      else progress.setAttribute("aria-hidden", "true");
+      metric.append(progress);
     } else {
       sizeWidgetCell(metric, label + ": 00000", 24);
       metric.classList.add("widget-strip-counter");
     }
-    if (showProgress) {
-      const progress = element("progress");
-      progress.max = maximum;
-      progress.value = Math.max(0, Math.min(maximum, Number(value)));
-      progress.setAttribute("aria-label", label);
-      metric.append(progress);
-    }
     return metric;
   }
 
-  function renderWidgetActionOutput(result, showSummary = true) {
+  function renderWidgetActionDetails(result) {
     const output = document.createDocumentFragment();
-    if (showSummary) output.append(renderWidgetResult(result, "light_and_text", false));
     let metadata;
     for (const [index, [label, value]] of (result.details ?? []).entries()) {
       if (value.includes("\n")) {
@@ -456,7 +534,7 @@ function createWidgetSurfaces({
         const output = result.Output;
         settingsOutputOwner = stillEditing;
         settingsResultStatus.replaceChildren(renderWidgetStatus(widgetStatusText(output), output.level));
-        settingsResultBody.replaceChildren(renderWidgetActionOutput(output, false));
+        settingsResultBody.replaceChildren(renderWidgetActionDetails(output));
         settingsOutput.hidden = !output.details?.length;
         return;
       }
@@ -466,7 +544,6 @@ function createWidgetSurfaces({
         if (output.level === "error") notice.dataset.widgetActionError = noticeKey();
         return;
       }
-      const body = byId("widget-action-result");
       if (result.OpenUrl) {
         const href = safeTerminalLink(result.OpenUrl);
         if (!href) throw new Error("Open a supported HTTP or HTTPS address.");
@@ -474,10 +551,17 @@ function createWidgetSurfaces({
         link.href = href;
         link.target = "_blank";
         link.rel = "noopener noreferrer";
-        body.replaceChildren(link);
-      } else if (result.Output) body.replaceChildren(renderWidgetActionOutput(result.Output));
-      else throw new Error("The widget did not return output.");
-      body.scrollTop = 0;
+        outputBody.replaceChildren(link);
+        outputStatus.replaceChildren();
+        outputStatus.hidden = true;
+      } else if (result.Output) {
+        const output = result.Output;
+        outputStatus.replaceChildren(renderWidgetResult(output, "light_and_text", false));
+        outputStatus.hidden = false;
+        outputStatus.scrollTop = 0;
+        outputBody.replaceChildren(renderWidgetActionDetails(output));
+      } else throw new Error("The widget did not return output.");
+      outputBody.scrollTop = 0;
       if (view) swapDialog("settings", "widget-result-dialog");
       else {
         pinnedOutputOrigin = origin;
@@ -624,5 +708,8 @@ function createWidgetSurfaces({
     }
   }
 
-  return { renderCargoShortcuts, renderPinnedWidgets, renderPaneSummary, renderWidgetStripItem, invokeWidget, bindActionWorkspace, syncWidgetActionProgress };
+  return {
+    renderCargoShortcuts, renderPinnedWidgets, renderPaneSummary, renderWidgetStripItem, reportMetrics,
+    invokeWidget, bindActionWorkspace, clearSettingsActionOutput, syncWidgetActionProgress,
+  };
 }

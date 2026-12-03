@@ -1,5 +1,12 @@
 pub mod footer;
 pub mod overlays;
+mod picker;
+mod sidebar;
+
+pub use sidebar::{
+    SidebarList, settings_button, sidebar_failed_run_rect, sidebar_new_workspace_rect,
+    sidebar_new_worktree_rect, sidebar_workspace_close_rect, sidebar_workspace_rect,
+};
 
 use crate::sidebar_content::{SidebarContent, SidebarRow};
 use daedalus_proto::{PaneId, PaneRole, WorkspaceId};
@@ -8,7 +15,7 @@ pub const SIDEBAR_LOGICAL_WIDTH: f32 = 240.0;
 pub const CARGO_BAR_LOGICAL_HEIGHT: f32 = 34.;
 pub const WIDGET_BUTTON_MIN_LOGICAL_WIDTH: f32 = daedalus_proto::workbench::MIN_WIDGET_WIDTH as f32;
 pub const WIDGET_BUTTON_GAP_LOGICAL: f32 = 5.;
-pub const HEADER_LOGICAL_HEIGHT: f32 = 26.0;
+pub const HEADER_LOGICAL_HEIGHT: f32 = BUTTON_HEIGHT + 2.0;
 const FOCUSED_HEADER_LOGICAL_HEIGHT: f32 = 34.0;
 const TAB_LABEL_PADDING: f32 = 10.0;
 const TAB_CLOSE_LOGICAL_WIDTH: f32 = 28.0;
@@ -25,12 +32,11 @@ pub const SIDEBAR_HEADER_LOGICAL_HEIGHT: f32 = 32.0;
 pub const SIDEBAR_ROW_LOGICAL_HEIGHT: f32 = 64.0;
 pub const SIDEBAR_ROW_LOGICAL_GAP: f32 = 4.0;
 pub const SIDEBAR_PAD_LOGICAL: f32 = 6.0;
-pub const SIDEBAR_NEW_BTN_LOGICAL_HEIGHT: f32 = 24.0;
+pub const SIDEBAR_NEW_BTN_LOGICAL_HEIGHT: f32 = BUTTON_HEIGHT;
 
 const AGENT_PILL_LOGICAL_WIDTH: f32 = 116.0;
 const RUNNER_PILL_LOGICAL_WIDTH: f32 = 176.0;
 const PILL_MARGIN_X_LOGICAL: f32 = 6.0;
-const PILL_MARGIN_Y_LOGICAL: f32 = 3.0;
 
 /// Axis-aligned rectangle in physical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -63,6 +69,14 @@ impl Rect {
         self.width.max(0.0) * self.height.max(0.0)
     }
 
+    pub fn intersection(self, other: Self) -> Option<Self> {
+        let x = self.x.max(other.x);
+        let y = self.y.max(other.y);
+        let width = self.right().min(other.right()) - x;
+        let height = self.bottom().min(other.bottom()) - y;
+        (width > 0. && height > 0.).then(|| Self::new(x, y, width, height))
+    }
+
     pub fn contains(&self, px: f32, py: f32) -> bool {
         self.width > 0.0
             && self.height > 0.0
@@ -71,6 +85,87 @@ impl Rect {
             && py >= self.y
             && py < self.y + self.height
     }
+}
+
+/// A sub-rectangle expressed as fractions of its parent's width and height.
+pub fn relative_rect(parent: Rect, x: f32, y: f32, width: f32, height: f32) -> Rect {
+    Rect::new(
+        parent.x + parent.width * x,
+        parent.y + parent.height * y,
+        parent.width * width,
+        parent.height * height,
+    )
+}
+
+pub(crate) const MODAL_HEADER_HEIGHT: f32 = 38.;
+pub(crate) const MODAL_HEADER_INSET: f32 = 13.;
+pub(crate) const BUTTON_HEIGHT: f32 = 29.;
+pub(crate) const FIELD_HEIGHT: f32 = 34.;
+
+pub(crate) fn button_in(slot: Rect, scale: f32) -> Rect {
+    control_in(slot, BUTTON_HEIGHT * scale)
+}
+
+pub(crate) fn modal_header_height(modal: Rect, logical_height: f32, scale: f32) -> f32 {
+    // Reserve room for the body and footer in exceptionally short windows.
+    (logical_height * scale).min(modal.height / 2.)
+}
+
+pub(crate) fn modal_header_content(header: Rect, scale: f32) -> Rect {
+    let border = scale.round().max(1.).min(header.height);
+    let inset = (MODAL_HEADER_INSET - 1.) * scale + border;
+    let left = (header.x + inset).round();
+    let right = (header.right() - inset).round();
+    Rect::new(
+        left,
+        header.y + border,
+        (right - left).max(0.),
+        header.height - border,
+    )
+}
+
+pub(crate) fn modal_header_action(header: Rect, scale: f32) -> Rect {
+    let content = modal_header_content(header, scale);
+    let size = (BUTTON_HEIGHT * scale)
+        .min(content.height)
+        .min(content.width);
+    control_in(
+        Rect::new(content.right() - size, content.y, size, content.height),
+        size,
+    )
+}
+
+pub(crate) fn field_in(slot: Rect, scale: f32) -> Rect {
+    control_in(slot, FIELD_HEIGHT * scale)
+}
+
+fn control_in(slot: Rect, height: f32) -> Rect {
+    let height = slot.height.min(height);
+    Rect {
+        y: slot.y + (slot.height - height) / 2.,
+        height,
+        ..slot
+    }
+}
+
+pub(crate) const SCROLLBAR_GUTTER: f32 = 10.;
+
+pub(crate) fn vertical_scrollbar(
+    viewport: Rect,
+    scale: f32,
+    content_height: f32,
+    fraction: f32,
+) -> (Rect, Rect) {
+    let track = Rect::new(
+        viewport.right() - 5. * scale,
+        viewport.y,
+        3. * scale,
+        viewport.height,
+    );
+    let height = (track.height * viewport.height / content_height)
+        .clamp((18. * scale).min(track.height), track.height);
+    let y = track.y + (track.height - height) * fraction;
+    (track, Rect::new(track.x, y, track.width, height))
 }
 
 /// Physical-pixel layout metrics derived from a window's HiDPI `scale_factor`.
@@ -271,6 +366,7 @@ pub struct WorkspaceLayout {
     pub widget_bar: Option<Rect>,
     pub widget_buttons: Vec<(Option<usize>, Rect)>,
     pub widget_rows: Vec<footer::WidgetFooterRow>,
+    pub widget_details: Vec<(usize, Rect)>,
     pub failed_run_buttons: Vec<(WorkspaceId, Rect)>,
     pub sidebar_sharing: Option<(WorkspaceId, Rect)>,
     pub sidebar_first: usize,
@@ -347,7 +443,7 @@ impl WorkspaceLayout {
         if tools.is_empty() || row.height < 18. * scale {
             return;
         }
-        let height = (26. * scale).min(row.height);
+        let height = (BUTTON_HEIGHT * scale).min(row.height);
         let left = edge - tools.len() as f32 * pitch;
         let top = row.y + (row.height - height) / 2.;
         pane.terminal_tools_bounds = Some(Rect::new(left, top, edge - left, height));
@@ -483,7 +579,10 @@ impl WorkspaceLayout {
         };
         let right = self.rail_action_edge(header, scale);
         let width = (72. * scale).min((right - header.x) * 0.7);
-        self.launch_button = Some(Rect::new(right - width, header.y, width, header.height));
+        self.launch_button = Some(button_in(
+            Rect::new(right - width, header.y, width, header.height),
+            scale,
+        ));
     }
 
     pub fn workspace_disclosure(&self, scale: f32) -> Option<Rect> {
@@ -505,7 +604,7 @@ impl WorkspaceLayout {
         .map(|rect| rect.x)
         .fold(right, f32::min);
         header.width = (right - header.x).max(0.);
-        Some(header)
+        Some(button_in(header, scale))
     }
 
     fn rail_action_edge(&self, header: Rect, scale: f32) -> f32 {
@@ -533,7 +632,10 @@ impl WorkspaceLayout {
             .x;
         let width = 52. * scale;
         if right - header.x >= width + 32. * scale {
-            self.layout_button = Some(Rect::new(right - width, header.y, width, header.height));
+            self.layout_button = Some(button_in(
+                Rect::new(right - width, header.y, width, header.height),
+                scale,
+            ));
         }
     }
 
@@ -555,7 +657,10 @@ impl WorkspaceLayout {
             42.
         };
         if right - header.x >= width + reserve * scale {
-            self.run_tests_button = Some(Rect::new(right - width, header.y, width, header.height));
+            self.run_tests_button = Some(button_in(
+                Rect::new(right - width, header.y, width, header.height),
+                scale,
+            ));
         }
     }
 
@@ -690,7 +795,6 @@ impl WorkspaceLayout {
         let narrow = header.width < 220. * scale;
         let edge = if narrow { 4. } else { 10. } * scale;
         let gap = if narrow { 2. } else { 4. } * scale;
-        let height = 30. * scale;
         let available = (header.width - 2. * edge - 5. * gap) / scale;
         let board_labeled = available >= 120. + 4. * 22. + 36.;
         let minimum_utility = if narrow { 18. } else { 22. };
@@ -713,7 +817,7 @@ impl WorkspaceLayout {
             } else {
                 utility_width
             };
-            let rect = Rect::new(x, header.y + (header.height - height) / 2., width, height);
+            let rect = button_in(Rect::new(x, header.y, width, header.height), scale);
             x += width
                 + if control == WorkspaceControl::AgentBoard {
                     2. * gap
@@ -885,6 +989,7 @@ pub enum HitTarget {
     ToggleTheme,
     Widget(PaneRole),
     CustomWidget(Option<usize>),
+    WidgetDetails(usize),
     WidgetElementAction { widget: usize, element: usize },
     SessionTab(PaneRole),
     SelectSession(PaneId),
@@ -951,22 +1056,17 @@ fn build_pane_rect(
     let header = Rect::new(outer.x, outer.y, outer.width.max(0.0), header_h);
     let action_pill = pill_logical_w.and_then(|logical_w| {
         let margin_x = PILL_MARGIN_X_LOGICAL * metrics.scale_factor;
-        let margin_y = PILL_MARGIN_Y_LOGICAL * metrics.scale_factor
-            + (header_row_height - metrics.header_height) * 0.5;
         let max_w = (header.width - 2.0 * margin_x).max(0.0);
         let logical_w = if narrow { 72. } else { logical_w };
         let pill_w = (logical_w * metrics.scale_factor).min(max_w);
-        let pill_h = (header.height.min(header_row_height) - 2.0 * margin_y).max(0.0);
-        if pill_w > 0.0 && pill_h > 0.0 {
-            Some(Rect::new(
-                header.right() - margin_x - pill_w,
-                header.bottom() - margin_y - pill_h,
-                pill_w,
-                pill_h,
-            ))
-        } else {
-            None
-        }
+        let row_height = header.height.min(header_row_height);
+        let row = Rect::new(
+            header.right() - margin_x - pill_w,
+            header.bottom() - row_height,
+            pill_w,
+            row_height,
+        );
+        (pill_w > 0. && row_height > 0.).then(|| button_in(row, metrics.scale_factor))
     });
 
     let body_y = outer.y + header_h;
@@ -1378,6 +1478,7 @@ pub fn compute_split_layout(input: &LayoutInput, splits: &PaneSplits) -> Workspa
         widget_bar: None,
         widget_buttons: Vec::new(),
         widget_rows: Vec::new(),
+        widget_details: Vec::new(),
         compact_recap: canvas.compact_recap,
         close_tab: None,
         named_tabs: Vec::new(),
@@ -1399,135 +1500,6 @@ pub fn compute_split_layout(input: &LayoutInput, splits: &PaneSplits) -> Workspa
         persistence_notice: None,
         panes,
     }
-}
-
-/// Geometry shared by sidebar painting, scrolling and hit testing.
-pub struct SidebarList {
-    pub visible: std::ops::Range<usize>,
-    pub arrows: Option<(Rect, Rect)>,
-}
-
-impl SidebarList {
-    pub fn new(sidebar: Rect, count: usize, first: usize, scale: f32) -> Self {
-        let m = LayoutMetrics::for_scale(scale);
-        let available = (sidebar.height
-            - m.sidebar_header_height
-            - m.sidebar_pad
-            - m.sidebar_new_btn_height
-            - m.sidebar_row_gap)
-            .max(0.0);
-        let mut capacity =
-            (available / (m.sidebar_row_height + m.sidebar_row_gap)).floor() as usize;
-        if capacity == 0 && available >= m.header_height {
-            capacity = 1;
-        }
-        let capacity = capacity.min(count);
-        let start = first.min(count.saturating_sub(capacity));
-        let arrows = (capacity > 0 && count > capacity).then(|| {
-            let width = (24. * m.scale_factor).min(sidebar.width * 0.25);
-            let right = sidebar.right() - m.sidebar_pad;
-            (
-                Rect::new(
-                    right - 2.0 * width,
-                    sidebar.y,
-                    width,
-                    m.sidebar_header_height,
-                ),
-                Rect::new(right - width, sidebar.y, width, m.sidebar_header_height),
-            )
-        });
-        Self {
-            visible: start..start + capacity,
-            arrows,
-        }
-    }
-
-    pub fn reveal(&self, index: usize) -> usize {
-        if index < self.visible.start {
-            index
-        } else if index >= self.visible.end {
-            (index + 1).saturating_sub(self.visible.len())
-        } else {
-            self.visible.start
-        }
-    }
-}
-
-/// Computes the rectangle of workspace row `index` inside the sidebar.
-pub fn sidebar_workspace_rect(sidebar: Rect, index: usize, scale_factor: f32) -> Rect {
-    let m = LayoutMetrics::for_scale(scale_factor);
-    let x = sidebar.x + m.sidebar_pad;
-    let w = (sidebar.width - 2.0 * m.sidebar_pad).max(0.0);
-    let y = sidebar.y
-        + m.sidebar_header_height
-        + (index as f32) * (m.sidebar_row_height + m.sidebar_row_gap);
-    let footer_top =
-        sidebar.bottom() - m.sidebar_pad - m.sidebar_new_btn_height - m.sidebar_row_gap;
-    Rect::new(x, y, w, m.sidebar_row_height.min((footer_top - y).max(0.0)))
-}
-
-/// Keeps the failed-run action inside the card and clear of its close control.
-pub fn sidebar_failed_run_rect(card: Rect, scale_factor: f32) -> Rect {
-    let s = LayoutMetrics::for_scale(scale_factor).scale_factor;
-    let right = (card.right() - 32.0 * s).max(card.x);
-    let left = (right - 54.0 * s).max(card.x);
-    let top = (card.y + 3.0 * s).min(card.bottom());
-    Rect::new(left, top, right - left, (card.bottom() - top).min(22.0 * s))
-}
-
-/// Computes the compact `×` close button rectangle in the top-right corner of a sidebar workspace card.
-pub fn sidebar_workspace_close_rect(card: Rect, scale_factor: f32) -> Rect {
-    let s = if scale_factor.is_finite() && scale_factor > 0.0 {
-        scale_factor
-    } else {
-        1.0
-    };
-    let w = (24. * s).min(card.width.max(0.));
-    let y = (card.y + 4. * s).min(card.bottom());
-    let h = (20. * s).min((card.bottom() - y).max(0.));
-    let x = (card.right() - w - 4. * s).max(card.x);
-    Rect::new(x, y, w, h)
-}
-
-fn sidebar_footer_buttons_y(sidebar: Rect, workspace_count: usize, m: &LayoutMetrics) -> f32 {
-    let after_cards = sidebar.y
-        + m.sidebar_header_height
-        + (workspace_count as f32) * (m.sidebar_row_height + m.sidebar_row_gap);
-    after_cards
-        .min(sidebar.bottom() - m.sidebar_pad - m.sidebar_new_btn_height)
-        .max(sidebar.y + m.sidebar_header_height.min(sidebar.height))
-}
-
-fn sidebar_creation_rects(sidebar: Rect, count: usize, scale: f32) -> [Rect; 2] {
-    let m = LayoutMetrics::for_scale(scale);
-    let s = m.scale_factor;
-    let inset = (8. * s).min(sidebar.width * 0.05);
-    let gap = (6. * s).min(sidebar.width * 0.05);
-    let width = ((sidebar.width - 2. * inset - gap) / 2.).clamp(0., 98. * s);
-    let y = sidebar_footer_buttons_y(sidebar, count, &m);
-    let height = m.sidebar_new_btn_height.min((sidebar.bottom() - y).max(0.));
-    let x = sidebar.x + inset;
-    [
-        Rect::new(x, y, width, height),
-        Rect::new(x + width + gap, y, width, height),
-    ]
-}
-
-/// Computes the rectangle of the workspace creation action inside the sidebar.
-pub fn sidebar_new_workspace_rect(sidebar: Rect, count: usize, scale: f32) -> Rect {
-    sidebar_creation_rects(sidebar, count, scale)[0]
-}
-
-/// Computes the rectangle of the worktree creation action next to Workspace.
-pub fn sidebar_new_worktree_rect(sidebar: Rect, count: usize, scale: f32) -> Rect {
-    sidebar_creation_rects(sidebar, count, scale)[1]
-}
-
-/// Settings occupies the end of the workspace heading, before any paging arrows.
-pub fn settings_button(header: Rect, arrows: Option<(Rect, Rect)>, scale: f32) -> Rect {
-    let right = arrows.map_or(header.right(), |(up, _)| up.x);
-    let width = (64. * scale).min((right - header.x) * 0.48);
-    Rect::new(right - width, header.y, width, header.height)
 }
 
 /// Hit-tests a physical pixel coordinate `(x, y)` against the current `WorkspaceLayout`.
@@ -1610,6 +1582,13 @@ fn footer_target(
             });
         }
     }
+    if let Some((widget, _)) = layout
+        .widget_details
+        .iter()
+        .find(|(_, rect)| rect.contains(x, y))
+    {
+        return Some(HitTarget::WidgetDetails(*widget));
+    }
     if let Some((index, _)) = layout
         .widget_buttons
         .iter()
@@ -1691,6 +1670,9 @@ fn sidebar_target(
         return HitTarget::SidebarFailedRun(workspace);
     }
     for (row, rect) in list.rows[list.visible.clone()].iter().zip(&list.rects) {
+        if !list.viewport.contains(x, y) {
+            break;
+        }
         if let SidebarRow::Disclosure(panel, _) = row
             && rect.contains(x, y)
         {
@@ -1817,6 +1799,7 @@ mod tests {
             let mut last_edge = toolbar.title.right();
             for (control, rect) in toolbar.controls {
                 assert!(rect.x >= last_edge && rect.right() <= header.right());
+                assert_eq!(rect.height, BUTTON_HEIGHT * scale);
                 assert!(rect.y >= header.y && rect.bottom() <= header.bottom());
                 assert_eq!(
                     hit_test(&layout, 1, scale, 8., 16., rect.x + 1., rect.y + 1.),
@@ -2408,7 +2391,8 @@ mod tests {
                     rect.y + rect.height / 2.0,
                 )
             };
-            let bottom_card = sidebar_workspace_rect(sidebar, 4, scale);
+            let scene = SidebarContent::plain(count, sidebar, layout.sidebar_first, scale);
+            let bottom_card = *scene.rects.last().unwrap();
             assert_eq!(hit(bottom_card), HitTarget::SidebarWorkspace(49));
             assert_eq!(
                 hit(sidebar_workspace_close_rect(bottom_card, scale)),

@@ -46,7 +46,6 @@ impl WidgetEditor {
             lines.extend(rows);
         }
         self.preview = Some(result);
-        self.detail_page = 0;
     }
 
     pub fn clear_import_review(&mut self) {
@@ -55,7 +54,6 @@ impl WidgetEditor {
         self.import_review.token = None;
         self.import_review.lines.clear();
         self.resolutions.clear();
-        self.detail_page = 0;
         self.clear_preview();
     }
 }

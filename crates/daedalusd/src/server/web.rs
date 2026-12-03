@@ -127,6 +127,10 @@ impl Routes {
                     "text/css; charset=utf-8",
                     include_bytes!("web/workbench.css"),
                 )),
+                "/workbench-agent-board.css" => Some((
+                    "text/css; charset=utf-8",
+                    include_bytes!("web/workbench-agent-board.css"),
+                )),
                 "/workbench.js" => Some((
                     "text/javascript; charset=utf-8",
                     include_bytes!("web/workbench.js"),
@@ -314,6 +318,14 @@ impl Routes {
                 "/workbench-icons/copy.svg" => Some((
                     "image/svg+xml; charset=utf-8",
                     include_bytes!("../../../../assets/workbench-icons/copy.svg"),
+                )),
+                "/workbench-icons/edit.svg" => Some((
+                    "image/svg+xml; charset=utf-8",
+                    include_bytes!("../../../../assets/workbench-icons/edit.svg"),
+                )),
+                "/workbench-icons/pin.svg" => Some((
+                    "image/svg+xml; charset=utf-8",
+                    include_bytes!("../../../../assets/workbench-icons/pin.svg"),
                 )),
                 "/workbench-icons/clipboard.svg" => Some((
                     "image/svg+xml; charset=utf-8",

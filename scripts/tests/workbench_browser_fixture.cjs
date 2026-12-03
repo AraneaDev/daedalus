@@ -65,7 +65,7 @@ const mutates = new Set([
 ]);
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-async function start(t, workspace = userWorkspace, configurePage) {
+async function start(t, workspace = userWorkspace, configurePage, browserOptions = {}) {
   const calls = [];
   const document = { version: 1, name: "Fixture project", layout: { split_view: false, splits: {} }, assignments: [], templates: [], widgets: [] };
   const state = {
@@ -90,6 +90,7 @@ async function start(t, workspace = userWorkspace, configurePage) {
     const path = new URL(request.url, "http://localhost").pathname;
     const asset = {
       "/": ["index.html", "text/html"], "/workbench.css": ["workbench.css", "text/css"],
+      "/workbench-agent-board.css": ["workbench-agent-board.css", "text/css"],
       "/daedalus.png": ["../../../../../packaging/daedalus.png", "image/png"],
       "/favicon.svg": ["../../../../../packaging/daedalus.svg", "image/svg+xml"],
       "/workbench.js": ["workbench.js", "text/javascript"],
@@ -124,6 +125,8 @@ async function start(t, workspace = userWorkspace, configurePage) {
       "/workbench-icons/history.svg": ["../../../../../assets/workbench-icons/history.svg", "image/svg+xml"],
       "/workbench-icons/clipboard.svg": ["../../../../../assets/workbench-icons/clipboard.svg", "image/svg+xml"],
       "/workbench-icons/copy.svg": ["../../../../../assets/workbench-icons/copy.svg", "image/svg+xml"],
+      "/workbench-icons/edit.svg": ["../../../../../assets/workbench-icons/edit.svg", "image/svg+xml"],
+      "/workbench-icons/pin.svg": ["../../../../../assets/workbench-icons/pin.svg", "image/svg+xml"],
       "/workbench-icons/image.svg": ["../../../../../assets/workbench-icons/image.svg", "image/svg+xml"],
       "/workbench-icons/sharing.svg": ["../../../../../assets/workbench-icons/sharing.svg", "image/svg+xml"],
       "/workbench-icons/warning.svg": ["../../../../../assets/workbench-icons/warning.svg", "image/svg+xml"],
@@ -164,7 +167,9 @@ async function start(t, workspace = userWorkspace, configurePage) {
       return;
     }
     if (path === "/api/v2/events") {
-      send({ cursor: state.daemonCursor ?? fixture.cursor, gap: Boolean(state.eventGap), events: [] });
+      const initial = !new URL(request.url, "http://localhost").searchParams.has("after");
+      send({ cursor: state.daemonCursor ?? fixture.cursor, gap: Boolean(state.eventGap),
+        events: initial ? state.actionEvents ?? [] : [] });
       state.eventGap = false;
       return;
     }
@@ -651,8 +656,9 @@ async function start(t, workspace = userWorkspace, configurePage) {
       }
     }
   });
-  browser = await chromium.launch({ executablePath: process.env.DAEDALUS_CHROMIUM, headless: true });
-  page = await browser.newPage({ viewport: { width: 320, height: 720 } });
+  const { deviceScaleFactor = 1, hasTouch = false, ...launchOptions } = browserOptions;
+  browser = await chromium.launch({ executablePath: process.env.DAEDALUS_CHROMIUM, headless: true, ...launchOptions });
+  page = await browser.newPage({ viewport: { width: 320, height: 720 }, deviceScaleFactor, hasTouch });
   page.setDefaultTimeout(3000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -665,6 +671,31 @@ async function poll(fn) {
   for (let i = 0; i < 100 && !fn(); i++) await new Promise((resolve) => setTimeout(resolve, 30));
   assert(fn());
 }
+
+test("Workbench scrollbars share the desktop thumb and track in both themes", async (t) => {
+  const { page } = await start(t);
+  await page.locator(".terminal-viewport").first().waitFor();
+  for (const theme of ["dark", "light"]) {
+    const styles = await page.evaluate((theme) => {
+      document.documentElement.dataset.theme = theme;
+      const sample = document.createElement("span");
+      sample.style.color = "var(--scrollbar-thumb)";
+      sample.style.backgroundColor = "var(--scrollbar-track)";
+      document.body.append(sample);
+      const expected = getComputedStyle(sample);
+      const surfaces = ["html", ".terminal-viewport", "#settings-content", "#board-destinations", "#widget-action-result"];
+      const actual = surfaces.map((selector) => {
+        const element = document.querySelector(selector);
+        const sizing = getComputedStyle(element, "::-webkit-scrollbar");
+        const track = getComputedStyle(element, "::-webkit-scrollbar-track");
+        const thumb = getComputedStyle(element, "::-webkit-scrollbar-thumb");
+        return [sizing.width, track.backgroundColor, thumb.backgroundColor, thumb.borderRadius];
+      });
+      return { expected: ["10px", expected.backgroundColor, expected.color, "6px"], actual };
+    }, theme);
+    for (const style of styles.actual) assert.deepEqual(style, styles.expected, theme);
+  }
+});
 
 test("Workbench utilities share icons and keep keyboard labels and actions", async (t) => {
   const { page, errors } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme: "dark" }));
@@ -694,7 +725,21 @@ test("Workbench utilities share icons and keep keyboard labels and actions", asy
   await page.mouse.move(0, 0);
   await page.keyboard.press("Tab");
   await page.keyboard.press("Tab");
-  assert(await command.evaluate((node) => node === document.activeElement && node.matches(":focus-visible")));
+  assert(await command.evaluate((node) => {
+    const style = getComputedStyle(node);
+    const surface = getComputedStyle(node, "::after");
+    return node === document.activeElement && node.matches(":focus-visible") &&
+      style.outlineStyle === "none" && style.boxShadow === "none" &&
+      surface.height === "29px" && surface.boxShadow.includes("0px -2px");
+  }));
+  await page.emulateMedia({ forcedColors: "active" });
+  assert(await command.evaluate((node) => {
+    const style = getComputedStyle(node);
+    const surface = getComputedStyle(node, "::after");
+    return style.outlineStyle === "none" && style.borderBlockEndWidth === "0px" &&
+      surface.borderBlockEndWidth === "2px" && surface.borderBlockStartWidth === "0px";
+  }));
+  await page.emulateMedia({ forcedColors: "none" });
   await commandTooltip.waitFor();
   await page.keyboard.press("Enter");
   const palette = page.getByRole("dialog", { name: "Command palette" });
@@ -1114,7 +1159,7 @@ test("selected tab closes by identity and keeps keyboard focus and touch targets
   const add = page.getByRole("button", { name: "Add agent", exact: true });
   const addAgent = await add.boundingBox();
   const pill = await add.getByText("Add agent", { exact: true }).boundingBox();
-  assert(addAgent.width >= 44 && addAgent.height >= 44 && pill.height <= 26);
+  assert(addAgent.width >= 44 && addAgent.height >= 44 && pill.height === 29);
   const toolbar = await page.locator("#terminal-actions").boundingBox();
   assert(Math.abs(addAgent.y - toolbar.y) <= 1);
 
@@ -1297,7 +1342,7 @@ test("Diagnostics stays in Workspace settings and discards a read after leaving 
   assert(await clearButton.isEnabled());
   await page.setViewportSize({ width: 320, height: 420 });
   assert(await settings.evaluate((control) => control.scrollWidth <= control.clientWidth));
-  assert((await status.getByRole("button", { name: "Publish status" }).boundingBox()).height >= 44);
+  assert.equal((await status.getByRole("button", { name: "Publish status" }).boundingBox()).height, 29);
   await assertAligned();
   for (const button of [publishButton, clearButton]) {
     assert.equal(await button.evaluate((node) => {
@@ -1319,6 +1364,72 @@ test("Diagnostics stays in Workspace settings and discards a read after leaving 
   await diagnostics.getByText("Workbench revision · 42", { exact: true }).waitFor();
   await settings.getByRole("button", { name: "Cancel", exact: true }).press("Enter");
   await page.waitForFunction(() => document.activeElement?.id === "open-commands");
+});
+
+test("Workspace Diagnostics reaches recent activity through the Settings scrollbar", async (t) => {
+  const { page } = await start(t, userWorkspace, (_, state) => {
+    state.actionEvents = [
+      "workspace.create_manual", "terminal.spawn", "terminal.spawn", "settings.update",
+      "agent.join", "agent.join", "agent.dispatch", "widget.refresh", "agent.dispatch", "agent.approve",
+    ].map((action, index) => ({
+      action, workspace_id: fixture.workspace, origin: "human_authenticated",
+      cursor: { ...fixture.cursor, sequence: index + 1 },
+    }));
+    state.daemonCursor = state.actionEvents.at(-1).cursor;
+  }, { deviceScaleFactor: 1.5, ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.setViewportSize({ width: 900, height: 420 });
+  const dialog = await openDiagnostics(page);
+  const report = dialog.getByRole("region", { name: "Diagnostics report", exact: true });
+  const activity = report.getByRole("heading", { name: "Recent workspace activity", exact: true });
+  const content = dialog.locator("#settings-content");
+  const diagnostics = dialog.getByRole("button", { name: "Diagnostics", exact: true });
+  const diagnosticsFocus = () => diagnostics.evaluate((control) => {
+    const style = getComputedStyle(control);
+    return [style.outlineStyle, style.textDecorationLine];
+  });
+  assert.deepEqual(await diagnosticsFocus(), ["none", "none"]);
+  await diagnostics.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  assert.deepEqual(await diagnosticsFocus(), ["none", "underline"]);
+  await activity.waitFor();
+  const heading = dialog.getByRole("heading", { name: "Diagnostics and activity", exact: true });
+  const guidance = dialog.getByText("Daemon, session and attributed activity.", { exact: true });
+  const footer = dialog.locator("#diagnostics-footer");
+  const headingBefore = await heading.boundingBox();
+  const guidanceBefore = await guidance.boundingBox();
+  const footerBefore = await footer.boundingBox();
+  await activity.scrollIntoViewIfNeeded();
+  await report.getByText("Approved task · Human (authenticated)", { exact: true }).waitFor();
+  assert.notEqual(await page.getByTestId("workbench-status").getAttribute("data-error"), "true");
+  assert(await content.evaluate((node) => node.scrollTop > 0));
+  assert.deepEqual(await heading.boundingBox(), headingBefore);
+  assert.deepEqual(await guidance.boundingBox(), guidanceBefore);
+  assert.deepEqual(await footer.boundingBox(), footerBefore);
+  const close = dialog.getByRole("button", { name: "Close", exact: true });
+  await close.press("Home");
+  assert.equal(await content.evaluate((node) => node.scrollTop), 0);
+  await close.press("End");
+  assert(await content.evaluate((node) => node.scrollTop + node.clientHeight >= node.scrollHeight - 1));
+  const refresh = dialog.getByRole("button", { name: "Refresh diagnostics", exact: true });
+  await content.evaluate((area) => {
+    const control = area.querySelector("#diagnostics-refresh").getBoundingClientRect();
+    area.scrollTop += control.top - area.getBoundingClientRect().top;
+  });
+  await refresh.focus();
+  assert(await refresh.evaluate((control) => {
+    const rect = control.getBoundingClientRect();
+    return control.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  }), "Keyboard focus should reveal a control under the pinned heading");
+  assert(await diagnostics.isVisible());
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.setViewportSize({ width: 816, height: 493 });
+    await content.evaluate((area) => { area.scrollTop = 0; });
+    await activity.scrollIntoViewIfNeeded();
+    assert(await content.evaluate((node) => node.scrollHeight > node.clientHeight));
+    await page.screenshot({ path: join(capture, "browser-diagnostics-scroll.png") });
+  }
 });
 
 test("Diagnostics refreshes in place and copies only the current structured report", async (t) => {
@@ -1659,13 +1770,18 @@ test("workspace review reports progress and restores the keyboard trigger after 
 });
 
 test("setup review keeps actions visible above a long touch draft", async (t) => {
-  const { page } = await start(t);
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  const { page } = await start(t, userWorkspace, capture ? (page) => page.emulateMedia({ colorScheme: "dark" }) : undefined);
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
   await page.setViewportSize({ width: 320, height: 420 });
   assert(await page.evaluate(() => matchMedia("(pointer: coarse)").matches));
   const create = page.getByRole("dialog", { name: "New workspace" });
   await page.getByRole("button", { name: "New workspace", exact: true }).click();
+  if (capture) {
+    await create.waitFor();
+    await page.screenshot({ path: join(capture, "browser-new-workspace.png") });
+  }
   await create.getByLabel("Directory on daemon host").fill("/fixture/long-review");
   await create.getByLabel("Name (optional)", { exact: true }).fill("Long review");
   await create.getByRole("button", { name: "Review setup", exact: true }).click();
@@ -1678,21 +1794,49 @@ test("setup review keeps actions visible above a long touch draft", async (t) =>
     return node.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
   };
   await review.waitFor();
+  if (capture) await page.screenshot({ path: join(capture, "browser-setup-review.png") });
   assert(await primary.evaluate(hit));
-  assert.deepEqual(await footer.getByRole("button").allTextContents(), ["Back", "Cancel", "Check executables", "Save and launch"]);
-  assert.equal(await footer.getByRole("button").evaluateAll((buttons) =>
-    new Set(buttons.map((button) => button.offsetTop)).size), 2);
+  const actions = footer.getByRole("button");
+  const controls = await actions.evaluateAll((buttons) => buttons.map((button) => {
+    const { x, y, width, height } = button.getBoundingClientRect();
+    const face = getComputedStyle(button, "::after");
+    const paintedHeight = Number.parseFloat(face.height) + Number.parseFloat(face.borderTopWidth) +
+      Number.parseFloat(face.borderBottomWidth);
+    return { label: button.innerText, x, y, width, height, paintedHeight };
+  }));
+  assert.deepEqual(controls.map(({ label }) => label), ["Back", "Cancel", "Check", "Open"]);
+  assert.deepEqual(controls.map(({ y }) => y), [controls[0].y, controls[0].y, controls[2].y, controls[2].y]);
+  assert(controls[2].y > controls[0].y && controls[1].x > controls[0].x);
+  assert(controls.every(({ width, height, paintedHeight }) =>
+    width === controls[0].width && height === 44 && paintedHeight === 29), JSON.stringify(controls));
+  const names = ["Back", "Cancel", "Check executables", "Save and launch (open workspace)"];
+  assert(names.every((name, index) => name.toLowerCase().includes(controls[index].label.toLowerCase())));
+  await footer.getByRole("button", { name: names[0], exact: true }).focus();
+  for (const name of names.slice(1)) {
+    await page.keyboard.press("Tab");
+    assert(await footer.getByRole("button", { name, exact: true }).evaluate((node) => node === document.activeElement));
+  }
   const heading = review.getByRole("heading", { name: "Review setup" });
-  const before = (await heading.boundingBox()).y;
+  const headingBox = await heading.boundingBox();
+  const reviewBox = await review.boundingBox();
+  assert.equal(reviewBox.x, 12);
+  assert.equal(headingBox.height, 38);
+  assert.equal(await heading.evaluate((node) =>
+    node.getBoundingClientRect().x + Number.parseFloat(getComputedStyle(node).paddingLeft)), reviewBox.x + 13);
+  const before = headingBox.y;
   assert(await draft.evaluate((node) => {
     node.scrollTop = node.scrollHeight;
     return node.scrollTop > 0;
   }));
   assert.equal((await heading.boundingBox()).y, before);
+  assert.equal((await primary.boundingBox()).y, controls[3].y);
   assert(await primary.evaluate(hit));
+  if (capture) await page.screenshot({ path: join(capture, "browser-setup-review-scrolled.png") });
   assert(await review.evaluate((node) => node.scrollWidth <= node.clientWidth));
 
   await page.setViewportSize({ width: 1100, height: 640 });
+  assert.deepEqual(await actions.allInnerTexts(), ["Back", "Cancel", "Check executables", "Save and launch"]);
+  assert.equal(await actions.evaluateAll((buttons) => new Set(buttons.map((button) => button.offsetTop)).size), 1);
   const visibleControls = review.locator("button:visible, input:not([type=checkbox]), select, textarea, .review-assignment-command .checkbox");
   assert(await visibleControls.evaluateAll((nodes) => nodes.every((node) => node.offsetHeight >= 44)));
   await page.setViewportSize({ width: 320, height: 280 });
@@ -1738,32 +1882,62 @@ test("Enter in workspace composer reviews setup and explicit create-only still v
 for (const [colorScheme, focusInk] of [
   ["dark", "rgb(165, 179, 188)"], ["light", "rgb(73, 89, 93)"],
 ]) {
-  test(`focused form controls use a quiet border in the ${colorScheme} theme`, async (t) => {
-    const { page } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme }));
+  test(`focused form controls use an underline in the ${colorScheme} theme`, async (t) => {
+    const { page } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme }),
+      { deviceScaleFactor: 1.5 });
     const create = page.getByRole("dialog", { name: "New workspace" });
     await page.getByRole("button", { name: "New workspace" }).press("Enter");
     const folder = create.getByLabel("Directory on daemon host");
     await folder.focus();
     const fieldStyle = (node) => {
       const field = node.closest(".workspace-composer-field") ?? node;
-      return [document.activeElement === node, getComputedStyle(field).borderColor,
+      return [document.activeElement === node, getComputedStyle(field).boxShadow,
         getComputedStyle(field).outlineStyle, getComputedStyle(node).outlineStyle];
     };
-    assert.deepEqual(await folder.evaluate(fieldStyle), [true, focusInk, "none", "none"]);
+    const underline = focusInk + " 0px -2px 0px 0px inset";
+    assert.deepEqual(await folder.evaluate(fieldStyle), [true, underline, "none", "none"]);
     await create.getByText("Advanced workspace options", { exact: true }).press("Enter");
     const preset = create.getByLabel("Default agent");
     await preset.focus();
-    assert.deepEqual(await preset.evaluate(fieldStyle), [true, focusInk, "none", "none"]);
+    assert.deepEqual(await preset.evaluate(fieldStyle), [true, underline, "none", "none"]);
     const cancel = create.getByRole("button", { name: "Cancel", exact: true });
     await cancel.focus();
     assert.deepEqual(await cancel.evaluate((node) => {
       const style = getComputedStyle(node);
-      return [node.matches(":focus-visible"), style.outlineColor, style.outlineWidth];
-    }), [true, focusInk, "1px"]);
+      return [node.matches(":focus-visible"), style.outlineStyle, style.boxShadow];
+    }), [true, "none", underline]);
+    await page.emulateMedia({ forcedColors: "active" });
+    assert(await preset.evaluate((node) => {
+      node.focus();
+      const style = getComputedStyle(node.closest(".workspace-composer-field") ?? node);
+      return style.outlineStyle === "none" && style.borderBlockEndColor !== style.borderBlockStartColor;
+    }));
+    await page.emulateMedia({ forcedColors: "none" });
     await cancel.press("Enter");
     await page.getByRole("button", { name: "New Git worktree" }).press("Enter");
-    const branch = page.getByRole("dialog", { name: "New Git Worktree" }).getByLabel("Branch", { exact: true });
-    assert.deepEqual(await branch.evaluate(fieldStyle), [true, focusInk, "none", "none"]);
+    const worktree = page.getByRole("dialog", { name: "New Git Worktree" });
+    const heading = worktree.getByRole("heading", { name: "New Git Worktree" });
+    const header = await heading.evaluate((node) => {
+      const row = node.getBoundingClientRect();
+      const dialog = node.closest("dialog").getBoundingClientRect();
+      const style = getComputedStyle(node);
+      const icon = getComputedStyle(node, "::before");
+      return {
+        inset: row.left - dialog.left + parseFloat(style.paddingLeft),
+        height: row.height,
+        alignment: style.alignItems,
+        iconHeight: icon.height,
+        gap: style.columnGap,
+      };
+    });
+    assert.deepEqual(header, { inset: 13, height: 38, alignment: "center", iconHeight: "14px", gap: "7px" });
+    const branch = worktree.getByLabel("Branch", { exact: true });
+    assert.deepEqual(await branch.evaluate(fieldStyle), [true, underline, "none", "none"]);
+    const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+    if (capture) {
+      await page.setViewportSize({ width: 816, height: 493 });
+      await page.screenshot({ path: join(capture, `browser-worktree-focus-${colorScheme}.png`) });
+    }
   });
 }
 
@@ -1790,24 +1964,146 @@ test("workspace composer uses compact folder-first fields and omits the empty re
   assert.equal(bounds.width, 520);
   assert(bounds.height <= 258);
   const fields = create.locator("#workspace-form > .workspace-composer-field");
-  assert.deepEqual(await fields.evaluateAll((nodes) => nodes.map((node) => node.offsetHeight)), [36, 36]);
+  const fieldHeights = () => fields.evaluateAll((nodes) => nodes.map((node) => node.offsetHeight));
+  assert.deepEqual(await fieldHeights(), [34, 34]);
   const actions = create.locator(".dialog-actions button");
   const actionSizes = await actions.evaluateAll((nodes) =>
     nodes.map((node) => [node.getBoundingClientRect().top, node.offsetHeight]));
   assert.equal(new Set(actionSizes.map(([top]) => top)).size, 1);
-  assert(actionSizes.every(([, height]) => height === 36));
+  assert(actionSizes.every(([, height]) => height === 29));
   await page.setViewportSize({ width: 350, height: 720 });
   assert(await create.evaluate((node) => node.scrollWidth <= node.clientWidth));
-  assert(await folder.evaluate((node) => node.offsetHeight >= 44));
-  assert(await actions.evaluateAll((nodes) => nodes.every((node) => node.offsetHeight >= 44)));
+  assert.deepEqual(await fieldHeights(), [34, 34]);
+  assert(await actions.evaluateAll((nodes) => nodes.every((node) => node.offsetHeight === 29)));
   assert.equal(await create.getByRole("button", { name: "Open with default terminals" }).isVisible(), false);
   await create.getByText("Advanced workspace options", { exact: true }).click();
-  await create.getByLabel("Default agent").selectOption("codex");
+  const agent = create.getByLabel("Default agent");
+  const agentHeight = () => agent.evaluate((node) => node.parentElement.offsetHeight);
+  assert.equal(await agentHeight(), 34);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  assert(await page.evaluate(() => matchMedia("(pointer: coarse)").matches));
+  assert.deepEqual(await fieldHeights(), [44, 44]);
+  assert.equal(await agentHeight(), 44);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await agent.selectOption("codex");
   await folder.fill("/fixture/compact");
   await name.fill("Compact project");
   await create.getByRole("button", { name: "Open with default terminals" }).click();
   await page.getByRole("heading", { name: "Compact project" }).waitFor();
   assert.equal(calls.find(({ request }) => request.action === "workspace.create_and_provision").request.options.agent, "codex");
+});
+
+test("workspace composer scrolls to older projects without moving the form actions", async (t) => {
+  const epoch = 1_800_000_000;
+  const projects = [0, 60, 120, 3_600, 7_200, 86_400, 172_800, -60].map((age, index) => ({
+    name: `Project ${index + 1}`,
+    root_dir: `/long/workspaces/organization/department/team/projects/${index + 1}`,
+    last_used: epoch - age,
+    has_setup: index === 1,
+  }));
+  const { page, calls } = await start(t, userWorkspace, async (page) => {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.clock.setFixedTime(new Date(epoch * 1000));
+    await page.route("**/api/v2/actions/workspace.recent", (route) => route.fulfill({ json: {
+      cursor: fixture.cursor, result: rpc("RecentProjects", projects),
+    } }));
+  });
+  await page.setViewportSize({ width: 440, height: 630 });
+  await page.getByRole("button", { name: "New workspace" }).click();
+  const dialog = page.getByRole("dialog", { name: "New workspace" });
+  const first = dialog.getByRole("button", { name: "Project 1", exact: true });
+  const last = dialog.getByRole("button", { name: "Project 8", exact: true });
+  await last.waitFor();
+  const rows = dialog.locator("#recent-list").getByRole("button");
+  const ages = ["just now", "1 minute ago", "2 minutes ago", "1 hour ago", "2 hours ago", "yesterday", "2 days ago", "just now"];
+  for (const [index, project] of projects.entries()) {
+    const row = rows.nth(index);
+    const age = row.getByText(ages[index], { exact: true });
+    const path = row.getByText(project.root_dir, { exact: true });
+    assert(await path.isVisible(), "A recent project should show its folder");
+    assert(await age.isVisible(), "A recent project should show when it was used");
+    assert.equal(await row.getAttribute("aria-label"), project.name + (project.has_setup ? " · Open saved setup" : ""));
+    assert.equal(await row.getAttribute("aria-description"), project.root_dir + " · " + ages[index]);
+    assert.equal((await row.boundingBox()).height, 29);
+  }
+  await page.setViewportSize({ width: 320, height: 630 });
+  assert(await last.evaluate((node) => {
+    const row = node.getBoundingClientRect();
+    const [name, path, age] = node.children;
+    return name.getBoundingClientRect().right <= path.getBoundingClientRect().left &&
+      path.getBoundingClientRect().right <= age.getBoundingClientRect().left &&
+      age.getBoundingClientRect().right <= row.right &&
+      path.scrollWidth > path.clientWidth && getComputedStyle(path).direction === "rtl";
+  }), "The compact row keeps the folder suffix and the last-used time visible");
+  await page.setViewportSize({ width: 440, height: 630 });
+  const actions = dialog.locator(".dialog-actions");
+  const actionsBefore = await actions.boundingBox();
+  assert(actionsBefore.y + actionsBefore.height <= 630);
+  await first.focus();
+  for (let index = 1; index < projects.length; index++) await page.keyboard.press("ArrowDown");
+  assert(await last.evaluate((node) => node === document.activeElement));
+  assert(await last.evaluate((node) => {
+    const row = node.getBoundingClientRect();
+    const list = node.parentElement.getBoundingClientRect();
+    return row.top >= list.top && row.bottom <= list.bottom;
+  }));
+  assert.deepEqual(await actions.boundingBox(), actionsBefore);
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-workspace-recent-projects.png") });
+  await last.press("Enter");
+  assert.equal(await dialog.getByLabel("Directory on daemon host").inputValue(), projects[7].root_dir);
+  await dialog.getByRole("button", { name: "Project 2 · Open saved setup", exact: true }).click();
+  await page.getByRole("dialog", { name: "Review setup" }).waitFor();
+  assert(calls.some(({ request }) => request.action === "setup.inspect" && request.root_dir === projects[1].root_dir));
+});
+
+test("recent project refresh keeps cached rows and the workspace draft through failure and retry", async (t) => {
+  const { page } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme: "dark" }));
+  await page.setViewportSize({ width: 320, height: 640 });
+  const opener = page.getByRole("button", { name: "New workspace", exact: true });
+  const dialog = page.getByRole("dialog", { name: "New workspace", exact: true });
+  const cached = dialog.getByRole("button", { name: userWorkspace.name, exact: true });
+  await opener.click();
+  await cached.waitFor();
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  await page.route("**/api/v2/actions/workspace.recent", async (route) => {
+    await held;
+    await route.fulfill({ status: 500, json: { error: { code: "io_error", message: "Fixture recent history unavailable." } } });
+  }, { times: 1 });
+  await opener.click();
+  const status = dialog.locator("#recent-status");
+  await status.getByText("Loading recent projects…", { exact: true }).waitFor({ timeout: 3000 });
+  assert(await cached.isVisible());
+  const folder = dialog.getByLabel("Directory on daemon host");
+  await folder.fill("/fixture/draft");
+  release();
+  await status.getByText("Could not load recent projects.", { exact: true }).waitFor();
+  assert(await cached.isVisible());
+  assert.equal(await folder.inputValue(), "/fixture/draft");
+  assert(await folder.evaluate((node) => node === document.activeElement));
+  const retry = dialog.getByRole("button", { name: "Retry recent projects", exact: true });
+  assert(await retry.evaluate((node) => {
+    const text = document.createRange();
+    text.selectNodeContents(node);
+    return [...text.getClientRects()].filter((line) => line.width > 0).length === 1;
+  }));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-recent-projects-failed.png") });
+
+  await page.route("**/api/v2/actions/workspace.recent", (route) => route.fulfill({ json: {
+    cursor: fixture.cursor,
+    result: rpc("RecentProjects", [{ name: "Refreshed project", root_dir: "/fixture/refreshed", has_setup: false }]),
+  } }), { times: 1 });
+  await retry.press("Enter");
+  await dialog.getByRole("button", { name: "Refreshed project", exact: true }).waitFor();
+  assert.equal(await status.textContent(), "");
+  assert.equal(await folder.inputValue(), "/fixture/draft");
+  assert(await folder.evaluate((node) => node === document.activeElement));
 });
 
 for (const action of ["workspace.recent", "worktree.list"]) {
@@ -1873,6 +2169,100 @@ test("Use template updates while the workspace baseline loads and when Settings 
     await settings.getByText("Loading workspace settings…").waitFor({ state: "hidden" });
     assert(await use.isEnabled());
     await settings.getByRole("button", { name: "Close" }).click();
+  }
+});
+
+test("Templates lists the same built-in choices shown in desktop Settings", async (t) => {
+  const builtins = [
+    ["git-worktree", "Git Worktree"], ["cargo-test", "Cargo Test"], ["cargo-check", "Cargo Check"],
+    ["clippy", "Clippy"], ["dev-server", "Dev Server"], ["docker-compose", "Docker Compose"],
+    ["custom-status", "Custom Status"],
+  ];
+  const { page } = await start(t, userWorkspace, (_, state) => {
+    state.library = {
+      revision: 0,
+      templates: builtins.map(([id, name]) => ({ id, name, definition: { display: { elements: [] } } })),
+    };
+  }, { deviceScaleFactor: 1.5, ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.setViewportSize({ width: 816, height: 568 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Templates", exact: true }).click();
+  const library = settings.getByRole("region", { name: "Widget template library" });
+  const newTemplate = await library.getByRole("button", { name: "New template", exact: true }).boundingBox();
+  const review = await library.getByRole("button", { name: "Review template file", exact: true }).boundingBox();
+  assert(newTemplate.x < review.x && newTemplate.y === review.y && newTemplate.height === review.height);
+  const choices = library.getByRole("group", { name: "Choose template" });
+  await choices.getByRole("button", { name: "Custom Status" }).waitFor();
+  assert.deepEqual(await choices.getByRole("button").allTextContents(), builtins.map(([, name]) => name));
+  const cargo = choices.getByRole("button", { name: "Cargo Test", exact: true });
+  await cargo.press("Enter");
+  assert.equal(await cargo.getAttribute("aria-current"), "true");
+  assert(await cargo.evaluate((choice) => choice === document.activeElement));
+  const actions = library.getByRole("group", { name: "Manage template" });
+  const expected = [
+    ["Use template", "add"], ["Edit template", "edit"], ["Export template TOML", "sharing"], ["Remove template", "close"],
+  ];
+  assert.deepEqual(await Promise.all((await actions.getByRole("button").all()).map((control) => control.innerText())), expected.map(([label]) => label));
+  const boxes = [];
+  for (const [label, icon] of expected) {
+    const control = actions.getByRole("button", { name: label, exact: true });
+    assert.equal(await control.getAttribute("data-icon"), icon);
+    boxes.push(await control.boundingBox());
+  }
+  assert(boxes[0].x < boxes[1].x && boxes[0].y === boxes[1].y);
+  assert(boxes[2].x < boxes[3].x && boxes[2].y === boxes[3].y && boxes[2].y > boxes[0].y);
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  const compact = [
+    ["Review template file", "Review file", "folder"], ["Export template TOML", "Export TOML", "sharing"],
+    ["Remove template", "Remove", "close"],
+  ];
+  for (const width of [320, 360, 400]) {
+    await page.setViewportSize({ width, height: 640 });
+    for (const [label, caption, glyph] of compact) {
+      const control = library.getByRole("button", { name: label, exact: true });
+      assert.equal(await control.innerText(), caption, `caption at ${width}px`);
+      assert(await control.evaluate((button, icon) => {
+        const rect = button.getBoundingClientRect();
+        const text = document.createRange();
+        const painted = [...button.children].find((child) => child.getClientRects().length);
+        text.selectNodeContents(painted ?? button);
+        return rect.height === 29 && text.getClientRects().length === 1 &&
+          getComputedStyle(button, "::before").maskImage.includes(`/workbench-icons/${icon}.svg`);
+      }, glyph), `${label} should fit in the standard button at ${width}px`);
+    }
+    if (capture && width === 320) {
+      await actions.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(capture, "browser-widget-templates-compact.png") });
+    }
+  }
+  await page.setViewportSize({ width: 816, height: 568 });
+  const editor = page.getByRole("dialog", { name: "Edit template", exact: true });
+  await actions.getByRole("button", { name: "Edit template", exact: true }).press("Enter");
+  assert.equal(await editor.getByLabel("Widget name").inputValue(), "Cargo Test");
+  for (const [left, right] of [
+    ["Executable", "Published status key"], ["Refresh seconds", "Output"],
+  ]) {
+    const first = await editor.getByLabel(left, { exact: true }).boundingBox();
+    const second = await editor.getByLabel(right, { exact: true }).boundingBox();
+    assert(first.x < second.x && Math.abs(first.y - second.y) < 1, `${left} and ${right} should share a row`);
+  }
+  const caption = editor.getByLabel("Published status key", { exact: true }).locator("..").getByText("Published status key");
+  assert(await caption.evaluate((node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    return range.getClientRects().length === 1;
+  }), "The published status key caption should fit on one line");
+  await editor.getByRole("button", { name: "Back to Settings", exact: true }).click();
+  assert(await cargo.evaluate((choice) => choice === document.activeElement));
+  await choices.getByRole("button", { name: "Git Worktree", exact: true }).click();
+  if (capture) {
+    await settings.screenshot({ path: join(capture, "browser-widget-templates.png") });
+    await library.getByRole("button", { name: "New template", exact: true }).click();
+    const draft = page.getByRole("dialog", { name: "New template", exact: true });
+    await draft.getByLabel("Widget name").waitFor();
+    await draft.screenshot({ path: join(capture, "browser-template-editor.png") });
   }
 });
 
@@ -2552,6 +2942,25 @@ test("Send with Enter preserves an edit made while the submitted draft is pendin
 
 test("wide touch devices keep Find and command palette controls comfortable to tap", async (t) => {
   const { page } = await start(t);
+  await page.setViewportSize({ width: 1100, height: 720 });
+  const commands = page.getByRole("button", { name: "Search commands", exact: true });
+  await commands.press("Enter");
+  const results = page.locator("#command-results");
+  const query = page.locator("#command-query");
+  const dismiss = page.locator("#dismiss-commands");
+  assert.equal((await query.boundingBox()).height, 34);
+  assert.equal((await dismiss.boundingBox()).height, 29);
+  for (const control of await results.getByRole("button").all()) {
+    assert.equal((await control.boundingBox()).height, 29);
+    assert(await control.evaluate((node) => getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/")));
+  }
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.setViewportSize({ width: 900, height: 720 });
+    await page.screenshot({ path: join(capture, "browser-command-palette.png") });
+  }
+  await page.keyboard.press("Escape");
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
   await page.setViewportSize({ width: 1100, height: 720 });
@@ -2575,11 +2984,7 @@ test("wide touch devices keep Find and command palette controls comfortable to t
   await page.keyboard.press("Escape");
   await toolbar.waitFor({ state: "hidden" });
 
-  const open = page.getByRole("button", { name: "Search commands", exact: true });
-  await tap(open);
-  const results = page.locator("#command-results");
-  const query = page.locator("#command-query");
-  const dismiss = page.locator("#dismiss-commands");
+  await tap(commands);
   await touchSize(query);
   await touchSize(dismiss);
   for (const control of await results.getByRole("button").all()) await touchSize(control);
@@ -2592,7 +2997,7 @@ test("wide touch devices keep Find and command palette controls comfortable to t
   }));
   await tap(dismiss);
   await dismiss.waitFor({ state: "hidden" });
-  assert(await open.evaluate((node) => document.activeElement === node));
+  assert(await commands.evaluate((node) => document.activeElement === node));
 
   await page.setViewportSize({ width: 1100, height: 720 });
   await tap(page.getByRole("button", { name: "Workspace settings", exact: true }));
@@ -2651,22 +3056,35 @@ test("terminal search moves between history and live rows without sending input"
   const { page, calls, state } = await start(t);
   await page.setViewportSize({ width: 1440, height: 900 });
   state.sendDelta = true;
-  await page.getByRole("button", { name: "Find", exact: true }).click();
-  assert.equal(await page.locator("#search-form").evaluate((node) => node.offsetHeight), 58);
+  const find = page.getByRole("button", { name: "Find", exact: true });
+  assert.equal((await find.boundingBox()).height, 29);
+  const addAgent = page.getByRole("button", { name: "Add agent", exact: true });
+  assert.equal((await addAgent.boundingBox()).height, 29);
+  assert(await addAgent.locator("span").evaluate((node) =>
+    getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/add.svg")));
+  await find.click();
   const query = page.getByLabel("Find terminal text");
+  assert.equal((await query.boundingBox()).height, 34);
   assert(await query.evaluate((node) => {
     const style = getComputedStyle(node);
     return node === document.activeElement && style.outlineStyle === "none"
-      && style.borderBottomColor === getComputedStyle(node.form.querySelector("#search-result")).color;
+      && style.boxShadow === getComputedStyle(node.form.querySelector("#search-result")).color + " 0px -2px 0px 0px inset";
   }));
   for (const [name, icon] of [["Search terminal", "search"], ["Previous match", "chevron-up"], ["Next match", "chevron-down"]]) {
     const control = page.getByRole("button", { name, exact: true });
+    assert.equal((await control.boundingBox()).height, 29);
     const mask = await control.evaluate((node) => getComputedStyle(node, "::before").maskImage);
     assert(mask.includes(`/workbench-icons/${icon}.svg`));
     assert((await page.request.get(new URL(`/workbench-icons/${icon}.svg`, page.url()).href)).ok());
   }
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.setViewportSize({ width: 900, height: 720 });
+  }
   await query.fill("earlier");
-  await page.getByLabel("Match case").check();
+  await query.press("F4");
+  assert(await page.getByLabel("Match case").isChecked());
   await query.press("Enter");
   await page.getByTestId("terminal-output").getByText("Earlier row", { exact: false }).waitFor();
   await query.press("Enter");
@@ -2674,6 +3092,7 @@ test("terminal search moves between history and live rows without sending input"
   await page.getByTestId("terminal-output").getByText("Delta arrived", { exact: false }).waitFor();
   const position = page.locator("#search-position");
   await position.getByText("(2/2)", { exact: true }).waitFor();
+  if (capture) await page.screenshot({ path: join(capture, "browser-terminal-find.png") });
   assert(await position.evaluate((node) =>
     node.scrollWidth <= node.clientWidth && node.getAttribute("aria-hidden") === "true"));
   assert.match(await page.getByRole("status").filter({ hasText: "2 of 2" }).textContent(), /row \d+.*2 of 2/);
@@ -3541,7 +3960,7 @@ test("a stale setup can adopt the current baseline and retry only failed assignm
   const bounds = await review.boundingBox();
   assert.equal(bounds.width, 700);
   assert(bounds.height <= 500);
-  assert.equal((await review.getByRole("button", { name: "Save and launch" }).boundingBox()).height, 36);
+  assert.equal((await review.getByRole("button", { name: "Save and launch" }).boundingBox()).height, 29);
   assert(await review.locator("#review-draft").evaluate((node) => node.scrollHeight > node.clientHeight));
   const command = await review.getByLabel("Development server executable", { exact: true }).boundingBox();
   const launch = await review.getByLabel("Start development server", { exact: true }).boundingBox();
@@ -3549,8 +3968,37 @@ test("a stale setup can adopt the current baseline and retry only failed assignm
   assert.equal(await review.getByLabel("Development server argument 1", { exact: true }).inputValue(), "--address");
   assert.equal(await review.getByLabel("Development server argument 2", { exact: true }).inputValue(), "one two");
   await review.getByLabel("Start tests").check();
-  await review.getByRole("button", { name: "Save and launch" }).click();
+  const executable = review.getByLabel("Development server executable", { exact: true });
+  const originalExecutable = await executable.inputValue();
+  let release;
+  let saving = false;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  await page.route("**/api/v2/actions/setup.save_and_launch", async (route) => {
+    saving = true;
+    await held;
+    await route.fallback();
+  }, { times: 1 });
+  await review.getByRole("button", { name: "Save and launch" }).press("Enter");
+  await poll(() => saving);
+  const draft = review.locator("#review-draft");
+  assert(await draft.evaluate((node) => node.inert));
+  assert(await review.locator("#review-status").evaluate((node) => {
+    const status = node.getBoundingClientRect();
+    const feedback = node.parentElement.getBoundingClientRect();
+    return node === document.activeElement && node.textContent === "Saving terminal setup…" &&
+      status.height > 0 && status.bottom <= feedback.bottom;
+  }));
+  await page.keyboard.type("new command");
+  assert.equal(await executable.inputValue(), originalExecutable);
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await review.screenshot({ path: join(capture, "browser-setup-save-pending.png") });
+  }
+  release();
   await review.getByText(/changed since you reviewed/).waitFor();
+  assert.equal(await draft.evaluate((node) => node.inert), false);
   const loadBaseline = review.getByRole("button", { name: "Load current setup" });
   assert(await loadBaseline.evaluate((node) => node === document.activeElement));
   await loadBaseline.click();
@@ -3569,6 +4017,60 @@ test("a stale setup can adopt the current baseline and retry only failed assignm
   assert.deepEqual(errors, []);
 });
 
+test("existing checkouts scroll inside the dialog and discovery can be retried", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme: "dark" }),
+    { ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.setViewportSize({ width: 816, height: 493 });
+  const checkouts = Array.from({ length: 7 }, (_, index) => ({
+    path: index === 0 ? userWorkspace.root_dir : `/fixture/feature-${index}`,
+    branch: index === 0 ? "main" : `feature-${index}`,
+    head: "abc", is_primary: index === 0, is_detached: false,
+  }));
+  let attempts = 0;
+  await page.route("**/api/v2/actions/worktree.list", async (route) => {
+    if (++attempts <= 2) {
+      await route.fulfill({ status: 500, json: { error: { code: "io_error", message: "Discovery failed." } } });
+    } else {
+      await route.fulfill({ json: { result: rpc("Worktrees", checkouts), cursor: fixture.cursor } });
+    }
+  });
+  await page.getByRole("button", { name: "New Git worktree" }).click();
+  const dialog = page.getByRole("dialog", { name: "New Git Worktree" });
+  await dialog.getByText("Discovery failed.", { exact: true }).waitFor();
+  const retry = dialog.getByRole("button", { name: "Retry loading checkouts", exact: true });
+  await retry.press("Enter");
+  await poll(() => attempts === 2);
+  await retry.waitFor();
+  assert(await retry.evaluate((node) => node === document.activeElement));
+  await retry.press("Enter");
+  const list = dialog.locator("#worktree-list");
+  const first = list.getByRole("button", { name: /main · Primary checkout/ });
+  await first.waitFor();
+  assert(await first.evaluate((node) => node === document.activeElement));
+  assert.equal(await list.getByRole("button").count(), 7);
+  const footer = dialog.locator(".dialog-actions");
+  const before = await footer.boundingBox();
+  assert(await list.evaluate((node) => node.scrollHeight > node.clientHeight));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-worktree-checkouts.png") });
+  const last = list.getByRole("button", { name: /^feature-6/ });
+  await last.focus();
+  assert(await list.evaluate((node) => node.scrollTop > 0));
+  assert.deepEqual(await footer.boundingBox(), before);
+  if (capture) await page.screenshot({ path: join(capture, "browser-worktree-checkouts-end.png") });
+  await page.route("**/api/v2/actions/workspace.create_manual", (route) => route.fulfill({ status: 500, json: {
+    error: { code: "io_error", message: "Could not open checkout." },
+  } }), { times: 1 });
+  await last.press("Enter");
+  await dialog.getByText("Could not open checkout.", { exact: true }).waitFor();
+  assert(await last.evaluate((node) => node === document.activeElement));
+  if (capture) await page.screenshot({ path: join(capture, "browser-worktree-open-failed.png") });
+  await last.press("Enter");
+  await dialog.waitFor({ state: "hidden" });
+  assert.deepEqual(calls.filter(({ request }) => request.action === "workspace.create_manual")
+    .map(({ request }) => request.root_dir), ["/fixture/feature-6"]);
+});
+
 test("worktree retry uses explicit branch intent and dirty removal requires confirmation", async (t) => {
   const { page, calls } = await start(t);
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -3582,8 +4084,10 @@ test("worktree retry uses explicit branch intent and dirty removal requires conf
   assert((await branch.boundingBox()).y < (await checkout.boundingBox()).y);
   assert(await branch.evaluate((node) => node === document.activeElement));
   await dialog.getByLabel("Branch", { exact: true }).fill("feature");
-  await dialog.getByRole("button", { name: "Create worktree" }).click();
+  const create = dialog.getByRole("button", { name: "Create worktree" });
+  await create.press("Enter");
   await dialog.getByText("Branch already exists.").waitFor();
+  assert(await create.evaluate((node) => node === document.activeElement));
   await dialog.getByRole("radio", { name: "Use an existing branch" }).check();
   await dialog.getByRole("button", { name: "Create worktree" }).click();
   await page.getByRole("heading", { name: "feature" }).waitFor();
@@ -3594,6 +4098,9 @@ test("worktree retry uses explicit branch intent and dirty removal requires conf
   await page.getByRole("button", { name: "Workspace actions" }).click();
   await page.getByRole("button", { name: "Close workspace" }).click();
   const close = page.getByRole("dialog", { name: "Close workspace?" });
+  for (const action of ["Cancel", "Close workspace"]) {
+    assert.equal((await close.getByRole("button", { name: action, exact: true }).boundingBox()).height, 29);
+  }
   const teardown = close.getByLabel("Stop Compose services");
   assert.equal(await close.locator("#close-workspace-branch").textContent(), "feature");
   const warning = close.getByText("Worktree has uncommitted changes", { exact: true });
@@ -3642,6 +4149,19 @@ test("workspace close adapts to a newly dirty worktree and keeps coarse controls
   for (const control of [cancel, close, remove.locator(".."), compose.locator("..")]) {
     assert((await control.boundingBox()).height >= 44);
   }
+  await page.setViewportSize({ width: 320, height: 640 });
+  assert(await close.evaluate((node) => {
+    const face = getComputedStyle(node, "::after");
+    const button = node.getBoundingClientRect();
+    const text = document.createRange();
+    text.selectNodeContents(node);
+    const lines = [...text.getClientRects()].filter((line) => line.width > 0);
+    return button.height >= 44 && lines.length > 0 && lines.every((line) =>
+      line.top >= button.top + parseFloat(face.top) &&
+      line.bottom <= button.bottom - parseFloat(face.bottom));
+  }), "the phone-width Close action fits within its button face");
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-close-workspace-touch.png") });
   await remove.check();
   await compose.check();
   await compose.focus();
@@ -3657,6 +4177,15 @@ test("workspace close adapts to a newly dirty worktree and keeps coarse controls
   assert.equal(requests, 0);
   const force = dialog.getByLabel("Confirm removal of a worktree with local changes");
   await force.check();
+  for (const [control, tone] of [[remove, "--warning"], [force, "--danger"]]) {
+    assert(await control.evaluate((node, property) => {
+      const style = getComputedStyle(node);
+      const theme = getComputedStyle(document.documentElement);
+      return style.appearance === "none" && node.offsetWidth === 16 && node.offsetHeight === 16 &&
+        style.getPropertyValue("--checkbox-ink").trim() === theme.getPropertyValue(property).trim() &&
+        getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/check.svg");
+    }, tone));
+  }
   const request = page.waitForRequest((request) => request.url().endsWith("/workspace.close"));
   await close.press("Enter");
   const submit = (await request).postDataJSON().request;
@@ -3799,14 +4328,22 @@ test("a delayed rail failure inspection leaves a newer Agent Board in control", 
 });
 
 test("runner traces are forwarded to the chosen agent and diagnostics show authenticated origin", async (t) => {
-  const { page, calls } = await start(t);
+  const { page, calls } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme: "dark" }));
+  await page.setViewportSize({ width: 1100, height: 640 });
   await page.getByRole("button", { name: "Runner" }).click();
   await page.getByRole("button", { name: "Terminal actions" }).click();
-  await page.getByRole("button", { name: "Inspect runner failure" }).click();
+  await page.getByRole("button", { name: "Inspect runner failure" }).press("Enter");
   const failure = page.getByRole("dialog", { name: "Runner failure" });
   await failure.getByText("Expected marker was absent", { exact: false }).waitFor();
   const dismiss = failure.locator("form").getByRole("button", { name: "Close", exact: true });
   assert.equal(await dismiss.count(), 1);
+  const forward = failure.getByRole("button", { name: "Forward failure" });
+  const closeBounds = await dismiss.boundingBox();
+  assert.equal(closeBounds.width, 29);
+  assert.equal(closeBounds.height, 29);
+  assert.equal((await forward.boundingBox()).height, 29);
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-runner-failure-controls.png") });
   assert.equal(await failure.getByRole("heading", { name: "Runner failure", exact: true }).getAttribute("data-icon"), "warning");
   assert.equal(await dismiss.getAttribute("data-icon"), "close");
   assert.equal(await failure.getByRole("button", { name: "Forward failure" }).getAttribute("data-icon"), "forward");
@@ -3823,7 +4360,8 @@ test("runner traces are forwarded to the chosen agent and diagnostics show authe
       output.getBoundingClientRect().right === body.getBoundingClientRect().right;
   }));
   await page.setViewportSize({ width: 320, height: 400 });
-  assert((await dismiss.boundingBox()).height >= 44);
+  assert.equal((await dismiss.boundingBox()).height, 44);
+  assert.equal((await forward.boundingBox()).height, 44);
   assert(await failure.evaluate((node) => {
     const body = node.querySelector(".tool-output-content");
     const action = node.querySelector("#forward-failure");
@@ -3860,6 +4398,13 @@ test("Runner failure opens at the top in a short browser window", async (t) => {
   await dialog.getByText("Expected marker was absent").waitFor();
   const heading = dialog.getByRole("heading", { name: "Runner failure", exact: true });
   assert(await heading.evaluate((node) => node === document.activeElement && node.closest("dialog").scrollTop === 0));
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await dialog.evaluate((node) => node.scrollTop), 22);
+  await page.keyboard.press("End");
+  assert(await dialog.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop < 1));
+  assert(await heading.evaluate((node) => node === document.activeElement));
+  await page.keyboard.press("Home");
+  assert.equal(await dialog.evaluate((node) => node.scrollTop), 0);
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
 });
@@ -3889,6 +4434,15 @@ test("Runner failure keeps the trace open and requires a new choice after an Age
   await dialog.getByText(/Agent 1 · unavailable/).waitFor({ state: "attached" });
   await agents.selectOption(spawnedPane);
   assert(await forward.isEnabled());
+  assert(!calls.some(({ request }) => request.action === "terminal.forward_failure"));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.setViewportSize({ width: 1100, height: 640 });
+    await agents.press("Tab");
+    await forward.focus();
+    await page.screenshot({ path: join(capture, "browser-runner-recipient.png") });
+  }
   await forward.click();
   await dialog.waitFor({ state: "hidden" });
   assert.deepEqual(calls.filter(({ request }) => request.action === "terminal.forward_failure")
@@ -4031,6 +4585,54 @@ test("write recovery does not replay when its workspace state read fails", async
   } finally { await page.unrouteAll({ behavior: "wait" }); }
 });
 
+test("light-only composed widgets keep their status and Details icon readable in forced colors", async (t) => {
+  const { page } = await start(t, userWorkspace, async (page, state) => {
+    state.settings.document.widgets = ["explicit", "implicit"].map((id) => ({
+      id, name: id + " checks", pinned: true,
+      definition: {
+        sources: [], rules: [], actions: [],
+        display: {
+          appearance: { status: "light" },
+          elements: [
+            { kind: "label", text: id + " checks" },
+            ...(id === "explicit" ? [{ kind: "status" }] : []),
+          ],
+        },
+      },
+    }));
+    await page.route("**/api/v2/actions/widget.results", (route) => route.fulfill({ json: {
+      cursor: fixture.cursor,
+      result: rpc("WidgetResults", ["explicit", "implicit"].map((id) => ({
+        id, result: { label: "Needs review", level: "error", details: [] },
+      }))),
+    } }));
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const strip = page.getByRole("region", { name: "Pinned widgets" });
+  const cards = strip.locator("article");
+  await cards.last().waitFor();
+  for (const colorScheme of ["dark", "light"]) {
+    await page.emulateMedia({ colorScheme, forcedColors: "active" });
+    await page.waitForFunction(() => [...document.querySelectorAll("#pinned-widgets > article")].every((card) =>
+      card.querySelector(".widget-result:not([hidden])")?.clientWidth > 100));
+    assert.equal(await strip.evaluate((node) => node.offsetHeight), 34);
+    for (const card of await cards.all()) {
+      const detail = card.locator(".widget-strip-detail-icon");
+      assert(await detail.evaluate((node) => {
+        const icon = getComputedStyle(node, "::before");
+        return icon.forcedColorAdjust === "none" && icon.backgroundColor === getComputedStyle(node).color;
+      }));
+      const status = card.locator(".widget-result").getByText("Error · Needs review", { exact: true });
+      assert(await status.evaluate((node) => node.clientWidth >= node.scrollWidth && node.clientWidth > 0));
+    }
+    const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+    if (capture) await strip.screenshot({ path: join(capture, "browser-widget-forced-colors-" + colorScheme + ".png") });
+  }
+  await page.emulateMedia({ forcedColors: "none" });
+  await page.waitForFunction(() => [...document.querySelectorAll("#pinned-widgets > article")].every((card) =>
+    card.querySelector(".widget-result:not([hidden])")?.clientWidth === 24));
+});
+
 test("custom widget strip and preview honor appearance and keep configured actions", async (t) => {
   const definition = (display, label = "Run tests") => ({
     sources: [], rules: [], actions: [{ id: "run", label, kind: "diff" }], display,
@@ -4038,12 +4640,13 @@ test("custom widget strip and preview honor appearance and keep configured actio
   const button = { kind: "button", action: "run" };
   const counter = { kind: "counter", source: "build", field: "passed", label: "Passed" };
   const progress = { kind: "progress", source: "build", field: "verified", label: "Verified", max: 10 };
+  const pending = { ...progress, field: "pending", label: "Pending" };
   const status = { kind: "status" };
   const checks = definition({
-    icon: "✓", appearance: { accent: "#B6A3F7", surface: "outline", density: "compact", width: 364, status: "light_and_text" },
+    icon: "✓", appearance: { accent: "#B6A3F7", surface: "automatic", density: "compact", width: 364, status: "light_and_text" },
     elements: [{ kind: "label", text: "Checks" }, status, counter, button],
   });
-  const values = { build: { passed: 3, verified: 7 } };
+  const values = { build: { passed: "3", verified: "7.5", pending: "0x10" } };
   const results = [
     { id: "checks", result: { label: "Tests passing", level: "ok", details: [], element_values: values } },
     { id: "service", result: { label: "Ready", level: "info", details: [] } },
@@ -4054,21 +4657,31 @@ test("custom widget strip and preview honor appearance and keep configured actio
   const widgets = [
     { id: "checks", name: "Checks", definition: checks },
     { id: "service", name: "Health API", definition: definition({ style: "led", primary_action: "run", appearance: { accent: "#67D0AC", width: 164, status: "light" } }, "Health API") },
-    { id: "release", name: "Release checklist", definition: definition({ appearance: { accent: "#F4C27C", surface: "flat", density: "spacious", status: "text" }, elements: [status, progress] }) },
+    { id: "release", name: "Release checklist", definition: definition({ appearance: { accent: "#F4C27C", surface: "flat", density: "spacious", status: "text" }, elements: [status, progress, pending] }) },
     { id: "validate", name: "Validate config", definition: definition({ icon: "↻", style: "button", primary_action: "run", appearance: { accent: "#70C9E3", status: "text" } }, "Validate config") },
     { id: "logs", name: "Open logs", definition: definition({ style: "button", primary_action: "run", appearance: { width: 174, status: "light_and_text" } }, "Open logs") },
   ].map((widget) => ({ ...widget, pinned: true }));
+  const latePreview = Promise.withResolvers();
+  const currentPreview = Promise.withResolvers();
   const { page, calls } = await start(t, userWorkspace, async (page, state) => {
     state.settings.document.widgets = widgets;
     await page.emulateMedia({ colorScheme: "dark" });
     await page.route("**/api/v2/actions/widget.results", (route) => route.fulfill({ json: {
       cursor: fixture.cursor, result: rpc("WidgetResults", results),
     } }));
-    await page.route("**/api/v2/actions/widget.preview", (route) => route.fulfill({ json: {
-      cursor: fixture.cursor, result: rpc("WidgetResult", results[0].result),
-    } }));
+    await page.route("**/api/v2/actions/widget.preview", async (route) => {
+      const name = route.request().postDataJSON().request.name;
+      if (name === "Check stale preview") await latePreview.promise;
+      if (name === "Health API") await currentPreview.promise;
+      const id = { "Release checklist": "release", "Health API": "service" }[name] ?? "checks";
+      const { result } = results.find((report) => report.id === id);
+      return route.fulfill({ json: {
+        cursor: fixture.cursor,
+        result: rpc("WidgetResult", id === "service" ? { ...result, level: "ok" } : result),
+      } });
+    });
   });
-  await page.setViewportSize({ width: 1600, height: 800 });
+  await page.setViewportSize({ width: 1920, height: 800 });
   const strip = page.getByRole("region", { name: "Pinned widgets" });
   const checksCard = strip.locator("article").filter({ hasText: "Tests passing" });
   await checksCard.waitFor();
@@ -4079,17 +4692,31 @@ test("custom widget strip and preview honor appearance and keep configured actio
   assert.equal(await checksCard.evaluate((node) => node.offsetHeight), 24);
   assert.equal(await checksCard.getByRole("button", { name: "Run tests" }).evaluate((node) => node.offsetHeight), 24);
   await checksCard.getByText("Passed: 3").waitFor();
+  assert.equal(await checksCard.locator(".widget-strip-counter").evaluate((node) =>
+    getComputedStyle(node).backgroundColor), "rgba(0, 0, 0, 0)");
   assert(await checksCard.evaluate((node) => node.offsetWidth >= 364));
   assert(await checksCard.getByRole("button", { name: "Run tests" }).evaluate((node) => node.offsetWidth >= 46));
-  assert.equal(await checksCard.evaluate((node) => getComputedStyle(node).outlineWidth), "1px");
+  assert.deepEqual(await checksCard.evaluate((node) => {
+    const style = getComputedStyle(node);
+    return [style.backgroundColor, style.outlineStyle];
+  }), ["rgba(0, 0, 0, 0)", "none"]);
+  assert.equal(await checksCard.getByRole("button", { name: "Run tests" }).evaluate((node) =>
+    getComputedStyle(node, "::before").borderTopWidth), "0px");
   assert.equal(await checksCard.evaluate((node) => node.style.getPropertyValue("--widget-accent")), "#B6A3F7");
+  const checksDetails = checksCard.getByRole("button", { name: "Details for Checks" });
+  assert(await checksDetails.evaluate((node) => getComputedStyle(node, "::before").maskImage.includes("output.svg")));
   assert.deepEqual(await checksCard.locator(":scope > *").evaluateAll((nodes) =>
     nodes.filter((node) => !node.hidden && !node.classList.contains("sr-only")).map((node) => node.textContent.trim())),
   ["✓ Checks", "OK · Tests passing", "Passed: 3", "Run tests", "Details"]);
   const led = strip.locator("article").filter({ hasText: "Status · Ready" });
   assert.equal(await led.getByText("Status · Ready").getAttribute("class"), "sr-only");
   assert.equal(await led.locator(".widget-indicator").getAttribute("aria-hidden"), "true");
+  assert.equal(await led.locator(".widget-indicator").evaluate((dot) => dot.getBoundingClientRect().width), 6);
   assert.equal(await led.locator(":scope > .widget-strip-label").count(), 0);
+  assert.deepEqual(await led.evaluate((node) => {
+    const style = getComputedStyle(node);
+    return [style.backgroundColor, style.outlineStyle];
+  }), ["rgba(0, 0, 0, 0)", "none"]);
   const health = led.getByRole("button", { name: "Health API", exact: true });
   assert(await health.getByText("Status · Ready").count());
   assert.equal(await health.getAttribute("aria-describedby"), await health.locator(".widget-status-line").getAttribute("id"));
@@ -4098,6 +4725,7 @@ test("custom widget strip and preview honor appearance and keep configured actio
   assert(await logs.getByRole("button").evaluate((node) => node.parentElement.dataset.layout === "standalone" &&
     node.offsetWidth === node.parentElement.clientWidth && node.offsetHeight === 24 &&
     getComputedStyle(node).borderTopWidth === "0px"));
+  assert.equal(await logs.evaluate((node) => getComputedStyle(node).outlineStyle), "none");
   assert.equal(await logs.getByRole("button").textContent(), "Open logs");
   assert.equal(await logs.getByText("Status · Open logs").count(), 0);
   assert.equal(await strip.getByText("Error · Needs review").count(), 1);
@@ -4107,8 +4735,37 @@ test("custom widget strip and preview honor appearance and keep configured actio
   const release = strip.locator("article").filter({ hasText: "Release checklist" });
   assert.equal(await release.evaluate((node) => getComputedStyle(node).backgroundColor), "rgba(0, 0, 0, 0)");
   assert.equal(await release.evaluate((node) => getComputedStyle(node).borderTopWidth), "0px");
-  await release.getByText("Verified: 7/10").waitFor();
-  assert.equal(await release.getByRole("progressbar", { name: "Verified" }).evaluate((node) => node.value / node.max), .7);
+  await release.getByText("Verified: 7.5/10").waitFor();
+  assert.equal(await release.getByRole("progressbar", { name: "Verified" }).evaluate((node) => node.value / node.max), .75);
+  const pendingMetric = release.locator(".widget-strip-progress").filter({ hasText: "Pending:" });
+  assert(await pendingMetric.getByText("—", { exact: true }).isVisible());
+  assert.equal(await pendingMetric.getByText("—", { exact: true }).getAttribute("aria-hidden"), "true");
+  assert.equal(await pendingMetric.getByText("Unavailable", { exact: true }).getAttribute("class"), "sr-only");
+  const pendingTrack = pendingMetric.locator("progress");
+  assert.equal(await pendingTrack.getAttribute("aria-hidden"), "true");
+  assert.equal(await pendingTrack.evaluate((track) => track.offsetHeight), 2);
+  assert.equal(await checksCard.locator(".widget-status-line:visible").evaluate((node) => getComputedStyle(node).color), "rgb(165, 179, 188)");
+  assert.equal(await release.locator(".widget-status-line:visible").evaluate((node) => getComputedStyle(node).color), "rgb(234, 189, 118)");
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await strip.screenshot({ path: join(capture, "browser-footer-widgets.png") });
+  const widgetSettings = page.getByRole("dialog", { name: "Workspace settings" });
+  await release.getByRole("button", { name: "Details for Release checklist" }).click();
+  const checklistReport = widgetSettings.getByRole("article").filter({
+    has: page.getByRole("heading", { name: "Release checklist", exact: true }),
+  });
+  const readings = checklistReport.locator("dl");
+  await readings.getByText("7.5/10", { exact: true }).waitFor({ timeout: 5000 });
+  assert.equal(await readings.locator("dd").filter({ hasText: "Unavailable" }).count(), 1);
+  if (capture) await checklistReport.screenshot({ path: join(capture, "browser-footer-widget-readings.png") });
+  await page.keyboard.press("Escape");
+  await widgetSettings.waitFor({ state: "hidden" });
+  await checksDetails.click();
+  const checksReport = widgetSettings.getByRole("article").filter({
+    has: page.getByRole("heading", { name: "Checks", exact: true }),
+  });
+  await checksReport.locator("dl").getByText("3", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await widgetSettings.waitFor({ state: "hidden" });
   const primary = strip.getByRole("button", { name: "Validate config", exact: true });
   assert.equal(await primary.evaluate((node) => node.parentElement.dataset.layout), "standalone");
   const statusId = await primary.getAttribute("aria-describedby");
@@ -4121,8 +4778,8 @@ test("custom widget strip and preview honor appearance and keep configured actio
   const report = detailSettings.getByRole("article").filter({
     has: page.getByRole("heading", { name: "Validate config", exact: true }),
   });
-  await report.getByText("Details", { exact: true }).click();
-  await report.getByText("Config paths").waitFor();
+  await report.getByText("Config paths").waitFor({ timeout: 5000 });
+  if (capture) await report.screenshot({ path: join(capture, "browser-footer-widget-details.png") });
   assert(!calls.some(({ request }) => request.action === "widget.activate"));
   await page.keyboard.press("Escape");
   await detailSettings.waitFor({ state: "hidden" });
@@ -4143,9 +4800,11 @@ test("custom widget strip and preview honor appearance and keep configured actio
   await page.locator("#theme").click();
   await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
   await page.setViewportSize({ width: 350, height: 800 });
+  const narrowChecks = checksCard.getByRole("button", { name: "Details for Checks", exact: true });
+  await narrowChecks.waitFor();
   assert(await strip.evaluate((node) => node.scrollWidth <= node.clientWidth));
-  assert(await checksCard.getByRole("button", { name: "Run tests" }).evaluate((node) => node.offsetHeight >= 44));
-  assert(await primary.evaluate((node) => node.offsetHeight >= 44));
+  assert(await narrowChecks.evaluate((node) => node.matches(".widget-strip-compact") && node.offsetHeight >= 44));
+  assert(!(await primary.isVisible()));
   await page.setViewportSize({ width: 1600, height: 800 });
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
@@ -4157,8 +4816,58 @@ test("custom widget strip and preview honor appearance and keep configured actio
   await editor.getByRole("button", { name: "Preview widget" }).click();
   const preview = editor.locator("#widget-preview-result article");
   await preview.getByText("Passed: 3").waitFor();
-  assert.equal(await preview.getAttribute("data-surface"), "outline");
+  assert.equal(await preview.getAttribute("data-surface"), "automatic");
+  assert.equal(await preview.evaluate((node) => getComputedStyle(node).backgroundColor), "rgba(0, 0, 0, 0)");
   assert.equal(await preview.getByRole("button", { name: "Run tests" }).isDisabled(), true);
+  await editor.getByRole("button", { name: "Back to Settings" }).click();
+  await settings.getByRole("group", { name: "Choose widget" })
+    .getByRole("button", { name: "Release checklist", exact: true }).click();
+  await settings.getByRole("article").filter({ has: page.getByRole("heading", { name: "Release checklist", exact: true }) })
+    .getByRole("button", { name: "Edit widget" }).click();
+  await editor.getByRole("button", { name: "Preview widget" }).click();
+  await preview.getByText("Warning · In progress").waitFor();
+  await preview.getByText("Verified: 7.5/10").waitFor();
+  const pendingPreview = preview.locator(".widget-strip-progress").filter({ hasText: "Pending:" });
+  assert(await pendingPreview.getByText("—", { exact: true }).isVisible());
+  assert.equal(await pendingPreview.locator("progress").getAttribute("aria-hidden"), "true");
+  if (capture) await preview.screenshot({ path: join(capture, "browser-widget-live-preview.png") });
+  await editor.getByRole("button", { name: "Back to Settings" }).click();
+  await settings.getByRole("group", { name: "Choose widget" })
+    .getByRole("button", { name: "Health API", exact: true }).click();
+  await settings.getByRole("article").filter({ has: page.getByRole("heading", { name: "Health API", exact: true }) })
+    .getByRole("button", { name: "Edit widget" }).click();
+  const previewButton = editor.getByRole("button", { name: "Preview widget" });
+  const previewStatus = editor.locator("#widget-editor-status");
+  try {
+    await previewButton.press("Enter");
+    await previewStatus.getByText("Previewing widget…", { exact: true }).waitFor({ timeout: 3000 });
+    assert(await previewStatus.evaluate((node) => node === document.activeElement));
+  } finally {
+    currentPreview.resolve();
+  }
+  await preview.getByRole("button", { name: "Health API" }).waitFor();
+  await previewStatus.getByText("Preview ready.", { exact: true }).waitFor();
+  assert(await previewButton.evaluate((node) => node === document.activeElement));
+  assert(await preview.getByRole("button", { name: "Health API" }).isDisabled());
+  assert(await preview.locator(".widget-indicator").isVisible());
+  if (capture) await preview.screenshot({ path: join(capture, "browser-standalone-widget-preview.png") });
+  const name = editor.getByRole("textbox", { name: "Widget name" });
+  await name.fill("Check stale preview");
+  assert.equal(await preview.count(), 0);
+  assert.equal(await previewStatus.textContent(), "");
+  try {
+    const request = page.waitForRequest((request) => request.url().endsWith("/api/v2/actions/widget.preview"));
+    await previewButton.press("Enter");
+    await request;
+    await previewStatus.getByText("Previewing widget…", { exact: true }).waitFor({ timeout: 3000 });
+    await name.fill("Current draft");
+  } finally {
+    latePreview.resolve();
+  }
+  await page.waitForFunction(() => !document.getElementById("preview-widget-editor").disabled);
+  assert.equal(await preview.count(), 0);
+  assert.equal(await previewStatus.textContent(), "");
+  assert(await name.evaluate((node) => node === document.activeElement));
 });
 
 test("pinned widget chips give their action labels room before status text", async (t) => {
@@ -4166,7 +4875,7 @@ test("pinned widget chips give their action labels room before status text", asy
     id: "worktree", name: "Worktree", pinned: true,
     definition: {
       actions: [{ id: "diff", label: "View diff", kind: "diff" }],
-      display: { primary_action: "diff", appearance: { width: 110 } },
+      display: { primary_action: "diff", appearance: { width: 130 } },
     },
   };
   let result = { label: widget.name, level: "info", details: [] };
@@ -4185,13 +4894,181 @@ test("pinned widget chips give their action labels room before status text", asy
   await control.focus();
   result = { label: "A long reported warning ".repeat(30), level: "warn", details: [] };
   await page.evaluate(() => refreshWorkspaceSurface(workspaceId, true));
-  assert(await label.evaluate((node) => node.scrollWidth <= node.clientWidth));
+  const widths = await label.evaluate((node) => ({
+    rendered: node.clientWidth,
+    required: node.scrollWidth,
+    button: node.parentElement.clientWidth,
+    status: node.nextElementSibling?.clientWidth,
+    icon: getComputedStyle(node.parentElement, "::before").width,
+  }));
+  assert(widths.rendered >= widths.required, JSON.stringify(widths));
+  const severity = control.locator(".widget-status-severity");
+  assert.equal(await severity.textContent(), "Warning");
+  assert(await severity.evaluate((node) =>
+    node.getBoundingClientRect().right <= node.parentElement.getBoundingClientRect().right));
   assert(await control.evaluate((node) => node === document.activeElement));
   assert.equal(await pinned.evaluate((node) => node.offsetHeight), 34);
-  assert(await control.getAttribute("aria-describedby"));
+  const descriptionId = await control.getAttribute("aria-describedby");
+  assert.equal(await page.locator('[id=' + JSON.stringify(descriptionId) + ']').textContent(),
+    "Warning · " + result.label);
   await page.setViewportSize({ width: 320, height: 720 });
   assert(await control.evaluate((node) => node.offsetHeight >= 44 && node.offsetHeight <= 64));
   assert(await pinned.evaluate((node) => node.scrollWidth <= node.clientWidth));
+});
+
+for (const explicit of [true, false]) {
+  test(`composed widgets keep ${explicit ? "explicit" : "implicit"} status and Details focus when the footer resizes`, async (t) => {
+    const name = "Pipeline";
+    let status = "Needs review";
+    const { page, calls } = await start(t, userWorkspace, async (page, state) => {
+      await page.emulateMedia({ colorScheme: "dark" });
+      state.settings.document.widgets = [{
+        id: "pipeline", name, pinned: true,
+        definition: {
+          actions: [{ id: "run", label: "Run checks", kind: "diff" }],
+          display: {
+            icon: "✓", appearance: { width: 140 },
+            elements: [
+              { kind: "label", text: "Build and test ".repeat(8) },
+              ...(explicit ? [{ kind: "status" }] : []), { kind: "button", action: "run" },
+            ],
+          },
+        },
+      }];
+      await page.route("**/api/v2/actions/widget.results", (route) => route.fulfill({ json: {
+        cursor: fixture.cursor, result: rpc("WidgetResults", [{ id: "pipeline", result: {
+          label: status, level: "error", details: [],
+        } }]),
+      } }));
+    });
+    const pinned = page.getByRole("region", { name: "Pinned widgets" });
+    const details = pinned.getByRole("button", { name: "Details for " + name });
+    await page.setViewportSize({ width: 2000, height: 800 });
+    await details.waitFor();
+    await details.focus();
+    await page.setViewportSize({ width: 900, height: 800 });
+    await page.waitForFunction(() => document.activeElement?.matches(".widget-strip-compact"));
+    await details.getByText("Error", { exact: true }).waitFor();
+    assert.equal(await details.locator(".widget-indicator[aria-hidden=true]").count(), 1);
+    assert(await details.getByText("✓ Pipeline", { exact: true }).isVisible());
+    assert(await details.evaluate((node) => getComputedStyle(node, "::before").content === "none"));
+    assert.equal(await details.evaluate((node) =>
+      document.getElementById(node.getAttribute("aria-describedby"))?.textContent), "Error · Needs review");
+    status = "Review failed";
+    await page.evaluate(() => refreshWorkspaceSurface(workspaceId, true));
+    assert.equal(await details.evaluate((node) =>
+      document.getElementById(node.getAttribute("aria-describedby"))?.textContent), "Error · Review failed");
+    assert(await details.evaluate((node) => node === document.activeElement));
+    const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+    if (capture && explicit) await pinned.screenshot({ path: join(capture, "browser-compact-footer-widgets.png") });
+    await page.setViewportSize({ width: 2000, height: 800 });
+    await page.waitForFunction(() => document.activeElement?.matches(".widget-strip-detail:not(.widget-strip-compact)"));
+    assert.equal(await details.evaluate((node) => node === document.activeElement), true);
+    assert(!calls.some(({ request }) => request.action === "widget.activate"));
+  });
+}
+
+test("pinned widgets keep one touch row and open overflow actions in Settings", async (t) => {
+  const release = {
+    id: "release", name: "Release checklist", pinned: true,
+    definition: {
+      actions: [{ id: "review", label: "Review release notes", kind: "diff" }],
+      display: { elements: [
+        { kind: "label", text: "Release checklist" },
+        { kind: "label", text: "Review build, integration tests, and deployment results" },
+        { kind: "button", action: "review" },
+      ] },
+    },
+  };
+  const overflow = ["Check tests", "Check service"].map((name, index) => ({
+    id: "check-" + index, name, pinned: true,
+    definition: {
+      actions: [{ id: "run", label: name, kind: "diff" }],
+      display: { style: "button", primary_action: "run" },
+    },
+  }));
+  const { page, calls } = await start(t, userWorkspace, async (page, state) => {
+    state.settings.document.widgets = [release, ...overflow];
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.route("**/api/v2/actions/widget.activate", async (route) => {
+      const response = await route.fetch();
+      const payload = await response.json();
+      payload.result = rpc("WidgetAction", {
+        Output: { label: "Detailed check", level: "ok", details: [["Status", "Ready"]] },
+      });
+      await route.fulfill({ response, json: payload });
+    });
+  });
+  await page.setViewportSize({ width: 1440, height: 800 });
+  const strip = page.getByRole("region", { name: "Pinned widgets" });
+  const details = strip.getByRole("button", { name: "Details for Release checklist", exact: true });
+  const more = strip.getByRole("button", { name: "More widgets", exact: true });
+  await details.focus();
+  await page.setViewportSize({ width: 320, height: 720 });
+  await more.waitFor({ timeout: 5000 });
+  await page.waitForFunction(() => document.activeElement?.matches(".widget-strip-compact"));
+  const [detailBox, moreBox] = await Promise.all([details.boundingBox(), more.boundingBox()]);
+  assert.equal(detailBox.y, moreBox.y);
+  assert(detailBox.height >= 44 && moreBox.height >= 44);
+  assert(await more.evaluate((button) =>
+    getComputedStyle(button, "::before").maskImage.includes("/workbench-icons/board.svg")));
+  assert(await strip.evaluate((node) => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight));
+  assert(!(await strip.getByRole("button", { name: "Review release notes", exact: true }).isVisible()));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await strip.screenshot({ path: join(capture, "browser-phone-widget-footer.png") });
+
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await details.press("Enter");
+  const releaseReport = settings.getByRole("article").filter({
+    has: page.getByRole("heading", { name: "Release checklist", exact: true }),
+  });
+  await releaseReport.getByRole("button", { name: "Review release notes", exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await settings.waitFor({ state: "hidden" });
+  assert(await details.evaluate((node) => node === document.activeElement));
+
+  await more.press("Enter");
+  await settings.getByRole("group", { name: "Choose widget" }).getByRole("button", { name: "Check service", exact: true }).press("Enter");
+  await settings.getByRole("article").getByRole("button", { name: "Check service", exact: true }).press("Enter");
+  await settings.getByRole("region", { name: "Action output" }).getByText("Ready", { exact: true }).waitFor();
+  const request = calls.find(({ request }) => request.action === "widget.activate").request;
+  assert.deepEqual([request.workspace_id, request.widget, request.action_id], [userWorkspace.id, "check-1", null]);
+  await page.keyboard.press("Escape");
+  await settings.waitFor({ state: "hidden" });
+  assert(await more.evaluate((node) => node === document.activeElement));
+});
+
+test("fitting composed widget actions stay tappable on a coarse pointer", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.settings.document.widgets = [{
+      id: "ci", name: "CI", pinned: true,
+      definition: {
+        actions: [{ id: "run", label: "Run", kind: "diff" }],
+        display: {
+          appearance: { status: "light" },
+          elements: [{ kind: "label", text: "CI" }, { kind: "button", action: "run" }],
+        },
+      },
+    }];
+  }, { hasTouch: true });
+  const strip = page.getByRole("region", { name: "Pinned widgets" });
+  const action = strip.getByRole("button", { name: "Run", exact: true });
+  const details = strip.getByRole("button", { name: "Details for CI", exact: true });
+  for (const width of [320, 1000]) {
+    await page.setViewportSize({ width, height: 720 });
+    await action.waitFor();
+    await details.waitFor();
+    const [actionBox, detailBox] = await Promise.all([action.boundingBox(), details.boundingBox()]);
+    assert(actionBox && detailBox, `composed actions disappeared at ${width}px`);
+    assert.equal(actionBox.y, detailBox.y);
+    assert(actionBox.width >= 44 && actionBox.height >= 44);
+    assert(detailBox.width >= 44 && detailBox.height >= 44);
+    assert(await strip.evaluate((node) => node.scrollWidth <= node.clientWidth));
+  }
+  await action.tap();
+  await page.getByTestId("workbench-status").getByText("OK · Action performed", { exact: true }).waitFor();
+  const request = calls.find(({ request }) => request.action === "widget.activate").request;
+  assert.deepEqual([request.workspace_id, request.widget, request.action_id], [userWorkspace.id, "ci", "run"]);
 });
 
 test("pinned widget overflow keeps a compact desktop row and returns keyboard focus", async (t) => {
@@ -4234,18 +5111,20 @@ test("pinned widget overflow keeps a compact desktop row and returns keyboard fo
   assert(!await more.isVisible());
   assert(await strip.evaluate((node) => node.contains(document.activeElement)));
   await page.setViewportSize({ width: 350, height: 800 });
-  assert(!await more.isVisible());
+  await more.waitFor();
   assert(await strip.evaluate((node) => node.scrollWidth <= node.clientWidth));
-  assert(await last.evaluate((node) => node.offsetHeight >= 44));
-  await last.click();
+  assert(!(await last.isVisible()));
+  const first = strip.getByRole("button", { name: "Check 1", exact: true });
+  assert(await first.evaluate((node) => node.offsetHeight >= 44));
+  await first.click();
   await page.getByTestId("workbench-status").getByText("OK · Action performed", { exact: true }).waitFor();
   assert(!await page.getByRole("dialog", { name: "Widget output" }).isVisible());
   const invocation = calls.find(({ request }) => request.action === "widget.activate").request;
   assert.deepEqual([invocation.workspace_id, invocation.revision, invocation.widget, invocation.action_id],
-    [userWorkspace.id, 3, "check-7", null]);
+    [userWorkspace.id, 3, "check-1", null]);
 });
 
-test("widget dismissal reveals a reordered mobile opener and falls back when it is removed", async (t) => {
+test("widget dismissal restores More widgets after reordering and falls back when the footer is removed", async (t) => {
   const widgets = Array.from({ length: 7 }, (_, index) => {
     const name = "Check " + (index + 1);
     return {
@@ -4269,28 +5148,22 @@ test("widget dismissal reveals a reordered mobile opener and falls back when it 
   });
   await page.setViewportSize({ width: 320, height: 400 });
   const strip = page.getByRole("region", { name: "Pinned widgets" });
-  const opener = strip.getByRole("button", { name: "Check 7", exact: true });
+  const opener = strip.getByRole("button", { name: "Check 1", exact: true });
+  const more = strip.getByRole("button", { name: "More widgets", exact: true });
   const output = page.getByRole("dialog", { name: "Widget output" });
   const updateWidgets = async (widgets) => {
     state.settings = { ...state.settings, revision: state.settings.revision + 1,
       document: { ...state.settings.document, widgets } };
     await page.evaluate(() => refreshWorkspaceSurface(workspaceId, true));
   };
-  await strip.evaluate((node) => { node.scrollTop = node.scrollHeight; });
   await opener.press("Enter");
   await output.getByText("Ready", { exact: true }).waitFor();
-  assert(await strip.evaluate((node) => node.scrollTop > 0));
   await updateWidgets([...widgets].reverse());
+  assert(!(await opener.isVisible()));
   await page.keyboard.press("Escape");
   await output.waitFor({ state: "hidden" });
-  await page.waitForFunction(() => {
-    const active = document.activeElement;
-    const strip = document.getElementById("pinned-widgets");
-    const button = active.getBoundingClientRect();
-    const bounds = strip.getBoundingClientRect();
-    return active.getAttribute("aria-label") === "Check 7" && strip.contains(active) &&
-      button.top >= bounds.top && button.bottom <= bounds.bottom;
-  });
+  assert(await more.evaluate((node) => node === document.activeElement));
+  await updateWidgets(widgets);
   await opener.press("Enter");
   await output.waitFor();
   await updateWidgets([]);
@@ -4315,21 +5188,156 @@ test("pinned widget readout opens its result and restores a refreshed shortcut",
   const pinned = page.getByRole("region", { name: "Pinned widgets" });
   const shortcut = pinned.getByRole("button", { name: widget.name, exact: true });
   await pinned.getByText("OK · Healthy", { exact: true }).waitFor();
+  assert.equal(await shortcut.locator(":scope > .widget-indicator:first-child").count(), 1);
+  assert.equal(await pinned.locator('article[data-layout="standalone"]').count(), 1);
   const original = await shortcut.elementHandle();
   await shortcut.press("Enter");
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   const selected = settings.getByRole("group", { name: "Choose widget" }).getByRole("button", { name: widget.name, exact: true });
   await settings.getByRole("article").getByRole("heading", { name: widget.name, exact: true }).waitFor();
   assert.equal(await selected.getAttribute("aria-current"), "true");
+  await settings.getByText("Listening", { exact: true }).waitFor();
   label = "Healthy after refresh " + "long reported status ".repeat(20);
   await page.evaluate(() => refreshWorkspaceSurface(workspaceId, true));
   assert(!(await original.evaluate((node) => node.isConnected)));
   await page.keyboard.press("Escape");
   await settings.waitFor({ state: "hidden" });
   await page.waitForFunction((name) =>
-    document.activeElement?.matches("#pinned-widgets .widget-strip-detail") && document.activeElement.textContent === name, widget.name);
+    document.activeElement?.matches("#pinned-widgets .widget-strip-detail") && document.activeElement.querySelector(".widget-strip-label")?.textContent === name, widget.name);
   assert.equal(await pinned.evaluate((node) => node.offsetHeight), 34);
   assert(!calls.some(({ request }) => request.action === "widget.activate"));
+});
+
+test("widget reports scroll from the settings header in compact viewports", async (t) => {
+  const name = "Service readings";
+  const { page } = await start(t, userWorkspace, async (page, state) => {
+    state.settings.document.widgets = [{ id: "service", name, pinned: true, definition: { sources: [] } }];
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.route("**/api/v2/actions/widget.results", (route) => route.fulfill({ json: {
+      cursor: fixture.cursor, result: rpc("WidgetResults", [{ id: "service", result: {
+        label: "Ready", level: "ok",
+        details: Array.from({ length: 18 }, (_, i) => ["Reading " + (i + 1), i === 17
+          ? "Check the configured workspace. ".repeat(18) + "End of the report." : "Value " + (i + 1)]),
+      } }]),
+    } }));
+  }, { ignoreDefaultArgs: ["--hide-scrollbars"] });
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  const scrollerId = "settings-content";
+  const scroller = settings.locator("#" + scrollerId);
+  for (const width of [768, 390]) {
+    await page.setViewportSize({ width, height: 480 });
+    await page.getByRole("region", { name: "Pinned widgets" }).getByRole("button", { name, exact: true }).click();
+    await settings.getByText("Reading 1", { exact: true }).waitFor();
+    const close = settings.getByRole("button", { name: "Close", exact: true });
+    await close.focus();
+    await page.keyboard.press("Home");
+    const heading = settings.getByRole("heading", { name: "Custom widgets", exact: true });
+    const headingBefore = await heading.boundingBox();
+    assert(await close.evaluate((node) => node.matches(":focus-visible")));
+    await page.keyboard.press("PageDown");
+    await page.waitForFunction((id) => document.getElementById(id).scrollTop > 0, scrollerId, { timeout: 5000 });
+    assert.deepEqual(await heading.boundingBox(), headingBefore);
+    await page.keyboard.press("End");
+    await page.waitForFunction((id) => {
+      const area = document.getElementById(id);
+      return Math.abs(area.scrollTop + area.clientHeight - area.scrollHeight) < 2;
+    }, scrollerId, { timeout: 5000 });
+    const reportTail = await settings.locator("dd").filter({ hasText: "End of the report." }).evaluate((node, id) => {
+      const area = document.getElementById(id).getBoundingClientRect();
+      const lastLine = document.createRange();
+      const text = node.lastChild;
+      lastLine.setStart(text, text.length - "End of the report.".length);
+      lastLine.setEnd(text, text.length);
+      const tail = lastLine.getBoundingClientRect();
+      const dialog = node.closest("dialog");
+      const header = dialog.querySelector(":scope > header").getBoundingClientRect();
+      return {
+        top: Math.max(area.top, header.bottom),
+        bottom: Math.min(area.bottom, dialog.getBoundingClientRect().bottom),
+        tailTop: tail.top,
+        tailBottom: tail.bottom,
+      };
+    }, scrollerId);
+    assert(reportTail.tailTop >= reportTail.top && reportTail.tailBottom <= reportTail.bottom,
+      `report tail at ${width}px: ${JSON.stringify(reportTail)}`);
+    const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+    if (capture && width === 768) {
+      await settings.screenshot({ path: join(capture, "browser-widget-report-keyboard-end.png") });
+    }
+    await page.keyboard.press("Home");
+    assert.equal(await scroller.evaluate((node) => node.scrollTop), 0);
+    assert(await close.evaluate((node) => node === document.activeElement));
+    await page.keyboard.press("Escape");
+    await settings.waitFor({ state: "hidden" });
+  }
+});
+
+test("widget refresh keeps Settings dismissible and adopts the result after reopening", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, async (page, state) => {
+    await page.emulateMedia({ colorScheme: "dark" });
+    state.settings.document.widgets = [{
+      id: "checks", name: "Checks", pinned: true,
+      definition: { sources: [], rules: [], actions: [], display: {} },
+    }];
+  }, { deviceScaleFactor: 1.5 });
+  await page.setViewportSize({ width: 940, height: 720 });
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  const opener = page.getByRole("button", { name: "Workspace settings", exact: true });
+  const settings = page.getByRole("dialog", { name: "Workspace settings", exact: true });
+  const openWidget = async () => {
+    await opener.press("Enter");
+    await settings.getByRole("button", { name: "Custom widgets", exact: true }).press("Enter");
+  };
+  await openWidget();
+  const report = settings.locator("#widget-settings-list");
+  await report.getByText("OK · Healthy", { exact: true }).waitFor();
+  const refresh = report.getByRole("button", { name: "Refresh result", exact: true });
+  const pending = report.getByText("Refreshing widget result…", { exact: true });
+  let release;
+  let entered = false;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  const completed = page.waitForResponse((response) =>
+    response.headers()["x-fixture-widget-refresh"] === "complete");
+  await page.route("**/api/v2/actions/widget.refresh", async (route) => {
+    entered = true;
+    await held;
+    const response = await route.fetch();
+    const snapshot = await response.json();
+    snapshot.result = rpc("WidgetResults", [{ id: "checks", result: {
+      label: "Refreshed without blocking Settings", level: "ok", details: [],
+    } }]);
+    await route.fulfill({ response, json: snapshot, headers: { "x-fixture-widget-refresh": "complete" } });
+  }, { times: 1 });
+  await refresh.press("Enter");
+  await poll(() => entered);
+  await pending.waitFor();
+  if (capture) await page.screenshot({ path: join(capture, "browser-widget-refresh-dismissible.png") });
+  assert(await refresh.evaluate((node) => node === document.activeElement));
+  await page.keyboard.press("Escape");
+  await settings.waitFor({ state: "hidden" });
+  assert(await opener.evaluate((node) => node === document.activeElement));
+
+  await openWidget();
+  await pending.waitFor();
+  assert(await refresh.isDisabled());
+  await refresh.press("Enter");
+  assert(!calls.some(({ request }) => request.action === "widget.refresh"));
+  await settings.getByRole("button", { name: "Close", exact: true }).click();
+  await settings.waitFor({ state: "hidden" });
+
+  await openWidget();
+  await pending.waitFor();
+  release();
+  await afterBrowserReply(page, await completed);
+  await report.getByText("OK · Refreshed without blocking Settings", { exact: true }).waitFor();
+  await pending.waitFor({ state: "hidden" });
+  assert(await refresh.isEnabled());
+  assert.equal(await settings.locator("#settings-status").textContent(), "");
+  assert(await settings.getByRole("button", { name: "Custom widgets", exact: true })
+    .evaluate((node) => node === document.activeElement));
+  assert.equal(calls.filter(({ request }) => request.action === "widget.refresh").length, 1);
+  if (capture) await page.screenshot({ path: join(capture, "browser-widget-refresh-restored.png") });
 });
 
 test("widget refresh keeps focus on the same action when other widgets share its label", async (t) => {
@@ -4381,6 +5389,28 @@ test("settings and widget editor navigation and headings keep shared icons and v
         && glyph.height === "14px" && node.scrollWidth <= node.clientWidth + 1;
     }, icon), `Missing or clipped icon for ${label}`);
   };
+  const checkWideRail = async (rail, boardShortcut = false) => {
+    const sizes = await rail.evaluate((node) => {
+      const rail = node.getBoundingClientRect();
+      const dialog = node.closest("dialog");
+      const modal = dialog.getBoundingClientRect();
+      const header = dialog.firstElementChild.getBoundingClientRect();
+      return {
+        inset: rail.left - modal.left,
+        gap: rail.top - header.bottom,
+        buttons: [...node.querySelectorAll("button")].map((button) => {
+          const rect = button.getBoundingClientRect();
+          return { x: rect.x - rail.x, y: rect.y - rail.y, height: rect.height };
+        }),
+      };
+    });
+    assert.equal(sizes.inset, 13);
+    assert.equal(sizes.gap, 12);
+    for (const [index, button] of sizes.buttons.entries()) {
+      const extra = boardShortcut && index === sizes.buttons.length - 1 ? 8 : 0;
+      assert.deepEqual(button, { x: 9, y: 9 + index * 35 + extra, height: 29 });
+    }
+  };
   const check = async (dialog, rail, icons, headings = {}) => {
     for (const [label, icon] of Object.entries(icons)) {
       const button = rail.getByRole("button", { name: label, exact: true });
@@ -4399,6 +5429,7 @@ test("settings and widget editor navigation and headings keep shared icons and v
       const heading = document.getElementById(dialog.getAttribute("aria-labelledby"));
       return heading?.classList.contains("dialog-icon") && heading.dataset.icon ? [] : [dialog.id];
     })), []);
+  await checkWideRail(settingsRail, true);
   await check(settings, settingsRail, settingsIcons, settingsHeadings);
   for (const [id, icon] of [
     ["new-widget", "add"], ["open-settings-sharing", "sharing"],
@@ -4409,21 +5440,36 @@ test("settings and widget editor navigation and headings keep shared icons and v
   }
   await page.setViewportSize({ width: 320, height: 720 });
   await check(settings, settingsRail, settingsIcons, settingsHeadings);
-  for (const width of [320, 584, 640, 743]) {
+  for (const [width, columns] of [[320, 2], [470, 3], [584, 4], [640, 4], [743, 5]]) {
     await page.setViewportSize({ width, height: 720 });
     const buttons = settingsRail.getByRole("button");
-    assert(await buttons.evaluateAll((items) => items.every((button) =>
-      button.scrollWidth <= button.clientWidth + 1 && button.getBoundingClientRect().height >= 44)));
+    const mismatched = await buttons.evaluateAll((items) => items.flatMap((button) => {
+      const height = button.getBoundingClientRect().height;
+      const overflow = button.scrollWidth - button.clientWidth;
+      return overflow > 1 || height !== 29 ? [{ label: button.textContent, height, overflow }] : [];
+    }));
+    assert.deepEqual(mismatched, [], `Settings navigation at ${width}px`);
+    const tops = await buttons.evaluateAll((items) => items.map((button) => button.getBoundingClientRect().top));
+    assert.deepEqual(tops.map((top) => Math.round(top - tops[0])),
+      tops.map((_, index) => Math.floor(index / columns) * 37), `Settings navigation rows at ${width}px`);
     const current = settingsRail.getByRole("button", { name: "Templates", exact: true });
     assert(await current.evaluate((button) => {
       const style = getComputedStyle(button);
       return button.getAttribute("aria-current") === "true" && style.boxShadow.startsWith("rgb") &&
-        style.boxShadow.endsWith("2px 0px 0px 0px inset") && style.outlineOffset === "-1px";
+        style.boxShadow.endsWith("2px 0px 0px 0px inset") && style.outlineStyle === "none";
     }));
   }
   await page.setViewportSize({ width: 320, height: 720 });
   await settingsRail.getByRole("button", { name: "Custom widgets", exact: true }).press("Enter");
   await settings.getByRole("button", { name: "New widget", exact: true }).click();
+  assert.equal((await editor.boundingBox()).height, 696, "compact Widget Editor shell");
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.screenshot({ path: join(capture, "browser-widget-frame-compact.png") });
+    await page.setViewportSize({ width: 320, height: 720 });
+  }
   await check(editor, widgetRail, widgetIcons);
   for (const [label, icon] of [["Back to Settings", "chevron-left"], ["Preview widget", "search"], ["Save widget", "save"]]) {
     const button = editor.getByRole("button", { name: label, exact: true });
@@ -4431,6 +5477,7 @@ test("settings and widget editor navigation and headings keep shared icons and v
     assert((await page.request.get(new URL("/workbench-icons/" + icon + ".svg", page.url()).href)).ok());
   }
   await page.setViewportSize({ width: 1100, height: 800 });
+  await checkWideRail(widgetRail);
   await check(editor, widgetRail, widgetIcons);
 });
 
@@ -4473,22 +5520,73 @@ test("Preferences keeps labels and controls aligned at phone and desktop widths"
 
 test("Workspace settings stack labels on phones and align fields at wider widths", async (t) => {
   const { page } = await start(t);
-  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).press("Enter");
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  const close = settings.getByRole("button", { name: "Close", exact: true });
   const name = settings.getByRole("textbox", { name: "Workspace name" });
   const percent = settings.getByRole("spinbutton", { name: "Agent column width (%)" });
   await percent.waitFor();
   for (const [width, compact] of [[320, true], [1100, false]]) {
     await page.setViewportSize({ width, height: 640 });
+    const shell = await settings.boundingBox();
+    assert.equal(shell.height, 616, `Settings height at ${width}px`);
+    assert.equal(shell.y, 12, `Settings top at ${width}px`);
+    if (compact) {
+      const cancel = await settings.getByRole("button", { name: "Cancel", exact: true }).boundingBox();
+      const save = await settings.getByRole("button", { name: "Save shared settings", exact: true }).boundingBox();
+      assert.equal(save.width, cancel.width);
+      assert(Math.abs(shell.y + shell.height - (save.y + save.height) - 13) <= 1);
+    }
     const position = (field) => field.evaluate((input) => {
       const label = input.labels[0].getBoundingClientRect();
       const rect = input.getBoundingClientRect();
-      return { x: rect.x, above: label.bottom <= rect.top, beside: label.right <= rect.left };
+      return { x: rect.x, height: rect.height, above: label.bottom <= rect.top, beside: label.right <= rect.left };
     });
     const fields = await Promise.all([position(name), position(percent)]);
     assert.equal(fields[0].x, fields[1].x);
     assert(fields.every((field) => compact ? field.above : field.beside), `${width}px`);
+    assert(fields.every((field) => field.height === 34), `${width}px`);
+    await close.focus();
+    const button = await close.evaluate((node) => {
+      const rect = node.getBoundingClientRect();
+      const header = node.parentElement.getBoundingClientRect();
+      const dialog = node.closest("dialog").getBoundingClientRect();
+      const style = getComputedStyle(node);
+      const icon = getComputedStyle(node, "::before");
+      const underline = getComputedStyle(node, "::after");
+      return {
+        target: Math.min(rect.width, rect.height),
+        inset: dialog.right - rect.x - rect.width / 2,
+        verticalOffset: rect.y + rect.height / 2 - header.y - header.height / 2,
+        usesCloseIcon: icon.maskImage.includes("/workbench-icons/close.svg") && icon.height === "14px",
+        focusUnderlined: node.matches(":focus-visible") && underline.width === "10px" &&
+          style.outlineStyle === "none" && style.borderTopWidth === "0px" &&
+          style.backgroundColor === "rgba(0, 0, 0, 0)",
+      };
+    });
+    assert.equal(button.target, compact ? 44 : 29);
+    assert(Math.abs(button.inset - (compact ? 35 : 27.5)) <= 1, JSON.stringify(button));
+    assert(Math.abs(button.verticalOffset) <= 1, JSON.stringify(button));
+    assert(button.usesCloseIcon && button.focusUnderlined, JSON.stringify(button));
+    const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+    if (capture) {
+      const screenshot = compact ? "browser-settings-navigation-compact.png" : "browser-workspace-settings-close.png";
+      await page.screenshot({ path: join(capture, screenshot) });
+    }
   }
+  await page.setViewportSize({ width: 320, height: 420 });
+  const title = settings.getByRole("heading", { name: "Workspace settings", exact: true });
+  const [dialogBox, titleBox, closeBox] = await Promise.all([
+    settings.boundingBox(), title.boundingBox(), close.boundingBox(),
+  ]);
+  assert.equal(titleBox.x - dialogBox.x, 13);
+  assert(Math.abs(titleBox.y + titleBox.height / 2 - dialogBox.y - 27.5) <= 1);
+  assert(Math.abs(titleBox.y + titleBox.height / 2 - closeBox.y - closeBox.height / 2) <= 1);
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-short-settings-header.png") });
+  await close.press("Enter");
+  await settings.waitFor({ state: "hidden" });
 });
 
 test("settings opens the current workspace Agent Board with keyboard focus", async (t) => {
@@ -4506,7 +5604,7 @@ test("settings opens the current workspace Agent Board with keyboard focus", asy
     assert(await shortcut.evaluate((node) =>
       getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/board.svg") &&
       !node.hasAttribute("aria-current") && node.scrollWidth <= node.clientWidth + 1));
-    if (width === 320) assert((await shortcut.boundingBox()).height >= 44);
+    assert.equal((await shortcut.boundingBox()).height, 29);
     await shortcut.press("Enter");
     await settings.waitFor({ state: "hidden" });
     await heading.waitFor();
@@ -4532,7 +5630,7 @@ test("settings disables the Agent Board shortcut until a pending save finishes",
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   const shortcut = settings.getByRole("button", { name: "Agent Board", exact: true });
-  assert(await shortcut.isEnabled());
+  await page.waitForFunction(() => !document.getElementById("settings-open-board").disabled);
   await settings.getByRole("button", { name: "Save shared settings" }).click();
   await page.waitForFunction(() => document.getElementById("settings").dataset.busy === "true");
   assert(await shortcut.isDisabled());
@@ -4550,17 +5648,59 @@ test("widget editor keeps full touch targets at tablet and phone widths", async 
   await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
   await settings.getByRole("button", { name: "New widget", exact: true }).click();
   const footer = page.locator("#widget-editor-footer");
-  const buttons = ["Back to Settings", "Preview widget", "Save widget"]
+  const actions = ["Back to Settings", "Preview widget", "Save widget"]
     .map((name) => footer.getByRole("button", { name, exact: true }));
-  for (const button of buttons) assert((await button.boundingBox()).height < 44);
+  const buttons = [...actions];
+  for (const id of ["#load-widget-template", "#save-template-from-widget"]) buttons.push(page.locator(id));
+  for (const button of buttons) {
+    assert.equal((await button.boundingBox()).height, 29);
+    assert(await button.evaluate((node) => getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/")));
+  }
+  const definition = page.getByRole("navigation", { name: "Widget editor sections" })
+    .getByRole("button", { name: "Definition", exact: true });
+  assert.equal((await definition.boundingBox()).height, 29);
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.screenshot({ path: join(capture, "browser-widget-shared-buttons.png") });
+  }
+
+  await page.setViewportSize({ width: 320, height: 640 });
+  const compact = await Promise.all(actions.map((button) => button.boundingBox()));
+  assert(compact.every((row) => row.y === compact[0].y && row.height === 29));
+  assert(compact[0].x + compact[0].width < compact[1].x && compact[1].x + compact[1].width < compact[2].x);
+  assert.deepEqual(await Promise.all(actions.map((button) => button.innerText())), ["Back", "Preview", "Save"]);
+  const barFields = page.getByRole("textbox", { name: "Bar fields", exact: true });
+  const fieldBounds = await barFields.locator("xpath=..").boundingBox();
+  const footerBounds = await footer.boundingBox();
+  assert(fieldBounds.y + fieldBounds.height <= footerBounds.y + 0.5,
+    `Bar fields ends at ${fieldBounds.y + fieldBounds.height}, footer starts at ${footerBounds.y}`);
+  assert.equal(await barFields.getAttribute("placeholder"), "source:field");
+  if (capture) {
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: join(capture, "browser-widget-footer-compact.png") });
+  }
+  await page.setViewportSize({ width: 900, height: 720 });
 
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
   assert(await page.evaluate(() => matchMedia("(pointer: coarse)").matches));
+  for (const button of [...buttons, definition]) {
+    const { face, target } = await button.evaluate((node) => {
+      const after = getComputedStyle(node, "::after");
+      return {
+        face: parseFloat(after.height) + parseFloat(after.borderTopWidth) + parseFloat(after.borderBottomWidth),
+        target: node.getBoundingClientRect().height,
+      };
+    });
+    assert.equal(face, 29);
+    assert(target >= 44);
+  }
   const pin = page.locator("#widget-pinned-label");
-  for (const width of [900, 320]) {
+  const fields = ["#widget-name", "#widget-executable", "#widget-command-output"].map((id) => page.locator(id));
+  for (const width of [900, 744, 320]) {
     await page.setViewportSize({ width, height: 720 });
-    for (const control of [...buttons, pin]) {
+    for (const control of [...buttons, pin, ...fields]) {
       await control.scrollIntoViewIfNeeded();
       const bounds = await control.boundingBox();
       assert(bounds.height >= 44 && bounds.width >= 44, `Touch target measured ${bounds.width} × ${bounds.height} at ${width}px`);
@@ -4572,10 +5712,113 @@ test("widget editor keeps full touch targets at tablet and phone widths", async 
   }
 });
 
+test("short widget and template editors keep Save visible while the form scrolls", async (t) => {
+  const { page } = await start(t, userWorkspace, undefined, { deviceScaleFactor: 1.5 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  for (const [section, kind] of [["Custom widgets", "widget"], ["Templates", "template"]]) {
+    await settings.getByRole("button", { name: section, exact: true }).click();
+    await settings.getByRole("button", { name: "New " + kind, exact: true }).click();
+    const editor = page.getByRole("dialog", { name: "New " + kind, exact: true });
+    const body = editor.locator("#widget-editor-content");
+    const save = editor.getByRole("button", { name: "Save " + kind, exact: true });
+    const hit = (target) => target.evaluate((button) => {
+      const { x, y, width, height } = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+    });
+    for (const height of [420, 480, 519]) {
+      await page.setViewportSize({ width: 320, height });
+      // Measure after the viewport resize handler has updated the page scrollbar gutter.
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await editor.getByLabel("Widget name", { exact: true }).focus();
+      const bounds = await save.boundingBox();
+      assert(await hit(save), `Save ${kind} must be visible from the top of the editor at ${height}px`);
+      assert.equal(bounds.height, 29);
+      await editor.getByLabel("Open URL", { exact: true }).focus();
+      assert(await body.evaluate((node) => node.scrollTop > 0));
+      assert.deepEqual(await save.boundingBox(), bounds);
+      assert(await hit(save));
+      if (capture && height === 420) await page.screenshot({ path: join(capture, `browser-${kind}-short-editor.png`) });
+    }
+    await editor.getByRole("button", { name: "Back to Settings", exact: true }).click();
+    await page.setViewportSize({ width: 320, height: 640 });
+  }
+});
+
+test("long live widget previews preserve the editor form and Save action", async (t) => {
+  const { page } = await start(t, userWorkspace, undefined, { ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.route("**/api/v2/actions/widget.preview", (route) => route.fulfill({ json: {
+    cursor: fixture.cursor, result: rpc("WidgetResult", {
+      label: "Preview ready", level: "ok",
+      details: Array.from({ length: 40 }, (_, i) => ["Reading " + (i + 1), "Value " + (i + 1)]),
+    }),
+  } }));
+  await page.setViewportSize({ width: 1100, height: 720 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "New widget", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "New widget" });
+  await editor.getByLabel("Widget name", { exact: true }).fill("Release checks");
+  await editor.getByLabel("Executable", { exact: true }).fill("cargo");
+  await editor.getByRole("button", { name: "Preview widget", exact: true }).click();
+  const result = editor.locator("#widget-preview-result");
+  await result.locator("summary").click();
+  const finalReading = result.getByText("Value 40", { exact: true });
+  const save = editor.getByRole("button", { name: "Save widget", exact: true });
+  for (const [width, height] of [[1100, 720], [744, 480], [568, 320]]) {
+    await page.setViewportSize({ width, height });
+    await finalReading.scrollIntoViewIfNeeded();
+    assert(await result.evaluate((node) => node.scrollTop > 0),
+      `Preview details should scroll inside the result at ${width} × ${height}`);
+    assert((await editor.locator("#widget-editor-content").boundingBox()).height > 0);
+    assert(await save.evaluate((node) => {
+      const area = node.getBoundingClientRect();
+      return node.contains(document.elementFromPoint(area.x + area.width / 2, area.y + area.height / 2));
+    }), `Save should remain usable at ${width} × ${height}`);
+    const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+    if (capture && width === 1100) {
+      await editor.screenshot({ path: join(capture, "browser-widget-long-preview.png") });
+    }
+  }
+});
+
+test("Settings and Sharing keep full-size fields and actions on wide touch screens", async (t) => {
+  const { page } = await start(t);
+  await page.setViewportSize({ width: 900, height: 720 });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  assert(await page.evaluate(() => matchMedia("(pointer: coarse)").matches));
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  const targets = async (selectors) => {
+    for (const selector of selectors) {
+      const area = await settings.locator(selector).boundingBox();
+      assert(area && area.height >= 44 && area.width >= 44, `Small touch target ${selector}`);
+    }
+  };
+  await targets(["#settings-workspace-name", "#settings-split-width"]);
+  await settings.getByRole("button", { name: "Preferences", exact: true }).click();
+  await targets(["#preference-theme", "#preference-agent"]);
+  await settings.getByRole("button", { name: "Templates", exact: true }).click();
+  await targets(['[data-file-picker="template-file"]']);
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await targets(["#open-settings-sharing"]);
+  await settings.getByRole("button", { name: "Import / export", exact: true }).click();
+  await targets(["#sharing-target", "#sharing-file-picker", "#sharing-preview", "#export-workspace", "#sharing-back"]);
+  assert.equal(await settings.locator("#sharing-file-picker").evaluate((node) =>
+    getComputedStyle(node, "::after").content), "none");
+});
+
 test("the widget Definition form aligns captions on wide screens and groups template controls", async (t) => {
   const { page } = await start(t, userWorkspace, (_, state) => {
-    state.library.templates = [{ id: "health", name: "Team health", definition: { display: {} } }];
-  });
+    state.library.templates = [{ id: "git-worktree", name: "Git Worktree", definition: { display: {} } }];
+  }, { deviceScaleFactor: 1.5, ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.emulateMedia({ colorScheme: "dark" });
   await page.setViewportSize({ width: 1100, height: 800 });
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
@@ -4591,24 +5834,54 @@ test("the widget Definition form aligns captions on wide screens and groups temp
   const picker = editor.getByRole("combobox", { name: "Template", exact: true });
   const load = editor.getByRole("button", { name: "Load template", exact: true });
   const pin = editor.getByRole("checkbox", { name: "Pin to workspace", exact: true }).locator("..");
-  await picker.selectOption("health");
-  assert(Math.abs((await pin.boundingBox()).y - (await load.boundingBox()).y) <= 1);
-  assert((await pin.boundingBox()).x > (await load.boundingBox()).x);
+  await picker.selectOption("git-worktree");
+  const [widePin, wideLoad] = await Promise.all([pin.boundingBox(), load.boundingBox()]);
+  assert(Math.abs(widePin.y + widePin.height / 2 - wideLoad.y - wideLoad.height / 2) <= 1);
+  assert(widePin.x > wideLoad.x);
 
   const executable = editor.getByRole("textbox", { name: "Executable", exact: true });
   const published = editor.getByRole("textbox", { name: "Published status key", exact: true });
   assert.equal((await executable.boundingBox()).y, (await published.boundingBox()).y);
+  await page.setViewportSize({ width: 816, height: 720 });
+  assert.equal((await executable.boundingBox()).y, (await published.boundingBox()).y);
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.setViewportSize({ width: 920, height: 568 });
+    await picker.focus();
+    await editor.screenshot({ path: join(capture, "browser-widget-template-choice.png") });
+  }
+  await pin.getByRole("checkbox").uncheck();
   await page.setViewportSize({ width: 744, height: 720 });
   assert((await published.boundingBox()).y >= (await executable.boundingBox()).y + (await executable.boundingBox()).height);
   assert(await definition.evaluate((node) => node.scrollWidth <= node.clientWidth + 1));
 
+  await page.setViewportSize({ width: 600, height: 720 });
+  const tabletTemplate = await picker.boundingBox();
+  const tabletLoad = await load.boundingBox();
+  const tabletPin = await pin.boundingBox();
+  assert(tabletTemplate.y + tabletTemplate.height <= tabletLoad.y && tabletLoad.y + tabletLoad.height <= tabletPin.y);
   await page.setViewportSize({ width: 320, height: 720 });
   const pickerBounds = await picker.boundingBox();
   const loadBounds = await load.boundingBox();
   const pinBounds = await pin.boundingBox();
   assert(pickerBounds.y + pickerBounds.height <= loadBounds.y);
   assert(loadBounds.y + loadBounds.height <= pinBounds.y);
-  for (const bounds of [pickerBounds, loadBounds, pinBounds]) assert(bounds.height >= 44);
+  assert.equal(pickerBounds.height, 34);
+  assert.equal(pinBounds.height, 36);
+  const pinControl = await pin.getByRole("checkbox").boundingBox();
+  assert(Math.abs(pinControl.x - pinBounds.x - 9) <= 1);
+  const detailOffsets = await values.evaluateAll((fields) => fields.map((field) =>
+    field.getBoundingClientRect().x - field.closest("label").getBoundingClientRect().x));
+  assert(Math.max(...detailOffsets) - Math.min(...detailOffsets) <= 1, "Compact fields should share a caption width");
+  assert.equal((await published.boundingBox()).y - (await executable.boundingBox()).y, 42);
+  assert(await editor.getByRole("combobox", { name: "Output", exact: true }).evaluate((select) => {
+    const style = getComputedStyle(select);
+    const context = document.createElement("canvas").getContext("2d");
+    context.font = style.font;
+    const available = select.clientWidth - parseFloat(style.paddingInlineEnd) - parseFloat(style.paddingInlineStart);
+    return context.measureText(select.selectedOptions[0].textContent).width <= available;
+  }), "The selected Output value should fit beside its caption.");
+  assert.equal(loadBounds.height, 29);
   assert(await definition.evaluate((node) => node.scrollWidth <= node.clientWidth + 1));
   await load.press("Enter");
   assert(await pin.getByRole("checkbox").evaluate((node) => !node.checked));
@@ -4617,8 +5890,9 @@ test("the widget Definition form aligns captions on wide screens and groups temp
 });
 
 test("widget Elements focuses one card, keeps every draft, and reveals an invalid hidden element", async (t) => {
-  const { page, calls } = await start(t);
-  await page.setViewportSize({ width: 320, height: 720 });
+  const { page, calls } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme: "dark" }),
+    { ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.setViewportSize({ width: 320, height: 640 });
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
@@ -4631,12 +5905,34 @@ test("widget Elements focuses one card, keeps every draft, and reveals an invali
   const second = editor.locator("#widget-elements fieldset").nth(1);
   await add.press("Enter");
   await add.press("Enter");
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.mouse.move(0, 0);
+    await editor.locator("#widget-editor-content").evaluate((area) => { area.scrollTop = 0; });
+    await page.screenshot({ path: join(capture, "browser-elements-compact.png") });
+    await page.setViewportSize({ width: 900, height: 720 });
+    await page.screenshot({ path: join(capture, "browser-elements-wide.png") });
+    await page.setViewportSize({ width: 320, height: 640 });
+  }
   await second.getByLabel("Label text").fill("Second");
   assert.equal(await first.isVisible(), false);
   assert.equal(await second.isVisible(), true);
   const previous = editor.getByRole("button", { name: "Previous element", exact: true });
   const next = editor.getByRole("button", { name: "Next element", exact: true });
-  assert((await previous.boundingBox()).height >= 44);
+  const addButton = editor.getByRole("button", { name: "Add button", exact: true });
+  const toggle = editor.getByRole("button", { name: "Show all elements", exact: true });
+  const remove = second.getByRole("button", { name: "Remove element", exact: true });
+  await editor.locator("#widget-editor-content").evaluate((area) => { area.scrollTop = 0; });
+  for (const control of [add, addButton, previous, next, toggle, remove]) {
+    assert.equal((await control.boundingBox()).height, 29);
+  }
+  assert((await addButton.boundingBox()).width >= 2 * (await add.boundingBox()).width);
+  assert.equal(await previous.innerText(), "Previous");
+  assert.equal(await next.innerText(), "Next");
+  assert.equal(await remove.innerText(), "Remove");
+  const body = await editor.locator("#widget-editor-content").boundingBox();
+  const removeBounds = await remove.boundingBox();
+  assert(removeBounds.y + removeBounds.height <= body.y + body.height);
   await previous.press("Enter");
   assert.equal(await first.isVisible(), true);
   assert(await next.evaluate((node) => node === document.activeElement));
@@ -4664,12 +5960,104 @@ test("widget Elements focuses one card, keeps every draft, and reveals an invali
   assert.deepEqual(definition.display.elements.map(({ text }) => text), ["First", "Second"]);
 });
 
+test("widget Elements keeps compact button faces inside touch targets", async (t) => {
+  const { page } = await start(t, userWorkspace, null, { hasTouch: true });
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "New widget", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "New widget" });
+  await editor.getByRole("button", { name: "Elements", exact: true }).click();
+  const add = editor.getByRole("button", { name: "Add label", exact: true });
+  await add.tap();
+  await add.tap();
+  const previous = editor.getByRole("button", { name: "Previous element", exact: true });
+  for (const control of [add, previous, editor.getByRole("button", { name: "Move up", exact: true })]) {
+    assert((await control.boundingBox()).height >= 44);
+    assert.equal(await control.evaluate((node) => {
+      const after = getComputedStyle(node, "::after");
+      return parseFloat(after.height) + parseFloat(after.borderTopWidth) + parseFloat(after.borderBottomWidth);
+    }), 29);
+  }
+  await previous.tap();
+  await editor.getByText("Label · 1 of 2").waitFor();
+});
+
 test("widget Elements can add by type and jump to the same draft after reordering", async (t) => {
-  const { page, calls } = await start(t);
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.settings.document.widgets = [{
+      id: "worktree", name: "Worktree", pinned: true,
+      definition: {
+        sources: [{ id: "git", kind: "git" }],
+        actions: [{ id: "diff", kind: "diff", label: "View diff" }],
+        display: { elements: [
+          { kind: "label", text: "Worktree" },
+          { kind: "status" },
+          { kind: "counter", source: "git", field: "changed_files", label: "Changed" },
+          { kind: "button", action: "diff" },
+        ] },
+      },
+    }];
+  }, { deviceScaleFactor: 1.5, ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.emulateMedia({ colorScheme: "dark" });
   await page.setViewportSize({ width: 320, height: 720 });
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  await page.setViewportSize({ width: 920, height: 568 });
+  await settings.getByRole("button", { name: "Worktree", exact: true }).click();
+  await settings.getByRole("button", { name: "Edit widget", exact: true }).click();
+  const savedEditor = page.getByRole("dialog", { name: "Edit widget" });
+  await savedEditor.getByRole("button", { name: "Elements", exact: true }).click();
+  await savedEditor.getByRole("group", { name: "Element 1", exact: true }).getByLabel("Label text").waitFor();
+  await savedEditor.getByRole("button", { name: "Show selected element", exact: true }).click();
+  await savedEditor.getByRole("combobox", { name: "Go to element", exact: true })
+    .selectOption({ label: "Element 4 · Button" });
+  const jump = savedEditor.getByRole("button", { name: "Go to selected element", exact: true });
+  await jump.click();
+  if (capture) {
+    await savedEditor.getByRole("combobox", { name: "Action", exact: true }).focus();
+    await page.mouse.move(0, 0);
+    await savedEditor.screenshot({ path: join(capture, "browser-widget-elements.png") });
+  }
+  await savedEditor.getByRole("button", { name: "Show all elements", exact: true }).click();
+  if (capture) {
+    await page.mouse.move(0, 0);
+    await savedEditor.screenshot({ path: join(capture, "browser-widget-elements-all.png") });
+  }
+  const heading = savedEditor.getByRole("heading", { name: "Elements", exact: true });
+  const actions = savedEditor.locator("#widget-editor-footer .dialog-actions");
+  const body = savedEditor.locator("#widget-editor-content");
+  const savedActionId = savedEditor.getByRole("group", { name: "Element 4", exact: true }).getByLabel("Action ID");
+  const verifyJump = async () => {
+    await body.evaluate((area) => { area.scrollTop = 0; });
+    const headingBefore = await heading.boundingBox();
+    const actionsBefore = await actions.boundingBox();
+    await jump.click();
+    assert(await body.evaluate((area) => area.scrollTop > 0));
+    const focused = await savedActionId.boundingBox();
+    assert.deepEqual(await heading.boundingBox(), headingBefore);
+    assert.deepEqual(await actions.boundingBox(), actionsBefore);
+    assert(focused.y >= headingBefore.y + headingBefore.height);
+    assert(focused.y + focused.height <= actionsBefore.y);
+    assert(await savedActionId.evaluate((input) => input === document.activeElement));
+  };
+  await verifyJump();
+  if (capture) {
+    await page.mouse.move(0, 0);
+    await savedEditor.screenshot({ path: join(capture, "browser-widget-elements-scroll.png") });
+  }
+  await page.setViewportSize({ width: 320, height: 720 });
+  await verifyJump();
+  await savedEditor.getByRole("button", { name: "Appearance", exact: true }).click();
+  const appearanceHeading = savedEditor.getByRole("heading", { name: "Appearance", exact: true });
+  assert.equal(await appearanceHeading.getAttribute("data-icon"), "sun");
+  await savedEditor.getByRole("button", { name: "Elements", exact: true }).click();
+  assert.equal(await heading.getAttribute("data-icon"), "board");
+  assert.equal(await body.evaluate((area) => area.scrollTop), 0);
+  await savedEditor.getByRole("button", { name: "Back to Settings", exact: true }).click();
   await settings.getByRole("button", { name: "New widget", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "New widget" });
   await editor.getByLabel("Widget name").fill("Element example");
@@ -4683,7 +6071,7 @@ test("widget Elements can add by type and jump to the same draft after reorderin
   const kinds = ["label", "status", "counter", "progress", "button"];
   for (const [index, kind] of kinds.entries()) {
     const add = editor.getByRole("button", { name: "Add " + kind, exact: true });
-    assert((await add.boundingBox()).height >= 44);
+    assert.equal((await add.boundingBox()).height, 29);
     await add.press("Enter");
     assert.equal(await element(index + 1).getByLabel("Element type").inputValue(), kind);
   }
@@ -4702,6 +6090,18 @@ test("widget Elements can add by type and jump to the same draft after reorderin
   const field = element(4).getByLabel("Field", { exact: true });
   assert(await field.evaluate((node) => node === document.activeElement));
   await field.fill("passed");
+  await element(4).getByLabel("Field label").fill("Passing checks");
+  const type = element(4).getByLabel("Element type");
+  await type.selectOption("counter");
+  assert.equal(await field.inputValue(), "passed");
+  await type.selectOption("progress");
+  assert.equal(await field.inputValue(), "passed");
+  assert.equal(await element(4).getByLabel("Field label").inputValue(), "Passing checks");
+  const actionId = element(5).getByLabel("Action ID", { exact: true });
+  const originalAction = await actionId.inputValue();
+  await actionId.clear();
+  await element(5).getByLabel("Action", { exact: true }).selectOption({ label: "Open link" });
+  assert.equal(await actionId.inputValue(), originalAction);
   await element(4).getByRole("button", { name: "Move up" }).press("Enter");
   assert.equal(await goTo.inputValue(), target);
   assert.equal(await goTo.locator("option:checked").textContent(), "Element 3 · Progress");
@@ -4720,12 +6120,69 @@ test("widget Elements can add by type and jump to the same draft after reorderin
   assert.equal(definition.display.elements[3].action, definition.actions[0].id);
 });
 
-test("widget Definition edits common sources and Appearance previews locally", async (t) => {
-  const { page, calls } = await start(t);
-  await page.setViewportSize({ width: 350, height: 780 });
+test("widget Appearance keeps the common control face and stacks compact fields", async (t) => {
+  const { page } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme: "dark" }),
+    { ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.setViewportSize({ width: 900, height: 720 });
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "New widget", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "New widget" });
+  await editor.getByRole("button", { name: "Appearance", exact: true }).click();
+  const footer = editor.locator("#widget-editor-footer");
+  const icon = editor.getByRole("textbox", { name: "Icon", exact: true });
+  const widthField = editor.getByRole("spinbutton", { name: "Width (px)" });
+  const choices = editor.getByRole("radio");
+  const faceHeights = () => choices.evaluateAll((inputs) =>
+    inputs.map((input) => input.nextElementSibling.getBoundingClientRect().height));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  for (const [width, height, size] of [[320, 640, "compact"], [900, 720, "wide"]]) {
+    await page.setViewportSize({ width, height });
+    if (capture) {
+      await page.mouse.move(0, 0);
+      await page.screenshot({ path: join(capture, `browser-appearance-${size}.png`) });
+    }
+    assert.deepEqual(await faceHeights(), Array(12).fill(29));
+    const [iconBounds, widthBounds] = await Promise.all([icon.boundingBox(), widthField.boundingBox()]);
+    if (size === "compact") assert(iconBounds.y + iconBounds.height < widthBounds.y);
+    else assert.equal(iconBounds.y, widthBounds.y);
+    assert(widthBounds.y + widthBounds.height <= (await footer.boundingBox()).y);
+  }
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  await page.setViewportSize({ width: 320, height: 640 });
+  assert.deepEqual(await faceHeights(), Array(12).fill(29));
+  assert(await choices.evaluateAll((inputs) =>
+    inputs.every((input) => input.getBoundingClientRect().height >= 44)));
+});
+
+test("widget Definition edits common sources and Appearance previews locally", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.settings.document.widgets = [{
+      id: "worktree", name: "Worktree", pinned: true,
+      definition: { display: { style: "badge", appearance: { accent: "#88B8FF", status: "light" } } },
+    }];
+  }, { deviceScaleFactor: 1.5, ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.setViewportSize({ width: 350, height: 780 });
+  await page.getByRole("heading", { name: userWorkspace.name, exact: true }).waitFor();
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.setViewportSize({ width: 816, height: 568 });
+    await settings.getByRole("button", { name: "Worktree", exact: true }).click();
+    await settings.getByRole("button", { name: "Edit widget", exact: true }).click();
+    const savedEditor = page.getByRole("dialog", { name: "Edit widget" });
+    await savedEditor.getByRole("button", { name: "Appearance", exact: true }).click();
+    await savedEditor.getByRole("region", { name: "Appearance preview" })
+      .getByText("Worktree", { exact: true }).waitFor();
+    await savedEditor.screenshot({ path: join(capture, "browser-widget-appearance.png") });
+    await savedEditor.getByRole("button", { name: "Back to Settings", exact: true }).click();
+    await page.setViewportSize({ width: 350, height: 780 });
+  }
   await settings.getByRole("button", { name: "New widget", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "New widget" });
   const save = editor.getByRole("button", { name: "Save widget" });
@@ -4743,11 +6200,29 @@ test("widget Definition edits common sources and Appearance previews locally", a
   await editor.getByLabel("Open URL").fill("https://example.test/checks");
   await editor.getByLabel("On click").selectOption({ label: "Open link" });
   await editor.getByRole("button", { name: "Appearance", exact: true }).click();
-  await editor.getByRole("radio", { name: "Button", exact: true }).check();
-  await editor.getByRole("radio", { name: "Outline surface", exact: true }).check();
+  const style = editor.getByRole("group", { name: "Style", exact: true });
+  const density = editor.getByRole("group", { name: "Density", exact: true });
+  const surface = editor.getByRole("group", { name: "Surface", exact: true });
+  const status = editor.getByRole("group", { name: "Status display", exact: true });
+  for (const group of [style, density, surface, status]) {
+    assert.equal(await group.getByRole("radio").count(), 3);
+  }
+  await style.getByRole("radio", { name: "Badge", exact: true }).focus();
+  await page.keyboard.press("ArrowRight");
+  const buttonStyle = style.getByRole("radio", { name: "Button", exact: true });
+  assert(await buttonStyle.isChecked());
+  assert(await buttonStyle.evaluate((input) => {
+    const style = getComputedStyle(input.nextElementSibling);
+    return input === document.activeElement && style.outlineStyle === "none" && style.boxShadow.includes("0px -2px");
+  }));
+  await page.keyboard.press("Tab");
+  assert(await density.getByRole("radio", { name: "Standard", exact: true })
+    .evaluate((radio) => document.activeElement === radio));
+  await surface.getByRole("radio", { name: "Outline", exact: true }).check();
   const sample = editor.getByRole("region", { name: "Appearance preview" });
   await sample.getByText("Project checks", { exact: true }).waitFor();
   assert.equal(await sample.locator("article").getAttribute("data-surface"), "outline");
+  assert.equal(await sample.locator("article").evaluate((node) => getComputedStyle(node).outlineWidth), "1px");
   assert(!calls.some(({ request }) => request.action === "widget.preview"));
   await editor.getByRole("button", { name: "Elements", exact: true }).click();
   const add = editor.getByRole("button", { name: "Add label" });
@@ -4800,7 +6275,7 @@ test("the widget Definition editor can review a library template before saving",
   await editor.getByLabel("Pin to workspace").check();
   await template.selectOption("health-template");
   assert.equal(await name.inputValue(), "My draft");
-  assert((await load.boundingBox()).height >= 44);
+  assert.equal((await load.boundingBox()).height, 29);
   let previewPending = false;
   await page.route("**/api/v2/actions/widget.preview", async (route) => {
     previewPending = true;
@@ -4895,7 +6370,7 @@ test("Save as template copies the widget draft and retains it through a library 
   const status = editor.getByRole("status");
   const template = editor.getByRole("combobox", { name: "Template", exact: true });
   await template.locator('option[value="shared"]').waitFor({ state: "attached" });
-  assert((await button.boundingBox()).height >= 44);
+  assert.equal((await button.boundingBox()).height, 29);
   await button.press("Enter");
   assert(!calls.some(({ request }) => request.action === "widget.template.update"));
 
@@ -4984,8 +6459,12 @@ test("Save as template retries against the current library after reconnect", asy
 });
 
 test("widget Advanced applies or discards complete JSON without losing the existing fields", async (t) => {
-  const { page, calls } = await start(t);
-  await page.setViewportSize({ width: 320, height: 720 });
+  const { page, calls } = await start(t, userWorkspace, (page, state) => {
+    state.settings.document.widgets = [{ id: "saved-health", name: "Saved health", pinned: false }];
+    return page.emulateMedia({ colorScheme: "dark" });
+  },
+    { ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.setViewportSize({ width: 320, height: 640 });
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
@@ -4996,15 +6475,40 @@ test("widget Advanced applies or discards complete JSON without losing the exist
   await editor.getByLabel("Pin to workspace").check();
   await editor.getByRole("button", { name: "Advanced", exact: true }).press("Enter");
   await editor.getByLabel("Widget ID").fill("advanced-health");
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  const sourceEditor = editor.getByLabel("Sources (JSON)", { exact: true });
+  assert.equal((await sourceEditor.boundingBox()).height, 82);
+  if (capture) {
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: join(capture, "browser-advanced-compact.png") });
+    await page.setViewportSize({ width: 900, height: 720 });
+    await page.screenshot({ path: join(capture, "browser-advanced-wide.png") });
+    await page.setViewportSize({ width: 320, height: 640 });
+  }
   const openJson = editor.getByRole("button", { name: "Edit full definition", exact: true });
   await openJson.press("Enter");
   const json = editor.getByRole("textbox", { name: "Widget definition (JSON)", exact: true });
   const apply = editor.getByRole("button", { name: "Apply draft", exact: true });
   const discard = editor.getByRole("button", { name: "Discard JSON edits", exact: true });
+  const save = editor.getByRole("button", { name: "Save widget", exact: true });
   assert(await json.evaluate((node) => node === document.activeElement));
-  assert((await apply.boundingBox()).height >= 44);
+  assert.deepEqual(await json.evaluate((node) => [node.selectionStart, node.scrollTop, node.scrollLeft]), [0, 0, 0]);
+  assert.equal((await apply.boundingBox()).height, 29);
   const [applyBounds, discardBounds] = await Promise.all([apply.boundingBox(), discard.boundingBox()]);
   assert(Math.abs(applyBounds.y - discardBounds.y) <= 1);
+  if (capture) {
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: join(capture, "browser-json-compact.png") });
+    await page.setViewportSize({ width: 900, height: 720 });
+    await page.screenshot({ path: join(capture, "browser-json-wide.png") });
+    await page.setViewportSize({ width: 320, height: 640 });
+  }
+  const footer = editor.locator("#widget-editor-footer");
+  assert.equal(await footer.getByRole("button", { name: "Apply draft", exact: true }).count(), 1);
+  const saveBounds = await save.boundingBox();
+  assert(saveBounds.y - applyBounds.y >= 29 && saveBounds.y - applyBounds.y <= 40);
+  await json.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+  assert.deepEqual(await apply.boundingBox(), applyBounds);
   const original = JSON.parse(await json.inputValue());
   assert.equal(original.sources[0].key, "ci.health");
   await page.setViewportSize({ width: 320, height: 360 });
@@ -5019,8 +6523,9 @@ test("widget Advanced applies or discards complete JSON without losing the exist
   await page.setViewportSize({ width: 320, height: 720 });
   await editor.getByRole("button", { name: "Appearance", exact: true }).press("Enter");
   assert(await json.isVisible());
-  await editor.getByRole("button", { name: "Save widget", exact: true }).press("Enter");
-  assert(!calls.some(({ request }) => request.action === "widget.create"));
+  await save.press("Enter");
+  await editor.getByRole("button", { name: "Preview widget", exact: true }).press("Enter");
+  assert(!calls.some(({ request }) => ["widget.create", "widget.preview"].includes(request.action)));
   await json.press("Escape");
   assert(await json.isVisible());
   assert.equal(await json.inputValue(), "{ invalid");
@@ -5040,6 +6545,11 @@ test("widget Advanced applies or discards complete JSON without losing the exist
   await json.fill(JSON.stringify(changed).replace('"REPLACE_MAX"', "9007199254740993"));
   await apply.press("Enter");
   assert.equal(await editor.getByLabel("Widget ID").inputValue(), "advanced-health");
+  await editor.getByLabel("Widget ID").fill("saved-health");
+  await save.press("Enter");
+  await editor.getByRole("status").getByText("A widget with that ID already exists.").waitFor();
+  assert(!calls.some(({ request }) => ["widget.create", "widget.update"].includes(request.action)));
+  await editor.getByLabel("Widget ID").fill("advanced-health");
   await editor.getByRole("button", { name: "Elements", exact: true }).press("Enter");
   assert.equal(await editor.getByLabel("Maximum").inputValue(), "9007199254740993");
   await editor.getByLabel("Maximum").fill("75");
@@ -5051,6 +6561,64 @@ test("widget Advanced applies or discards complete JSON without losing the exist
   assert.equal(widget.name, "Advanced health");
   assert.equal(widget.pinned, true);
   assert.equal(widget.definition.display.elements[0].max, 75);
+});
+
+test("widget Advanced validation reveals the invalid field and keeps its text", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme: "dark" }),
+    { ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "New widget", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "New widget" });
+  await editor.getByLabel("Widget name").fill("Health");
+  await editor.getByRole("button", { name: "Advanced", exact: true }).press("Enter");
+  const actions = editor.getByLabel("Actions (JSON)", { exact: true });
+  const openJson = editor.getByRole("button", { name: "Edit full definition", exact: true });
+  const preview = editor.getByRole("button", { name: "Preview widget", exact: true });
+  const save = editor.getByRole("button", { name: "Save widget", exact: true });
+  const status = editor.getByRole("status");
+  const error = "Actions must be a JSON array of objects.";
+  await actions.fill("[null]");
+  await openJson.press("Enter");
+  await status.getByText(error, { exact: true }).waitFor();
+  assert.equal(await actions.inputValue(), "[null]");
+  assert.equal(await actions.getAttribute("aria-invalid"), "true");
+  assert(await actions.evaluate((node) => node === document.activeElement));
+
+  await actions.fill("[{");
+  assert.equal(await actions.getAttribute("aria-invalid"), null);
+  await editor.getByRole("button", { name: "Appearance", exact: true }).press("Enter");
+  assert(await editor.getByRole("heading", { name: "Appearance", exact: true }).isVisible());
+  await preview.press("Enter");
+  await status.getByText(error, { exact: true }).waitFor();
+  assert(await editor.getByRole("heading", { name: "Advanced", exact: true }).isVisible());
+  assert(await actions.evaluate((node) => node === document.activeElement));
+  assert.equal(await actions.inputValue(), "[{");
+  assert(await actions.evaluate((node) => {
+    const field = node.closest(".widget-json-field").getBoundingClientRect();
+    const content = node.closest("#widget-editor-content").getBoundingClientRect();
+    return field.top >= content.top - 1 && field.bottom <= content.bottom + 1;
+  }));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: join(capture, "browser-advanced-invalid.png") });
+  }
+  await page.setViewportSize({ width: 320, height: 360 });
+  await save.press("Enter");
+  await status.getByText(error, { exact: true }).waitFor();
+  assert(await actions.evaluate((node) => {
+    const rect = node.getBoundingClientRect();
+    return node === document.activeElement && rect.bottom > 0 && rect.top < innerHeight;
+  }));
+  assert(!calls.some(({ request }) => ["widget.preview", "widget.create"].includes(request.action)));
+  await actions.fill("[]");
+  assert.equal(await actions.getAttribute("aria-invalid"), null);
+  await save.press("Enter");
+  await settings.getByText("Widget saved.", { exact: true }).waitFor();
+  assert.deepEqual(calls.find(({ request }) => request.action === "widget.create").request.widget.definition.actions, []);
 });
 
 test("widget Definition retains advanced source metadata and compound definitions", async (t) => {
@@ -5172,15 +6740,18 @@ test("sharing previews a browser file and requires a reviewed conflict resolutio
   assert(await panel.getByRole("heading", { name: "Workspace sharing" }).evaluate((node) => node === document.activeElement));
   const previewButton = await sharing.getByRole("button", { name: "Preview import" }).boundingBox();
   const exportButton = await sharing.getByRole("button", { name: "Export workspace TOML" }).boundingBox();
-  assert.equal(previewButton.height, 36);
+  assert.equal(previewButton.height, 29);
   assert.equal(previewButton.y, exportButton.y);
   assert.equal(previewButton.width, exportButton.width);
   assert.deepEqual(calls.find(({ request }) => request.action === "sharing.repo_status").request,
     { action: "sharing.repo_status", workspace_id: fixture.workspace });
   const contents = 'version = 1\nname = "Imported project"\n';
-  await sharing.getByLabel("Workspace TOML file").setInputFiles({
+  await sharing.locator("#sharing-file").setInputFiles({
     name: "shared.toml", mimeType: "application/toml", buffer: Buffer.from("\ufeff" + contents),
   });
+  await sharing.getByText("shared.toml", { exact: true }).waitFor();
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await sharing.screenshot({ path: join(capture, "browser-sharing-file.png") });
   await sharing.getByRole("button", { name: "Preview import" }).click();
   await sharing.getByText("A choice is required for each conflict.").waitFor();
   const summary = sharing.getByRole("region", { name: "Proposed setup" });
@@ -5212,6 +6783,10 @@ test("sharing previews a browser file and requires a reviewed conflict resolutio
   assert.equal(await sharing.getByLabel("Workspace name").inputValue(), "Unsaved workspace draft");
   await sharing.getByRole("button", { name: "Load current settings" }).click();
   assert.equal(await sharing.getByLabel("Workspace name").inputValue(), "Imported project");
+  await rail.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await internalEntry.click();
+  await panel.getByText("Select TOML file", { exact: true }).waitFor();
+  assert.equal(await sharing.locator("#sharing-file").inputValue(), "");
 });
 
 test("a delayed Sharing preview cannot publish after leaving its settings section", async (t) => {
@@ -5262,7 +6837,7 @@ for (const conflict of [false, true]) {
     }, { times: 1 });
     await page.getByRole("button", { name: "Sharing", exact: true }).click();
     const sharing = page.getByRole("dialog", { name: "Workspace settings" });
-    await sharing.getByLabel("Workspace TOML file").setInputFiles({
+    await sharing.locator("#sharing-file").setInputFiles({
       name: "shared.toml", mimeType: "application/toml", buffer: Buffer.from('version = 1\nname = "Imported project"\n'),
     });
     await sharing.getByRole("button", { name: "Preview import" }).click();
@@ -5298,8 +6873,49 @@ for (const template of [false, true]) {
     await page.getByRole("button", { name: template ? "Workspace settings" : "Sharing", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Workspace settings" });
     if (template) await dialog.getByRole("button", { name: "Templates", exact: true }).click();
-    await dialog.getByLabel(template ? "Template TOML file" : "Workspace TOML file").setInputFiles(file);
-    await dialog.getByRole("button", { name: template ? "Review template file" : "Preview import" }).click();
+    const input = dialog.locator(template ? "#template-file" : "#sharing-file");
+    const field = dialog.getByRole("button", {
+      name: template ? "Select TOML file for template import" : "Select TOML file for workspace import",
+    });
+    const filename = field.locator("[data-file-name]");
+    const submit = dialog.getByRole("button", { name: template ? "Review template file" : "Preview import" });
+    const chrome = () => field.evaluate((control) => {
+      const row = control.closest(".workspace-composer-field");
+      const style = getComputedStyle(row ?? control);
+      return style.outlineStyle + " " + style.boxShadow;
+    });
+    const unfocused = await chrome();
+    assert.equal(await input.isVisible(), false, "the native file input should not be rendered");
+    await submit.click();
+    await dialog.getByText(template ? "Choose a template file first." : "Choose a workspace TOML file.", { exact: true }).waitFor();
+    await field.focus();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await filename.textContent(), "Select TOML file");
+    assert(await field.evaluate((control) => control.matches(":focus-visible")));
+    const focused = await chrome();
+    assert.match(focused, /^none .* -2px .* inset$/);
+    assert.notEqual(focused, unfocused);
+    const [picker] = await Promise.all([
+      page.waitForEvent("filechooser", { timeout: 10000 }),
+      field.press("Enter"),
+    ]);
+    await picker.setFiles(file);
+    assert.equal(await filename.textContent(), "bad.toml");
+    await input.setInputFiles([]);
+    assert.equal(await filename.textContent(), "Select TOML file");
+    const [pointerPicker] = await Promise.all([
+      page.waitForEvent("filechooser", { timeout: 10000 }),
+      (template ? field : dialog.getByText("Workspace TOML file", { exact: true })).click(),
+    ]);
+    await pointerPicker.setFiles([]);
+    await field.evaluate((control) => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(new File([new Uint8Array([0xff])], "dropped.toml", { type: "application/toml" }));
+      control.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer }));
+    });
+    assert.equal(await filename.textContent(), "dropped.toml");
+    await submit.click();
     await dialog.getByText("The selected file is not UTF-8.", { exact: true }).waitFor();
     assert(!calls.some(({ request }) => request.action === (template ? "widget.template.decode" : "sharing.preview_import")));
   });
@@ -5339,6 +6955,7 @@ async function assertResponsiveBoardFields(page, form, names, fullRows = []) {
 test("Agent Board makes approval explicit and lets the selected participant claim and finish", async (t) => {
   const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
   const { page, calls, state } = await start(t, workspace);
+  await page.emulateMedia({ colorScheme: "dark" });
   state.board.participants = [
     { name: "lead", pane: fixture.pane, online: true },
     { name: "worker", pane: secondPane, online: true },
@@ -5363,10 +6980,17 @@ test("Agent Board makes approval explicit and lets the selected participant clai
       node.after(probe);
       const focusInk = getComputedStyle(probe).color;
       probe.remove();
+      const style = getComputedStyle(node);
       return document.activeElement === node && node.matches(":focus-visible") &&
-        getComputedStyle(node).borderTopColor === focusInk &&
-        node.getBoundingClientRect().height >= 44;
-    }), "the compact Recipient select has visible keyboard focus and a 44px target");
+        style.outlineStyle === "none" && style.boxShadow === focusInk + " 0px -2px 0px 0px inset" &&
+        node.getBoundingClientRect().height === 34;
+    }), "the Recipient select uses the shared field height and visible keyboard focus");
+    if (goal === "First proposed") {
+      const touch = await page.context().newCDPSession(page);
+      await touch.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+      assert.equal((await recipient.boundingBox()).height, 44);
+      await touch.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+    }
     await recipient.selectOption("worker");
     for (const label of ["Goal", "Done when"]) {
       const field = dispatch.getByLabel(label, { exact: true });
@@ -5398,7 +7022,11 @@ test("Agent Board makes approval explicit and lets the selected participant clai
         fill: style.backgroundColor,
       };
     });
-    assert(approvalChrome.height >= 40);
+    assert.equal(approvalChrome.height, 29);
+    for (const [label, icon] of [["Approve task", "check"], ["Reject task", "close"], ["Cancel task", "close"]]) {
+      const action = details.getByRole("button", { name: label, exact: true });
+      assert.equal(await action.getAttribute("data-icon"), icon);
+    }
     assert.equal(approvalChrome.border, "rgba(0, 0, 0, 0)");
     assert.equal(approvalChrome.fill, "rgba(0, 0, 0, 0)");
     await details.getByRole("heading", { name: goal, exact: true }).focus();
@@ -5408,10 +7036,23 @@ test("Agent Board makes approval explicit and lets the selected participant clai
     await approve.press("Enter");
     await details.waitFor({ state: "hidden" });
   }
+  await board.getByText("Task approved.", { exact: true }).waitFor();
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    const viewport = page.viewportSize();
+    await page.setViewportSize({ width: 1440, height: 800 });
+    await board.screenshot({ path: join(capture, "browser-agent-board-task-approved.png") });
+    if (viewport) await page.setViewportSize(viewport);
+  }
   assert(!calls.some(({ request }) => request.action === "agent.claim"));
   await board.getByRole("button", { name: "Claim next · worker", exact: true }).click();
   await board.getByText("Claimed Run the fixture.", { exact: true }).waitFor();
-  await details.getByRole("button", { name: "Report result", exact: true }).click();
+  const reportResult = details.getByRole("button", { name: "Report result", exact: true });
+  assert.equal(await reportResult.getAttribute("data-icon"), "output");
+  const cancel = details.getByRole("button", { name: "Cancel task", exact: true });
+  assert.equal((await reportResult.boundingBox()).width, (await cancel.boundingBox()).width);
+  assert((await reportResult.boundingBox()).y < (await cancel.boundingBox()).y);
+  await reportResult.click();
   const finish = board.getByRole("region", { name: "Report result", exact: true });
   await finish.getByText("Output is green", { exact: true }).waitFor();
   const brief = finish.locator(".board-brief");
@@ -5444,7 +7085,7 @@ test("Agent Board makes approval explicit and lets the selected participant clai
     const rect = input.parentElement.getBoundingClientRect();
     const earlier = input.parentElement.previousElementSibling.getBoundingClientRect();
     const style = getComputedStyle(input.nextElementSibling);
-    return document.activeElement === input && style.outlineStyle === "solid" &&
+    return document.activeElement === input && style.outlineStyle === "none" && style.boxShadow.includes("0px -2px") &&
       rect.y === earlier.y && rect.height >= 44 && earlier.height >= 44;
   }));
   await page.keyboard.press("ArrowLeft");
@@ -5584,6 +7225,22 @@ test("Agent Board routes Needs you items to existing reviews", async (t) => {
   const taskReview = attention.getByRole("button", { name: "Review task" });
   const revisionReview = attention.getByRole("button", { name: "Review revision" });
   const reconnect = attention.getByRole("button", { name: "Reconnect participant" });
+  const taskTitle = attention.getByRole("heading", { name: "Inspect standalone patch" });
+  const taskReason = attention.getByText("To worker · Awaiting approval", { exact: true });
+  await taskReason.waitFor();
+  const [title, reason, action] = await Promise.all([taskTitle.boundingBox(), taskReason.boundingBox(), taskReview.boundingBox()]);
+  assert(title.y + title.height <= reason.y + 1);
+  assert(title.x + title.width <= action.x && reason.x + reason.width <= action.x);
+  assert(action.x + action.width <= 320);
+  assert.equal(await taskReview.evaluate((node) =>
+    node.getAttribute("aria-describedby").split(" ").map((id) => document.getElementById(id)?.textContent).join(" ")),
+  "Inspect standalone patch To worker · Awaiting approval");
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await board.screenshot({ path: join(capture, "browser-agent-board-attention.png") });
+    await page.emulateMedia({ colorScheme: null });
+  }
   await taskReview.click({ timeout: 3000 });
   const details = board.getByRole("region", { name: "Task details", exact: true });
   await details.getByText("Find the original patch", { exact: true }).waitFor();
@@ -5647,6 +7304,10 @@ test("Agent Board routes Needs you items to existing reviews", async (t) => {
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert(!calls.some(({ request }) => request.action === "agent.plan.apply" || request.action === "agent.join"));
 
+  state.plans.write_holds[0] = { pane: spawnedPane, can_confirm: false };
+  await refreshAttentionFixture(page);
+  await attention.getByText(/Terminal unavailable/).waitFor();
+  assert(await attention.getByRole("button", { name: "Open terminal" }).isDisabled());
   state.plans.write_holds[0] = { pane: fixture.pane, can_confirm: false };
   await refreshAttentionFixture(page);
   await attention.getByRole("button", { name: "Open terminal" }).click();
@@ -6049,7 +7710,7 @@ test("Agent Board keeps standalone coordination available when the daemon lacks 
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   await board.getByText(/Goal plans unavailable/).waitFor();
-  assert.equal(await board.getByRole("button", { name: "New goal" }).isDisabled(), true);
+  assert.equal(await board.getByRole("button", { name: "New goal", exact: true }).isVisible(), false);
   await board.getByRole("button", { name: "Propose task", exact: true }).click();
   const dispatch = board.getByRole("region", { name: "Propose task", exact: true });
   await dispatch.getByLabel("Recipient").selectOption("lead");
@@ -6066,8 +7727,10 @@ test("Agent Board creates goals and refreshes a stale proposal before approval",
   state.board.participants = [
     { name: "planner", pane: fixture.pane, online: true },
     { name: "builder", pane: secondPane, online: true },
+    { name: "reviewer", pane: replacementPane, online: true },
     { name: "offline", pane: spawnedPane, online: false },
   ];
+  state.board.orchestrator = "builder";
   state.plans.lead = "planner";
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
@@ -6075,8 +7738,28 @@ test("Agent Board creates goals and refreshes a stale proposal before approval",
   const create = board.getByRole("region", { name: "New goal", exact: true });
   await create.getByLabel("Goal", { exact: true }).fill("Prepare a verified patch");
   assert.equal(await create.getByLabel("Lead", { exact: true }).inputValue(), "planner");
-  await create.getByRole("checkbox", { name: "builder" }).check();
-  assert.equal(await create.getByRole("checkbox", { name: "offline" }).count(), 0);
+  const builder = create.getByRole("checkbox", { name: "builder", exact: true });
+  const reviewer = create.getByRole("checkbox", { name: "reviewer", exact: true });
+  const row = (checkbox) => checkbox.locator("..").boundingBox();
+  const [builderRow, reviewerRow] = await Promise.all([row(builder), row(reviewer)]);
+  assert.deepEqual([builderRow.height, reviewerRow.height, reviewerRow.y - builderRow.y - builderRow.height], [29, 29, 4]);
+  const touch = await page.context().newCDPSession(page);
+  await touch.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  assert.deepEqual([(await row(builder)).height, (await row(reviewer)).height], [44, 44]);
+  await touch.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await touch.detach();
+  assert(await builder.isChecked());
+  assert(await reviewer.isChecked());
+  assert.equal(await create.getByRole("checkbox", { name: "planner", exact: true }).count(), 0);
+  assert.equal(await create.getByRole("checkbox", { name: "offline", exact: true }).count(), 0);
+  await reviewer.uncheck();
+  state.board.participants.find(({ name }) => name === "offline").online = true;
+  await refreshAttentionFixture(page);
+  const newlyOnline = create.getByRole("checkbox", { name: "offline", exact: true });
+  await newlyOnline.waitFor();
+  assert(await builder.isChecked());
+  assert(!(await reviewer.isChecked()));
+  assert(!(await newlyOnline.isChecked()));
   await create.getByRole("button", { name: "Create goal" }).click();
   await board.getByText("Waiting for plan", { exact: true }).waitFor();
   const created = calls.find(({ request }) => request.command?.kind === "create").request;
@@ -6193,7 +7876,12 @@ test("Agent Board retains task details and requires confirmation to recover an u
   const recover = board.getByRole("region", { name: "Reassign task", exact: true });
   await recover.getByRole("button", { name: "Reassign" }).click();
   assert(!calls.some(({ request }) => request.command?.kind === "recover"));
-  await recover.getByRole("checkbox", { name: /confirm the previous write terminal/ }).check();
+  const touch = await page.context().newCDPSession(page);
+  await touch.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  const confirmStopped = recover.getByRole("checkbox", { name: /confirm the previous write terminal/ });
+  assert((await confirmStopped.locator("..").boundingBox()).height >= 44);
+  await touch.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await confirmStopped.check();
   await recover.getByRole("button", { name: "Reassign" }).click();
   await board.getByText("Task reassigned.").waitFor();
   assert.deepEqual(calls.find(({ request }) => request.command?.kind === "recover").request.command, {
@@ -6612,20 +8300,61 @@ for (const refreshBeforeSubmit of [false, true]) {
   });
 }
 
+test("Agent Board registration is above the roster and opens a compact editor on phones", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, state, calls } = await start(t, workspace);
+  state.board.participants = Array.from({ length: 14 }, (_, index) => ({
+    name: `reviewer-${String(index + 1).padStart(2, "0")}`, pane: `offline-${index}`, online: false,
+  }));
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const participants = board.getByRole("region", { name: "Participants", exact: true });
+  await board.getByRole("button", { name: "Participants", exact: true }).click();
+  const entry = participants.getByRole("button", { name: "Register participant · Agent 2", exact: true });
+  const reviewer = participants.getByRole("heading", { name: "reviewer-01", exact: true });
+  await reviewer.waitFor();
+  assert.equal(await board.getByLabel("Participant name").count(), 0);
+  assert((await entry.boundingBox()).y < (await reviewer.boundingBox()).y);
+  assert.equal((await entry.boundingBox()).height, 29);
+  assert(await participants.evaluate((node) => node.scrollWidth <= node.clientWidth));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.setViewportSize({ width: 480, height: 640 });
+    await page.screenshot({ path: join(capture, "browser-agent-board-registration-entries.png") });
+  }
+  await page.setViewportSize({ width: 320, height: 640 });
+  await entry.press("Enter");
+  const editor = board.getByRole("region", { name: "Register participant", exact: true });
+  assert.equal(await editor.getByLabel("Agent terminal").inputValue(), secondPane);
+  const confirm = await editor.getByRole("button", { name: "Register participant", exact: true }).boundingBox();
+  assert(confirm.y + confirm.height >= 608 && confirm.y + confirm.height <= 640);
+  await editor.getByLabel("Participant name").fill("review-worker");
+  if (capture) {
+    await page.setViewportSize({ width: 480, height: 640 });
+    await page.screenshot({ path: join(capture, "browser-agent-board-registration-editor.png") });
+  }
+  await editor.getByRole("button", { name: "Cancel", exact: true }).press("Enter");
+  assert(await entry.evaluate((node) => document.activeElement === node));
+  assert.equal(calls.filter(({ request }) => request.action === "agent.join").length, 0);
+});
+
 test("participant registration keeps an Agent unavailable after another participant binds it", async (t) => {
   const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
   const { page, calls, state } = await start(t, workspace);
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   await board.getByRole("button", { name: "Participants", exact: true }).click();
-  const picker = board.getByLabel("Agent terminal");
-  const submit = board.getByRole("button", { name: "Register participant" });
-  await board.getByLabel("Participant name").fill("reviewed-worker");
-  await picker.selectOption(secondPane);
+  await board.getByRole("button", { name: "Register participant · Agent 2", exact: true }).click();
+  const editor = board.getByRole("region", { name: "Register participant", exact: true });
+  const picker = editor.getByLabel("Agent terminal");
+  const submit = editor.getByRole("button", { name: "Register participant", exact: true });
+  await editor.getByLabel("Participant name").fill("reviewed-worker");
+  assert.equal(await picker.inputValue(), secondPane);
   state.board.participants = [{ name: "other", pane: secondPane, online: true }];
-  await board.getByRole("button", { name: "Refresh board" }).click();
-  await board.getByRole("heading", { name: "other", exact: true }).waitFor();
-  assert(await submit.isDisabled());
+  await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
+  await page.waitForFunction(() => document.getElementById("board-operation-submit").disabled);
   assert.match(await picker.locator("option:checked").textContent(), /Agent 2 · unavailable/);
   // Exercise preflight even if a synthetic submission bypasses the required select.
   await submit.evaluate((control) => control.form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true })));
@@ -6636,6 +8365,42 @@ test("participant registration keeps an Agent unavailable after another particip
   await board.getByRole("heading", { name: "reviewed-worker", exact: true }).waitFor();
   assert.deepEqual(calls.filter(({ request }) => request.action === "agent.join")
     .map(({ request }) => request.pane), [fixture.pane]);
+});
+
+test("Agent Board registration ignores a preflight error after Cancel opens a new editor", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, calls } = await start(t, workspace);
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Participants", exact: true }).click();
+  const entry = (pane) => board.locator(`#board-registration button[data-focus-key="${pane}"]`);
+  await entry(fixture.pane).click();
+  const editor = board.getByRole("region", { name: "Register participant", exact: true });
+  await editor.getByLabel("Participant name").fill("first-draft");
+  let release;
+  let verifying = false;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  const route = "**/api/v2/actions/workspace.state";
+  await page.route(route, async (request) => {
+    verifying = true;
+    await held;
+    await request.fulfill({ status: 500, headers: { "x-fixture-held": "true" },
+      json: { error: { code: "io_error", message: "Old registration preflight failed." } } });
+  }, { times: 1 });
+  await editor.getByRole("button", { name: "Register participant", exact: true }).click();
+  await poll(() => verifying);
+  await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+  await entry(secondPane).click();
+  await editor.getByLabel("Participant name").fill("second-draft");
+  const response = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+  release();
+  await afterBrowserReply(page, await response);
+  await page.waitForFunction(() => !document.getElementById("agent-board").hasAttribute("aria-busy"));
+  assert.equal(await board.getByText("Old registration preflight failed.", { exact: true }).count(), 0);
+  assert.equal(await editor.getByLabel("Participant name").inputValue(), "second-draft");
+  assert.equal(await editor.getByLabel("Agent terminal").inputValue(), secondPane);
+  assert(!calls.some(({ request }) => request.action === "agent.join"));
 });
 
 test("saved terminal argument vectors survive browser settings and setup review", async (t) => {
@@ -6804,7 +8569,7 @@ test("Launch presets retry only the failed preset on a phone", async (t) => {
   await settings.getByText("Shared settings saved. Some terminals failed to start.").waitFor();
   await settings.getByText(/Runner · Spawn failed/i).waitFor();
   const retry = settings.getByRole("button", { name: "Retry failed launches", exact: true });
-  assert((await retry.boundingBox()).height >= 44);
+  assert.equal((await retry.boundingBox()).height, 29);
   assert(await retry.evaluate((button) => button === document.activeElement));
   assert(await retry.evaluate((node) =>
     getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/refresh.svg")));
@@ -6894,7 +8659,7 @@ test("Launch presets create editable Agent and command drafts with the same phon
   const executablePreset = settings.getByRole("combobox", { name: "Executable preset", exact: true });
   for (const [label, command] of [["Add command", ""], ["Add Agy", "agy"], ["Add Claude", "claude"], ["Add Codex", "codex"]]) {
     const shortcut = shortcuts.getByRole("button", { name: label, exact: true });
-    assert((await shortcut.boundingBox()).height >= 44);
+    assert.equal((await shortcut.boundingBox()).height, 29);
     assert(await shortcut.evaluate((node) =>
       getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/add.svg")));
     await shortcut.press("Enter");
@@ -6955,7 +8720,7 @@ test("Launch presets align their wide field values and actions", async (t) => {
   const actions = await footer.getByRole("button").evaluateAll((buttons) =>
     buttons.map((button) => button.getBoundingClientRect()));
   assert.equal(actions.length, 3);
-  assert(actions.every(({ height, width }) => height === 36 && Math.abs(width - actions[0].width) <= 1));
+  assert(actions.every(({ height, width }) => height === 29 && Math.abs(width - actions[0].width) <= 1));
 
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
@@ -6975,6 +8740,42 @@ test("Launch presets align their wide field values and actions", async (t) => {
     return style.display === "block" && parseFloat(style.marginBlockStart) > 0 &&
       label.getBoundingClientRect().bottom <= input.getBoundingClientRect().top;
   }));
+});
+
+test("Launch presets scroll to later arguments and retain argv order", async (t) => {
+  const argv = ["python3", "-B", "-m", "unittest", "-v", "-b", "-f", "--locals", "test_service.HealthTests.test_address"];
+  const assignment = { id: "unit-tests", name: "Unit tests", role: "runner", argv };
+  const { page, calls, state } = await start(t, { ...userWorkspace, setup: [assignment] }, undefined,
+    { deviceScaleFactor: 1.5, ignoreDefaultArgs: ["--hide-scrollbars"] });
+  state.settings.document.assignments = [assignment];
+  await page.setViewportSize({ width: 960, height: 600 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Launch presets", exact: true }).click();
+  const content = settings.locator("#settings-content");
+  const scroll = () => content.evaluate((node) => node.scrollTop);
+  const close = settings.getByRole("button", { name: "Close", exact: true });
+  const first = await scroll();
+  await close.press("PageDown");
+  assert(await scroll() > first, "Page Down scrolls the preset fields from the header");
+  const last = settings.getByLabel("Argument 8", { exact: true });
+  await last.focus();
+  assert.equal(await last.inputValue(), argv.at(-1));
+  assert(await last.evaluate((node) => {
+    const field = node.getBoundingClientRect();
+    const area = node.closest("#settings-content").getBoundingClientRect();
+    return node === document.activeElement && field.top >= area.top && field.bottom <= area.bottom;
+  }));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-launch-arguments-scroll.png") });
+  const edited = "test one\ntest two";
+  await last.fill(edited);
+  await settings.getByRole("button", { name: "Save shared settings", exact: true }).click();
+  await poll(() => calls.some(({ request }) => request.action === "setup.save_and_launch"));
+  const { request } = calls.find(({ request }) => request.action === "setup.save_and_launch");
+  assert.deepEqual(request.launch, []);
+  assert.deepEqual(request.assignments[0].argv, [...argv.slice(0, -1), edited]);
 });
 
 test("Launch presets change the executable without changing its arguments", async (t) => {
@@ -7065,12 +8866,14 @@ test("Launch presets update the heading position and preserve focus as presets a
   assert(!calls.some(({ request }) => request.action === "setup.save_and_launch"));
 });
 
-test("Launch presets can step through a long list or open it in full on a phone", async (t) => {
-  const { page, state } = await start(t);
-  state.settings.document.assignments = Array.from({ length: 10 }, (_, index) => ({
-    id: String(index), name: "Checks " + index, role: "runner", argv: ["cargo", "test"],
-  }));
+test("Launch presets scroll by default and can use a compact list on a phone", async (t) => {
+  const { page } = await start(t, userWorkspace, (_, state) => {
+    state.settings.document.assignments = Array.from({ length: 10 }, (_, index) => ({
+      id: String(index), name: "Checks " + index, role: "runner", argv: ["cargo", "test"],
+    }));
+  });
   await page.setViewportSize({ width: 320, height: 420 });
+  await page.getByRole("textbox", { name: "Interactive terminal" }).waitFor();
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   await settings.getByRole("button", { name: "Launch presets", exact: true }).click();
@@ -7078,13 +8881,13 @@ test("Launch presets can step through a long list or open it in full on a phone"
   const choices = picker.getByRole("button");
   const position = settings.locator("#settings-launch-position");
   await position.waitFor();
-  assert.equal(await choices.count(), 4);
+  assert.equal(await choices.count(), 10);
   assert.equal(await position.textContent(), "1 of 10");
   const previous = settings.getByRole("button", { name: "Previous assignment" });
   const next = settings.getByRole("button", { name: "Next assignment" });
   await previous.press("Enter");
   assert.equal(await position.textContent(), "10 of 10");
-  assert.equal(await choices.count(), 2);
+  assert.equal(await choices.count(), 10);
   await next.press("Enter");
   assert.equal(await position.textContent(), "1 of 10");
   await picker.getByRole("button", { name: "Checks 3 · Runner", exact: true }).click();
@@ -7094,11 +8897,22 @@ test("Launch presets can step through a long list or open it in full on a phone"
   assert.equal(await position.textContent(), "5 of 10");
   assert(await next.evaluate((button) => {
     const style = getComputedStyle(button);
-    return button === document.activeElement && style.outlineStyle === "solid" && style.outlineOffset === "-1px";
+    return button === document.activeElement && style.outlineStyle === "none" && style.boxShadow.includes("0px -2px");
   }));
-  assert.deepEqual(await choices.allTextContents(), ["Checks 4 · Runner", "Checks 5 · Runner", "Checks 6 · Runner", "Checks 7 · Runner"]);
+  assert.equal(await choices.count(), 10);
+  const last = picker.getByRole("button", { name: "Checks 9 · Runner", exact: true });
+  assert(await last.evaluate((button) => {
+    return button.getBoundingClientRect().bottom > innerHeight;
+  }));
+  await last.scrollIntoViewIfNeeded();
+  await last.press("Enter");
+  assert.equal(await position.textContent(), "10 of 10");
+  assert(await last.evaluate((button) => button.getAttribute("aria-current") === "true"));
+  const showFewer = settings.getByRole("button", { name: "Show fewer presets" });
+  await showFewer.press("Enter");
+  assert.deepEqual(await choices.allTextContents(), ["Checks 8 · Runner", "Checks 9 · Runner"]);
   const showAll = settings.getByRole("button", { name: "Show all presets" });
-  assert((await showAll.boundingBox()).height >= 44);
+  assert.equal((await showAll.boundingBox()).height, 29);
   await showAll.press("Enter");
   assert.equal(await choices.count(), 10);
   const firstRevealed = picker.getByRole("button", { name: "Checks 0 · Runner", exact: true });
@@ -7109,7 +8923,6 @@ test("Launch presets can step through a long list or open it in full on a phone"
   await picker.getByRole("button", { name: "Checks 3 · Runner", exact: true }).press("Enter");
   assert(await launch.isChecked());
   await picker.getByRole("button", { name: "Checks 9 · Runner", exact: true }).press("Enter");
-  const showFewer = settings.getByRole("button", { name: "Show fewer presets" });
   assert.equal(await showFewer.getAttribute("aria-expanded"), "true");
   await showFewer.press("Enter");
   assert.equal(await choices.count(), 2);
@@ -7123,8 +8936,14 @@ test("Launch presets can step through a long list or open it in full on a phone"
     const bounds = node.getBoundingClientRect();
     return bounds.top >= 0 && bounds.bottom <= innerHeight;
   }));
-  assert.equal(await footer.getByRole("button").evaluateAll((buttons) =>
-    new Set(buttons.map((button) => button.getBoundingClientRect().top)).size), 1);
+  const actionRows = await footer.getByRole("button").evaluateAll((buttons) => buttons.map((button) => {
+    const text = document.createRange();
+    text.selectNodeContents(button);
+    const { top, height } = button.getBoundingClientRect();
+    return { top, height, lines: text.getClientRects().length, fits: button.scrollWidth <= button.clientWidth + 1 };
+  }));
+  assert.equal(new Set(actionRows.map(({ top }) => top)).size, 1);
+  assert(actionRows.every(({ height, lines, fits }) => height === 29 && lines === 1 && fits));
   const argument = settings.getByRole("textbox", { name: "Argument 1", exact: true });
   await argument.scrollIntoViewIfNeeded();
   await argument.focus();
@@ -7212,6 +9031,38 @@ test("duplicate rail cards show their distinct locations and keep restored focus
     return node === document.activeElement && row.top >= visible.top && row.bottom <= visible.bottom;
   }, await active.elementHandle());
   assert(await rail.evaluate((node) => node.scrollTop > 0));
+});
+
+test("desktop browser workspace rail scrolls independently of the active terminal", async (t) => {
+  const active = { ...userWorkspace, name: "Release workspace" };
+  const { page } = await start(t, active, (_, state) => {
+    state.workspaces = [active, ...Array.from({ length: 14 }, (_, index) => {
+      const suffix = String(index + 1).padStart(2, "0");
+      return { ...active, id: "14760000-0000-4000-8000-0000000000" + suffix,
+        name: "Rail workspace " + suffix, root_dir: "/fixture/rail-" + suffix,
+        project: { repository: null, tools: [] }, slot_index: index + 3, git_branch: null, panes: [] };
+    })];
+  }, { deviceScaleFactor: 1.5, ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.setViewportSize({ width: 960, height: 600 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  const rail = page.getByRole("navigation", { name: "Workspaces", exact: true });
+  const terminal = page.locator("#terminal-viewport");
+  await terminal.waitFor();
+  const pane = await page.locator("#pane-id").textContent();
+  const bounds = await rail.boundingBox();
+  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + 24);
+  await page.mouse.wheel(0, 29);
+  await page.waitForFunction(() => document.getElementById("workspace-rail").scrollTop > 0);
+  const captures = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (captures) await page.screenshot({ path: join(captures, "browser-workspace-rail-scrollbar-partial.png") });
+  await page.mouse.wheel(0, 5000);
+  await page.waitForFunction(() => {
+    const rail = document.getElementById("workspace-rail");
+    return rail.scrollTop > 0 && Math.abs(rail.scrollHeight - rail.clientHeight - rail.scrollTop) <= 1;
+  });
+  assert.equal(await page.locator("#pane-id").textContent(), pane);
+  assert(await page.getByRole("heading", { name: active.name, exact: true }).isVisible());
+  if (captures) await page.screenshot({ path: join(captures, "browser-workspace-rail-scrollbar.png") });
 });
 
 test("workspace rail exposes Docker health without overlapping phone actions", async (t) => {
@@ -7412,7 +9263,8 @@ test("the rail exposes Sharing and reports detected tools and manifest statuses"
   const rail = page.getByRole("navigation", { name: "Workspaces" });
   const sharing = rail.getByRole("button", { name: "Sharing", exact: true });
   assert.equal(await sharing.getAttribute("data-icon"), "sharing");
-  assert.equal((await rail.getByRole("button", { name: "New workspace" }).boundingBox()).height, 24);
+  assert.equal((await rail.getByRole("button", { name: "New workspace" }).boundingBox()).height, 29);
+  assert.equal((await sharing.boundingBox()).height, 29);
   assert.equal((await sharing.boundingBox()).y, (await rail.getByRole("button", { name: "New Git worktree" }).boundingBox()).y);
   assert((await sharing.boundingBox()).y < (await rail.getByRole("heading", { name: "Workspace services" }).boundingBox()).y);
   const details = rail.getByText("Workspace details", { exact: true });
@@ -7423,7 +9275,8 @@ test("the rail exposes Sharing and reports detected tools and manifest statuses"
   assert(await workspaceInfo.getByText("OK · build · Passed · 12 tests", { exact: true }).isVisible());
   assert(await workspaceInfo.getByText("lint · No report", { exact: true }).isVisible());
   await page.setViewportSize({ width: 320, height: 720 });
-  assert((await sharing.boundingBox()).height >= 44);
+  const shareTarget = await sharing.boundingBox();
+  assert(shareTarget.width >= 44 && shareTarget.height >= 44);
   assert((await details.boundingBox()).height >= 44);
   await sharing.press("Enter");
   await page.getByRole("heading", { name: "Workspace sharing", exact: true }).waitFor();
@@ -7454,15 +9307,25 @@ test("workspace chrome offers branch context, a collapsible rail and local Focus
     });
     return [header.height, layout.top, branch.top === name.top, buttonSizes];
   });
-  assert.deepEqual(chrome, [40, 40, true, [[32, 30], [32, 30], [120, 30], [32, 30], [32, 30]]]);
+  assert.deepEqual(chrome, [40, 40, true, [[32, 29], [32, 29], [120, 29], [32, 29], [32, 29]]]);
   const railFrame = rail.locator("..");
   assert.equal((await railFrame.boundingBox()).width, 240);
   const focusRail = await railFrame.boundingBox();
   assert.equal((await page.locator(".rail-header").boundingBox()).height, 32);
   assert.equal((await toggle.locator("span").boundingBox()).x - focusRail.x, 26);
   assert.equal(await toggle.getAttribute("title"), "Workspaces");
-  for (const name of ["Add terminal", "Sharing", "Activity", "Refresh"]) {
-    assert(await rail.getByRole("button", { name, exact: true }).isVisible());
+  for (const [name, icon] of [["Add terminal", "add"], ["Sharing", "sharing"], ["Activity", "activity"], ["Refresh", "refresh"]]) {
+    const control = rail.getByRole("button", { name, exact: true });
+    assert.equal((await control.boundingBox()).height, 29);
+    assert(await control.evaluate((node, icon) =>
+      getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/" + icon + ".svg"), icon));
+  }
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.setViewportSize({ width: 900, height: 720 });
+    await page.screenshot({ path: join(capture, "browser-workspace-chrome.png") });
+    await page.setViewportSize({ width: 1440, height: 900 });
   }
   await rail.getByText("Workspace details", { exact: true }).click();
   assert(await rail.getByText("Folder · /fixture/project", { exact: true }).isVisible());
@@ -7535,7 +9398,7 @@ test("terminal chrome matches focused and split indicators and uses saved passiv
   assert.deepEqual(await tab.evaluate((node) => {
     const style = getComputedStyle(node);
     return [node.parentElement.offsetWidth, node.offsetHeight, style.fontSize, style.color];
-  }), [146, 28, "14px", "rgb(0, 116, 74)"]);
+  }), [146, 29, "14px", "rgb(0, 116, 74)"]);
   assert.equal(await capture.evaluate((node) => getComputedStyle(node.parentElement).paddingLeft), "5px");
   assert(await page.getByTestId("terminal-" + secondPane).evaluate((node) =>
     node.parentElement.getBoundingClientRect().right <= node.closest("#terminals").getBoundingClientRect().right));
@@ -7690,11 +9553,14 @@ test("narrow split panes wrap the toolbar and preserve the selected terminal tab
 });
 
 test("split layout and font preference survive a reload and passive panes stay passive", async (t) => {
-  const { page, calls } = await start(t);
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.copyRows = [row("reports/plot.png", 0, 12)];
+  });
   const scripts = await page.locator("script[defer][src]").evaluateAll((elements) =>
     elements.map((element) => element.getAttribute("src")));
   const splitScript = scripts.indexOf("/workbench-split-layout.js");
   assert(splitScript > scripts.indexOf("/workbench.js") && splitScript < scripts.indexOf("/workbench-settings.js"));
+  await page.emulateMedia({ colorScheme: "dark" });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByRole("heading", { name: userWorkspace.name }).waitFor();
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
@@ -7712,8 +9578,39 @@ test("split layout and font preference survive a reload and passive panes stay p
   const layout = calls.find(({ request }) => request.scope === "layout").request;
   assert.equal(layout.document.layout.splits.column, 575);
   const secondary = page.getByRole("complementary", { name: "Other terminals" });
-  await secondary.getByText("Initial text", { exact: false }).waitFor();
-  await secondary.getByText(/^24 × 4$/).waitFor({ timeout: 5000 });
+  await secondary.getByText("reports/plot.png", { exact: false }).waitFor();
+  const panelSizes = () => page.evaluate(() => {
+    const cell = document.getElementById("terminal-measure").getBoundingClientRect();
+    const capacity = (panel) => {
+      const css = getComputedStyle(panel);
+      const cols = Math.floor((panel.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)) / cell.width);
+      const rows = Math.floor((panel.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom)) / cell.height);
+      return cols + " × " + rows;
+    };
+    return [capacity(document.getElementById("terminal-viewport")),
+      capacity(document.querySelector("#split-terminals .split-pane pre"))];
+  });
+  const expectPanelSizes = async () => {
+    const [active, passive] = await panelSizes();
+    assert.notEqual(active, "24 × 4");
+    assert.notEqual(passive, "24 × 4");
+    await page.waitForFunction(([active, passive]) => document.getElementById("terminal-meta").textContent.split(" · ")[0] === active &&
+      document.querySelector("#split-terminals .split-pane footer").textContent === passive, [active, passive]);
+    return [active, passive];
+  };
+  const initialSizes = await expectPanelSizes();
+  const captures = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (captures) await page.screenshot({ path: join(captures, "browser-terminal-capacity-wide.png") });
+  await page.setViewportSize({ width: 1200, height: 760 });
+  assert.notDeepEqual(await expectPanelSizes(), initialSizes);
+  if (captures) await page.screenshot({ path: join(captures, "browser-terminal-capacity-resized.png") });
+  await page.locator('#screen a[data-preview-image="reports/plot.png"]').first().press("Enter");
+  await page.locator("#image-peek").waitFor();
+  await page.setViewportSize({ width: 1100, height: 700 });
+  const [, passiveWhilePreviewing] = await panelSizes();
+  assert.match(passiveWhilePreviewing, /^\d+ × \d+$/);
+  await page.waitForFunction((size) =>
+    document.querySelector("#split-terminals .split-pane footer").textContent === size, passiveWhilePreviewing);
   assert(!calls.some(({ request }) => request.action === "terminal.resize"));
   await page.reload();
   await divider.waitFor();
@@ -7925,22 +9822,209 @@ test("split divider geometry and writes stay with their workspace during a confl
   await width(65);
 });
 
-test("Agent Board approval policy buttons do not overwrite a changed baseline", async (t) => {
-  const { page, calls, state } = await start(t);
+test("Workbench buttons inherit a shared size, icon, and keyboard focus", async (t) => {
+  const { page } = await start(t);
+  const metrics = await page.evaluate(() => {
+    const button = document.createElement("button");
+    button.append("Default button");
+    document.body.append(button);
+    button.focus();
+    const style = getComputedStyle(button);
+    const result = {
+      height: button.offsetHeight, icon: getComputedStyle(button, "::before").maskImage,
+      focus: style.boxShadow, outline: style.outlineStyle,
+    };
+    button.remove();
+    return result;
+  });
+  assert.equal(metrics.height, 29);
+  assert(metrics.icon.includes("/workbench-icons/chevron-right.svg"));
+  assert.equal(metrics.outline, "none");
+  assert.notEqual(metrics.focus, "none");
+});
+
+test("Agent Board buttons look compact with mouse and touch", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, state } = await start(t, workspace);
+  state.board.participants = [
+    { name: "away", pane: "offline-pane", online: false },
+    { name: "lead", pane: fixture.pane, online: true },
+  ];
+  await page.setViewportSize({ width: 480, height: 640 });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Participants", exact: true }).click();
+  const policy = board.getByRole("group", { name: "Approval policy", exact: true });
+  const required = policy.getByRole("button", { name: "Require approval", exact: true });
+  const direct = policy.getByRole("button", { name: "Direct dispatch", exact: true });
+  await required.waitFor();
+  const orchestrator = board.getByRole("button", { name: "Make lead orchestrator", exact: true });
+  await page.setViewportSize({ width: 320, height: 640 });
+  const control = await orchestrator.evaluate((button) => {
+    const style = getComputedStyle(button);
+    const icon = getComputedStyle(button, "::before");
+    const physical = button.getBoundingClientRect();
+    const text = document.createRange();
+    text.selectNodeContents(button);
+    const label = text.getBoundingClientRect();
+    return {
+      icon: icon.maskImage,
+      inset: style.paddingInlineStart,
+      height: physical.height,
+      textFits: label.right + parseFloat(style.paddingInlineEnd) <= physical.right,
+      iconFits: label.left - parseFloat(icon.width) - parseFloat(style.columnGap) >= physical.left,
+      singleLine: text.getClientRects().length === 1,
+    };
+  });
+  assert(control.icon.includes("/workbench-icons/check.svg"));
+  assert.equal(control.inset, "4px");
+  assert.equal(control.height, 29);
+  assert(control.textFits && control.iconFits && control.singleLine, JSON.stringify(control));
+  await page.setViewportSize({ width: 480, height: 640 });
+
+  await direct.press("Enter");
+  const controls = [required, direct, policy.getByRole("button", { name: "Save approval mode" }),
+    board.getByRole("button", { name: "Register participant · Agent 2", exact: true }),
+    board.getByRole("button", { name: "Open inbox · lead", exact: true }),
+    board.getByRole("button", { name: "View tasks for lead, 0 assignments", exact: true }),
+    board.getByRole("button", { name: "Reconnect participant · away", exact: true }),
+    board.getByRole("button", { name: "Remove participant lead", exact: true }),
+    board.getByRole("button", { name: "Back to terminals", exact: true }), orchestrator];
+  const [requiredBox, directBox] = await Promise.all([required.boundingBox(), direct.boundingBox()]);
+  assert(requiredBox.width <= 136 && directBox.width <= 136);
+  assert.deepEqual(await Promise.all(controls.map(async (button) => (await button.boundingBox()).height)),
+    controls.map(() => 29));
+  const expectedIcons = [[required, "check"], [direct, "forward"], [controls[3], "add"],
+    [controls[4], "chevron-right"], [controls[5], "tasks"], [controls[6], "refresh"]];
+  for (const [control, icon] of expectedIcons) {
+    assert(await control.evaluate((button, glyph) =>
+      getComputedStyle(button, "::before").maskImage.includes(`/workbench-icons/${glyph}.svg`), icon));
+  }
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.screenshot({ path: join(capture, "browser-agent-board-compact-actions.png") });
+  }
+  await controls[3].press("Enter");
+  const editor = board.getByRole("region", { name: "Register participant", exact: true });
+  const register = editor.getByRole("button", { name: "Register participant", exact: true });
+  const cancel = editor.getByRole("button", { name: "Cancel", exact: true });
+  const boardControls = board.getByRole("button", { name: "Board controls", exact: true });
+  for (const control of [register, cancel, boardControls]) assert.equal((await control.boundingBox()).height, 29);
+  assert.equal((await boardControls.boundingBox()).width, 36);
+  if (capture) {
+    await editor.getByLabel("Participant name").fill("review-worker");
+    await page.screenshot({ path: join(capture, "browser-agent-board-compact-editor-actions.png") });
+  }
+  await cancel.press("Enter");
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  await page.waitForFunction(() => matchMedia("(pointer: coarse)").matches);
+  const assertCompactOnTouch = async (control) => {
+    const { target, surface, outline, background } = await control.evaluate((button) => {
+      const style = getComputedStyle(button);
+      return { target: button.getBoundingClientRect().height, surface: getComputedStyle(button, "::after").height,
+        outline: style.outlineStyle, background: style.backgroundColor };
+    });
+    assert(target >= 44 && parseFloat(surface) >= 26 && parseFloat(surface) <= 29);
+    assert.deepEqual([outline, background], ["none", "rgba(0, 0, 0, 0)"]);
+  };
+  for (const control of controls) await assertCompactOnTouch(control);
+  assert.equal(await required.getAttribute("aria-current"), "true");
+  assert.equal(await direct.getAttribute("aria-pressed"), "true");
+  const requiredStroke = await required.evaluate((button) => getComputedStyle(button, "::after").borderTopColor);
+  const draftStroke = await direct.evaluate((button) => getComputedStyle(button, "::after").borderTopColor);
+  assert.notEqual(requiredStroke, draftStroke);
+  await controls[3].press("Enter");
+  for (const control of [register, cancel, boardControls]) await assertCompactOnTouch(control);
+  assert.equal((await boardControls.boundingBox()).width, 44);
+  await boardControls.press("ArrowDown");
+  assert(await boardControls.evaluate((button) => {
+    const face = getComputedStyle(button, "::after");
+    return parseFloat(face.width) + parseFloat(face.borderLeftWidth) + parseFloat(face.borderRightWidth) === 36 &&
+      face.boxShadow !== "none";
+  }));
+});
+
+test("Agent Board keeps a long participant name and presence readable at phone width", async (t) => {
+  const { page, state } = await start(t, userWorkspace, undefined, { deviceScaleFactor: 1.5 });
+  const name = "reviewer-with-a-long-name-for-the-release-coordination-team";
+  state.board.orchestrator = "lead";
+  state.board.participants = [
+    { name: "lead", pane: fixture.pane, online: true },
+    { name, pane: "offline-pane", online: false },
+  ];
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Participants", exact: true }).click();
+  const lead = await board.getByRole("heading", { name: "lead", exact: true }).boundingBox();
+  const heading = board.getByRole("heading", { name, exact: true });
+  assert(await heading.evaluate((node, leadHeight) => {
+    const header = node.parentElement;
+    const card = header.closest(".board-participant");
+    const box = card.getBoundingClientRect();
+    const status = header.querySelector("p");
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const lines = [...range.getClientRects()];
+    return node.getBoundingClientRect().height > leadHeight &&
+      lines.every(({ left, right }) => left >= box.left && right <= box.right) &&
+      status.textContent === "Offline" &&
+      status.getBoundingClientRect().top < lines.at(-1).bottom &&
+      status.getBoundingClientRect().bottom <= card.querySelector(".controls").getBoundingClientRect().top &&
+      getComputedStyle(card).borderTopWidth === "1px" &&
+      getComputedStyle(node).color !== getComputedStyle(status).color;
+  }, lead.height));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-roster-headings.png") });
+});
+
+test("Agent Board recognizes an approval policy already saved by another client", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, calls, state } = await start(t, workspace, undefined, { deviceScaleFactor: 1.5 });
+  state.board.orchestrator = "lead";
+  state.board.participants = [
+    { name: "lead", pane: fixture.pane, online: true },
+    { name: "reviewer", pane: secondPane, online: true },
+  ];
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   await board.getByRole("button", { name: "Participants", exact: true }).click();
   const policy = board.getByRole("group", { name: "Approval policy" });
   const direct = policy.getByRole("button", { name: "Direct dispatch", exact: true });
+  const required = policy.getByRole("button", { name: "Require approval", exact: true });
+  const draft = policy.getByText("Unsaved: Direct dispatch", { exact: true });
   await direct.press("Enter");
+  await draft.waitFor({ timeout: 3000 });
+  assert.equal(await required.getAttribute("aria-current"), "true");
+  assert.equal(await required.getAttribute("aria-pressed"), "false");
   assert.equal(await direct.getAttribute("aria-pressed"), "true");
+  assert.equal(await direct.getAttribute("aria-describedby"), "board-policy-draft");
+  const save = policy.getByRole("button", { name: "Save approval mode", exact: true });
+  assert(await save.evaluate((node) => getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/save.svg")));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    const viewport = page.viewportSize();
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.setViewportSize({ width: 816, height: 493 });
+    await board.getByRole("heading", { name: "reviewer", exact: true }).waitFor();
+    await page.screenshot({ path: join(capture, "browser-agent-board-approval-mode.png") });
+    await page.setViewportSize({ width: 320, height: 640 });
+    await draft.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: join(capture, "browser-agent-board-policy-draft.png") });
+    await page.setViewportSize(viewport);
+  }
   state.agentBeforeRequest = (request) => {
     if (request.action === "agent.board") state.board.mode = "auto_start";
   };
-  await policy.getByRole("button", { name: "Save approval mode" }).press("Enter");
-  await board.getByText("The approval policy changed. Review the current policy before saving.").waitFor();
+  await save.press("Enter");
+  await board.getByText("Approval mode is already current.", { exact: true }).waitFor({ timeout: 3000 });
   assert(!calls.some(({ request }) => request.action === "agent.set_approval_mode"));
   assert.equal(await direct.getAttribute("aria-current"), "true");
+  assert.equal(await direct.getAttribute("aria-describedby"), null);
+  assert(!await draft.isVisible() && !await save.isVisible());
   assert(await direct.evaluate((node) => node === document.activeElement));
 });
 
@@ -7987,14 +10071,14 @@ test("Agent Board permits custom registration and reads persisted inbox and time
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   await board.getByRole("button", { name: "Participants", exact: true }).click();
-  await board.getByLabel("Participant name").fill("custom-lead");
-  await board.getByLabel("Agent terminal").selectOption(fixture.pane);
-  await board.getByRole("button", { name: "Register participant" }).click();
-  await board.getByRole("heading", { name: "custom-lead" }).waitFor();
-  await board.getByLabel("Participant name").fill("reviewer");
-  await board.getByLabel("Agent terminal").selectOption(secondPane);
-  await board.getByRole("button", { name: "Register participant" }).click();
-  await board.getByRole("heading", { name: "reviewer" }).waitFor();
+  const register = board.getByRole("region", { name: "Register participant", exact: true });
+  for (const [pane, name] of [[fixture.pane, "custom-lead"], [secondPane, "reviewer"]]) {
+    await board.locator(`#board-registration button[data-focus-key="${pane}"]`).click();
+    assert.equal(await register.getByLabel("Agent terminal").inputValue(), pane);
+    await register.getByLabel("Participant name").fill(name);
+    await register.getByRole("button", { name: "Register participant", exact: true }).click();
+    await board.getByRole("heading", { name, exact: true }).waitFor();
+  }
   await board.getByRole("button", { name: "Make custom-lead orchestrator" }).click();
   await board.getByText("Orchestrator selected.").waitFor();
   const approval = board.getByRole("group", { name: "Approval policy" });
@@ -8004,7 +10088,7 @@ test("Agent Board permits custom registration and reads persisted inbox and time
   assert(!calls.some(({ request }) => request.action === "agent.set_approval_mode"));
   await board.getByRole("button", { name: "Save approval mode" }).click();
   await board.getByText("Approval mode updated.").waitFor();
-  assert.equal(await direct.getAttribute("aria-current"), "true");
+  await direct.and(approval.locator('[aria-current="true"]')).waitFor();
   const goal = "Review the build\n  Verify the logs\n" + "W".repeat(96);
   state.board.tasks.push({
     id: "c2fd7049-a70d-4509-b7e7-cecc82d301a2", from: "custom-lead", to: "reviewer",
@@ -8035,7 +10119,7 @@ test("Agent Board permits custom registration and reads persisted inbox and time
     getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/refresh.svg")));
   const refreshBox = await refresh.boundingBox();
   assert.equal(refreshBox.width, 128);
-  assert(refreshBox.height >= 44);
+  assert.equal(refreshBox.height, 29);
   await board.getByRole("button", { name: "Send a message" }).click();
   const message = board.getByRole("region", { name: "Send a message" });
   await assertResponsiveBoardFields(page, message, ["From", "Recipient", "Message"]);
@@ -8060,13 +10144,13 @@ test("Agent Board permits custom registration and reads persisted inbox and time
   assert(Math.abs(lineDistance - 36) < 0.3);
   assert(await entry.evaluate((node) => node.scrollWidth <= node.clientWidth));
   await board.getByRole("button", { name: "Activity", exact: true }).click();
-  await board.getByText("custom-lead became orchestrator").waitFor();
+  await board.getByText("Orchestrator selected · custom-lead").waitFor();
   await board.getByRole("button", { name: "Check for new events", exact: true }).click();
   await poll(() => calls.filter(({ request }) => request.action === "agent.timeline").length >= 2);
   assert(calls.filter(({ request }) => request.action === "agent.timeline").at(-1).request.after > 0);
   await board.getByRole("button", { name: "Back to terminals", exact: true }).click();
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
-  await board.getByText("custom-lead became orchestrator").waitFor();
+  await board.getByText("Orchestrator selected · custom-lead").waitFor();
   await board.getByRole("button", { name: "Participants", exact: true }).click();
   await board.getByRole("heading", { name: "reviewer" }).waitFor();
   await board.getByRole("button", { name: "Back to terminals" }).click();
@@ -8177,29 +10261,43 @@ test("a pending Widget action blocks duplicate activation and leaves Agent Board
   const held = new Promise((resolve) => { release = resolve; });
   t.after(release);
   const { page, calls } = await start(t, userWorkspace, async (page, state) => {
-    state.settings.document.widgets = [{
-      id: "fixture", name: "First check", pinned: true, definition: {
-        sources: [], rules: [], actions: [{ id: "check", label: "Check worktree", kind: "diff" }],
-        display: { elements: [{ kind: "button", action: "check" }] },
+    state.settings.document.widgets = [
+      { id: "worktree", name: "Worktree", action: "diff", label: "View diff" },
+      { id: "checks", name: "Checks", action: "test", label: "Run tests" },
+    ].map(({ id, name, action, label }) => ({
+      id, name, pinned: true, definition: {
+        sources: [], rules: [], actions: [{ id: action, label, kind: "diff" }],
+        display: { elements: [{ kind: "label", text: name }, { kind: "button", action }] },
       },
-    }];
+    }));
     await page.route("**/api/v2/actions/widget.activate", async (route) => {
       const response = await route.fetch();
       await held;
       await route.fulfill({ response });
     });
-  });
-  const action = page.getByRole("region", { name: "Pinned widgets" }).getByRole("button", { name: "Check worktree" });
+  }, { deviceScaleFactor: 1.5 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const strip = page.getByRole("region", { name: "Pinned widgets" });
+  const action = strip.getByRole("button", { name: "View diff", exact: true });
   await action.press("Enter");
   await poll(() => calls.filter(({ request }) => request.action === "widget.activate").length === 1);
   const progress = page.getByRole("status").filter({ hasText: "Running widget action…" });
   assert.equal(await action.getAttribute("aria-disabled"), "true");
   assert(await action.evaluate((node) => node === document.activeElement));
   await progress.waitFor();
+  assert.equal(await strip.getByRole("button", { name: "Run tests", exact: true }).getAttribute("aria-disabled"), "true");
+  assert(await strip.getByRole("button", { name: "Details for Worktree", exact: true }).isEnabled());
+  const pendingBounds = await progress.boundingBox();
+  const footerBounds = await page.locator("#workbench-footer").boundingBox();
+  assert(pendingBounds.y + pendingBounds.height <= footerBounds.y, "progress should clear the widget footer");
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-widget-action-pending.png") });
   await page.evaluate(() => announce("A remote workspace action returned a long error message. ".repeat(5), true));
   const status = page.getByTestId("workbench-status");
   for (const width of [320, 743, 744, 780, 781, 1440]) {
     await page.setViewportSize({ width, height: 420 });
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const [notice, running] = await Promise.all([status.boundingBox(), progress.boundingBox()]);
     assert(running.y + running.height + 3 <= notice.y, "notices overlap at " + width + " px");
     assert(notice.x >= 0 && notice.x + notice.width <= width);
@@ -8368,8 +10466,217 @@ test("pinned widget errors and a successful retry use notices while retaining fo
   }
 });
 
+test("A workspace modal keeps the mobile page at its original scroll position", async (t) => {
+  const { page } = await start(t, userWorkspace, undefined, { ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.setViewportSize({ width: 400, height: 460 });
+  const trigger = page.getByRole("button", { name: "Workspace settings", exact: true });
+  await trigger.waitFor();
+  const background = () => page.evaluate(() => ({
+    offset: document.scrollingElement.scrollTop,
+    gutter: innerWidth - document.documentElement.clientWidth,
+    terminalWidth: document.querySelector(".terminal-viewport").clientWidth,
+  }));
+  await page.evaluate(() => window.scrollTo(0, 80));
+  const behind = page.locator(".layout");
+  const thumb = (area) => area.evaluate((node) =>
+    getComputedStyle(node).getPropertyValue("--scrollbar-thumb").trim());
+  const before = await background();
+  const originalThumb = await thumb(behind);
+  assert(before.offset > 0 && before.gutter > 0, "the fixture has a scrollable page behind the dialog");
+  assert.notEqual(originalThumb, "transparent");
+  await trigger.evaluate((button) => button.focus({ preventScroll: true }));
+  await page.keyboard.press("Enter");
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.waitFor();
+  await page.mouse.move(2, 2);
+  await page.mouse.wheel(0, -180);
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const locked = await background();
+  assert.equal(locked.offset, before.offset, "a wheel gesture outside the dialog keeps the page still");
+  assert.equal(locked.terminalWidth, before.terminalWidth, "the terminal keeps its width behind a modal");
+  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).overflowY), "hidden");
+  assert.equal(await thumb(behind), "transparent", "scrollbars behind the modal are hidden");
+  assert.equal(await thumb(settings), originalThumb, "the modal keeps the active scrollbar colors");
+
+  await page.keyboard.press("Escape");
+  await settings.waitFor({ state: "hidden" });
+  assert(await trigger.evaluate((button) => button === document.activeElement));
+  assert.deepEqual(await background(), before);
+  assert.equal(await thumb(behind), originalThumb);
+  await page.mouse.wheel(0, -180);
+  await page.waitForFunction(() => document.scrollingElement.scrollTop === 0);
+
+  const afterLayout = () => page.evaluate(() =>
+    new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await trigger.click();
+  await settings.waitFor();
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await afterLayout();
+  const wideWhileOpen = await background();
+  await page.keyboard.press("Escape");
+  await settings.waitFor({ state: "hidden" });
+  const wide = await background();
+  assert.equal(wide.gutter, 0);
+  assert.equal(wideWhileOpen.terminalWidth, wide.terminalWidth,
+    "resizing to a wide viewport removes the compact gutter while the modal stays open");
+
+  await trigger.click();
+  await settings.waitFor();
+  assert.deepEqual(await background(), wide, "a page without a scrollbar keeps its full width");
+  await page.setViewportSize({ width: 400, height: 460 });
+  await afterLayout();
+  assert.equal((await background()).terminalWidth, before.terminalWidth,
+    "resizing to a compact viewport preserves the gutter while the modal stays open");
+  await page.keyboard.press("Escape");
+  await settings.waitFor({ state: "hidden" });
+});
+
+test("Custom widgets scroll to later choices and open the selected editor", async (t) => {
+  const names = ["Worktree", "Checks", "Health API", "Release checklist", "Validate config",
+    "Dependency audit", "Static analysis", "Deployment readiness"];
+  const { page } = await start(t, userWorkspace, (_, state) => {
+    state.settings.document.widgets = names.map((name, index) => ({
+      id: "widget-" + index, name, pinned: index === 0, definition: { sources: [], rules: [], actions: [], display: {} },
+    }));
+  }, { deviceScaleFactor: 1.5, ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.setViewportSize({ width: 960, height: 480 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  const picker = settings.getByRole("group", { name: "Choose widget" });
+  assert.deepEqual(await picker.getByRole("button").allTextContents(), names);
+  const close = settings.getByRole("button", { name: "Close", exact: true });
+  const scroll = () => settings.locator("#settings-content").evaluate((node) => node.scrollTop);
+  const before = await scroll();
+  await close.press("PageDown");
+  assert(await scroll() > before, "Page Down scrolls the chooser from the header");
+
+  await page.setViewportSize({ width: 400, height: 640 });
+  const [first, second] = await Promise.all([picker.getByRole("button").nth(0).boundingBox(),
+    picker.getByRole("button").nth(1).boundingBox()]);
+  assert.equal(first.x, second.x);
+  assert(first.y + first.height <= second.y);
+  const last = picker.getByRole("button", { name: names.at(-1), exact: true });
+  await last.press("Enter");
+  assert.equal(await last.getAttribute("aria-current"), "true");
+  assert(await last.evaluate((node) => node === document.activeElement));
+  assert(await scroll() > 0, "the compact chooser scrolls inside its settings pane");
+  assert.equal(await settings.evaluate((node) => node.scrollTop), 0);
+  assert(await settings.getByRole("button", { name: "Custom widgets", exact: true })
+    .evaluate((node) => {
+      const rect = node.getBoundingClientRect();
+      return node.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+    }), "the section controls are reachable after scrolling the chooser");
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: join(capture, "browser-widget-chooser-scroll.png") });
+    await page.setViewportSize({ width: 816, height: 568 });
+    await picker.getByRole("button", { name: "Worktree", exact: true }).click();
+    await settings.getByRole("button", { name: "Remove widget", exact: true }).scrollIntoViewIfNeeded();
+    await page.mouse.move(0, 0);
+    await settings.screenshot({ path: join(capture, "browser-widget-management-actions.png") });
+    await page.setViewportSize({ width: 400, height: 640 });
+    await last.press("Enter");
+  }
+  await settings.getByRole("button", { name: "Edit widget", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "Edit widget", exact: true });
+  assert.equal(await editor.getByRole("textbox", { name: "Widget name", exact: true }).inputValue(), names.at(-1));
+});
+
+test("widget details scroll to the final declared action", async (t) => {
+  const name = "Validate config";
+  const { page, calls } = await start(t, userWorkspace, async (page, state) => {
+    const inspection = Array.from({ length: 12 }, (_, index) => {
+      const number = String(index + 1).padStart(2, "0");
+      return { id: "inspect-" + number, label: "Inspect change " + number, kind: "diff" };
+    });
+    state.settings.document.widgets = [{
+      id: "validate", name, pinned: true,
+      definition: {
+        sources: [], rules: [],
+        actions: [{ id: "validate", label: name, kind: "diff" }, ...inspection],
+        display: { style: "button", primary_action: "validate" },
+      },
+    }];
+    await page.route("**/api/v2/actions/widget.results", (route) => route.fulfill({ json: {
+      cursor: fixture.cursor, result: rpc("WidgetResults", [{ id: "validate", result: {
+        label: "Configuration needs review", level: "error", details: [["Check", "Config paths"]],
+      } }]),
+    } }));
+  }, { deviceScaleFactor: 1.5, ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.setViewportSize({ width: 640, height: 480 });
+  const pinned = page.getByRole("region", { name: "Pinned widgets" });
+  await pinned.getByRole("button", { name: "Details for " + name }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  const readings = settings.locator(".widget-result details");
+  await readings.locator("summary").waitFor();
+  if (await readings.getAttribute("open") !== null) await readings.locator("summary").press("Enter");
+  const disclosure = settings.getByText("Other declared actions", { exact: true });
+  await disclosure.press("Enter");
+  const top = () => settings.locator("#settings-content").evaluate((node) => node.scrollTop);
+  const initial = await top();
+  const outerTop = await settings.evaluate((node) => node.scrollTop);
+  await disclosure.press("PageDown");
+  assert(await top() > initial);
+  assert.equal(await settings.evaluate((node) => node.scrollTop), outerTop);
+  const actions = settings.getByRole("button", { name: /^Inspect change / });
+  assert.equal(await actions.count(), 12);
+  const last = actions.last();
+  await last.focus();
+  assert.equal(await last.textContent(), "Inspect change 12");
+  assert(await last.evaluate((node) => {
+    const scroll = [node.closest("dialog"), node.closest("#settings-content")];
+    return node === document.activeElement && scroll.some((parent) => parent?.scrollTop > 0);
+  }));
+  const close = settings.getByRole("button", { name: "Close", exact: true });
+  const closeReachable = () => close.evaluate((node) => {
+    const rect = node.getBoundingClientRect();
+    const header = node.parentElement.getBoundingClientRect();
+    const modal = node.closest("dialog").getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    return Math.abs(header.top - modal.top) <= 2 && rect.bottom <= modal.bottom && node.contains(hit);
+  });
+  assert(await closeReachable(), "Close stays reachable at the end of the action list");
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-widget-action-list-scroll.png") });
+  await page.setViewportSize({ width: 320, height: 400 });
+  await last.scrollIntoViewIfNeeded();
+  assert(await closeReachable(), "Close stays reachable on a phone");
+
+  await page.setViewportSize({ width: 320, height: 240 });
+  await close.evaluate((button) => button.focus({ preventScroll: true }));
+  await settings.evaluate((dialog) => {
+    dialog.scrollTop = 0;
+    const content = dialog.querySelector("#settings-content");
+    content.scrollTop = content.scrollHeight;
+  });
+  await page.keyboard.press("PageDown");
+  assert(await settings.evaluate((dialog) => dialog.scrollTop > 0),
+    "a short dialog scrolls when the pane reaches the end");
+  assert(await closeReachable(), "Close stays reachable during short-dialog scrolling");
+  const positions = () => settings.evaluate((dialog) =>
+    [dialog, dialog.querySelector("#settings-content")].map((area) => ({
+      offset: area.scrollTop, end: area.scrollHeight - area.clientHeight,
+    })));
+  await page.keyboard.press("Home");
+  assert((await positions()).every(({ offset }) => offset === 0), "Home returns both scroll areas to the start");
+  await page.keyboard.press("End");
+  assert((await positions()).every(({ offset, end }) => Math.abs(offset - end) < 2),
+    "End reaches the bottom of both scroll areas");
+  await last.press("Enter");
+  await settings.getByText("OK · Declared action performed", { exact: true }).waitFor();
+  const invocation = calls.find(({ request }) => request.action === "widget.invoke").request;
+  assert.equal(invocation.widget, "validate");
+  assert.equal(invocation.action_id, "inspect-12");
+});
+
 test("template instantiation keeps the reference and separates displayed and other widget actions", async (t) => {
-  const { page, calls, state } = await start(t);
+  const { page, calls, state } = await start(t, userWorkspace, undefined, {
+    deviceScaleFactor: 1.5, ignoreDefaultArgs: ["--hide-scrollbars"],
+  });
   state.library.templates = [{
     id: "health", name: "Team health", definition: {
       sources: [], rules: [],
@@ -8386,11 +10693,24 @@ test("template instantiation keeps the reference and separates displayed and oth
   await settings.getByRole("button", { name: "Use template" }).click();
   await settings.getByText("Template added to the workspace.").waitFor();
   await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
-  await settings.getByRole("button", { name: "Pin", exact: true }).click();
+  await settings.getByRole("button", { name: "Pin to bar", exact: true }).click();
   await settings.getByText("Widget pinned.").waitFor();
   await settings.getByText("Other declared actions").click();
   const result = page.getByRole("dialog", { name: "Widget output" });
   const declared = settings.getByRole("button", { name: "Open other result", exact: true });
+  await declared.focus();
+  const edited = state.settings.document.widgets[0];
+  await page.route("**/api/v2/actions/widget.results", (route) => route.fulfill({ json: {
+    cursor: fixture.cursor, result: rpc("WidgetResults", [{ id: edited.id, result: {
+      label: "Updated widget status", level: "ok", details: [],
+    } }]),
+  } }), { times: 1 });
+  await page.evaluate(() => refreshWorkspaceSurface(workspaceId, true));
+  await settings.getByText("OK · Updated widget status", { exact: true }).waitFor();
+  assert(await declared.isVisible());
+  assert(await declared.evaluate((node) => node === document.activeElement));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await settings.screenshot({ path: join(capture, "browser-widget-actions-refreshed.png") });
   await declared.press("Enter");
   await settings.getByText("OK · Declared action performed", { exact: true }).waitFor();
   assert(!await result.isVisible());
@@ -8409,12 +10729,33 @@ test("template instantiation keeps the reference and separates displayed and oth
   assert.equal(await inlineOutput.locator("pre").textContent(), "First line\nSecond line");
   assert(await declared.evaluate((node) => node === document.activeElement));
   assert(!await result.isVisible());
+
+  await page.evaluate(() => refreshWorkspaceSurface(workspaceId, true));
+  await settings.getByText("OK · Healthy", { exact: true }).waitFor();
+  assert.equal(await inlineOutput.locator("pre").textContent(), "First line\nSecond line");
+  const refresh = settings.getByRole("button", { name: "Refresh result" });
+  await page.route("**/api/v2/actions/widget.refresh", (route) => route.fulfill({ json: {
+    cursor: fixture.cursor, result: rpc("WidgetResults", []),
+  } }), { times: 1 });
+  await refresh.press("Enter");
+  await settings.getByText("The widget returned no result. Refresh again to retry.", { exact: true }).waitFor();
+  assert.equal(await inlineOutput.locator("pre").textContent(), "First line\nSecond line");
+  assert(await refresh.evaluate((node) => node === document.activeElement));
+
+  await refresh.press("Enter");
+  await settings.getByText("Widget result refreshed.", { exact: true }).waitFor();
+  await settings.getByText("OK · Checks just refreshed", { exact: true }).waitFor();
+  assert(!await inlineOutput.isVisible());
+  assert(!await settings.getByText("Warning · Checked changes", { exact: true }).isVisible());
+  assert(await refresh.evaluate((node) => node === document.activeElement));
   await settings.getByRole("button", { name: "Close", exact: true }).click();
+  await page.setViewportSize({ width: 1100, height: 720 });
   const pinned = page.getByRole("region", { name: "Pinned widgets" });
   const text = await pinned.textContent();
   assert(text.indexOf("First element") < text.indexOf("Show result"));
   assert(text.indexOf("Show result") < text.indexOf("Last element"));
-  const patch = "diff --git a/checks.txt b/checks.txt\n\n- pending\n+ verified\n+" + "a".repeat(300);
+  const patch = "diff --git a/service.py b/service.py\n\n- pending\n+ verified\n+# " +
+    "Verify the readiness endpoint and check the response status. ".repeat(22) + "End of check.";
   await page.route("**/api/v2/actions/widget.activate", async (route) => {
     const response = await route.fetch();
     const payload = await response.json();
@@ -8426,7 +10767,8 @@ test("template instantiation keeps the reference and separates displayed and oth
   const action = pinned.getByRole("button", { name: "Show result" });
   const originalAction = await action.elementHandle();
   await action.click();
-  await result.getByText(/Action performed/).waitFor();
+  const resultStatus = result.getByText("OK · Action performed", { exact: true });
+  await resultStatus.waitFor();
   await result.getByRole("heading", { name: "Output", exact: true }).waitFor();
   const console = result.locator("pre[aria-labelledby]");
   assert.equal(await result.getByRole("heading", { name: "Widget output", exact: true }).getAttribute("data-icon"), "output");
@@ -8443,17 +10785,56 @@ test("template instantiation keeps the reference and separates displayed and oth
   } }));
   await page.evaluate(() => refreshWorkspaceSurface(workspaceId, true));
   assert(!(await originalAction.evaluate((node) => node.isConnected)));
-  await page.setViewportSize({ width: 320, height: 190 });
   const closeOutput = result.getByRole("button", { name: "Close", exact: true });
+  if (capture) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.setViewportSize({ width: 640, height: 480 });
+    await closeOutput.press("End");
+    await page.screenshot({ path: join(capture, "browser-widget-output-scroll.png") });
+  }
+  await page.setViewportSize({ width: 320, height: 190 });
+  const outputBody = result.locator(".tool-output-content");
+  await closeOutput.press("Home");
+  assert(await closeOutput.evaluate((node) => {
+    const rect = node.getBoundingClientRect();
+    const style = getComputedStyle(node);
+    const underline = getComputedStyle(node, "::after");
+    return Math.min(rect.width, rect.height) >= 44 && node.matches(":focus-visible") &&
+      underline.width === "10px" && style.outlineStyle === "none" && style.borderTopWidth === "0px";
+  }));
+  const [statusBefore, outputBounds, closeBefore] = await Promise.all([
+    resultStatus.boundingBox(), outputBody.boundingBox(), closeOutput.boundingBox(),
+  ]);
+  assert(statusBefore.y + statusBefore.height <= outputBounds.y, "status belongs above the scrolling output");
+  assert(outputBounds.height >= 44, "the short dialog should still show at least two lines of output");
+  assert(await outputBody.evaluate((body) => body.offsetWidth > body.clientWidth));
+  await closeOutput.press("End");
+  assert(await outputBody.evaluate((body) => body.scrollHeight - body.clientHeight - body.scrollTop < 1));
+  assert.deepEqual(await resultStatus.boundingBox(), statusBefore);
+  assert.deepEqual(await closeOutput.boundingBox(), closeBefore);
+  await closeOutput.press("Home");
+  assert.equal(await outputBody.evaluate((body) => body.scrollTop), 0);
+  await closeOutput.press("ArrowDown");
+  assert.equal(await outputBody.evaluate((body) => body.scrollTop), 22);
+  await closeOutput.press("ArrowUp");
+  assert.equal(await outputBody.evaluate((body) => body.scrollTop), 0);
   await closeOutput.press("PageDown");
-  assert(await result.locator(".tool-output-content").evaluate((body) => body.scrollTop > 0));
+  assert(await outputBody.evaluate((body) => body.scrollTop > 0));
   assert(await closeOutput.evaluate((node) => node === document.activeElement));
   await result.getByRole("button", { name: "Close", exact: true }).click();
   await page.waitForFunction(() => {
     const active = document.activeElement;
-    return active?.matches("#pinned-widgets button[data-focus-key='visible']") &&
-      active.textContent.includes("Show result");
+    return active?.matches("#pinned-widgets .widget-strip-compact") &&
+      active.getAttribute("aria-label") === "Details for Team health";
   });
+  await page.setViewportSize({ width: 1100, height: 720 });
+  await page.route("**/api/v2/actions/widget.activate", (route) => route.fulfill({ json: {
+    result: rpc("WidgetAction", { OpenUrl: "https://example.test/report" }), cursor: fixture.cursor,
+  } }), { times: 1 });
+  await action.press("Enter");
+  await result.getByRole("link", { name: "Open https://example.test/report" }).waitFor();
+  assert.equal(await resultStatus.count(), 0, "a link action must not inherit the previous result status");
+  await closeOutput.press("Enter");
   const { widget } = calls.find(({ request }) => request.action === "widget.create").request;
   assert.equal(widget.template, "health");
   const direct = calls.find(({ request }) => request.action === "widget.invoke").request;
@@ -8627,9 +11008,9 @@ test("Pane widgets can remove a widget in the draft while Hide preserves its set
   await page.setViewportSize({ width: 320, height: 720 });
   await opener.click();
   await pane.click();
-  assert((await remove.boundingBox()).height >= 44);
+  assert.equal((await remove.boundingBox()).height, 29);
   await page.setViewportSize({ width: 1100, height: 800 });
-  assert.equal((await remove.boundingBox()).height, 36);
+  assert.equal((await remove.boundingBox()).height, 29);
   await page.setViewportSize({ width: 320, height: 720 });
 
   await enabled.selectOption("false");
@@ -8929,6 +11310,7 @@ test("saved runner launch requires a fresh selection after returning to a worksp
 test("Agent Board lists participants and removes them after rejection or cancellation", async (t) => {
   const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
   const { page, calls, state } = await start(t, workspace);
+  setupAttentionFixture(state);
   const rejected = "88888888-8888-4888-8888-888888888888";
   const canceled = "99999999-9999-4999-8999-999999999999";
   const task = { from: "lead", to: "worker", done_when: "", artifacts: [], claimed: false };
@@ -8936,15 +11318,96 @@ test("Agent Board lists participants and removes them after rejection or cancell
   state.board.participants = [{ name: "lead", pane: fixture.pane, online: true }];
   state.agentList = [...state.board.participants, { name: "worker", pane: secondPane, online: true }];
   state.board.proposals = [{ ...task, id: rejected, goal: "Review notes" }];
-  state.board.tasks = [{ ...task, id: canceled, goal: "Collect notes" }];
+  state.board.tasks = [
+    { ...task, id: canceled, goal: "Collect notes" },
+    { ...task, id: "aaaa8888-8888-4888-8888-888888888888", to: "lead", goal: "Lead review" },
+  ];
 
+  await page.setViewportSize({ width: 375, height: 800 });
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const goalPlan = board.getByRole("region", { name: "Goal plan", exact: true });
+  await goalPlan.getByRole("button", { name: "Review revision 4", exact: true }).click();
+  await goalPlan.getByRole("button", { name: "Hide plan details", exact: true }).waitFor();
   await board.getByRole("button", { name: "Participants", exact: true }).click();
   const remove = board.getByRole("button", { name: "Remove participant worker" });
   await remove.waitFor();
   assert(await remove.isDisabled());
-  await board.getByRole("button", { name: "Tasks", exact: true }).click();
+  const workerActions = board.locator('[data-focus-group="worker"] .controls button');
+  for (const [width, columns] of [[320, 2], [1440, 5]]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const policy of await board.locator(".board-policy-choices button").all()) {
+      const { width: policyWidth, height } = await policy.boundingBox();
+      assert.equal(policyWidth, 136);
+      assert.equal(height, 29);
+    }
+    const buttons = await workerActions.evaluateAll((nodes) => nodes.map((node) => {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      return { x, y, width, height, icon: node.dataset.icon };
+    }));
+    assert.equal(buttons.length, 5);
+    assert.deepEqual(buttons.map(({ icon }) => icon), ["chevron-right", "tasks", "check", "launch", "close"]);
+    for (const [index, button] of buttons.entries()) {
+      assert(button.width >= 140 && button.width <= 152, `action width at ${width}: ${button.width}`);
+      assert.equal(button.x, buttons[index % columns].x);
+      assert.equal(button.y, buttons[index - index % columns].y);
+      if (index >= columns) assert(button.y > buttons[index - columns].y);
+      assert.equal(button.height, 29);
+    }
+    const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+    if (capture && width === 320) await board.screenshot({ path: join(capture, "browser-agent-participant-actions-phone.png") });
+  }
+  await page.setViewportSize({ width: 375, height: 800 });
+  const workerTasks = board.getByRole("button", { name: "View tasks for worker, 2 assignments" });
+  assert.equal(await workerTasks.textContent(), "Tasks · 2");
+  await workerTasks.press("Enter");
+  const filter = board.getByLabel("Participant filter");
+  assert(await filter.isVisible());
+  const [filterRect, captionRect] = await Promise.all([
+    filter.boundingBox(), board.locator(".board-task-filter label").boundingBox(),
+  ]);
+  assert(filterRect.width <= 316 && filterRect.width >= 250);
+  assert.equal(filterRect.height, 34);
+  assert(captionRect.x > filterRect.x && captionRect.x + captionRect.width < filterRect.x + filterRect.width / 2);
+  const indicator = () => filter.evaluate((node) => {
+    const icon = getComputedStyle(node.parentElement, "::after");
+    return [icon.height, icon.maskImage.includes("/workbench-icons/chevron-down.svg"), icon.pointerEvents];
+  });
+  assert.deepEqual(await indicator(), ["14px", true, "none"]);
+  await page.emulateMedia({ forcedColors: "active" });
+  assert.equal(await filter.evaluate((node) => getComputedStyle(node).appearance), "auto");
+  assert(!(await indicator())[1]);
+  await page.emulateMedia({ forcedColors: "none" });
+  assert.equal(await filter.inputValue(), "worker");
+  assert(await filter.evaluate((node) => node === document.activeElement));
+  const leadTask = board.getByRole("button", { name: "Lead review", exact: true });
+  assert.equal(await leadTask.count(), 0);
+  await filter.selectOption("");
+  await leadTask.waitFor();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await leadTask.click();
+  const details = board.getByRole("region", { name: "Task details", exact: true });
+  await details.getByRole("heading", { name: "Lead review", exact: true }).waitFor();
+  await filter.focus();
+  await filter.selectOption("worker");
+  await details.waitFor({ state: "hidden" });
+  assert(await filter.evaluate((node) => node === document.activeElement));
+  assert.equal(await leadTask.count(), 0);
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await board.screenshot({ path: join(capture, "browser-agent-board-task-filter.png") });
+    await page.emulateMedia({ colorScheme: null });
+  }
+  await page.setViewportSize({ width: 320, height: 800 });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  assert.equal((await filter.boundingBox()).height, 44);
+  assert.deepEqual(await indicator(), ["14px", true, "none"]);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await cdp.detach();
+  await page.setViewportSize({ width: 375, height: 800 });
+  await filter.selectOption("worker");
   await board.getByRole("button", { name: "Review notes", exact: true }).click();
   await board.getByRole("button", { name: "Reject task", exact: true }).click();
   await board.getByText("Task rejected.").waitFor();
@@ -8959,12 +11422,43 @@ test("Agent Board lists participants and removes them after rejection or cancell
   await board.getByText("Task canceled.").waitFor();
   await board.getByRole("button", { name: "Collect notes", exact: true }).waitFor({ state: "hidden" });
   await board.getByRole("button", { name: "Participants", exact: true }).click();
+  const reason = "Close the active goal before removing this participant.";
+  await remove.waitFor();
+  assert(await remove.isDisabled());
+  assert.equal(await remove.evaluate((node) =>
+    document.getElementById(node.getAttribute("aria-describedby"))?.textContent), reason);
+  assert(!calls.some(({ request }) => request.action === "agent.leave"));
+  if (capture) await board.screenshot({ path: join(capture, "browser-agent-participant-blocker.png") });
+  const activeGoal = state.plans.active;
+  state.plans.active = null;
+  await board.getByRole("button", { name: "Refresh board", exact: true }).click();
+  await board.getByText(reason, { exact: true }).first().waitFor({ state: "hidden" });
+  await page.setViewportSize({ width: 320, height: 900 });
+  await remove.focus();
+  assert(await remove.evaluate((node) => node === document.activeElement));
+  const refreshFromEvents = () => page.evaluate(() => document.dispatchEvent(
+    new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
+  state.plans.active = activeGoal;
+  await refreshFromEvents();
+  await board.getByText(reason, { exact: true }).first().waitFor();
+  const participantsTab = board.getByRole("button", { name: "Participants", exact: true });
+  assert(await participantsTab.evaluate((node) => node === document.activeElement));
+  if (capture) await board.screenshot({ path: join(capture, "browser-agent-participant-removal-focus.png") });
+  state.plans.active = null;
+  await refreshFromEvents();
+  await board.getByText(reason, { exact: true }).first().waitFor({ state: "hidden" });
   await remove.click();
   await board.getByText("Participant removed.").waitFor();
   await board.getByRole("heading", { name: "worker" }).waitFor({ state: "hidden" });
 
-  assert.deepEqual(calls.filter(({ request }) => request.action === "agent.list")[0].request,
-    { action: "agent.list", workspace_id: fixture.workspace });
+  const refresh = board.getByRole("button", { name: "Refresh participants", exact: true });
+  await refresh.press("Enter");
+  await board.getByText("Participants refreshed.", { exact: true }).waitFor();
+  const lists = calls.filter(({ request }) => request.action === "agent.list");
+  assert(lists.length >= 2);
+  const rosterRequest = { action: "agent.list", workspace_id: fixture.workspace };
+  assert.deepEqual(lists[0].request, rosterRequest);
+  assert.deepEqual(lists.at(-1).request, rosterRequest);
   assert.deepEqual(calls.filter(({ request }) => ["agent.reject", "agent.cancel", "agent.leave"].includes(request.action)).map(({ request }) => request), [
     { action: "agent.reject", workspace_id: fixture.workspace, task: rejected },
     { action: "agent.cancel", workspace_id: fixture.workspace, from: "lead", task: canceled },
@@ -9123,12 +11617,30 @@ test("Agent Board uses a dedicated centered shell and a responsive desktop inspe
   const heading = board.getByRole("heading", { name: "Agent Board", exact: true });
   await heading.waitFor();
   assert(await heading.evaluate((node) => node === document.activeElement));
+  const stylesheets = await page.evaluate(() => Array.from(document.styleSheets)
+    .filter((sheet) => sheet.href).map((sheet) => new URL(sheet.href).pathname));
+  assert(stylesheets.includes("/workbench.css"));
+  assert(stylesheets.indexOf("/workbench-agent-board.css") > stylesheets.indexOf("/workbench.css"));
   assert.equal((await board.boundingBox()).width, 1120);
   assert.equal((await board.boundingBox()).x, 160);
   for (const selector of [".topbar", ".rail", "#pinned-widgets", "#terminals-view"]) {
     assert(await page.locator(selector).isHidden());
   }
-  assert((await heading.boundingBox()).x < (await board.getByRole("button", { name: "Back to terminals" }).boundingBox()).x);
+  const backToTerminals = board.getByRole("button", { name: "Back to terminals", exact: true });
+  const backBox = await backToTerminals.boundingBox();
+  assert((await heading.boundingBox()).x < backBox.x);
+  assert.deepEqual([backBox.width, backBox.height], [140, 29]);
+  assert.deepEqual(await backToTerminals.evaluate((button) => {
+    const icon = getComputedStyle(button, "::before");
+    return [getComputedStyle(button).fontSize, icon.height,
+      icon.maskImage.includes("/workbench-icons/chevron-left.svg")];
+  }), ["12px", "14px", true]);
+  for (const name of ["Propose task", "New goal"]) {
+    const action = board.getByRole("button", { name, exact: true });
+    await action.waitFor();
+    const { width, height } = await action.boundingBox();
+    assert.deepEqual([width, height], [130, 29]);
+  }
   const inspect = board.getByRole("button", { name: proposal.goal, exact: true });
   await inspect.click();
   const details = board.getByRole("region", { name: "Task details", exact: true });
@@ -9146,6 +11658,21 @@ test("Agent Board uses a dedicated centered shell and a responsive desktop inspe
   assert(await inspect.isHidden());
   await page.keyboard.press("Escape");
   assert(await inspect.evaluate((node) => node === document.activeElement));
+  const tabs = board.locator("#board-sections button");
+  for (const width of [320, 375, 420]) {
+    await page.setViewportSize({ width, height: 720 });
+    const buttons = await tabs.evaluateAll((nodes) => nodes.map((node) => {
+      const text = document.createRange();
+      text.selectNodeContents(node);
+      return { bounds: node.getBoundingClientRect().toJSON(), text: text.getClientRects().length };
+    }));
+    assert.equal(buttons.length, 4);
+    for (const { bounds, text } of buttons) {
+      assert.equal(bounds.y, buttons[0].bounds.y);
+      assert.equal(text, 1);
+    }
+    if (width <= 400) assert(buttons[1].bounds.width > buttons[0].bounds.width);
+  }
   await page.keyboard.press("Escape");
   assert(await terminal.evaluate((node) => node === document.activeElement));
   assert(await page.locator(".topbar").isVisible());
@@ -9153,14 +11680,487 @@ test("Agent Board uses a dedicated centered shell and a responsive desktop inspe
   assert.deepEqual(errors, []);
 });
 
-test("Agent Board keeps focus across changes and rejects stale approval and cancellation", async (t) => {
-  const { page, calls, state } = await start(t);
+test("Agent Board opens Workspace plans and returns to the task list", async (t) => {
+  const { page, state, calls } = await start(t, userWorkspace, undefined, { deviceScaleFactor: 1.5 });
+  state.board.orchestrator = "lead";
+  state.board.participants = [{ name: "lead", pane: fixture.pane, online: true }];
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.setViewportSize({ width: 320, height: 780 });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const plans = board.getByRole("button", { name: "Workspace plans", exact: true });
+  const filter = board.getByLabel("Participant filter");
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  const goal = board.getByRole("button", { name: "New goal", exact: true });
+  await goal.waitFor();
+  const assertPlanGap = async () => {
+    const [plansBox, filterBox] = await Promise.all([plans.boundingBox(), filter.boundingBox()]);
+    assert.equal(filterBox.y - plansBox.y - plansBox.height, 4);
+  };
+  await assertPlanGap();
+  await page.setViewportSize({ width: 940, height: 780 });
+  await page.waitForFunction(() =>
+    document.getElementById("reload-board").previousElementSibling?.id === "board-heading");
+  await assertPlanGap();
+  await page.setViewportSize({ width: 320, height: 780 });
+  // Refresh moves between the heading and toolbar in the media-query change handler.
+  await page.waitForFunction(() =>
+    document.getElementById("reload-board").parentElement?.id === "board-header-actions");
+  const actions = board.locator("#board-header-actions button:visible");
+  const assertHeaderActions = async (targetHeight) => {
+    const geometry = await actions.evaluateAll((buttons) => buttons.map((button) => {
+      const rect = button.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(button);
+      const face = getComputedStyle(button, "::after");
+      const faceHeight = face.content === "none" ? rect.height :
+        parseFloat(face.height) + parseFloat(face.borderTopWidth) + parseFloat(face.borderBottomWidth);
+      return { top: rect.top, right: rect.right, width: rect.width, height: rect.height, faceHeight,
+        text: range.getClientRects().length };
+    }));
+    assert.equal(geometry.length, 3);
+    assert(geometry.every(({ top, right, height, faceHeight }) => top === geometry[0].top &&
+      right <= 312 && height === targetHeight && faceHeight === 29), JSON.stringify(geometry));
+    assert(geometry.slice(1).every(({ text, width }) =>
+      text === 1 && width >= 120 && width === geometry[1].width));
+  };
+  await assertHeaderActions(29);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  await assertHeaderActions(44);
+  if (capture) {
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: join(capture, "browser-agent-board-header-phone.png") });
+  }
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await cdp.detach();
+  await plans.focus();
+  await page.keyboard.press("Enter");
+  await board.getByText("No goals yet.", { exact: true }).waitFor();
+  await board.getByRole("heading", { name: "Workspace plans", exact: true }).waitFor();
+  const back = board.getByRole("button", { name: "Back to tasks", exact: true });
+  assert.equal(await back.evaluate((node) => node === document.activeElement), true);
+  assert.equal(await filter.isVisible(), false);
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  if (capture) {
+    await page.setViewportSize({ width: 960, height: 600 });
+    await page.screenshot({ path: join(capture, "browser-agent-board-plans-empty.png") });
+    let releasePlanRead;
+    const planRead = new Promise((resolve) => { releasePlanRead = resolve; });
+    t.after(releasePlanRead);
+    state.afterPlanRead = () => planRead;
+    await board.getByRole("button", { name: "Refresh board", exact: true })
+      .evaluate((button) => button.click());
+    await board.getByText("Refreshing board…", { exact: true }).waitFor();
+    assert.equal(await board.getByText("Board refreshed.", { exact: true }).count(), 0);
+    releasePlanRead();
+    state.afterPlanRead = null;
+    await board.getByText("Board refreshed.", { exact: true }).waitFor();
+    await page.screenshot({ path: join(capture, "browser-agent-board-plans-feedback.png") });
+    await page.setViewportSize({ width: 320, height: 780 });
+  }
+
+  state.plans.history = Array.from({ length: 16 }, (_, index) => ({
+    id: "88888888-8888-4888-8888-" + String(index).padStart(12, "0"), lead: "lead", team: [],
+    goal: "Verify rollout " + (index + 1), status: "completed", revision: 1, tasks: [],
+  }));
+  const refresh = board.getByRole("button", { name: "Refresh board", exact: true });
+  await refresh.click();
+  const last = board.getByRole("heading", { name: "Verify rollout 16", exact: true });
+  await last.scrollIntoViewIfNeeded();
+  const viewport = board.locator("#board-destinations");
+  assert(await viewport.evaluate((node) => node.scrollTop > 0));
+  const frame = await viewport.boundingBox();
+  const backBounds = await back.boundingBox();
+  assert(backBounds.y >= frame.y && backBounds.y + backBounds.height <= frame.y + frame.height);
+  await page.keyboard.press("Escape");
+  assert.equal(await back.count(), 0);
+  assert.equal(await plans.evaluate((node) => node === document.activeElement), true);
+  assert(await filter.isVisible());
+  assert(await board.getByRole("button", { name: "Plan history", exact: true }).isVisible());
+
+  state.board.tasks = [{
+    id: "99999999-9999-4999-8999-999999999999", from: "lead", to: "lead",
+    goal: "Review evidence", done_when: "Rollout is verified", artifacts: [], claimed: false,
+  }];
+  let releaseClaim;
+  const claimPending = new Promise((resolve) => { releaseClaim = resolve; });
+  t.after(() => releaseClaim());
+  state.agentAfterRequest = ({ action }) => action === "agent.claim" ? claimPending : undefined;
+  await refresh.click();
+  await board.getByRole("button", { name: "Claim next · lead", exact: true }).click();
+  await poll(() => calls.some(({ request }) => request.action === "agent.claim"));
+  await plans.click();
+  releaseClaim();
+  await board.getByText("Claimed Review evidence.", { exact: true }).waitFor();
+  await page.waitForFunction(() => !document.getElementById("agent-board").hasAttribute("aria-busy"));
+  assert.equal(await back.evaluate((node) => node === document.activeElement), true);
+  assert.equal(await board.getByRole("region", { name: "Task details", exact: true }).isVisible(), false);
+});
+
+test("Agent Board goal drafts show the selection while editing in place", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page } = await start(t, workspace, (_, state) => {
+    state.board.orchestrator = "lead";
+    state.board.participants = [
+      { name: "lead", pane: fixture.pane, online: true },
+      { name: "reviewer", pane: secondPane, online: true },
+    ];
+    const task = (index, goal, to, claimed = false) => ({
+      id: "88888888-8888-4888-8888-" + String(index).padStart(12, "0"),
+      from: "lead", to, goal, done_when: "Check the release.", artifacts: [], claimed,
+    });
+    state.board.proposals = [
+      task(1, "Check the release notes", "lead"),
+      task(2, "Review deployment notes", "reviewer"),
+      task(3, "Review deployment notes", "lead"),
+      task(4, "Review the full release log", "reviewer"),
+    ];
+    state.board.tasks = [
+      task(5, "Check service restart handling", "reviewer"),
+      task(6, "Review the readiness endpoint", "reviewer", true),
+    ];
+  }, { deviceScaleFactor: 1.5 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.setViewportSize({ width: 960, height: 600 });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "New goal", exact: true }).click();
+  const draft = board.getByRole("region", { name: "New goal", exact: true });
+  const teammate = draft.getByRole("checkbox", { name: "reviewer", exact: true });
+  assert(await teammate.isChecked());
+  const indicator = () => teammate.evaluate((node) => {
+    const style = getComputedStyle(node);
+    const check = getComputedStyle(node, "::before");
+    return {
+      appearance: style.appearance, size: [node.offsetWidth, node.offsetHeight],
+      outline: style.outlineStyle, check: check.maskImage.includes("/workbench-icons/check.svg"),
+      border: style.borderColor, fill: style.backgroundColor,
+    };
+  });
+  const selected = await indicator();
+  assert.equal(selected.appearance, "none");
+  assert.deepEqual(selected.size, [14, 14]);
+  assert(selected.check && selected.border !== selected.fill);
+  await teammate.press("Space");
+  assert(!(await teammate.isChecked()));
+  assert.equal((await indicator()).outline, "none");
+  assert(await teammate.evaluate((node) => getComputedStyle(node.parentElement).textDecorationLine === "underline"));
+  await teammate.press("Space");
+  assert(await teammate.isChecked());
+  await page.emulateMedia({ forcedColors: "active" });
+  assert.equal((await indicator()).appearance, "auto");
+  await page.emulateMedia({ forcedColors: "none" });
+  const goal = draft.getByLabel("Goal", { exact: true });
+  const backButton = draft.getByRole("button", { name: "Back", exact: true });
+  const title = draft.getByRole("heading", { name: "New goal", exact: true });
+  const createButton = draft.getByRole("button", { name: "Create goal", exact: true });
+  for (const [control, icon] of [[backButton, "chevron-left"], [title, "add"], [createButton, "add"]]) {
+    assert(await control.evaluate((node, id) =>
+      getComputedStyle(node, "::before").maskImage.includes(`/workbench-icons/${id}.svg`), icon));
+  }
+  const [back, heading, create] = await Promise.all([
+    backButton.boundingBox(), title.boundingBox(), createButton.boundingBox(),
+  ]);
+  assert(Math.abs(back.y - heading.y) < 14, "Back should stay beside the draft heading");
+  assert(create.y + create.height >= 576, "Create goal should sit at the bottom of the draft");
+  const goalLabel = await draft.locator('label[for="plan-goal"]').boundingBox();
+  const goalField = await goal.boundingBox();
+  assert.equal(goalLabel.y, goalField.y, "Goal caption and input should share a row");
+  const lead = draft.getByLabel("Lead", { exact: true });
+  assert.deepEqual([goalField.height, (await lead.boundingBox()).height], [34, 34]);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  assert.deepEqual([(await goal.boundingBox()).height, (await lead.boundingBox()).height], [44, 44]);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await cdp.detach();
+  await goal.fill("Review the platform build");
+  await goal.press("Home");
+  for (let i = 0; i < 6; i++) await goal.press("Shift+ArrowRight");
+  assert.deepEqual(await goal.evaluate((node) => [node.selectionStart, node.selectionEnd]), [0, 6]);
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-draft-selection.png") });
+  await page.keyboard.insertText("Verify");
+  assert.equal(await goal.inputValue(), "Verify the platform build");
+
+  const notice = page.getByTestId("workbench-status");
+  await notice.evaluate((node) => { node.textContent = "Workspace settings saved."; });
+  const noticeBounds = await notice.boundingBox();
+  assert(noticeBounds.y + noticeBounds.height <= create.y, "Notices should clear Create goal");
+  await notice.evaluate((node) => { node.textContent = ""; });
+
+  await page.setViewportSize({ width: 960, height: 220 });
+  const taskList = board.locator("#board-destinations");
+  const taskScroll = await taskList.evaluate((node) => node.scrollTop);
+  const fields = draft.locator("#board-operation-fields");
+  await draft.getByRole("checkbox", { name: "reviewer", exact: true }).scrollIntoViewIfNeeded();
+  assert(await fields.evaluate((node) => node.scrollTop > 0));
+  assert.equal(await taskList.evaluate((node) => node.scrollTop), taskScroll);
+  const footer = await draft.getByRole("button", { name: "Create goal", exact: true }).boundingBox();
+  assert(footer.y + footer.height <= 220);
+
+  await page.setViewportSize({ width: 320, height: 240 });
+  await draft.getByRole("checkbox", { name: "reviewer", exact: true }).scrollIntoViewIfNeeded();
+  const mobileBack = await draft.getByRole("button", { name: "Back", exact: true }).boundingBox();
+  assert(mobileBack.height === 29 && mobileBack.y >= 0 && mobileBack.y + mobileBack.height <= 240);
+
+  await page.setViewportSize({ width: 960, height: 600 });
+  await board.getByRole("button", { name: "Workspace plans", exact: true }).click();
+  assert.equal(await goal.inputValue(), "Verify the platform build");
+  const plansBack = board.getByRole("button", { name: "Back to tasks", exact: true });
+  await plansBack.click();
+  assert.equal(await goal.inputValue(), "Verify the platform build");
+  await board.getByRole("button", { name: "Workspace plans", exact: true }).click();
+  await page.keyboard.press("Escape");
+  assert.equal(await draft.isVisible(), false);
+  assert.equal(await plansBack.evaluate((node) => node === document.activeElement), true);
+});
+
+test("Agent Board scrolls the task list independently of its inspector", async (t) => {
+  const { page, state } = await start(t, userWorkspace, undefined, { ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.emulateMedia({ colorScheme: "dark" });
+  state.board.proposals = Array.from({ length: 18 }, (_, i) => ({
+    id: "88888888-8888-4888-8888-" + String(i).padStart(12, "0"), from: "lead", to: "reviewer",
+    goal: "Review change " + (i + 1), done_when: "Check the release." + " Check the log.".repeat(80),
+    artifacts: [], claimed: false,
+  }));
+  await page.setViewportSize({ width: 375, height: 480 });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const list = board.locator("#board-destinations");
+  const last = list.getByRole("button", { name: "Review change 18", exact: true });
+  await last.scrollIntoViewIfNeeded();
+  assert(await list.evaluate((node) => node.scrollTop > 0));
+  assert.equal(await list.getByRole("button", { name: /^(Previous|Next)$/ }).count(), 0);
+  await page.setViewportSize({ width: 1200, height: 620 });
+  await last.scrollIntoViewIfNeeded();
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-list-scroll.png") });
+  await last.click();
+  const inspector = board.getByRole("region", { name: "Task details", exact: true });
+  const before = await list.evaluate((node) => node.scrollTop);
+  await inspector.getByRole("button", { name: "Approve task", exact: true }).scrollIntoViewIfNeeded();
+  assert(await inspector.evaluate((node) => node.scrollTop > 0));
+  assert.equal(await list.evaluate((node) => node.scrollTop), before);
+  const inspectorOffset = await inspector.evaluate((node) => node.scrollTop);
+  await board.getByRole("button", { name: "Refresh board", exact: true }).press("Home");
+  assert.equal(await list.evaluate((node) => node.scrollTop), 0);
+  assert.equal(await inspector.evaluate((node) => node.scrollTop), inspectorOffset);
+  await inspector.getByRole("button", { name: "Back to Tasks", exact: true }).click();
+  assert(await last.evaluate((node) => node === document.activeElement));
+});
+
+test("Agent Board keeps Back visible while reading a long task brief", async (t) => {
+  const { page, state } = await start(t, userWorkspace, undefined,
+    { deviceScaleFactor: 1.5, ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.emulateMedia({ colorScheme: "dark" });
   const task = {
-    id: "88888888-8888-4888-8888-888888888888", from: "lead", to: "lead",
+    id: "88888888-8888-4888-8888-888888888888", from: "lead", to: "reviewer",
+    goal: "Review the full release log", done_when: "Check each deployment note in the release log. ".repeat(35),
+    artifacts: ["tests/report.txt"], claimed: false,
+  };
+  state.board.participants = ["lead", "reviewer"].map((name, i) => ({
+    name, pane: i ? secondPane : fixture.pane, online: true,
+  }));
+  state.board.orchestrator = "lead";
+  state.board.proposals = [task];
+  await page.setViewportSize({ width: 376, height: 480 });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const opener = board.getByRole("button", { name: task.goal, exact: true });
+  await opener.waitFor();
+  const refresh = board.getByRole("button", { name: "Refresh board", exact: true });
+  assert.equal((await refresh.innerText()).trim(), "", "compact Refresh uses the icon");
+  assert.equal(await refresh.getAttribute("title"), "Refresh board");
+  await refresh.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  assert(await refresh.evaluate((button) => button.matches(":focus-visible")));
+  await refresh.locator(".board-refresh-tooltip").waitFor();
+  await refresh.click();
+  await board.getByText("Board refreshed.", { exact: true }).waitFor();
+  await opener.click();
+  const actionCenters = await board.locator("#board-header-actions button:visible").evaluateAll((buttons) =>
+    buttons.map((button) => {
+      const bounds = button.getBoundingClientRect();
+      return bounds.y + bounds.height / 2;
+    }));
+  assert.equal(actionCenters.length, 3);
+  assert(Math.max(...actionCenters) - Math.min(...actionCenters) < 1, "compact board actions share one line when they fit");
+  const details = board.getByRole("region", { name: "Task details", exact: true });
+  const criteria = details.locator("dd").filter({ hasText: "Check each deployment note" });
+  const verifyBriefWrapping = async () => {
+    const textEdges = await criteria.evaluate((definition) => {
+      const range = document.createRange();
+      range.selectNodeContents(definition);
+      const fragments = [...range.getClientRects()];
+      const first = fragments[0];
+      // Preserved whitespace can produce several fragments on the same line.
+      const second = fragments.find((fragment) => fragment.top > first.top + 1);
+      return {
+        label: definition.previousElementSibling.getBoundingClientRect().left,
+        first: first.left,
+        second: second?.left,
+        visibleWidth: definition.closest("dl").clientWidth,
+      };
+    });
+    assert(textEdges.first > textEdges.label + 30);
+    assert(Math.abs(textEdges.second - textEdges.label) < 1,
+      `continuation lines use the full brief width (${JSON.stringify(textEdges)})`);
+    assert(textEdges.visibleWidth > 290);
+  };
+  await verifyBriefWrapping();
+  await refresh.focus();
+  await page.setViewportSize({ width: 1040, height: 680 });
+  await page.waitForFunction(() => document.getElementById("reload-board").previousElementSibling?.id === "board-heading");
+  assert(await refresh.evaluate((button) => button === document.activeElement));
+  assert.equal((await refresh.innerText()).trim(), "");
+  const titleBounds = await board.getByRole("heading", { name: "Agent Board", exact: true }).boundingBox();
+  const refreshBounds = await refresh.boundingBox();
+  assert.equal(refreshBounds.width, 36);
+  assert(Math.abs(refreshBounds.x - titleBounds.x - titleBounds.width - 8) < 1);
+  assert(Math.abs(refreshBounds.y - titleBounds.y + (refreshBounds.height - titleBounds.height) / 2) < 1);
+  await verifyBriefWrapping();
+  await page.setViewportSize({ width: 376, height: 480 });
+  assert(await details.getByRole("listitem").filter({ hasText: "tests/report.txt" }).isVisible());
+  const back = details.getByRole("button", { name: "Back to Tasks", exact: true });
+  const approve = details.getByRole("button", { name: "Approve task", exact: true });
+  const reject = details.getByRole("button", { name: "Reject task", exact: true });
+  const cancel = details.getByRole("button", { name: "Cancel task", exact: true });
+  const redispatch = details.getByRole("button", { name: "Cancel and redispatch", exact: true });
+  const assertActionRows = async (targetHeight) => {
+    const [left, right, cancelBox, redispatchBox] = await Promise.all(
+      [approve, reject, cancel, redispatch].map((control) => control.boundingBox()));
+    assert.equal(left.y, right.y);
+    assert(left.x < right.x && right.y < cancelBox.y && cancelBox.y < redispatchBox.y);
+    assert.equal(cancelBox.x, left.x);
+    assert.equal(redispatchBox.x, left.x);
+    assert.equal(cancelBox.width, right.x + right.width - left.x);
+    assert.equal(redispatchBox.width, cancelBox.width);
+    assert([left, right, cancelBox, redispatchBox].every((box) => box.height === targetHeight));
+  };
+  await page.setViewportSize({ width: 320, height: 480 });
+  await assertActionRows(29);
+  assert.equal(await redispatch.getAttribute("data-icon"), "forward");
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  await assertActionRows(44);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await cdp.detach();
+  await page.setViewportSize({ width: 376, height: 480 });
+  assert((await approve.boundingBox()).y > 480);
+  assert(await page.evaluate(() => {
+    const pageBounds = document.scrollingElement;
+    return pageBounds.scrollHeight === pageBounds.clientHeight;
+  }), "the inspector should use only one scrollbar when its header fits");
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  const backTop = (await back.boundingBox()).y;
+  await refresh.press("End");
+  assert(await details.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop < 1));
+  assert(await refresh.evaluate((button) => button === document.activeElement));
+  assert.equal((await back.boundingBox()).y, backTop);
+  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-inspector-toolbar.png") });
+  await refresh.press("Home");
+  assert.equal(await details.evaluate((node) => node.scrollTop), 0);
+  const inlineBounds = await details.boundingBox();
+  await page.mouse.move(inlineBounds.x + inlineBounds.width / 2, inlineBounds.y + 110);
+  await page.mouse.wheel(0, 24);
+  await page.waitForFunction(() => document.getElementById("board-detail").scrollTop > 0);
+  assert.equal(await details.evaluate((node) => node.scrollTop), 24);
+  assert.equal((await back.boundingBox()).y, backTop);
+  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-inspector-partial.png") });
+  await back.focus();
+  await page.keyboard.press("End");
+  assert(await details.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop < 1));
+  assert(await back.evaluate((node) => node === document.activeElement));
+  const bounds = await back.boundingBox();
+  assert(bounds.y >= 0 && bounds.y + bounds.height <= 480);
+  assert(await back.evaluate((node) => {
+    const rect = node.getBoundingClientRect();
+    return node.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  }));
+  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-inspector-back.png") });
+  await back.click();
+  await details.waitFor({ state: "hidden" });
+  assert(await opener.evaluate((node) => node === document.activeElement));
+  await opener.click();
+  const navigation = board.getByRole("navigation", { name: "Agent Board destinations", exact: true });
+  const participants = navigation.getByRole("button", { name: "Participants", exact: true });
+  assert(await participants.isVisible());
+  await participants.click();
+  await details.waitFor({ state: "hidden" });
+  assert.equal(await participants.getAttribute("aria-current"), "true");
+  assert(await participants.evaluate((node) => node === document.activeElement));
+
+  await navigation.getByRole("button", { name: "Tasks", exact: true }).click();
+  await page.setViewportSize({ width: 376, height: 194 });
+  await opener.click();
+  await back.scrollIntoViewIfNeeded();
+  const shortBack = await back.boundingBox();
+  assert(shortBack.y >= 0 && shortBack.y + shortBack.height <= 194);
+  await back.click();
+  await details.waitFor({ state: "hidden" });
+});
+
+test("Agent Board task rows identify recipients when goals match", async (t) => {
+  const { page, state } = await start(t);
+  await page.emulateMedia({ colorScheme: "dark" });
+  const goal = "Review deployment notes";
+  const participants = ["reviewer", "lead"];
+  state.board.participants = participants.map((name, i) => ({
+    name, pane: i ? secondPane : fixture.pane, online: true,
+  }));
+  state.board.orchestrator = "lead";
+  state.board.proposals = participants.map((to, i) => ({
+    id: i ? "88888888-8888-4888-8888-888888888888" : "99999999-9999-4999-8999-999999999999",
+    from: "lead", to, goal, done_when: "Check " + to + " notes", artifacts: [], claimed: false,
+  }));
+  await page.setViewportSize({ width: 320, height: 900 });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const taskList = board.locator("#board-task-list");
+  const cards = taskList.locator(".board-task-card");
+  await cards.last().waitFor();
+  assert.equal(await cards.count(), participants.length);
+  for (const [i, name] of participants.entries()) {
+    const card = cards.nth(i);
+    const row = card.getByRole("button", { name: goal, exact: true });
+    const recipient = card.getByText("To " + name, { exact: true });
+    const [bounds, title, metadata] = await Promise.all([
+      row.boundingBox(), row.getByText(goal, { exact: true }).boundingBox(), recipient.boundingBox(),
+    ]);
+    assert(bounds && title && metadata && metadata.width > 10);
+    assert(title.x + title.width < metadata.x);
+    assert(metadata.x > bounds.x && metadata.x + metadata.width <= Math.min(320, bounds.x + bounds.width));
+    assert(metadata.y >= bounds.y && metadata.y + metadata.height <= bounds.y + bounds.height);
+    assert.equal(await row.evaluate((node) =>
+      document.getElementById(node.getAttribute("aria-describedby"))?.textContent), "To " + name);
+  }
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.setViewportSize({ width: 1440, height: 800 });
+    await board.screenshot({ path: join(capture, "browser-agent-board-task-recipients.png") });
+    await page.setViewportSize({ width: 320, height: 900 });
+  }
+  await cards.last().getByRole("button", { name: goal, exact: true }).press("Enter");
+  const details = board.getByRole("region", { name: "Task details", exact: true });
+  await details.getByText("Check lead notes", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  assert(await cards.last().getByRole("button", { name: goal, exact: true }).evaluate((node) =>
+    node === document.activeElement));
+});
+
+test("Agent Board keeps focus across changes and rejects stale approval and cancellation", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, calls, state } = await start(t, workspace);
+  const task = {
+    id: "88888888-8888-4888-8888-888888888888", from: "lead", to: "reviewer",
     goal: "Pending remote decision", done_when: "Confirm the outcome", artifacts: [], claimed: false,
   };
   state.board.orchestrator = "lead";
-  state.board.participants = [{ name: "lead", pane: fixture.pane, online: true }];
+  state.board.participants = [
+    { name: "lead", pane: fixture.pane, online: true },
+    { name: "reviewer", pane: secondPane, online: true },
+  ];
   state.board.proposals = [task];
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
@@ -9169,16 +12169,31 @@ test("Agent Board keeps focus across changes and rejects stale approval and canc
   state.board.proposals.push({ ...task, id: "99999999-9999-4999-8999-999999999999", goal: "A new proposal" });
   await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
   await board.getByRole("button", { name: "A new proposal", exact: true }).waitFor();
-  assert.equal(await page.evaluate(() => document.activeElement.textContent), task.goal);
+  assert(await inspect.evaluate((node) => node === document.activeElement));
+  const retained = state.board.proposals.pop();
+  await board.getByRole("button", { name: "A new proposal", exact: true }).focus();
+  await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
+  await board.getByRole("button", { name: "A new proposal", exact: true }).waitFor({ state: "hidden" });
+  const filter = board.getByLabel("Participant filter");
+  assert(await filter.evaluate((node) => node === document.activeElement));
+  state.board.proposals.push(retained);
+  await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
+  await board.getByRole("button", { name: "A new proposal", exact: true }).waitFor();
+  await inspect.focus();
   await page.keyboard.press("Enter");
   const details = board.getByRole("region", { name: "Task details", exact: true });
   await details.getByText("Confirm the outcome").waitFor();
-  state.board.participants[0].online = false;
+  state.board.participants[1].online = false;
   await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
   await details.getByText(/recipient is offline/).waitFor();
   assert.equal(await page.evaluate(() => document.activeElement.textContent), task.goal);
-  state.board.participants[0].online = true;
+  const redispatch = details.getByRole("button", { name: "Cancel and redispatch", exact: true });
+  await redispatch.focus();
+  state.board.participants[1].online = true;
   await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
+  await redispatch.waitFor({ state: "hidden" });
+  const back = details.getByRole("button", { name: "Back to Tasks", exact: true });
+  assert(await back.evaluate((node) => node === document.activeElement));
   await details.getByRole("button", { name: "Cancel task", exact: true }).waitFor();
   assert(await inspect.isHidden());
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -9187,7 +12202,7 @@ test("Agent Board keeps focus across changes and rejects stale approval and canc
   const [card, panel] = await Promise.all([inspect.boundingBox(), details.boundingBox()]);
   assert(card.x < panel.x, "wide task details share the row with the list");
   await page.keyboard.press("Escape");
-  assert.equal(await page.evaluate(() => document.activeElement.textContent), task.goal);
+  assert(await inspect.evaluate((node) => node === document.activeElement));
   await inspect.click();
   state.agentBeforeRequest = (request) => {
     if (request.action === "agent.approve") state.board.proposals = state.board.proposals.filter(({ id }) => id !== task.id);
@@ -9202,6 +12217,7 @@ test("Agent Board keeps focus across changes and rejects stale approval and canc
   state.board.proposals = [];
   await board.getByRole("button", { name: "Confirm cancellation", exact: true }).click();
   await board.getByText("The task changed. Review its current details before canceling.").waitFor();
+  await board.getByText("Canceling task…", { exact: true }).waitFor({ state: "hidden" });
   assert(!calls.some(({ request }) => request.action === "agent.cancel"));
 });
 
@@ -9217,11 +12233,13 @@ test("Agent Board manual refresh preserves focus and coalesces repeated activati
   state.agentAfterRequest = (request) => request.action === "agent.board" ? held : undefined;
   const reads = () => calls.filter(({ request }) => request.action === "agent.board").length;
   const initialReads = reads();
-  assert((await refresh.boundingBox()).height >= 44);
+  assert.equal((await refresh.boundingBox()).height, 29);
   await refresh.press("Enter");
   await board.getByText("Refreshing board…", { exact: true }).waitFor();
   await poll(() => reads() > initialReads);
   assert.equal(await refresh.getAttribute("aria-disabled"), "true");
+  const feedback = board.locator("#board-status");
+  assert.equal(await feedback.getAttribute("aria-live"), "polite");
   assert(await refresh.evaluate((button) => {
     button.click();
     return button === document.activeElement;
@@ -9234,10 +12252,396 @@ test("Agent Board manual refresh preserves focus and coalesces repeated activati
   state.agentBeforeRequest = (request) => request.action === "agent.board" ? "Board unavailable" : undefined;
   await refresh.press("Enter");
   await board.getByText(/^Could not refresh board\./).waitFor();
+  assert.equal(await feedback.getAttribute("aria-live"), "assertive");
   assert.equal(await refresh.getAttribute("aria-disabled"), null);
   state.agentBeforeRequest = null;
   await refresh.press("Enter");
   await board.getByText("Board refreshed.", { exact: true }).waitFor();
+});
+
+test("Agent Board refreshes Participants independently when the board read fails", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, state, calls } = await start(t, workspace, undefined, { deviceScaleFactor: 1.5 });
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  state.agentBeforeRequest = ({ action }) => {
+    if (action === "agent.board") return "Fixture board unavailable";
+    if (action === "agent.list") return held;
+  };
+  state.board.orchestrator = "lead";
+  state.board.participants = [
+    { name: "lead", pane: fixture.pane, online: true },
+    { name: "reviewer", pane: secondPane, online: true },
+  ];
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const boardFailure = board.getByText("Fixture board unavailable", { exact: true });
+  await boardFailure.waitFor();
+  await board.getByRole("button", { name: "Participants", exact: true }).click();
+  const participants = board.getByRole("region", { name: "Participants", exact: true });
+  const refresh = participants.getByRole("button", { name: "Refresh participants", exact: true });
+  await refresh.waitFor({ timeout: 3000 });
+  assert(await refresh.evaluate((node) =>
+    getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/refresh.svg")));
+  assert.equal((await refresh.boundingBox()).width, 44);
+  await page.setViewportSize({ width: 816, height: 493 });
+  assert.equal((await refresh.boundingBox()).width, 36);
+  const actions = (action) => calls.filter(({ request }) => request.action === action).map(({ request }) => request);
+  const boardReads = actions("agent.board").length;
+  const status = participants.getByRole("status");
+  await refresh.press("Enter");
+  await status.getByText("Refreshing participants…", { exact: true }).waitFor();
+  assert.equal(await refresh.getAttribute("aria-disabled"), "true");
+  await refresh.evaluate((button) => button.click());
+  await poll(() => actions("agent.list").length === 1);
+  release("Fixture roster unavailable");
+  await status.getByText(/Fixture roster unavailable/).waitFor();
+  assert.equal(await refresh.getAttribute("aria-disabled"), null);
+  assert(await refresh.evaluate((button) => button === document.activeElement));
+
+  state.agentBeforeRequest = ({ action }) => action === "agent.board" ? "Fixture board unavailable" : undefined;
+  await refresh.press("Enter");
+  await status.getByText("Participants refreshed.", { exact: true }).waitFor();
+  await participants.getByRole("heading", { name: "lead", exact: true }).waitFor();
+  await participants.getByRole("heading", { name: "reviewer", exact: true }).waitFor();
+  await participants.getByText("Online · Orchestrator", { exact: true }).waitFor();
+  assert(await boardFailure.isVisible());
+  assert.equal(await participants.getByRole("group", { name: "Approval policy", exact: true }).count(), 0);
+  assert.equal(await participants.getByRole("button", { name: /^Register participant/ }).count(), 0);
+  assert(await refresh.evaluate((button) => button === document.activeElement));
+  assert.deepEqual(actions("agent.list"), [
+    { action: "agent.list", workspace_id: fixture.workspace },
+    { action: "agent.list", workspace_id: fixture.workspace },
+  ]);
+  assert.equal(actions("agent.board").length, boardReads);
+  const tooltip = await refresh.locator(".board-refresh-tooltip").boundingBox();
+  assert(tooltip.y + tooltip.height <= (await status.boundingBox()).y);
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: join(capture, "browser-agent-board-participants-refresh.png") });
+  }
+  state.agentBeforeRequest = undefined;
+  await board.getByRole("button", { name: "Refresh board", exact: true }).click();
+  await participants.getByRole("group", { name: "Approval policy", exact: true }).waitFor();
+  await boardFailure.waitFor({ state: "hidden" });
+  assert.equal(await participants.getByRole("button", { name: /^Register participant/ }).count(), 0);
+});
+
+test("Agent Board section tabs scroll long Inbox and Activity lists with the keyboard", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, state } = await start(t, workspace,
+    (page) => page.emulateMedia({ colorScheme: "dark" }), { ignoreDefaultArgs: ["--hide-scrollbars"] });
+  state.board.orchestrator = "lead";
+  state.board.participants = [
+    { name: "worker", pane: fixture.pane, online: true },
+    { name: "lead", pane: secondPane, online: true },
+  ];
+  state.board.recent = [
+    { sequence: 1, kind: "joined", name: "lead" },
+    { sequence: 2, kind: "joined", name: "worker" },
+    { sequence: 3, kind: "orchestrator_selected", name: "lead" },
+    ...Array.from({ length: 48 }, (_, index) => ({
+      sequence: index + 4, kind: "message", from: "lead", to: "worker",
+      text: "Scroll fixture message " + (index + 1),
+    })),
+  ];
+  await page.setViewportSize({ width: 376, height: 610 });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const list = board.locator("#board-destinations");
+  for (const [section, listId, viewport] of [
+    ["Inbox", "#inbox-list", { width: 376, height: 610 }],
+    ["Activity", "#board-timeline-list", { width: 1120, height: 690 }],
+  ]) {
+    await page.setViewportSize(viewport);
+    const tab = board.getByRole("navigation", { name: "Agent Board destinations" })
+      .getByRole("button", { name: section, exact: true });
+    await tab.press("Enter");
+    await board.locator(listId).getByText(/Scroll fixture message 48/).waitFor();
+    assert(await list.evaluate((area) => area.scrollHeight > 2 * area.clientHeight));
+    await page.keyboard.press("PageDown");
+    assert(await list.evaluate((area) => area.scrollTop > 0), section + " scrolls from the tab");
+    await page.keyboard.press("End");
+    assert(await list.evaluate((area) => area.scrollHeight - area.clientHeight - area.scrollTop < 1));
+    await page.keyboard.press("PageUp");
+    assert(await list.evaluate((area) => area.scrollTop > 0 && area.scrollHeight - area.clientHeight - area.scrollTop > 0));
+    await page.keyboard.press("Home");
+    assert.equal(await list.evaluate((area) => area.scrollTop), 0);
+    assert(await tab.evaluate((node) => node === document.activeElement));
+    const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+    if (capture) {
+      await page.keyboard.press("End");
+      await page.screenshot({ path: join(capture, "browser-board-keyboard-" + section.toLowerCase() + ".png") });
+    }
+  }
+});
+
+test("Agent Board Activity uses the shared event labels", async (t) => {
+  const cases = require("./fixtures/agent-board-activity.json");
+  const { page, state } = await start(t, userWorkspace,
+    (page) => page.emulateMedia({ colorScheme: "dark" }));
+  state.board.recent = cases.map(({ event }) => event);
+  await page.setViewportSize({ width: 940, height: 720 });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Activity", exact: true }).press("Enter");
+  const list = board.locator("#board-timeline-list");
+  const result = list.getByRole("button", { name: "Blocked · reviewer", exact: true });
+  await result.waitFor();
+  assert.deepEqual(await result.evaluate((node) => {
+    const style = getComputedStyle(node);
+    const icon = getComputedStyle(node, "::before");
+    return {
+      alignment: style.justifyContent, height: node.offsetHeight, iconHeight: icon.height,
+      icon: icon.maskImage.includes("/workbench-icons/chevron-right.svg"),
+    };
+  }), { alignment: "flex-start", height: 29, iconHeight: "14px", icon: true });
+  const labels = await list.getByRole("listitem").evaluateAll((items) => items.map((item) =>
+    (item.querySelector("button") ?? item).textContent));
+  assert.deepEqual(labels, cases.map(({ label }) => label).reverse());
+  await list.getByText("Suite failed", { exact: true }).waitFor();
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-board-activity-labels.png") });
+
+  await page.setViewportSize({ width: 320, height: 720 });
+  const name = "a".repeat(64);
+  state.board.recent = [...state.board.recent, { ...cases.at(-1).event, sequence: 13, name }];
+  await board.getByRole("button", { name: "Refresh board", exact: true }).press("Enter");
+  const longResult = list.getByRole("button", { name: `Blocked · ${name}`, exact: true });
+  assert.deepEqual(await longResult.evaluate((node) => {
+    const caption = node.querySelector("span");
+    const board = node.closest("#agent-board");
+    return {
+      height: node.offsetHeight,
+      fitsBoard: node.getBoundingClientRect().right <= board.getBoundingClientRect().right,
+      clipped: caption.scrollWidth > caption.clientWidth,
+      overflow: getComputedStyle(caption).textOverflow,
+    };
+  }), { height: 29, fitsBoard: true, clipped: true, overflow: "ellipsis" });
+});
+
+test("Agent Board Activity distinguishes loading, failure, and an empty result", async (t) => {
+  const { page, state } = await start(t);
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const refresh = board.getByRole("button", { name: "Refresh board", exact: true });
+  await board.getByText("Loading Agent Board…", { exact: true }).waitFor({ state: "hidden" });
+  let release;
+  let entered;
+  const held = new Promise((resolve) => { release = resolve; });
+  const started = new Promise((resolve) => { entered = resolve; });
+  t.after(release);
+  state.agentBeforeRequest = (request) => {
+    if (request.action !== "agent.timeline") return;
+    entered();
+    return held;
+  };
+  await board.getByRole("button", { name: "Activity", exact: true }).click();
+  await started;
+  const status = board.locator("#timeline-status");
+  const refreshActivity = board.getByRole("button", { name: "Check for new events", exact: true });
+  assert.equal(await refreshActivity.getAttribute("data-icon"), "refresh");
+  await page.setViewportSize({ width: 1120, height: 720 });
+  assert.equal((await refreshActivity.boundingBox()).width, 36);
+  assert.equal((await refreshActivity.boundingBox()).height, 29);
+  assert.equal((await refreshActivity.innerText()).trim(), "");
+  assert.equal(await refreshActivity.getAttribute("title"), "Check for new events");
+  await page.setViewportSize({ width: 400, height: 620 });
+  assert.equal((await refreshActivity.boundingBox()).width, 44);
+  await refreshActivity.press("ArrowRight");
+  await refreshActivity.locator(".board-refresh-tooltip").waitFor();
+  assert(await refreshActivity.evaluate((node) => node === document.activeElement));
+  await page.setViewportSize({ width: 1120, height: 720 });
+  assert.equal(await status.textContent(), "Loading activity…");
+  await refresh.press("Enter");
+  await board.getByText("Refreshing board…", { exact: true }).waitFor();
+  assert.equal(await refresh.getAttribute("aria-disabled"), "true");
+  assert(!await board.getByText("Board refreshed.", { exact: true }).count());
+  release("Fixture activity unavailable");
+  await status.getByText("Fixture activity unavailable", { exact: true }).waitFor();
+  await board.getByText("Could not refresh activity.", { exact: true }).waitFor();
+  assert.equal(await refresh.getAttribute("aria-disabled"), null);
+  assert(await refresh.evaluate((button) => button === document.activeElement));
+  state.agentBeforeRequest = null;
+  await refresh.press("Enter");
+  await board.getByText("Board refreshed.", { exact: true }).waitFor();
+  await status.getByText("The Agent Board has no recorded activity.", { exact: true }).waitFor();
+
+  state.board.recent = [{ sequence: 12, kind: "message", from: "lead", to: "builder", text: "Checks recorded" }];
+  await refresh.press("Enter");
+  await board.getByText("Board refreshed.", { exact: true }).waitFor();
+  const retained = board.locator("#board-timeline-list").getByText(/Checks recorded/);
+  await retained.waitFor();
+  state.agentBeforeRequest = (request) => request.action === "agent.timeline" ? "Activity refresh unavailable" : undefined;
+  await refresh.press("Enter");
+  await board.getByText("Could not refresh activity.", { exact: true }).waitFor();
+  assert(await retained.isVisible());
+  assert.equal(await status.textContent(), "Activity refresh unavailable");
+  assert.notEqual(await status.getAttribute("data-error"), null);
+  await page.setViewportSize({ width: 320, height: 720 });
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await board.screenshot({ path: join(capture, "browser-agent-board-activity-retry.png") });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  assert(await page.evaluate(() => matchMedia("(pointer: coarse)").matches));
+  assert.deepEqual(await refreshActivity.evaluate((node) => {
+    const rect = node.getBoundingClientRect();
+    const face = getComputedStyle(node, "::after");
+    return [rect.width, rect.height, parseFloat(face.height) +
+      parseFloat(face.borderTopWidth) + parseFloat(face.borderBottomWidth)];
+  }), [44, 44, 29]);
+});
+
+test("Agent Board opening an Inbox reveals the thread below a long roster", async (t) => {
+  const { page, state } = await start(t, userWorkspace, undefined, { deviceScaleFactor: 1.5 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.evaluate((workspace) => localStorage.setItem("daedalus.browser.inbox." + workspace, "reviewer"), fixture.workspace);
+  state.board.orchestrator = "lead";
+  const members = ["lead", ...Array.from({ length: 23 }, (_, index) => "member-" + String(index + 1).padStart(2, "0")), "reviewer"];
+  state.board.participants = members.map((name) => ({
+    name, pane: fixture.pane, online: true,
+  }));
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Inbox", exact: true }).press("Enter");
+  const inbox = board.getByRole("region", { name: "Inbox", exact: true });
+  await inbox.getByRole("heading", { name: "Inbox for reviewer", exact: true }).waitFor();
+  const choice = inbox.getByRole("button", { name: "Open inbox · lead", exact: true });
+  const inboxRefresh = inbox.getByRole("button", { name: "Refresh inbox", exact: true });
+  const boardRefresh = board.getByRole("button", { name: "Refresh board", exact: true });
+  await choice.press("Enter");
+  const heading = inbox.getByRole("heading", { name: "Inbox for lead", exact: true });
+  const status = inbox.getByRole("status");
+  await status.getByText("No messages or tasks in this inbox.").waitFor();
+  assert(await heading.evaluate((node) => {
+    const scrollport = node.closest("#board-destinations").getBoundingClientRect();
+    const { top, bottom } = node.parentElement.getBoundingClientRect();
+    return node === document.activeElement && getComputedStyle(node).outlineStyle === "none" &&
+      top >= scrollport.top - 1 && bottom <= scrollport.bottom;
+  }));
+  assert.equal(await choice.getAttribute("aria-current"), "true");
+  assert.equal((await choice.boundingBox()).height, 29);
+  assert.equal((await inboxRefresh.boundingBox()).height, 29);
+  const refreshBox = await boardRefresh.boundingBox();
+  assert.equal(refreshBox.height, 29);
+  assert.equal(refreshBox.x, (await board.boundingBox()).x + 8);
+  assert(await status.evaluate((node) => node.getBoundingClientRect().bottom <=
+    node.closest("#board-destinations").getBoundingClientRect().bottom));
+  assert(await board.getByRole("heading", { name: "Agent Board", exact: true })
+    .evaluate((node) => node.getBoundingClientRect().top >= 0));
+  await page.keyboard.press("Tab");
+  assert(await inboxRefresh.evaluate((node) => {
+    const style = getComputedStyle(node);
+    return node === document.activeElement && style.outlineStyle === "none" && style.boxShadow.includes("0px -2px");
+  }));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-inbox-reveal.png") });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  assert(await page.evaluate(() => matchMedia("(pointer: coarse)").matches));
+  for (const control of [choice, inboxRefresh, boardRefresh]) {
+    assert(await control.evaluate((node) => {
+      const face = getComputedStyle(node, "::after");
+      const faceHeight = parseFloat(face.height) + parseFloat(face.borderTopWidth) + parseFloat(face.borderBottomWidth);
+      return faceHeight === 29 && node.getBoundingClientRect().height >= 44;
+    }));
+  }
+});
+
+test("Agent Board Inbox shows retry feedback beside the cached thread", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, state, calls } = await start(t, workspace, (page) => page.emulateMedia({ colorScheme: "dark" }));
+  await page.setViewportSize({ width: 320, height: 640 });
+  state.board.orchestrator = "lead";
+  state.board.participants = [
+    { name: "builder", pane: fixture.pane, online: true },
+    { name: "lead", pane: secondPane, online: true },
+  ];
+  state.board.recent = [
+    { sequence: 1, kind: "message", from: "lead", to: "builder", text: "The build is ready." },
+  ];
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const destinations = board.getByRole("navigation", { name: "Agent Board destinations" });
+  assert.deepEqual(await destinations.getByRole("button").allTextContents(), ["Tasks", "Participants", "Inbox", "Activity"]);
+  assert(await destinations.getByRole("button").evaluateAll((buttons) => buttons.every((button) => {
+    const range = document.createRange();
+    range.selectNodeContents(button);
+    const text = range.getBoundingClientRect();
+    const bounds = button.getBoundingClientRect();
+    const icon = getComputedStyle(button, "::before");
+    return text.width > 0 && text.left >= bounds.left && text.right <= bounds.right && icon.height === "10px";
+  })), "the compact tab buttons contain the complete label and compact icon");
+  await board.getByRole("button", { name: "Inbox", exact: true }).press("Enter");
+  const inbox = board.getByRole("region", { name: "Inbox", exact: true });
+  const status = inbox.getByRole("status");
+  const refresh = inbox.getByRole("button", { name: "Refresh inbox", exact: true });
+  const message = inbox.getByText("The build is ready.", { exact: true });
+  await message.waitFor();
+  assert.deepEqual(await message.evaluate((body) => {
+    const row = body.closest("li");
+    const author = row.querySelector(".inbox-message-author");
+    const metrics = author.getBoundingClientRect();
+    const text = body.getBoundingClientRect();
+    const bounds = row.getBoundingClientRect();
+    const margin = parseFloat(getComputedStyle(row).marginBlockEnd);
+    return { top: metrics.top - bounds.top, gap: text.top - metrics.bottom,
+      inset: text.left - bounds.left, pitch: bounds.height + margin };
+  }), { top: 4, gap: 4, inset: 9, pitch: 42 });
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(() => release());
+  state.agentBeforeRequest = ({ action }) => action === "agent.inbox" ? held : undefined;
+  const count = () => calls.filter(({ request }) => request.action === "agent.inbox").length;
+  const previous = count();
+  await refresh.press("Enter");
+  await poll(() => count() === previous + 1);
+  await status.getByText("Loading inbox…", { exact: true }).waitFor();
+  await refresh.press("Enter");
+  assert.equal(count(), previous + 1);
+  assert(await message.isVisible());
+
+  release("Fixture inbox unavailable.");
+  await status.getByText("Could not refresh inbox. Fixture inbox unavailable.", { exact: true }).waitFor();
+  assert.equal(await status.getAttribute("data-error"), "");
+  assert.equal(await board.locator("#board-status").getByText("Fixture inbox unavailable.").count(), 0);
+  assert(await message.isVisible());
+  assert(await refresh.evaluate((node) => node === document.activeElement));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: join(capture, "browser-inbox-refresh-failed.png") });
+  }
+
+  state.agentBeforeRequest = null;
+  state.board.recent.push({ sequence: 2, kind: "message", from: "lead", to: "builder", text: "Please review the log." });
+  await refresh.press("Enter");
+  await inbox.getByText("Please review the log.", { exact: true }).waitFor();
+  await status.getByText("2 messages", { exact: true }).waitFor();
+  assert.equal(await status.getAttribute("data-error"), null);
+  assert(await message.isVisible());
+  assert(await refresh.evaluate((node) => node === document.activeElement));
+
+  const formatted = "Review the build output before handing the verification back to the lead.\n\n" +
+    "  Run the smoke checks and share the output.\n" + "W".repeat(72);
+  state.board.recent.push({ sequence: 3, kind: "message", from: "lead", to: "builder", text: formatted });
+  await refresh.press("Enter");
+  await status.getByText("3 messages", { exact: true }).waitFor();
+  const wrapped = inbox.locator(".inbox-message-body").first();
+  assert.equal(await wrapped.textContent(), formatted);
+  assert(await wrapped.evaluate((body) => {
+    const { whiteSpace, lineHeight } = getComputedStyle(body);
+    return whiteSpace === "pre-wrap" &&
+      body.clientHeight > 4 * parseFloat(lineHeight) && body.scrollWidth <= body.clientWidth;
+  }));
+  if (capture) {
+    await page.setViewportSize({ width: 376, height: 700 });
+    await wrapped.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: join(capture, "browser-inbox-message-wrap.png") });
+  }
 });
 
 test("Agent Board Inbox follows roster changes at phone width", async (t) => {
@@ -9311,7 +12715,8 @@ test("Agent Board scopes late Inbox and mutation replies across participants and
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   await board.getByRole("button", { name: "Inbox", exact: true }).click();
-  await board.getByText(/Loading lead/).waitFor();
+  await board.getByRole("heading", { name: "Inbox for lead", exact: true }).waitFor();
+  await board.getByText("Loading inbox…", { exact: true }).waitFor();
   const recipient = board.getByRole("region", { name: "Inbox", exact: true })
     .getByRole("button", { name: "Open inbox · worker", exact: true });
   await recipient.press("Enter");
@@ -9321,7 +12726,9 @@ test("Agent Board scopes late Inbox and mutation replies across participants and
   releaseInbox();
   await leadResponse;
   assert.equal(await recipient.getAttribute("aria-current"), "true");
-  assert(await recipient.evaluate((node) => node === document.activeElement));
+  // Opening the inbox moves keyboard focus to the thread heading.
+  assert(await board.getByRole("heading", { name: "Inbox for worker", exact: true })
+    .evaluate((node) => node === document.activeElement));
   assert.equal(await board.getByText(/Lead only/).count(), 0);
 
   await board.getByRole("button", { name: "Propose task", exact: true }).click();
@@ -9352,6 +12759,213 @@ test("Agent Board scopes late Inbox and mutation replies across participants and
   await board.getByLabel("Switch workspace").selectOption(workspace.id);
   await board.getByText(/Worker only/).waitFor();
   assert.equal(await recipient.getAttribute("aria-current"), "true");
+});
+
+test("Agent Board guides an empty workspace to Participants", async (t) => {
+  const { page, state } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme: "dark" }));
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const guidance = board.getByText("Register an open Agent terminal in Participants.", { exact: true });
+  await guidance.waitFor();
+  const context = board.locator("#board-context");
+  assert(await context.evaluate((node) => {
+    const lead = node.querySelector("#board-lead");
+    const approval = node.querySelector("#board-approval");
+    const row = lead.getBoundingClientRect();
+    const policy = approval.getBoundingClientRect();
+    return row.height <= parseFloat(getComputedStyle(lead).lineHeight) + 1 && row.right <= policy.left;
+  }), "the phone-width context fits the unassigned status beside the approval mode");
+  const filter = board.getByLabel("Participant filter", { exact: true });
+  assert.equal(await filter.isVisible(), false);
+  const setup = board.getByRole("button", { name: "Go to Participants", exact: true });
+  const copy = await guidance.boundingBox();
+  const button = await setup.boundingBox();
+  assert.equal(button.x, copy.x);
+  assert.equal(button.height, 29);
+  assert(button.y >= copy.y + copy.height);
+  const captures = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (captures) await page.screenshot({ path: join(captures, "browser-board-setup.png") });
+  await setup.press("Enter");
+  const participants = board.getByRole("button", { name: "Participants", exact: true });
+  assert.equal(await participants.getAttribute("aria-current"), "true");
+  assert(await participants.evaluate((node) => node === document.activeElement));
+  assert.equal(await setup.isVisible(), false);
+  const register = board.getByRole("button", { name: /^Register participant · / });
+  await register.waitFor();
+  await board.getByText("No participants are registered.", { exact: true }).waitFor();
+  assert.equal(await board.getByText("Start an Agent terminal to register a participant.").isVisible(), false);
+  if (captures) await page.screenshot({ path: join(captures, "browser-board-start-registration.png") });
+
+  state.board.participants = [{ name: "builder", pane: fixture.pane, online: true }];
+  await board.getByRole("button", { name: "Refresh board", exact: true }).click();
+  await board.getByRole("heading", { name: "builder", exact: true }).waitFor();
+  await board.getByRole("button", { name: "Tasks", exact: true }).click();
+  await board.getByText("Select an online orchestrator in Participants.", { exact: true }).waitFor();
+  await filter.waitFor();
+  await setup.focus();
+  state.board.orchestrator = "builder";
+  await page.evaluate(() => refreshBoard(boardView, true));
+  assert.equal(await setup.isVisible(), false);
+  assert(await board.getByRole("button", { name: "Tasks", exact: true }).evaluate((node) => node === document.activeElement));
+
+  state.workspace = { ...userWorkspace, panes: userWorkspace.panes.filter(({ role }) => role !== "agent") };
+  state.board = emptyAgentBoard();
+  await page.evaluate(() => refreshWorkspace(true));
+  await page.evaluate(() => refreshBoard(boardView, true));
+  await board.getByText("Open an Agent terminal, then register it in Participants.", { exact: true }).waitFor();
+  await setup.press("Enter");
+  await board.getByText("Start an Agent terminal to register a participant.", { exact: true }).waitFor();
+  assert.equal(await board.getByText("No participants are registered.", { exact: true }).isVisible(), false);
+  assert.equal(await register.isVisible(), false);
+});
+
+test("Agent Board task creation follows orchestrator availability without losing a draft", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, state, calls } = await start(t, workspace);
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const entry = board.getByRole("button", { name: "Propose task", exact: true });
+  const tasks = board.getByRole("button", { name: "Tasks", exact: true });
+  await board.getByText("No orchestrator selected", { exact: true }).waitFor();
+  assert.equal(await entry.isVisible(), false);
+
+  const member = { name: "lead", pane: fixture.pane, online: true };
+  state.board.orchestrator = member.name;
+  state.board.participants = [member, { name: "builder", pane: secondPane, online: true }];
+  const refresh = () => page.evaluate(() => refreshBoard(boardView, true));
+  await refresh();
+  await entry.focus();
+  member.online = false;
+  await refresh();
+  assert.equal(await entry.isVisible(), false);
+  assert(await tasks.evaluate((node) => node === document.activeElement));
+  member.online = true;
+  await refresh();
+  await entry.press("Enter");
+  const draft = board.getByRole("region", { name: "Propose task", exact: true });
+  await draft.getByLabel("Recipient").selectOption("builder");
+  const goal = draft.getByLabel("Goal", { exact: true });
+  await goal.fill("Keep this proposal");
+  await draft.getByLabel("Done when").fill("Capture the result");
+  member.online = false;
+  await refresh();
+  await draft.getByRole("button", { name: "Propose task", exact: true }).click();
+  await draft.getByText("Select an online orchestrator before submitting.", { exact: true }).waitFor();
+  assert.equal(await goal.inputValue(), "Keep this proposal");
+  assert(!calls.some(({ request }) => request.action.startsWith("agent.dispatch")));
+  await draft.getByRole("button", { name: "Back", exact: true }).click();
+  assert.equal(await entry.isVisible(), false);
+  assert(await tasks.evaluate((node) => node === document.activeElement));
+});
+
+test("Agent Board can switch again while a workspace is still loading", async (t) => {
+  const source = { ...userWorkspace, name: "Orbit" };
+  const { page, calls, state } = await start(t, source, undefined, { deviceScaleFactor: 1.5 });
+  await page.setViewportSize({ width: 960, height: 600 });
+  const slow = { ...userWorkspace, id: "77777777-7777-4777-8777-777777777777", name: "Staging workspace", panes: [] };
+  const next = { ...userWorkspace, id: "88888888-8888-4888-8888-888888888888", name: "Release workspace", panes: [] };
+  const runner = { ...source.panes[1], id: replacementPane, workspace_id: next.id, session_name: "Release runner" };
+  next.panes = [
+    { ...runner, id: installerPane, role: "agent", session_name: "Shell" },
+    { ...runner, id: spawnedPane, role: "service", session_name: "Release service" }, runner,
+  ];
+  state.workspaces = [source, slow, next];
+  await page.evaluate(({ workspace, pane }) => {
+    localStorage.setItem("daedalus.browser.pane." + workspace, pane);
+  }, { workspace: next.id, pane: runner.id });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.evaluate(() => refreshWorkspace(true));
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  let pending = false;
+  await page.route("**/api/v2/actions/workspace.state", async (route) => {
+    if (route.request().postDataJSON().request.workspace_id !== slow.id) return route.continue();
+    const response = await route.fetch();
+    pending = true;
+    await held;
+    await route.fulfill({ response });
+  });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const selector = board.getByLabel("Switch workspace");
+  await selector.focus();
+  await selector.selectOption(slow.id);
+  await poll(() => pending);
+  await board.getByRole("status").getByText("Switching workspace…", { exact: true }).waitFor();
+  assert.equal(await board.getByRole("button", { name: "Tasks", exact: true }).isVisible(), false);
+  assert.equal(await board.getByRole("button", { name: "Refresh board", exact: true }).isVisible(), false);
+  await selector.selectOption(next.id);
+  const scope = board.locator("#board-workspace");
+  await page.waitForFunction((name) => document.getElementById("board-workspace").textContent === name, next.name);
+  const delayed = page.waitForResponse((response) => response.url().endsWith("/workspace.state") &&
+    response.request().postDataJSON().request.workspace_id === slow.id);
+  release();
+  await afterBrowserReply(page, await delayed);
+  assert.equal(await scope.textContent(), next.name);
+  assert.equal(await selector.inputValue(), next.id);
+  assert(await selector.evaluate((node) => node === document.activeElement));
+  await poll(() => calls.some(({ request }) => request.action === "agent.board" && request.workspace_id === next.id));
+  await page.waitForFunction(() => document.getElementById("board-status").textContent === "");
+  await board.getByText("Register an open Agent terminal in Participants.", { exact: true }).waitFor();
+  const proposal = board.getByRole("button", { name: "Propose task", exact: true });
+  assert.equal(await proposal.isVisible(), false);
+  const captures = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (captures) await page.screenshot({ path: join(captures, "browser-agent-board-workspace.png") });
+  state.agentBoards.set(next.id, {
+    ...emptyAgentBoard(), orchestrator: "lead", participants: [{ name: "lead", pane: installerPane, online: true }],
+  });
+  await board.getByRole("button", { name: "Refresh board", exact: true }).evaluate((button) => button.click());
+  await board.getByText("Board refreshed.", { exact: true }).waitFor();
+  await board.getByText("Orchestrator · lead · Online", { exact: true }).waitFor();
+  await proposal.waitFor();
+  if (captures) await page.screenshot({ path: join(captures, "browser-agent-board-orchestrator.png") });
+  await board.getByRole("button", { name: "Back to terminals", exact: true }).click();
+  await page.getByRole("heading", { name: next.name, exact: true }).waitFor();
+  const runnerTab = page.getByTestId("terminal-" + runner.id);
+  assert.equal(await runnerTab.getAttribute("aria-current"), "true");
+  await page.locator("#screen").getByText("Replacement output", { exact: true }).waitFor();
+  assert(await page.locator("#terminal-capture").evaluate((node) => node === document.activeElement));
+});
+
+test("Agent Board shows cancellation progress and the resulting Activity entry", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, calls, state } = await start(t, workspace, undefined, { deviceScaleFactor: 1.5 });
+  await page.setViewportSize({ width: 960, height: 600 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  state.board.mode = "auto_start";
+  state.board.orchestrator = "lead";
+  state.board.participants = [
+    { name: "lead", pane: fixture.pane, online: true },
+    { name: "reviewer", pane: secondPane, online: true },
+  ];
+  state.board.tasks = [{
+    id: "88888888-8888-4888-8888-888888888888", from: "lead", to: "reviewer",
+    goal: "Check service restart handling", done_when: "The readiness check recovers after restart",
+    artifacts: [], claimed: false,
+  }];
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  state.agentAfterRequest = ({ action }) => action === "agent.cancel" ? held : undefined;
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Check service restart handling", exact: true }).click();
+  await board.getByRole("button", { name: "Cancel task", exact: true }).click();
+  await board.getByRole("button", { name: "Confirm cancellation", exact: true }).click();
+  await poll(() => calls.some(({ request }) => request.action === "agent.cancel"));
+  await board.getByText("Canceling task…", { exact: true }).waitFor();
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-cancel-pending.png") });
+  const activity = board.getByRole("button", { name: "Activity", exact: true });
+  const pendingTarget = await activity.boundingBox();
+  release();
+  await board.getByText("Task canceled.", { exact: true }).waitFor();
+  assert.deepEqual(await activity.boundingBox(), pendingTarget);
+  await page.mouse.click(pendingTarget.x + pendingTarget.width / 2, pendingTarget.y + pendingTarget.height / 2);
+  await board.getByText("Task cancelled · lead → reviewer", { exact: true }).waitFor();
+  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-cancel-activity.png") });
 });
 
 test("Agent Board keeps a newer draft when an earlier cancellation or claim is confirmed", async (t) => {
@@ -9424,13 +13038,28 @@ test("Agent Board Activity retains a blocked result after the original brief exp
   await outcome.press("Enter");
   const details = board.getByRole("region", { name: "Result details", exact: true });
   await details.getByText("Task " + id, { exact: true }).waitFor();
-  assert(await details.getByText(/Approval is required for the next step/).isVisible());
+  const resultBody = details.getByText(result, { exact: true });
+  assert(await resultBody.isVisible());
+  assert.deepEqual(await resultBody.evaluate((node) => {
+    const style = getComputedStyle(node);
+    return [style.fontSize, style.lineHeight, style.whiteSpace];
+  }), ["13px", "18px", "pre-wrap"]);
+  for (const [label, icon] of [["Back to Activity", "chevron-left"], ["Create follow-up", "forward"]]) {
+    const action = details.getByRole("button", { name: label, exact: true });
+    assert.deepEqual(await action.evaluate((node, id) => [node.offsetHeight,
+      getComputedStyle(node, "::before").height,
+      getComputedStyle(node, "::before").maskImage.includes(`/workbench-icons/${id}.svg`)], icon),
+    [29, "14px", true]);
+  }
   assert(!(await board.locator("#board-timeline-list").isVisible()));
   await page.keyboard.press("Escape");
   assert(await outcome.evaluate((node) => node === document.activeElement));
   await page.setViewportSize({ width: 1440, height: 900 });
   await outcome.press("Enter");
   assert(await board.locator("#board-timeline-list").isVisible());
+  assert.equal(await outcome.getAttribute("aria-current"), "true");
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-result-details.png") });
   const followupAction = details.getByRole("button", { name: "Create follow-up", exact: true });
   await followupAction.press("Enter");
   const draft = board.getByRole("region", { name: "Propose task", exact: true });
@@ -9499,7 +13128,7 @@ test("Agent Board Activity retains a blocked result after the original brief exp
   const boardTitle = board.getByRole("heading", { name: "Agent Board", exact: true });
   assert((await boardTitle.boundingBox()).height < 30, "the phone title stays on one line");
   const controlBounds = await controls.boundingBox();
-  assert(controlBounds.width >= 44 && controlBounds.height >= 44);
+  assert.deepEqual([controlBounds.width, controlBounds.height], [36, 29]);
   await board.getByRole("button", { name: "Refresh board", exact: true }).click();
   assert.equal(await draft.getByLabel("Goal").inputValue(), "Restore access");
   await controls.press("Enter");
@@ -9562,6 +13191,12 @@ test("Workspace actions and sessions keep order and target the exact saved setup
   const isFocused = (node) => node === document.activeElement;
   await launch.press("Enter");
   await open.waitFor();
+  assert(await menu.getByRole("heading").evaluate((heading) => {
+    const header = heading.parentElement;
+    const hint = header.nextElementSibling;
+    return getComputedStyle(header).borderBottomWidth === "1px" &&
+      getComputedStyle(hint).borderBottomWidth === "0px";
+  }), "The shortcut hint belongs below the title divider.");
   assert(await open.evaluate(isFocused));
   assert.deepEqual((await menu.locator("#workspace-menu-content").getByRole("button").allTextContents()).slice(0, 3),
     ["Launch or stop sessions", "Project actions", "Workspace settings"]);
@@ -9703,7 +13338,7 @@ test("saved runners picker scrolls and launches the exact keyboard or pointer ch
   const commandPalette = page.getByRole("dialog", { name: "Command palette" });
   await commandPalette.getByRole("button", { name: "Run saved tests", exact: true }).click();
   assert.equal((await picker.boundingBox()).width, 380);
-  assert.equal((await first.boundingBox()).height, 36);
+  assert.equal((await first.boundingBox()).height, 29);
   await page.keyboard.press("Escape");
   await picker.waitFor({ state: "hidden" });
   await page.waitForFunction(() => document.activeElement?.id === "open-commands");
@@ -9730,7 +13365,7 @@ test("review launches an installer and workspace actions launch a saved runner a
   const savedRunner = menu.getByRole("button", { name: "Run saved tests", exact: true });
   await savedRunner.waitFor();
   assert.equal((await menu.boundingBox()).width, 380);
-  assert.equal((await savedRunner.boundingBox()).height, 36);
+  assert.equal((await savedRunner.boundingBox()).height, 29);
   await savedRunner.press("Enter");
   await page.getByText("Saved tests started.").waitFor();
   await page.getByRole("button", { name: "Runner", exact: true }).waitFor();
@@ -9786,11 +13421,26 @@ test("terminal launch, actions, and close use compact picker and confirmation ch
   assert.deepEqual(await cancel.evaluate((node) => {
     const style = getComputedStyle(node);
     return [style.outlineStyle, style.boxShadow, style.borderTopColor];
-  }), ["none", "none", "rgb(73, 89, 93)"]);
+  }), ["none", "rgb(73, 89, 93) 0px -2px 0px 0px inset", "rgb(129, 143, 152)"]);
 
-  await page.setViewportSize({ width: 320, height: 720 });
+  await page.setViewportSize({ width: 320, height: 640 });
   assert((await confirm.boundingBox()).width <= 296);
   assert((await cancel.boundingBox()).height >= 44);
+  const heading = confirm.getByRole("heading", { name: "Close terminal?" });
+  assert.deepEqual(await heading.evaluate((node) => {
+    const row = node.getBoundingClientRect();
+    const dialog = node.closest("dialog").getBoundingClientRect();
+    const style = getComputedStyle(node);
+    return [
+      row.left - dialog.left + parseFloat(style.paddingLeft),
+      row.height, style.alignItems, style.columnGap, getComputedStyle(node, "::before").height,
+    ];
+  }), [13, 38, "center", "7px", "14px"]);
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.screenshot({ path: join(capture, "browser-confirmation-header-compact.png") });
+  }
   await page.keyboard.press("Escape");
   assert(await tools.evaluate((node) => node === document.activeElement));
   assert(!calls.some(({ request }) => ["terminal.spawn", "terminal.close"].includes(request.action)));
@@ -9854,7 +13504,7 @@ test("Add agent follows the Agent header and launches only an Agent", async (t) 
   await page.setViewportSize({ width: 320, height: 720 });
   const bounds = await add.boundingBox();
   assert(bounds.width >= 44 && bounds.height >= 44);
-  assert((await add.getByText("Add agent", { exact: true }).boundingBox()).height <= 26);
+  assert.equal((await add.getByText("Add agent", { exact: true }).boundingBox()).height, 29);
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await add.press("Enter");
   assert.equal(await page.locator("#pane-id").textContent(), runner.id);
@@ -10315,7 +13965,7 @@ test("Templates adopts a lower revision after daemon reconnect while an older li
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   const templates = settings.getByRole("button", { name: "Templates", exact: true });
   await templates.click();
-  await settings.getByRole("heading", { name: old.name }).waitFor();
+  await settings.getByRole("button", { name: old.name, exact: true }).waitFor();
   let pending = false;
   await page.route("**/api/v2/actions/widget.template.list", async (route) => {
     const response = await route.fetch();
@@ -10330,12 +13980,12 @@ test("Templates adopts a lower revision after daemon reconnect while an older li
   state.library = { revision: 1, templates: [replacement] };
   await page.evaluate(() => refreshAll());
   await templates.click();
-  await settings.getByRole("heading", { name: replacement.name }).waitFor();
+  await settings.getByRole("button", { name: replacement.name, exact: true }).waitFor();
   const delayed = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
   release();
   await afterBrowserReply(page, await delayed);
-  assert.equal(await settings.getByRole("heading", { name: replacement.name }).count(), 1);
-  assert.equal(await settings.getByRole("heading", { name: old.name }).count(), 0);
+  assert.equal(await settings.getByRole("button", { name: replacement.name, exact: true }).count(), 1);
+  assert.equal(await settings.getByRole("button", { name: old.name, exact: true }).count(), 0);
 });
 
 for (const inFlight of [false, true]) {
@@ -10377,7 +14027,8 @@ for (const inFlight of [false, true]) {
     assert.equal(writes, inFlight ? 1 : 0);
     assert.equal(await draft.inputValue(), "Unsaved draft");
     await editor.getByRole("button", { name: "Back to Settings" }).click();
-    await settings.getByRole("heading", { name: "Current daemon template" }).waitFor();
+    await editor.getByRole("button", { name: "Discard draft", exact: true }).click();
+    await settings.getByRole("button", { name: "Current daemon template", exact: true }).waitFor();
   });
 }
 
@@ -10404,17 +14055,19 @@ for (const trigger of ["library refresh", "baseline adoption"]) {
     const settings = page.getByRole("dialog", { name: "Workspace settings" });
     const tab = settings.getByRole("button", { name: "Templates", exact: true });
     await tab.click();
-    const card = settings.locator("#template-settings-list article").filter({ hasText: second.name });
-    const remove = card.getByRole("button", { name: "Remove template" });
+    const choice = settings.getByRole("button", { name: second.name, exact: true });
+    await choice.click();
+    const remove = settings.getByRole("button", { name: "Remove template" });
     await remove.focus();
     if (trigger === "baseline adoption") {
       release();
       await settings.getByText("Loading workspace settings…").waitFor({ state: "hidden" });
     } else {
-      state.library = { revision: 3, templates: [first, second] };
+      state.library = { revision: 3, templates: [second, first] };
       await page.evaluate(() => refreshLibrary());
     }
     assert(await remove.evaluate((node) => node === document.activeElement));
+    assert.equal(await choice.getAttribute("aria-current"), "true");
     state.library = { revision: 4, templates: [first] };
     await page.evaluate(() => refreshLibrary());
     assert(await tab.evaluate((node) => node === document.activeElement));
@@ -10438,12 +14091,12 @@ test("template library reads and writes still accept replies without an epoch", 
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   await settings.getByRole("button", { name: "Templates", exact: true }).click();
-  await settings.getByRole("heading", { name: "Legacy template" }).waitFor();
+  await settings.getByRole("button", { name: "Legacy template", exact: true }).waitFor();
   await settings.getByRole("button", { name: "Edit template" }).click();
   const editor = page.getByRole("dialog", { name: "Edit template" });
   await editor.getByLabel("Widget name").fill("Updated legacy template");
   await editor.getByRole("button", { name: "Save template" }).click();
-  await settings.getByRole("heading", { name: "Updated legacy template" }).waitFor();
+  await settings.getByRole("button", { name: "Updated legacy template", exact: true }).waitFor();
 });
 
 test("workbench preserves exact signed and unsigned settings integers in unrelated and widget editor saves", async (t) => {
@@ -10480,6 +14133,7 @@ test("workbench preserves exact signed and unsigned settings integers in unrelat
       await route.fulfill({ contentType: "application/json", body: reply("18446744073709551615") });
     }, { times: 1 });
   });
+  await page.setViewportSize({ width: 960, height: 720 });
   const pinned = page.getByRole("region", { name: "Pinned widgets" });
   await pinned.getByText("Count: " + exactMax + "/" + exactMax).waitFor();
   assert.equal(await pinned.getByRole("progressbar", { name: "Count" }).evaluate((node) => node.value / node.max), 1);
@@ -10504,7 +14158,7 @@ test("workbench preserves exact signed and unsigned settings integers in unrelat
   assert.match(rawRules, new RegExp('"value":\\s*' + signedMin));
   await rules.fill(`[{${exactMax}: "unquoted key"}]`);
   await editor.getByRole("button", { name: "Save widget" }).click();
-  await editor.getByText("Rules must be a JSON array.").waitFor();
+  await editor.getByText("Rules must be a JSON array of objects.").waitFor();
   assert.equal(sentWidget, undefined);
   await rules.fill(rawRules);
   await editor.getByRole("button", { name: "Save widget" }).click();
@@ -10541,9 +14195,13 @@ for (const kind of ["new widget", "widget", "template"]) {
     const name = editor.getByLabel("Widget name");
     const save = editor.getByRole("button", { name: "Save " + noun });
     const writes = () => calls.filter(({ request }) => [firstAction, "widget.update"].includes(request.action)).map(({ request }) => request);
+    if (!template) {
+      assert.equal(await editor.getByRole("checkbox", { name: "Pin to workspace" }).isChecked(), !existing);
+    }
     await name.fill("Submitted name");
     await save.click();
     await poll(() => writes().length === 1);
+    if (!template) assert.equal(writes()[0].widget.pinned, !existing);
     await editor.getByRole("status").getByText("Saving " + noun + "…", { exact: true }).waitFor();
     assert(!await save.isEnabled());
     await name.fill("Later edit");
@@ -10558,6 +14216,304 @@ for (const kind of ["new widget", "widget", "template"]) {
       [[firstAction, revision, "Submitted name"], [template ? firstAction : "widget.update", revision + 1, "Later edit"]]);
   });
 }
+
+for (const kind of ["widget", "template"]) {
+  test(`new ${kind} prompts before leaving an unsaved draft`, async (t) => {
+    const { page, calls } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme: "dark" }));
+    const write = kind === "widget" ? "widget.create" : "widget.template.update";
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Workspace settings" });
+    await settings.getByRole("button", { name: kind === "widget" ? "Custom widgets" : "Templates", exact: true }).click();
+    const open = settings.getByRole("button", { name: "New " + kind, exact: true });
+    const editor = page.getByRole("dialog", { name: "New " + kind, exact: true });
+    const back = editor.getByRole("button", { name: "Back to Settings", exact: true });
+    const keep = editor.getByRole("button", { name: "Keep editing", exact: true });
+    const discard = editor.getByRole("button", { name: "Discard draft", exact: true });
+    const name = editor.getByLabel("Widget name");
+
+    await open.click();
+    for (const pageName of ["Elements", "Appearance", "Advanced", "Definition"]) {
+      await editor.getByRole("button", { name: pageName, exact: true }).click();
+    }
+    await back.click();
+    await settings.waitFor({ timeout: 3000 });
+
+    await open.click();
+    await name.fill("Build status");
+    await back.click();
+    await editor.getByRole("status").getByText("Discard unsaved changes?", { exact: true }).waitFor({ timeout: 3000 });
+    assert(await keep.evaluate((node) => node === document.activeElement));
+    assert(!await back.isVisible());
+    assert(!await editor.getByRole("button", { name: "Save " + kind, exact: true }).isVisible());
+    const boxes = await Promise.all([keep, discard].map((control) => control.boundingBox()));
+    assert.equal(boxes[0].y, boxes[1].y);
+    assert(Math.abs(boxes[0].width - boxes[1].width) < 1);
+    assert(boxes.every(({ height }) => height === 29));
+    const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+    if (capture) await page.screenshot({ path: join(capture, `browser-${kind}-discard-draft.png`) });
+    assert(await editor.locator("#widget-editor-content").evaluate((body) => body.inert));
+    assert(await editor.locator("#widget-editor-pages").evaluate((navigation) => navigation.inert));
+    await keep.press("Tab");
+    assert(await discard.evaluate((node) => node === document.activeElement));
+    await discard.press("Tab");
+    assert(await keep.evaluate((node) => node === document.activeElement));
+    await keep.press("Shift+Tab");
+    assert(await discard.evaluate((node) => node === document.activeElement));
+    await discard.press("Shift+Tab");
+    assert(await keep.evaluate((node) => node === document.activeElement));
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+    for (const control of [keep, discard]) {
+      assert(await control.evaluate((node) => {
+        const rect = node.getBoundingClientRect();
+        const face = getComputedStyle(node, "::after");
+        return rect.height >= 44 && parseFloat(face.height) + parseFloat(face.borderTopWidth) +
+          parseFloat(face.borderBottomWidth) === 29;
+      }));
+    }
+    await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+
+    await keep.press("Enter");
+    await back.waitFor();
+    assert(await back.evaluate((node) => node === document.activeElement));
+    assert.equal(await name.inputValue(), "Build status");
+    await name.press("Escape");
+    await keep.waitFor();
+    assert(await keep.evaluate((node) => node === document.activeElement));
+    await keep.press("Escape");
+    await back.waitFor();
+    assert(await name.evaluate((node) => node === document.activeElement));
+    assert.equal(await name.inputValue(), "Build status");
+
+    await editor.getByRole("button", { name: "Advanced", exact: true }).click();
+    const sources = editor.getByLabel("Sources (JSON)", { exact: true });
+    await sources.fill("{incomplete");
+    await sources.press("Escape");
+    await keep.waitFor();
+    await keep.click();
+    assert.equal(await sources.inputValue(), "{incomplete");
+    await back.click();
+    await discard.click();
+    await settings.waitFor({ timeout: 3000 });
+    assert(!calls.some(({ request }) => request.action === write));
+    await open.click();
+    assert.equal(await name.inputValue(), "");
+  });
+}
+
+for (const kind of ["widget", "template"]) {
+  test(`new ${kind} Save reveals required fields on other tabs`, async (t) => {
+    const { page, calls } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme: "dark" }));
+    const write = kind === "widget" ? "widget.create" : "widget.template.update";
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Workspace settings" });
+    await settings.getByRole("button", { name: kind === "widget" ? "Custom widgets" : "Templates", exact: true }).click();
+    await settings.getByRole("button", { name: "New " + kind, exact: true }).click();
+    const editor = page.getByRole("dialog", { name: "New " + kind, exact: true });
+    const name = editor.getByLabel("Widget name");
+    const id = editor.getByLabel("Widget ID");
+    const status = editor.locator("#widget-editor-status");
+    const save = editor.getByRole("button", { name: "Save " + kind, exact: true });
+    await editor.getByRole("button", { name: "Advanced", exact: true }).click();
+    const sources = editor.getByLabel("Sources (JSON)", { exact: true });
+    const source = '[{"id":"main","kind":"published","key":"ci.health"}]';
+    await sources.fill(source);
+    await editor.getByRole("button", { name: "Edit full definition", exact: true }).click();
+    const raw = editor.getByRole("textbox", { name: "Widget definition (JSON)", exact: true });
+    const unapplied = (await raw.inputValue()) + "\n";
+    await raw.fill(unapplied);
+    await save.press("Enter");
+    await status.getByText("Apply the definition to the draft or discard JSON edits first.", { exact: true }).waitFor({ timeout: 3000 });
+    assert(await raw.evaluate((node) => node === document.activeElement));
+    assert.equal(await raw.inputValue(), unapplied);
+    await editor.getByRole("button", { name: "Discard JSON edits", exact: true }).click();
+    await save.press("Enter");
+    await status.getByText(`Enter a name for the ${kind}.`, { exact: true }).waitFor({ timeout: 3000 });
+    assert(await name.evaluate((node) => node === document.activeElement));
+    assert.equal(await name.getAttribute("aria-invalid"), "true");
+    const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+    if (capture) await page.screenshot({ path: join(capture, `browser-${kind}-required-name.png`) });
+    await name.fill("Draft name");
+    assert.equal(await name.getAttribute("aria-invalid"), null);
+    assert.equal(await status.textContent(), "");
+    await editor.getByRole("button", { name: "Advanced", exact: true }).click();
+    assert.deepEqual(JSON.parse(await sources.inputValue()), JSON.parse(source));
+    for (const invalidId of ["", "   "]) {
+      await id.fill(invalidId);
+      await editor.getByRole("button", { name: "Appearance", exact: true }).click();
+      await save.press("Enter");
+      await status.getByText(`Enter an ID for the ${kind}.`, { exact: true }).waitFor({ timeout: 3000 });
+      assert(await id.evaluate((node) => node === document.activeElement));
+    }
+    assert(!calls.some(({ request }) => request.action === write));
+    await id.fill("draft-name");
+    await save.press("Enter");
+    await settings.getByText(kind === "widget" ? "Widget saved." : "Template saved.", { exact: true }).waitFor();
+  });
+}
+
+for (const kind of ["widget", "template"]) {
+  test(`new ${kind} ID conflict keeps the draft and reveals the ID field`, async (t) => {
+    const action = kind === "widget" ? "widget.create" : "widget.template.update";
+    const collision = { id: "shared-id", name: "Saved elsewhere", definition: { display: {} }, ...(kind === "widget" ? { pinned: false } : {}) };
+    const { page, state, calls } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme: "dark" }));
+    await page.route(`**/api/v2/actions/${action}`, async (route) => {
+      if (kind === "widget") {
+        state.settings = { revision: state.settings.revision + 1, document: { ...state.settings.document, widgets: [collision] } };
+        await route.fulfill({ json: { cursor: fixture.cursor, result: rpc("WorkbenchConflict", state.settings) } });
+      } else {
+        state.library = { revision: state.library.revision + 1, templates: [collision] };
+        await route.fulfill({ json: { cursor: fixture.cursor, result: rpc("WidgetLibraryConflict", state.library) } });
+      }
+    }, { times: 1 });
+    await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Workspace settings" });
+    await settings.getByRole("button", { name: kind === "widget" ? "Custom widgets" : "Templates", exact: true }).click();
+    await settings.getByRole("button", { name: "New " + kind, exact: true }).click();
+    const editor = page.getByRole("dialog", { name: "New " + kind, exact: true });
+    const name = editor.getByLabel("Widget name");
+    const id = editor.getByLabel("Widget ID");
+    await name.fill("My draft");
+    await editor.getByRole("button", { name: "Advanced", exact: true }).click();
+    await id.fill("shared-id");
+    await editor.getByRole("button", { name: "Definition", exact: true }).click();
+    await page.setViewportSize({ width: 320, height: 640 });
+    const save = editor.getByRole("button", { name: "Save " + kind, exact: true });
+    await save.press("Enter");
+    await editor.getByRole("button", { name: "Keep as new " + kind, exact: true }).press("Enter", { timeout: 3000 });
+    assert(await id.evaluate((node) => node === document.activeElement));
+    assert.equal(await id.getAttribute("aria-invalid"), "true");
+    assert.equal(await name.inputValue(), "My draft");
+    assert.equal(await id.inputValue(), "shared-id");
+    assert(!calls.some(({ request }) => request.action === action));
+    const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+    if (capture) await page.screenshot({ path: join(capture, `browser-${kind}-id-conflict.png`) });
+    await editor.getByRole("button", { name: "Definition", exact: true }).click();
+    await save.press("Enter");
+    assert(await id.evaluate((node) => node === document.activeElement));
+    assert(!calls.some(({ request }) => request.action === action));
+    await id.fill("my-new-id");
+    assert.equal(await id.getAttribute("aria-invalid"), null);
+    await save.press("Enter");
+    await settings.getByText(kind === "widget" ? "Widget saved." : "Template saved.", { exact: true }).waitFor();
+    const entries = kind === "widget" ? state.settings.document.widgets : state.library.templates;
+    assert.deepEqual(entries.map(({ id, name }) => [id, name]), [["shared-id", "Saved elsewhere"], ["my-new-id", "My draft"]]);
+  });
+}
+
+test("widget exit ignores quick fields derived from an earlier Advanced value", async (t) => {
+  const { page, state } = await start(t);
+  state.settings.document.widgets = [{
+    id: "checks", name: "Checks", pinned: false, definition: {
+      sources: [{ id: "main", kind: "command", command: { argv: ["cargo"] }, output: { kind: "exit_status" } }],
+    },
+  }];
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "Edit widget", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "Edit widget" });
+  const advanced = editor.getByRole("button", { name: "Advanced", exact: true });
+  const executable = editor.getByLabel("Executable", { exact: true });
+  const back = editor.getByRole("button", { name: "Back to Settings", exact: true });
+  assert.equal(await executable.inputValue(), "cargo");
+  await advanced.click();
+  const sources = editor.getByLabel("Sources (JSON)", { exact: true });
+  const originalSources = await sources.inputValue();
+  await sources.fill(originalSources.replace('"cargo"', '"make"'));
+  await editor.getByRole("button", { name: "Definition", exact: true }).click();
+  assert.equal(await executable.inputValue(), "make");
+  await advanced.click();
+  await sources.fill(originalSources);
+  await back.click();
+  await settings.waitFor({ timeout: 3000 });
+});
+
+for (const kind of ["widget", "template"]) {
+  test(`keeping a deleted ${kind} as new protects the only draft`, async (t) => {
+    const { page, state } = await start(t);
+    const old = { id: "health", name: "Health", definition: { display: { elements: [] } } };
+    const template = kind === "template";
+    const action = template ? "widget.template.update" : "widget.update";
+    if (template) state.library.templates = [old];
+    else state.settings.document.widgets = [{ ...old, pinned: false }];
+    await page.route(`**/api/v2/actions/${action}`, async (route) => {
+      if (template) {
+        state.library = { revision: state.library.revision + 1, templates: [] };
+        await route.fulfill({ json: { cursor: fixture.cursor, result: rpc("WidgetLibraryConflict", state.library) } });
+      } else {
+        state.settings = { revision: state.settings.revision + 1, document: { ...state.settings.document, widgets: [] } };
+        await route.fulfill({ json: { cursor: fixture.cursor, result: rpc("WorkbenchConflict", state.settings) } });
+      }
+    }, { times: 1 });
+    await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Workspace settings" });
+    await settings.getByRole("button", { name: template ? "Templates" : "Custom widgets", exact: true }).click();
+    await settings.getByRole("button", { name: "Edit " + kind, exact: true }).click();
+    const editor = page.locator("#widget-editor");
+    await editor.getByRole("button", { name: "Save " + kind, exact: true }).click();
+    await editor.getByRole("button", { name: "Keep as new " + kind, exact: true }).click();
+    assert.equal(await editor.getByLabel("Widget name").inputValue(), "Health");
+    await editor.getByRole("button", { name: "Back to Settings", exact: true }).click();
+    await editor.getByRole("button", { name: "Keep editing", exact: true }).waitFor({ timeout: 3000 });
+  });
+}
+
+test("widget exit protects a pending return to template inheritance", async (t) => {
+  const { page, state } = await start(t);
+  const template = { id: "checks-template", name: "Checks", definition: { display: { elements: [] } } };
+  state.library.templates = [template];
+  state.settings.document.templates = [template];
+  state.settings.document.widgets = [
+    { id: "inline", name: template.name, pinned: false, template: template.id, definition: template.definition },
+    { id: "inherited", name: template.name, pinned: false, template: template.id },
+  ];
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "Edit widget", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "Edit widget" });
+  const load = editor.getByRole("button", { name: "Load template", exact: true });
+  const back = editor.getByRole("button", { name: "Back to Settings", exact: true });
+  const keep = editor.getByRole("button", { name: "Keep editing", exact: true });
+  await load.click();
+  await back.click();
+  await keep.waitFor({ timeout: 3000 });
+  await editor.getByRole("button", { name: "Discard draft", exact: true }).click();
+  await settings.getByRole("group", { name: "Choose widget" }).getByRole("button", { name: "Checks", exact: true }).nth(1).click();
+  await settings.getByRole("button", { name: "Edit widget", exact: true }).click();
+  await load.click();
+  await back.click();
+  await settings.waitFor({ timeout: 3000 });
+});
+
+test("loading the current template during Save protects the newer inheritance choice", async (t) => {
+  const { page, state, calls } = await start(t);
+  const template = { id: "checks-template", name: "Checks", definition: { display: { elements: [] } } };
+  state.library.templates = [template];
+  state.settings.document.templates = [template];
+  state.settings.document.widgets = [
+    { id: "checks", name: template.name, pinned: false, template: template.id, definition: template.definition },
+  ];
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  state.beforeActionReply = ({ action }) => action === "widget.update" ? held : undefined;
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "Edit widget", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "Edit widget" });
+  await editor.getByRole("button", { name: "Save widget", exact: true }).click();
+  await poll(() => calls.some(({ request }) => request.action === "widget.update" && request.widget.definition));
+  await editor.getByRole("button", { name: "Load template", exact: true }).click();
+  release();
+  await editor.getByText("Widget saved. Your newer edits are still in this draft.", { exact: true }).waitFor({ timeout: 3000 });
+  await editor.getByRole("button", { name: "Back to Settings", exact: true }).click();
+  await editor.getByRole("button", { name: "Keep editing", exact: true }).waitFor({ timeout: 3000 });
+});
 
 test("widget conflict reloads the newest saved definition and focuses the name", async (t) => {
   const { page, state, calls } = await start(t);
@@ -10578,6 +14534,11 @@ test("widget conflict reloads the newest saved definition and focuses the name",
   await editor.getByRole("button", { name: "Save widget", exact: true }).click();
   const reload = editor.getByRole("button", { name: "Load current definition", exact: true });
   await reload.waitFor();
+  await page.setViewportSize({ width: 320, height: 640 });
+  const recovery = await reload.boundingBox();
+  const back = await editor.getByRole("button", { name: "Back to Settings", exact: true }).boundingBox();
+  const save = await editor.getByRole("button", { name: "Save widget", exact: true }).boundingBox();
+  assert(recovery.y + recovery.height < back.y && back.y === save.y);
   state.settings = snapshot(5, "Latest external edit");
   await page.evaluate((snapshot) => recordSettings(workspaceId, snapshot), state.settings);
   assert.equal(await name.inputValue(), "Local draft");
@@ -10592,6 +14553,7 @@ test("widget conflict reloads the newest saved definition and focuses the name",
 
 test("widget controls edit, duplicate, move, refresh and remove a widget at its reviewed revision", async (t) => {
   const { page, calls, state } = await start(t);
+  await page.emulateMedia({ colorScheme: "dark" });
   const definition = { sources: [], actions: [], rules: [], display: { elements: [] } };
   state.settings.document.widgets = [
     { id: "health", name: "Health", pinned: false, definition },
@@ -10609,6 +14571,35 @@ test("widget controls edit, duplicate, move, refresh and remove a widget at its 
   assert.deepEqual(await cards.getByRole("heading").allTextContents(), ["Quality"]);
   await chooser.getByRole("button", { name: "Health", exact: true }).click();
   const health = cards.filter({ has: page.getByRole("heading", { name: "Health", exact: true }) });
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 1200, height: 800 });
+  const management = health.getByRole("group", { name: "Manage widget" });
+  assert.deepEqual(await management.getByRole("button").allTextContents(), [
+    "Edit widget", "Duplicate", "Pin to bar", "Move earlier", "Move later", "Remove widget",
+  ]);
+  const positions = await management.getByRole("button").evaluateAll((buttons) =>
+    buttons.map((button) => {
+      const { x, y } = button.getBoundingClientRect();
+      return { x, y };
+    }));
+  for (let first = 0; first < positions.length; first += 3) {
+    const [left, middle, right] = positions.slice(first, first + 3);
+    assert(left.x < middle.x && middle.x < right.x);
+    assert.equal(left.y, middle.y);
+    assert.equal(middle.y, right.y);
+  }
+  assert(positions[0].y < positions[3].y);
+  for (const [label, icon] of [
+    ["Edit widget", "edit"], ["Duplicate", "copy"], ["Pin to bar", "pin"],
+    ["Refresh result", "refresh"], ["Save as template", "save"], ["Remove widget", "close"],
+  ]) {
+    const control = health.getByRole("button", { name: label, exact: true });
+    assert(await control.evaluate((node, id) =>
+      getComputedStyle(node, "::before").maskImage.includes(`/workbench-icons/${id}.svg`), icon),
+    `${label} should render the shared ${icon} icon`);
+    assert(await control.evaluate((node) => node.scrollWidth <= node.clientWidth + 1));
+  }
+  await page.setViewportSize(viewport);
   await health.getByRole("button", { name: "Edit widget" }).click();
   const editor = page.getByRole("dialog", { name: "Edit widget" });
   await editor.getByLabel("Widget name").fill("Build health");
@@ -10618,22 +14609,79 @@ test("widget controls edit, duplicate, move, refresh and remove a widget at its 
   await original.getByRole("button", { name: "Duplicate", exact: true }).click();
   await settings.getByText("Widget duplicated.").waitFor();
   const duplicate = cards.filter({ has: page.getByRole("heading", { name: "Build health copy", exact: true }) });
-  await duplicate.getByRole("button", { name: "Move earlier" }).click();
+  const earlier = duplicate.getByRole("button", { name: "Move earlier" });
+  const later = duplicate.getByRole("button", { name: "Move later" });
+  assert.equal(await earlier.getAttribute("data-icon"), "chevron-up");
+  assert.equal(await later.getAttribute("data-icon"), "chevron-down");
+  await earlier.click();
   await settings.getByText("Widget moved.").waitFor();
   assert.deepEqual(await chooser.getByRole("button").allTextContents(), ["Build health copy", "Build health", "Quality"]);
   const selectedCopy = chooser.getByRole("button", { name: "Build health copy", exact: true });
   assert.equal(await selectedCopy.getAttribute("aria-current"), "true");
   assert(await selectedCopy.evaluate((node) => node === document.activeElement));
+  assert(await earlier.isDisabled());
+  await later.click();
+  await settings.getByText("Widget moved.").waitFor();
+  assert.deepEqual(await chooser.getByRole("button").allTextContents(), ["Build health", "Build health copy", "Quality"]);
+  assert.equal(await selectedCopy.getAttribute("aria-current"), "true");
+  assert(await later.evaluate((node) => node === document.activeElement));
 
   const resultCalls = calls.filter(({ request }) => request.action === "widget.results").length;
-  await settings.getByRole("button", { name: "Refresh widget list" }).click();
+  const refreshList = settings.getByRole("button", { name: "Refresh widget list" });
+  await refreshList.press("Enter");
   await settings.getByText("Widget results loaded.").waitFor();
+  assert(await refreshList.evaluate((node) => node === document.activeElement));
   await duplicate.getByText("Healthy", { exact: false }).waitFor();
   assert(calls.filter(({ request }) => request.action === "widget.results").length > resultCalls);
   assert.deepEqual(calls.findLast(({ request }) => request.action === "widget.results").request,
     { action: "widget.results", workspace_id: fixture.workspace });
-  await duplicate.getByRole("button", { name: "Refresh result" }).click();
+  const refreshResult = duplicate.getByRole("button", { name: "Refresh result" });
+  await refreshResult.press("Enter");
   await duplicate.getByText("Checks just refreshed", { exact: false }).waitFor();
+  await settings.getByText("Widget result refreshed.", { exact: true }).waitFor();
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    const viewport = page.viewportSize();
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await settings.screenshot({ path: join(capture, "browser-footer-widget-refresh.png") });
+    if (viewport) await page.setViewportSize(viewport);
+  }
+  assert(await refreshResult.evaluate((node) => node === document.activeElement));
+  let finishRefresh;
+  let refreshStarted;
+  const delayed = new Promise((resolve) => { finishRefresh = resolve; });
+  const started = new Promise((resolve) => { refreshStarted = resolve; });
+  await page.route("**/api/v2/actions/widget.refresh", async (route) => {
+    refreshStarted();
+    await delayed;
+    const response = await route.fetch();
+    const snapshot = await response.json();
+    snapshot.result = rpc("WidgetResults", [{ id: route.request().postDataJSON().request.widget, result: {
+      label: "Background result retained", level: "ok", details: [],
+    } }]);
+    await route.fulfill({ response, json: snapshot });
+  }, { times: 1 });
+  await refreshResult.press("Enter");
+  await started;
+  const status = settings.locator("#settings-status");
+  const pendingRefresh = duplicate.getByText("Refreshing widget result…", { exact: true });
+  await pendingRefresh.waitFor();
+  assert(await refreshResult.evaluate((node) => node === document.activeElement));
+  try {
+    const quality = chooser.getByRole("button", { name: "Quality", exact: true });
+    await quality.click();
+    assert.equal(await status.textContent(), "");
+    await pendingRefresh.waitFor({ state: "hidden" });
+    finishRefresh();
+    await page.waitForFunction(() =>
+      !document.querySelector('#widget-settings-list [data-agent-action="widget.refresh"]').hasAttribute("aria-disabled"));
+    assert.equal(await status.textContent(), "");
+    assert(await quality.evaluate((node) => node === document.activeElement));
+    await selectedCopy.click();
+    await duplicate.getByText("OK · Background result retained", { exact: true }).waitFor();
+  } finally {
+    finishRefresh();
+  }
   await duplicate.getByRole("button", { name: "Remove widget" }).click();
   await settings.getByText("Widget removed.").waitFor();
   await duplicate.waitFor({ state: "hidden" });
@@ -10649,12 +14697,13 @@ test("widget controls edit, duplicate, move, refresh and remove a widget at its 
   assert.deepEqual(action("duplicate"), {
     action: "widget.duplicate", workspace_id: fixture.workspace, revision: 4, widget_id: "health", new_id,
   });
-  assert.deepEqual(action("move"), {
-    action: "widget.move", workspace_id: fixture.workspace, revision: 5, widget_id: new_id, position: 1,
-  });
+  assert.deepEqual(calls.filter(({ request }) => request.action === "widget.move").map(({ request }) => request), [
+    { action: "widget.move", workspace_id: fixture.workspace, revision: 5, widget_id: new_id, position: 1 },
+    { action: "widget.move", workspace_id: fixture.workspace, revision: 6, widget_id: new_id, position: 2 },
+  ]);
   assert.deepEqual(action("refresh"), { action: "widget.refresh", workspace_id: fixture.workspace, widget: new_id });
   assert.deepEqual(action("remove"), {
-    action: "widget.remove", workspace_id: fixture.workspace, revision: 6, widget_id: new_id,
+    action: "widget.remove", workspace_id: fixture.workspace, revision: 7, widget_id: new_id,
   });
 });
 
@@ -10663,18 +14712,26 @@ test("template controls decode a local file, commit the reviewed definition and 
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   await settings.getByRole("button", { name: "Templates", exact: true }).click();
-  await settings.getByLabel("Template TOML file").setInputFiles({
+  await settings.locator("#template-file").setInputFiles({
     name: "widget.toml", mimeType: "application/toml", buffer: Buffer.from("\ufeff" + templateToml),
   });
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await settings.screenshot({ path: join(capture, "browser-template-file.png") });
+  }
   await settings.getByRole("button", { name: "Review template file" }).click();
   const editor = page.getByRole("dialog", { name: "New template" });
+  await page.setViewportSize({ width: 320, height: 640 });
+  const save = editor.getByRole("button", { name: "Save template", exact: true });
+  assert.equal(await save.innerText(), "Save");
+  assert.equal(await save.getAttribute("title"), "Save template");
   assert.equal(await editor.getByLabel("Widget ID").inputValue(), "review-health");
   assert.equal(await editor.getByLabel("Widget name").inputValue(), "Imported health");
   assert(!calls.some(({ request }) => request.action === "widget.template.update"));
   await editor.getByLabel("Widget name").fill("Reviewed health");
   await editor.getByRole("button", { name: "Save template" }).click();
   await settings.getByText("Template saved.").waitFor();
-  await settings.getByRole("heading", { name: "Reviewed health" }).waitFor();
+  await settings.getByRole("button", { name: "Reviewed health", exact: true }).waitFor();
   const pending = page.waitForEvent("download");
   await settings.getByRole("button", { name: "Export template TOML" }).click();
   const download = await pending;

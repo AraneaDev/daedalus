@@ -41,6 +41,21 @@ impl DaedalusApp {
         self.request_redraw();
     }
 
+    pub(super) fn worktree_list_layout(
+        &self,
+        metrics: super::ViewportMetrics,
+    ) -> daedalus_ui::layout::overlays::WorktreeListLayout {
+        let worktree = &self.state.worktree_modal;
+        daedalus_ui::layout::overlays::WorktreeListLayout::for_view(
+            metrics.size.width as f32,
+            metrics.size.height as f32,
+            metrics.scale_factor,
+            worktree.worktrees.len(),
+            worktree.checkout_scroll,
+        )
+        .1
+    }
+
     fn discover_worktrees(&mut self) {
         if !self.state.worktree_discovery_supported
             || self.state.connection != ConnectionState::Connected
@@ -57,15 +72,20 @@ impl DaedalusApp {
             modal.discovery_pending = true;
             modal.discovery_error = None;
             modal.worktrees.clear();
-            modal.worktree_index = 0;
+            modal.reset_checkouts();
         }
     }
 
-    fn open_existing_worktree(&mut self) {
-        if self.state.connection != ConnectionState::Connected || !self.state.worktree_modal.open {
+    fn open_existing_worktree(&mut self, path: Option<std::path::PathBuf>) {
+        let modal = &self.state.worktree_modal;
+        if self.state.connection != ConnectionState::Connected || !modal.open {
             return;
         }
-        let Some(worktree) = self.state.worktree_modal.selected_worktree() else {
+        let worktree = match path {
+            Some(path) => modal.worktrees.iter().find(|tree| tree.path == path),
+            None => modal.selected_worktree(),
+        };
+        let Some(worktree) = worktree else {
             return;
         };
         if let Some(id) = self
@@ -150,12 +170,14 @@ impl DaedalusApp {
             return;
         };
         let Some(branch) = self.state.worktree_modal.branch_for_submit() else {
+            self.state.worktree_modal.intent_focused = false;
             self.request_redraw();
             return;
         };
         if self.send_command(UiCommand::CreateWorktreeWorkspace {
             repo_dir,
             branch,
+            intent: self.state.worktree_modal.intent,
             default_agent: self.config.default_agent,
         }) {
             self.state.worktree_modal.close();
@@ -514,9 +536,7 @@ impl DaedalusApp {
         }
         match result {
             Ok(Some(trace)) if trace.pane_id == pane => {
-                self.state
-                    .settings
-                    .open_runner_failure(review.workspace, trace);
+                self.state.open_runner_report(review.workspace, trace);
                 if review.origin == FailureReviewOrigin::WorkspaceRail {
                     self.state.settings.output_opener =
                         Some(daedalus_ui::state::OutputOpener::FailedRun {
@@ -707,16 +727,24 @@ impl DaedalusApp {
                 self.request_redraw();
             }
             UiAction::WorktreeCycle(direction) => {
-                self.state.worktree_modal.advance_worktree(direction);
+                let capacity = self
+                    .viewport_metrics()
+                    .map_or(1, |metrics| self.worktree_list_layout(metrics).capacity);
+                let modal = &mut self.state.worktree_modal;
+                modal.advance_worktree(direction);
+                modal.reveal_selected_checkout(capacity);
                 self.request_redraw();
             }
-            UiAction::WorktreeOpenExisting => self.open_existing_worktree(),
+            UiAction::WorktreeOpenExisting => self.open_existing_worktree(None),
+            UiAction::WorktreeOpenCheckout(path) => self.open_existing_worktree(Some(path)),
             UiAction::WorktreeRefresh => {
                 self.discover_worktrees();
                 self.request_redraw();
             }
             UiAction::WorktreeModalText(text) => {
-                self.state.worktree_modal.push_text(&text);
+                if !self.state.worktree_modal.intent_focused {
+                    self.state.worktree_modal.push_text(&text);
+                }
                 self.request_redraw();
             }
             UiAction::WorktreeModalSetText(text) => {
@@ -724,8 +752,30 @@ impl DaedalusApp {
                 self.request_redraw();
             }
             UiAction::WorktreeModalBackspace => {
-                self.state.worktree_modal.pop_char();
+                if !self.state.worktree_modal.intent_focused {
+                    self.state.worktree_modal.pop_char();
+                }
                 self.request_redraw();
+            }
+            UiAction::WorktreeSelectBranch(intent) => {
+                self.state.worktree_modal.intent = Some(intent);
+                self.state.worktree_modal.intent_focused = true;
+                self.request_redraw();
+            }
+            UiAction::WorktreeFocusBranch(focus_intent) => {
+                let modal = &mut self.state.worktree_modal;
+                modal.intent_focused = focus_intent.unwrap_or(!modal.intent_focused);
+                self.request_redraw();
+            }
+            UiAction::WorktreeMoveBranch(direction) => {
+                let modal = &mut self.state.worktree_modal;
+                if modal.intent_focused {
+                    modal.intent = Some(
+                        daedalus_ui::state::WorktreeModalState::BRANCH_INTENTS
+                            [usize::from(direction > 0)],
+                    );
+                    self.request_redraw();
+                }
             }
             UiAction::WorktreeModalConfirm => self.submit_worktree_modal(),
             UiAction::WorktreeModalCancel => {

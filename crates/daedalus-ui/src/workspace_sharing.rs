@@ -13,7 +13,17 @@ mod snapshot;
 
 impl DaedalusApp {
     pub(super) fn request_workbench(&mut self, id: WorkspaceId, request: ClientMessage) {
-        self.request_workbench_as(id, WorkbenchOperation::Read, request);
+        if matches!(request, ClientMessage::ListWidgetTemplates) {
+            let token = self.state.settings.start_template_read();
+            if !self.request_workbench_as(id, WorkbenchOperation::TemplateRead(token), request) {
+                self.state.settings.finish_template_read(
+                    token,
+                    Err("Reconnect to the daemon to load templates.".into()),
+                );
+            }
+        } else {
+            self.request_workbench_as(id, WorkbenchOperation::Read, request);
+        }
     }
 
     pub(super) fn request_workbench_as(
@@ -26,7 +36,7 @@ impl DaedalusApp {
             operation,
             WorkbenchOperation::WidgetAction { .. } | WorkbenchOperation::WidgetButton { .. }
         );
-        if widget_action && self.state.pending_widget_action.is_some() {
+        if widget_action && self.state.pending_widget_actions.contains_key(&id) {
             return false;
         }
         if let WorkbenchOperation::WidgetAction { navigation, .. }
@@ -43,19 +53,31 @@ impl DaedalusApp {
             WorkbenchOperation::ImportCreation { token, .. } => Some(token),
             _ => None,
         };
+        let report_refresh = match operation {
+            WorkbenchOperation::WidgetRefresh { token, .. } => Some(token),
+            _ => None,
+        };
         let template_import = operation.template_import_token();
         let widget_save = operation.widget_save_token();
-        let pending = widget_action.then(|| (id, operation.clone()));
+        let template_write = matches!(operation, WorkbenchOperation::TemplateWrite(_));
+        let pending = widget_action.then(|| operation.clone());
         let queued = self.send_command(UiCommand::Workbench {
             workspace_id: id,
             operation,
             request: Box::new(request),
         });
-        if queued && pending.is_some() {
-            self.state.pending_widget_action = pending;
+        if queued && let Some(pending) = pending {
+            self.state.pending_widget_actions.insert(id, pending);
             self.request_redraw();
         }
         if !queued && self.state.settings.widget_workspace == Some(id) {
+            if let Some(token) = report_refresh {
+                self.state.settings.custom.finish_report_refresh(
+                    token,
+                    Err("Reconnect to refresh the widget result.".into()),
+                );
+                return false;
+            }
             if let Some(token) = widget_test {
                 self.state.settings.custom.finish_widget_test(token);
             }
@@ -67,6 +89,9 @@ impl DaedalusApp {
             }
             if let Some(token) = template_import {
                 self.state.settings.custom.finish_template_import(token);
+            }
+            if template_write {
+                self.state.settings.interrupt_template_write();
             }
             self.state.settings.error =
                 Some("Reconnect to the daemon to configure widgets.".into());
@@ -140,13 +165,8 @@ impl DaedalusApp {
         operation: WorkbenchOperation,
         response: Result<ResponsePayload, String>,
     ) {
-        if self
-            .state
-            .pending_widget_action
-            .as_ref()
-            .is_some_and(|(workspace, pending)| *workspace == id && *pending == operation)
-        {
-            self.state.pending_widget_action = None;
+        if self.state.pending_widget_actions.get(&id) == Some(&operation) {
+            self.state.pending_widget_actions.remove(&id);
             self.request_redraw();
         }
         if let WorkbenchOperation::StatusEdit(token) = operation {
@@ -160,6 +180,10 @@ impl DaedalusApp {
             return;
         }
         let settings = self.state.settings.open && self.state.settings.widget_workspace == Some(id);
+        if let WorkbenchOperation::WidgetRefresh { revision, token } = operation {
+            self.widget_report_refresh_response(id, revision, token, settings, response);
+            return;
+        }
         if let Some(token) = operation.template_import_token()
             && (!settings || !self.state.settings.custom.matches_template_import(token))
         {
@@ -190,11 +214,6 @@ impl DaedalusApp {
             }
             WorkbenchOperation::WidgetPreview(token) => {
                 settings && self.state.settings.custom.finish_widget_test(token)
-            }
-            WorkbenchOperation::WidgetRefresh(revision) => {
-                self.state.active_workspace_id == Some(id)
-                    && !self.workbench_snapshot_is_stale(id, revision, false)
-                    && (!settings || !self.workbench_snapshot_is_stale(id, revision, true))
             }
             WorkbenchOperation::ImportPreview(token) => {
                 settings && self.state.settings.custom.finish_import_review(token)
@@ -237,6 +256,18 @@ impl DaedalusApp {
         };
         if let Some(token) = operation.widget_save_token() {
             self.widget_save_response(id, settings, token, response);
+        } else if let WorkbenchOperation::TemplateRead(token) = operation {
+            if settings {
+                let result = response.and_then(|payload| match payload {
+                    ResponsePayload::WidgetLibrary(library) => Ok(library),
+                    _ => Err("Unexpected reply while loading templates.".into()),
+                });
+                self.state.settings.finish_template_read(token, result);
+            }
+        } else if let WorkbenchOperation::TemplateWrite(token) = operation {
+            if settings {
+                self.state.settings.finish_template_write(token, response);
+            }
         } else if let Some(token) = operation.template_import_token() {
             self.widget_template_import_response(id, operation, token, response);
         } else if let WorkbenchOperation::Layout(token) = operation {
@@ -274,6 +305,54 @@ impl DaedalusApp {
             self.state.settings.reconcile_controls(&previous);
         }
         self.request_redraw();
+    }
+
+    fn widget_report_refresh_response(
+        &mut self,
+        id: WorkspaceId,
+        revision: u64,
+        token: uuid::Uuid,
+        settings: bool,
+        response: Result<ResponsePayload, String>,
+    ) {
+        let current = settings
+            && self.state.active_workspace_id == Some(id)
+            && self.state.settings.is_custom_page()
+            && self.state.settings.custom.matches_report_refresh(token);
+        let fresh = self.state.active_workspace_id == Some(id)
+            && !self.workbench_snapshot_is_stale(id, revision, false)
+            && (!settings || !self.workbench_snapshot_is_stale(id, revision, true));
+        let outcome = match response {
+            Ok(ResponsePayload::WidgetResults(results)) if fresh => {
+                let selected = current
+                    .then(|| self.state.settings.custom.selected())
+                    .flatten()
+                    .and_then(|widget| results.iter().find(|snapshot| snapshot.id == widget.id))
+                    .map(|snapshot| snapshot.result.clone());
+                self.state.widget_results = results;
+                if let Some(result) = selected {
+                    let settings = &mut self.state.settings;
+                    let previous = settings.control_order().collect::<Vec<_>>();
+                    settings.accept_widget_report_refresh(result);
+                    settings.reconcile_controls(&previous);
+                    Ok(())
+                } else {
+                    Err("The widget returned no result. Refresh again to retry.".into())
+                }
+            }
+            _ if !fresh => Err("Widget settings changed. Refresh again.".into()),
+            Err(error) => Err(error),
+            Ok(_) => Err("Unexpected widget refresh response.".into()),
+        };
+        if current {
+            self.state
+                .settings
+                .custom
+                .finish_report_refresh(token, outcome);
+        }
+        if current || fresh {
+            self.request_redraw();
+        }
     }
 
     fn finish_workbench_operation(&mut self, operation: WorkbenchOperation) {
@@ -448,7 +527,7 @@ impl DaedalusApp {
             self.open_widget_details(index);
             return;
         };
-        if self.state.pending_widget_action.is_some() {
+        if self.state.widget_actions_pending() {
             return;
         }
         let (cols, rows) = self.launch_pane_size();
@@ -482,6 +561,23 @@ impl DaedalusApp {
         }
         self.state.settings.open_custom_page();
         self.state.settings.focus = daedalus_ui::settings::Control::CustomNew;
+        if let Some((workspace, state)) = &self.state.workbench
+            && self.state.active_workspace_id == Some(*workspace)
+            && (index.is_none()
+                || index.is_some_and(|index| {
+                    state
+                        .document
+                        .widgets
+                        .get(index)
+                        .is_some_and(|widget| widget.pinned)
+                }))
+        {
+            self.state.settings.output_opener =
+                Some(daedalus_ui::state::OutputOpener::WidgetDetails {
+                    workspace: *workspace,
+                    widget: index.map(|index| state.document.widgets[index].id.clone()),
+                });
+        }
         if let Some(index) = index {
             self.show_widget_details(index);
         }
@@ -489,8 +585,7 @@ impl DaedalusApp {
     }
 
     pub(super) fn show_widget_details(&mut self, index: usize) {
-        if self.state.settings.custom.open_details(index) {
-            self.state.settings.focus = daedalus_ui::settings::Control::CustomRefresh;
+        if self.state.settings.open_widget_report(index) {
             self.state.settings.custom.preview =
                 self.state.settings.custom.selected().and_then(|widget| {
                     self.state

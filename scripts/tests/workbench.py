@@ -98,17 +98,22 @@ class Accessibility:
         match = re.search(r'string "([^"]*)"', reply)
         return match[1] if match else ""
 
-    def find_all(self, root, label, *, prefix=False):
+    def find_all(self, root, label, *, prefix=False, description=None):
         nodes = deque(self.children(root))
         while nodes:
             node = nodes.popleft()
             name = self.property(node, "Name")
-            if name.startswith(label) if prefix else name == label:
+            matches = name.startswith(label) if prefix else name == label
+            if matches and (
+                description is None or self.property(node, "Description") == description
+            ):
                 yield node
             nodes.extend(self.children(node))
 
-    def find(self, root, label, *, prefix=False):
-        return next(self.find_all(root, label, prefix=prefix), None)
+    def find(self, root, label, *, prefix=False, description=None):
+        return next(
+            self.find_all(root, label, prefix=prefix, description=description), None
+        )
 
     def window(self):
         for app in self.children(self.ROOT):
@@ -117,10 +122,16 @@ class Accessibility:
                 return window
         return None
 
-    def focused(self, node):
+    def has_state(self, node, state):
         reply = self.call(node, "org.a11y.atspi.Accessible.GetState")
         words = re.findall(r"uint32 (\d+)", reply)
-        return bool(words and int(words[0]) & (1 << 12))  # ATSPI_STATE_FOCUSED
+        return bool(words and int(words[0]) & (1 << state))
+
+    def focused(self, node):
+        return self.has_state(node, 12)  # ATSPI_STATE_FOCUSED
+
+    def checked(self, node):
+        return self.has_state(node, 4)  # ATSPI_STATE_CHECKED
 
     def center(self, node, *, button):
         if button:
@@ -180,8 +191,8 @@ class Workbench:
             xtest.fake_input(self.screen, event, 1)
         self.screen.sync()
 
-    def find(self, label, *, prefix=False):
-        return self.a11y.find(self.tree, label, prefix=prefix)
+    def find(self, label, *, prefix=False, description=None):
+        return self.a11y.find(self.tree, label, prefix=prefix, description=description)
 
     def wait_control(self, label, *, prefix=False):
         return until(label, lambda: self.find(label, prefix=prefix))
@@ -189,26 +200,36 @@ class Workbench:
     def wait_absent(self, label, *, prefix=False):
         until(f"{label} to close", lambda: not self.find(label, prefix=prefix))
 
-    def wait_focus(self, label):
+    def wait_focus(self, label, *, description=None):
         def focused():
-            node = self.find(label)
+            node = self.find(label, description=description)
             return node if node and self.a11y.focused(node) else None
 
         return until(f"keyboard focus on {label}", focused)
 
-    def control_center(self, label, *, prefix=False, button=True, index=0):
-        nodes = self.a11y.find_all(self.tree, label, prefix=prefix)
+    def control_center(
+        self, label, *, prefix=False, button=True, index=0, description=None
+    ):
+        nodes = self.a11y.find_all(
+            self.tree, label, prefix=prefix, description=description
+        )
         centers = (self.a11y.center(node, button=button) for node in nodes)
         for match, center in enumerate(value for value in centers if value):
             if match == index:
                 return center
         return None
 
-    def click_control(self, label, *, prefix=False, button=True, index=0):
+    def click_control(
+        self, label, *, prefix=False, button=True, index=0, description=None
+    ):
         center = until(
             f"enabled, visible {label}",
             lambda: self.control_center(
-                label, prefix=prefix, button=button, index=index
+                label,
+                prefix=prefix,
+                button=button,
+                index=index,
+                description=description,
             ),
         )
         self.click(*center)
@@ -294,18 +315,63 @@ esac
     return project, env
 
 
+def capture_window(ui, directory, name):
+    time.sleep(0.15)
+    subprocess.run(
+        ["import", "-window", hex(ui.window.id), Path(directory) / name],
+        check=True,
+        timeout=5,
+    )
+
+
+def capture_setup_review(ui, directory):
+    original = ui.window.get_geometry()
+    ui.window.configure(x=0, y=0, width=320, height=420)
+    ui.screen.sync()
+
+    labels = ("Back", "Cancel", "Check executables", "Open workspace")
+
+    def compact_footer():
+        centers = [ui.control_center(label) for label in labels]
+        if all(centers):
+            back, cancel, check, launch = centers
+            if (
+                back[0] == check[0] < cancel[0] == launch[0]
+                and back[1] == cancel[1] < check[1] == launch[1] < 420
+            ):
+                return centers
+        return None
+
+    try:
+        footer = until("compact Setup Review footer", compact_footer)
+        command = ui.control_center("Coding agent command", button=False)
+        assert command is not None, "the compact draft starts at the coding agent"
+        capture_window(ui, directory, "desktop-setup-review.png")
+        xtest.fake_input(ui.screen, X.MotionNotify, x=160, y=180)
+        for event in (X.ButtonPress, X.ButtonRelease):
+            xtest.fake_input(ui.screen, event, 5)
+        ui.screen.sync()
+        until(
+            "scroll Setup Review draft",
+            lambda: ui.control_center("Coding agent command", button=False) != command,
+        )
+        assert compact_footer() == footer, "scrolling the draft moved its footer"
+        capture_window(ui, directory, "desktop-setup-review-scrolled.png")
+    finally:
+        ui.window.configure(
+            x=original.x, y=original.y, width=original.width, height=original.height
+        )
+        ui.screen.sync()
+
+
 def exercise(binaries, scratch, screen):
     project, env = fixture(scratch)
     screenshots = os.environ.get("DAEDALUS_WIDGET_SCREENSHOTS")
+    desktop_captures = os.environ.get("DAEDALUS_DESKTOP_CAPTURE_DIR")
 
     def capture(ui, name):
         if screenshots:
-            time.sleep(0.15)
-            subprocess.run(
-                ["import", "-window", hex(ui.window.id), Path(screenshots) / name],
-                check=True,
-                timeout=5,
-            )
+            capture_window(ui, screenshots, name)
 
     def cli(*args):
         return subprocess.run(
@@ -341,6 +407,18 @@ def exercise(binaries, scratch, screen):
             ui.wait_control(project_name_field)
             ui.key("Return")
             ui.wait_control("Review setup")
+            launch = ui.wait_control("Start coding agent")
+            assert ui.a11y.checked(launch)
+            ui.click_control("Start coding agent")
+            until("launch checkbox cleared", lambda: not ui.a11y.checked(launch))
+            ui.wait_focus("Start coding agent")
+            ui.key("space")
+            until(
+                "launch checkbox restored from the keyboard",
+                lambda: ui.a11y.checked(launch),
+            )
+            if desktop_captures:
+                capture_setup_review(ui, desktop_captures)
             ui.click_control("Install here")
             until(
                 "tool installation", lambda: os.access(scratch / "bin/codex", os.X_OK)
@@ -417,12 +495,22 @@ def exercise(binaries, scratch, screen):
             ui.shortcut("s")
             ui.click_control("Custom widgets")
             ui.click_control("+ New widget")
-            ui.click_control("Template · Blank ↻")
-            ui.wait_control("Template · Git Worktree ↻")
+            ui.click_control("Template")
+            ui.click_control("Git Worktree")
+            ui.click_control("Load template")
+
+            def template_loaded():
+                # Loading the template replaces the accessible editor controls.
+                name = ui.find("Widget name")
+                return name and 'string "Git Worktree"' in ui.a11y.call(
+                    name, "org.a11y.atspi.Text.GetText", "int32:0", "int32:-1"
+                )
+
+            until("Git Worktree template loads into the editor", template_loaded)
             capture(ui, "widget-editor.png")
             ui.click_control("Appearance")
             ui.click_control("Spacious")
-            ui.click_control("Flat surface")
+            ui.click_control("Flat")
             ui.click_control("Save widget")
             until(
                 "custom widget stored on the daemon",
@@ -430,6 +518,8 @@ def exercise(binaries, scratch, screen):
                     "Git Worktree" in cli("widget", "list", "--dir", project).stdout
                 ),
             )
+            # The daemon writes before the editor receives its save acknowledgement.
+            ui.wait_control("Close")
             if screenshots:
                 export = cli(
                     "workspace",
@@ -445,6 +535,7 @@ def exercise(binaries, scratch, screen):
                 ui.wait_control("Apply workspace")
                 capture(ui, "workspace-import.png")
             ui.key("Escape")
+            ui.wait_control("Run tests")
             created = cli("widget", "list", "--dir", project, "--json")
             assert created.returncode == 0, created.stderr
             git_widget = next(
@@ -547,7 +638,30 @@ def exercise(binaries, scratch, screen):
             ui = Workbench(screen, client)
             ui.wait_control(project_name_field)
             ui.click_control("orbit, ", prefix=True)
-            until("agent relaunched", lambda: (project / "agent-started").exists())
+            try:
+                until("agent relaunched", lambda: (project / "agent-started").exists())
+            except AssertionError as error:
+                try:
+                    if desktop_captures:
+                        capture_window(
+                            ui, desktop_captures, "desktop-reopen-timeout.png"
+                        )
+                    labels = [
+                        ui.a11y.property(node, "Name")
+                        for node in ui.a11y.children(ui.tree)
+                    ]
+                    error.add_note(f"Workbench status and controls: {labels}")
+                    listing = cli("workspace", "list", "--json")
+                    error.add_note(f"Workspaces: {listing.stdout or listing.stderr}")
+                    recents = cli("workspace", "recent", "--json")
+                    error.add_note(
+                        f"Recent projects: {recents.stdout or recents.stderr}"
+                    )
+                except (OSError, subprocess.SubprocessError) as diagnostics:
+                    error.add_note(
+                        f"Could not collect reconnect diagnostics: {diagnostics}"
+                    )
+                raise
             assert not (project / "server-started").exists()
             ui.wait_absent(project_name_field)
             ui.wait_control("Workspace orbit")
@@ -561,7 +675,7 @@ def exercise(binaries, scratch, screen):
             ui.key("Escape")
             ui.wait_absent("Launch or stop sessions")
             exercise_workspace_status(ui, cli)
-            exercise_agent_board(ui, cli)
+            exercise_agent_board(ui, cli, desktop_captures)
             exercise_runner_failure(ui, project)
             ui.close(client)
 
@@ -587,9 +701,18 @@ def exercise(binaries, scratch, screen):
 
 def exercise_keyboard(ui):
     terminal = "Coding agent, Agent pane in orbit"
-    ui.wait_focus(terminal)
+    terminal_node = ui.wait_focus(terminal)
     ui.type_text("paritymarker")
     ui.key("Return")
+    until(
+        "terminal output exposed as accessible text",
+        lambda: (
+            "paritymarker"
+            in ui.a11y.call(
+                terminal_node, "org.a11y.atspi.Text.GetText", "int32:0", "int32:-1"
+            )
+        ),
+    )
 
     ui.key("Control_L", "k")
     ui.wait_control("Command palette")
@@ -651,13 +774,32 @@ def exercise_workspace_status(ui, cli):
     ui.click_control("Refresh diagnostics")
     ui.wait_control("Workbench revision · ", prefix=True)
     ui.wait_control("Agent board · 0 participants, 0 proposals, 0 tasks")
-    ui.click_control("Next page")
-    ui.wait_control("Daemon session")
-    ui.wait_control("Session origin · Daemon RPC")
-    session = ui.wait_control("Session ID · ", prefix=True)
+    status_center = until(
+        "Workspace status at the top of Diagnostics",
+        lambda: ui.control_center("Workspace status"),
+    )
+
+    def reveal_session(label, *, prefix=False):
+        def visible():
+            node = ui.find(label, prefix=prefix)
+            if node is None:
+                ui.key("Down")
+            return node
+
+        return until(f"scroll to {label}", visible)
+
+    reveal_session("Daemon session")
+    reveal_session("Session origin · Daemon RPC")
+    session = reveal_session("Session ID · ", prefix=True)
     identity = ui.a11y.property(session, "Name")
     assert re.fullmatch(r"Session ID · [0-9a-f-]{36}", identity), identity
-    ui.click_control("Workspace status")
+    ui.key("Home")
+    # XSync confirms key delivery. Wait for the accessibility bounds to catch up.
+    until(
+        "Workspace status returned to the top of Diagnostics",
+        lambda: ui.control_center("Workspace status") == status_center,
+    )
+    ui.click(*status_center)
     ui.wait_focus("Source")
     ui.click_control("Back")
     ui.wait_focus("Workspace status")
@@ -731,7 +873,7 @@ def exercise_workspace_status(ui, cli):
     until("daemon agent status in the terminal accessibility tree", agent_thinking)
 
 
-def exercise_agent_board(ui, cli):
+def exercise_agent_board(ui, cli, desktop_captures):
     listing = cli("workspace", "list", "--json")
     assert listing.returncode == 0, listing.stderr
     workspace = json.loads(listing.stdout)[0]["id"]
@@ -759,10 +901,9 @@ def exercise_agent_board(ui, cli):
     ui.key("Tab")
     ui.wait_focus("New goal")
     ui.key("Tab")
-    ui.wait_focus("Tasks")
-    ui.key("Tab")
-    ui.wait_focus("Participants")
+    ui.wait_focus("Go to Participants")
     ui.key("Return")
+    ui.wait_focus("Participants")
 
     def edit(label, value):
         ui.click_control(label, button=False)
@@ -771,7 +912,9 @@ def exercise_agent_board(ui, cli):
 
     for name in ("lead", "worker"):
         ui.click_control("Register participant")
-        edit("Participant name", name)
+        edit("Participant name", "x" + name)
+        ui.key("Home")
+        ui.key("Delete")
         ui.click_control("Register participant")
         until(
             f"registered participant {name}",
@@ -843,18 +986,18 @@ def exercise_agent_board(ui, cli):
     assert first["done_when"] == "checks pass"
     assert first["artifacts"] == ["report", "notes"]
     ui.wait_control("Needs you")
-    attention = f"Review task · {second['goal']} · Awaiting approval"
-    ui.click_control(attention)
+    review_description = f"{second['goal']}. To {second['to']} · Awaiting approval"
+    ui.click_control("Review task", description=review_description)
     ui.wait_control("Back")
     ui.key("Escape")
     ui.wait_absent("Back")
-    ui.wait_focus(attention)
+    ui.wait_focus("Review task", description=review_description)
     ui.wait_control("Back to terminals")
     for task in (second, first):
         ui.click_control(task["goal"])
         ui.wait_control("Done when · checks pass")
         ui.wait_control("Artifacts · report, notes")
-        ui.click_control("Approve")
+        ui.click_control("Approve task")
         until(
             "approval adds the reviewed task to the queue",
             lambda task=task: any(
@@ -912,31 +1055,19 @@ def exercise_agent_board(ui, cli):
     ui.click_control("Activity")
     ui.wait_control("checks blocked")
     ui.click_control(f"Blocked · {worker['name']}")
+    ui.wait_control("Back to Activity")
+    if desktop_captures:
+        capture_window(ui, desktop_captures, "desktop-agent-board-result-details.png")
     ui.click_control("Create follow-up")
     ui.wait_control("Goal")
     ui.wait_control("Done when")
     original_height = ui.window.get_geometry().height
     ui.window.configure(height=300)
     ui.screen.sync()
-    ui.wait_control("Next")
 
     until("the pinned proposal action", lambda: ui.control_center("Propose task"))
     artifacts_label = "Artifact references, one per line"
-
-    def follow_up_page():
-        # The final page replaces Next with the Artifacts field.
-        if ui.control_center(artifacts_label, button=False):
-            return ("artifacts", None)
-        center = ui.control_center("Next")
-        return ("next", center) if center else None
-
-    for _ in range(12):
-        kind, center = until(
-            "artifact references or the next draft page", follow_up_page
-        )
-        if kind == "artifacts":
-            break
-        ui.click(*center)
+    ui.key("End")
     until(
         "visible artifact references",
         lambda: ui.control_center(artifacts_label, button=False),
@@ -952,12 +1083,19 @@ def exercise_agent_board(ui, cli):
 
     rejected = dispatch("Propose task", "review rejected work")
     ui.click_control(rejected["goal"])
-    ui.click_control("Reject")
+    ui.click_control("Reject task")
     until("proposal removed after rejection", lambda: not agent("board")["proposals"])
     ui.click_control("Activity")
     ui.wait_control("Proposal rejected", prefix=True)
     ui.click_control("Participants")
     ui.click_control("Direct dispatch")
+    ui.wait_control("Save approval mode")
+    ui.wait_control("Unsaved: Direct dispatch")
+    assert agent("board")["mode"] == "require_approval"
+    if desktop_captures:
+        capture_window(ui, desktop_captures, "desktop-agent-board-policy-draft.png")
+    ui.click_control("Save approval mode")
+    ui.wait_absent("Unsaved: Direct dispatch")
     until("direct dispatch mode", lambda: agent("board")["mode"] == "auto_start")
     ui.click_control("Tasks")
     cancelled = dispatch("Dispatch task", "review cancelled work")
@@ -983,6 +1121,7 @@ def exercise_agent_board(ui, cli):
     ui.wait_control("check the release notes")
     ui.click_control("Participants")
     ui.click_control("Refresh participants")
+    ui.wait_control("Participants refreshed.")
     ui.click_control("Leave participant", index=participants.index(worker))
     until(
         "participant left the board", lambda: len(agent("board")["participants"]) == 1
@@ -997,6 +1136,7 @@ def exercise_agent_board(ui, cli):
     ui.click_control("Tasks")
     ui.click_control("New goal")
     edit("Goal", "review the workspace rollout")
+    ui.click_control("Lead")
     ui.click_control(f"Lead · {lead}")
     ui.click_control("Add existing terminal")
     edit("Participant name", "reviewer")
@@ -1010,7 +1150,7 @@ def exercise_agent_board(ui, cli):
     )
     ui.click_control("Teammate · reviewer")
     # The draft may have opened before the plan roster reflected the earlier Leave.
-    offline_teammate = f"Remove offline teammate {worker['name']}"
+    offline_teammate = f"Teammate · {worker['name']} · offline"
     if ui.find(offline_teammate):
         ui.click_control(offline_teammate)
     ui.click_control("Create goal")
@@ -1046,7 +1186,8 @@ def exercise_agent_board(ui, cli):
         )
         agent("plan", "propose", goal["id"], "0", lead, "--file", proposal)
     ui.click_control(
-        "Review revision 1 · review the workspace rollout · Awaiting approval"
+        "Review revision",
+        description="review the workspace rollout. Revision 1 awaits approval.",
     )
     ui.click_control("Approve revision 1")
     approval = until(

@@ -5,6 +5,7 @@ use super::{
 use accesskit::{Action, Node, NodeId, Role};
 use daedalus_proto::{AgentState, PaneRole, PaneStatus};
 use daedalus_ui::layout::{WorkspaceControl, WorkspaceLayout};
+use daedalus_ui::selection::extract_viewport_text;
 use daedalus_ui::state::{AppState, ConnectionState, WorkspaceView};
 
 pub(super) fn append_active_workspace(
@@ -145,15 +146,25 @@ pub(super) fn append_active_workspace(
             description.push_str(". ");
             description.push_str(&agent_state_description(agent));
         }
-        if let Some(pane_layout) = layout.and_then(|layout| layout.pane(state.focused_role)) {
+        let pane_layout = layout.and_then(|layout| layout.pane(state.focused_role));
+        if let Some(pane_layout) = pane_layout {
             terminal.set_bounds(bounds(pane_layout.viewport));
-            if pane_layout.terminal_footer.is_some()
-                && let Some((cols, rows)) = pane.grid_dimensions()
-            {
-                description.push_str(&format!(". {cols} columns by {rows} rows"));
+            if pane_layout.terminal_footer.is_some() && pane.grid_dimensions().is_some() {
+                description.push_str(&format!(
+                    ". {} columns by {} rows",
+                    pane_layout.cols, pane_layout.rows
+                ));
             }
         }
         terminal.set_description(description);
+        let (cols, rows) = match pane_layout {
+            Some(pane) => (pane.cols, pane.rows),
+            None if layout.is_none() => (pane.summary.cols, pane.summary.rows),
+            None => (0, 0),
+        };
+        let shown = pane.displayed_rows();
+        let text = extract_viewport_text(&shown[..shown.len().min(usize::from(rows))], cols);
+        controls.append_terminal_text(id, &mut terminal, &text, nodes);
         workspace.push_child(id);
         nodes.push((id, terminal));
         focus = id;

@@ -1,10 +1,10 @@
 use super::{Control, SettingsDialog};
+use crate::layout::footer::widget_progress_reading;
 use crate::settings::OutputRow;
 use Control::*;
 use daedalus_proto::workbench::{WidgetDefinition, WidgetElement, WidgetResult};
 use daedalus_proto::{ClientMessage, StatusLevel, WorkspaceId};
-
-const ACTION_PAGE_SIZE: usize = 8;
+use std::borrow::Cow;
 
 impl SettingsDialog {
     pub(super) fn detail_rows(&self, pages: Vec<Control>) -> Vec<Vec<Control>> {
@@ -21,35 +21,28 @@ impl SettingsDialog {
         } else {
             1
         };
-        if let Some(page) = actions
-            .chunks(ACTION_PAGE_SIZE)
-            .nth(self.custom.detail_action_page)
-        {
-            rows.extend(
-                page.chunks(columns)
-                    .map(|row| row.iter().copied().map(CustomViewAction).collect()),
-            );
+        rows.extend(
+            actions
+                .chunks(columns)
+                .map(|row| row.iter().copied().map(CustomViewAction).collect()),
+        );
+        if self.is_widget_report() {
+            rows.push(vec![CustomEdit]);
+            rows.push(vec![CustomRefresh, CustomBack, Cancel]);
+        } else {
+            rows.push(vec![CustomRefresh, CustomEdit]);
+            if self.inline_widget_output().is_some() {
+                self.append_detail_rows(&mut rows);
+            }
+            rows.push(vec![CustomBack, Cancel]);
         }
-        if actions.len() > ACTION_PAGE_SIZE {
-            rows.push(vec![CustomActionPrev, CustomActionNext]);
-        }
-        rows.push(vec![CustomRefresh, CustomEdit]);
-        if self.inline_widget_output().is_some() {
-            self.append_detail_rows(&mut rows);
-        }
-        rows.push(vec![CustomBack, Cancel]);
         rows
     }
 
     pub(super) fn detail_label(&self, control: Control) -> Option<String> {
         Some(match control {
             CustomRefresh => "Refresh widget".into(),
-            CustomDetailPrev if self.is_standalone_output() => "Previous".into(),
-            CustomDetailNext if self.is_standalone_output() => "Next".into(),
-            CustomDetailPrev => "‹ Previous lines".into(),
-            CustomDetailNext => "Next lines ›".into(),
-            CustomActionPrev => "‹ Previous actions".into(),
-            CustomActionNext => "Next actions ›".into(),
+            CustomPreviewHeading => "Preview result".into(),
             CustomDetail(index) if self.custom.sharing => self
                 .custom
                 .import_lines()
@@ -66,21 +59,13 @@ impl SettingsDialog {
     }
 
     pub(super) fn detail_command(
-        &mut self,
+        &self,
         id: WorkspaceId,
         control: Control,
     ) -> Result<Option<ClientMessage>, String> {
-        let editor = &mut self.custom;
+        let editor = &self.custom;
         match control {
-            CustomDetailPrev => editor.detail_page = editor.detail_page.saturating_sub(1),
-            CustomDetailNext => editor.detail_page += 1,
-            CustomActionPrev => {
-                editor.detail_action_page = editor.detail_action_page.saturating_sub(1)
-            }
-            CustomActionNext => editor.detail_action_page += 1,
             CustomRefresh => {
-                editor.action_output = false;
-                editor.detail_page = 0;
                 let widget = editor.selected().ok_or("Select a widget to refresh")?;
                 return Ok(Some(ClientMessage::GetWidgetResults {
                     workspace_id: id,
@@ -141,26 +126,35 @@ impl SettingsDialog {
         indices
     }
 
-    pub(super) fn has_next_action_page(&self) -> bool {
-        (self.custom.detail_action_page + 1) * ACTION_PAGE_SIZE < self.detail_actions().len()
+    fn composed_details(&self) -> impl Iterator<Item = &WidgetElement> {
+        let tested = self.custom.tested_widget_definition();
+        let definition = tested.or_else(|| self.selected_widget_definition());
+        let status = tested
+            .filter(|definition| !definition.display.elements.contains(&WidgetElement::Status))
+            .map(|_| &WidgetElement::Status);
+        status.into_iter().chain(
+            definition
+                .filter(|_| !self.custom.action_output)
+                .into_iter()
+                .flat_map(|definition| &definition.display.elements)
+                .filter(|element| !matches!(element, WidgetElement::Button { .. })),
+        )
     }
 
-    fn composed_details(&self) -> impl Iterator<Item = &WidgetElement> {
-        self.selected_widget_definition()
-            .filter(|_| !self.custom.action_output)
-            .into_iter()
-            .flat_map(|definition| &definition.display.elements)
-            .filter(|element| !matches!(element, WidgetElement::Button { .. }))
+    pub(in crate::settings) fn composed_detail_count(&self) -> usize {
+        self.composed_details().count()
     }
 
     pub(in crate::settings) fn is_composed_detail(&self, index: usize) -> bool {
         self.composed_details().nth(index).is_some()
     }
 
-    fn output_rows(&self) -> impl Iterator<Item = OutputRow<'_>> {
+    pub(in crate::settings) fn output_rows(&self) -> impl Iterator<Item = OutputRow<'_>> {
         self.custom
             .preview
-            .iter()
+            .as_ref()
+            .filter(|_| self.custom.action_output)
+            .into_iter()
             .flat_map(|result| &result.details)
             .flat_map(|(label, value)| {
                 let code = value.contains('\n')
@@ -185,7 +179,8 @@ impl SettingsDialog {
     }
 
     pub fn is_output_heading(&self, control: Control) -> bool {
-        matches!(control, CustomDetail(index) if matches!(self.output_row(index), Some(OutputRow::Heading(_))))
+        control == CustomPreviewHeading
+            || matches!(control, CustomDetail(index) if matches!(self.output_row(index), Some(OutputRow::Heading(_))))
     }
 
     fn detail_line(&self, index: usize) -> Option<String> {
@@ -196,34 +191,68 @@ impl SettingsDialog {
             });
         }
         let mut composed = self.composed_details();
-        let count = self.composed_details().count();
+        let count = self.composed_detail_count();
         let result = self.custom.preview.as_ref();
         if index < count {
             return composed
                 .nth(index)
                 .and_then(|element| composed_detail(element, result));
         }
-        result?
-            .details
+        let (label, value) = self.result_detail_lines().nth(index - count)?;
+        Some(label.map_or_else(|| value.to_owned(), |label| format!("{label} · {value}")))
+    }
+
+    fn result_detail_lines(&self) -> impl Iterator<Item = (Option<&str>, &str)> {
+        self.custom
+            .preview
             .iter()
+            .flat_map(|result| &result.details)
             .flat_map(|(label, value)| {
-                value.lines().enumerate().map(move |(line, text)| {
-                    if line == 0 {
-                        format!("{label} · {text}")
-                    } else {
-                        text.to_owned()
-                    }
-                })
+                value
+                    .lines()
+                    .chain(value.is_empty().then_some(""))
+                    .enumerate()
+                    .map(|(line, value)| ((line == 0).then_some(label.as_str()), value))
             })
-            .nth(index - count)
+    }
+
+    pub(crate) fn widget_report_readings(
+        &self,
+    ) -> impl Iterator<Item = (Option<&str>, Cow<'_, str>)> {
+        let result = self.custom.preview.as_ref();
+        self.composed_details()
+            .map(move |element| {
+                if let Some((label, value)) = composed_metric(element, result) {
+                    (Some(label), value)
+                } else {
+                    (
+                        None,
+                        Cow::Owned(composed_detail(element, result).unwrap_or_default()),
+                    )
+                }
+            })
+            .chain(
+                self.result_detail_lines()
+                    .map(|(label, value)| (label, Cow::Borrowed(value))),
+            )
+    }
+
+    pub fn show_inline_widget_output(&mut self, result: WidgetResult) {
+        self.custom.action_output = true;
+        self.custom.preview = Some(result);
+        self.first_row = 0;
+    }
+
+    pub fn accept_widget_report_refresh(&mut self, result: WidgetResult) {
+        if self.custom.action_output {
+            self.custom.action_output = false;
+            self.first_row = 0;
+        }
+        self.update_widget_detail_result(result);
     }
 
     pub fn update_widget_detail_result(&mut self, result: WidgetResult) {
         self.custom.preview = Some(result);
-        if self.custom.detail_page > 0 {
-            let last_page = self.detail_line_count().saturating_sub(1) / self.detail_page_size();
-            self.custom.detail_page = self.custom.detail_page.min(last_page);
-        }
     }
 
     pub(in crate::settings) fn detail_line_count(&self) -> usize {
@@ -233,34 +262,11 @@ impl SettingsDialog {
         if self.custom.sharing {
             return self.custom.import_lines().len();
         }
-        self.composed_details().count()
-            + self.custom.preview.as_ref().map_or(0, |result| {
-                result
-                    .details
-                    .iter()
-                    .map(|(_, value)| value.lines().count())
-                    .sum()
-            })
-    }
-
-    pub(in crate::settings) fn detail_page_size(&self) -> usize {
-        if self.is_standalone_output() || self.inline_widget_output().is_some() {
-            20
-        } else if self.custom.sharing {
-            6
-        } else {
-            8
-        }
+        self.composed_detail_count() + self.result_detail_lines().count()
     }
 
     pub(in crate::settings) fn append_detail_rows(&self, rows: &mut Vec<Vec<Control>>) {
-        let lines = self.detail_line_count();
-        let page_size = self.detail_page_size();
-        let start = self.custom.detail_page * page_size;
-        rows.extend((start..(start + page_size).min(lines)).map(|index| vec![CustomDetail(index)]));
-        if lines > page_size {
-            rows.push(vec![CustomDetailPrev, CustomDetailNext]);
-        }
+        rows.extend((0..self.detail_line_count()).map(|index| vec![CustomDetail(index)]));
     }
 }
 
@@ -279,19 +285,32 @@ fn composed_detail(element: &WidgetElement, result: Option<&WidgetResult>) -> Op
             }
             None => "Status · No status".into(),
         }),
-        WidgetElement::Counter { field } | WidgetElement::Progress { field, .. } => {
-            let label = field.label.as_deref().unwrap_or(&field.field);
-            let value = result.and_then(|result| result.element_value(field));
-            Some(match element {
-                WidgetElement::Progress { max, .. } => value
-                    .and_then(|value| value.parse::<u64>().ok())
-                    .map_or_else(
-                        || format!("{label} · Unavailable"),
-                        |value| format!("{label} · {value} / {max}"),
-                    ),
-                _ => format!("{label} · {}", value.unwrap_or("Unavailable")),
-            })
+        WidgetElement::Counter { .. } | WidgetElement::Progress { .. } => {
+            let (label, value) = composed_metric(element, result)?;
+            Some(format!("{label} · {value}"))
         }
         WidgetElement::Button { .. } => None,
     }
+}
+
+fn composed_metric<'a>(
+    element: &'a WidgetElement,
+    result: Option<&'a WidgetResult>,
+) -> Option<(&'a str, Cow<'a, str>)> {
+    let (field, maximum) = match element {
+        WidgetElement::Counter { field } => (field, None),
+        WidgetElement::Progress { field, max } => (field, Some(*max)),
+        _ => return None,
+    };
+    let label = field.label.as_deref().unwrap_or(&field.field);
+    let value = result.and_then(|result| result.element_value(field));
+    let reading = match maximum {
+        Some(max) => value
+            .and_then(|value| widget_progress_reading(value, max))
+            .map_or(Cow::Borrowed("Unavailable"), |(reading, _)| {
+                Cow::Owned(format!("{reading} / {max}"))
+            }),
+        None => Cow::Borrowed(value.unwrap_or("Unavailable")),
+    };
+    Some((label, reading))
 }

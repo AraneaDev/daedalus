@@ -24,6 +24,17 @@ impl LineCursor {
         a.min(b)..a.max(b)
     }
 
+    pub(crate) fn selection_endpoints(&self, value: &str) -> std::ops::Range<usize> {
+        self.anchor.min(value.len())..self.cursor(value)
+    }
+
+    pub(crate) fn move_to(&mut self, caret: usize, select: bool) {
+        self.cursor = caret;
+        if !select {
+            self.anchor = caret;
+        }
+    }
+
     pub fn select_all(&mut self, value: &str) {
         self.anchor = 0;
         self.cursor = value.len();

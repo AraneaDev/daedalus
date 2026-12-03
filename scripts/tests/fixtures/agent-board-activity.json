@@ -1,0 +1,124 @@
+[
+  {
+    "event": {
+      "sequence": 1,
+      "kind": "joined",
+      "name": "reviewer",
+      "pane": "11111111-2222-4333-8444-555555555555"
+    },
+    "label": "Participant joined · reviewer"
+  },
+  {
+    "event": {
+      "sequence": 2,
+      "kind": "orchestrator_selected",
+      "name": "lead"
+    },
+    "label": "Orchestrator selected · lead"
+  },
+  {
+    "event": {
+      "sequence": 3,
+      "kind": "approval_mode_changed",
+      "mode": "require_approval"
+    },
+    "label": "Approval policy · Require approval"
+  },
+  {
+    "event": {
+      "sequence": 4,
+      "kind": "approval_mode_changed",
+      "mode": "auto_start"
+    },
+    "label": "Approval policy · Direct dispatch"
+  },
+  {
+    "event": {
+      "sequence": 5,
+      "kind": "task_proposed",
+      "task": {
+        "id": "abcdef12-0000-4000-8000-000000000001",
+        "to": "reviewer",
+        "goal": "Check release notes",
+        "done_when": "Notes reviewed",
+        "artifacts": [],
+        "claimed": false,
+        "from": "lead"
+      }
+    },
+    "label": "Task proposed · Check release notes → reviewer"
+  },
+  {
+    "event": {
+      "sequence": 6,
+      "kind": "task_dispatched",
+      "task": {
+        "id": "abcdef12-0000-4000-8000-000000000001",
+        "to": "reviewer",
+        "goal": "Check release notes",
+        "done_when": "Notes reviewed",
+        "artifacts": [],
+        "claimed": false,
+        "from": "lead"
+      }
+    },
+    "label": "Task queued · Check release notes → reviewer"
+  },
+  {
+    "event": {
+      "sequence": 7,
+      "kind": "task_claimed",
+      "name": "reviewer",
+      "task": "abcdef12-0000-4000-8000-000000000001"
+    },
+    "label": "Task claimed · reviewer · abcdef12"
+  },
+  {
+    "event": {
+      "sequence": 8,
+      "kind": "task_rejected",
+      "task": "abcdef12-0000-4000-8000-000000000001",
+      "to": "reviewer"
+    },
+    "label": "Proposal rejected · reviewer"
+  },
+  {
+    "event": {
+      "sequence": 9,
+      "kind": "task_cancelled",
+      "by": "lead",
+      "task": "abcdef12-0000-4000-8000-000000000001",
+      "to": "reviewer"
+    },
+    "label": "Task cancelled · lead → reviewer"
+  },
+  {
+    "event": {
+      "sequence": 10,
+      "kind": "message",
+      "from": "reviewer",
+      "to": "lead",
+      "text": "Build log attached"
+    },
+    "label": "reviewer → lead · Build log attached"
+  },
+  {
+    "event": {
+      "sequence": 11,
+      "kind": "participant_left",
+      "name": "reviewer"
+    },
+    "label": "Participant left · reviewer"
+  },
+  {
+    "event": {
+      "sequence": 12,
+      "kind": "task_finished",
+      "name": "reviewer",
+      "task": "abcdef12-0000-4000-8000-000000000001",
+      "outcome": "blocked",
+      "result": "Suite failed\nSee report"
+    },
+    "label": "Blocked · reviewer"
+  }
+]

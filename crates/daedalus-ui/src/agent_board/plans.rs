@@ -27,6 +27,7 @@ pub enum PlanAction {
     Close,
     NewGoal,
     RegisterTerminal(Uuid, PaneId),
+    GoalLeadPicker(Uuid),
     SelectLead(Uuid, String),
     ToggleTeammate(Uuid, String),
     SelectAssignee(Uuid, Option<String>),
@@ -43,6 +44,7 @@ pub struct Plans {
     pub view: Option<PlanView>,
     pub created_goal: Option<Uuid>,
     pub pending: Option<Pending>,
+    pub checking: bool,
     pub refresh_at: Option<Instant>,
     pub error: Option<String>,
     pub write_error: bool,
@@ -59,6 +61,7 @@ impl Plans {
     pub fn disconnected(&mut self) {
         self.board = None;
         self.pending = None;
+        self.checking = false;
         self.refresh_at = None;
         self.error = Some("Reconnect to review workspace plans.".into());
         self.write_error = false;
@@ -178,17 +181,13 @@ pub(super) fn compact_rows(panel: &AgentBoard, width: usize) -> Rows {
                 )
             }
         });
-    let summary = summary.unwrap_or_else(|| {
-        if plans.board.is_some() {
-            "Workspace plans".into()
-        } else {
-            plans
-                .error
-                .clone()
-                .unwrap_or_else(|| "Loading workspace plans…".into())
-        }
-    });
-    let mut rows = vec![vec![label(summary, Appearance::Section)]];
+    let mut rows = Vec::new();
+    if let Some(summary) = summary {
+        rows.push(vec![label(summary, Appearance::Section)]);
+    } else if plans.board.is_none() {
+        let status = plans.error.as_deref().unwrap_or("Loading workspace plans…");
+        append_wrapped(&mut rows, status, width);
+    }
     if plans.board.is_some()
         && !plans.write_error
         && let Some(error) = &plans.error
@@ -196,7 +195,7 @@ pub(super) fn compact_rows(panel: &AgentBoard, width: usize) -> Rows {
         append_wrapped(&mut rows, &format!("Goal plans · {error}"), width);
     }
     rows.push(vec![button(
-        "Plans",
+        "Workspace plans",
         Action::Plan(PlanAction::Open(PlanView::Overview)),
     )]);
     rows
@@ -297,6 +296,9 @@ fn overview(list: &mut List, panel: &AgentBoard, board: &agent_plan::Board) {
         );
     }
     let holds = cancelled_writer_holds(board);
+    if board.active.is_none() && board.history.is_empty() && holds.clone().next().is_none() {
+        list.text("No goals yet.", Appearance::Muted);
+    }
     if holds.clone().next().is_some() {
         list.text("Write task recovery", Appearance::Section);
         for hold in holds {
@@ -699,18 +701,36 @@ pub(super) fn editor_rows(state: &AppState, editor: &Editor, width: usize) -> (V
                         Appearance::Muted,
                     );
                 }
-                list.text("Lead", Appearance::Section);
-                for member in board.participants.iter().filter(|member| member.online) {
-                    let appearance = if editor.plan_lead == member.name {
-                        Appearance::Selected
-                    } else {
-                        Appearance::Button
-                    };
+                let online = || board.participants.iter().filter(|member| member.online);
+                let lead_online = online().any(|member| member.name == editor.plan_lead);
+                let lead = if editor.plan_lead.is_empty() {
+                    "Select an online lead".into()
+                } else if lead_online {
+                    editor.plan_lead.clone()
+                } else {
+                    format!("{} · offline", editor.plan_lead)
+                };
+                if online().next().is_some() {
                     list.action(
-                        &format!("Lead · {}", member.name),
-                        PlanAction::SelectLead(editor.session, member.name.clone()),
-                        appearance,
+                        &format!("Lead · {lead}"),
+                        PlanAction::GoalLeadPicker(editor.session),
+                        Appearance::Input,
                     );
+                    if editor.plan_lead_open {
+                        for member in online() {
+                            list.action(
+                                &format!("Lead · {}", member.name),
+                                PlanAction::SelectLead(editor.session, member.name.clone()),
+                                if member.name == editor.plan_lead {
+                                    Appearance::Selected
+                                } else {
+                                    Appearance::Button
+                                },
+                            );
+                        }
+                    }
+                } else {
+                    list.text(&format!("Lead · {lead}"), Appearance::DisabledPicker);
                 }
                 list.text("Teammates", Appearance::Section);
                 for member in board
@@ -718,10 +738,8 @@ pub(super) fn editor_rows(state: &AppState, editor: &Editor, width: usize) -> (V
                     .iter()
                     .filter(|member| member.online && member.name != editor.plan_lead)
                 {
-                    let appearance = if editor.plan_team.contains(&member.name) {
-                        Appearance::Selected
-                    } else {
-                        Appearance::Button
+                    let appearance = Appearance::Checkbox {
+                        checked: editor.plan_team.contains(&member.name),
                     };
                     list.action(
                         &format!("Teammate · {}", member.name),
@@ -738,16 +756,12 @@ pub(super) fn editor_rows(state: &AppState, editor: &Editor, width: usize) -> (V
                     {
                         selected_offline = true;
                         list.action(
-                            &format!("Remove offline teammate {name}"),
+                            &format!("Teammate · {name} · offline"),
                             PlanAction::ToggleTeammate(editor.session, name.clone()),
-                            Appearance::Selected,
+                            Appearance::Checkbox { checked: true },
                         );
                     }
                 }
-                let lead_online = board
-                    .participants
-                    .iter()
-                    .any(|member| member.online && member.name == editor.plan_lead);
                 if !lead_online {
                     list.text("Select an online lead.", Appearance::Muted);
                 }
@@ -886,7 +900,12 @@ impl List {
     }
 
     fn finish(self, title: &str, back: Option<Action>) -> (Vec<Cell>, Rows) {
-        let mut header = vec![label(title, Appearance::Title)];
+        let appearance = if back == Some(Action::CancelEdit) {
+            Appearance::EditorTitle
+        } else {
+            Appearance::Title
+        };
+        let mut header = vec![label(title, appearance)];
         if let Some(action) = back {
             header.push(button("Back", action));
         }

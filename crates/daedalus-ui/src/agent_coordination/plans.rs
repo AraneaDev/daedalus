@@ -56,6 +56,7 @@ impl DaedalusApp {
         });
         panel.plans.refresh_at = Some(Instant::now() + Duration::from_secs(2));
         if write {
+            panel.plans.checking = false;
             panel.plans.error = None;
             panel.plans.write_error = false;
         }
@@ -65,10 +66,14 @@ impl DaedalusApp {
             request,
             scope,
         }) {
-            let plans = &mut self.state.agent_board.plans;
-            plans.pending = None;
-            plans.error = Some("The agent plan request could not be sent.".into());
-            plans.write_error = write;
+            let panel = &mut self.state.agent_board;
+            let error = "The agent plan request could not be sent.";
+            panel.plans.pending = None;
+            if std::mem::take(&mut panel.plans.checking) {
+                panel.notice = Some((format!("Could not refresh goal plans. {error}"), true));
+            }
+            panel.plans.error = Some(error.into());
+            panel.plans.write_error = write;
         } else if let Some(editor) = self
             .state
             .agent_board
@@ -104,8 +109,12 @@ impl DaedalusApp {
             .take()
             .expect("validated pending plan action");
         panel.plans.refresh_at = Some(Instant::now() + Duration::from_secs(2));
+        let checked = std::mem::take(&mut panel.plans.checking);
         match result {
             Ok(board) => {
+                if checked && !panel.supported {
+                    panel.notice = Some(("Board refreshed.".into(), false));
+                }
                 let mut closed_editor = false;
                 if pending.write {
                     panel.plans.refresh_at = Some(Instant::now());
@@ -131,6 +140,7 @@ impl DaedalusApp {
                             panel.plans.write_error = false;
                             closed_editor = true;
                         } else if succeeded {
+                            panel.inspector_offset = 0.;
                             panel.plans.error =
                                 Some("The daemon did not confirm this goal.".into());
                             panel.plans.write_error = true;
@@ -144,7 +154,7 @@ impl DaedalusApp {
                     }
                     if closed_editor {
                         panel.editor = None;
-                        panel.first = 0;
+                        panel.list_offset = 0.;
                         panel.focused = Some(back_action(panel));
                     }
                 }
@@ -153,19 +163,57 @@ impl DaedalusApp {
                     && !current_proposal(&board, *plan_id, *revision)
                 {
                     panel.focused = Some(back_action(panel));
-                    panel.first = 0;
+                    panel.list_offset = 0.;
+                }
+                if let Some(editor) = panel
+                    .editor
+                    .as_mut()
+                    .filter(|editor| editor.kind == EditorKind::NewGoal)
+                {
+                    let available = board.participants.iter().any(|member| member.online);
+                    if !available {
+                        editor.plan_lead_open = false;
+                    }
+                    match &panel.focused {
+                        Some(Action::Plan(
+                            PlanAction::GoalLeadPicker(_) | PlanAction::SelectLead(..),
+                        )) if !available => {
+                            panel.focused = Some(Action::Field(Field::Goal, editor.session));
+                        }
+                        Some(Action::Plan(PlanAction::SelectLead(_, name)))
+                            if !board
+                                .participants
+                                .iter()
+                                .any(|member| member.online && member.name == *name) =>
+                        {
+                            panel.focused =
+                                Some(Action::Plan(PlanAction::GoalLeadPicker(editor.session)));
+                        }
+                        _ => {}
+                    }
                 }
                 panel.plans.board = Some(board);
+                panel.sync_participant_removal_focus();
                 if closed_editor && panel.plans.view.is_none() {
                     panel.restore_attention_focus();
                 }
                 panel.sync_attention_focus();
             }
             Err(error) => {
+                if checked {
+                    panel.notice = Some((format!("Could not refresh goal plans. {error}"), true));
+                }
                 panel.plans.error = Some(error);
                 panel.plans.write_error = pending.write;
                 if pending.write {
-                    panel.first = 0;
+                    if panel.editor.as_ref().is_some_and(|editor| {
+                        editor.kind == EditorKind::NewGoal
+                            && pending.editor_session == Some(editor.session)
+                    }) {
+                        panel.inspector_offset = 0.;
+                    } else {
+                        panel.list_offset = 0.;
+                    }
                     panel.plans.refresh_at = Some(Instant::now());
                 }
             }
@@ -174,7 +222,16 @@ impl DaedalusApp {
     }
 
     pub(super) fn open_plan_editor(&mut self, kind: EditorKind) {
-        if kind == EditorKind::NewGoal && !plans::can_create(&self.state) {
+        let new_goal = kind == EditorKind::NewGoal;
+        if new_goal
+            && (!plans::can_create(&self.state)
+                || self
+                    .state
+                    .agent_board
+                    .editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.kind == kind))
+        {
             return;
         }
         let panel = &mut self.state.agent_board;
@@ -191,16 +248,21 @@ impl DaedalusApp {
         if !editor_matches(&kind, board) {
             return;
         }
-        if kind == EditorKind::NewGoal
-            && panel.plans.view.is_none()
-            && (!panel.supported || panel.snapshot.is_none())
+        if new_goal && panel.plans.view.is_none() && (!panel.supported || panel.snapshot.is_none())
         {
             panel.plans.view = Some(PlanView::Overview);
         }
-        let editor = Editor::new_plan(kind, board);
+        let orchestrator = panel
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.orchestrator.as_deref());
+        let editor = Editor::new_plan(kind, board, orchestrator);
         panel.write_view = None;
         panel.details = None;
-        panel.first = 0;
+        if !new_goal {
+            panel.list_offset = 0.;
+        }
+        panel.inspector_offset = 0.;
         panel.focused = Some(editor.fields().first().map_or(Action::CancelEdit, |field| {
             Action::Field(*field, editor.session)
         }));
@@ -230,7 +292,7 @@ impl DaedalusApp {
         let panel = &mut self.state.agent_board;
         panel.focused = Some(Action::Field(Field::Name, registration.session));
         panel.suspended_goal = panel.editor.replace(registration);
-        panel.first = 0;
+        panel.list_offset = 0.;
         if !panel.needs_review {
             panel.error = None;
         }
@@ -249,7 +311,7 @@ impl DaedalusApp {
                     .as_ref()
                     .is_some_and(|board| board.active.is_some())
             {
-                panel.first = 0;
+                panel.inspector_offset = 0.;
                 return;
             }
             let result = editor.plan_request().and_then(|command| {
@@ -273,13 +335,18 @@ impl DaedalusApp {
                 Ok(command) => {
                     if editor.kind == EditorKind::NewGoal {
                         editor.error = None;
+                        panel.inspector_offset = 0.;
                     }
                     let session = editor.session;
                     panel.focused = Some(Action::CancelEdit);
                     self.request_agent_plan(Some(command), Some(session));
                 }
                 Err(error) => {
-                    panel.first = 0;
+                    if editor.kind == EditorKind::NewGoal {
+                        panel.inspector_offset = 0.;
+                    } else {
+                        panel.list_offset = 0.;
+                    }
                     editor.error = Some(error);
                 }
             }
@@ -296,15 +363,22 @@ impl DaedalusApp {
         }
         match action {
             PlanAction::Open(view) => {
+                if panel
+                    .editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.kind == EditorKind::NewGoal)
+                {
+                    panel.editor = None;
+                }
                 panel.write_view = None;
                 panel.details = None;
                 panel.plans.view = Some(view);
-                panel.first = 0;
+                panel.list_offset = 0.;
                 panel.focused = Some(back_action(panel));
             }
             PlanAction::Close => {
                 panel.plans.view = None;
-                panel.first = 0;
+                panel.list_offset = 0.;
                 if !panel.restore_attention_focus() {
                     panel.focused = if panel.snapshot.is_some() {
                         Some(Action::Plan(PlanAction::Open(PlanView::Overview)))
@@ -317,16 +391,25 @@ impl DaedalusApp {
             PlanAction::RegisterTerminal(session, pane) => {
                 self.register_goal_terminal(session, pane)
             }
+            PlanAction::GoalLeadPicker(session) => {
+                if let Some(editor) = plan_editor(panel, session)
+                    && editor.kind == EditorKind::NewGoal
+                {
+                    editor.plan_lead_open = !editor.plan_lead_open;
+                    panel.focused = Some(Action::Plan(PlanAction::GoalLeadPicker(session)));
+                }
+            }
             PlanAction::SelectLead(session, name) => {
                 if online(panel, &name)
                     && let Some(editor) = plan_editor(panel, session)
                     && editor.kind == EditorKind::NewGoal
-                    && editor.plan_lead != name
+                    && editor.plan_lead_open
                 {
                     // The previous lead becomes available for explicit teammate selection.
                     editor.plan_team.retain(|member| *member != name);
-                    editor.plan_lead = name.clone();
-                    panel.focused = Some(Action::Plan(PlanAction::SelectLead(session, name)));
+                    editor.plan_lead = name;
+                    editor.plan_lead_open = false;
+                    panel.focused = Some(Action::Plan(PlanAction::GoalLeadPicker(session)));
                 }
             }
             PlanAction::ToggleTeammate(session, name) => {
@@ -399,7 +482,7 @@ impl DaedalusApp {
                         Some("The proposal changed. Review the current revision.".into());
                     panel.plans.refresh_at = Some(Instant::now());
                     panel.plans.write_error = true;
-                    panel.first = 0;
+                    panel.list_offset = 0.;
                     panel.focused = Some(back_action(panel));
                 }
             }
@@ -419,21 +502,21 @@ impl DaedalusApp {
                     && let Some(plan) = plans::created_goal(&panel.plans, id)
                 {
                     let brief = plans::lead_brief(workspace, plan);
-                    match self.write_clipboard_text(brief) {
-                        Ok(()) => self.show_toast("Lead brief copied.", false),
-                        Err(error) => self.show_toast(error, true),
-                    }
+                    self.copy_board_text(brief, "Lead brief copied.");
                 }
             }
             PlanAction::CopyLeadCommand => {
                 if let Some(workspace) = self.state.active_workspace_id {
-                    match self.write_clipboard_text(plans::lead_command(workspace)) {
-                        Ok(()) => self.show_toast("Lead command copied.", false),
-                        Err(error) => self.show_toast(error, true),
-                    }
+                    self.copy_board_text(plans::lead_command(workspace), "Lead command copied.");
                 }
             }
         }
+    }
+    fn copy_board_text(&mut self, text: String, success: &str) {
+        self.state.agent_board.notice = Some(match self.write_clipboard_text(text) {
+            Ok(()) => (success.into(), false),
+            Err(error) => (error, true),
+        });
     }
 }
 

@@ -10,7 +10,7 @@ use daedalus_ui::{
     state::{ActiveOverlay, AgentPreset, ConnectionState, WorkspaceView},
 };
 use uuid::Uuid;
-use winit::keyboard::Key;
+use winit::keyboard::{Key, NamedKey};
 
 pub(super) fn initial_assignments(
     ws: &WorkspaceView,
@@ -81,6 +81,7 @@ impl DaedalusApp {
             }
 
             Action::Reopen(project) => self.reopen_project(project),
+            Action::RefreshRecent => self.refresh_recent_projects(),
         }
         self.request_redraw();
     }
@@ -219,17 +220,53 @@ impl DaedalusApp {
                 self.copy_diagnostics();
                 return;
             }
-            SettingsAction::ForwardRunnerFailure(workspace, runner) => {
-                match self.state.failure_recipient_choices_for(workspace, runner) {
-                    Ok(choices) => {
-                        self.state.settings.open = false;
-                        self.offer_failure_recipients(choices);
-                    }
-                    Err(message) => {
-                        self.state.settings.error = Some(message.into());
-                        self.request_redraw();
-                    }
+            SettingsAction::ChooseRunnerRecipient(workspace, runner) => {
+                if !self.state.settings.open
+                    || self.state.settings.runner_output_source() != Some((workspace, runner))
+                {
+                    return;
                 }
+                match self.state.failure_recipient_choices_for(workspace, runner) {
+                    Ok(mut choices) => {
+                        choices.report_revision = Some(self.state.settings.revision());
+                        if let Ok(Some(agent)) = self.state.runner_report_recipient()
+                            && let Some(index) = choices.agents.iter().position(|&id| id == agent)
+                        {
+                            choices.selected = index;
+                        }
+                        self.state.failure_recipients = Some(choices);
+                    }
+                    Err(message) => self.state.settings.error = Some(message.into()),
+                }
+                self.request_redraw();
+                return;
+            }
+            SettingsAction::ForwardRunnerFailure(workspace, runner) => {
+                if !self.state.settings.open
+                    || self.state.settings.runner_output_source() != Some((workspace, runner))
+                {
+                    return;
+                }
+                match self.state.runner_report_recipient() {
+                    Ok(Some(agent)) => match self
+                        .state
+                        .failure_recipient_choices_for(workspace, runner)
+                    {
+                        Ok(mut choices) => {
+                            if let Some(index) = choices.agents.iter().position(|&id| id == agent) {
+                                choices.selected = index;
+                                self.state.settings.open = false;
+                                self.send_failure_to_recipient(choices);
+                            }
+                        }
+                        Err(message) => self.state.settings.error = Some(message.into()),
+                    },
+                    Ok(None) => self.handle_settings_action(SettingsAction::ChooseRunnerRecipient(
+                        workspace, runner,
+                    )),
+                    Err(message) => self.state.settings.error = Some(message.into()),
+                }
+                self.request_redraw();
                 return;
             }
             SettingsAction::NextTheme => {
@@ -317,6 +354,44 @@ impl DaedalusApp {
                             root_dir: None,
                             source,
                         }),
+                    );
+                }
+                self.request_redraw();
+                return;
+            }
+            SettingsAction::ReloadTemplateLibrary => {
+                if let Some(id) = self.state.settings.widget_workspace {
+                    self.request_workbench(id, ClientMessage::ListWidgetTemplates);
+                }
+                self.request_redraw();
+                return;
+            }
+            SettingsAction::PickLibraryTemplate => {
+                if let Some(path) = self.toml_dialog("Widget-template TOML").pick_file() {
+                    match daedalus_ui::local_document::read_text(&path, Some(2 * 1024 * 1024)) {
+                        Ok(text) => {
+                            let action = self.state.settings.request_template_review(text);
+                            self.handle_settings_action(action);
+                        }
+                        Err(error) => self.state.settings.error = Some(error.to_string()),
+                    }
+                }
+                self.request_redraw();
+                return;
+            }
+            SettingsAction::SaveLibraryTemplateFile(template) => {
+                if let Some(path) = self
+                    .toml_dialog("Widget-template TOML")
+                    .set_file_name("daedalus-widget-template.toml")
+                    .save_file()
+                    && let Some(id) = self.state.settings.widget_workspace
+                {
+                    self.request_workbench_as(
+                        id,
+                        WorkbenchOperation::Export(path),
+                        ClientMessage::EncodeWidgetTemplate {
+                            template: *template,
+                        },
                     );
                 }
                 self.request_redraw();
@@ -755,6 +830,13 @@ impl DaedalusApp {
     }
 
     pub(super) fn settings_key(&mut self, key: &Key) {
+        if *key == Key::Named(NamedKey::Enter)
+            && self
+                .state
+                .settings_widget_action_pending(self.state.settings.focus)
+        {
+            return;
+        }
         if self.form_paste_key(key) {
             if let Some(text) = self.form_clipboard() {
                 self.state.settings.insert_text(&text);

@@ -65,7 +65,7 @@ impl SettingsDialog {
                 let text = content(value, range);
                 if self.focus == control
                     && index == active
-                    && !(control == Control::CustomDefinition && self.select_all)
+                    && !(control.is_widget_json_field() && self.select_all)
                 {
                     let offset = (caret - range.start).min(text.len());
                     let display =
@@ -85,35 +85,46 @@ impl SettingsDialog {
         length: usize,
         active: usize,
     ) -> usize {
-        if control == Control::CustomDefinition {
-            let first = self.definition_scroll_line.unwrap_or_else(|| {
-                if self.select_all && self.focus == control {
-                    return 0;
-                }
-                active.saturating_sub(capacity - 1)
-            });
+        if control.is_widget_json_field() {
+            let first = self
+                .json_scroll_line
+                .filter(|(scrolled, _)| *scrolled == control)
+                .map(|(_, line)| line)
+                .unwrap_or_else(|| {
+                    if self.select_all && self.focus == control {
+                        return 0;
+                    }
+                    active.saturating_sub(capacity - 1)
+                });
             return first.min(length.saturating_sub(capacity));
         }
         active.saturating_sub(capacity - 1)
     }
 
-    pub(super) fn scroll_definition(&mut self, steps: isize, height: f32) {
-        let control = Control::CustomDefinition;
+    pub(super) fn scroll_json_field(
+        &mut self,
+        control: Control,
+        steps: isize,
+        height: f32,
+    ) -> bool {
         let value = self.value(control).unwrap_or_default();
         let lines: Vec<_> = argument_line_ranges(value).collect();
         let capacity = multiline_capacity(control, height);
         let active = caret_line(&lines, self.selection(control).end);
         let first = self.multiline_first_line(control, capacity, lines.len(), active);
-        self.definition_scroll_line = Some(
-            first
-                .saturating_add_signed(steps)
-                .min(lines.len().saturating_sub(capacity)),
-        );
+        let next = first
+            .saturating_add_signed(steps)
+            .min(lines.len().saturating_sub(capacity));
+        if first == next {
+            return false;
+        }
+        self.json_scroll_line = Some((control, next));
+        true
     }
 
     pub(super) fn move_multiline_caret(&mut self, direction: NamedKey) {
-        if self.focus == Control::CustomDefinition {
-            self.definition_scroll_line = None;
+        if self.focus.is_widget_json_field() {
+            self.json_scroll_line = None;
         }
         let Some(value) = self.value(self.focus) else {
             return;
@@ -150,6 +161,11 @@ fn multiline_capacity(control: Control, height: f32) -> usize {
             + ((height - DEFINITION_CAPTION_HEIGHT - ARGUMENT_FIELD_HEIGHT).max(0.)
                 / ARGUMENT_LINE_HEIGHT)
                 .floor() as usize;
+    }
+    if control.is_widget_json_field() {
+        return ((height - DEFINITION_CAPTION_HEIGHT - 4.) / ARGUMENT_LINE_HEIGHT)
+            .floor()
+            .max(1.) as usize;
     }
     1 + ((height - ARGUMENT_FIELD_HEIGHT).max(0.) / ARGUMENT_LINE_HEIGHT).round() as usize
 }

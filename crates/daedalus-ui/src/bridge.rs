@@ -114,7 +114,10 @@ pub enum WorkbenchOperation {
         save_draft: Option<uuid::Uuid>,
     },
     WidgetPreview(uuid::Uuid),
-    WidgetRefresh(u64),
+    WidgetRefresh {
+        revision: u64,
+        token: uuid::Uuid,
+    },
     WidgetAction {
         widget: String,
         detail_session: uuid::Uuid,
@@ -129,7 +132,10 @@ pub enum WorkbenchOperation {
     },
     ImportPreview(uuid::Uuid),
     DecodeTemplateImport(uuid::Uuid),
+    ReviewTemplateImport(uuid::Uuid),
     CommitTemplateImport(uuid::Uuid),
+    TemplateRead(uuid::Uuid),
+    TemplateWrite(uuid::Uuid),
     Import,
     ImportCreation {
         token: uuid::Uuid,
@@ -149,7 +155,9 @@ impl WorkbenchOperation {
 
     pub fn template_import_token(&self) -> Option<uuid::Uuid> {
         match self {
-            Self::DecodeTemplateImport(token) | Self::CommitTemplateImport(token) => Some(*token),
+            Self::DecodeTemplateImport(token)
+            | Self::ReviewTemplateImport(token)
+            | Self::CommitTemplateImport(token) => Some(*token),
             _ => None,
         }
     }
@@ -236,7 +244,9 @@ pub enum UiCommand {
         argv: Vec<String>,
     },
     /// Reloads recent projects. Does nothing on a daemon that does not serve them.
-    RefreshRecentProjects,
+    RefreshRecentProjects {
+        session: u64,
+    },
     SaveProjectSetup {
         workspace_id: WorkspaceId,
         assignments: Vec<crate::assignments::Assignment>,
@@ -287,6 +297,7 @@ pub enum UiCommand {
     CreateWorktreeWorkspace {
         repo_dir: PathBuf,
         branch: String,
+        intent: Option<daedalus_proto::actions_v2::BranchIntent>,
         default_agent: AgentPreset,
     },
     ClosePane(PaneId),
@@ -479,6 +490,10 @@ pub enum UiEvent {
         agent_board: bool,
     },
     RecentProjectsLoaded(Vec<daedalus_proto::RecentProject>),
+    RecentProjectsFinished {
+        session: u64,
+        result: Result<Vec<daedalus_proto::RecentProject>, String>,
+    },
     ProjectSetupChanged {
         root_dir: PathBuf,
         assignments: Vec<crate::assignments::Assignment>,
@@ -856,13 +871,18 @@ async fn session_loop(
     let mut worktrees = JoinSet::new();
     let mut images = JoinSet::new();
     let mut next_image: Option<image_requests::ImageRequest> = None;
-    let mut refresh_recents =
-        conn.capabilities.recent_projects_supported || conn.supports("workspace.recent");
+    // A queued startup read has no composer session. Explicit refreshes carry the dialog session.
+    let mut refresh_recents = (conn.capabilities.recent_projects_supported
+        || conn.supports("workspace.recent"))
+    .then_some(None);
+    let mut recent_session = None;
     loop {
-        if refresh_recents && recents.is_empty() {
+        if recents.is_empty()
+            && let Some(session) = refresh_recents.take()
+        {
+            recent_session = session;
             let request = conn.prepare_background(ClientMessage::ListRecentProjects);
             recent_projects::request(&mut recents, endpoint, auth_token, request);
-            refresh_recents = false;
         }
         if images.is_empty()
             && let Some(request) = next_image.take()
@@ -911,10 +931,14 @@ async fn session_loop(
                 }
             }
             Some(result) = recents.join_next(), if !recents.is_empty() => {
-                match result {
-                    Ok(Ok(projects)) => sink.emit(UiEvent::RecentProjectsLoaded(projects)),
-                    Ok(Err(error)) => warn!(%error, "listing recent projects failed"),
-                    Err(error) => warn!(%error, "recent projects task failed"),
+                let result = result.map_err(|error| error.to_string()).and_then(|result| result);
+                if let Err(error) = &result {
+                    warn!(%error, "listing recent projects failed");
+                }
+                if let Some(session) = recent_session.take() {
+                    sink.emit(UiEvent::RecentProjectsFinished { session, result });
+                } else if let Ok(projects) = result {
+                    sink.emit(UiEvent::RecentProjectsLoaded(projects));
                 }
             }
             _ = membership.notified() => {
@@ -946,8 +970,12 @@ async fn session_loop(
                     }
                     continue;
                 }
-                if matches!(cmd, UiCommand::RefreshRecentProjects) {
-                    refresh_recents = conn.capabilities.recent_projects_supported || conn.supports("workspace.recent");
+                if let UiCommand::RefreshRecentProjects { session } = cmd {
+                    if conn.capabilities.recent_projects_supported || conn.supports("workspace.recent") {
+                        refresh_recents = Some(Some(session));
+                    } else {
+                        sink.emit(UiEvent::RecentProjectsFinished { session, result: Ok(Vec::new()) });
+                    }
                     continue;
                 }
                 if let UiCommand::DiscoverWorktrees { session, repo_dir } = cmd {
@@ -1118,7 +1146,9 @@ async fn handle_command(
         UiCommand::InstallSetupTool { workspace_id, argv } => {
             setup::install(conn, sink, workspace_id, argv).await?;
         }
-        UiCommand::RefreshRecentProjects => unreachable!("recents are handled by the session loop"),
+        UiCommand::RefreshRecentProjects { .. } => {
+            unreachable!("recents are handled by the session loop")
+        }
         UiCommand::SaveProjectSetup {
             workspace_id,
             assignments,
@@ -1269,6 +1299,7 @@ async fn handle_command(
         UiCommand::CreateWorktreeWorkspace {
             repo_dir,
             branch,
+            intent,
             default_agent,
         } => {
             create_worktree_and_populate_workspace(
@@ -1276,9 +1307,9 @@ async fn handle_command(
                 sink,
                 repo_dir,
                 branch,
+                intent,
                 default_agent,
-                DEFAULT_PANE_COLS,
-                DEFAULT_PANE_ROWS,
+                (DEFAULT_PANE_COLS, DEFAULT_PANE_ROWS),
             )
             .await?;
         }

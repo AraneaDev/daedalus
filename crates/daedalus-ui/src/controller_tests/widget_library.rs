@@ -46,9 +46,13 @@ fn accept_edit(w: &mut Workbench, workspace_id: WorkspaceId, expected: &str) -> 
         panic!("Expected a typed widget mutation");
     };
     assert_eq!(action.id(), expected);
-    if let daedalus_proto::actions_v2::ActionRequest::WidgetMove { position, .. } = action.as_ref()
+    if let daedalus_proto::actions_v2::ActionRequest::WidgetMove {
+        widget_id,
+        position,
+        ..
+    } = action.as_ref()
     {
-        assert_eq!(*position, 1);
+        assert_eq!(document.widgets[*position - 1].id, *widget_id);
     }
     reply(
         w,
@@ -62,6 +66,347 @@ fn accept_edit(w: &mut Workbench, workspace_id: WorkspaceId, expected: &str) -> 
     );
     w.commands.try_iter().for_each(drop);
     document
+}
+
+#[test]
+fn settings_templates_lists_the_daemon_library_and_applies_the_selected_template() {
+    use daedalus_proto::actions_v2::ActionRequest;
+
+    let mut w = Workbench::new();
+    daemon_capabilities(&mut w, true);
+    let ws = workspace("Template library");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .handle_daemon_event(UiEvent::WorkbenchCapability(true));
+    w.app.open_workspace_settings();
+    let (read, _) = command(&w);
+    let (library, _) = command(&w);
+    let control = |w: &Workbench, label| {
+        let settings = &w.app.state.settings;
+        settings
+            .control_order()
+            .find(|&control| settings.label(control) == label)
+            .unwrap_or_else(|| panic!("Missing settings control: {label}"))
+    };
+    let templates = control(&w, "Templates");
+    activate(&mut w, templates);
+    assert_eq!(w.app.state.settings.heading(), "Widget templates");
+    let template = WidgetTemplate {
+        id: "status-card".into(),
+        name: "Team status".into(),
+        definition: WidgetDefinition::default(),
+    };
+    reply(
+        &mut w,
+        id,
+        library,
+        ResponsePayload::WidgetLibrary(WidgetLibrary {
+            revision: 5,
+            templates: vec![template.clone()],
+        }),
+    );
+    let choice = control(&w, "Team status");
+    activate(&mut w, choice);
+    let use_template = control(&w, "Use template");
+    assert!(!w.app.state.settings.enabled(use_template));
+    reply(
+        &mut w,
+        id,
+        read,
+        ResponsePayload::Workbench(WorkbenchState {
+            revision: 8,
+            document: WorkspaceDocument::new("Template library".into()),
+            repo_baseline: None,
+        }),
+    );
+    assert!(w.app.state.settings.enabled(use_template));
+    w.commands.try_iter().for_each(drop);
+    activate(&mut w, use_template);
+    let (operation, request) = command(&w);
+    let WorkbenchOperation::WidgetMutation { action, .. } = operation else {
+        panic!("Expected a typed widget creation");
+    };
+    let ActionRequest::WidgetCreate {
+        workspace_id,
+        revision,
+        widget,
+    } = *action
+    else {
+        panic!("Expected widget.create");
+    };
+    assert_eq!((workspace_id, revision), (id, 8));
+    assert_eq!(widget.name, "Team status");
+    assert_eq!(widget.template.as_deref(), Some("status-card"));
+    assert!(!widget.pinned);
+    assert!(widget.definition.is_none());
+    let ClientMessage::UpdateWorkbench { document, .. } = request else {
+        panic!("Expected the legacy workspace transaction");
+    };
+    assert_eq!(
+        document.widget_definition(&widget),
+        Some(&template.definition)
+    );
+    assert_eq!(document.widgets, [widget]);
+}
+
+#[test]
+fn template_editor_preserves_later_edits_and_requires_review_after_a_conflict() {
+    let mut w = Workbench::new();
+    daemon_capabilities(&mut w, true);
+    let ws = workspace("Template library");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .handle_daemon_event(UiEvent::WorkbenchCapability(true));
+    w.app.open_workspace_settings();
+    let _ = command(&w);
+    let (library, _) = command(&w);
+    reply(
+        &mut w,
+        id,
+        library,
+        ResponsePayload::WidgetLibrary(WidgetLibrary {
+            revision: 3,
+            templates: vec![WidgetTemplate {
+                id: "original".into(),
+                name: "Original template".into(),
+                definition: WidgetDefinition::default(),
+            }],
+        }),
+    );
+    let click = |w: &mut Workbench, label| {
+        let control = w
+            .app
+            .state
+            .settings
+            .control_order()
+            .find(|&control| w.app.state.settings.label(control) == label)
+            .unwrap_or_else(|| panic!("Missing settings control: {label}"));
+        activate(w, control);
+    };
+    click(&mut w, "Templates");
+    let settings = &w.app.state.settings;
+    assert!(
+        settings
+            .control_order()
+            .any(|control| settings.label(control) == "Review template file")
+    );
+    assert!(
+        settings
+            .control_order()
+            .any(|control| settings.label(control) == "Export template TOML")
+    );
+    click(&mut w, "New template");
+    assert_eq!(w.app.state.settings.dialog_title(), "New template");
+    w.app
+        .state
+        .settings
+        .set_value(Control::CustomName, "Submitted template");
+    click(&mut w, "Save template");
+    let (operation, request) = command(&w);
+    let ClientMessage::UpdateWidgetTemplates {
+        revision: 3,
+        templates,
+    } = request
+    else {
+        panic!("Expected a template library update");
+    };
+    let created = templates.last().unwrap().clone();
+    assert_eq!(created.name, "Submitted template");
+    w.app
+        .state
+        .settings
+        .set_value(Control::CustomName, "Newer template draft");
+    assert!(!w.app.state.settings.enabled(Control::CustomSave));
+    reply(
+        &mut w,
+        id,
+        operation,
+        ResponsePayload::WidgetLibrary(WidgetLibrary {
+            revision: 4,
+            templates,
+        }),
+    );
+    assert_eq!(w.app.state.settings.dialog_title(), "Edit template");
+    assert_eq!(
+        w.app.state.settings.value(Control::CustomName),
+        Some("Newer template draft")
+    );
+    assert!(
+        w.app
+            .state
+            .settings
+            .widget_save_feedback()
+            .unwrap()
+            .contains("Template saved")
+    );
+
+    for (name, dirty) in [
+        ("Submitted template", false),
+        ("Newer template draft", true),
+    ] {
+        let settings = &mut w.app.state.settings;
+        settings.set_value(Control::CustomName, name);
+        let mut exit = settings.clone();
+        exit.activate(Control::CustomBack);
+        assert_eq!(exit.widget_exit_prompt().is_some(), dirty);
+    }
+    click(&mut w, "Save template");
+    let (operation, request) = command(&w);
+    let ClientMessage::UpdateWidgetTemplates {
+        revision: 4,
+        mut templates,
+    } = request
+    else {
+        panic!("Expected to save at the acknowledged library revision");
+    };
+    assert_eq!(templates.len(), 2);
+    assert_eq!(templates[1].id, created.id);
+    assert_eq!(templates[1].name, "Newer template draft");
+    templates[1].name = "Remote edit".into();
+    reply(
+        &mut w,
+        id,
+        operation,
+        ResponsePayload::WidgetLibraryConflict(WidgetLibrary {
+            revision: 5,
+            templates,
+        }),
+    );
+    assert_eq!(
+        w.app.state.settings.value(Control::CustomName),
+        Some("Newer template draft")
+    );
+    assert!(!w.app.state.settings.enabled(Control::CustomSave));
+    click(&mut w, "Load current definition");
+    assert_eq!(
+        w.app.state.settings.value(Control::CustomName),
+        Some("Remote edit")
+    );
+    click(&mut w, "Back to Settings");
+    assert_eq!(w.app.state.settings.heading(), "Widget templates");
+    click(&mut w, "Remove template");
+    let (operation, request) = command(&w);
+    let ClientMessage::UpdateWidgetTemplates {
+        revision: 5,
+        templates,
+    } = request
+    else {
+        panic!("Expected a reviewed library removal");
+    };
+    assert_eq!(templates.len(), 1);
+    assert_eq!(templates[0].id, "original");
+    reply(
+        &mut w,
+        id,
+        operation,
+        ResponsePayload::WidgetLibrary(WidgetLibrary {
+            revision: 6,
+            templates,
+        }),
+    );
+    assert_eq!(w.app.state.settings.custom.library.templates.len(), 1);
+    let export = w
+        .app
+        .state
+        .settings
+        .activate(Control::ExportLibraryTemplate);
+    let daedalus_ui::settings::SettingsAction::SaveLibraryTemplateFile(exported) = export else {
+        panic!("Expected to choose a destination for the selected template");
+    };
+    assert_eq!(exported.id, "original");
+
+    let text = "template TOML";
+    let import = w
+        .app
+        .state
+        .settings
+        .request_template_review(format!("\u{feff}{text}"));
+    w.app.handle_settings_action(import);
+    let (review, request) = command(&w);
+    assert!(
+        matches!(request, ClientMessage::DecodeWidgetTemplate { text: submitted } if submitted == text)
+    );
+    let imported = WidgetTemplate {
+        id: "imported".into(),
+        name: "Imported template".into(),
+        definition: WidgetDefinition::default(),
+    };
+    reply(
+        &mut w,
+        id,
+        review,
+        ResponsePayload::WidgetTemplate(imported.clone()),
+    );
+    assert_eq!(w.app.state.settings.dialog_title(), "New template");
+    assert_eq!(
+        w.app.state.settings.value(Control::CustomName),
+        Some("Imported template")
+    );
+    assert!(
+        w.commands.try_recv().is_err(),
+        "review must not update the library"
+    );
+    click(&mut w, "Save template");
+    let (operation, request) = command(&w);
+    let ClientMessage::UpdateWidgetTemplates {
+        revision: 6,
+        templates,
+    } = request
+    else {
+        panic!("Expected to save the imported template");
+    };
+    assert_eq!(templates.last(), Some(&imported));
+    reply(
+        &mut w,
+        id,
+        operation,
+        ResponsePayload::WidgetLibrary(WidgetLibrary {
+            revision: 7,
+            templates,
+        }),
+    );
+    assert_eq!(w.app.state.settings.heading(), "Widget templates");
+    click(&mut w, "Original template");
+    click(&mut w, "Edit template");
+    assert_eq!(
+        w.app.state.settings.value(Control::CustomName),
+        Some("Original template")
+    );
+    w.app
+        .state
+        .settings
+        .set_value(Control::CustomName, "Retained offline draft");
+    w.app.handle_daemon_event(UiEvent::Disconnected);
+    assert!(!w.app.state.settings.enabled(Control::CustomSave));
+    w.app.handle_daemon_event(UiEvent::Connected);
+    let (refresh, request) = command(&w);
+    assert!(matches!(request, ClientMessage::ListWidgetTemplates));
+    reply(
+        &mut w,
+        id,
+        refresh,
+        ResponsePayload::WidgetLibrary(WidgetLibrary {
+            revision: 1,
+            templates: vec![WidgetTemplate {
+                id: "original".into(),
+                name: "Template from the current daemon".into(),
+                definition: WidgetDefinition::default(),
+            }],
+        }),
+    );
+    assert_eq!(
+        w.app.state.settings.value(Control::CustomName),
+        Some("Retained offline draft")
+    );
+    assert!(!w.app.state.settings.enabled(Control::CustomSave));
+    click(&mut w, "Load current definition");
+    assert_eq!(
+        w.app.state.settings.value(Control::CustomName),
+        Some("Template from the current daemon")
+    );
+    assert!(w.app.state.settings.enabled(Control::CustomSave));
 }
 
 #[test]
@@ -139,6 +484,7 @@ fn widget_save_acknowledgement_keeps_later_edits_and_rebases_the_draft() {
                 .set_value(Control::CustomName, "Newer name");
         } else {
             activate(&mut w, Control::CustomAdvanced);
+            activate(&mut w, Control::CustomOpenDefinition);
             w.app
                 .state
                 .settings
@@ -182,6 +528,13 @@ fn widget_save_acknowledgement_keeps_later_edits_and_rebases_the_draft() {
                 w.app.state.settings.value(Control::CustomName),
                 Some("Newer name")
             );
+            for (name, dirty) in [("Submitted widget", false), ("Newer name", true)] {
+                let settings = &mut w.app.state.settings;
+                settings.set_value(Control::CustomName, name);
+                let mut exit = settings.clone();
+                exit.activate(Control::CustomBack);
+                assert_eq!(exit.widget_exit_prompt().is_some(), dirty);
+            }
         } else {
             assert!(w.app.state.settings.page_selected(Control::CustomAdvanced));
             assert_eq!(
@@ -227,6 +580,170 @@ fn widget_save_acknowledgement_keeps_later_edits_and_rebases_the_draft() {
             }),
         );
         assert!(w.app.state.settings.custom.draft.is_none());
+    }
+}
+
+#[test]
+fn a_missing_widget_name_reveals_definition_and_keeps_advanced_edits() {
+    use daedalus_ui::settings::{AdvancedField, SettingsDialog};
+
+    let mut dialog = SettingsDialog::default();
+    dialog.begin(vec![]);
+    dialog.custom_supported = true;
+    dialog.widget_workspace = Some(WorkspaceId::new());
+    dialog.custom.state = Some(WorkbenchState {
+        revision: 1,
+        document: WorkspaceDocument::new("Missing widget name".into()),
+        repo_baseline: None,
+    });
+    dialog.open_custom_page();
+    dialog.activate(Control::CustomNew);
+    dialog.activate(Control::CustomAdvanced);
+    let sources = Control::CustomAdvancedField(AdvancedField::Sources);
+    let source = r#"[{"id":"main","kind":"published","key":"ci.health"}]"#;
+    dialog.set_value(sources, source);
+    assert!(matches!(
+        dialog.activate(Control::CustomSave),
+        daedalus_ui::settings::SettingsAction::None
+    ));
+    assert_eq!(
+        dialog.widget_editor_page(),
+        Some(Control::CustomEditorDefinition)
+    );
+    assert_eq!(dialog.focus, Control::CustomName);
+    assert_eq!(dialog.invalid_field, Some(Control::CustomName));
+    assert_eq!(
+        dialog.error.as_deref(),
+        Some("Enter a name for the widget.")
+    );
+    dialog.set_value(Control::CustomName, "Status");
+    dialog.activate(Control::CustomAdvanced);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(dialog.value(sources).unwrap()).unwrap(),
+        serde_json::from_str::<serde_json::Value>(source).unwrap()
+    );
+}
+
+#[test]
+fn new_definition_id_conflict_keeps_edits_and_focuses_the_id_for_correction() {
+    use daedalus_proto::workbench::WidgetInstance;
+    use daedalus_ui::settings::AdvancedField;
+
+    for template in [false, true] {
+        let mut w = Workbench::new();
+        daemon_capabilities(&mut w, true);
+        let ws = workspace("Duplicate definition ID");
+        let workspace_id = ws.id;
+        w.app.state.set_workspaces(vec![ws]);
+        w.app
+            .handle_daemon_event(UiEvent::WorkbenchCapability(true));
+        w.app.open_workspace_settings();
+        let (read, _) = command(&w);
+        let (library, _) = command(&w);
+        let mut document = WorkspaceDocument::new("Duplicate definition ID".into());
+        reply(
+            &mut w,
+            workspace_id,
+            read,
+            ResponsePayload::Workbench(WorkbenchState {
+                revision: 3,
+                document: document.clone(),
+                repo_baseline: None,
+            }),
+        );
+        reply(
+            &mut w,
+            workspace_id,
+            library,
+            ResponsePayload::WidgetLibrary(WidgetLibrary {
+                revision: 3,
+                templates: vec![],
+            }),
+        );
+        w.commands.try_iter().for_each(drop);
+        activate(
+            &mut w,
+            if template {
+                Control::TemplatesPage
+            } else {
+                Control::CustomWidgetsPage
+            },
+        );
+        activate(
+            &mut w,
+            if template {
+                Control::NewLibraryTemplate
+            } else {
+                Control::CustomNew
+            },
+        );
+        w.app
+            .state
+            .settings
+            .set_value(Control::CustomName, "My draft");
+        activate(&mut w, Control::CustomAdvanced);
+        let field = Control::CustomAdvancedField(AdvancedField::Id);
+        w.app.state.settings.set_value(field, "shared-id");
+        activate(&mut w, Control::CustomEditorDefinition);
+        activate(&mut w, Control::CustomSave);
+        let (operation, _) = command(&w);
+        let saved = WidgetTemplate {
+            id: "shared-id".into(),
+            name: "Saved elsewhere".into(),
+            definition: WidgetDefinition::default(),
+        };
+        let conflict = if template {
+            ResponsePayload::WidgetLibraryConflict(WidgetLibrary {
+                revision: 4,
+                templates: vec![saved],
+            })
+        } else {
+            document.widgets.push(WidgetInstance {
+                id: saved.id,
+                name: saved.name,
+                pinned: false,
+                template: None,
+                definition: Some(saved.definition),
+            });
+            ResponsePayload::WorkbenchConflict(WorkbenchState {
+                revision: 4,
+                document,
+                repo_baseline: None,
+            })
+        };
+        reply(&mut w, workspace_id, operation, conflict);
+        w.commands.try_iter().for_each(drop);
+        activate(&mut w, Control::CustomReloadDefinition);
+        let settings = &w.app.state.settings;
+        assert_eq!(settings.value(Control::CustomName), Some("My draft"));
+        assert_eq!(settings.widget_editor_page(), Some(Control::CustomAdvanced));
+        assert_eq!(settings.focus, field);
+        assert_eq!(settings.invalid_field, Some(field));
+        assert_eq!(settings.value(field), Some("shared-id"));
+        assert_eq!(settings.selection(field), 0.."shared-id".len());
+        activate(&mut w, Control::CustomEditorDefinition);
+        activate(&mut w, Control::CustomSave);
+        assert!(w.idle(), "a duplicate ID must not reach the daemon");
+        assert_eq!(w.app.state.settings.focus, field);
+        w.app.state.settings.set_value(field, "my-new-id");
+        activate(&mut w, Control::CustomSave);
+        let (_, request) = command(&w);
+        let ids = match request {
+            ClientMessage::UpdateWidgetTemplates {
+                revision: 4,
+                templates,
+            } => templates
+                .into_iter()
+                .map(|item| item.id)
+                .collect::<Vec<_>>(),
+            ClientMessage::UpdateWorkbench {
+                revision: 4,
+                document,
+                ..
+            } => document.widgets.into_iter().map(|item| item.id).collect(),
+            other => panic!("expected a save using the reviewed revision: {other:?}"),
+        };
+        assert_eq!(ids, ["shared-id", "my-new-id"]);
     }
 }
 
@@ -323,6 +840,8 @@ fn widget_conflict_recovery_loads_the_latest_definition_or_keeps_a_deleted_draft
                 .unwrap()
                 .1
         };
+        assert!(layout.hint.height > 0.);
+        assert!(layout.hint.bottom() <= rect(recovery).y);
         assert!(rect(recovery).bottom() < rect(Control::CustomSave).y);
         assert!(!settings.enabled(Control::CustomSave));
         activate(&mut w, recovery);
@@ -378,7 +897,116 @@ fn widget_conflict_recovery_loads_the_latest_definition_or_keeps_a_deleted_draft
 }
 
 #[test]
+fn widget_template_picker_reports_loading_failure_and_empty_results() {
+    let mut w = Workbench::new();
+    daemon_capabilities(&mut w, true);
+    let ws = workspace("Template picker");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .handle_daemon_event(UiEvent::WorkbenchCapability(true));
+    w.app.open_workspace_settings();
+    let (read, _) = command(&w);
+    let (library, _) = command(&w);
+    reply(
+        &mut w,
+        id,
+        read,
+        ResponsePayload::Workbench(WorkbenchState {
+            revision: 1,
+            document: WorkspaceDocument::new("Template picker".into()),
+            repo_baseline: None,
+        }),
+    );
+    w.commands.try_iter().for_each(drop);
+    activate(&mut w, Control::CustomWidgetsPage);
+    activate(&mut w, Control::CustomNew);
+    let picker = |w: &Workbench, label| {
+        let settings = &w.app.state.settings;
+        assert_eq!(settings.label(Control::CustomTemplate), label);
+        assert!(!settings.enabled(Control::CustomTemplate));
+        assert!(!settings.enabled(Control::LoadWidgetTemplate));
+    };
+    picker(&w, "Template · Loading templates…");
+    w.app.handle_daemon_event(UiEvent::Workbench {
+        workspace_id: id,
+        operation: library.clone(),
+        response: Box::new(Err("Unable to read template library".into())),
+    });
+    picker(&w, "Template · Templates unavailable");
+
+    w.app
+        .request_workbench(id, ClientMessage::ListWidgetTemplates);
+    let (retry, _) = command(&w);
+    assert_ne!(library, retry);
+    reply(
+        &mut w,
+        id,
+        library,
+        ResponsePayload::WidgetLibrary(WidgetLibrary {
+            revision: 1,
+            templates: vec![WidgetTemplate {
+                id: "stale".into(),
+                name: "Stale template".into(),
+                definition: WidgetDefinition::default(),
+            }],
+        }),
+    );
+    picker(&w, "Template · Loading templates…");
+    // A write can publish a library snapshot while the retry is still in flight.
+    w.app
+        .state
+        .settings
+        .receive_template_library(WidgetLibrary {
+            revision: 1,
+            templates: vec![],
+        });
+    picker(&w, "Template · Loading templates…");
+    reply(
+        &mut w,
+        id,
+        retry,
+        ResponsePayload::WidgetLibrary(WidgetLibrary {
+            revision: 1,
+            templates: vec![],
+        }),
+    );
+    picker(&w, "Template · No templates available");
+
+    w.app
+        .request_workbench(id, ClientMessage::ListWidgetTemplates);
+    let (refresh, _) = command(&w);
+    reply(
+        &mut w,
+        id,
+        refresh,
+        ResponsePayload::WidgetLibrary(WidgetLibrary {
+            revision: 2,
+            templates: vec![WidgetTemplate {
+                id: "current".into(),
+                name: "Current template".into(),
+                definition: WidgetDefinition::default(),
+            }],
+        }),
+    );
+    assert!(w.app.state.settings.enabled(Control::CustomTemplate));
+    assert_eq!(
+        w.app.state.settings.label(Control::CustomTemplate),
+        "Template · No template"
+    );
+    activate(&mut w, Control::CustomTemplate);
+    activate(&mut w, Control::ChooseWidgetTemplate(Some(0)));
+    activate(&mut w, Control::LoadWidgetTemplate);
+    assert_eq!(
+        w.app.state.settings.value(Control::CustomName),
+        Some("Current template")
+    );
+}
+
+#[test]
 fn templates_can_be_saved_applied_reordered_and_shared_from_the_editor() {
+    use winit::keyboard::{Key, ModifiersState, NamedKey};
+
     let mut w = Workbench::new();
     daemon_capabilities(&mut w, true);
     let ws = workspace("Widgets");
@@ -423,20 +1051,66 @@ fn templates_can_be_saved_applied_reordered_and_shared_from_the_editor() {
     activate(&mut w, Control::CustomWidgetsPage);
     activate(&mut w, Control::CustomNew);
     activate(&mut w, Control::CustomTemplate);
+    assert_eq!(
+        w.app
+            .state
+            .settings
+            .picker_expanded(Control::CustomTemplate),
+        Some(true)
+    );
     assert!(
         w.app
             .state
             .settings
             .label(Control::CustomTemplate)
-            .contains("First")
+            .contains("No template")
     );
+    let settings = &mut w.app.state.settings;
+    for key in [NamedKey::ArrowDown, NamedKey::ArrowDown, NamedKey::Enter] {
+        settings.key(&Key::Named(key), ModifiersState::empty());
+    }
+    assert_eq!(
+        settings.picker_expanded(Control::CustomTemplate),
+        Some(false)
+    );
+    assert_eq!(settings.focus, Control::CustomTemplate);
+    assert_eq!(settings.checkbox_checked(Control::CustomPin), Some(true));
+    assert_eq!(w.app.state.settings.value(Control::CustomName), Some(""));
+    activate(&mut w, Control::LoadWidgetTemplate);
+    assert_eq!(
+        w.app.state.settings.value(Control::CustomName),
+        Some("First")
+    );
+    w.app
+        .state
+        .settings
+        .set_value(Control::CustomName, "Retained name");
     activate(&mut w, Control::CustomTemplate);
+    activate(&mut w, Control::ChooseWidgetTemplate(None));
+    activate(&mut w, Control::LoadWidgetTemplate);
+    assert_eq!(
+        w.app.state.settings.value(Control::CustomName),
+        Some("Retained name")
+    );
+    assert!(!w.app.state.settings.enabled(Control::LoadWidgetTemplate));
+
+    activate(&mut w, Control::CustomTemplate);
+    activate(&mut w, Control::ChooseWidgetTemplate(Some(1)));
     assert!(
         w.app
             .state
             .settings
             .label(Control::CustomTemplate)
             .contains("Second")
+    );
+    assert_eq!(
+        w.app.state.settings.value(Control::CustomName),
+        Some("Retained name")
+    );
+    activate(&mut w, Control::LoadWidgetTemplate);
+    assert_eq!(
+        w.app.state.settings.value(Control::CustomName),
+        Some("Second")
     );
     w.app
         .state
@@ -486,7 +1160,7 @@ fn templates_can_be_saved_applied_reordered_and_shared_from_the_editor() {
     assert_eq!(document.widgets[0].name, "Second variant");
     assert!(!document.widgets[0].pinned);
 
-    activate(&mut w, Control::CustomNext);
+    activate(&mut w, Control::SelectWidget(0));
     activate(&mut w, Control::CustomEdit);
     w.app
         .state
@@ -501,11 +1175,25 @@ fn templates_can_be_saved_applied_reordered_and_shared_from_the_editor() {
     let duplicated = accept_edit(&mut w, id, "widget.duplicate");
     assert_eq!(duplicated.widgets.len(), 2);
     assert_ne!(duplicated.widgets[0].id, duplicated.widgets[1].id);
-    activate(&mut w, Control::CustomNext);
+    activate(&mut w, Control::SelectWidget(1));
     activate(&mut w, Control::CustomMove);
     let reordered = accept_edit(&mut w, id, "widget.move");
     assert_eq!(reordered.widgets[0].id, duplicated.widgets[1].id);
-    activate(&mut w, Control::CustomPrev);
+    assert_eq!(w.app.state.settings.focus, Control::SelectWidget(0));
+    assert!(!w.app.state.settings.enabled(Control::CustomMove));
+    assert!(w.app.state.settings.enabled(Control::CustomMoveLater));
+    activate(&mut w, Control::CustomMoveLater);
+    let restored = accept_edit(&mut w, id, "widget.move");
+    assert_eq!(restored.widgets, duplicated.widgets);
+    let settings = &w.app.state.settings;
+    assert_eq!(
+        settings.custom.selected().unwrap().id,
+        duplicated.widgets[1].id
+    );
+    assert!(settings.enabled(Control::CustomMove));
+    assert!(!settings.enabled(Control::CustomMoveLater));
+    assert_eq!(settings.focus, Control::SelectWidget(1));
+    activate(&mut w, Control::SelectWidget(0));
     activate(&mut w, Control::CustomPin);
     let pinned = accept_edit(&mut w, id, "widget.pin");
     assert!(w.app.state.settings.custom.selected().unwrap().pinned);
@@ -514,7 +1202,7 @@ fn templates_can_be_saved_applied_reordered_and_shared_from_the_editor() {
     let remaining = accept_edit(&mut w, id, "widget.remove");
     assert_eq!(remaining.widgets.len(), 1);
 
-    activate(&mut w, Control::CustomNext);
+    activate(&mut w, Control::SelectWidget(0));
     activate(&mut w, Control::CustomSharing);
     let path = w.root.path().join("template.toml");
     w.app

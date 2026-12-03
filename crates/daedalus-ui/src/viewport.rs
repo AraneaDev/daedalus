@@ -35,6 +35,16 @@ enum ResizeState {
     Retry,
 }
 
+impl ViewportMetrics {
+    pub(super) fn setup_review_modal(&self) -> Rect {
+        daedalus_ui::setup_review::modal_rect(
+            self.size.width as f32,
+            self.size.height as f32,
+            self.scale_factor,
+        )
+    }
+}
+
 impl DaedalusApp {
     pub(super) fn claim_focused_terminal_size(&mut self) {
         self.state.focused_divider = None;
@@ -307,7 +317,6 @@ impl DaedalusApp {
                 pane.reserve_terminal_footer(scale_factor, metrics.cell);
             }
         }
-        layout.sidebar_first = self.state.sidebar_first;
         if let Some(sidebar) = layout.sidebar {
             use daedalus_ui::sidebar_content::{SidebarContent, SidebarPanel, SidebarRow};
             let recent = self
@@ -331,11 +340,12 @@ impl DaedalusApp {
             for (row, rect) in list.rows[list.visible.clone()].iter().zip(&list.rects) {
                 if let SidebarRow::Workspace(index) = row {
                     let ws = &self.state.workspaces[*index];
-                    if self.state.sidebar_failed_runner(ws).is_some() {
-                        layout.failed_run_buttons.push((
-                            ws.id,
-                            daedalus_ui::layout::sidebar_failed_run_rect(*rect, scale_factor),
-                        ));
+                    if self.state.sidebar_failed_runner(ws).is_some()
+                        && let Some(bounds) =
+                            daedalus_ui::layout::sidebar_failed_run_rect(*rect, scale_factor)
+                                .intersection(list.viewport)
+                    {
+                        layout.failed_run_buttons.push((ws.id, bounds));
                     }
                 }
             }
@@ -672,6 +682,169 @@ mod tests {
             assert_eq!(
                 controls.action_with_layout(&app.state, &request, || Some(narrow.clone())),
                 None
+            );
+        }
+    }
+
+    #[test]
+    fn composed_footer_exposes_implicit_status_without_shifting_action_indices() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut app = app_with_composed_footer(profile.path());
+        let (_, workbench) = app.state.workbench.as_mut().unwrap();
+        let definition = workbench.document.widgets[0].definition.as_mut().unwrap();
+        assert_eq!(definition.display.elements.remove(2), WidgetElement::Status);
+        app.state.widget_results.push(WidgetSnapshot {
+            id: "build".into(),
+            result: WidgetResult {
+                label: "Needs review".into(),
+                level: StatusLevel::Warn,
+                details: Vec::new(),
+                element_values: Default::default(),
+            },
+        });
+
+        let mut controls = TerminalControls::default();
+        for width in [800., 240.] {
+            let layout = layout_at(&app, width, 1.);
+            let tree = workbench_tree_with_layout(
+                &app.state,
+                width,
+                500.,
+                1.,
+                &mut controls,
+                None,
+                Some(&layout),
+            );
+            if width == 800. {
+                let (status_id, status) = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| {
+                        node.role() == Role::Status
+                            && node.label() == Some("Warning · Needs review")
+                    })
+                    .unwrap();
+                let row = layout.widget_row(Some(0)).unwrap();
+                let label = &row.cells[0];
+                assert_eq!(label.text, "Build pipeline");
+                assert!(status.bounds().unwrap().x1 <= f64::from(label.bounds.x));
+                let (_, group) = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| {
+                        node.role() == Role::Group && node.label() == Some("Build pipeline")
+                    })
+                    .unwrap();
+                assert_eq!(group.children()[1], *status_id);
+                let (id, _) = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| node.label() == Some("Open service results"))
+                    .unwrap();
+                let click = ActionRequest {
+                    action: Action::Click,
+                    target_tree: TreeId::ROOT,
+                    target_node: *id,
+                    data: None,
+                };
+                assert_eq!(
+                    controls.action_with_layout(&app.state, &click, || Some(layout.clone())),
+                    Some(HitTarget::WidgetElementAction {
+                        widget: 0,
+                        element: 2,
+                    })
+                );
+            } else {
+                assert!(tree.nodes.iter().any(|(_, node)| {
+                    node.label() == Some("Open Build pipeline widget")
+                        && node.description() == Some("Warning · Needs review")
+                }));
+            }
+        }
+    }
+
+    #[test]
+    fn footer_accesskit_exposes_only_visible_pinned_widgets() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut app = app_with_composed_footer(profile.path());
+        let (_, workbench) = app.state.workbench.as_mut().unwrap();
+        let mut action = workbench.document.widgets[0].clone();
+        action.id = "release".into();
+        action.name = "Release checks".into();
+        let definition = action.definition.as_mut().unwrap();
+        definition.display.elements.clear();
+        definition.display.primary_action = Some("test".into());
+        definition.actions[0].label = "Run release checks".into();
+        workbench.document.widgets.push(action.clone());
+        action.id = "extra".into();
+        action.name = "Extra widget".into();
+        action.definition = Some(WidgetDefinition::default());
+        workbench.document.widgets.push(action.clone());
+        action.id = "unpinned".into();
+        action.name = "Manual report".into();
+        action.pinned = false;
+        workbench.document.widgets.push(action);
+
+        let mut controls = TerminalControls::default();
+        let render = |width, controls: &mut TerminalControls, layout: &WorkspaceLayout| {
+            workbench_tree_with_layout(&app.state, width, 500., 1., controls, None, Some(layout))
+        };
+        let wide = layout_at(&app, 800., 1.);
+        let wide_tree = render(800., &mut controls, &wide);
+        let (id, _) = wide_tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Run release checks"))
+            .expect("pinned action is visible");
+        let click = ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: *id,
+            data: None,
+        };
+        assert_eq!(
+            controls.action_with_layout(&app.state, &click, || Some(wide.clone())),
+            Some(HitTarget::CustomWidget(Some(1)))
+        );
+
+        let narrow = layout_at(&app, 270., 1.);
+        assert!(
+            narrow
+                .widget_buttons
+                .iter()
+                .any(|(index, _)| index.is_none())
+        );
+        assert!(
+            !narrow
+                .widget_buttons
+                .iter()
+                .any(|(index, _)| *index == Some(1))
+        );
+        assert_eq!(
+            controls.action_with_layout(&app.state, &click, || Some(narrow.clone())),
+            None,
+            "a queued click must not run a primary action hidden by overflow",
+        );
+
+        let narrow_tree = render(270., &mut controls, &narrow);
+        assert!(
+            narrow_tree
+                .nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some("More widgets"))
+        );
+        assert!(
+            !narrow_tree
+                .nodes
+                .iter()
+                .any(|(id, _)| *id == click.target_node)
+        );
+        for tree in [wide_tree, narrow_tree] {
+            assert!(
+                !tree
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| node.label() == Some("Open Manual report widget"))
             );
         }
     }

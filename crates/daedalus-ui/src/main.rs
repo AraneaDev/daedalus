@@ -47,12 +47,12 @@ const FALLBACK_PANE_ROWS: u16 = 36;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ScrollTarget {
-    Sidebar,
     Presets,
     Settings,
-    AgentBoard,
     Recipients,
     LocalApproval,
+    WorkspaceRecent,
+    WorktreeCheckouts,
     Actions,
     Pane(PaneId),
     TerminalMouse(PaneId),
@@ -401,11 +401,24 @@ impl DaedalusApp {
         let folder = self.folder_suggestion();
         self.state.workspace_form.begin(&folder);
         self.hide_open_recent_projects();
-        self.send_command(UiCommand::RefreshRecentProjects);
+        self.refresh_recent_projects();
         self.state
             .workspace_form
             .set_focus(daedalus_ui::workspace_form::Control::Folder);
         self.state.close_search();
+        self.request_redraw();
+    }
+
+    fn refresh_recent_projects(&mut self) {
+        if !self.state.workspace_form.begin_recent_refresh() {
+            return;
+        }
+        let session = self.state.workspace_form.session();
+        if !self.send_command(UiCommand::RefreshRecentProjects { session }) {
+            self.state
+                .workspace_form
+                .finish_recent_refresh(session, true);
+        }
         self.request_redraw();
     }
 
@@ -418,23 +431,17 @@ impl DaedalusApp {
         if let Some(list) = self.sidebar_list()
             && let Some(index) = list.rows.iter().position(|row| matches!(row,
                 SidebarRow::Workspace(i) if Some(self.state.workspaces[*i].id) == self.state.active_workspace_id))
-            && !list.visible.contains(&index)
         {
-            self.state.sidebar_first = index.min(list.max_first);
+            self.state.sidebar_scroll = list.reveal(index);
         }
     }
 
-    fn scroll_sidebar(
-        &mut self,
-        list: &daedalus_ui::sidebar_content::SidebarContent,
-        delta: isize,
-    ) {
-        self.state.sidebar_first = list
-            .visible
-            .start
-            .saturating_add_signed(delta)
-            .min(list.max_first);
-        self.request_redraw();
+    fn scroll_sidebar(&mut self, list: &daedalus_ui::sidebar_content::SidebarContent, offset: f32) {
+        let offset = offset.clamp(0., list.max_scroll);
+        if self.state.sidebar_scroll != offset {
+            self.state.sidebar_scroll = offset;
+            self.request_redraw();
+        }
     }
 
     fn toggle_sidebar_panel(&mut self, panel: daedalus_ui::sidebar_content::SidebarPanel) {
@@ -456,9 +463,8 @@ impl DaedalusApp {
                 .rows
                 .iter()
                 .position(|row| matches!(row, SidebarRow::Disclosure(kind, _) if *kind == panel))
-            && !list.visible.contains(&index)
         {
-            self.state.sidebar_first = index.min(list.max_first);
+            self.state.sidebar_scroll = list.reveal(index);
         }
         self.request_redraw();
     }
@@ -488,9 +494,15 @@ impl DaedalusApp {
         {
             return;
         }
+        let keep_board = daedalus_ui::agent_board::is_visible(&self.state);
         self.cancel_divider_drag();
         self.state.select_workspace(id);
         self.pointer.retire_selection_gestures(&self.state);
+        if keep_board {
+            self.open_agent_board();
+            self.state.agent_board.focused =
+                Some(daedalus_ui::agent_board::Action::WorkspacePicker);
+        }
         self.resume_setup_installer_review(id);
         self.sync_bridge_workspace();
         self.prepare_active_workbench_layout();
@@ -681,7 +693,26 @@ impl DaedalusApp {
             UiAction::ForwardFailureToAgent => self.forward_runner_failure_to_agent(),
             UiAction::FailureRecipientConfirm => {
                 if let Some(choices) = self.state.failure_recipients.take() {
-                    self.send_failure_to_recipient(choices);
+                    if let Some(revision) = choices.report_revision {
+                        if !self.state.settings.open
+                            || self.state.settings.revision() != revision
+                            || self.state.settings.runner_output_source()
+                                != Some((choices.workspace, choices.runner))
+                        {
+                            self.request_redraw();
+                            return;
+                        }
+                        match self.state.validate_failure_recipient(&choices) {
+                            Ok(agent) => self.state.settings.select_runner_recipient(
+                                choices.workspace,
+                                choices.runner,
+                                agent,
+                            ),
+                            Err(message) => self.state.settings.error = Some(message.into()),
+                        }
+                    } else {
+                        self.send_failure_to_recipient(choices);
+                    }
                 }
                 self.request_redraw();
             }
@@ -714,10 +745,14 @@ impl DaedalusApp {
             | UiAction::WorktreeModalText(_)
             | UiAction::WorktreeModalSetText(_)
             | UiAction::WorktreeModalBackspace
+            | UiAction::WorktreeSelectBranch(_)
+            | UiAction::WorktreeFocusBranch(_)
+            | UiAction::WorktreeMoveBranch(_)
             | UiAction::WorktreeModalConfirm
             | UiAction::WorktreeModalCancel
             | UiAction::WorktreeCycle(_)
             | UiAction::WorktreeOpenExisting
+            | UiAction::WorktreeOpenCheckout(_)
             | UiAction::WorktreeRefresh
             | UiAction::CloseModalToggleCompose
             | UiAction::CloseModalToggleWorktree
@@ -737,6 +772,7 @@ impl DaedalusApp {
             | UiAction::SearchSelectAll
             | UiAction::SearchToggleCase
             | UiAction::SearchNext
+            | UiAction::SearchSubmit
             | UiAction::SearchPrev
             | UiAction::SearchCancel => self.handle_search_action(action),
             UiAction::CloseTerminal
@@ -820,6 +856,20 @@ impl DaedalusApp {
                 ActiveOverlay::SetupReview | ActiveOverlay::WorkspaceForm | ActiveOverlay::Settings
             )
         ) {
+            if overlay == Some(ActiveOverlay::Settings)
+                && self.modifiers.is_empty()
+                && let Some(viewport) = self.viewport_metrics()
+                && self.state.settings.scroll_output_key(
+                    logical_key,
+                    viewport.size.width as f32,
+                    viewport.size.height as f32,
+                    viewport.scale_factor,
+                )
+            {
+                self.key_repeats.suppress(physical_key);
+                self.request_redraw();
+                return;
+            }
             if self
                 .key_repeats
                 .form_press(physical_key, logical_key, repeat)
@@ -828,16 +878,6 @@ impl DaedalusApp {
                     self.setup_key(logical_key);
                 } else if overlay == Some(ActiveOverlay::WorkspaceForm) {
                     self.workspace_form_key(logical_key);
-                } else if self.state.settings.is_standalone_output()
-                    && let Some(viewport) = self.viewport_metrics()
-                    && self.state.settings.scroll_output_key(
-                        logical_key,
-                        viewport.size.width as f32,
-                        viewport.size.height as f32,
-                        viewport.scale_factor,
-                    )
-                {
-                    self.request_redraw();
                 } else {
                     self.settings_key(logical_key);
                 }
@@ -1150,6 +1190,7 @@ impl DaedalusApp {
                 self.open_agent_picker();
             }
             HitTarget::CustomWidget(index) => self.activate_widget(index),
+            HitTarget::WidgetDetails(widget) => self.open_widget_details(Some(widget)),
             HitTarget::WidgetElementAction { widget, element } => {
                 self.activate_widget_element(widget, element)
             }
@@ -1211,16 +1252,73 @@ impl DaedalusApp {
                     self.request_redraw();
                 }
             }
+            ActiveOverlay::Worktree => {
+                let Some(metrics) = metrics else { return };
+                let (x, y) = self.pointer.position;
+                let list = self.worktree_list_layout(metrics);
+                if list.viewport.contains(x, y) {
+                    let steps = self.wheel_scroll.steps(
+                        ScrollTarget::WorktreeCheckouts,
+                        delta,
+                        list.row_stride,
+                    );
+                    if self
+                        .state
+                        .worktree_modal
+                        .scroll_checkouts(steps.saturating_neg(), list.capacity)
+                    {
+                        self.request_redraw();
+                    }
+                } else {
+                    self.wheel_scroll = WheelScroll::default();
+                }
+            }
+            ActiveOverlay::SetupReview => {
+                let Some(metrics) = metrics else { return };
+                let (x, y) = self.pointer.position;
+                let review = &mut self.state.setup_review;
+                let layout = review.layout(metrics.setup_review_modal(), scale);
+                let delta = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => -y * 36. * scale,
+                    MouseScrollDelta::PixelDelta(position) => -position.y as f32,
+                };
+                if layout.body.contains(x, y) && review.scroll_body(&layout, delta) {
+                    self.request_redraw();
+                }
+            }
+            ActiveOverlay::WorkspaceForm => {
+                let Some(metrics) = metrics else { return };
+                let (x, y) = self.pointer.position;
+                let form = &mut self.state.workspace_form;
+                let modal =
+                    form.modal_rect(metrics.size.width as f32, metrics.size.height as f32, scale);
+                if form
+                    .recent_viewport(modal)
+                    .is_some_and(|viewport| viewport.contains(x, y))
+                {
+                    let steps = self.wheel_scroll.steps(
+                        ScrollTarget::WorkspaceRecent,
+                        delta,
+                        form.recent_row_height(modal),
+                    );
+                    if form.scroll_recent(steps.saturating_neg()) {
+                        self.request_redraw();
+                    }
+                } else {
+                    self.wheel_scroll = WheelScroll::default();
+                }
+            }
             ActiveOverlay::Settings => {
                 let steps = self.wheel_scroll.steps(ScrollTarget::Settings, delta, 30.);
                 if steps != 0
                     && let Some(metrics) = metrics
                 {
-                    self.state.settings.scroll_at(
+                    self.state.settings.scroll_at_with_pointer(
                         steps,
                         metrics.size.width as f32,
                         metrics.size.height as f32,
                         scale,
+                        Some(self.pointer.position),
                     );
                     self.request_redraw();
                 }
@@ -1269,18 +1367,29 @@ impl DaedalusApp {
         let scale_factor = metrics.scale_factor;
         let (cell_w, cell_h) = metrics.cell;
         let layout = self.layout_for(metrics);
-        if layout.agent_board.as_ref().is_some_and(|board| {
-            board
+        if let Some(board) = &layout.agent_board
+            && board
                 .bounds
                 .contains(self.pointer.position.0, self.pointer.position.1)
-        }) {
-            let steps =
-                self.wheel_scroll
-                    .steps(ScrollTarget::AgentBoard, delta, 30. * scale_factor);
-            if steps != 0 {
-                self.activate_agent_board(daedalus_ui::agent_board::Action::Page(
-                    steps.saturating_neg(),
-                ));
+        {
+            use agent_coordination::BoardScrollRegion;
+            let inspector = board.inspector_scroll.as_ref().filter(|_| {
+                board.inspector.is_some_and(|bounds| {
+                    bounds.contains(self.pointer.position.0, self.pointer.position.1)
+                })
+            });
+            let (region, scroll) = if let Some(scroll) = inspector {
+                (BoardScrollRegion::Inspector, Some(scroll))
+            } else {
+                (BoardScrollRegion::List, board.list_scroll.as_ref())
+            };
+            self.wheel_scroll = WheelScroll::default();
+            if let Some(scroll) = scroll {
+                let distance = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y * 24.,
+                    MouseScrollDelta::PixelDelta(position) => position.y as f32 / scale_factor,
+                };
+                self.scroll_agent_board(region, scroll, scroll.offset - distance);
             }
             return;
         }
@@ -1293,15 +1402,15 @@ impl DaedalusApp {
                 sidebar.contains(self.pointer.position.0, self.pointer.position.1)
             })
         {
-            let metrics = daedalus_ui::layout::LayoutMetrics::for_scale(scale_factor);
-            let steps = self.wheel_scroll.steps(
-                ScrollTarget::Sidebar,
-                delta,
-                metrics.sidebar_row_height + metrics.sidebar_row_gap,
-            );
-            if steps != 0 {
-                self.scroll_sidebar(list, steps.saturating_neg());
-            }
+            use daedalus_ui::layout::{SIDEBAR_ROW_LOGICAL_GAP, SIDEBAR_ROW_LOGICAL_HEIGHT};
+            let distance = match delta {
+                MouseScrollDelta::LineDelta(_, y) => {
+                    y * (SIDEBAR_ROW_LOGICAL_HEIGHT + SIDEBAR_ROW_LOGICAL_GAP)
+                }
+                MouseScrollDelta::PixelDelta(position) => position.y as f32 / scale_factor,
+            };
+            self.wheel_scroll = WheelScroll::default();
+            self.scroll_sidebar(list, list.scroll_offset - distance);
             return;
         }
 
@@ -1447,8 +1556,8 @@ mod tests {
         assert_eq!(wheel.steps(pane, pixels(-30.0), 20.0), -1);
         assert_eq!(wheel.steps(pane, pixels(19.0), 20.0), 0);
         assert_eq!(wheel.steps(other, pixels(1.0), 20.0), 0);
-        assert_eq!(wheel.steps(ScrollTarget::Sidebar, pixels(60.0), 120.0), 0);
-        assert_eq!(wheel.steps(ScrollTarget::Sidebar, pixels(60.0), 120.0), 1);
+        assert_eq!(wheel.steps(ScrollTarget::Settings, pixels(60.0), 120.0), 0);
+        assert_eq!(wheel.steps(ScrollTarget::Settings, pixels(60.0), 120.0), 1);
 
         let stride = picker_row_stride(2.0);
         assert_eq!(

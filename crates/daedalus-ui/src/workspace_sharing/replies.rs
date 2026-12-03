@@ -43,16 +43,16 @@ impl DaedalusApp {
     ) {
         match response {
             ResponsePayload::WidgetLibrary(library) if settings => {
-                self.state.settings.custom.accept_template_library(library);
+                self.state.settings.receive_template_library(library);
             }
             ResponsePayload::WidgetLibraryConflict(library) if settings => {
-                self.state.settings.custom.accept_template_library(library);
+                self.state.settings.receive_template_library(library);
                 self.state.settings.error = Some("The template library changed. Try again.".into());
             }
             ResponsePayload::WidgetResult(result)
                 if settings && matches!(operation, WorkbenchOperation::WidgetPreview(_)) =>
             {
-                self.state.settings.custom.preview = Some(result)
+                self.state.settings.show_widget_test_result(result);
             }
             ResponsePayload::WidgetResults(results)
                 if self.state.active_workspace_id == Some(id) =>
@@ -80,6 +80,10 @@ impl DaedalusApp {
         token: uuid::Uuid,
         response: Result<ResponsePayload, String>,
     ) {
+        if matches!(operation, WorkbenchOperation::ReviewTemplateImport(_)) {
+            self.state.settings.finish_template_review(token, response);
+            return;
+        }
         let editor = &mut self.state.settings.custom;
         let error = match (operation, response) {
             (
@@ -293,10 +297,7 @@ impl DaedalusApp {
                         .custom
                         .matches_detail_session(&widget, detail_session)
                 {
-                    let editor = &mut self.state.settings.custom;
-                    editor.action_output = true;
-                    editor.detail_page = 0;
-                    editor.preview = Some(result);
+                    self.state.settings.show_inline_widget_output(result);
                 }
             }
         }

@@ -138,10 +138,23 @@ fn continues_on(row: &GridRow, next: &GridRow) -> bool {
 
 /// Extracts plain text covered by the displayed selection, preserving logical wraps.
 pub fn extract_selected_text(rows: &[GridRow], selection: &Selection) -> String {
-    let mut selected = displayed_selection(rows, selection).peekable();
+    extract_text(displayed_selection(rows, selection).map(|(_, row, columns)| (row, columns)))
+}
+
+/// Reads each displayed row up to the local viewport width.
+pub fn extract_viewport_text(rows: &[GridRow], cols: u16) -> String {
+    extract_text(
+        rows.iter()
+            .map(|row| (row, 0..content_end(row).min(usize::from(cols)))),
+    )
+}
+
+fn extract_text<'a>(rows: impl Iterator<Item = (&'a GridRow, Range<usize>)>) -> String {
+    let mut selected = rows.peekable();
     let mut text = String::new();
     let mut line_start = 0;
-    while let Some((_, row, columns)) = selected.next() {
+    while let Some((row, columns)) = selected.next() {
+        let complete_row = columns.end == content_end(row);
         for cell in row.cells[columns].iter().filter(|cell| cell.width != 0) {
             if cell.text.is_empty() {
                 text.push(' ');
@@ -150,7 +163,7 @@ pub fn extract_selected_text(rows: &[GridRow], selection: &Selection) -> String 
             }
         }
         let next = selected.peek();
-        if next.is_some_and(|(_, next, _)| continues_on(row, next)) {
+        if complete_row && next.is_some_and(|(next, _)| continues_on(row, next)) {
             // Older peers omit the wrap boundary, so preserve any possible typed spaces.
             continue;
         }

@@ -1,17 +1,21 @@
 use daedalus_proto::workbench::{
-    WidgetDefinition, WidgetInstance, WidgetLibrary, WidgetResult, WorkbenchState,
+    WidgetDefinition, WidgetInstance, WidgetLibrary, WidgetResult, WidgetTemplate, WorkbenchState,
     WorkspaceDocument, WorkspaceImportPreview,
 };
 use daedalus_proto::{ClientMessage, WorkspaceId};
 
+mod advanced;
 mod draft;
 mod elements;
 mod fields;
 mod import_review;
 
-pub(crate) use draft::AppearanceInputError;
-use draft::PendingWidgetSave;
+pub use advanced::AdvancedField;
+pub(crate) use advanced::AdvancedFields;
 pub use draft::WidgetDraft;
+pub(crate) use draft::{AppearanceInputError, DraftExitBaseline};
+use draft::{PendingWidgetSave, TemplateChoice};
+pub use elements::WidgetElementKind;
 use import_review::ImportReview;
 
 #[cfg(test)]
@@ -23,6 +27,13 @@ enum WidgetSelection {
     First,
     Selected(String),
     Cleared,
+}
+
+#[derive(Clone, Debug)]
+struct ReportRefresh {
+    session: uuid::Uuid,
+    token: uuid::Uuid,
+    outcome: Option<Result<(), String>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -37,8 +48,6 @@ pub struct WidgetEditor {
     pub sharing: bool,
     pub showing_details: bool,
     pub action_output: bool,
-    pub detail_page: usize,
-    pub(crate) detail_action_page: usize,
     pub advanced: bool,
     pub definition_json: String,
     pub(crate) definition_json_baseline: String,
@@ -48,7 +57,9 @@ pub struct WidgetEditor {
     pub import: Option<WorkspaceImportPreview>,
     pub resolutions: std::collections::BTreeMap<String, daedalus_proto::workbench::ConflictChoice>,
     widget_test: Option<(uuid::Uuid, String, WidgetDefinition)>,
+    tested_widget: Option<(String, WidgetDefinition)>,
     detail_session: Option<uuid::Uuid>,
+    report_refresh: Option<ReportRefresh>,
     import_review: ImportReview,
 }
 
@@ -62,6 +73,10 @@ impl WidgetEditor {
     pub fn accept_template_library(&mut self, library: WidgetLibrary) {
         self.template_library_loaded = true;
         self.library = library;
+    }
+
+    pub(crate) fn template_library_loaded(&self) -> bool {
+        self.template_library_loaded
     }
 
     pub(crate) fn can_update_template_library(&self) -> bool {
@@ -99,15 +114,72 @@ impl WidgetEditor {
         self.selection = WidgetSelection::Selected(widget.id.clone());
         self.showing_details = true;
         self.action_output = false;
-        self.detail_page = 0;
-        self.detail_action_page = 0;
         self.detail_session = Some(uuid::Uuid::new_v4());
+        self.report_refresh = None;
         true
     }
 
     pub(crate) fn close_details(&mut self) {
         self.showing_details = false;
         self.detail_session = None;
+        self.report_refresh = None;
+    }
+
+    pub(crate) fn clear_report_refresh(&mut self) {
+        self.report_refresh = None;
+    }
+
+    pub(crate) fn start_report_refresh(&mut self) -> Option<uuid::Uuid> {
+        let session = self.detail_session?;
+        if self
+            .active_report_refresh()
+            .is_some_and(|refresh| refresh.outcome.is_none())
+        {
+            return None;
+        }
+        let token = uuid::Uuid::new_v4();
+        self.report_refresh = Some(ReportRefresh {
+            session,
+            token,
+            outcome: None,
+        });
+        Some(token)
+    }
+
+    fn active_report_refresh(&self) -> Option<&ReportRefresh> {
+        self.report_refresh
+            .as_ref()
+            .filter(|refresh| self.showing_details && self.detail_session == Some(refresh.session))
+    }
+
+    pub fn matches_report_refresh(&self, token: uuid::Uuid) -> bool {
+        self.active_report_refresh()
+            .is_some_and(|refresh| refresh.token == token && refresh.outcome.is_none())
+    }
+
+    pub fn finish_report_refresh(&mut self, token: uuid::Uuid, outcome: Result<(), String>) {
+        if self.matches_report_refresh(token)
+            && let Some(refresh) = &mut self.report_refresh
+        {
+            refresh.outcome = Some(outcome);
+        }
+    }
+
+    pub fn interrupt_report_refresh(&mut self) {
+        if let Some(token) = self.active_report_refresh().map(|refresh| refresh.token) {
+            self.finish_report_refresh(
+                token,
+                Err("Connection lost. Refresh again after reconnecting.".into()),
+            );
+        }
+    }
+
+    pub(crate) fn report_refresh_feedback(&self) -> Option<(&str, bool)> {
+        Some(match &self.active_report_refresh()?.outcome {
+            None => ("Refreshing widget result…", false),
+            Some(Ok(())) => ("Widget result refreshed.", false),
+            Some(Err(message)) => (message.as_str(), true),
+        })
     }
 
     pub(crate) fn detail_session(&self) -> Option<uuid::Uuid> {
@@ -138,6 +210,7 @@ impl WidgetEditor {
         }
         let token = uuid::Uuid::new_v4();
         self.preview = None;
+        self.tested_widget = None;
         self.widget_test = Some((token, name.into(), definition.clone()));
         Some(token)
     }
@@ -146,18 +219,47 @@ impl WidgetEditor {
         let Some((_, name, definition)) = self.widget_test.take_if(|test| test.0 == token) else {
             return false;
         };
+        if self.matches_widget_test(&name, &definition) {
+            self.tested_widget = Some((name, definition));
+            true
+        } else {
+            false
+        }
+    }
+
+    fn matches_widget_test(&self, name: &str, definition: &WidgetDefinition) -> bool {
         !self.sharing
             && self
                 .draft
                 .as_ref()
                 .and_then(|draft| draft.build().ok())
                 .is_some_and(|widget| {
-                    widget.name == name && widget.definition.unwrap_or_default() == definition
+                    widget.name == name && &widget.definition.unwrap_or_default() == definition
                 })
+    }
+
+    pub(crate) fn tested_widget_definition(&self) -> Option<&WidgetDefinition> {
+        self.tested_widget_sample()
+            .map(|(_, definition, _)| definition)
+    }
+
+    pub(crate) fn tested_widget_sample(&self) -> Option<(&str, &WidgetDefinition, &WidgetResult)> {
+        let (name, definition) = self.tested_widget.as_ref()?;
+        self.draft.as_ref()?;
+        Some((name, definition, self.preview.as_ref()?))
+    }
+
+    pub(crate) fn has_current_widget_test(&self) -> bool {
+        self.tested_widget
+            .as_ref()
+            .is_some_and(|(name, definition)| {
+                self.preview.is_some() && self.matches_widget_test(name, definition)
+            })
     }
 
     pub fn clear_preview(&mut self) {
         self.preview = None;
+        self.tested_widget = None;
         self.widget_test = None;
     }
 
@@ -194,18 +296,24 @@ impl WidgetEditor {
         }
     }
 
-    pub fn move_selection(&mut self, step: isize) {
-        let Some(state) = &self.state else { return };
-        let widgets = &state.document.widgets;
-        let count = widgets.len() as isize;
-        if count == 0 {
-            return;
-        }
-        let index = self.selected_index().map_or_else(
-            || if step < 0 { count - 1 } else { 0 },
-            |index| (index as isize + step).rem_euclid(count),
-        );
-        self.select(index as usize);
+    pub(crate) fn edit_library_template(&mut self, template: WidgetTemplate, existing: bool) {
+        self.close_details();
+        self.clear_preview();
+        self.advanced = false;
+        self.sharing = false;
+        let widget = WidgetInstance {
+            id: template.id,
+            name: template.name,
+            pinned: false,
+            template: None,
+            definition: None,
+        };
+        self.draft = Some(WidgetDraft::new(
+            self.library.revision,
+            widget,
+            template.definition,
+            existing,
+        ));
     }
 
     pub fn edit(&mut self) {
@@ -243,20 +351,120 @@ impl WidgetEditor {
         ));
     }
 
-    pub fn choose_template(&mut self) {
-        let Some(draft) = &mut self.draft else { return };
-        if self.library.templates.is_empty() {
-            return;
-        }
-        let index = self
-            .library
-            .templates
+    pub(crate) fn widget_template_options(&self) -> impl Iterator<Item = &WidgetTemplate> {
+        // Keep the workspace's embedded definition when the same template is also in the library.
+        let embedded = self
+            .state
+            .as_ref()
+            .map_or(&[][..], |state| state.document.templates.as_slice());
+        let library = &self.library.templates;
+        library
             .iter()
-            .position(|template| Some(template.id.as_str()) == draft.widget.template.as_deref())
-            .map_or(0, |index| (index + 1) % self.library.templates.len());
-        let template = self.library.templates[index].clone();
-        draft.set_template(&template);
+            .map(|template| {
+                embedded
+                    .iter()
+                    .find(|local| local.id == template.id)
+                    .unwrap_or(template)
+            })
+            .chain(
+                embedded
+                    .iter()
+                    .filter(|local| !library.iter().any(|template| template.id == local.id)),
+            )
+    }
+
+    pub(crate) fn selected_widget_template_id(&self) -> Option<&str> {
+        let draft = self.draft.as_ref()?;
+        match draft.template_choice.as_ref() {
+            Some(TemplateChoice::Selected(template)) => Some(&template.id),
+            Some(TemplateChoice::Blank) => None,
+            None => draft.widget.template.as_deref(),
+        }
+    }
+
+    pub(crate) fn selected_widget_template_name(&self) -> Option<&str> {
+        let draft = self.draft.as_ref()?;
+        if let Some(TemplateChoice::Selected(template)) = draft.template_choice.as_ref() {
+            return Some(&template.name);
+        }
+        let id = self.selected_widget_template_id()?;
+        Some(
+            self.widget_template_options()
+                .find(|template| template.id == id)
+                .or(draft.template.as_ref())
+                .map_or(id, |template| template.name.as_str()),
+        )
+    }
+
+    pub(crate) fn stage_widget_template(&mut self, index: Option<usize>) {
+        let choice = match index {
+            Some(index) => self
+                .widget_template_options()
+                .nth(index)
+                .cloned()
+                .map(Box::new)
+                .map(TemplateChoice::Selected),
+            None => Some(TemplateChoice::Blank),
+        };
+        if let Some(draft) = &mut self.draft {
+            draft.template_choice = choice;
+        }
+    }
+
+    pub(crate) fn can_load_widget_template(&self) -> bool {
+        self.draft
+            .as_ref()
+            .is_some_and(|draft| match draft.template_choice {
+                Some(TemplateChoice::Selected(_)) => true,
+                Some(TemplateChoice::Blank) => draft.widget.template.is_some(),
+                None => self
+                    .selected_widget_template_id()
+                    .is_some_and(|id| self.widget_template_options().any(|option| option.id == id)),
+            })
+    }
+
+    pub(crate) fn load_widget_template(&mut self) -> Result<&'static str, &'static str> {
+        let draft = self
+            .draft
+            .as_ref()
+            .ok_or("Open a widget to load a template.")?;
+        let selected = match draft.template_choice.as_ref() {
+            Some(TemplateChoice::Selected(template)) => {
+                if !self
+                    .widget_template_options()
+                    .any(|option| option == template.as_ref())
+                {
+                    return Err("The selected template changed. Select it again before loading.");
+                }
+                Some(template.as_ref().clone())
+            }
+            Some(TemplateChoice::Blank) => None,
+            None => {
+                let id = draft
+                    .widget
+                    .template
+                    .as_deref()
+                    .ok_or("Select a template first.")?;
+                Some(
+                    self.widget_template_options()
+                        .find(|option| option.id == id)
+                        .cloned()
+                        .ok_or("The selected template is unavailable.")?,
+                )
+            }
+        };
+        let draft = self.draft.as_mut().expect("open widget");
+        draft.template_choice = None;
+        let notice = if let Some(template) = selected {
+            draft.set_template(&template);
+            "Template loaded. Review the draft before saving."
+        } else {
+            draft.template = None;
+            draft.widget.template = None;
+            "Template link removed."
+        };
         self.clear_preview();
+        Ok(notice)
     }
 
     pub fn update(
@@ -324,13 +532,8 @@ impl WidgetEditor {
             let widget_changed = Some(selected) != next_widget || definition_changed;
             let clear_action_output = self.action_output && widget_changed;
             if widget_changed {
+                self.clear_report_refresh();
                 self.detail_session = Some(uuid::Uuid::new_v4());
-            }
-            if definition_changed || clear_action_output {
-                self.detail_page = 0;
-            }
-            if definition_changed {
-                self.detail_action_page = 0;
             }
             if clear_action_output {
                 self.action_output = false;
@@ -380,6 +583,7 @@ impl WidgetEditor {
             token,
             widget: widget.clone(),
             definition: document.widget_definition(widget).cloned(),
+            exit_baseline: draft.exit_baseline(),
         });
         Some(token)
     }
@@ -427,8 +631,10 @@ impl WidgetEditor {
         draft.existing = true;
         let has_raw_edits = self.advanced && self.definition_json != self.definition_json_baseline;
         let has_newer_edits = has_raw_edits
+            || draft.advanced_text_changed(pending.exit_baseline.advanced.as_ref())
             || draft.build_for_document(&current.document).as_ref() != Ok(&pending.widget);
         draft.widget.definition = pending.widget.definition;
+        draft.accept_exit_baseline(pending.exit_baseline);
         self.selection = WidgetSelection::Selected(draft.widget.id.clone());
         if has_newer_edits {
             draft.newer_edits_retained = true;
@@ -451,7 +657,8 @@ impl WidgetEditor {
     }
 
     pub(crate) fn saved_widget_for_draft(&self) -> Option<&WidgetInstance> {
-        let id = &self.draft.as_ref()?.widget.id;
+        let draft = self.draft.as_ref().filter(|draft| draft.existing)?;
+        let id = &draft.widget.id;
         self.state
             .as_ref()?
             .document
@@ -486,6 +693,7 @@ impl WidgetEditor {
             let draft = self.draft.as_mut()?;
             draft.revision = state.revision;
             draft.existing = false;
+            draft.invalidate_exit_baseline();
             if draft.template.is_none()
                 && draft.widget.template.as_ref().is_some_and(|id| {
                     !state
@@ -513,6 +721,15 @@ impl WidgetEditor {
             return Err("The workspace changed while editing. Review the current widget definition before saving.".into());
         }
         let widget = draft.build_for_document(&state.document)?;
+        if !draft.existing
+            && state
+                .document
+                .widgets
+                .iter()
+                .any(|entry| entry.id == widget.id)
+        {
+            return Err("A widget with that ID already exists.".into());
+        }
         self.update(id, |document| {
             if let Some(template) = draft.template.as_ref()
                 && !document

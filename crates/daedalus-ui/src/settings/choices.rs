@@ -1,5 +1,6 @@
 use super::{Control, Page, PaneWidgetPreset, PresetExecutable, SettingsDialog};
 use crate::state::AgentPreset;
+use daedalus_proto::workbench::{CommandOutput, WidgetElement};
 use daedalus_proto::{AgentState, PaneRole, StatusLevel};
 
 const PANE_WIDGET_CHOICES: [Option<bool>; 3] = [None, Some(true), Some(false)];
@@ -17,12 +18,65 @@ const AGENT_STATES: [AgentState; 4] = [
     AgentState::Error,
 ];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WidgetOutputChoice {
+    ExitStatus,
+    Text,
+    Json,
+    WidgetResult,
+}
+
+impl WidgetOutputChoice {
+    const ALL: [Self; 4] = [Self::ExitStatus, Self::Text, Self::Json, Self::WidgetResult];
+
+    pub(super) fn from_output(output: &CommandOutput) -> Self {
+        match output {
+            CommandOutput::ExitStatus => Self::ExitStatus,
+            CommandOutput::Text { .. } => Self::Text,
+            CommandOutput::Json => Self::Json,
+            CommandOutput::WidgetResult => Self::WidgetResult,
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::ExitStatus => "Exit status",
+            Self::Text => "Text",
+            Self::Json => "JSON",
+            Self::WidgetResult => "Widget result",
+        }
+    }
+
+    pub(super) fn output(self) -> CommandOutput {
+        match self {
+            Self::ExitStatus => CommandOutput::ExitStatus,
+            Self::Text => CommandOutput::Text { contains: None },
+            Self::Json => CommandOutput::Json,
+            Self::WidgetResult => CommandOutput::WidgetResult,
+        }
+    }
+}
+
 impl Control {
     pub fn picker(self) -> Option<Self> {
+        if let Some(index) = self.element_card_index() {
+            return self
+                .element_base()
+                .picker()
+                .map(|picker| picker.in_element_card(index));
+        }
         Some(match self {
             Self::PreferenceTheme | Self::ChoosePreferenceTheme(_) => Self::PreferenceTheme,
             Self::PreferenceAgent | Self::ChoosePreferenceAgent(_) => Self::PreferenceAgent,
             Self::Role | Self::ChooseRole(_) => Self::Role,
+            Self::CustomTemplate | Self::ChooseWidgetTemplate(_) => Self::CustomTemplate,
+            Self::CustomOutput | Self::ChooseWidgetOutput(_) => Self::CustomOutput,
+            Self::CustomPrimaryAction | Self::ChooseWidgetAction(_) => Self::CustomPrimaryAction,
+            Self::CustomElementTarget | Self::ChooseWidgetElement(_) => Self::CustomElementTarget,
+            Self::CustomElementType | Self::ChooseWidgetElementKind(_) => Self::CustomElementType,
+            Self::CustomElementAction | Self::ChooseWidgetElementAction(_) => {
+                Self::CustomElementAction
+            }
             Self::ExecutablePreset | Self::ChooseExecutablePreset(_) => Self::ExecutablePreset,
             Self::PaneWidgetVisibility(role) | Self::ChoosePaneWidgetVisibility(role, _) => {
                 Self::PaneWidgetVisibility(role)
@@ -41,16 +95,26 @@ impl Control {
 
 impl SettingsDialog {
     pub(super) fn picker_trigger(&self) -> Option<Control> {
-        self.open_picker.filter(|control| match control {
-            Control::PreferenceTheme | Control::PreferenceAgent => self.is_preferences_page(),
-            Control::Role | Control::ExecutablePreset => self.page == Page::Assignments,
-            Control::PaneWidgetVisibility(_)
-            | Control::ServicePreset
-            | Control::RunnerPreset
-            | Control::RunnerDuration
-            | Control::RunnerWarnings => self.is_pane_widgets_page(),
-            _ => self.is_status_page(),
-        })
+        self.open_picker
+            .filter(|control| match control.element_base() {
+                Control::PreferenceTheme | Control::PreferenceAgent => self.is_preferences_page(),
+                Control::Role | Control::ExecutablePreset => self.page == Page::Assignments,
+                Control::CustomTemplate => self.widget_template_picker_available(),
+                Control::CustomOutput | Control::CustomPrimaryAction => {
+                    self.widget_editor_page() == Some(Control::CustomEditorDefinition)
+                }
+                Control::CustomElementTarget
+                | Control::CustomElementType
+                | Control::CustomElementAction => {
+                    self.widget_editor_page() == Some(Control::CustomElements)
+                }
+                Control::PaneWidgetVisibility(_)
+                | Control::ServicePreset
+                | Control::RunnerPreset
+                | Control::RunnerDuration
+                | Control::RunnerWarnings => self.is_pane_widgets_page(),
+                _ => self.is_status_page(),
+            })
     }
 
     pub(super) fn dismiss_picker_outside(&mut self, control: Control) {
@@ -76,6 +140,13 @@ impl SettingsDialog {
     }
 
     fn picker_options(&self, trigger: Control) -> Vec<Control> {
+        if let Some(index) = trigger.element_card_index() {
+            return self
+                .picker_options(trigger.element_base())
+                .into_iter()
+                .map(|control| control.in_element_card(index))
+                .collect();
+        }
         match trigger {
             Control::PreferenceTheme => super::preferences::preference_theme_choices().collect(),
             Control::PreferenceAgent => [
@@ -87,6 +158,48 @@ impl SettingsDialog {
             .into_iter()
             .map(Control::ChoosePreferenceAgent)
             .collect(),
+            Control::CustomTemplate => std::iter::once(None)
+                .chain(
+                    self.custom
+                        .widget_template_options()
+                        .enumerate()
+                        .map(|(index, _)| Some(index)),
+                )
+                .map(Control::ChooseWidgetTemplate)
+                .collect(),
+            Control::CustomOutput => WidgetOutputChoice::ALL
+                .into_iter()
+                .map(Control::ChooseWidgetOutput)
+                .collect(),
+            Control::CustomPrimaryAction => {
+                let action_count = self
+                    .custom
+                    .draft
+                    .as_ref()
+                    .map_or(0, |draft| draft.available_actions().len());
+                std::iter::once(None)
+                    .chain((0..action_count).map(Some))
+                    .map(Control::ChooseWidgetAction)
+                    .collect()
+            }
+            Control::CustomElementTarget => (0..self
+                .custom
+                .draft
+                .as_ref()
+                .map_or(0, |draft| draft.elements.len()))
+                .map(Control::ChooseWidgetElement)
+                .collect(),
+            Control::CustomElementType => super::WidgetElementKind::ALL
+                .into_iter()
+                .map(Control::ChooseWidgetElementKind)
+                .collect(),
+            Control::CustomElementAction => (0..self
+                .custom
+                .draft
+                .as_ref()
+                .map_or(0, |draft| draft.available_actions().len()))
+                .map(Control::ChooseWidgetElementAction)
+                .collect(),
             Control::Role => [PaneRole::Agent, PaneRole::Service, PaneRole::Runner]
                 .into_iter()
                 .map(Control::ChooseRole)
@@ -153,15 +266,72 @@ impl SettingsDialog {
     }
 
     pub fn picker_expanded(&self, control: Control) -> Option<bool> {
+        if control == Control::TogglePresetList {
+            return Some(self.assignments.expanded());
+        }
         (control.picker() == Some(control)).then(|| self.picker_trigger() == Some(control))
     }
 
     pub fn picker_option_selected(&self, control: Control) -> Option<bool> {
         let panel = &self.diagnostics;
-        Some(match control {
+        let current_element = |draft: &crate::widget_editor::WidgetDraft| {
+            control.element_card_index().or(draft.editing_element)
+        };
+        Some(match control.element_base() {
             Control::ChoosePreferenceTheme(theme) => self.profile_preferences.theme == theme,
             Control::ChoosePreferenceAgent(preset) => self.profile_preferences.agent == preset,
             Control::ChooseRole(role) => self.assignments.selected_role() == Some(role),
+            Control::ChooseWidgetTemplate(index) => match index {
+                Some(index) => self
+                    .custom
+                    .widget_template_options()
+                    .nth(index)
+                    .is_some_and(|template| {
+                        self.custom.selected_widget_template_id() == Some(template.id.as_str())
+                    }),
+                None => self.custom.selected_widget_template_id().is_none(),
+            },
+            Control::ChooseWidgetOutput(choice) => self
+                .custom
+                .draft
+                .as_ref()
+                .is_some_and(|draft| WidgetOutputChoice::from_output(&draft.output) == choice),
+            Control::ChooseWidgetElement(index) => self
+                .custom
+                .draft
+                .as_ref()
+                .is_some_and(|draft| draft.element_target == Some(index)),
+            Control::ChooseWidgetElementKind(kind) => self
+                .custom
+                .draft
+                .as_ref()
+                .and_then(|draft| draft.elements.get(current_element(draft)?))
+                .is_some_and(|element| element.element_kind() == kind),
+            Control::ChooseWidgetElementAction(index) => {
+                self.custom.draft.as_ref().is_some_and(|draft| {
+                    let Some(WidgetElement::Button { action }) = current_element(draft)
+                        .and_then(|index| draft.elements.get(index))
+                        .map(|entry| &entry.element)
+                    else {
+                        return false;
+                    };
+                    draft
+                        .available_actions()
+                        .get(index)
+                        .is_some_and(|candidate| candidate.id == *action)
+                })
+            }
+            Control::ChooseWidgetAction(index) => self.custom.draft.as_ref().is_some_and(|draft| {
+                let current = draft.definition.display.primary_action.as_deref();
+                if let Some(index) = index {
+                    draft
+                        .available_actions()
+                        .get(index)
+                        .is_some_and(|action| Some(action.id.as_str()) == current)
+                } else {
+                    current.is_none()
+                }
+            }),
             Control::ChooseExecutablePreset(preset) => self.selected_executable_preset() == preset,
             Control::ChoosePaneWidgetVisibility(role, value) => {
                 self.pane_widget_visibility(role) == value

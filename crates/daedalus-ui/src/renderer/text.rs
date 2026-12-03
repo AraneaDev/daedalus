@@ -8,6 +8,7 @@ mod settings;
 mod setup_review;
 mod workspace_form;
 mod workspace_toolbar;
+mod worktree;
 
 use std::collections::{HashMap, HashSet};
 use unicode_segmentation::UnicodeSegmentation;
@@ -224,6 +225,13 @@ struct ChromeTextItem {
     default_color: GlyphonColor,
 }
 
+impl ChromeTextItem {
+    fn clip_to(&mut self, clip: TextBounds) {
+        self.bounds.top = self.bounds.top.max(clip.top);
+        self.bounds.bottom = self.bounds.bottom.min(clip.bottom).max(self.bounds.top);
+    }
+}
+
 #[derive(Clone, Copy)]
 struct ChromeLineSpec<'a> {
     text: &'a str,
@@ -263,6 +271,7 @@ pub struct TextRenderer {
     chrome_items: Vec<ChromeTextItem>,
     pub(super) board_icon_quads: Vec<super::QuadInstance>,
     toolbar_glyphs: Vec<glyphon::CustomGlyph>,
+    toolbar_glyph_clips: Vec<(std::ops::Range<usize>, TextBounds)>,
     toolbar_glyph_buffer: Buffer,
     modal_items: Vec<ChromeTextItem>,
     modal_glyphs: Vec<glyphon::CustomGlyph>,
@@ -331,6 +340,7 @@ impl TextRenderer {
             chrome_items: Vec::new(),
             board_icon_quads: Vec::new(),
             toolbar_glyphs: Vec::new(),
+            toolbar_glyph_clips: Vec::new(),
             toolbar_glyph_buffer: Buffer::new_empty(Metrics::new(14., 19.)),
             modal_items: Vec::new(),
             modal_glyphs: Vec::new(),
@@ -447,6 +457,7 @@ impl TextRenderer {
         self.chrome_items.clear();
         self.board_icon_quads.clear();
         self.toolbar_glyphs.clear();
+        self.toolbar_glyph_clips.clear();
         self.recap_drawn = false;
         self.recap_targets.clear();
         self.build_chrome_items(state, layout, theme, cards);
@@ -592,21 +603,39 @@ impl TextRenderer {
             });
         }
 
-        if !self.toolbar_glyphs.is_empty() {
-            base_areas.push(TextArea {
-                buffer: &self.toolbar_glyph_buffer,
-                left: 0.,
-                top: 0.,
-                scale: 1.,
-                bounds: TextBounds {
-                    left: 0,
-                    top: 0,
-                    right: i32::MAX,
-                    bottom: i32::MAX,
-                },
-                default_color: default_fg,
-                custom_glyphs: &self.toolbar_glyphs,
-            });
+        let unbounded = TextBounds {
+            left: 0,
+            top: 0,
+            right: i32::MAX,
+            bottom: i32::MAX,
+        };
+        let mut first = 0;
+        for (range, bounds) in self
+            .toolbar_glyph_clips
+            .iter()
+            .cloned()
+            .chain(std::iter::once((
+                self.toolbar_glyphs.len()..self.toolbar_glyphs.len(),
+                unbounded,
+            )))
+        {
+            for (glyphs, bounds) in [
+                (&self.toolbar_glyphs[first..range.start], unbounded),
+                (&self.toolbar_glyphs[range.clone()], bounds),
+            ] {
+                if !glyphs.is_empty() {
+                    base_areas.push(TextArea {
+                        buffer: &self.toolbar_glyph_buffer,
+                        left: 0.,
+                        top: 0.,
+                        scale: 1.,
+                        bounds,
+                        default_color: default_fg,
+                        custom_glyphs: glyphs,
+                    });
+                }
+            }
+            first = range.end;
         }
 
         if let Err(err) = self.base_renderer.prepare_with_custom(
@@ -798,6 +827,19 @@ impl TextRenderer {
         wrap: bool,
         family: Family<'_>,
     ) -> Option<ChromeTextItem> {
+        self.build_chrome_text_with(spec, centered, wrap, family, |buffer, attrs, shaping| {
+            buffer.set_text(spec.text, attrs, shaping, None);
+        })
+    }
+
+    fn build_chrome_text_with(
+        &mut self,
+        spec: ChromeLineSpec<'_>,
+        centered: bool,
+        wrap: bool,
+        family: Family<'_>,
+        set_text: impl Fn(&mut Buffer, &Attrs<'_>, Shaping),
+    ) -> Option<ChromeTextItem> {
         if spec.max_w <= 1.0 || spec.bounds.width <= 0.0 || spec.bounds.height <= 0.0 {
             return None;
         }
@@ -829,7 +871,7 @@ impl TextRenderer {
                 metrics.line_height * 1.5
             }),
         );
-        buffer.set_text(spec.text, &attrs, Shaping::Advanced, None);
+        set_text(&mut buffer, &attrs, Shaping::Advanced);
         buffer.shape_until_scroll(&mut self.font_system, false);
 
         // Some fallback fonts provide unusable advances. Retry with the primary
@@ -839,7 +881,7 @@ impl TextRenderer {
             let y = spec.top + g.y - g.font_size * g.y_offset;
             !(x.abs() < i32::MAX as f32 && y.abs() < i32::MAX as f32)
         }) {
-            buffer.set_text(spec.text, &attrs, Shaping::Basic, None);
+            set_text(&mut buffer, &attrs, Shaping::Basic);
             buffer.shape_until_scroll(&mut self.font_system, false);
         }
 
@@ -1028,6 +1070,7 @@ mod tests {
             runner: PaneId::new(),
             agents: vec![agent],
             selected: 0,
+            report_revision: None,
         });
         frame(&mut renderer, &mut state);
         assert_eq!(renderer.pane_buffers[&agent].rows[0].lines[0].text(), "zbc");

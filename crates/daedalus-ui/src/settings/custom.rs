@@ -6,10 +6,56 @@ use daedalus_proto::ClientMessage;
 mod definition;
 mod details;
 mod elements;
+pub use elements::ElementCardControl;
 mod sharing;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WidgetAppearanceGroup {
+    Style,
+    Density,
+    Surface,
+    Status,
+}
+
+impl WidgetAppearanceGroup {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Style => "Style",
+            Self::Density => "Density",
+            Self::Surface => "Surface",
+            Self::Status => "Status display",
+        }
+    }
+}
+
+impl Control {
+    pub fn widget_appearance_group(self) -> Option<WidgetAppearanceGroup> {
+        Some(match self {
+            StyleChoice(_) => WidgetAppearanceGroup::Style,
+            DensityChoice(_) => WidgetAppearanceGroup::Density,
+            SurfaceChoice(_) => WidgetAppearanceGroup::Surface,
+            StatusChoice(_) => WidgetAppearanceGroup::Status,
+            _ => return None,
+        })
+    }
+}
+
 impl SettingsDialog {
+    pub fn appearance_preview_name(&self) -> Option<&str> {
+        let name = self.custom.draft.as_ref()?.widget.name.trim();
+        Some(if name.is_empty() { "Widget" } else { name })
+    }
+
     pub fn accept_widget_snapshot(&mut self, snapshot: daedalus_proto::workbench::WorkbenchState) {
+        if self.open_picker == Some(CustomTemplate)
+            && self
+                .custom
+                .state
+                .as_ref()
+                .is_none_or(|previous| previous.document.templates != snapshot.document.templates)
+        {
+            self.finish_picker_choice(CustomTemplate);
+        }
         let detail_session = self.custom.detail_session();
         let conflict = self.custom.widget_draft_conflicted();
         let widget_targets_changed = self.custom.state.as_ref().is_some_and(|previous| {
@@ -20,7 +66,29 @@ impl SettingsDialog {
                 .map(|widget| &widget.id)
                 .ne(snapshot.document.widgets.iter().map(|widget| &widget.id))
         });
+        let picker_focus = if widget_targets_changed
+            && let SelectWidget(index) = self.focus
+            && let Some(previous) = &self.custom.state
+            && let Some(widget) = previous.document.widgets.get(index)
+        {
+            Some(
+                snapshot
+                    .document
+                    .widgets
+                    .iter()
+                    .position(|candidate| candidate.id == widget.id)
+                    .map_or(CustomNew, SelectWidget),
+            )
+        } else {
+            None
+        };
         self.custom.accept_snapshot(snapshot);
+        if let Some(target) = picker_focus {
+            self.set_focus(target);
+        } else if matches!(self.focus, CustomMove | CustomMoveLater) && !self.enabled(self.focus) {
+            let target = self.custom.selected_index().map_or(CustomNew, SelectWidget);
+            self.set_focus(target);
+        }
         if widget_targets_changed
             || self.custom.detail_session() != detail_session
             || conflict != self.custom.widget_draft_conflicted()
@@ -44,6 +112,13 @@ impl SettingsDialog {
         }
     }
 
+    pub(super) fn is_widget_chooser(&self) -> bool {
+        self.is_custom_page()
+            && !self.custom.showing_details
+            && !self.custom.sharing
+            && self.custom.draft.is_none()
+    }
+
     pub(super) fn custom_rows(&self, pages: Vec<Control>) -> Vec<Vec<Control>> {
         if self.custom.showing_details {
             return self.detail_rows(pages);
@@ -53,28 +128,34 @@ impl SettingsDialog {
         }
         if self.custom.draft.is_some() {
             let mut rows = self.definition_rows(pages);
-            if self.custom.widget_draft_conflicted() {
-                rows.last_mut()
-                    .expect("widget editor actions")
-                    .insert(0, CustomReloadDefinition);
+            if !self.custom.advanced && self.custom.has_current_widget_test() {
+                let actions = rows.pop().expect("widget editor actions");
+                rows.push(vec![CustomPreviewHeading]);
+                self.append_detail_rows(&mut rows);
+                rows.push(actions);
+            }
+            let actions = rows.last_mut().expect("widget editor actions");
+            if self.widget_exit_prompt().is_some() {
+                *actions = vec![CustomKeepEditing, CustomDiscardDraft];
+            } else if self.template_edit_conflicted()
+                || (self.template_edit.is_none() && self.custom.widget_draft_conflicted())
+            {
+                actions.insert(0, CustomReloadDefinition);
             }
             return rows;
         }
         let mut rows = vec![pages, vec![CustomNew, CustomSharing]];
         if let Some(state) = &self.custom.state {
-            let start = self.custom.selected_index().unwrap_or(0) / 4 * 4;
-            let choices: Vec<_> = (start..(start + 4).min(state.document.widgets.len()))
+            let choices: Vec<_> = (0..state.document.widgets.len())
                 .map(SelectWidget)
                 .collect();
             rows.extend(choices.chunks(2).map(<[_]>::to_vec));
-            if state.document.widgets.len() > 4 {
-                rows.push(vec![CustomPrev, CustomNext]);
-            }
         }
         if self.custom.selected().is_some() {
             rows.extend([
-                vec![CustomEdit, CustomInspect],
-                vec![CustomDuplicate, CustomMove, CustomPin, CustomRemove],
+                vec![CustomEdit, CustomDuplicate, CustomPin],
+                vec![CustomMove, CustomMoveLater, CustomRemove],
+                vec![CustomInspect],
             ]);
         }
         rows.push(vec![Cancel]);
@@ -98,22 +179,15 @@ impl SettingsDialog {
                 let widget = self.custom.state.as_ref()?.document.widgets.get(index)?;
                 widget.name.clone()
             }
-            CustomEdit => self.custom.selected().map_or_else(
-                || "Edit widget".into(),
-                |widget| format!("Edit {}", widget.name),
-            ),
+            CustomEdit => "Edit widget".into(),
             CustomInspect => "View widget details".into(),
-            CustomPrev => "‹ Previous".into(),
-            CustomNext => "Next ›".into(),
             CustomDuplicate => "Duplicate".into(),
             CustomRemove => "Remove widget".into(),
             CustomMove => "Move earlier".into(),
+            CustomMoveLater => "Move later".into(),
+            CustomPin if draft.is_some() => "Pin to workspace".into(),
             CustomPin => {
-                if draft
-                    .map(|draft| draft.widget.pinned)
-                    .or_else(|| self.custom.selected().map(|widget| widget.pinned))
-                    .unwrap_or(false)
-                {
+                if self.custom.selected().is_some_and(|widget| widget.pinned) {
                     "Unpin".into()
                 } else {
                     "Pin to bar".into()
@@ -121,6 +195,8 @@ impl SettingsDialog {
             }
             CustomSharing => "Import / export".into(),
             CustomBack => "Back".into(),
+            CustomKeepEditing => "Keep editing".into(),
+            CustomDiscardDraft => "Discard draft".into(),
             _ => format!(
                 "{}   {}",
                 control.field_label()?,
@@ -135,6 +211,37 @@ impl SettingsDialog {
         }
         match control {
             CustomNew => self.custom.state.is_some(),
+            CustomSave if self.template_edit.is_some() => {
+                self.template_library_current()
+                    && !self.template_save_pending()
+                    && !self.template_edit_conflicted()
+            }
+            CustomReloadDefinition if self.template_edit.is_some() => {
+                self.template_library_current()
+                    && self.template_edit_conflicted()
+                    && !self.template_save_pending()
+            }
+            CustomBack if self.widget_editor_page().is_some() => {
+                !self.template_save_pending() && !self.custom.is_saving_widget()
+            }
+            CustomDefinition | CustomDiscardDefinition | CustomApplyDefinition => {
+                self.custom.advanced
+            }
+            CustomAdvancedField(super::AdvancedField::Id) => {
+                !self.custom.advanced
+                    && !self.template_save_pending()
+                    && self.custom.draft.as_ref().is_some_and(|draft| {
+                        draft.advanced_fields.is_some() && draft.widget_id_editable()
+                    })
+            }
+            CustomAdvancedField(_) | CustomOpenDefinition => {
+                !self.custom.advanced
+                    && self
+                        .custom
+                        .draft
+                        .as_ref()
+                        .is_some_and(|draft| draft.advanced_fields.is_some())
+            }
             CustomSave => !self.custom.is_saving_widget() && !self.custom.widget_draft_conflicted(),
             CustomReloadDefinition => self.custom.widget_draft_conflicted(),
             SelectWidget(index) => self
@@ -142,32 +249,46 @@ impl SettingsDialog {
                 .state
                 .as_ref()
                 .is_some_and(|state| index < state.document.widgets.len()),
-            CustomTemplate => !self.custom.library.templates.is_empty(),
+            CustomTemplate => self.widget_template_picker_available(),
+            ChooseWidgetTemplate(index) => {
+                self.picker_trigger() == Some(CustomTemplate)
+                    && index.is_none_or(|index| {
+                        self.custom.widget_template_options().nth(index).is_some()
+                    })
+            }
+            LoadWidgetTemplate => {
+                self.widget_template_picker_available() && self.custom.can_load_widget_template()
+            }
             CustomImportTemplate | CustomSaveTemplate => self.custom.can_update_template_library(),
-            CustomPrev | CustomNext => self.custom.state.as_ref().is_some_and(|state| {
-                let count = state.document.widgets.len();
-                count > 1 || (count == 1 && self.custom.selected().is_none())
-            }),
             CustomEdit | CustomInspect | CustomDuplicate | CustomRemove | CustomExportTemplate => {
                 self.custom.selected().is_some()
             }
-            CustomPrimaryAction => self.custom.draft.as_ref().is_some_and(|draft| {
-                draft.definition.display.primary_action.is_some()
-                    || !draft.available_actions().is_empty()
-            }),
+            CustomOutput | CustomPrimaryAction => {
+                self.widget_editor_page() == Some(CustomEditorDefinition)
+            }
+            ChooseWidgetOutput(_) | ChooseWidgetAction(None) => {
+                self.picker_trigger() == control.picker()
+            }
+            ChooseWidgetAction(Some(index)) => {
+                self.picker_trigger() == Some(CustomPrimaryAction)
+                    && self
+                        .custom
+                        .draft
+                        .as_ref()
+                        .is_some_and(|draft| index < draft.available_actions().len())
+            }
             CustomPin => self.custom.draft.is_some() || self.custom.selected().is_some(),
             CustomMove => self.custom.selected_index().is_some_and(|index| index > 0),
+            CustomMoveLater => self.custom.state.as_ref().is_some_and(|state| {
+                self.custom
+                    .selected_index()
+                    .is_some_and(|index| index + 1 < state.document.widgets.len())
+            }),
             CustomApplyImport => self.can_apply_import(),
             CustomResolve | CustomResolveIncoming => {
                 !self.custom.is_reviewing_import() && self.next_import_conflict().is_some()
             }
-            CustomDetail(_) => false,
-            CustomDetailPrev => self.custom.detail_page > 0,
-            CustomDetailNext => {
-                (self.custom.detail_page + 1) * self.detail_page_size() < self.detail_line_count()
-            }
-            CustomActionPrev => self.custom.detail_action_page > 0,
-            CustomActionNext => self.has_next_action_page(),
+            CustomPreviewHeading | CustomDetail(_) => false,
             _ => true,
         }
     }
@@ -180,18 +301,38 @@ impl SettingsDialog {
                     .as_ref()
                     .is_some_and(|draft| draft.newer_edits_retained)
             })
-            .map(|_| "Widget saved. Your newer edits are still in this draft.")
+            .map(|_| {
+                if self.template_edit.is_some() {
+                    "Template saved. Your newer edits are still in this draft."
+                } else {
+                    "Widget saved. Your newer edits are still in this draft."
+                }
+            })
     }
 
     pub fn widget_recovery_hint(&self) -> Option<&'static str> {
+        if self.template_edit.is_some() {
+            return self.template_edit_conflicted().then_some(
+                "The template library changed. Review the current definition before saving.",
+            );
+        }
         if !self.is_custom_page() || !self.custom.widget_draft_conflicted() {
             return None;
         }
-        Some(if self.custom.saved_widget_for_draft().is_some() {
-            "Widget changed. Loading replaces this draft."
-        } else {
-            "Widget deleted. You can keep this as a new draft."
-        })
+        Some(
+            if self
+                .custom
+                .draft
+                .as_ref()
+                .is_some_and(|draft| !draft.existing)
+            {
+                "Workspace changed. You can keep this as a new draft."
+            } else if self.custom.saved_widget_for_draft().is_some() {
+                "Widget changed. Loading replaces this draft."
+            } else {
+                "Widget deleted. You can keep this as a new draft."
+            },
+        )
     }
 
     pub(super) fn custom_value(&self, control: Control) -> Option<&str> {
@@ -206,6 +347,7 @@ impl SettingsDialog {
         }
         let draft = self.custom.draft.as_ref()?;
         Some(match control {
+            CustomAdvancedField(field) => draft.advanced_fields.as_ref()?.value(field),
             CustomName => &draft.widget.name,
             CustomExecutable => &draft.executable,
             CustomArguments => &draft.arguments,
@@ -237,6 +379,9 @@ impl SettingsDialog {
             return self.element_field();
         }
         let draft = self.custom.draft.as_mut()?;
+        if let CustomAdvancedField(field) = self.focus {
+            return Some(draft.advanced_fields.as_mut()?.value_mut(field));
+        }
         if matches!(
             self.focus,
             CustomExecutable | CustomArguments | CustomInterval | CustomPublish
@@ -280,10 +425,14 @@ impl SettingsDialog {
                     ClientMessage::GetWidgetResults {
                         refresh: Some(_), ..
                     } => {
-                        let Some(state) = self.custom.state.as_ref() else {
+                        let Some(revision) = self.custom.state.as_ref().map(|state| state.revision)
+                        else {
                             return SettingsAction::None;
                         };
-                        WorkbenchOperation::WidgetRefresh(state.revision)
+                        let Some(token) = self.custom.start_report_refresh() else {
+                            return SettingsAction::None;
+                        };
+                        WorkbenchOperation::WidgetRefresh { revision, token }
                     }
                     ClientMessage::InvokeWidgetAction { widget, .. } => {
                         let Some(revision) = self.custom.state.as_ref().map(|state| state.revision)
@@ -311,9 +460,22 @@ impl SettingsDialog {
                         };
                         WorkbenchOperation::DecodeTemplateImport(token)
                     }
+                    ClientMessage::UpdateWidgetTemplates { .. }
+                        if control == CustomSave && self.template_edit.is_some() =>
+                    {
+                        let Some(operation) = self.pending_template_save(&request) else {
+                            return SettingsAction::None;
+                        };
+                        operation
+                    }
                     _ if matches!(
                         control,
-                        CustomSave | CustomDuplicate | CustomMove | CustomRemove | CustomPin
+                        CustomSave
+                            | CustomDuplicate
+                            | CustomMove
+                            | CustomMoveLater
+                            | CustomRemove
+                            | CustomPin
                     ) =>
                     {
                         let save_draft = if control == CustomSave {
@@ -439,7 +601,7 @@ impl SettingsDialog {
                     revision,
                     widget_id,
                 },
-                CustomMove => {
+                CustomMove | CustomMoveLater => {
                     let position = document
                         .widgets
                         .iter()
@@ -465,6 +627,20 @@ impl SettingsDialog {
     }
 
     fn custom_command(&mut self, control: Control) -> Result<Option<ClientMessage>, String> {
+        if control == CustomBack {
+            if self.template_edit.is_some() {
+                self.close_template_editor();
+            } else {
+                self.custom.sharing = false;
+                self.custom.close_details();
+                self.custom.advanced = false;
+                self.custom.draft = None;
+                self.custom.clear_preview();
+                self.custom.clear_import_review();
+                self.focus = CustomNew;
+            }
+            return Ok(None);
+        }
         let id = self.widget_workspace.ok_or("No workspace is open")?;
         if self.apply_element_control(control) {
             return Ok(None);
@@ -482,23 +658,25 @@ impl SettingsDialog {
                 self.select_all = true;
             }
             SelectWidget(index) => editor.select(index),
-            CustomPrev => editor.move_selection(-1),
-            CustomNext => editor.move_selection(1),
             CustomSharing => {
                 editor.sharing = true;
                 editor.clear_import_review();
             }
-            CustomBack => {
-                editor.sharing = false;
-                editor.close_details();
-                editor.advanced = false;
-                editor.draft = None;
-                editor.clear_import_review();
-                self.focus = CustomNew;
-            }
-            CustomName | CustomExecutable | CustomArguments | CustomInterval | CustomPublish
-            | CustomSummary | CustomDetails | CustomUrl | CustomAccent | CustomWidth
-            | CustomIcon | CustomPath | CustomRoot | CustomDefinition => self.select_all = true,
+            CustomName
+            | CustomExecutable
+            | CustomArguments
+            | CustomInterval
+            | CustomPublish
+            | CustomSummary
+            | CustomDetails
+            | CustomUrl
+            | CustomAccent
+            | CustomWidth
+            | CustomIcon
+            | CustomPath
+            | CustomRoot
+            | CustomDefinition
+            | CustomAdvancedField(_) => self.select_all = true,
             CustomPin => {
                 if let Some(draft) = &mut editor.draft {
                     draft.widget.pinned = !draft.widget.pinned;
@@ -521,18 +699,28 @@ impl SettingsDialog {
                     widgets.remove(index);
                 }));
             }
-            CustomMove => {
+            CustomMove | CustomMoveLater => {
                 return Ok(editor.update_selected(id, |widgets, index| {
-                    widgets.swap(index, index - 1);
+                    let target = if control == CustomMove {
+                        index - 1
+                    } else {
+                        index + 1
+                    };
+                    widgets.swap(index, target);
                 }));
             }
             CustomTemplate
+            | ChooseWidgetTemplate(_)
+            | LoadWidgetTemplate
             | CustomAdvanced
+            | CustomOpenDefinition
             | CustomDiscardDefinition
             | CustomApplyDefinition
             | CustomReloadDefinition
             | CustomOutput
+            | ChooseWidgetOutput(_)
             | CustomPrimaryAction
+            | ChooseWidgetAction(_)
             | CustomStyle
             | StyleChoice(_)
             | DensityChoice(_)
@@ -546,8 +734,7 @@ impl SettingsDialog {
             | CustomSaveTemplate => {
                 return self.definition_command(id, control);
             }
-            CustomDetailPrev | CustomDetailNext | CustomActionPrev | CustomActionNext
-            | CustomRefresh | CustomViewAction(_) => {
+            CustomRefresh | CustomViewAction(_) => {
                 return self.detail_command(id, control);
             }
             CustomImport

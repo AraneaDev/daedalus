@@ -91,9 +91,9 @@ fn sidebar_paging_and_card_controls_target_the_visible_workspace() {
     let before = app.layout_for(metrics()).sidebar_content.unwrap();
     let (up, down) = before.arrows.unwrap();
     click(app, down);
-    assert!(app.state.sidebar_first > before.visible.start);
+    assert!(app.state.sidebar_scroll > before.scroll_offset);
     click(app, up);
-    assert_eq!(app.state.sidebar_first, before.visible.start);
+    assert_eq!(app.state.sidebar_scroll, before.scroll_offset);
     let layout = app.layout_for(metrics()).sidebar_content.unwrap();
     let (index, card) = layout.rows[layout.visible.clone()]
         .iter()

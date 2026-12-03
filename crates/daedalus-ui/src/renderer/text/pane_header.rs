@@ -254,33 +254,54 @@ impl TextRenderer {
         let Some(pill) = pane_rect.action_pill else {
             return;
         };
-        let (pill_label, pill_color) = match pane_rect.role {
-            PaneRole::Agent if pill.width < 78. * s => ("Add".into(), theme.border_focused),
-            PaneRole::Runner if pill.width < 150. * s => ("Forward".into(), theme.status_err),
-            PaneRole::Agent => ("Add agent".into(), theme.border_focused),
+        let (label, icon, color) = match pane_rect.role {
+            PaneRole::Agent if pill.width < 78. * s => {
+                ("Add", WorkbenchIcon::Add, theme.border_focused)
+            }
+            PaneRole::Agent => ("Add agent", WorkbenchIcon::Add, theme.border_focused),
+            PaneRole::Runner if pill.width < 150. * s => {
+                ("Forward", WorkbenchIcon::Forward, theme.status_err)
+            }
             PaneRole::Runner => (
                 if cfg!(target_os = "macos") {
-                    "Send Error → Agent ⌘⇧E".to_string()
+                    "Send Error → Agent ⌘⇧E"
                 } else {
-                    "Send Error → Agent ^⇧E".to_string()
+                    "Send Error → Agent ^⇧E"
                 },
+                WorkbenchIcon::Forward,
                 theme.status_err,
             ),
-            PaneRole::Service => (String::new(), theme.text_primary),
+            PaneRole::Service => return,
         };
-        if !pill_label.is_empty() {
-            self.push_chrome_button(ChromeLineSpec {
-                text: &pill_label,
-                left: pill.x + 8.0 * s,
-                top: pill.y + (pill.height - CHROME_SUB_LINE_HEIGHT_LOGICAL * s) * 0.5,
-                max_w: (pill.width - 12.0 * s).max(1.0),
-                bounds: pill,
-                font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
-                line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL,
-                color: pill_color,
-                bold: pane_rect.role != PaneRole::Agent,
-            });
-        }
+        let icon_size = 12. * s;
+        let icon_span = icon_size + 5. * s;
+        let max_w = (pill.width - 12. * s - icon_span).max(0.);
+        let spec = ChromeLineSpec {
+            text: label,
+            left: pill.x,
+            top: pill.y,
+            max_w,
+            bounds: pill,
+            font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
+            line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL,
+            color,
+            bold: false,
+        };
+        let x = if let Some(mut item) = self.build_chrome_item(spec, true) {
+            item.left += icon_span * 0.5;
+            let x = item.left - icon_span;
+            self.chrome_items.push(item);
+            x
+        } else {
+            pill.x + (pill.width - icon_size) * 0.5
+        };
+        self.workspace_glyph(
+            icon,
+            x,
+            pill.y + (pill.height - icon_size) * 0.5,
+            icon_size,
+            color,
+        );
     }
 }
 

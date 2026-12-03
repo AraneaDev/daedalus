@@ -466,6 +466,7 @@ fn late_widget_test_cannot_populate_the_next_draft() {
     };
     let first = start_test(&mut w, "First");
     apply_control(&mut w, Control::CustomBack);
+    apply_control(&mut w, Control::CustomDiscardDraft);
     let second = start_test(&mut w, "Second");
     daemon_workbench_reply(&mut w, id, first.clone(), result("First result"));
     assert!(w.app.state.settings.custom.preview.is_none());
@@ -1143,24 +1144,11 @@ fn sharing_conflicts_take_both_choices_and_export_paths_stay_with_the_request() 
         operation,
         Ok(ResponsePayload::WorkspaceImportPreview(review)),
     );
-    let mut saw_reviewed_command = false;
-    while w.app.state.settings.enabled(Control::CustomDetailNext) {
-        apply_control(&mut w, Control::CustomDetailNext);
-        saw_reviewed_command |= w
-            .app
-            .state
-            .settings
-            .control_order()
-            .filter(|control| matches!(control, Control::CustomDetail(_)))
-            .any(|control| {
-                w.app
-                    .state
-                    .settings
-                    .label(control)
-                    .contains("Reviewed command")
-            });
-    }
-    assert!(saw_reviewed_command);
+    let settings = &w.app.state.settings;
+    assert!(settings.control_order().any(|control| {
+        matches!(control, Control::CustomDetail(_))
+            && settings.label(control).contains("Reviewed command")
+    }));
     apply_control(&mut w, Control::CustomApplyImport);
     assert!(
         matches!(w.command(), UiCommand::Workbench { operation: WorkbenchOperation::Import, request, .. }
@@ -1225,6 +1213,7 @@ fn advanced_definition_validation_keeps_focus_and_preserves_edited_actions() {
         Control::CustomWidgetsPage,
         Control::CustomNew,
         Control::CustomAdvanced,
+        Control::CustomOpenDefinition,
     ] {
         apply_control(&mut w, control);
     }
@@ -1261,7 +1250,8 @@ fn advanced_definition_validation_keeps_focus_and_preserves_edited_actions() {
     );
     apply_control(&mut w, Control::CustomApplyDefinition);
     assert!(!w.app.state.settings.custom.advanced);
-    assert_eq!(w.app.state.settings.focus, Control::CustomName);
+    assert_eq!(w.app.state.settings.focus, Control::CustomOpenDefinition);
+    apply_control(&mut w, Control::CustomEditorDefinition);
     w.app
         .state
         .settings
@@ -1272,7 +1262,7 @@ fn advanced_definition_validation_keeps_focus_and_preserves_edited_actions() {
 }
 
 #[test]
-fn widget_detail_pages_hold_action_output_until_explicit_refresh() {
+fn widget_details_hold_action_output_until_explicit_refresh() {
     use daedalus_proto::StatusLevel;
     use daedalus_proto::workbench::{
         NamedAction, WidgetAction, WidgetActionResult, WidgetDefinition, WidgetInstance,
@@ -1330,25 +1320,16 @@ fn widget_detail_pages_hold_action_output_until_explicit_refresh() {
         w.app.state.settings.label(Control::CustomDetail(0)),
         "Log · line 1"
     );
-    apply_control(&mut w, Control::CustomDetailNext);
     assert!(
         w.app
             .state
             .settings
             .control_order()
-            .any(|c| c == Control::CustomDetail(8))
+            .any(|c| c == Control::CustomDetail(9))
     );
     assert_eq!(
         w.app.state.settings.label(Control::CustomDetail(9)),
         "line 10"
-    );
-    apply_control(&mut w, Control::CustomDetailPrev);
-    assert!(
-        w.app
-            .state
-            .settings
-            .control_order()
-            .any(|c| c == Control::CustomDetail(0))
     );
 
     apply_control(&mut w, Control::CustomViewAction(0));
@@ -1553,6 +1534,129 @@ fn manual_widget_refresh_ignores_results_for_an_older_workbench_snapshot() {
 
     assert_eq!(w.app.state.widget_results, vec![current.clone()]);
     assert_eq!(w.app.state.settings.custom.preview, Some(current.result));
+}
+
+#[test]
+fn widget_report_refresh_keeps_the_reading_and_reports_failure_before_retry() {
+    use daedalus_proto::workbench::{
+        WidgetDefinition, WidgetInstance, WidgetResult, WidgetSnapshot,
+    };
+
+    let ws = workspace("Widget report refresh");
+    let id = ws.id;
+    let mut w = modern_client(ws);
+    let mut state = workbench_snapshot(1);
+    state.document.widgets.push(WidgetInstance {
+        id: "checks".into(),
+        name: "Checks".into(),
+        pinned: true,
+        template: None,
+        definition: Some(WidgetDefinition::default()),
+    });
+    let snapshot = |label: &str| WidgetSnapshot {
+        id: "checks".into(),
+        result: WidgetResult {
+            label: label.into(),
+            level: daedalus_proto::StatusLevel::Ok,
+            details: vec![],
+            element_values: Default::default(),
+        },
+    };
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        WorkbenchOperation::Read,
+        Ok(ResponsePayload::Workbench(state)),
+    );
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        WorkbenchOperation::Read,
+        Ok(ResponsePayload::WidgetResults(vec![snapshot(
+            "Recorded result",
+        )])),
+    );
+    w.app.open_widget_details(Some(0));
+    w.commands.try_iter().for_each(drop);
+    let announces = |w: &Workbench, expected: &str| {
+        let tree = accessibility::workbench_tree(
+            &w.app.state,
+            1100.,
+            700.,
+            1.,
+            &mut accessibility::TerminalControls::default(),
+        );
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some(expected))
+        );
+    };
+
+    apply_control(&mut w, Control::CustomRefresh);
+    let UiCommand::Workbench { operation, .. } = w.command() else {
+        panic!("expected refresh")
+    };
+    announces(&w, "Refreshing widget result…");
+    assert_eq!(
+        w.app.state.settings.custom.preview.as_ref().unwrap().label,
+        "Recorded result"
+    );
+    apply_control(&mut w, Control::CustomRefresh);
+    assert!(w.commands.try_recv().is_err());
+
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        operation,
+        Err("Could not refresh the source.".into()),
+    );
+    announces(&w, "Could not refresh the source.");
+    assert_eq!(
+        w.app.state.settings.custom.preview.as_ref().unwrap().label,
+        "Recorded result"
+    );
+
+    apply_control(&mut w, Control::CustomRefresh);
+    let UiCommand::Workbench { operation, .. } = w.command() else {
+        panic!("expected retry")
+    };
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        operation,
+        Ok(ResponsePayload::WidgetResults(vec![snapshot(
+            "Updated result",
+        )])),
+    );
+    announces(&w, "Widget result refreshed.");
+    assert_eq!(
+        w.app.state.settings.custom.preview.as_ref().unwrap().label,
+        "Updated result"
+    );
+
+    apply_control(&mut w, Control::CustomRefresh);
+    let UiCommand::Workbench { operation, .. } = w.command() else {
+        panic!("expected refresh")
+    };
+    apply_control(&mut w, Control::PreferencesPage);
+    apply_control(&mut w, Control::CustomWidgetsPage);
+    assert!(
+        w.app
+            .state
+            .settings
+            .widget_report_refresh_feedback()
+            .is_none()
+    );
+    daemon_workbench_reply(&mut w, id, operation, Err("Retired request failed.".into()));
+    assert!(
+        w.app
+            .state
+            .settings
+            .widget_report_refresh_feedback()
+            .is_none()
+    );
+    assert!(w.app.state.settings.error.is_none());
 }
 
 #[test]
@@ -1861,7 +1965,10 @@ fn changing_the_edited_widget_does_not_rebase_its_draft() {
 
 #[test]
 fn duplicate_widget_test_keeps_the_in_flight_preview() {
-    use daedalus_proto::{StatusLevel, workbench::WidgetResult};
+    use daedalus_proto::{
+        StatusLevel,
+        workbench::{NamedAction, WidgetAction, WidgetResult, WidgetStyle},
+    };
 
     let ws = workspace("Preview admission");
     let id = ws.id;
@@ -1876,6 +1983,14 @@ fn duplicate_widget_test_keeps_the_in_flight_preview() {
     apply_control(&mut w, Control::CustomWidgetsPage);
     apply_control(&mut w, Control::CustomNew);
     w.app.state.settings.set_value(Control::CustomName, "Draft");
+    let draft = w.app.state.settings.custom.draft.as_mut().unwrap();
+    draft.definition.display.style = WidgetStyle::Button;
+    draft.definition.display.primary_action = Some("check".into());
+    draft.definition.actions.push(NamedAction {
+        id: "check".into(),
+        label: "Run checks".into(),
+        action: WidgetAction::Diff,
+    });
     apply_control(&mut w, Control::CustomPreview);
     let UiCommand::Workbench { operation, .. } = w.command() else {
         panic!("preview");
@@ -1904,6 +2019,150 @@ fn duplicate_widget_test_keeps_the_in_flight_preview() {
             .map(|result| result.label.as_str()),
         Some("Ready")
     );
+    let mut controls = crate::accessibility::TerminalControls::default();
+    let tree = crate::accessibility::workbench_tree(&w.app.state, 1000., 720., 1., &mut controls);
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.role() == accesskit::Role::Button
+            && node.label() == Some("Draft · Run checks · OK · Ready")
+            && node.is_disabled()
+            && !node.supports_action(accesskit::Action::Click)
+    }));
+}
+
+#[test]
+fn widget_preview_shows_the_tested_elements_before_saving() {
+    use daedalus_proto::{
+        StatusLevel,
+        workbench::{
+            NamedAction, WidgetAction, WidgetDefinition, WidgetDisplay, WidgetElement, WidgetField,
+            WidgetInstance, WidgetResult,
+        },
+    };
+
+    let ws = workspace("Live widget preview");
+    let id = ws.id;
+    let mut w = modern_client(ws);
+    let mut snapshot = workbench_snapshot(1);
+    let metric = |field: &str, label: &str| WidgetField {
+        source: "build".into(),
+        field: field.into(),
+        label: Some(label.into()),
+    };
+    snapshot.document.widgets.push(WidgetInstance {
+        id: "release".into(),
+        name: "Release checklist".into(),
+        pinned: false,
+        template: None,
+        definition: Some(WidgetDefinition {
+            display: WidgetDisplay {
+                elements: vec![
+                    WidgetElement::Status,
+                    WidgetElement::Counter {
+                        field: metric("passed", "Passed"),
+                    },
+                    WidgetElement::Progress {
+                        field: metric("verified", "Verified"),
+                        max: 10,
+                    },
+                    WidgetElement::Progress {
+                        field: metric("pending", "Pending"),
+                        max: 10,
+                    },
+                    WidgetElement::Button {
+                        action: "diff".into(),
+                    },
+                ],
+                ..Default::default()
+            },
+            actions: vec![NamedAction {
+                id: "diff".into(),
+                label: "View diff".into(),
+                action: WidgetAction::Diff,
+            }],
+            ..Default::default()
+        }),
+    });
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        WorkbenchOperation::Read,
+        Ok(ResponsePayload::Workbench(snapshot)),
+    );
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::CustomWidgetsPage);
+    apply_control(&mut w, Control::CustomEdit);
+    apply_control(&mut w, Control::CustomPreview);
+    let UiCommand::Workbench { operation, .. } = w.command() else {
+        panic!("expected a widget preview");
+    };
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        operation,
+        Ok(ResponsePayload::WidgetResult(WidgetResult {
+            label: "In progress".into(),
+            level: StatusLevel::Warn,
+            element_values: [(
+                "build".into(),
+                [
+                    ("passed".into(), "3".into()),
+                    ("verified".into(), "7.5".into()),
+                    ("pending".into(), "0x10".into()),
+                ]
+                .into(),
+            )]
+            .into(),
+            details: vec![("Source".into(), "Release checks".into())],
+        })),
+    );
+    let settings = &mut w.app.state.settings;
+    let report = |settings: &daedalus_ui::settings::SettingsDialog| {
+        settings
+            .control_order()
+            .filter(|control| matches!(control, Control::CustomDetail(_)))
+            .map(|control| settings.label(control))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        report(settings),
+        [
+            "Status · In progress (Warning)",
+            "Passed · 3",
+            "Verified · 7.5 / 10",
+            "Pending · Unavailable",
+            "Source · Release checks",
+        ]
+    );
+    let preview_rows = |width| {
+        let layout = settings.layout(settings.modal_rect(width, 720., 1.), 1.);
+        let preview = layout
+            .live_widget_preview
+            .expect("preview fits the settings dialog");
+        for cell in preview.rows.iter().flat_map(|row| &row.cells) {
+            assert!(cell.bounds.right() <= preview.bounds.right() + 0.1);
+        }
+        preview.rows.len()
+    };
+    assert!(preview_rows(390.) > preview_rows(1000.));
+    let mut controls = crate::accessibility::TerminalControls::default();
+    let tree = crate::accessibility::workbench_tree(&w.app.state, 1000., 720., 1., &mut controls);
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.role() == accesskit::Role::ProgressIndicator
+            && node.numeric_value() == Some(7.5)
+            && node.max_numeric_value() == Some(10.)
+    }));
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.role() == accesskit::Role::Label && node.value() == Some("Pending: Unavailable")
+    }));
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.role() == accesskit::Role::Button
+            && node.label() == Some("View diff")
+            && node.is_disabled()
+            && !node.supports_action(accesskit::Action::Click)
+    }));
+    let settings = &mut w.app.state.settings;
+    settings.set_value(Control::CustomName, "Edited checklist");
+    assert!(report(settings).is_empty());
 }
 
 #[test]
@@ -2670,7 +2929,7 @@ fn diagnostics_error_stays_in_the_originating_settings_visit() {
 }
 
 #[test]
-fn diagnostics_reject_stale_reports_and_paginate_attributed_activity() {
+fn diagnostics_reject_stale_reports_and_scroll_to_attributed_activity() {
     use daedalus_proto::actions::ActionOrigin;
     use daedalus_proto::actions_v2::{
         ActionEvent, BoardSummary, EventCursor, EventPage, SessionInspection, WorkspaceInspection,
@@ -2760,8 +3019,6 @@ fn diagnostics_reject_stale_reports_and_paginate_attributed_activity() {
             .iter()
             .any(|line| line == "No workbench activity has been recorded.")
     );
-    assert!(!settings.enabled(Control::DiagnosticPrev));
-    assert!(settings.enabled(Control::DiagnosticNext));
     let headings = |settings: &daedalus_ui::settings::SettingsDialog| {
         settings
             .control_order()
@@ -2769,7 +3026,10 @@ fn diagnostics_reject_stale_reports_and_paginate_attributed_activity() {
             .map(|control| settings.label(control))
             .collect::<Vec<_>>()
     };
-    assert_eq!(headings(settings), ["Workspace", "Daemon session"]);
+    assert_eq!(
+        headings(settings),
+        ["Workspace", "Daemon session", "Recent workspace activity"]
+    );
     let copied = settings.diagnostic_report_text();
     assert!(copied.starts_with("Workspace\n"));
     assert!(copied.contains("\n\nDaemon session\n"));
@@ -2797,18 +3057,44 @@ fn diagnostics_reject_stale_reports_and_paginate_attributed_activity() {
             }],
         }),
     });
-    apply_control(&mut w, Control::DiagnosticNext);
-    let settings = &w.app.state.settings;
-    assert!(settings.control_order().any(|control| matches!(control, Control::DiagnosticLine(index)
-        if settings.label(Control::DiagnosticLine(index)) == "status.publish · Authenticated automation")));
-    assert!(settings.enabled(Control::DiagnosticPrev));
-    assert!(!settings.enabled(Control::DiagnosticNext));
-    assert_eq!(
-        headings(settings),
-        ["Daemon session", "Recent workspace activity"]
+    let settings = &mut w.app.state.settings;
+    let activity = settings
+        .control_order()
+        .find(|&control| {
+            matches!(control, Control::DiagnosticLine(_))
+                && settings.label(control) == "status.publish · Authenticated automation"
+        })
+        .expect("attributed activity is in the continuous report");
+    let (width, height, dpi) = (900., 420., 1.);
+    let modal = settings.modal_rect(width, height, dpi);
+    let initial = settings.layout(modal, dpi);
+    assert!(initial.scrollbar.is_some());
+    assert!(
+        !initial
+            .controls
+            .iter()
+            .any(|&(control, _)| control == activity)
     );
-    apply_control(&mut w, Control::DiagnosticPrev);
-    assert!(!w.app.state.settings.enabled(Control::DiagnosticPrev));
+
+    assert!(settings.scroll_output_key(&Key::Named(NamedKey::End), width, height, dpi));
+    let end = settings.layout(modal, dpi);
+    assert!(end.controls.iter().any(|&(control, _)| control == activity));
+    assert!(
+        end.controls
+            .iter()
+            .any(|&(control, _)| control == Control::Cancel)
+    );
+
+    settings.scroll_at(1, width, height, dpi);
+    assert!(settings.layout(modal, dpi).scrollbar.unwrap().1.y < end.scrollbar.unwrap().1.y);
+    assert!(settings.scroll_output_key(&Key::Named(NamedKey::Home), width, height, dpi));
+    let top = settings.layout(modal, dpi);
+    assert_eq!(top.scrollbar, initial.scrollbar);
+    assert!(
+        top.controls
+            .iter()
+            .any(|&(control, _)| control == Control::DiagnosticRefresh)
+    );
 
     let before = w.app.ui_config.theme;
     apply_control(&mut w, Control::DiagnosticTheme);
@@ -3320,9 +3606,11 @@ fn stale_painted_assignment_picker_option_does_not_activate_the_field_beneath_it
 fn keyboard_scrolling_cannot_retarget_a_queued_remove_argument_click() {
     let mut w = modern_client(workspace("Launch presets"));
     apply_control(&mut w, Control::Claude);
-    for (index, value) in ["first", "second", "third", "fourth"]
-        .into_iter()
-        .enumerate()
+    for (index, value) in [
+        "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth",
+    ]
+    .into_iter()
+    .enumerate()
     {
         apply_control(&mut w, Control::AddArgument);
         w.app
@@ -3330,8 +3618,7 @@ fn keyboard_scrolling_cannot_retarget_a_queued_remove_argument_click() {
             .settings
             .set_value(Control::Argument(index), value);
     }
-    apply_control(&mut w, Control::PreviousArguments);
-    w.app.state.settings.set_focus(Control::NextArguments);
+    w.app.state.settings.set_focus(Control::Argument(0));
     let metrics = ViewportMetrics {
         size: (1200, 700).into(),
         scale_factor: 1.,
@@ -3346,38 +3633,47 @@ fn keyboard_scrolling_cannot_retarget_a_queued_remove_argument_click() {
         .find(|(control, _)| *control == Control::DropArgument(0))
         .unwrap()
         .1;
-    assert_eq!(first.width, first.height);
+    assert_eq!(first.height, 29. * painted.unit);
     let argument = painted
         .controls
         .iter()
         .find(|(control, _)| *control == Control::Argument(0))
         .unwrap()
         .1;
-    assert_eq!(argument.y, first.y);
+    assert!(first.y >= argument.y && first.bottom() <= argument.bottom());
     assert!(argument.right() < first.x);
     let (x, y) = (first.x + 5., first.y + 5.);
     w.app.pointer.position = (x, y);
     w.app.record_painted_settings_controls(metrics);
-    w.app.settings_key(&Key::Named(NamedKey::Tab));
-    let settings = &w.app.state.settings;
-    assert_eq!(settings.focus, Control::LaunchAfterSaving);
-    assert!(
+    let retargeted = |settings: &daedalus_ui::settings::SettingsDialog| {
         settings
             .layout(modal, 1.)
             .controls
             .iter()
-            .any(|(control, rect)| *control == Control::DropArgument(1) && rect.contains(x, y))
-    );
+            .any(|(control, rect)| {
+                matches!(control, Control::DropArgument(index) if *index > 0) && rect.contains(x, y)
+            })
+    };
+    for _ in 0..16 {
+        w.app.settings_key(&Key::Named(NamedKey::Tab));
+        if retargeted(&w.app.state.settings) {
+            break;
+        }
+    }
+    assert!(retargeted(&w.app.state.settings));
 
     w.app.click_at(metrics);
-    assert_eq!(
-        w.app.state.settings.value(Control::Argument(1)),
-        Some("second")
-    );
-    assert_eq!(
-        w.app.state.settings.value(Control::Argument(3)),
-        Some("fourth")
-    );
+    for (index, expected) in [
+        "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            w.app.state.settings.value(Control::Argument(index)),
+            Some(expected)
+        );
+    }
 }
 
 #[test]
@@ -3697,4 +3993,68 @@ fn saving_a_template_preserves_the_loaded_revision_zero_library() {
     assert_eq!(templates.len(), 2);
     assert_eq!(templates[0], built_in);
     assert_eq!(templates[1].name, "Timer");
+}
+
+#[test]
+fn settings_scrollbar_drags_to_the_end_and_clicks_back_to_the_start() {
+    use daedalus_ui::settings::DiagnosticSection;
+
+    let metrics = ViewportMetrics {
+        size: (900, 420).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    for runner in [false, true] {
+        let workspace = workspace("Scrollable settings");
+        let workspace_id = workspace.id;
+        let mut w = modern_client(workspace);
+        let lines: Vec<_> = (0..100).map(|row| format!("Reading {row}")).collect();
+        let settings = &mut w.app.state.settings;
+        if runner {
+            settings.open_runner_failure(
+                workspace_id,
+                daedalus_proto::FailureTrace {
+                    pane_id: PaneId::new(),
+                    command: None,
+                    exit_code: 9,
+                    cwd: None,
+                    output: lines.join("\n"),
+                    captured_at_ms: 0,
+                    git_branch: None,
+                    git_diff_stat: None,
+                },
+            );
+        } else {
+            settings.activate(Control::DiagnosticsPage);
+            settings.set_diagnostics([(DiagnosticSection::Workspace, lines)]);
+        }
+        let scroll = |app: &DaedalusApp| {
+            let settings = &app.state.settings;
+            settings
+                .layout(settings.modal_rect(900., 420., 1.), 1.)
+                .scrollbar
+                .unwrap()
+        };
+        let (track, thumb) = scroll(&w.app);
+        let x = track.x + track.width / 2.;
+        w.app.pointer.position = (x, thumb.y + thumb.height / 2.);
+        w.app.click_at(metrics);
+        assert_eq!(scroll(&w.app).1, thumb);
+
+        w.app
+            .move_pointer(x - 100., track.bottom() + 10., Some(metrics));
+        assert!((scroll(&w.app).1.bottom() - track.bottom()).abs() < 0.01);
+        w.app.handle_left_mouse_up();
+        w.app.move_pointer(x, track.y + 1., Some(metrics));
+        assert!((scroll(&w.app).1.bottom() - track.bottom()).abs() < 0.01);
+
+        w.app.click_at(metrics);
+        assert_eq!(scroll(&w.app).1, thumb);
+        w.app.state.settings.scroll_at(-3, 900., 420., 1.);
+        let after_wheel = scroll(&w.app).1;
+        assert_ne!(after_wheel, thumb);
+        w.app.move_pointer(x, track.bottom(), Some(metrics));
+        assert_eq!(scroll(&w.app).1, after_wheel);
+        w.app.handle_left_mouse_up();
+    }
 }

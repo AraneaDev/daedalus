@@ -152,6 +152,9 @@ fn translate_worktree_modal_key(
     match key {
         Key::Named(NamedKey::Enter) if mods.shift_key() => UiAction::WorktreeOpenExisting,
         Key::Named(NamedKey::Enter) => UiAction::WorktreeModalConfirm,
+        Key::Named(NamedKey::Tab) => UiAction::WorktreeFocusBranch(None),
+        Key::Named(NamedKey::ArrowLeft) => UiAction::WorktreeMoveBranch(-1),
+        Key::Named(NamedKey::ArrowRight) => UiAction::WorktreeMoveBranch(1),
         Key::Named(NamedKey::ArrowUp) => UiAction::WorktreeCycle(-1),
         Key::Named(NamedKey::ArrowDown) => UiAction::WorktreeCycle(1),
         Key::Named(NamedKey::F5) => UiAction::WorktreeRefresh,

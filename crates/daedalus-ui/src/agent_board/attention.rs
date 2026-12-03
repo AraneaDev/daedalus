@@ -1,5 +1,5 @@
 use super::{
-    Action, AgentBoard, Appearance, EditorKind, PlanAction, PlanView, Rows, Tab, button,
+    Action, AgentBoard, Appearance, EditorKind, PlanAction, PlanView, Rows, Tab, control,
     is_visible, label, plans,
 };
 use crate::state::AppState;
@@ -26,8 +26,26 @@ enum Target {
 
 struct Item {
     target: AttentionTarget,
-    label: String,
+    title: String,
+    reason: String,
+    label: &'static str,
     action: Action,
+}
+
+fn unavailable_reason(state: &AppState, action: &Action) -> Option<&'static str> {
+    match action {
+        Action::Focus(pane)
+            if !state
+                .active_workspace()
+                .is_some_and(|ws| ws.panes.contains(pane)) =>
+        {
+            Some("Terminal unavailable")
+        }
+        Action::Edit(EditorKind::ConfirmPlanStopped(_)) if state.agent_board.plans.busy() => {
+            Some("Wait for the current goal update")
+        }
+        _ => None,
+    }
 }
 
 impl AttentionTarget {
@@ -49,23 +67,19 @@ impl AttentionTarget {
         let panel = &state.agent_board;
         if !is_visible(state)
             || panel.tab != Tab::Tasks
-            || panel.editor.is_some()
+            || panel
+                .editor
+                .as_ref()
+                .is_some_and(|editor| editor.kind != EditorKind::NewGoal)
             || panel.plans.view.is_some()
             || Some(self.workspace) != state.active_workspace_id
         {
             return None;
         }
-        match self.current_action(panel)? {
-            Action::Focus(pane)
-                if !state
-                    .active_workspace()
-                    .is_some_and(|ws| ws.panes.contains(&pane)) =>
-            {
-                None
-            }
-            Action::Edit(EditorKind::ConfirmPlanStopped(_)) if panel.plans.busy() => None,
-            action => Some(action),
-        }
+        let action = self.current_action(panel)?;
+        unavailable_reason(state, &action)
+            .is_none()
+            .then_some(action)
     }
 
     fn current_action(&self, panel: &AgentBoard) -> Option<Action> {
@@ -82,7 +96,7 @@ impl AgentBoard {
             && target.current_action(self).is_none()
         {
             self.focused = Some(Action::Tab(Tab::Tasks));
-            self.first = 0;
+            self.list_offset = 0.;
         }
     }
 
@@ -91,23 +105,38 @@ impl AgentBoard {
             return false;
         };
         self.focused = Some(Action::Attention(target));
-        self.first = 0;
+        self.list_offset = 0.;
         self.sync_attention_focus();
         true
     }
 }
 
-pub(super) fn attention_rows(panel: &AgentBoard, board: &Board) -> Rows {
-    let items = items(panel, board);
+pub(super) fn attention_rows(state: &AppState, board: &Board) -> Rows {
+    let items = items(&state.agent_board, board);
     if items.is_empty() {
         return Vec::new();
     }
     let mut rows = vec![vec![label("Needs you", Appearance::Section)]];
-    rows.extend(
-        items
-            .into_iter()
-            .map(|item| vec![button(item.label, Action::Attention(item.target))]),
-    );
+    rows.extend(items.into_iter().map(|item| {
+        let unavailable = unavailable_reason(state, &item.action);
+        let reason = match unavailable {
+            Some(reason) => format!("{reason} · {}", item.reason),
+            None => item.reason,
+        };
+        vec![
+            label(item.title, Appearance::AttentionTitle),
+            label(reason, Appearance::AttentionReason),
+            if unavailable.is_some() {
+                label(item.label, Appearance::DisabledAttention)
+            } else {
+                control(
+                    item.label,
+                    Action::Attention(item.target),
+                    Appearance::Button,
+                )
+            },
+        ]
+    }));
     rows
 }
 
@@ -116,9 +145,11 @@ fn items(panel: &AgentBoard, board: &Board) -> Vec<Item> {
         return Vec::new();
     };
     let mut items = Vec::new();
-    let mut add = |kind, label, action| {
+    let mut add = |kind, title, reason, label, action| {
         items.push(Item {
             target: AttentionTarget { workspace, kind },
+            title,
+            reason,
             label,
             action,
         });
@@ -126,7 +157,9 @@ fn items(panel: &AgentBoard, board: &Board) -> Vec<Item> {
     for proposal in &board.proposals {
         add(
             Target::Task(proposal.id),
-            format!("Review task · {} · Awaiting approval", proposal.goal),
+            proposal.goal.clone(),
+            format!("To {} · Awaiting approval", proposal.to),
+            "Review task",
             Action::TaskDetails(proposal.id),
         );
     }
@@ -136,10 +169,9 @@ fn items(panel: &AgentBoard, board: &Board) -> Vec<Item> {
     if let Some(plan) = active.filter(|plan| plan.status == PlanStatus::AwaitingApproval) {
         add(
             Target::Revision(plan.id, plan.revision),
-            format!(
-                "Review revision {} · {} · Awaiting approval",
-                plan.revision, plan.goal
-            ),
+            plan.goal.clone(),
+            format!("Revision {} awaits approval.", plan.revision),
+            "Review revision",
             Action::Plan(PlanAction::Open(PlanView::Plan(plan.id))),
         );
     }
@@ -164,16 +196,15 @@ fn items(panel: &AgentBoard, board: &Board) -> Vec<Item> {
                 });
             let writer_reason = if hold {
                 covered_holds.insert(attempt.pane);
-                " · Previous writer must stop before recovery"
+                " · Previous write terminal must stop before recovery"
             } else {
                 ""
             };
             add(
                 Target::Recovery(plan.id, task.spec.id.clone(), attempt.id),
-                format!(
-                    "Review recovery · {} · {reason}{writer_reason}",
-                    task.spec.goal
-                ),
+                task.spec.goal.clone(),
+                format!("{reason} · {}{writer_reason}", plan.goal),
+                "Review recovery",
                 Action::Plan(PlanAction::Open(PlanView::Task(
                     plan.id,
                     task.spec.id.clone(),
@@ -193,10 +224,9 @@ fn items(panel: &AgentBoard, board: &Board) -> Vec<Item> {
         let suffix = if *count == 1 { "" } else { "s" };
         add(
             Target::Reconnect(member.name.clone()),
-            format!(
-                "Reconnect participant · {} · Offline · {count} active assignment{suffix}",
-                member.name
-            ),
+            member.name.clone(),
+            format!("Offline · {count} active assignment{suffix}"),
+            "Reconnect participant",
             Action::Edit(EditorKind::Reconnect(member.name.clone())),
         );
     }
@@ -215,7 +245,7 @@ fn items(panel: &AgentBoard, board: &Board) -> Vec<Item> {
                 );
             let (review, action) = if hold.can_confirm {
                 (
-                    "Review stop confirmation",
+                    "Confirm terminal stopped",
                     Action::Edit(EditorKind::ConfirmPlanStopped(hold.pane)),
                 )
             } else {
@@ -223,7 +253,9 @@ fn items(panel: &AgentBoard, board: &Board) -> Vec<Item> {
             };
             add(
                 Target::Writer(hold.pane),
-                format!("{review} · {terminal} · Writer holds new write work"),
+                terminal,
+                "Previous write terminal holds new write work.".into(),
+                review,
                 action,
             );
         }

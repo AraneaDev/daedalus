@@ -58,7 +58,7 @@ const BRANCH_TEXT: NodeId = NodeId(13);
 
 fn worktree_controls(state: &AppState) -> (NodeId, NodeId, NodeId) {
     // Queued platform actions from a prior dialog must not affect its successor.
-    let first = 100 + state.worktree_modal.session() * 6;
+    let first = 100 + state.worktree_modal.session() * 8;
     (NodeId(first), NodeId(first + 1), NodeId(first + 2))
 }
 
@@ -141,21 +141,28 @@ pub(super) fn action(
         };
         return Some(UiAction::WorktreeModalSetText(text));
     }
+    if request.action == Action::Focus && request.target_node == branch {
+        return Some(UiAction::WorktreeFocusBranch(Some(false)));
+    }
+    if request.action == Action::Click
+        && let Some(index @ 6..=7) = request.target_node.0.checked_sub(branch.0)
+    {
+        return Some(UiAction::WorktreeSelectBranch(
+            daedalus_ui::state::WorktreeModalState::BRANCH_INTENTS[(index - 6) as usize],
+        ));
+    }
     if request.action == Action::Click
         && state.worktree_discovery_supported
         && state.connection == ConnectionState::Connected
     {
         let modal = &state.worktree_modal;
-        if let Some(tree) = modal.selected_worktree()
-            && controls.worktree_open_id(modal.session(), &tree.path) == Some(request.target_node)
+        if let Some(path) = controls.worktree_open_path(modal.session(), request.target_node)
+            && modal.worktrees.iter().any(|tree| tree.path == path)
         {
-            return Some(UiAction::WorktreeOpenExisting);
+            return Some(UiAction::WorktreeOpenCheckout(path.to_owned()));
         }
-        match request.target_node.0.checked_sub(branch.0) {
-            Some(3) if modal.worktrees.len() > 1 => return Some(UiAction::WorktreeCycle(-1)),
-            Some(4) if modal.discovery_error.is_some() => return Some(UiAction::WorktreeRefresh),
-            Some(5) if modal.worktrees.len() > 1 => return Some(UiAction::WorktreeCycle(1)),
-            _ => {}
+        if request.target_node.0 == branch.0 + 4 && modal.discovery_error.is_some() {
+            return Some(UiAction::WorktreeRefresh);
         }
     }
     if request.action != Action::Click {
@@ -197,9 +204,9 @@ fn overlay(state: &AppState) -> Option<(NodeId, Node)> {
     {
         (
             FAILURE_RECIPIENTS,
-            "Send failure to agent",
+            choices.title(),
             format!(
-                "Selected {}, {} of {}. Use Up and Down to choose a recipient, Enter to send, or Escape to cancel.",
+                "Selected {}, {} of {}. Use Up and Down to choose a recipient, Enter to confirm, or Escape to cancel.",
                 state.failure_recipient_label(choices.agents[choices.selected]),
                 choices.selected + 1,
                 choices.agents.len()
@@ -344,8 +351,7 @@ fn bounds(rect: Rect) -> accesskit::Rect {
     }
 }
 
-// The Linux adapter exposes EditableText when the input contains a TextRun.
-fn text_run(text: &str) -> Node {
+fn text_character_lengths(text: &str) -> Vec<u8> {
     let mut lengths = Vec::new();
     for grapheme in text.graphemes(true) {
         if let Ok(length) = u8::try_from(grapheme.len()) {
@@ -356,9 +362,14 @@ fn text_run(text: &str) -> Node {
             lengths.extend(grapheme.chars().map(|ch| ch.len_utf8() as u8));
         }
     }
+    lengths
+}
+
+// The Linux adapter exposes EditableText when the input contains a TextRun.
+fn text_run(text: &str) -> Node {
     let mut run = Node::new(Role::TextRun);
     run.set_value(text);
-    run.set_character_lengths(lengths);
+    run.set_character_lengths(text_character_lengths(text));
     run
 }
 
@@ -597,54 +608,49 @@ mod tests {
     }
 
     #[test]
-    fn worktree_open_action_does_not_retarget_after_browsing() {
+    fn checkout_buttons_keep_their_own_paths_across_selection_changes() {
         use daedalus_proto::GitWorktreeInfo;
         let mut state = agent_workspace();
         state.connection = ConnectionState::Connected;
         state.worktree_discovery_supported = true;
         state.worktree_modal.open();
-        state.worktree_modal.worktrees = ["feature-one", "feature-two"]
+        state.worktree_modal.worktrees = ["main", "feature"]
             .into_iter()
             .map(|branch| GitWorktreeInfo {
                 path: format!("/tmp/{branch}").into(),
                 branch: Some(branch.into()),
                 head: "revision".into(),
-                is_primary: false,
+                is_primary: branch == "main",
                 is_detached: false,
             })
             .collect();
         let mut controls = TerminalControls::default();
-        let worktree_action = |state: &AppState, controls: &mut TerminalControls| {
-            let tree = workbench_tree(state, 800., 600., 1., controls);
-            let target = tree
-                .nodes
-                .iter()
-                .find(|(_, node)| {
-                    node.label()
-                        .is_some_and(|label| label.starts_with("Open feature-"))
-                })
-                .unwrap()
-                .0;
-            ActionRequest {
-                target_tree: TreeId::ROOT,
-                target_node: target,
-                action: Action::Click,
-                data: None,
-            }
+        let render = workbench_tree(&state, 800., 600., 1., &mut controls);
+        let rows: Vec<_> = render
+            .nodes
+            .iter()
+            .filter(|(_, row)| row.label().is_some_and(|label| label.contains("/tmp/")))
+            .collect();
+        assert_eq!(rows.len(), 2);
+        let click = |target_node| ActionRequest {
+            target_tree: TreeId::ROOT,
+            target_node,
+            action: Action::Click,
+            data: None,
         };
-        let before = worktree_action(&state, &mut controls);
-        assert_eq!(
-            super::action(&state, &before, &controls),
-            Some(UiAction::WorktreeOpenExisting)
-        );
+        let primary = click(rows[0].0);
+        let other = click(rows[1].0);
         state.worktree_modal.advance_worktree(1);
-        let after = worktree_action(&state, &mut controls);
-        assert_ne!(before.target_node, after.target_node);
-        assert_eq!(super::action(&state, &before, &controls), None);
         assert_eq!(
-            super::action(&state, &after, &controls),
-            Some(UiAction::WorktreeOpenExisting)
+            super::action(&state, &primary, &controls),
+            Some(UiAction::WorktreeOpenCheckout("/tmp/main".into()))
         );
+        assert_eq!(
+            super::action(&state, &other, &controls),
+            Some(UiAction::WorktreeOpenCheckout("/tmp/feature".into()))
+        );
+        state.worktree_modal.open();
+        assert_eq!(super::action(&state, &primary, &controls), None);
     }
 
     #[test]
@@ -1173,7 +1179,7 @@ mod tests {
         let mut state = agent_workspace();
         let pane = state.focused_pane_id().unwrap();
         state.toggle_search(pane);
-        let bar = Rect::new(330., 39., 340., 58.);
+        let bar = Rect::new(330., 39., 340., 63.);
         let mut controls = TerminalControls::default();
         let render = |state: &AppState, controls: &mut TerminalControls| {
             workbench_tree_with_layout(state, 1000., 600., 1., controls, Some(bar), None)
@@ -1191,8 +1197,10 @@ mod tests {
             .find(|entry| entry.0 == SEARCH)
             .unwrap()
             .1;
-        let [query, prev, next, case] = group.children() else {
-            panic!("expected a query, two navigation buttons and a match-case toggle");
+        let [query, submit, prev, next, case] = group.children() else {
+            panic!(
+                "expected a query, search button, two navigation buttons and a match-case toggle"
+            );
         };
         assert_eq!(first.focus, *query);
         let query_node = &first.nodes.iter().find(|(id, _)| id == query).unwrap().1;
@@ -1202,6 +1210,12 @@ mod tests {
                 bar
             )))
         );
+        let submit_node = &first.nodes.iter().find(|(id, _)| id == submit).unwrap().1;
+        let submit_rect = daedalus_ui::layout::overlays::search_submit_rect(bar);
+        assert_eq!(submit_rect.height, 29.);
+        assert_eq!(submit_node.bounds(), Some(bounds(submit_rect)));
+        assert!(submit_node.is_disabled());
+        assert_eq!(super::action(&state, &click(*submit), &controls), None);
         assert_eq!(query_node.role(), Role::TextInput);
         assert!(query_node.supports_action(Action::SetValue));
         let set_query = ActionRequest {
@@ -1240,6 +1254,10 @@ mod tests {
             }],
         );
         let populated = render(&state, &mut controls);
+        assert_eq!(
+            super::action(&state, &click(*submit), &controls),
+            Some(UiAction::SearchSubmit)
+        );
         let toggle = &populated
             .nodes
             .iter()
@@ -1259,6 +1277,7 @@ mod tests {
 
         state.close_search();
         state.toggle_search(pane);
+        assert_eq!(super::action(&state, &click(*submit), &controls), None);
         assert_eq!(super::action(&state, &click(*case), &controls), None);
         render(&state, &mut controls);
         assert_eq!(super::action(&state, &click(*case), &controls), None);
@@ -1269,13 +1288,31 @@ mod tests {
         let mut state = AppState::new();
         state.worktree_modal.open();
         state.connection = ConnectionState::Connected;
-        let (_, cancel, create) = worktree_controls(&state);
+        let (branch, cancel, create) = worktree_controls(&state);
+        let existing = NodeId(branch.0 + 7);
         let click = |target_node| ActionRequest {
             action: Action::Click,
             target_node,
             target_tree: TreeId::ROOT,
             data: None,
         };
+        let existing_intent = daedalus_proto::actions_v2::BranchIntent::Existing;
+        assert_eq!(
+            action(&state, &click(existing)),
+            Some(UiAction::WorktreeSelectBranch(existing_intent))
+        );
+        state.worktree_modal.intent = Some(existing_intent);
+        state.worktree_modal.intent_focused = true;
+        let selection = tree(&state);
+        assert_eq!(selection.focus, existing);
+        let radio = &selection
+            .nodes
+            .iter()
+            .find(|node| node.0 == existing)
+            .unwrap()
+            .1;
+        assert_eq!(radio.role(), Role::RadioButton);
+        assert_eq!(radio.toggled(), Some(accesskit::Toggled::True));
         let disabled = tree(&state);
         let button = &disabled.nodes.iter().find(|n| n.0 == create).unwrap().1;
         assert!(button.is_disabled());
@@ -1306,6 +1343,7 @@ mod tests {
         assert_eq!(action(&state, &click(cancel)), None);
         state.worktree_modal.open();
         assert_eq!(action(&state, &click(cancel)), None);
+        assert_eq!(action(&state, &click(existing)), None);
     }
     #[test]
     fn branch_field_tracks_focus_value_bounds_and_validation() {
@@ -1498,6 +1536,46 @@ mod tests {
         state.workspace_form.begin(std::path::Path::new("/second"));
         assert_eq!(workspace_action(&mut state, &save), None);
         assert_eq!(workspace_action(&mut state, &folder), None);
+    }
+
+    #[test]
+    fn accessible_workspace_list_reveals_offscreen_projects() {
+        let mut state = AppState::new();
+        let form = &mut state.workspace_form;
+        form.begin(std::path::Path::new("/projects"));
+        form.set_recent(
+            (0..8)
+                .map(|i| daedalus_proto::RecentProject {
+                    name: format!("Project {i}"),
+                    root_dir: format!("/projects/{i}").into(),
+                    last_used: 100 - i,
+                    has_setup: false,
+                })
+                .collect(),
+        );
+        let target = control_node(form, Control::Recent(7));
+        let bounds = |update: &TreeUpdate| {
+            let item = &update.nodes.iter().find(|(id, _)| *id == target).unwrap().1;
+            assert!(item.supports_action(Action::ScrollIntoView));
+            item.bounds()
+        };
+        let request = ActionRequest {
+            target_tree: TreeId::ROOT,
+            target_node: target,
+            action: Action::ScrollIntoView,
+            data: None,
+        };
+        assert!(bounds(&tree(&state)).is_none());
+        assert_eq!(
+            workspace_action(&mut state, &request),
+            Some(WorkspaceFormAction::None)
+        );
+        let update = tree(&state);
+        assert!(bounds(&update).is_some());
+        assert_eq!(
+            update.focus,
+            control_node(&state.workspace_form, Control::Folder)
+        );
     }
 
     #[test]
@@ -2020,6 +2098,173 @@ mod tests {
         state.worktree_modal.close();
         assert_eq!(tree(&state), original);
     }
+    #[test]
+    fn focused_terminal_describes_the_visible_panel_capacity() {
+        use daedalus_ui::layout::{LayoutInput, compute_layout};
+
+        let mut state = agent_workspace();
+        let pane_id = state.focused_pane_id().unwrap();
+        state
+            .panes
+            .get_mut(&pane_id)
+            .unwrap()
+            .apply_delta(daedalus_proto::GridDelta {
+                terminal_modes: Default::default(),
+                pane_id,
+                seq: 1,
+                cols: 24,
+                rows: 4,
+                cursor: Default::default(),
+                dirty_rows: Vec::new(),
+                history_generation: 0,
+                scrollback_len: None,
+                insight: None,
+                activity: None,
+            });
+        let (width, height) = (1000., 700.);
+        let cell = (8., 19.);
+        let mut layout = compute_layout(&LayoutInput {
+            window_w: width,
+            window_h: height,
+            scale_factor: 1.,
+            cell_w: cell.0,
+            cell_h: cell.1,
+            sidebar_override: Some(true),
+            has_top_banner: false,
+            zoomed: state.zoomed,
+            focused_role: state.focused_role,
+            runner_has_failure: false,
+        });
+        let pane = layout
+            .panes
+            .iter_mut()
+            .find(|pane| pane.role == state.focused_role)
+            .unwrap();
+        pane.reserve_terminal_footer(1., cell);
+        let capacity = format!("{} columns by {} rows", pane.cols, pane.rows);
+        assert_ne!(capacity, "24 columns by 4 rows");
+        let update = workbench_tree_with_layout(
+            &state,
+            width,
+            height,
+            1.,
+            &mut TerminalControls::default(),
+            None,
+            Some(&layout),
+        );
+        let terminal = &update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == update.focus)
+            .unwrap()
+            .1;
+        assert_eq!(terminal.role(), Role::Terminal);
+        assert_eq!(
+            terminal.description(),
+            Some(format!("Busy. Agent waiting for approval. {capacity}").as_str())
+        );
+    }
+
+    #[test]
+    fn focused_terminal_exposes_visible_output_and_scrollback() {
+        use daedalus_proto::{Cell, GridRow};
+
+        let mut state = agent_workspace();
+        let pane_id = state.focused_pane_id().unwrap();
+        let row = |index, abs_row, text: &str, wraps| GridRow {
+            row_index: index,
+            abs_row,
+            wraps,
+            wrap_column: None,
+            links: Vec::new(),
+            cells: vec![Cell {
+                text: text.into(),
+                ..Default::default()
+            }],
+        };
+        let pane = state.panes.get_mut(&pane_id).unwrap();
+        pane.viewport_rows = vec![
+            row(0, 40, "Build ", true),
+            row(1, 41, "ready", false),
+            row(2, 42, "次の行", false),
+        ];
+        pane.scrolled_rows = Some(vec![row(0, 20, "Earlier output", false)]);
+        let output = |state: &AppState| {
+            let update = tree(state);
+            let terminal = update
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == update.focus)
+                .unwrap();
+            assert_eq!(terminal.1.role(), Role::Terminal);
+            assert!(!terminal.1.supports_action(Action::SetValue));
+            terminal
+                .1
+                .children()
+                .iter()
+                .map(|child| {
+                    let run = &update.nodes.iter().find(|(id, _)| id == child).unwrap().1;
+                    assert_eq!(run.role(), Role::TextRun);
+                    run.value().unwrap()
+                })
+                .collect::<String>()
+        };
+        assert_eq!(output(&state), "Build ready\n次の行");
+        let words = tree(&state).nodes.into_iter().find_map(|(_, run)| {
+            (run.value() == Some("Build ready\n")).then(|| run.word_starts().to_vec())
+        });
+        assert_eq!(words, Some(vec![0, 6]));
+
+        let pane = state.panes.get_mut(&pane_id).unwrap();
+        pane.summary.cols = 1;
+        pane.viewport_rows[0].cells.push(Cell {
+            text: "offscreen".into(),
+            ..Default::default()
+        });
+        pane.viewport_rows[1].cells.push(Cell {
+            text: "also offscreen".into(),
+            ..Default::default()
+        });
+        assert_eq!(output(&state), "Build\nready\n次の行");
+
+        state.panes.get_mut(&pane_id).unwrap().scroll_offset = 1;
+        assert_eq!(output(&state), "Earlier output");
+        let long = format!("{} alpha beta", "x".repeat(256));
+        state.panes.get_mut(&pane_id).unwrap().scrolled_rows = Some(vec![row(0, 20, &long, false)]);
+        assert_eq!(output(&state), long);
+        let update = tree(&state);
+        let last_run = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.value() == Some("x alpha beta"))
+            .unwrap();
+        assert_eq!(last_run.1.word_starts(), &[2, 8]);
+        assert!(last_run.1.previous_on_line().is_some());
+
+        state.panes.get_mut(&pane_id).unwrap().scrolled_rows = None;
+        let blank = tree(&state);
+        let terminal = &blank
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == blank.focus)
+            .unwrap()
+            .1;
+        assert_eq!(terminal.children().len(), 1);
+        assert!(blank.nodes.iter().any(|(id, node)| {
+            *id == terminal.children()[0]
+                && node.role() == Role::TextRun
+                && node.value() == Some("")
+        }));
+
+        state.worktree_modal.open();
+        assert!(
+            tree(&state)
+                .nodes
+                .iter()
+                .all(|(_, node)| node.role() != Role::Terminal)
+        );
+    }
+
     #[test]
     fn terminal_actions_preserve_identity_and_follow_same_role_focus_after_close() {
         let mut state = agent_workspace();

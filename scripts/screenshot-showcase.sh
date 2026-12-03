@@ -13,7 +13,11 @@ daemon_pid=
 ui_pid=
 cleanup() {
     if [[ -n $ui_pid ]]; then kill "$ui_pid" 2>/dev/null || true; wait "$ui_pid" 2>/dev/null || true; fi
-    if [[ -n $daemon_pid ]]; then kill "$daemon_pid" 2>/dev/null || true; wait "$daemon_pid" 2>/dev/null || true; fi
+    if [[ -n $daemon_pid ]]; then
+        kill -CONT "$daemon_pid" 2>/dev/null || true
+        kill "$daemon_pid" 2>/dev/null || true
+        wait "$daemon_pid" 2>/dev/null || true
+    fi
     rm -rf -- "$scratch"
 }
 trap cleanup EXIT
@@ -29,6 +33,14 @@ cd "$scratch/orbit-services"
 
 git init -q -b feature/healthcheck
 demo_port=$(python3 -c 'import socket; sock = socket.socket(); sock.bind(("127.0.0.1", 0)); print(sock.getsockname()[1])')
+cat > validate-config.py <<'PY'
+import json
+
+details = [["Check", "Config paths"]]
+details.extend([f"Reading {number:02}", f"Value {number:02}"] for number in range(1, 15))
+details.append(["Reading 15", "Check the configured workspace. " * 18 + "End of the report."])
+print(json.dumps({"label": "Configuration needs review", "level": "error", "details": details}))
+PY
 cat > service.py <<'PY'
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
@@ -112,7 +124,7 @@ python3 -B -m unittest -v
 printf '\n\033[1;32m✓\033[0m  Workspace checks passed\n'
 exec cat
 SH
-git add service.py test_service.py agent.sh agent-review.sh runner.sh
+git add service.py test_service.py agent.sh agent-review.sh runner.sh validate-config.py
 # Keep the demo log and diff readable in the narrower Agent pane beside the board.
 git -c user.name=Example -c user.email=demo@example.invalid -c commit.gpgsign=false commit -qm 'Add health endpoint'
 sed -i 's/"status": "starting"/"status": "ok"/' service.py
@@ -135,7 +147,7 @@ argv = ["codex"]
 id = "unit-tests"
 name = "Unit tests"
 role = "runner"
-argv = ["python3", "-B", "-m", "unittest", "-v"]
+argv = ["python3", "-B", "-m", "unittest", "-v", "-b", "-f", "--locals", "test_service.HealthTests.test_address"]
 
 [layout]
 split_view = true
@@ -154,7 +166,6 @@ name = "Worktree"
 pinned = true
 [widgets.definition.display.appearance]
 accent = "#88B8FF"
-surface = "outline"
 status = "light"
 [[widgets.definition.sources]]
 id = "git"
@@ -185,9 +196,10 @@ level = "warn"
 id = "checks"
 name = "Checks"
 pinned = true
+[widgets.definition.display]
+icon = "✓"
 [widgets.definition.display.appearance]
 accent = "#B6A3F7"
-surface = "outline"
 status = "light"
 [[widgets.definition.sources]]
 id = "board"
@@ -224,8 +236,8 @@ primary_action = "open"
 [widgets.definition.display.appearance]
 accent = "#67D0AC"
 surface = "automatic"
-status = "light_and_text"
-width = 242
+status = "light"
+width = 164
 [[widgets.definition.sources]]
 id = "http"
 kind = "port"
@@ -242,12 +254,11 @@ name = "Release checklist"
 pinned = true
 [widgets.definition.display.appearance]
 accent = "#F4C27C"
-surface = "outline"
 status = "light"
 [[widgets.definition.sources]]
 id = "checklist"
 kind = "command"
-command = { argv = ["printf", '{"verified":7}'] }
+command = { argv = ["printf", '{"verified":7.5,"pending":"0x10"}'] }
 output = { kind = "json" }
 [[widgets.definition.display.elements]]
 kind = "label"
@@ -257,6 +268,12 @@ kind = "progress"
 source = "checklist"
 field = "json.verified"
 label = "Verified"
+max = 10
+[[widgets.definition.display.elements]]
+kind = "progress"
+source = "checklist"
+field = "json.pending"
+label = "Pending"
 max = 10
 
 [[widgets]]
@@ -269,13 +286,39 @@ primary_action = "validate"
 [widgets.definition.display.appearance]
 accent = "#70C9E3"
 surface = "automatic"
-width = 174
+width = 134
+status = "text"
+[[widgets.definition.sources]]
+id = "config"
+kind = "command"
+command = { argv = ["python3", "-B", "validate-config.py"] }
+output = { kind = "widget_result" }
 [[widgets.definition.actions]]
 id = "validate"
 kind = "command"
 label = "Validate config"
 command = { argv = ["python3", "-B", "-m", "unittest", "-q"] }
 TOML
+for number in {01..12}; do
+    cat >> "$scratch/workspace.toml" <<TOML
+[[widgets.definition.actions]]
+id = "inspect-$number"
+kind = "diff"
+label = "Inspect change $number"
+TOML
+done
+for name in "Dependency audit" "Static analysis" "Deployment readiness"; do
+    id=${name,,}
+    cat >> "$scratch/workspace.toml" <<TOML
+
+[[widgets]]
+id = "${id// /-}"
+name = "$name"
+pinned = false
+[widgets.definition.display]
+style = "badge"
+TOML
+done
 sed -i "s/DEMO_PORT/$demo_port/" "$scratch/workspace.toml"
 "$bin/daedalusd" --runtime-dir "$scratch/daemon" --state-file "$scratch/state.json" \
     --events-socket "$scratch/events.sock" >"$scratch/daemon.log" 2>&1 &
@@ -301,7 +344,7 @@ active_id=$(jq -er '.task.id' <<<"$active")
     --done-when "The readiness check recovers after restart" --workspace "$workspace"
 "$bin/daedalus-ctl" pane spawn "$workspace" --role service --cols 80 --rows 24 -- python3 -u service.py "$demo_port"
 "$bin/daedalus-ctl" pane spawn "$workspace" --role runner --cols 80 --rows 24 -- sh runner.sh
-for widget in checks release; do
+for widget in checks release validate; do
     "$bin/daedalus-ctl" widget refresh "$widget" --workspace "$workspace" --json >"$scratch/$widget.json"
 done
 "$bin/daedalus-ui" --dir "$PWD" --config "$scratch/ui.toml" --no-auto-spawn >"$scratch/ui.log" 2>&1 &
@@ -361,13 +404,62 @@ click() {
 }
 settings_control() {
     python3 -B - "$@" <<'PY_SETTINGS'
+import re
+import subprocess
 import sys
 from workbench import Accessibility, until
 
 label, *actions = sys.argv[1:]
 a11y = Accessibility()
 tree = until("accessible showcase window", a11y.window)
-if actions:
+if actions == ["focus"]:
+    def focus():
+        for node in a11y.find_all(tree, label):
+            if a11y.center(node, button=True):
+                return "boolean true" in a11y.call(node, "org.a11y.atspi.Component.GrabFocus")
+        return False
+
+    until(f"focus {label}", focus)
+    until(f"keyboard focus on {label}", lambda: any(a11y.focused(node) for node in a11y.find_all(tree, label)))
+elif actions == ["focused"]:
+    until(f"keyboard focus on {label}", lambda: any(a11y.focused(node) for node in a11y.find_all(tree, label)))
+elif actions == ["disabled"]:
+    def disabled(node):
+        reply = a11y.call(node, "org.a11y.atspi.Accessible.GetState")
+        words = re.findall(r"uint32 (\d+)", reply)
+        # ATSPI_STATE_ENABLED and ATSPI_STATE_SENSITIVE must both be absent.
+        return bool(words and not int(words[0]) & ((1 << 8) | (1 << 24)))
+
+    until(f"disabled {label}", lambda: any(disabled(node) for node in a11y.find_all(tree, label)))
+elif actions == ["enabled"]:
+    until(f"enabled {label}", lambda: any(
+        a11y.center(node, button=True) for node in a11y.find_all(tree, label)
+    ))
+elif actions == ["center"]:
+    def center():
+        for node in a11y.find_all(tree, label):
+            point = a11y.center(node, button=True)
+            if point:
+                return point
+        return None
+
+    print(*until(f"position of {label}", center))
+elif actions == ["hidden"]:
+    until(f"hide {label}", lambda: not a11y.find(tree, label))
+elif actions == ["dismiss-if-open"]:
+    if a11y.find(tree, label):
+        subprocess.run(["xdotool", "key", "Escape"], check=True)
+elif actions in (["scroll"], ["end"]):
+    key = "End" if actions == ["end"] else "Down"
+
+    def reveal():
+        if a11y.find(tree, label):
+            return True
+        subprocess.run(["xdotool", "key", key], check=True)
+        return False
+
+    until(f"scroll to {label}", reveal)
+elif actions:
     def activate():
         for node in a11y.find_all(tree, label):
             if a11y.center(node, button=True):
@@ -382,7 +474,7 @@ else:
 PY_SETTINGS
 }
 capture_settings() {
-    local settings_width=1224
+    local settings_width=${3:-1224}
     local settings_height=$2
     local margin=18
     xdotool windowsize "$window" "$settings_width" "$settings_height"
@@ -392,6 +484,62 @@ capture_settings() {
 # Capture the full workbench before opening the Agent Board.
 xdotool mousemove "$((width - 1))" "$((height - 1))"
 capture workbench-2560 "${width}x${height}+0+0"
+capture footer-widgets "${width}x60+0+$((height - 60))"
+xdotool windowsize --sync "$window" 1440 900
+capture desktop-terminal-capacity-wide 1440x900+0+0
+xdotool windowsize --sync "$window" 1200 760
+capture desktop-terminal-capacity-resized 1200x760+0+0
+xdotool windowsize --sync "$window" 1920 1080
+# Keep the fixture daemon's reply pending while the desktop renders the action state.
+kill -STOP "$daemon_pid"
+settings_control "View diff" activate
+settings_control "Connected. Running widget action…"
+settings_control "View diff" disabled
+settings_control "Run tests" disabled
+settings_control "Details for Worktree" enabled
+capture widget-action-pending 1920x1080+0+0
+kill -CONT "$daemon_pid"
+settings_control "Connected. Running widget action…" hidden
+settings_control "Widget output" dismiss-if-open
+cp service.py "$scratch/service.py"
+python3 - <<'PY_OUTPUT'
+from pathlib import Path
+
+with Path("service.py").open("a") as service:
+    service.write("\n# " + "Verify the readiness endpoint and check the response status. " * 22 + "End of check.\n")
+PY_OUTPUT
+settings_control "View diff" activate
+settings_control "Widget output"
+xdotool windowsize --sync "$window" 960 720
+xdotool key End
+capture widget-output-scroll 960x720+0+0
+settings_control "Widget output" dismiss-if-open
+mv "$scratch/service.py" service.py
+compact_width=1110
+xdotool windowsize --sync "$window" "$compact_width" "$height"
+capture compact-footer-widgets "${compact_width}x60+0+$((height - 60))"
+xdotool windowsize --sync "$window" "$width" "$height"
+settings_control "Details for Validate config" activate
+settings_control "Refresh widget"
+capture_settings footer-widget-details 740
+xdotool windowsize --sync "$window" 600 480
+settings_control "Close" focused
+capture footer-widget-keyboard-home 600x480+0+0
+xdotool key End
+capture footer-widget-keyboard-end 600x480+0+0
+xdotool windowsize --sync "$window" 960 720
+settings_control "Inspect change 12" scroll
+capture widget-action-list-scroll 960x720+0+0
+xdotool key Escape
+xdotool windowsize --sync "$window" "$width" "$height"
+settings_control "Details for Release checklist" activate
+settings_control "Refresh widget"
+capture_settings footer-widget-readings 740
+settings_control "Refresh widget" activate
+settings_control "Widget result refreshed."
+capture_settings footer-widget-refresh 740
+xdotool key Escape
+xdotool windowsize --sync "$window" "$width" "$height"
 settings_control "Workspace details" activate
 settings_control "Recent actions" activate
 capture workspace-sidebar 880x780+0+0
@@ -402,6 +550,116 @@ xdotool windowsize "$window" 1560 820
 sleep .6
 click 120 225
 capture agent-coordination 1560x820+0+0
+xdotool windowsize --sync "$window" 1440 900
+settings_control "Workspace plans" activate
+settings_control "No goals yet."
+capture agent-board-plans-empty 1440x900+0+0
+xdotool key Escape
+xdotool windowsize --sync "$window" 1560 820
+settings_control "Participants" activate
+settings_control "Tasks · 2"
+capture agent-board-participants 1560x820+0+0
+xdotool windowsize --sync "$window" 480 900
+capture agent-board-participants-compact 480x900+0+0
+settings_control "Leave participant" focus
+"$bin/daedalus-ctl" agent dispatch lead lead "Check the release notes" \
+    --done-when "Notes reviewed" --workspace "$workspace"
+settings_control "Remove participant lead"
+settings_control "Participants" focused
+capture agent-board-participant-removal-focus 480x900+0+0
+settings_control "Activity" activate
+settings_control "Check for new events"
+capture agent-board-activity 480x900+0+0
+xdotool windowsize --sync "$window" 1560 820
+settings_control "Tasks" activate
+settings_control "Check service restart handling" activate
+settings_control "Approve task" activate
+settings_control "Task approved."
+settings_control "Check service restart handling" focused
+capture agent-board-task-approved 1560x820+0+0
+settings_control "Participant filter · All participants" activate
+settings_control "reviewer" activate
+settings_control "Participant filter · reviewer" focused
+capture agent-board-task-filter 1560x820+0+0
+settings_control "Participant filter · reviewer" activate
+settings_control "All participants" activate
+"$bin/daedalus-ctl" agent dispatch lead reviewer "Review deployment notes" \
+    --done-when "Check reviewer notes" --workspace "$workspace" >/dev/null
+"$bin/daedalus-ctl" agent dispatch lead lead "Review deployment notes" \
+    --done-when "Check lead notes" --workspace "$workspace" >/dev/null
+settings_control "Refresh board" activate
+settings_control "Review deployment notes"
+capture agent-board-task-recipients 1560x820+0+0
+xdotool windowsize --sync "$window" 480 1020
+settings_control "Review task"
+capture agent-board-attention 480x1020+0+0
+printf -v long_brief 'Check each deployment note in the release log. %.0s' {1..35}
+"$bin/daedalus-ctl" agent dispatch lead reviewer "Review the full release log" \
+    --done-when "$long_brief" --workspace "$workspace" >/dev/null
+xdotool windowsize --sync "$window" 1560 1020
+settings_control "Refresh board" activate
+settings_control "Review the full release log" activate
+settings_control "Task details"
+xdotool windowsize --sync "$window" 564 720
+settings_control "Participants"
+settings_control "Propose task"
+settings_control "Back" focus
+xdotool key Home
+xdotool mousemove --window "$window" 282 410 click 5
+capture agent-board-inspector-partial 564x720+0+0
+xdotool windowsize --sync "$window" 562 720
+# X11 can report the new window size before the resized inspector is ready for End.
+settings_control "Refresh board" focus
+settings_control "Approve task" end
+settings_control "Refresh board" focused
+settings_control "Back"
+capture agent-board-inspector-back 562x720+0+0
+settings_control "Back" activate
+xdotool windowsize --sync "$window" 562 720
+xdotool key End
+settings_control "Review the readiness endpoint"
+capture agent-board-list-scroll 562x720+0+0
+xdotool windowsize --sync "$window" 1440 900
+xdotool key Home
+settings_control "New goal" activate
+settings_control "Goal" focused
+xdotool key Tab
+settings_control "Lead" focused
+xdotool key space
+settings_control "Lead · reviewer"
+xdotool key Escape
+settings_control "Lead" focused
+xdotool key shift+Tab
+settings_control "Goal" focused
+xdotool type 'Review the platform build'
+xdotool key Home
+xdotool key --repeat 6 shift+Right
+capture agent-board-draft-selection 1440x900+0+0
+xdotool key Escape
+settings_control "Workspace plans" activate
+settings_control "No goals yet."
+settings_control "Refresh board" activate
+settings_control "Board refreshed."
+capture agent-board-plans-feedback 1440x900+0+0
+xdotool key Escape
+settings_control "Tasks" activate
+settings_control "Check service restart handling" activate
+settings_control "Cancel task" activate
+# Settle the background Board read before freezing the cancellation reply.
+settings_control "Refresh board" activate
+settings_control "Board refreshed."
+settings_control "Confirm cancellation" focus
+kill -STOP "$daemon_pid"
+xdotool key Return
+settings_control "Canceling task…"
+capture agent-board-cancel-pending 1440x900+0+0
+read -r activity_x activity_y < <(settings_control "Activity" center)
+kill -CONT "$daemon_pid"
+settings_control "Task canceled."
+# Use the Activity target captured before the confirmation arrived.
+xdotool mousemove "$activity_x" "$activity_y" click 1
+settings_control "Task cancelled · lead → reviewer"
+capture agent-board-cancel-activity 1440x900+0+0
 xdotool key ctrl+shift+g
 xdotool windowsize "$window" "$width" "$height"
 xdotool key ctrl+shift+p
@@ -413,21 +671,131 @@ xdotool key ctrl+shift+s
 # Verify each page through its accessible controls before taking the image.
 settings_control "Save and launch selected"
 capture_settings workspace-settings 840
+settings_control "Close" focus
+capture_settings workspace-settings-close 960 1446
+xdotool windowsize --sync "$window" 1440 900
+settings_control "Unit tests · Runner" activate
+settings_control "Close" focus
+xdotool key Page_Down
+settings_control "Argument 8" scroll
+capture launch-arguments-scroll 1440x900+0+0
 settings_control "Preferences" activate
 settings_control "Open recent actions by default"
 capture_settings workspace-preferences 840
+xdotool windowsize --sync "$window" 1224 740
+settings_control "Diagnostics" activate
+settings_control "Recent workspace activity" scroll
+xdotool key Down
+capture diagnostics-scroll 1224x740+0+0
+xdotool windowsize --sync "$window" 1224 840
 settings_control "Pane widgets" activate
 settings_control "Save widgets"
 capture_settings pane-widgets 720
+settings_control "Templates" activate
+settings_control "Git Worktree"
+settings_control "Use template"
+capture_settings widget-templates 852
+settings_control "New template" activate
+settings_control "Save template"
+capture_settings template-editor 852
+settings_control "Output · Exit status" activate
+settings_control "Exit status"
+capture_settings template-output-menu 852
+settings_control "Output · Exit status" activate
+settings_control "Back to Settings" activate
 settings_control "Custom widgets" activate
-settings_control "Edit Worktree"
-capture_settings custom-widgets 780
-settings_control "Edit Worktree" activate
+xdotool windowsize --sync "$window" 1380 852
+settings_control "+ New widget" activate
+settings_control "Template" activate
+settings_control "Git Worktree"
+capture_settings widget-template-menu 852 1380
+settings_control "Git Worktree" activate
+settings_control "Load template"
+capture_settings widget-template-choice 852 1380
+settings_control "Back to Settings" activate
+xdotool windowsize --sync "$window" 600 960
+settings_control "Close" focus
+settings_control "Deployment readiness" scroll
+settings_control "Deployment readiness" activate
+capture widget-chooser-scroll 600x960+0+0
+xdotool windowsize --sync "$window" 1224 852
+settings_control "Close" focus
+xdotool key Home
+settings_control "Worktree" activate
+settings_control "Close" focus
+settings_control "Edit widget" scroll
+settings_control "View widget details" scroll
+capture_settings custom-widgets 852
+settings_control "Edit widget" activate
 settings_control "Widget name"
 capture_settings widget-editor 1020
 settings_control "Appearance" activate
 settings_control "Width (px)"
 capture_settings widget-appearance 852
+xdotool windowsize --sync "$window" 1380 852
+settings_control "Elements" activate
+settings_control "Show selected element" activate
+settings_control "Go to element · Choose element" activate
+settings_control "Element 4 · Button" activate
+settings_control "Go to selected element" activate
+settings_control "Action · View diff" focus
+capture_settings widget-elements 852 1380
+settings_control "Show all elements" activate
+settings_control "Element 1"
+settings_control "Element 2"
+capture_settings widget-elements-all 852 1380
+settings_control "Go to selected element" activate
+settings_control "Action ID" focused
+capture_settings widget-elements-scroll 852 1380
+xdotool windowsize --sync "$window" 1224 852
+settings_control "Back to Settings" activate
+settings_control "Release checklist" activate
+settings_control "Edit widget" activate
+settings_control "Preview widget" activate
+settings_control "Preview result"
+capture_settings widget-live-preview 852
+settings_control "Back to Settings" activate
+settings_control "Health API" activate
+settings_control "Edit widget" activate
+settings_control "Preview widget" activate
+settings_control "Preview result"
+capture_settings widget-standalone-preview 852
+
+settings_control "Back to Settings" activate
+settings_control "Close" activate
+mkdir -p "$scratch/staging" "$scratch/release"
+"$bin/daedalus-ctl" workspace create --dir "$scratch/staging" "Staging workspace" >/dev/null
+release_workspace=$("$bin/daedalus-ctl" workspace create --dir "$scratch/release" "Release workspace")
+xdotool windowsize --sync "$window" 1440 900
+xdotool key ctrl+shift+g
+settings_control "Switch workspace" activate
+settings_control "Release workspace" activate
+settings_control "Switch workspace" focused
+settings_control "No orchestrator selected"
+settings_control "Go to Participants"
+settings_control "Propose task" hidden
+capture agent-board-workspace 1440x900+0+0
+release_agent=$("$bin/daedalus-ctl" pane spawn "$release_workspace" --role agent --cols 80 --rows 24 -- sh)
+"$bin/daedalus-ctl" agent join lead "$release_agent" --workspace "$release_workspace"
+"$bin/daedalus-ctl" agent orchestrator lead --workspace "$release_workspace"
+settings_control "Refresh board" activate
+settings_control "Orchestrator · lead · Online"
+settings_control "Propose task"
+capture agent-board-orchestrator 1440x900+0+0
+
+settings_control "Back to terminals" activate
+for number in {01..14}; do
+    mkdir -p "$scratch/rail-$number"
+    "$bin/daedalus-ctl" workspace create --dir "$scratch/rail-$number" "Rail workspace $number" >/dev/null
+done
+settings_control "Rail workspace 01" center >/dev/null
+settings_control "Connected. Running widget preview…" hidden
+xdotool mousemove --window "$window" 354 125 mousedown 1 sleep .1 \
+    mousemove --window "$window" 354 137
+capture workspace-rail-scrollbar-partial 1440x900+0+0
+xdotool mousemove --window "$window" 354 810 sleep .1 mouseup 1
+settings_control "Rail workspace 14" center >/dev/null
+capture workspace-rail-scrollbar 1440x900+0+0
 
 install -m644 "$scratch/"*.png "$out/"
 printf 'Captured the workbench and feature screenshots in %s\n' "$out"

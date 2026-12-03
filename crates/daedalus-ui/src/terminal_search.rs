@@ -289,6 +289,17 @@ impl DaedalusApp {
                     self.request_redraw();
                 }
             }
+            UiAction::SearchSubmit => {
+                if self
+                    .state
+                    .search
+                    .as_mut()
+                    .is_some_and(|search| search.resubmit())
+                {
+                    self.run_pane_search();
+                    self.request_redraw();
+                }
+            }
             UiAction::SearchNext
                 if self
                     .state

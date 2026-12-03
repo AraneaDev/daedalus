@@ -1,12 +1,27 @@
 use super::footer_widget::FooterWidget;
 use super::{
     approval_style, banner_appearance, overlay_quads::collect_overlay_quads, pane,
-    push_chrome_badge, push_control, quads::QuadInstance, sidebar, sidebar::SidebarCards,
+    push_chrome_badge, push_control, push_focus_underline, quads::QuadInstance, sidebar,
+    sidebar::SidebarCards,
 };
 use crate::layout::overlays::sanitize_scale;
 use crate::layout::{Rect, WorkspaceLayout};
 use crate::state::AppState;
 use crate::theme::{Rgba, Theme};
+
+pub(super) fn paint_scrollbar(
+    quads: &mut Vec<QuadInstance>,
+    track: Rect,
+    thumb: Rect,
+    theme: &Theme,
+    scale: f32,
+) {
+    quads.push(QuadInstance::new(
+        track,
+        theme.border_unfocused.with_alpha(0.35),
+    ));
+    quads.push(QuadInstance::new(thumb, theme.text_muted).rounded(2. * scale, 0., 0.));
+}
 
 /// Pure Pass 1 quad collector (headless-testable without a GPU).
 ///
@@ -31,7 +46,7 @@ pub fn collect_quads(
             layout.sidebar_content.as_ref(),
         )
     });
-    collect_prepared_quads(
+    let frame = collect_prepared_quads(
         state,
         layout,
         theme,
@@ -39,7 +54,14 @@ pub fn collect_quads(
         scale,
         cell_size,
         cards.as_ref(),
-    )
+    );
+    (frame.quads, frame.base_quad_count)
+}
+
+pub(super) struct PreparedQuads {
+    pub quads: Vec<QuadInstance>,
+    pub base_quad_count: u32,
+    pub clips: Vec<(std::ops::Range<u32>, Rect)>,
 }
 
 pub(super) fn collect_prepared_quads(
@@ -50,12 +72,27 @@ pub(super) fn collect_prepared_quads(
     s: f32,
     cell_size: (f32, f32),
     cards: Option<&SidebarCards>,
-) -> (Vec<QuadInstance>, u32) {
+) -> PreparedQuads {
     let border_w = s.round().max(1.0);
     let mut quads = Vec::with_capacity(256);
 
-    if let (Some(sidebar), Some(cards)) = (layout.sidebar, cards) {
-        collect_sidebar_quads(&mut quads, state, sidebar, theme, s, border_w, cards);
+    let mut clips = Vec::new();
+    if let Some(clip) = layout.sidebar.zip(cards).and_then(|(sidebar, cards)| {
+        let rows = collect_sidebar_quads(&mut quads, state, sidebar, theme, s, border_w, cards);
+        let viewport = cards.list.viewport;
+        let partial = cards
+            .list
+            .rects
+            .first()
+            .is_some_and(|rect| rect.y < viewport.y)
+            || cards
+                .list
+                .rects
+                .last()
+                .is_some_and(|rect| rect.bottom() > viewport.bottom());
+        (!rows.is_empty() && partial).then_some((rows, viewport))
+    }) {
+        clips.push(clip);
     }
 
     if let Some(toggle) = layout.sidebar_toggle {
@@ -123,7 +160,7 @@ pub(super) fn collect_prepared_quads(
         }
     }
     if let Some((_, rect)) = state.output_focus_target(layout) {
-        super::push_inner_focus(&mut quads, rect, border_w, theme.text_muted);
+        push_focus_underline(&mut quads, rect, s, theme.text_muted);
     }
 
     // 3. Semantic panes (background, header, pills, merged cell bgs, selection, decorations, cursor, border).
@@ -208,50 +245,96 @@ pub(super) fn collect_prepared_quads(
     let paint_board_item = |quads: &mut Vec<QuadInstance>, item: &crate::agent_board::Item| {
         if let Some(style) = approval_style(item, state, s) {
             if style.focused {
-                let inset = (8. * s).min(style.rect.width * 0.25);
-                let thickness = s.max(1.).min(style.rect.height);
-                quads.push(QuadInstance::from_xywh(
-                    style.rect.x + inset,
-                    style.rect.bottom() - thickness,
-                    style.rect.width - 2. * inset,
-                    thickness,
-                    theme.text_muted,
-                ));
+                push_focus_underline(quads, style.rect, s, theme.text_muted);
             }
             return;
         }
 
+        if let Appearance::ParticipantHeading {
+            separated: true, ..
+        } = item.appearance
+        {
+            let divider = Rect {
+                height: border_w.min(item.rect.height),
+                ..item.rect
+            };
+            if let Some(divider) = divider.intersection(item.visible_rect()) {
+                quads.push(QuadInstance::new(divider, theme.border_unfocused));
+            }
+            return;
+        }
+
+        if let Appearance::BoardFeedback { failed } = item.appearance {
+            quads.push(QuadInstance::new(item.rect, theme.bg_header));
+            quads.push(QuadInstance::from_xywh(
+                item.rect.x,
+                item.rect.y,
+                (2. * s).min(item.rect.width),
+                item.rect.height,
+                if failed {
+                    theme.status_err
+                } else {
+                    theme.border_focused
+                },
+            ));
+            return;
+        }
         let focused =
             item.action.is_some() && state.agent_board.focused.as_ref() == item.action.as_ref();
+        if let Appearance::Checkbox { checked } = item.appearance {
+            if focused {
+                push_focus_underline(quads, item.rect, s, theme.text_muted);
+            }
+            push_control(
+                quads,
+                item.checkbox_bounds(s),
+                if checked {
+                    theme.border_focused.with_alpha(0.16)
+                } else {
+                    theme.bg_header
+                },
+                if checked {
+                    theme.border_focused
+                } else {
+                    theme.text_muted
+                },
+                border_w,
+                3. * s,
+            );
+            return;
+        }
         let (fill, stroke) = match item.appearance {
             Appearance::Card => (theme.bg_sidebar, theme.border_unfocused),
+            Appearance::AttentionSurface => (theme.bg_header, theme.border_unfocused),
             Appearance::Task { selected } => (
                 if selected {
                     theme.border_focused.with_alpha(0.12)
                 } else {
-                    theme.text_primary.with_alpha(0.035)
+                    theme.bg_header
                 },
-                theme.text_muted.with_alpha(if focused { 1.0 } else { 0.0 }),
+                theme.text_muted.with_alpha(0.0),
             ),
             Appearance::Primary | Appearance::Selected => (
                 theme.border_focused.with_alpha(0.10),
-                if focused {
-                    theme.text_muted
-                } else {
-                    theme.border_focused.with_alpha(0.45)
-                },
+                theme.border_focused.with_alpha(0.45),
             ),
-            Appearance::Button | Appearance::Input => (
+            Appearance::PendingChoice => (
                 theme.bg_header,
-                if focused {
-                    theme.text_muted
-                } else {
-                    theme.border_unfocused
-                },
+                theme.branch_accent.unwrap_or(theme.text_muted),
             ),
+            Appearance::DisabledRemove(_)
+            | Appearance::DisabledAttention
+            | Appearance::DisabledPicker => (
+                theme.bg_header.with_alpha(0.64),
+                theme.border_unfocused.with_alpha(0.64),
+            ),
+            Appearance::Button | Appearance::Input => (theme.bg_header, theme.border_unfocused),
             _ => return,
         };
         push_control(quads, item.rect, fill, stroke, border_w, 6. * s);
+        if focused {
+            push_focus_underline(quads, item.rect, s, theme.text_muted);
+        }
     };
     if let Some(header) = layout.workspace_header {
         quads.push(QuadInstance::new(header, theme.bg_header));
@@ -313,8 +396,23 @@ pub(super) fn collect_prepared_quads(
                 theme.border_unfocused,
             ));
         }
-        for item in &board.items {
-            paint_board_item(&mut quads, item);
+        for batch in board.items.chunk_by(|a, b| a.clip == b.clip) {
+            let start = quads.len() as u32;
+            for item in batch {
+                paint_board_item(&mut quads, item);
+            }
+            if let Some(clip) = batch[0].clip
+                && (quads.len() as u32) > start
+            {
+                clips.push((start..quads.len() as u32, clip));
+            }
+        }
+        for (track, thumb) in [board.list_scroll.as_ref(), board.inspector_scroll.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter_map(|scroll| scroll.scrollbar)
+        {
+            paint_scrollbar(&mut quads, track, thumb, theme, s);
         }
     }
 
@@ -369,7 +467,11 @@ pub(super) fn collect_prepared_quads(
             5. * s,
         );
     }
-    (quads, base_quad_count)
+    PreparedQuads {
+        quads,
+        base_quad_count,
+        clips,
+    }
 }
 
 pub(super) fn collect_sidebar_quads(
@@ -380,7 +482,7 @@ pub(super) fn collect_sidebar_quads(
     s: f32,
     border_w: f32,
     cards: &SidebarCards,
-) {
+) -> std::ops::Range<u32> {
     quads.push(QuadInstance::new(sidebar, theme.bg_sidebar));
     // Right divider border
     quads.push(QuadInstance::from_xywh(
@@ -391,6 +493,7 @@ pub(super) fn collect_sidebar_quads(
         theme.border_unfocused,
     ));
 
+    let first_card_quad = quads.len() as u32;
     for (idx, card) in cards.indices.iter().copied().zip(&cards.cards) {
         let ws = &state.workspaces[idx];
         let row_rect = card.rect;
@@ -451,6 +554,10 @@ pub(super) fn collect_sidebar_quads(
             ));
         }
     }
+    let card_quads = first_card_quad..quads.len() as u32;
+    if let Some((track, thumb)) = cards.list.scrollbar {
+        paint_scrollbar(quads, track, thumb, theme, s);
+    }
     if let Some(workspace) = state.active_workspace()
         && !rows.contains(&crate::sidebar_content::SidebarRow::RailActions)
     {
@@ -473,4 +580,5 @@ pub(super) fn collect_sidebar_quads(
             }
         }
     }
+    card_quads
 }

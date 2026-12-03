@@ -5,15 +5,13 @@ use super::{
     MODAL_TITLE_LINE_HEIGHT_LOGICAL, Rect, Theme, WorkspaceLayout, label_with_trailing_detail,
     truncate_left_with_ellipsis,
 };
-use crate::layout::TerminalTool;
 use crate::layout::overlays::{
-    action_palette_layout, close_modal_cancel_rect, close_modal_compose_rect,
+    ChoicePickerLayout, choice_picker_layout, close_modal_cancel_rect, close_modal_compose_rect,
     close_modal_confirm_rect, close_modal_dirty_banner_rect, close_modal_force_rect,
-    close_modal_metrics, close_modal_worktree_rect, close_workspace_modal_rect,
-    command_palette_query_rect, modal_choice_box, picker_content_scale, picker_item_rect,
-    preset_picker_layout, search_controls, worktree_button_rects, worktree_content_scale,
-    worktree_input_rect, worktree_modal_rect,
+    close_modal_metrics, close_modal_worktree_rect, close_workspace_modal_rect, modal_choice_box,
+    search_case_box, search_controls, search_query_rect, search_submit_rect,
 };
+use crate::layout::{TerminalTool, modal_header_content};
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::state::{
     AgentPreset, FailureRecipients, GlobalCommand, SearchState, SessionAction, TerminalMenuAction,
@@ -31,6 +29,7 @@ enum PickerKind {
     SavedRunners,
     WorkspaceActions,
     Recipient,
+    ReportRecipient,
 }
 
 fn terminal_menu_icon(action: TerminalMenuAction) -> WorkbenchIcon {
@@ -84,20 +83,13 @@ impl PickerKind {
             Self::Global => WorkbenchIcon::CommandSearch,
             Self::Sessions => WorkbenchIcon::Split,
             Self::TerminalActions => WorkbenchIcon::TerminalActions,
-            Self::Recipient => WorkbenchIcon::Forward,
+            Self::Recipient | Self::ReportRecipient => WorkbenchIcon::Forward,
         }
     }
 
-    fn header(
-        &self,
-        modal: Rect,
-        theme: &Theme,
-        device_scale: f32,
-    ) -> [ChromeLineSpec<'static>; 2] {
-        let s = picker_content_scale(modal, device_scale);
-        let font_scale = s / device_scale;
-        let (title, hint) = match self {
-            Self::Preset if s < device_scale => ("Add agent", "Enter · Shift+Enter replaces"),
+    fn labels(&self, compact: bool) -> (&'static str, &'static str) {
+        match self {
+            Self::Preset if compact => ("Add agent", "Enter · Shift+Enter replaces"),
             Self::Preset => ("Add agent", "Enter adds · Shift+Enter replaces"),
             Self::Action => ("Project actions", "↑↓ choose · Enter runs · Esc"),
             Self::Global => ("Command palette", "Search commands"),
@@ -106,36 +98,39 @@ impl PickerKind {
             Self::SavedRunners => ("Saved runners", "↑↓ choose · Enter starts · Esc"),
             Self::WorkspaceActions => ("Workspace actions", "↑↓ choose · Enter opens · Esc"),
             Self::Recipient => ("Send failure to agent", "↑↓ choose · Enter sends · Esc"),
-        };
-        [
-            (
-                title,
-                4.,
-                MODAL_TITLE_FONT_SIZE_LOGICAL,
-                MODAL_TITLE_LINE_HEIGHT_LOGICAL,
-                theme.text_primary,
-                false,
+            Self::ReportRecipient => (
+                "Choose failure recipient",
+                "↑↓ choose · Enter selects · Esc",
             ),
-            (
-                hint,
-                29.,
-                CHROME_SUB_FONT_SIZE_LOGICAL,
-                CHROME_SUB_LINE_HEIGHT_LOGICAL,
-                theme.text_muted,
-                false,
-            ),
-        ]
-        .map(|(text, offset, size, height, color, bold)| ChromeLineSpec {
-            text,
-            left: modal.x + 16. * s,
-            top: modal.y + offset * s,
-            max_w: (modal.width - 32. * s).max(1.),
-            bounds: modal,
-            font_size_logical: size * font_scale,
-            line_height_logical: height * font_scale,
-            color,
-            bold,
-        })
+        }
+    }
+}
+
+fn dialog_title_scale(height_scale: f32, text_width: f32) -> f32 {
+    // Allow room for the label in very narrow windows, while keeping the
+    // normal size when only the controls below the title need to shrink.
+    let width_scale = (text_width / 180.).max(height_scale * 0.5);
+    height_scale.min(width_scale)
+}
+
+fn picker_hint<'a>(
+    text: &'a str,
+    layout: &ChoicePickerLayout,
+    device_scale: f32,
+    theme: &Theme,
+) -> ChromeLineSpec<'a> {
+    let font_scale = layout.unit / device_scale;
+    let header = modal_header_content(layout.title(), device_scale);
+    ChromeLineSpec {
+        text,
+        left: header.x,
+        top: layout.title().bottom() + layout.unit,
+        max_w: header.width.max(1.),
+        bounds: layout.modal,
+        font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL * font_scale,
+        line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL * font_scale,
+        color: theme.text_muted,
+        bold: false,
     }
 }
 
@@ -163,25 +158,60 @@ impl TextRenderer {
         });
     }
 
-    fn build_picker_header(&mut self, modal: Rect, theme: &Theme, kind: PickerKind) {
-        let [title, hint] = kind.header(modal, theme, self.scale_factor);
-        let scale = picker_content_scale(modal, self.scale_factor);
-        self.push_picker_title(title, kind.icon(), scale);
-        self.push_modal_line(hint);
+    pub(super) fn push_dialog_title(
+        &mut self,
+        text: &str,
+        icon: WorkbenchIcon,
+        header: Rect,
+        color: theme::Rgba,
+        trailing_width: f32,
+    ) {
+        let content = modal_header_content(header, self.scale_factor);
+        let height_scale = self
+            .scale_factor
+            .min(content.height / MODAL_TITLE_LINE_HEIGHT_LOGICAL);
+        let icon_width = (14. * self.scale_factor)
+            .min(content.height.floor())
+            .min(content.width);
+        let icon_size = icon_width.round();
+        // Glyphon snaps the icon to physical pixels. Center the text on that same row.
+        let icon_top = (content.y + (content.height - icon_size) / 2.).round();
+        let icon_rect = Rect::new(content.x, icon_top, icon_size, icon_size);
+        // Match the browser's combined icon width and gap before snapping the title.
+        let left = (content.x + icon_width + 7. * self.scale_factor).round();
+        let max_w = (content.right() - trailing_width - left).max(0.);
+        let scale = dialog_title_scale(height_scale, max_w);
+        let line_height = MODAL_TITLE_LINE_HEIGHT_LOGICAL * scale;
+        self.modal_icon(icon, icon_rect, icon_size, color);
+        self.push_modal_line(ChromeLineSpec {
+            text,
+            left,
+            top: icon_rect.y + (icon_rect.height - line_height) / 2.,
+            max_w,
+            bounds: content,
+            font_size_logical: MODAL_TITLE_FONT_SIZE_LOGICAL * scale / self.scale_factor,
+            line_height_logical: line_height / self.scale_factor,
+            color,
+            bold: false,
+        });
     }
 
-    fn push_picker_title(&mut self, title: ChromeLineSpec<'_>, icon: WorkbenchIcon, scale: f32) {
-        self.modal_icon(
-            icon,
-            Rect::new(title.left, title.top, 14. * scale, 20. * scale),
-            14. * scale,
-            title.color,
+    fn build_picker_header(
+        &mut self,
+        layout: &ChoicePickerLayout,
+        theme: &Theme,
+        kind: PickerKind,
+        trailing_width: f32,
+    ) {
+        let (title, hint) = kind.labels(layout.unit < self.scale_factor);
+        self.push_dialog_title(
+            title,
+            kind.icon(),
+            layout.title(),
+            theme.text_primary,
+            trailing_width,
         );
-        self.push_modal_line(ChromeLineSpec {
-            left: title.left + 21. * scale,
-            max_w: (title.max_w - 21. * scale).max(1.),
-            ..title
-        });
+        self.push_modal_line(picker_hint(hint, layout, self.scale_factor, theme));
     }
 
     pub(super) fn build_failure_recipient_items(
@@ -193,18 +223,24 @@ impl TextRenderer {
         screen_h: f32,
     ) {
         let s = self.scale_factor;
-        let (modal, visible) = action_palette_layout(
+        let layout = choice_picker_layout(
             screen_w,
             screen_h,
             s,
             choices.agents.len(),
             choices.selected,
+            false,
         );
-        self.build_picker_header(modal, theme, PickerKind::Recipient);
-        let s = picker_content_scale(modal, self.scale_factor);
+        let kind = if choices.report_revision.is_some() {
+            PickerKind::ReportRecipient
+        } else {
+            PickerKind::Recipient
+        };
+        self.build_picker_header(&layout, theme, kind, 0.);
+        let s = layout.unit;
         let font_scale = s / self.scale_factor;
-        for (row, index) in visible.enumerate() {
-            let rect = picker_item_rect(modal, row, self.scale_factor);
+        for (row, index) in layout.visible.clone().enumerate() {
+            let rect = layout.row(row);
             let selected = choices.selected == index;
             let pane = choices.agents[index];
             let max_w = (rect.width - 20. * s).max(1.);
@@ -244,20 +280,14 @@ impl TextRenderer {
         let palette = state.action_palette.open;
         let sessions = state.action_palette.session_actions.as_deref();
         let actions = &state.action_palette.manifest_actions;
-        let global = state.action_palette.global;
+        let global = palette && state.action_palette.global;
         let commands = &state.action_palette.commands;
-        let (modal, visible) = if palette {
-            action_palette_layout(
-                screen_w,
-                screen_h,
-                s,
-                state.palette_len(),
-                state.action_palette.selected_index,
-            )
+        let (count, selected) = if palette {
+            (state.palette_len(), state.action_palette.selected_index)
         } else {
-            preset_picker_layout(screen_w, screen_h, s, state.picker.selected_index)
+            (AgentPreset::ALL.len(), state.picker.selected_index)
         };
-
+        let layout = choice_picker_layout(screen_w, screen_h, s, count, selected, global);
         let kind = if global {
             PickerKind::Global
         } else if state.action_palette.is_saved_runner_picker() {
@@ -273,22 +303,18 @@ impl TextRenderer {
         } else {
             PickerKind::Preset
         };
-        let [title, hint] = kind.header(modal, theme, self.scale_factor);
-        let s = picker_content_scale(modal, self.scale_factor);
+        let s = layout.unit;
         let font_scale = s / self.scale_factor;
         if global {
-            self.push_picker_title(
-                ChromeLineSpec {
-                    left: modal.x + 12. * s,
-                    top: modal.y + 3. * s,
-                    font_size_logical: 14. * font_scale,
-                    line_height_logical: 20. * font_scale,
-                    ..title
-                },
+            let (title, hint) = kind.labels(s < self.scale_factor);
+            self.push_dialog_title(
+                title,
                 kind.icon(),
-                s,
+                layout.title(),
+                theme.text_primary,
+                layout.close().width,
             );
-            let query_rect = command_palette_query_rect(modal, self.scale_factor);
+            let query_rect = layout.query();
             let text_x = query_rect.x + 24. * s;
             let max_w = (query_rect.right() - text_x - 8. * s).max(0.);
             let icon = Rect::new(
@@ -300,7 +326,7 @@ impl TextRenderer {
             self.modal_icon(WorkbenchIcon::Search, icon, 14. * s, theme.text_muted);
             let query = &state.action_palette.query;
             let text = if query.is_empty() {
-                hint.text.to_owned()
+                hint.to_owned()
             } else if state.action_palette.query_focused {
                 let glyph_width = self.cell_w * CHROME_SUB_FONT_SIZE_LOGICAL * font_scale
                     / self.font_size_logical;
@@ -325,12 +351,17 @@ impl TextRenderer {
                 bold: false,
             });
         } else {
-            self.push_picker_title(title, kind.icon(), s);
-            self.push_modal_line(hint);
+            self.build_picker_header(&layout, theme, kind, layout.close().width);
         }
+        self.modal_icon(
+            WorkbenchIcon::Close,
+            layout.close(),
+            14. * self.scale_factor,
+            theme.text_muted,
+        );
 
-        if visible.is_empty() {
-            let row = picker_item_rect(modal, 0, self.scale_factor);
+        if layout.visible.is_empty() {
+            let row = layout.row(0);
             self.push_modal_line(ChromeLineSpec {
                 text: if global {
                     "No matching commands. Change the search."
@@ -340,7 +371,7 @@ impl TextRenderer {
                     "Add actions in .daedalus.toml"
                 },
                 left: row.x + 10.0 * s,
-                top: row.y + 6.0 * s,
+                top: row.y + (row.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
                 max_w: (row.width - 20.0 * s).max(1.0),
                 bounds: row,
                 font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
@@ -349,8 +380,8 @@ impl TextRenderer {
                 bold: false,
             });
         }
-        for (row, idx) in visible.enumerate() {
-            let item_rect = picker_item_rect(modal, row, self.scale_factor);
+        for (row, idx) in layout.visible.clone().enumerate() {
+            let item_rect = layout.row(row);
             let (selected, label) = if global {
                 (
                     idx == state.action_palette.selected_index,
@@ -410,9 +441,11 @@ impl TextRenderer {
                     ) => Some(WorkbenchIcon::Activity),
                 }
             } else {
-                session_action
-                    .map(session_action_icon)
-                    .or_else(|| palette.then_some(WorkbenchIcon::Launch))
+                session_action.map(session_action_icon).or(Some(if palette {
+                    WorkbenchIcon::Launch
+                } else {
+                    WorkbenchIcon::Add
+                }))
             };
             let ink = if terminal_action == Some(TerminalMenuAction::Close) {
                 theme.status_err
@@ -454,173 +487,6 @@ impl TextRenderer {
         }
     }
 
-    pub(super) fn build_worktree_modal_items(
-        &mut self,
-        state: &AppState,
-        theme: &Theme,
-        screen_w: f32,
-        screen_h: f32,
-    ) {
-        let dpi = self.scale_factor;
-        let modal = worktree_modal_rect(screen_w, screen_h, dpi);
-        let s = worktree_content_scale(modal, dpi);
-        let font_scale = s / dpi;
-        let input_rect = worktree_input_rect(modal, s);
-
-        self.modal_icon(
-            WorkbenchIcon::Branch,
-            Rect::new(input_rect.x, modal.y, 14.0 * s, 38.0 * s),
-            14.0 * s,
-            theme.text_primary,
-        );
-        self.push_modal_line(ChromeLineSpec {
-            text: "New Git Worktree",
-            left: input_rect.x + 21.0 * s,
-            top: modal.y + 10.0 * s,
-            max_w: (modal.width - 49.0 * s).max(1.0),
-            bounds: modal,
-            font_size_logical: super::MODAL_TITLE_FONT_SIZE_LOGICAL * font_scale,
-            line_height_logical: super::MODAL_TITLE_LINE_HEIGHT_LOGICAL * font_scale,
-            color: theme.text_primary,
-            bold: false,
-        });
-
-        self.push_modal_line(ChromeLineSpec {
-            text: "Branch",
-            left: input_rect.x,
-            top: input_rect.y - 22.0 * s,
-            max_w: input_rect.width,
-            bounds: modal,
-            font_size_logical: super::CHROME_SUB_FONT_SIZE_LOGICAL * font_scale,
-            line_height_logical: super::MODAL_TITLE_FONT_SIZE_LOGICAL * font_scale,
-            color: theme.text_muted,
-            bold: false,
-        });
-
-        let text_top = input_rect.y + (input_rect.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5;
-        if state.worktree_modal.branch_input.is_empty() || state.worktree_modal.missing_branch() {
-            self.push_modal_line(ChromeLineSpec {
-                text: "|",
-                left: input_rect.x + 10.0 * s,
-                top: text_top,
-                max_w: 12.0 * s,
-                bounds: input_rect,
-                font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
-                line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
-                color: theme.border_focused,
-                bold: true,
-            });
-            self.push_modal_line(ChromeLineSpec {
-                text: if state.worktree_modal.missing_branch() {
-                    "Enter a branch name"
-                } else {
-                    "feat/..."
-                },
-                left: input_rect.x + 20.0 * s,
-                top: text_top,
-                max_w: (input_rect.width - 28.0 * s).max(1.0),
-                bounds: input_rect,
-                font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
-                line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
-                color: if state.worktree_modal.missing_branch() {
-                    theme.status_err
-                } else {
-                    theme.text_muted
-                },
-                bold: false,
-            });
-        } else {
-            let usable_w = (input_rect.width - 24.0 * s).max(16.0);
-            let approx_char_w = (CHROME_FONT_SIZE_LOGICAL * s * 0.62).max(1.0);
-            let max_chars = ((usable_w / approx_char_w).floor() as usize)
-                .saturating_sub(1)
-                .max(4);
-            let truncated =
-                truncate_left_with_ellipsis(&state.worktree_modal.branch_input, max_chars);
-            let typed = format!("{truncated}|");
-            self.push_modal_line(ChromeLineSpec {
-                text: &typed,
-                left: input_rect.x + 10.0 * s,
-                top: text_top,
-                max_w: (input_rect.width - 20.0 * s).max(1.0),
-                bounds: input_rect,
-                font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
-                line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
-                color: theme.text_primary,
-                bold: false,
-            });
-        }
-
-        if state.worktree_discovery_supported {
-            let worktree = &state.worktree_modal;
-            let label = worktree.worktree_status();
-            let browse = worktree.worktrees.len() > 1;
-            let can_open =
-                worktree.selected_worktree().is_some() || worktree.discovery_error.is_some();
-            let [previous, open, next] =
-                crate::layout::overlays::worktree_discovery_rects(modal, dpi);
-            let arrow_color = if browse {
-                theme.text_primary
-            } else {
-                theme.text_muted
-            };
-            self.modal_icon(WorkbenchIcon::ChevronLeft, previous, 14.0 * s, arrow_color);
-            self.modal_icon(WorkbenchIcon::ChevronRight, next, 14.0 * s, arrow_color);
-            self.push_modal_button(ChromeLineSpec {
-                text: &label,
-                left: open.x + 4. * s,
-                top: open.y + (open.height - 16. * s) / 2.,
-                max_w: (open.width - 8. * s).max(0.),
-                bounds: open,
-                font_size_logical: 12. * font_scale,
-                line_height_logical: 16. * font_scale,
-                color: if can_open {
-                    theme.text_primary
-                } else {
-                    theme.text_muted
-                },
-                bold: false,
-            });
-        }
-
-        let (cancel, create) = worktree_button_rects(modal, dpi);
-        let enabled = state.can_create_worktree();
-        for (rect, label, color) in [
-            (cancel, "Cancel", theme.text_primary),
-            (
-                create,
-                if state.connection != crate::state::ConnectionState::Connected {
-                    "Waiting for daemon"
-                } else if create.width >= 110.0 * s {
-                    "Create worktree"
-                } else {
-                    "Create"
-                },
-                if enabled {
-                    theme.border_focused
-                } else {
-                    theme.text_muted
-                },
-            ),
-        ] {
-            if rect == create {
-                self.modal_icon_button(label, rect, WorkbenchIcon::Branch, s, color);
-                continue;
-            }
-            self.push_modal_button(ChromeLineSpec {
-                text: label,
-                left: rect.x + 8.0 * s,
-                top: rect.y + (rect.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
-                max_w: (rect.width - 16.0 * s).max(1.0),
-                bounds: rect,
-                font_size_logical: super::MODAL_BUTTON_FONT_SIZE_LOGICAL * font_scale,
-                line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
-                color,
-                bold: false,
-            });
-        }
-    }
-
     pub(super) fn build_close_modal_items(
         &mut self,
         state: &AppState,
@@ -636,33 +502,18 @@ impl TextRenderer {
         let dpi = s;
         let s = metrics.scale;
         let font_scale = s / dpi;
-        self.modal_icon(
+        self.push_dialog_title(
+            "Close workspace?",
             WorkbenchIcon::Close,
-            Rect::new(
-                modal.x + 16.0 * s,
-                modal.y,
-                14.0 * s,
-                metrics.header_height * s,
-            ),
-            14.0 * s,
+            metrics.header(modal),
             theme.text_primary,
+            0.,
         );
-        self.push_modal_line(ChromeLineSpec {
-            text: "Close workspace?",
-            left: modal.x + 37.0 * s,
-            top: modal.y + if metrics.compact { 2.0 } else { 10.0 } * s,
-            max_w: (modal.width - 53.0 * s).max(1.0),
-            bounds: modal,
-            font_size_logical: MODAL_TITLE_FONT_SIZE_LOGICAL * font_scale,
-            line_height_logical: MODAL_TITLE_LINE_HEIGHT_LOGICAL * font_scale,
-            color: theme.text_primary,
-            bold: false,
-        });
 
         let inset = if metrics.compact { 8. } else { 16. } * s;
         let line = if metrics.compact { 12. } else { 16. };
         let left = modal.x + inset;
-        let top = modal.y + (metrics.header_height + if metrics.compact { 0. } else { 8. }) * s;
+        let top = metrics.header(modal).bottom() + if metrics.compact { 0. } else { 8. } * s;
         let width = (modal.width - 2. * inset).max(0.);
         self.push_modal_line(ChromeLineSpec {
             text: &cm.workspace_name,
@@ -866,20 +717,14 @@ impl TextRenderer {
         let s = metrics.scale;
         let font_scale = s / self.scale_factor;
         let inset = if metrics.compact { 8. } else { 16. } * s;
-        let icon = Rect::new(modal.x + inset, modal.y, 14. * s, metrics.header_height * s);
-        self.modal_icon(WorkbenchIcon::Close, icon, 14. * s, theme.text_primary);
-        self.push_modal_line(ChromeLineSpec {
-            text: "Close terminal?",
-            top: modal.y + (metrics.header_height - 19.) * s * 0.5,
-            left: icon.right() + 6. * s,
-            max_w: (modal.right() - icon.right() - inset - 6. * s).max(0.),
-            bounds: modal,
-            font_size_logical: 14. * font_scale,
-            line_height_logical: 19. * font_scale,
-            color: theme.text_primary,
-            bold: false,
-        });
-        let content_top = modal.y + (metrics.header_height + 8.) * s;
+        self.push_dialog_title(
+            "Close terminal?",
+            WorkbenchIcon::Close,
+            metrics.header(modal),
+            theme.text_primary,
+            0.,
+        );
+        let content_top = metrics.header(modal).bottom() + 8. * s;
         let content = Rect::new(
             modal.x + inset,
             content_top,
@@ -982,7 +827,7 @@ impl TextRenderer {
         let pad = if metrics.compact { 10.0 } else { 16.0 } * s;
         let title = prompt.title();
         let target = prompt.target();
-        let header_bottom = modal.y + metrics.header_height * s;
+        let header_bottom = metrics.header(modal).bottom();
         let body_top = header_bottom + 8.0 * s;
         let target_top = body_top + 25.0 * s;
         let inner_width = modal.width - 2.0 * pad;
@@ -993,29 +838,24 @@ impl TextRenderer {
             (decline.y - target_top - 8.0 * s).max(0.0),
         );
         let font_scale = s / self.scale_factor;
-        let title_top = modal.y + 5. * s;
-        self.modal_icon(
+        self.push_dialog_title(
+            &title,
             WorkbenchIcon::Warning,
-            Rect::new(modal.x + pad, title_top, 14. * s, 20. * s),
-            14. * s,
+            metrics.header(modal),
             theme.text_primary,
+            0.,
         );
-        for (text, top, color, indent) in [
-            (title.as_str(), title_top, theme.text_primary, 21. * s),
-            (prompt.requester_label(), body_top, theme.text_muted, 0.),
-        ] {
-            self.push_modal_line(ChromeLineSpec {
-                text,
-                top,
-                color,
-                bold: false,
-                left: modal.x + pad + indent,
-                max_w: (inner_width - indent).max(1.),
-                bounds: modal,
-                font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
-                line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
-            });
-        }
+        self.push_modal_line(ChromeLineSpec {
+            text: prompt.requester_label(),
+            top: body_top,
+            color: theme.text_muted,
+            bold: false,
+            left: modal.x + pad,
+            max_w: inner_width,
+            bounds: modal,
+            font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
+            line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
+        });
         let line_height = CHROME_LINE_HEIGHT_LOGICAL * s;
         let full_bounds = Rect {
             height: (target.chars().count() as f32 * line_height).max(target_bounds.height),
@@ -1099,12 +939,7 @@ impl TextRenderer {
         };
         let [prev, next, case] = search_controls(bar);
         let compact = bar.width < 260.0 * s;
-        let case_label = match (compact, search.case_sensitive) {
-            (true, true) => "Aa: On",
-            (true, false) => "Aa: Off",
-            (false, true) => "Match case: On (F4)",
-            (false, false) => "Match case: Off (F4)",
-        };
+        let case_label = if compact { "Aa" } else { "Match case (F4)" };
         let has_matches = !search.matches.is_empty();
         for (rect, icon) in [
             (prev, WorkbenchIcon::ChevronUp),
@@ -1120,27 +955,37 @@ impl TextRenderer {
             };
             self.modal_icon(icon, rect, 14.0 * s, color);
         }
-        for (rect, label) in search
-            .error
-            .is_some()
-            .then_some((next, "Retry"))
-            .into_iter()
-            .chain([(case, case_label)])
-        {
-            let pad = (6.0 * s).min(rect.width * 0.1);
-            self.push_modal_button(ChromeLineSpec {
-                text: label,
-                left: rect.x + pad,
-                top: rect.y + (rect.height - CHROME_SUB_LINE_HEIGHT_LOGICAL * s) * 0.5,
-                max_w: (rect.width - 2.0 * pad).max(0.0),
-                bounds: rect,
-                font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
-                line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL,
-                color: theme.text_primary,
-                bold: rect == case && search.case_sensitive,
-            });
+        let submit_color = if search.query.is_empty() {
+            theme.text_muted
+        } else {
+            theme.text_primary
+        };
+        self.modal_icon(
+            WorkbenchIcon::Search,
+            search_submit_rect(bar),
+            14. * s,
+            submit_color,
+        );
+        if search.error.is_some() {
+            self.modal_icon_button("Retry", next, WorkbenchIcon::Refresh, s, theme.text_primary);
         }
-        let bar = crate::layout::overlays::search_query_rect(bar);
+        let case_box = search_case_box(case, s);
+        if search.case_sensitive {
+            self.modal_icon(WorkbenchIcon::Check, case_box, 10. * s, theme.bg_pane);
+        }
+        let case_left = case_box.right() + 6. * s;
+        self.push_modal_line(ChromeLineSpec {
+            text: case_label,
+            left: case_left,
+            top: case.y + (case.height - CHROME_SUB_LINE_HEIGHT_LOGICAL * s) * 0.5,
+            max_w: (case.right() - case_left).max(0.),
+            bounds: case,
+            font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
+            line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL,
+            color: theme.text_primary,
+            bold: false,
+        });
+        let bar = search_query_rect(bar);
         let columns = layout.terminal_search_pane(state).map(|pane| pane.cols);
         let counter = search.status_label(columns).unwrap_or_default();
         let pad = (8.0 * s).min(bar.width * 0.25);
@@ -1196,33 +1041,77 @@ impl TextRenderer {
 #[cfg(test)]
 mod picker_tests {
     use super::*;
-    use unicode_width::UnicodeWidthStr;
+    use glyphon::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping};
 
     #[test]
     fn picker_shortcuts_fit_the_compact_header_above_the_first_row() {
+        let mut fonts = FontSystem::new();
+        let mut text_width = |text, size, line_height| {
+            let mut buffer = Buffer::new(&mut fonts, Metrics::new(size, line_height));
+            buffer.set_text(
+                text,
+                &Attrs::new().family(Family::SansSerif),
+                Shaping::Advanced,
+                None,
+            );
+            buffer.shape_until_scroll(&mut fonts, false);
+            buffer.layout_runs().next().unwrap().line_w
+        };
         for (width, height, scale) in [(320., 144., 1.), (640., 288., 2.), (300., 96., 2.)] {
-            let (modal, _) = preset_picker_layout(width, height, scale, 3);
-            let row = picker_item_rect(modal, 0, scale);
+            let layout =
+                choice_picker_layout(width, height, scale, AgentPreset::ALL.len(), 3, false);
+            let row = layout.row(0);
+            let unit = layout.unit;
             for kind in [
                 PickerKind::Preset,
                 PickerKind::Action,
+                PickerKind::Sessions,
+                PickerKind::TerminalActions,
+                PickerKind::SavedRunners,
+                PickerKind::WorkspaceActions,
                 PickerKind::Recipient,
+                PickerKind::ReportRecipient,
             ] {
-                let [title, hint] = kind.header(modal, &Theme::dark(), scale);
-                assert!(title.top + title.line_height_logical * scale <= hint.top);
+                let (title, hint) = kind.labels(unit < scale);
+                let hint = picker_hint(hint, &layout, scale, &Theme::dark());
+                assert!(layout.title().bottom() <= hint.top);
                 assert!(hint.top + hint.line_height_logical * scale <= row.y);
-                for line in [title, hint] {
-                    assert!(
-                        line.text.width() as f32 * line.font_size_logical * 0.65 * scale
-                            <= line.max_w,
-                        "{}",
-                        line.text
-                    );
-                }
+                let content = modal_header_content(layout.title(), scale);
+                let height_scale = scale.min(content.height / MODAL_TITLE_LINE_HEIGHT_LOGICAL);
+                let trailing = match kind {
+                    PickerKind::Recipient | PickerKind::ReportRecipient => 0.,
+                    _ => layout.close().width,
+                };
+                let header_text_width = content.width
+                    - (14. * scale).min(content.height).round()
+                    - (7. * scale).round()
+                    - trailing;
+                let title_scale = dialog_title_scale(height_scale, header_text_width);
+                let width = text_width(
+                    title,
+                    MODAL_TITLE_FONT_SIZE_LOGICAL * title_scale,
+                    MODAL_TITLE_LINE_HEIGHT_LOGICAL * title_scale,
+                );
+                assert!(
+                    width <= header_text_width,
+                    "{title}: {width} > {header_text_width}"
+                );
+                let width = text_width(
+                    hint.text,
+                    hint.font_size_logical * scale,
+                    hint.line_height_logical * scale,
+                );
+                assert!(
+                    width <= hint.max_w,
+                    "{}: {width} > {}",
+                    hint.text,
+                    hint.max_w
+                );
             }
             assert!(
-                PickerKind::Preset.header(modal, &Theme::dark(), scale)[1]
-                    .text
+                PickerKind::Preset
+                    .labels(unit < scale)
+                    .1
                     .contains("Shift+Enter")
             );
         }

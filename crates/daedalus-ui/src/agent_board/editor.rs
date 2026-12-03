@@ -1,7 +1,10 @@
+use crate::input::SearchMove;
+use crate::settings::argument_line_ranges;
+use crate::state::line_cursor::LineCursor;
 use daedalus_proto::PaneId;
 use daedalus_proto::agent_bus::{ApprovalMode, Board, Outcome, Participant, Request, Task};
 use daedalus_proto::agent_plan::{self, Command};
-use unicode_segmentation::UnicodeSegmentation;
+use std::ops::Range;
 use uuid::Uuid;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -182,6 +185,7 @@ pub struct Editor {
     pub goal_submitted: bool,
     values: [String; 10],
     pub plan_lead: String,
+    pub plan_lead_open: bool,
     pub plan_team: Vec<String>,
     pub plan_assignee: Option<String>,
     pub plan_confirmed: bool,
@@ -192,7 +196,7 @@ pub struct Editor {
     pub open_participant_picker: Option<Field>,
     original_artifacts: Option<Vec<String>>,
     preview_lines_from_end: [usize; 10],
-    select_all: bool,
+    cursors: [LineCursor; 10],
     pub error: Option<String>,
 }
 
@@ -225,6 +229,11 @@ impl Editor {
                 .map(|member| member.name.clone())
                 .unwrap_or_default();
         }
+        let cursors = std::array::from_fn(|index| {
+            let mut cursor = LineCursor::default();
+            cursor.select_all(&values[index]);
+            cursor
+        });
         Self {
             session: Uuid::new_v4(),
             kind: kind.clone(),
@@ -232,6 +241,7 @@ impl Editor {
             goal_submitted: false,
             values,
             plan_lead: String::new(),
+            plan_lead_open: false,
             plan_team: Vec::new(),
             plan_assignee: None,
             plan_confirmed: false,
@@ -245,12 +255,16 @@ impl Editor {
             open_participant_picker: None,
             original_artifacts: None,
             preview_lines_from_end: [0; 10],
-            select_all: true,
+            cursors,
             error: None,
         }
     }
 
-    pub fn new_plan(kind: EditorKind, board: &agent_plan::Board) -> Self {
+    pub fn new_plan(
+        kind: EditorKind,
+        board: &agent_plan::Board,
+        orchestrator: Option<&str>,
+    ) -> Self {
         let mut editor = Self::new(kind, &Board::default());
         if editor.kind == EditorKind::NewGoal {
             let choices: Vec<_> = board
@@ -258,9 +272,10 @@ impl Editor {
                 .iter()
                 .filter(|member| member.online)
                 .collect();
+            let preferred = board.lead.as_deref().or(orchestrator);
             editor.plan_lead = choices
                 .iter()
-                .find(|member| Some(&member.name) == board.lead.as_ref())
+                .find(|member| Some(member.name.as_str()) == preferred)
                 .or_else(|| choices.first())
                 .map_or_else(String::new, |member| member.name.clone());
             editor.plan_team = choices
@@ -319,43 +334,89 @@ impl Editor {
         &self.values[field.slot()]
     }
 
-    pub fn select_all(&mut self) {
-        self.select_all = true;
+    pub fn select_all(&mut self, field: Field) {
+        let slot = field.slot();
+        self.cursors[slot].select_all(&self.values[slot]);
+    }
+
+    pub fn selection(&self, field: Field) -> Range<usize> {
+        self.cursors[field.slot()].selection(self.value(field))
+    }
+
+    /// Selection anchor and caret in their original direction.
+    pub fn selection_endpoints(&self, field: Field) -> Range<usize> {
+        self.cursors[field.slot()].selection_endpoints(self.value(field))
+    }
+
+    pub fn move_cursor(
+        &mut self,
+        field: Field,
+        movement: SearchMove,
+        select: bool,
+        whole_field: bool,
+    ) {
+        let slot = field.slot();
+        let value = &self.values[slot];
+        let cursor = &mut self.cursors[slot];
+        match movement {
+            SearchMove::Home | SearchMove::End if field.is_multiline() && !whole_field => {
+                let caret = cursor.cursor(value);
+                let line = argument_line_ranges(value)
+                    .take_while(|line| line.start <= caret)
+                    .last()
+                    .expect("line containing the caret");
+                let target = if movement == SearchMove::Home {
+                    line.start
+                } else {
+                    line.start + value[line.clone()].trim_end_matches(['\r', '\n']).len()
+                };
+                cursor.move_to(target, select);
+            }
+            _ => cursor.move_cursor(value, movement, select),
+        }
+        self.reveal_caret(field);
     }
 
     pub fn set_value(&mut self, field: Field, text: String) {
         if self.fields().contains(&field) {
-            self.preview_lines_from_end[field.slot()] = 0;
-            self.values[field.slot()] = text;
+            let slot = field.slot();
+            self.cursors[slot] = LineCursor::at_end(&text);
+            self.preview_lines_from_end[slot] = 0;
+            self.values[slot] = text;
             self.error = None;
-            self.select_all = false;
         }
     }
 
-    pub fn append(&mut self, field: Field, text: &str) {
-        if self.fields().contains(&field) {
-            self.preview_lines_from_end[field.slot()] = 0;
-            if self.select_all {
-                self.values[field.slot()].clear();
-            }
-            self.values[field.slot()].push_str(text);
-            self.select_all = false;
-            self.error = None;
-        }
+    pub fn insert_text(&mut self, field: Field, text: &str) {
+        self.edit_text(field, |cursor, value| cursor.push_text(value, text));
     }
 
     pub fn backspace(&mut self, field: Field) {
+        self.edit_text(field, |cursor, value| {
+            cursor.pop_char(value);
+        });
+    }
+
+    pub fn delete(&mut self, field: Field) {
+        self.edit_text(field, |cursor, value| {
+            cursor.delete_char(value);
+        });
+    }
+
+    fn edit_text(&mut self, field: Field, edit: impl FnOnce(&mut LineCursor, &mut String)) {
         if self.fields().contains(&field) {
-            self.preview_lines_from_end[field.slot()] = 0;
-            let value = &mut self.values[field.slot()];
-            if self.select_all {
-                value.clear();
-            } else if let Some((index, _)) = value.grapheme_indices(true).next_back() {
-                value.truncate(index);
-            }
-            self.select_all = false;
+            let slot = field.slot();
+            edit(&mut self.cursors[slot], &mut self.values[slot]);
+            self.reveal_caret(field);
             self.error = None;
         }
+    }
+
+    fn reveal_caret(&mut self, field: Field) {
+        let slot = field.slot();
+        let value = &self.values[slot];
+        let caret = self.cursors[slot].cursor(value);
+        self.preview_lines_from_end[slot] = argument_line_ranges(&value[caret..]).count() - 1;
     }
 
     pub fn preview_lines_from_end(&self, field: Field) -> usize {
@@ -363,7 +424,7 @@ impl Editor {
     }
 
     pub fn scroll_lines(&mut self, field: Field, earlier: bool) {
-        let line_count = self.value(field).split('\n').count();
+        let line_count = argument_line_ranges(self.value(field)).count();
         let delta = if earlier { 1 } else { -1 };
         let offset = &mut self.preview_lines_from_end[field.slot()];
         *offset = offset
@@ -486,6 +547,42 @@ fn normalize_line_endings(value: &str) -> String {
 mod tests {
     use super::*;
     use daedalus_proto::agent_bus::Participant;
+
+    #[test]
+    fn multiline_caret_reveals_its_line_and_replaces_a_full_grapheme() {
+        let mut editor = Editor::new(EditorKind::Dispatch, &Board::default());
+        let field = Field::Goal;
+        editor.set_value(field, "First\ncafe\u{301}".into());
+        editor.move_cursor(field, SearchMove::Left, true, false);
+        assert_eq!(&editor.value(field)[editor.selection(field)], "e\u{301}");
+        editor.insert_text(field, "x");
+        assert_eq!(editor.value(field), "First\ncafx");
+
+        editor.move_cursor(field, SearchMove::Home, false, false);
+        assert_eq!(editor.selection(field), 6..6);
+        editor.move_cursor(field, SearchMove::Home, false, true);
+        assert_eq!(editor.preview_lines_from_end(field), 1);
+        editor.insert_text(field, "Edit ");
+        assert_eq!(editor.value(field), "Edit First\ncafx");
+        assert_eq!(editor.preview_lines_from_end(field), 1);
+    }
+
+    #[test]
+    fn prefilled_windows_line_endings_edit_as_one_grapheme() {
+        let mut editor = Editor::new(EditorKind::Dispatch, &Board::default());
+        let field = Field::Goal;
+        editor.set_value(field, "one\r\ntwo".into());
+        editor.move_cursor(field, SearchMove::Home, false, true);
+        editor.move_cursor(field, SearchMove::End, false, false);
+        assert_eq!(editor.selection(field), 3..3);
+        editor.delete(field);
+        assert_eq!(editor.value(field), "onetwo");
+
+        editor.set_value(field, "one\ntwo\nthree".into());
+        editor.scroll_lines(field, true);
+        editor.select_all(field);
+        assert_eq!(editor.preview_lines_from_end(field), 1);
+    }
 
     #[test]
     fn artifact_lines_keep_embedded_commas_and_skip_blank_lines() {

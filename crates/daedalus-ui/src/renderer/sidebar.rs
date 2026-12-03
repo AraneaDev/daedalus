@@ -5,7 +5,9 @@ use super::{
     sidebar_branch_badge_rect, sidebar_docker_pill_rect, sidebar_external_badge_rect,
     status_dot_color, workspace_branch_badge,
 };
-use crate::layout::{Rect, SIDEBAR_ROW_LOGICAL_HEIGHT, sidebar_failed_run_rect};
+use crate::layout::{
+    Rect, SIDEBAR_ROW_LOGICAL_HEIGHT, sidebar_failed_run_rect, sidebar_workspace_close_rect,
+};
 use crate::sidebar_content::{
     SidebarContent, SidebarRow, WORKSPACE_LOCATION_HEIGHT, WORKSPACE_PUBLISHER_BADGE_HEIGHT,
     WorkspaceLocation, workspace_card_height, workspace_publisher_statuses, workspace_rail_status,
@@ -33,7 +35,7 @@ impl SidebarCards {
             Arc::new(SidebarContent::for_workspaces(
                 &state.workspaces,
                 sidebar,
-                state.sidebar_first,
+                state.sidebar_scroll,
                 scale,
             ))
         });
@@ -46,6 +48,7 @@ impl SidebarCards {
                 cards.push(Card::new(
                     ws,
                     *rect,
+                    list.viewport.height,
                     list.locations.get(*index).and_then(Option::as_ref),
                     state,
                     scale,
@@ -140,6 +143,7 @@ impl Card {
     fn new(
         ws: &WorkspaceView,
         rect: Rect,
+        viewport_height: f32,
         location: Option<&WorkspaceLocation>,
         state: &AppState,
         s: f32,
@@ -158,7 +162,8 @@ impl Card {
         } else {
             workspace_card_height(ws)
         };
-        let show_location = rect.height >= (location_top + WORKSPACE_LOCATION_HEIGHT) * s;
+        let readable_height = rect.height.min(viewport_height);
+        let show_location = readable_height >= (location_top + WORKSPACE_LOCATION_HEIGHT) * s;
         let condensed_title = location
             .filter(|_| !show_location)
             .map(|location| format!("{} · {}", location.short_id, ws.name));
@@ -179,7 +184,7 @@ impl Card {
             condensed_title,
             dot,
             needs_reply: activity.agent == Some(AgentState::WaitingForApproval),
-            full: rect.height >= SIDEBAR_ROW_LOGICAL_HEIGHT * s,
+            full: readable_height >= SIDEBAR_ROW_LOGICAL_HEIGHT * s,
             title_width: (rect.right() - left - 32. * s).max(1.0),
             status: activity.label,
             status_width: (rect.width - 47. * s).max(1.0),
@@ -190,7 +195,7 @@ impl Card {
         } else {
             state
                 .sidebar_failed_runner(ws)
-                .map(|_| (BadgeKind::FailedRun, "Failed →", theme.status_err))
+                .map(|_| (BadgeKind::FailedRun, "Failed", theme.status_err))
         };
         if let Some((kind, label, color)) = runner_badge {
             let bounds = sidebar_failed_run_rect(rect, s);
@@ -208,7 +213,12 @@ impl Card {
             return card;
         }
         if let Some((label, _)) = workspace_branch_badge(ws) {
-            let rect = sidebar_branch_badge_rect(card.rect, s);
+            let mut rect = sidebar_branch_badge_rect(card.rect, s);
+            let first_action = card.badges.first().map_or_else(
+                || sidebar_workspace_close_rect(card.rect, s),
+                |badge| badge.rect,
+            );
+            rect.width = rect.width.min((first_action.x - rect.x - 4. * s).max(0.));
             let columns = (rect.width / (6.6 * s)) as usize;
             let label = super::text::truncate_left_with_ellipsis(&label, columns);
             card.badges.push(Badge {
@@ -237,7 +247,7 @@ impl Card {
                 rect,
             });
         }
-        if rect.height < (SIDEBAR_ROW_LOGICAL_HEIGHT + WORKSPACE_PUBLISHER_BADGE_HEIGHT) * s {
+        if readable_height < (SIDEBAR_ROW_LOGICAL_HEIGHT + WORKSPACE_PUBLISHER_BADGE_HEIGHT) * s {
             return card;
         }
         let statuses = workspace_publisher_statuses(ws);

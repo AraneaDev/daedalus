@@ -10,7 +10,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 mod daemon_updates;
 mod dialogs;
-mod line_cursor;
+pub(crate) mod line_cursor;
 mod membership;
 mod pane;
 mod search;
@@ -28,6 +28,10 @@ pub use widgets::WidgetActionOrigin;
 #[derive(Clone, Debug)]
 pub enum OutputOpener {
     Widget(WidgetActionOrigin),
+    WidgetDetails {
+        workspace: WorkspaceId,
+        widget: Option<String>,
+    },
     FailedRun {
         workspace: WorkspaceId,
         pane: PaneId,
@@ -131,9 +135,26 @@ pub struct FailureRecipients {
     pub runner: PaneId,
     pub agents: Vec<PaneId>,
     pub selected: usize,
+    pub report_revision: Option<u64>,
 }
 
 impl FailureRecipients {
+    pub fn title(&self) -> &'static str {
+        if self.report_revision.is_some() {
+            "Choose failure recipient"
+        } else {
+            "Send failure to agent"
+        }
+    }
+
+    pub fn confirm_label(&self) -> &'static str {
+        if self.report_revision.is_some() {
+            "Select agent"
+        } else {
+            "Send failure"
+        }
+    }
+
     pub fn advance(&mut self, steps: isize) {
         self.selected = self
             .selected
@@ -197,7 +218,7 @@ pub struct AppState {
     pub focused_output_opener: Option<OutputOpener>,
     pub sidebar_override: Option<bool>,
     pub sidebar_panels: [bool; 2],
-    pub sidebar_first: usize,
+    pub sidebar_scroll: f32,
     pub zoomed: bool,
     pub remote_host: Option<String>,
     pub failure_recipients: Option<FailureRecipients>,
@@ -228,7 +249,7 @@ pub struct AppState {
     pub toast: Option<(String, bool, Instant)>,
     pub toast_widget_level: Option<daedalus_proto::StatusLevel>,
     toast_paused_at: Option<Instant>,
-    pub pending_widget_action: Option<(WorkspaceId, crate::bridge::WorkbenchOperation)>,
+    pub pending_widget_actions: HashMap<WorkspaceId, crate::bridge::WorkbenchOperation>,
 }
 
 impl Default for AppState {
@@ -298,7 +319,7 @@ impl AppState {
             focused_output_opener: None,
             sidebar_override: None,
             sidebar_panels: [false; 2],
-            sidebar_first: 0,
+            sidebar_scroll: 0.,
             workspace_focus: HashMap::new(),
             selected_panes: HashMap::new(),
             terminal_navigation: 0,
@@ -332,7 +353,7 @@ impl AppState {
             toast: None,
             toast_widget_level: None,
             toast_paused_at: None,
-            pending_widget_action: None,
+            pending_widget_actions: HashMap::new(),
         }
     }
 
@@ -1019,15 +1040,7 @@ impl AppState {
         workspace: WorkspaceId,
         runner: PaneId,
     ) -> Result<FailureRecipients, &'static str> {
-        let ws = self
-            .active_workspace()
-            .filter(|ws| ws.id == workspace)
-            .ok_or("The source workspace has changed")?;
-        if !self.workspace_panes(ws).any(|pane| {
-            pane.id == runner && pane.role == PaneRole::Runner && pane.has_failure_trace
-        }) {
-            return Err("No failure trace captured in Runner pane yet");
-        }
+        let ws = self.runner_failure_workspace(workspace, runner)?;
         let agents: Vec<_> = self.failure_agents(ws).map(|pane| pane.id).collect();
         if agents.is_empty() {
             return Err("No live agent is available");
@@ -1043,7 +1056,25 @@ impl AppState {
             runner,
             agents,
             selected,
+            report_revision: None,
         })
+    }
+
+    fn runner_failure_workspace(
+        &self,
+        workspace: WorkspaceId,
+        runner: PaneId,
+    ) -> Result<&WorkspaceView, &'static str> {
+        let ws = self
+            .active_workspace()
+            .filter(|ws| ws.id == workspace)
+            .ok_or("The source workspace has changed")?;
+        if !self.workspace_panes(ws).any(|pane| {
+            pane.id == runner && pane.role == PaneRole::Runner && pane.has_failure_trace
+        }) {
+            return Err("No failure trace captured in Runner pane yet");
+        }
+        Ok(ws)
     }
 
     fn failure_agents<'a>(
@@ -1055,26 +1086,59 @@ impl AppState {
         })
     }
 
-    pub fn runner_forwarding_hint(&self) -> Option<String> {
-        let (workspace, runner) = self.settings.runner_output_source()?;
+    pub fn open_runner_report(
+        &mut self,
+        workspace: WorkspaceId,
+        trace: daedalus_proto::FailureTrace,
+    ) {
+        let default = self
+            .runner_failure_workspace(workspace, trace.pane_id)
+            .ok()
+            .and_then(|current| {
+                let mut agents = self.failure_agents(current);
+                let first = agents.next()?;
+                agents.next().is_none().then_some(first.id)
+            });
+        self.settings.open_runner_failure(workspace, trace);
+        self.settings.runner_recipient = default;
+    }
+
+    pub fn runner_report_recipient(&self) -> Result<Option<PaneId>, &'static str> {
+        let (workspace, runner) = self
+            .settings
+            .runner_output_source()
+            .ok_or("This Runner failure is no longer available.")?;
         let current = self
-            .active_workspace()
-            .filter(|workspace_view| workspace_view.id == workspace)?;
-        if !self
-            .workspace_panes(current)
-            .any(|pane| pane.id == runner && pane.has_failure_trace)
-        {
-            return Some("This Runner failure is no longer available.".into());
-        }
+            .runner_failure_workspace(workspace, runner)
+            .map_err(|_| "This Runner failure is no longer available.")?;
         let mut agents = self.failure_agents(current);
-        Some(match (agents.next(), agents.next()) {
-            (None, _) => "Start an Agent to forward this failure.".into(),
-            (Some(agent), None) => format!(
-                "Forward to {}.",
-                self.session_name(agent.id).unwrap_or("Agent")
-            ),
-            _ => "Choose an Agent to forward this failure.".into(),
-        })
+        let first = agents
+            .next()
+            .ok_or("Start an Agent to forward this failure.")?;
+        if let Some(selected) = self.settings.runner_recipient {
+            return (first.id == selected || agents.any(|agent| agent.id == selected))
+                .then_some(Some(selected))
+                .ok_or("The selected Agent is no longer available.");
+        }
+        Ok(None)
+    }
+
+    pub fn runner_report_recipient_name(&self) -> String {
+        if let Ok(Some(agent)) = self.runner_report_recipient()
+            && let Some(workspace) = self.active_workspace()
+        {
+            let names = self.terminal_names(workspace);
+            if let Some((_, name)) = names.iter().find(|(pane, _)| *pane == agent) {
+                if names
+                    .iter()
+                    .any(|(pane, other)| *pane != agent && other == name)
+                {
+                    return format!("{name} · {}", agent.short());
+                }
+                return name.clone();
+            }
+        }
+        "Select an agent".into()
     }
 
     pub fn validate_failure_recipient(
@@ -1145,6 +1209,9 @@ impl AppState {
         use crate::layout::HitTarget;
         match self.focused_output_opener.as_ref()? {
             OutputOpener::Widget(_) => self.widget_focus_target(layout),
+            OutputOpener::WidgetDetails { workspace, widget } => {
+                self.widget_details_focus_target(layout, *workspace, widget.as_deref())
+            }
             OutputOpener::FailedRun {
                 workspace,
                 pane,
@@ -1256,15 +1323,28 @@ impl AppState {
         self.toast_widget_level = Some(result.level);
     }
 
+    pub fn widget_actions_pending(&self) -> bool {
+        self.active_workspace_id
+            .is_some_and(|workspace| self.pending_widget_actions.contains_key(&workspace))
+    }
+
+    pub fn settings_widget_action_pending(&self, control: crate::settings::Control) -> bool {
+        matches!(control, crate::settings::Control::CustomViewAction(_))
+            && self.widget_actions_pending()
+    }
+
     pub fn widget_action_in_view(&self) -> bool {
         use crate::bridge::WorkbenchOperation::{WidgetAction, WidgetButton};
-        let Some((workspace, operation)) = &self.pending_widget_action else {
+        let Some(workspace) = self.active_workspace_id else {
+            return false;
+        };
+        let Some(operation) = self.pending_widget_actions.get(&workspace) else {
             return false;
         };
         match operation {
             WidgetButton { navigation, .. } => {
                 !self.has_input_overlay()
-                    && self.launch_selection_is_current(*workspace, *navigation)
+                    && self.launch_selection_is_current(workspace, *navigation)
             }
             WidgetAction {
                 widget,
@@ -1277,7 +1357,7 @@ impl AppState {
                         .settings
                         .custom
                         .matches_detail_session(widget, *detail_session)
-                    && self.launch_selection_is_current(*workspace, *navigation)
+                    && self.launch_selection_is_current(workspace, *navigation)
             }
             _ => false,
         }
