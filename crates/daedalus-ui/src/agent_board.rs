@@ -832,17 +832,21 @@ fn participants_rows(state: &AppState, board: &Board, columns: usize) -> Rows {
         rows.push(vec![button("Save approval mode", Action::SaveMode)]);
     }
     rows.extend(participant_refresh_rows(&state.agent_board));
-    for pane in eligible_panes(state, board, None) {
+    let mut unregistered = eligible_panes(state, board, None).peekable();
+    let has_unregistered = unregistered.peek().is_some();
+    for pane in unregistered {
         rows.push(vec![
             label(pane_name(state, pane), Appearance::Section),
             button("Register participant", Action::Edit(EditorKind::Join(pane))),
         ]);
     }
     if board.participants.is_empty() {
-        rows.push(vec![label(
-            "Start an Agent terminal to register a participant.",
-            Appearance::Muted,
-        )]);
+        let notice = if has_unregistered {
+            "No participants are registered."
+        } else {
+            "Start an Agent terminal to register a participant."
+        };
+        rows.push(vec![label(notice, Appearance::Muted)]);
     }
     for member in &board.participants {
         rows.push(participant_heading(member, board.orchestrator.as_deref()));

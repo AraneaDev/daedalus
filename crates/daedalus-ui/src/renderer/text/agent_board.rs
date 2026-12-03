@@ -1156,6 +1156,62 @@ mod tests {
     }
 
     #[test]
+    fn agent_board_setup_keeps_a_labeled_button_below_the_phone_width_guidance() {
+        let (device, queue) = wgpu::Device::noop(&Default::default());
+        let theme = Theme::dark();
+        let mut state = AppState::new();
+        state.agent_board.supported = true;
+        state.agent_board.snapshot = Some(Default::default());
+        let mut renderer = TextRenderer::new(
+            &device,
+            &queue,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            320,
+            640,
+            1.,
+            14.,
+            None,
+        );
+        let layout = crate::agent_board::layout(&state, Rect::new(0., 0., 320., 640.), 1.);
+        let guidance = layout
+            .items
+            .iter()
+            .find(|item| item.label.starts_with("Open an Agent terminal,"))
+            .unwrap();
+        let button = layout
+            .items
+            .iter()
+            .find(|item| item.action == Some(Action::GoToParticipants))
+            .unwrap();
+        renderer.board_label(button, &state, &theme, 320.);
+        assert_eq!(
+            renderer
+                .chrome_items
+                .first()
+                .map(|item| item.buffer.lines[0].text()),
+            Some("Go to Participants")
+        );
+        assert_eq!(button.rect.height, crate::layout::BUTTON_HEIGHT);
+        assert!(guidance.rect.bottom() <= button.rect.y);
+        assert_eq!(guidance.rect.x + BOARD_TEXT_INSET, button.rect.x);
+
+        state.agent_board.tab = Tab::Participants;
+        let empty = crate::agent_board::layout(&state, Rect::new(0., 0., 320., 640.), 1.);
+        assert!(
+            empty
+                .items
+                .iter()
+                .any(|item| item.label == "Start an Agent terminal to register a participant.")
+        );
+        assert!(
+            empty
+                .items
+                .iter()
+                .all(|item| item.label != "Register participant")
+        );
+    }
+
+    #[test]
     fn agent_board_keeps_all_four_tab_labels_visible_at_phone_width() {
         let (device, queue) = wgpu::Device::noop(&Default::default());
         let theme = Theme::dark();

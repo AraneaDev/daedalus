@@ -1591,6 +1591,18 @@ fn empty_agent_board_guides_the_operator_to_participants() {
         })
         .unwrap();
     assert!(registration.rect.width >= 168. && registration.rect.right() <= 320.);
+    assert!(
+        compact
+            .items
+            .iter()
+            .any(|item| item.label == "No participants are registered.")
+    );
+    assert!(
+        compact
+            .items
+            .iter()
+            .all(|item| item.label != "Start an Agent terminal to register a participant.")
+    );
 
     w.app.activate_agent_board(Action::Tab(Tab::Tasks));
     w.app.focus_agent_board(Action::GoToParticipants);

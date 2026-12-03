@@ -11925,18 +11925,32 @@ test("Agent Board scopes late Inbox and mutation replies across participants and
 });
 
 test("Agent Board guides an empty workspace to Participants", async (t) => {
-  const { page, state } = await start(t);
+  const { page, state } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme: "dark" }));
+  await page.setViewportSize({ width: 320, height: 640 });
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  await board.getByText("Register an open Agent terminal in Participants.", { exact: true }).waitFor();
+  const guidance = board.getByText("Register an open Agent terminal in Participants.", { exact: true });
+  await guidance.waitFor();
   const filter = board.getByLabel("Participant filter", { exact: true });
   assert.equal(await filter.isVisible(), false);
   const setup = board.getByRole("button", { name: "Go to Participants", exact: true });
+  const copy = await guidance.boundingBox();
+  const button = await setup.boundingBox();
+  assert.equal(button.x, copy.x);
+  assert.equal(button.height, 29);
+  assert(button.y >= copy.y + copy.height);
+  const captures = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (captures) await page.screenshot({ path: join(captures, "browser-board-setup.png") });
   await setup.press("Enter");
   const participants = board.getByRole("button", { name: "Participants", exact: true });
   assert.equal(await participants.getAttribute("aria-current"), "true");
   assert(await participants.evaluate((node) => node === document.activeElement));
   assert.equal(await setup.isVisible(), false);
+  const register = board.getByRole("button", { name: /^Register participant · / });
+  await register.waitFor();
+  await board.getByText("No participants are registered.", { exact: true }).waitFor();
+  assert.equal(await board.getByText("Start an Agent terminal to register a participant.").isVisible(), false);
+  if (captures) await page.screenshot({ path: join(captures, "browser-board-start-registration.png") });
 
   state.board.participants = [{ name: "builder", pane: fixture.pane, online: true }];
   await board.getByRole("button", { name: "Refresh board", exact: true }).click();
@@ -11949,6 +11963,16 @@ test("Agent Board guides an empty workspace to Participants", async (t) => {
   await page.evaluate(() => refreshBoard(boardView, true));
   assert.equal(await setup.isVisible(), false);
   assert(await board.getByRole("button", { name: "Tasks", exact: true }).evaluate((node) => node === document.activeElement));
+
+  state.workspace = { ...userWorkspace, panes: userWorkspace.panes.filter(({ role }) => role !== "agent") };
+  state.board = emptyAgentBoard();
+  await page.evaluate(() => refreshWorkspace(true));
+  await page.evaluate(() => refreshBoard(boardView, true));
+  await board.getByText("Open an Agent terminal, then register it in Participants.", { exact: true }).waitFor();
+  await setup.press("Enter");
+  await board.getByText("Start an Agent terminal to register a participant.", { exact: true }).waitFor();
+  assert.equal(await board.getByText("No participants are registered.", { exact: true }).isVisible(), false);
+  assert.equal(await register.isVisible(), false);
 });
 
 test("Agent Board task creation follows orchestrator availability without losing a draft", async (t) => {

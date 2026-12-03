@@ -784,14 +784,17 @@ function renderRegistrationEntries(view, workspace) {
     return row;
   }), "button", fallback);
   list.hidden = entries.length === 0;
-  byId("board-registration-empty").hidden = entries.length > 0 || view.state.participants.length > 0;
+  const empty = byId("board-registration-empty");
+  empty.hidden = view.state.participants.length > 0;
+  if (!empty.hidden) empty.textContent = entries.length
+    ? "No participants are registered." : "Start an Agent terminal to register a participant.";
 }
 function renderParticipantCards(view, { participants, orchestrator }) {
   const active = view.plans?.active;
   stableList(byId("board-agent-list"), JSON.stringify([
     participants, orchestrator, view.state?.tasks, view.state?.proposals, active?.lead, active?.team,
   ]), () =>
-    participants.length ? participants.map((entry) => {
+    participants.map((entry) => {
       const { name, pane, online } = entry;
       const card = element("article");
       card.className = "board-participant";
@@ -859,7 +862,7 @@ function renderParticipantCards(view, { participants, orchestrator }) {
         card.append(reason);
       }
       return card;
-    }) : [element("p", "No participants are registered.")], "button", boardDestination(view));
+    }), "button", boardDestination(view));
 }
 function renderMembers(view) {
   const { participants } = view.state;

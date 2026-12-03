@@ -10,6 +10,8 @@ use crate::{layout::Rect, state::AppState};
 use daedalus_proto::agent_bus::Request;
 use uuid::Uuid;
 
+const SETUP_BUTTON_SPAN: f32 = 160.;
+
 mod scroll;
 
 pub use scroll::BoardScroll;
@@ -91,7 +93,21 @@ fn attention_title_height(title: &str, width: f32, scale: f32) -> f32 {
 }
 
 fn setup_button_width(width: f32, scale: f32) -> f32 {
-    (168. * scale).min(width / 2.)
+    (SETUP_BUTTON_SPAN * scale).min(width / 2.)
+}
+
+fn setup_guidance_rows(text: &str, width: f32, scale: f32) -> Rows {
+    let label_row = label(text, Appearance::Explanation);
+    let action = button("Go to Participants", Action::GoToParticipants);
+    let inline_width =
+        width - setup_button_width(width, scale) - (2. * BOARD_TEXT_INSET + BOARD_ITEM_GAP) * scale;
+    if width >= 2. * SETUP_BUTTON_SPAN * scale
+        && wrapped_label_lines(text, inline_width, scale, Appearance::Explanation) == 1
+    {
+        vec![vec![label_row, action]]
+    } else {
+        vec![vec![label_row], vec![action]]
+    }
 }
 
 fn board_body_row_height(line: &[Cell], standard: f32, scale: f32, width: f32) -> f32 {
@@ -401,9 +417,16 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             [(_, _, Some(Action::CheckBoard)), _, ..] => refresh_span.min(span / 2.),
             _ => 0.,
         };
+        let standalone_setup = matches!(line.as_slice(), [(_, _, Some(Action::GoToParticipants))]);
+        let setup_inset = if standalone_setup {
+            BOARD_TEXT_INSET * scale
+        } else {
+            0.
+        };
         let other_columns = line.len().saturating_sub(usize::from(refresh_column > 0.));
         let cell_width = match line.as_slice() {
             [(_, _, Some(Action::Edit(EditorKind::Message)))] => span.min(156. * scale),
+            _ if standalone_setup => (span - setup_inset).min(SETUP_BUTTON_SPAN * scale),
             _ => (span - refresh_column - tab_gaps).max(0.) / (other_columns.max(1) as f32 + extra),
         };
         let mut offset = 0.;
@@ -415,8 +438,8 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                 None if action == Some(Action::Tab(Tab::Participants)) => cell_width * (1. + extra),
                 None => cell_width,
             };
-            let rect = Rect::new(
-                left + offset,
+            let mut rect = Rect::new(
+                left + offset + setup_inset,
                 y,
                 if navigation {
                     width
@@ -430,6 +453,9 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                 },
             );
             offset += width + if navigation { gap } else { 0. };
+            if action == Some(Action::GoToParticipants) {
+                rect = crate::layout::button_in(rect, scale);
+            }
             if !label.is_empty() && shows(rect) {
                 items.push(Item {
                     rect,
@@ -649,6 +675,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             ));
         }
         let navigation = navigation_row(panel.tab);
+        let guidance_span = w.min(540. * scale);
         let mut guidance = (!lead_online
             && panel.tab != Tab::Participants
             && panel.editor.is_none()
@@ -663,10 +690,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             } else {
                 "Reconnect a participant or open an Agent terminal."
             };
-            vec![
-                label(text, Appearance::Explanation),
-                button("Go to Participants", Action::GoToParticipants),
-            ]
+            setup_guidance_rows(text, guidance_span, scale)
         });
         let actions = status.split_off(2);
         let narrow_context = bounds.width <= 630. * scale;
@@ -729,20 +753,20 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                 );
             }
             top += 1;
-            if let Some(line) = guidance.as_ref() {
-                let span = w.min(540. * scale);
-                let height = board_body_row_height(line, row_height, scale, span);
-                let needed = (height / row_height).ceil() as usize;
+            if let Some(lines) = guidance.as_ref() {
+                let height =
+                    |line: &[Cell]| board_body_row_height(line, row_height, scale, guidance_span);
+                let total: f32 = lines.iter().map(|line| height(line)).sum();
+                let needed = (total / row_height).ceil() as usize;
                 if capacity.saturating_sub(top) >= needed + 3 {
-                    push(
-                        guidance.take().unwrap(),
-                        row_y(top) + context_extra,
-                        height,
-                        x,
-                        span,
-                        None,
-                    );
+                    let mut y = row_y(top) + context_extra;
+                    for line in guidance.take().unwrap() {
+                        let height = height(&line);
+                        push(line, y, height, x, guidance_span, None);
+                        y += height;
+                    }
                     top += needed;
+                    context_extra += total - needed as f32 * row_height;
                 }
             }
             push(
@@ -766,8 +790,8 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                 rows.push(actions);
             }
         }
-        if let Some(line) = guidance {
-            rows.push(line);
+        if let Some(guidance) = guidance {
+            rows.extend(guidance);
         }
         if let Some(editor) = board_editor {
             let (mut body, actions) = editor_rows(editor, state, snapshot, width, w, scale);
