@@ -2,10 +2,9 @@ use super::{
     AppState, CHROME_FONT_SIZE_LOGICAL, CHROME_LINE_HEIGHT_LOGICAL, ChromeLineSpec, Rect,
     TextRenderer, Theme, truncate_left_with_ellipsis,
 };
-use crate::layout::MODAL_HEADER_HEIGHT;
 use crate::layout::overlays::{
     WorktreeListLayout, worktree_branch_intents, worktree_button_rects, worktree_content_scale,
-    worktree_input_rect,
+    worktree_header, worktree_input_rect,
 };
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::state::{ConnectionState, WorktreeModalState};
@@ -26,15 +25,12 @@ impl TextRenderer {
             WorktreeListLayout::for_view(screen_w, screen_h, dpi, count, worktree.checkout_scroll);
         let s = worktree_content_scale(modal, dpi);
         let font_scale = s / dpi;
-        let input_rect = worktree_input_rect(modal, s);
+        let input_rect = worktree_input_rect(modal, dpi);
 
         self.push_dialog_title(
             "New Git Worktree",
             WorkbenchIcon::Branch,
-            Rect {
-                height: MODAL_HEADER_HEIGHT * s,
-                ..modal
-            },
+            worktree_header(modal, dpi),
             theme.text_primary,
             0.,
         );

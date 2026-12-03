@@ -170,15 +170,15 @@ impl TextRenderer {
         let height_scale = self
             .scale_factor
             .min(content.height / MODAL_TITLE_LINE_HEIGHT_LOGICAL);
-        let icon_size = (14. * self.scale_factor)
-            .round()
+        let icon_width = (14. * self.scale_factor)
             .min(content.height.floor())
             .min(content.width);
-        let gap = (7. * self.scale_factor).round();
+        let icon_size = icon_width.round();
         // Glyphon snaps the icon to physical pixels. Center the text on that same row.
         let icon_top = (content.y + (content.height - icon_size) / 2.).round();
         let icon_rect = Rect::new(content.x, icon_top, icon_size, icon_size);
-        let left = icon_rect.right() + gap;
+        // Match the browser's combined icon width and gap before snapping the title.
+        let left = (content.x + icon_width + 7. * self.scale_factor).round();
         let max_w = (content.right() - trailing_width - left).max(0.);
         let scale = dialog_title_scale(height_scale, max_w);
         let line_height = MODAL_TITLE_LINE_HEIGHT_LOGICAL * scale;

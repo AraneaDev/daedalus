@@ -478,8 +478,47 @@ fn compact_workspace_dialog_keeps_the_standard_title_inset_and_size() {
         let icon_center = glyph.top + glyph.height / 2.;
         assert!((title.top + metrics.line_height / 2. - icon_center).abs() < 0.01);
         assert_eq!(metrics.font_size, 14. * dpi);
-        assert_eq!(title.left, glyph.left + glyph.width + (7. * dpi).round());
+        assert_eq!(title.left, glyph.left + (21. * dpi).round());
     }
+}
+
+#[test]
+fn short_worktree_keeps_the_standard_header_above_its_controls() {
+    use crate::layout::overlays::{WorktreeListLayout, worktree_button_rects, worktree_input_rect};
+    use crate::renderer::workbench_icons::WorkbenchIcon;
+
+    let mut frame = Frame::new();
+    let (width, height, dpi) = (400., 225., 1.25);
+    frame
+        .renderer
+        .resize(&frame.queue, width as u32, height as u32, dpi);
+    frame.state.worktree_modal.open();
+
+    let (modal, list) = WorktreeListLayout::for_view(width, height, dpi, 1, 0);
+    let input = worktree_input_rect(modal, dpi);
+    let (cancel, _) = worktree_button_rects(modal, dpi);
+    frame.labels(width, height);
+
+    let title = frame
+        .renderer
+        .modal_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text() == "New Git Worktree")
+        .expect("visible heading");
+    let icon = frame
+        .renderer
+        .modal_glyphs
+        .iter()
+        .find(|glyph| glyph.id == WorkbenchIcon::Branch as u16)
+        .expect("visible heading icon");
+    let header_bottom = modal.y + 38. * dpi;
+    let center = (modal.y + dpi.round() + header_bottom) / 2.;
+    assert!((icon.top + icon.height / 2. - center).abs() <= 0.5);
+    assert!((title.top + title.buffer.metrics().line_height / 2. - center).abs() <= 0.5);
+    assert_eq!(icon.left, (modal.x + 12. * dpi + dpi.round()).round());
+    assert!(input.y >= header_bottom);
+    assert!(input.bottom() < list.panel.y);
+    assert!(list.panel.bottom() < cancel.y);
 }
 
 #[test]

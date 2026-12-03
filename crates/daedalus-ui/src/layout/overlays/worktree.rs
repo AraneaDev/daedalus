@@ -1,11 +1,13 @@
 use super::sanitize_scale;
 use crate::layout::{
-    BUTTON_HEIGHT, FIELD_HEIGHT, MODAL_HEADER_HEIGHT, Rect, SCROLLBAR_GUTTER, vertical_scrollbar,
+    BUTTON_HEIGHT, FIELD_HEIGHT, MODAL_HEADER_HEIGHT, Rect, SCROLLBAR_GUTTER, modal_header_height,
+    vertical_scrollbar,
 };
 use std::ops::Range;
 
 const WORKTREE_MODAL_LOGICAL_WIDTH: f32 = 420.0;
-const WORKTREE_MODAL_LOGICAL_HEIGHT: f32 = 298.;
+const WORKTREE_BODY_LOGICAL_HEIGHT: f32 = 260.;
+const WORKTREE_MODAL_LOGICAL_HEIGHT: f32 = MODAL_HEADER_HEIGHT + WORKTREE_BODY_LOGICAL_HEIGHT;
 const WORKTREE_PAD_LOGICAL: f32 = 17.;
 
 const MAX_VISIBLE_ROWS: usize = 4;
@@ -38,8 +40,16 @@ fn worktree_modal_rect_for_checkouts(
     Rect::new(x, y, modal_w, modal_h)
 }
 
+pub(crate) fn worktree_header(modal: Rect, scale_factor: f32) -> Rect {
+    Rect {
+        height: modal_header_height(modal, MODAL_HEADER_HEIGHT, sanitize_scale(scale_factor)),
+        ..modal
+    }
+}
+
 pub(crate) fn worktree_content_scale(modal: Rect, scale_factor: f32) -> f32 {
-    sanitize_scale(scale_factor).min(modal.height / WORKTREE_MODAL_LOGICAL_HEIGHT)
+    let body_height = modal.height - worktree_header(modal, scale_factor).height;
+    sanitize_scale(scale_factor).min(body_height / WORKTREE_BODY_LOGICAL_HEIGHT)
 }
 
 pub fn worktree_button_rects(modal: Rect, scale_factor: f32) -> (Rect, Rect) {
@@ -63,7 +73,7 @@ pub fn worktree_input_rect(modal: Rect, scale_factor: f32) -> Rect {
     let pad = (WORKTREE_PAD_LOGICAL * s).min(modal.width * 0.1);
     let x = modal.x + pad;
     let w = (modal.width - 2.0 * pad).max(0.0);
-    let y = modal.y + (MODAL_HEADER_HEIGHT + 33.) * s;
+    let y = worktree_header(modal, scale_factor).bottom() + 33. * s;
     Rect::new(x, y, w, FIELD_HEIGHT * s)
 }
 
@@ -104,7 +114,8 @@ impl WorktreeListLayout {
         let input = worktree_input_rect(modal, scale);
         let unit = worktree_content_scale(modal, scale);
         let extra_rows = if unit > 0. {
-            ((modal.height / unit - WORKTREE_MODAL_LOGICAL_HEIGHT) / ROW_STRIDE)
+            let body_height = modal.height - worktree_header(modal, scale).height;
+            ((body_height / unit - WORKTREE_BODY_LOGICAL_HEIGHT) / ROW_STRIDE)
                 .round()
                 .max(0.) as usize
         } else {

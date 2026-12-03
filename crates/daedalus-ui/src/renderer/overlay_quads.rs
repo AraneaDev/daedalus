@@ -8,7 +8,7 @@ use crate::layout::overlays::{
     close_modal_force_rect, close_modal_metrics, close_modal_worktree_rect,
     close_workspace_modal_rect, modal_choice_box, search_case_box, search_controls,
     search_query_rect, worktree_branch_intents, worktree_button_rects, worktree_content_scale,
-    worktree_input_rect,
+    worktree_header, worktree_input_rect,
 };
 use crate::settings::{Control, OutputRow};
 use crate::state::{ActiveOverlay, AgentPreset, AppState, ConnectionState};
@@ -598,7 +598,7 @@ impl OverlayQuads<'_> {
             screen,
             theme,
             border_w,
-            crate::layout::MODAL_HEADER_HEIGHT * scale,
+            worktree_header(modal, s).height,
         );
 
         // Branch input box
