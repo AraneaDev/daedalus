@@ -274,24 +274,8 @@ on("settings", "keydown", (event) => {
   if (!browserSettings.view || !isCurrentSettingsView(browserSettings.view)) return;
   const boundary = event.key === "Home" || event.key === "End";
   for (const area of [byId("settings-content"), event.currentTarget]) {
-    if (getComputedStyle(area).overflowY !== "auto") continue;
-    const maximum = area.scrollHeight - area.clientHeight;
-    if (maximum <= 0) continue;
-    const page = Math.max(1, area.clientHeight - 24);
-    let top = area.scrollTop;
-    switch (event.key) {
-      case "ArrowUp": top -= 24; break;
-      case "ArrowDown": top += 24; break;
-      case "PageUp": top -= page; break;
-      case "PageDown": top += page; break;
-      case "Home": top = 0; break;
-      case "End": top = maximum; break;
-      default: return;
-    }
-    const next = Math.max(0, Math.min(top, maximum));
-    if (next === area.scrollTop) continue;
+    if (getComputedStyle(area).overflowY !== "auto" || !scrollViewportWithKey(area, event.key)) continue;
     event.preventDefault();
-    area.scrollTop = next;
     if (!boundary) return;
   }
 });

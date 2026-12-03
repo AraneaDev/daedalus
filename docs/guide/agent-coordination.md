@@ -21,6 +21,10 @@ name in the Board header to switch while keeping the Board open. On desktop, **C
 **Ctrl+Shift+Tab** also switch workspaces from the Board. Use **Back to terminals** to return
 to the selected workspace’s terminal.
 
+With focus on an Agent Board tab, use **Page Up** and **Page Down** to scroll its list.
+**Home** and **End** jump to the beginning and end. In task or result details, focus
+**Back** and use the same keys to scroll the inspector.
+
 Use `daedalus-ctl workspace list --json` to find the workspace and pane IDs. Register your
 chosen model's pane as `lead`, register the other panes, and select the lead as orchestrator.
 Inside a Daedalus pane, `agent join NAME` uses the pane and workspace IDs from its environment.

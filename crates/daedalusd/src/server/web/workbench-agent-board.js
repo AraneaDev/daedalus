@@ -152,6 +152,17 @@ function selectBoardSection(view, section, load = true) {
 for (const control of boardDestinations) {
   control.addEventListener("click", () => selectBoardSection(boardView, control.dataset.boardSection));
 }
+on("agent-board", "keydown", (event) => {
+  const { key, target } = event;
+  if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey ||
+      event.metaKey || event.shiftKey || !["PageUp", "PageDown", "Home", "End"].includes(key)) return;
+  if (!boardView || !isCurrentBoard(boardView) || target.isContentEditable ||
+      target.closest("input, select, textarea, #board-operation")) return;
+  const viewport = target.closest("#board-detail, #board-result-detail") ?? byId("board-destinations");
+  if (!viewport.clientHeight || viewport.scrollHeight <= viewport.clientHeight) return;
+  event.preventDefault();
+  scrollViewportWithKey(viewport, key);
+});
 on("board-setup", "click", () => {
   selectBoardSection(boardView, "participants");
   boardDestination(boardView).focus();

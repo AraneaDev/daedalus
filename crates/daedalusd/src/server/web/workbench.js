@@ -19,6 +19,26 @@ function button(label, run, action, icon) {
   return node;
 }
 
+function scrollViewportWithKey(viewport, key) {
+  const maximum = viewport.scrollHeight - viewport.clientHeight;
+  if (maximum <= 0) return false;
+  const page = Math.max(1, viewport.clientHeight - 24);
+  let top = viewport.scrollTop;
+  switch (key) {
+    case "ArrowUp": top -= 24; break;
+    case "ArrowDown": top += 24; break;
+    case "PageUp": top -= page; break;
+    case "PageDown": top += page; break;
+    case "Home": top = 0; break;
+    case "End": top = maximum; break;
+    default: return false;
+  }
+  const next = Math.max(0, Math.min(top, maximum));
+  if (next === viewport.scrollTop) return false;
+  viewport.scrollTop = next;
+  return true;
+}
+
 function storageGet(storage, key) {
   try { return storage.getItem(key); } catch { return null; }
 }

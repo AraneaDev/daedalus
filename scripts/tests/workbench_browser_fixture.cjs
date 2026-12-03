@@ -11698,8 +11698,10 @@ test("Agent Board keeps Back visible while reading a long task brief", async (t)
   assert.equal((await back.boundingBox()).y, backTop);
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-inspector-partial.png") });
-  await approve.scrollIntoViewIfNeeded();
-  assert(await details.evaluate((node) => node.scrollTop > 0));
+  await back.focus();
+  await page.keyboard.press("End");
+  assert(await details.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop < 1));
+  assert(await back.evaluate((node) => node === document.activeElement));
   const bounds = await back.boundingBox();
   assert(bounds.y >= 0 && bounds.y + bounds.height <= 480);
   assert(await back.evaluate((node) => {
@@ -11956,6 +11958,55 @@ test("Agent Board refreshes Participants independently when the board read fails
   await participants.getByRole("group", { name: "Approval policy", exact: true }).waitFor();
   await boardFailure.waitFor({ state: "hidden" });
   assert.equal(await participants.getByRole("button", { name: /^Register participant/ }).count(), 0);
+});
+
+test("Agent Board section tabs scroll long Inbox and Activity lists with the keyboard", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, state } = await start(t, workspace,
+    (page) => page.emulateMedia({ colorScheme: "dark" }), { ignoreDefaultArgs: ["--hide-scrollbars"] });
+  state.board.orchestrator = "lead";
+  state.board.participants = [
+    { name: "worker", pane: fixture.pane, online: true },
+    { name: "lead", pane: secondPane, online: true },
+  ];
+  state.board.recent = [
+    { sequence: 1, kind: "joined", name: "lead" },
+    { sequence: 2, kind: "joined", name: "worker" },
+    { sequence: 3, kind: "orchestrator_selected", name: "lead" },
+    ...Array.from({ length: 32 }, (_, index) => ({
+      sequence: index + 4, kind: "message", from: "lead", to: "worker",
+      text: "Scroll fixture message " + (index + 1),
+    })),
+  ];
+  await page.setViewportSize({ width: 376, height: 610 });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const list = board.locator("#board-destinations");
+  for (const [section, listId, viewport] of [
+    ["Inbox", "#inbox-list", { width: 376, height: 610 }],
+    ["Activity", "#board-timeline-list", { width: 1120, height: 690 }],
+  ]) {
+    await page.setViewportSize(viewport);
+    const tab = board.getByRole("navigation", { name: "Agent Board destinations" })
+      .getByRole("button", { name: section, exact: true });
+    await tab.press("Enter");
+    await board.locator(listId).getByText(/Scroll fixture message 32/).waitFor();
+    assert(await list.evaluate((area) => area.scrollHeight > 2 * area.clientHeight));
+    await page.keyboard.press("PageDown");
+    assert(await list.evaluate((area) => area.scrollTop > 0), section + " scrolls from the tab");
+    await page.keyboard.press("End");
+    assert(await list.evaluate((area) => area.scrollHeight - area.clientHeight - area.scrollTop < 1));
+    await page.keyboard.press("PageUp");
+    assert(await list.evaluate((area) => area.scrollTop > 0 && area.scrollHeight - area.clientHeight - area.scrollTop > 0));
+    await page.keyboard.press("Home");
+    assert.equal(await list.evaluate((area) => area.scrollTop), 0);
+    assert(await tab.evaluate((node) => node === document.activeElement));
+    const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+    if (capture) {
+      await page.keyboard.press("End");
+      await page.screenshot({ path: join(capture, "browser-board-keyboard-" + section.toLowerCase() + ".png") });
+    }
+  }
 });
 
 test("Agent Board Activity distinguishes loading, failure, and an empty result", async (t) => {
