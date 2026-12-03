@@ -191,7 +191,7 @@
             <p id="board-lead"></p>
             <p id="board-approval"></p>
             <div id="board-header-actions" class="controls">
-              <button id="reload-board" class="dialog-icon" data-icon="refresh" type="button"
+              <button id="reload-board" class="dialog-icon board-refresh" data-icon="refresh" type="button"
                 aria-label="Refresh board" title="Refresh board" data-agent-action="agent.board">
                 <span class="board-refresh-tooltip" aria-hidden="true">Refresh board</span>
               </button>
@@ -238,7 +238,7 @@
                 <p id="board-policy-draft" hidden></p>
                 <button id="save-approval-mode" class="dialog-icon" data-icon="save" type="button" data-agent-action="agent.set_approval_mode" hidden>Save approval mode</button>
               </div>
-              <button id="refresh-participants" class="dialog-icon" data-icon="refresh"
+              <button id="refresh-participants" class="dialog-icon board-refresh" data-icon="refresh"
                 type="button" aria-label="Refresh participants" title="Refresh participants" data-agent-action="agent.list">
                 <span class="board-refresh-tooltip" aria-hidden="true">Refresh participants</span>
               </button>
@@ -261,7 +261,10 @@
               <ol id="inbox-list" aria-label="Inbox messages"></ol>
             </section>
             <section id="board-activity" aria-label="Activity" hidden>
-              <button id="refresh-timeline" class="dialog-icon" data-icon="refresh" type="button" data-agent-action="agent.timeline">Check for new events</button>
+              <button id="refresh-timeline" class="dialog-icon board-refresh" data-icon="refresh" type="button"
+                aria-label="Check for new events" title="Check for new events" data-agent-action="agent.timeline">
+                <span class="board-refresh-tooltip" aria-hidden="true">Check for new events</span>
+              </button>
               <p id="timeline-status" role="status"></p>
               <ol id="board-timeline-list"></ol>
             </section>

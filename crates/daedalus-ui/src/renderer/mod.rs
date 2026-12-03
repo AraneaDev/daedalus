@@ -310,6 +310,11 @@ fn chrome_tooltip(
             "Refresh participants",
             true,
         ),
+        (
+            BoardAction::RefreshActivity,
+            crate::agent_board::ACTIVITY_REFRESH_LABEL,
+            true,
+        ),
     ]
     .into_iter()
     .find(|(action, _, _)| {

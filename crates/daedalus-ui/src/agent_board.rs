@@ -992,6 +992,7 @@ fn activity_label(event: &EventKind) -> String {
 }
 
 pub(crate) const BOARD_TEXT_INSET: f32 = 9.;
+pub(crate) const ACTIVITY_REFRESH_LABEL: &str = "Check for new events";
 pub(crate) const BOARD_CONTEXT_FONT_SIZE: f32 = 14.;
 pub(crate) const BOARD_CONTEXT_LINE_HEIGHT: f32 = 19.6;
 pub(crate) const BOARD_CONTEXT_POLICY_FONT_SIZE: f32 = 13.;
@@ -1477,7 +1478,7 @@ fn inbox_messages_wrap_at_word_boundaries_and_keep_authored_lines() {
 
 fn activity_rows(panel: &AgentBoard, board: &Board, span: f32, scale: f32) -> Rows {
     let mut rows = vec![vec![button(
-        "Check for new events",
+        ACTIVITY_REFRESH_LABEL,
         Action::RefreshActivity,
     )]];
     let mut events = panel.timeline.clone();

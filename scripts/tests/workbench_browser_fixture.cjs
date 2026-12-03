@@ -12049,7 +12049,17 @@ test("Agent Board Activity distinguishes loading, failure, and an empty result",
   const status = board.locator("#timeline-status");
   const refreshActivity = board.getByRole("button", { name: "Check for new events", exact: true });
   assert.equal(await refreshActivity.getAttribute("data-icon"), "refresh");
-  assert.equal((await refreshActivity.boundingBox()).width, 176);
+  await page.setViewportSize({ width: 1120, height: 720 });
+  assert.equal((await refreshActivity.boundingBox()).width, 36);
+  assert.equal((await refreshActivity.boundingBox()).height, 29);
+  assert.equal((await refreshActivity.innerText()).trim(), "");
+  assert.equal(await refreshActivity.getAttribute("title"), "Check for new events");
+  await page.setViewportSize({ width: 400, height: 620 });
+  assert.equal((await refreshActivity.boundingBox()).width, 44);
+  await refreshActivity.press("ArrowRight");
+  await refreshActivity.locator(".board-refresh-tooltip").waitFor();
+  assert(await refreshActivity.evaluate((node) => node === document.activeElement));
+  await page.setViewportSize({ width: 1120, height: 720 });
   assert.equal(await status.textContent(), "Loading activity…");
   await refresh.press("Enter");
   await board.getByText("Refreshing board…", { exact: true }).waitFor();
@@ -12076,8 +12086,18 @@ test("Agent Board Activity distinguishes loading, failure, and an empty result",
   assert(await retained.isVisible());
   assert.equal(await status.textContent(), "Activity refresh unavailable");
   assert.notEqual(await status.getAttribute("data-error"), null);
+  await page.setViewportSize({ width: 320, height: 720 });
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   if (capture) await board.screenshot({ path: join(capture, "browser-agent-board-activity-retry.png") });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  assert(await page.evaluate(() => matchMedia("(pointer: coarse)").matches));
+  assert.deepEqual(await refreshActivity.evaluate((node) => {
+    const rect = node.getBoundingClientRect();
+    const face = getComputedStyle(node, "::after");
+    return [rect.width, rect.height, parseFloat(face.height) +
+      parseFloat(face.borderTopWidth) + parseFloat(face.borderBottomWidth)];
+  }), [44, 44, 29]);
 });
 
 test("Agent Board opening an Inbox reveals the thread below a long roster", async (t) => {

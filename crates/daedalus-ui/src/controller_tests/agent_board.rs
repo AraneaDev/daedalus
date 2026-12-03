@@ -1340,6 +1340,24 @@ fn activity_distinguishes_loading_empty_and_failed_refreshes() {
     let loading = "Loading activity…";
     let empty = "The Agent Board has no recorded activity.";
     w.app.activate_agent_board(Action::Tab(Tab::Activity));
+    for (width, expected_width) in [(320., 44.), (1120., 36.)] {
+        let board = daedalus_ui::agent_board::layout(
+            &w.app.state,
+            daedalus_ui::layout::Rect::new(0., 0., width, 760.),
+            1.,
+        );
+        let refresh = board
+            .items
+            .iter()
+            .find(|item| item.action == Some(Action::RefreshActivity))
+            .unwrap();
+        assert_eq!(refresh.label, "Check for new events");
+        assert_eq!(
+            (refresh.rect.width, refresh.rect.height),
+            (expected_width, 29.)
+        );
+        assert!(refresh.refresh_icon_only(1.));
+    }
     let timeline = board_request(&w, id, Request::Timeline { after: 0 });
     assert!(has(&w, loading));
     assert!(!has(&w, empty));

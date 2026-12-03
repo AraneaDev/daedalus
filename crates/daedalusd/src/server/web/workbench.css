@@ -2507,7 +2507,7 @@ body:has(#agent-board:not([hidden])) > .layout > main {
 }
 @media (pointer: coarse) {
   #agent-board #board-draft-controls { inline-size: var(--control-touch-height); min-block-size: var(--control-touch-height); }
-  #agent-board :is(#board-draft-controls, #reload-board, #refresh-participants)::after {
+  #agent-board :is(#board-draft-controls, .board-refresh)::after {
     inset-inline: 3px;
   }
 }
@@ -2528,22 +2528,21 @@ body:has(#agent-board:not([hidden])) > .layout > main {
 #board-header-actions { gap: 4px; justify-content: flex-end; }
 #board-task-actions { display: contents; }
 #board-header-actions .primary { min-width: 128px; }
-#agent-board :is(#reload-board, #refresh-participants) {
+#agent-board .board-refresh {
   position: relative; flex: none; inline-size: 36px; padding-inline: 0;
-  justify-content: center; color: var(--muted);
+  justify-content: center; justify-self: start; color: var(--muted);
 }
-#agent-board :is(#reload-board, #refresh-participants):hover:not([aria-disabled="true"]) { color: var(--accent); }
-#refresh-participants { justify-self: start; }
+#agent-board .board-refresh:hover:not([aria-disabled="true"]) { color: var(--accent); }
 #refresh-participants[aria-disabled="true"] { opacity: .7; cursor: default; }
 .board-refresh-tooltip { display: none; }
-:is(#reload-board, #refresh-participants):focus-visible { z-index: 1; }
-:is(#reload-board, #refresh-participants):focus-visible > .board-refresh-tooltip {
+.board-refresh:focus-visible { z-index: 1; }
+.board-refresh:focus-visible > .board-refresh-tooltip {
   display: block; position: absolute; z-index: 3;
   inset-block-start: calc(100% + var(--space-1)); inset-inline-start: 0;
   padding: var(--space-1) var(--space-2); white-space: nowrap; pointer-events: none;
   color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
 }
-#refresh-participants:focus-visible > .board-refresh-tooltip {
+#board-destinations .board-refresh:focus-visible > .board-refresh-tooltip {
   inset-block-start: 50%; inset-inline-start: calc(100% + var(--space-1)); transform: translateY(-50%);
 }
 @media (min-width: 631px) {
@@ -2551,7 +2550,7 @@ body:has(#agent-board:not([hidden])) > .layout > main {
   .board-heading-row > #reload-board { margin-inline-end: auto; }
 }
 @media (max-width: 630px), (pointer: coarse) {
-  #agent-board :is(#reload-board, #refresh-participants) { inline-size: 44px; }
+  #agent-board .board-refresh { inline-size: 44px; }
 }
 #participants-status { padding-inline: 9px; }
 #participants-status:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -2590,7 +2589,6 @@ body:has(#agent-board:not([hidden])) > .layout > main {
   margin-block-end: var(--space-3);
 }
 #board-status[data-error]:not(:empty) { color: var(--danger); border-inline-start-color: var(--danger); }
-#refresh-timeline { justify-self: start; inline-size: min(176px, 100%); justify-content: center; }
 :is(#inbox-status, #timeline-status, #participants-status)[data-error] { color: var(--danger); }
 #board-content { display: grid; align-items: start; gap: 24px; }
 #board-destinations { min-width: 0; }

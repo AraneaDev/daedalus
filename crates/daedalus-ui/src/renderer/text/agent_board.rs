@@ -348,7 +348,7 @@ impl TextRenderer {
                     true,
                 );
             }
-            Some(Action::CheckBoard | Action::Request(Request::List))
+            Some(Action::CheckBoard | Action::Request(Request::List) | Action::RefreshActivity)
                 if item.refresh_icon_only(s) =>
             {
                 let size = (14. * s).min(rect.width).min(rect.height);

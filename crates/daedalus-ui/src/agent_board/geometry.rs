@@ -33,7 +33,7 @@ impl Item {
     pub fn refresh_icon_only(&self, scale: f32) -> bool {
         matches!(
             self.action,
-            Some(Action::CheckBoard | Action::Request(Request::List))
+            Some(Action::CheckBoard | Action::Request(Request::List) | Action::RefreshActivity)
         ) && self.rect.width < 60. * scale
     }
 
@@ -994,7 +994,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     });
     let body_span = |line: &[Cell], span: f32| {
         if matches!(line, [(_, _, Some(Action::RefreshActivity))]) {
-            return span.min(176. * scale);
+            return span.min(refresh_span);
         }
         if matches!(line.first(), Some((_, _, Some(Action::Mode(_))))) {
             return span.min(line.len() as f32 * (136. + BOARD_ITEM_GAP) * scale);
