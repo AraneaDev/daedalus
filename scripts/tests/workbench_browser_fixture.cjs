@@ -11384,7 +11384,21 @@ test("Agent Board uses a dedicated centered shell and a responsive desktop inspe
   for (const selector of [".topbar", ".rail", "#pinned-widgets", "#terminals-view"]) {
     assert(await page.locator(selector).isHidden());
   }
-  assert((await heading.boundingBox()).x < (await board.getByRole("button", { name: "Back to terminals" }).boundingBox()).x);
+  const backToTerminals = board.getByRole("button", { name: "Back to terminals", exact: true });
+  const backBox = await backToTerminals.boundingBox();
+  assert((await heading.boundingBox()).x < backBox.x);
+  assert.deepEqual([backBox.width, backBox.height], [140, 29]);
+  assert.deepEqual(await backToTerminals.evaluate((button) => {
+    const icon = getComputedStyle(button, "::before");
+    return [getComputedStyle(button).fontSize, icon.height,
+      icon.maskImage.includes("/workbench-icons/chevron-left.svg")];
+  }), ["12px", "14px", true]);
+  for (const name of ["Propose task", "New goal"]) {
+    const action = board.getByRole("button", { name, exact: true });
+    await action.waitFor();
+    const { width, height } = await action.boundingBox();
+    assert.deepEqual([width, height], [130, 29]);
+  }
   const inspect = board.getByRole("button", { name: proposal.goal, exact: true });
   await inspect.click();
   const details = board.getByRole("region", { name: "Task details", exact: true });
@@ -11434,6 +11448,37 @@ test("Agent Board opens Workspace plans and returns to the task list", async (t)
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   const plans = board.getByRole("button", { name: "Workspace plans", exact: true });
   const filter = board.getByLabel("Participant filter");
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  const goal = board.getByRole("button", { name: "New goal", exact: true });
+  await goal.waitFor();
+  const actions = board.locator("#board-header-actions button:visible");
+  const assertHeaderActions = async (targetHeight) => {
+    const geometry = await actions.evaluateAll((buttons) => buttons.map((button) => {
+      const rect = button.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(button);
+      const face = getComputedStyle(button, "::after");
+      const faceHeight = face.content === "none" ? rect.height :
+        parseFloat(face.height) + parseFloat(face.borderTopWidth) + parseFloat(face.borderBottomWidth);
+      return { top: rect.top, right: rect.right, width: rect.width, height: rect.height, faceHeight,
+        text: range.getClientRects().length };
+    }));
+    assert.equal(geometry.length, 3);
+    assert(geometry.every(({ top, right, height, faceHeight }) => top === geometry[0].top &&
+      right <= 312 && height === targetHeight && faceHeight === 29), JSON.stringify(geometry));
+    assert(geometry.slice(1).every(({ text, width }) =>
+      text === 1 && width >= 120 && width === geometry[1].width));
+  };
+  await assertHeaderActions(29);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  await assertHeaderActions(44);
+  if (capture) {
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: join(capture, "browser-agent-board-header-phone.png") });
+  }
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await cdp.detach();
   await plans.focus();
   await page.keyboard.press("Enter");
   await board.getByText("No goals yet.", { exact: true }).waitFor();
@@ -11442,7 +11487,6 @@ test("Agent Board opens Workspace plans and returns to the task list", async (t)
   assert.equal(await back.evaluate((node) => node === document.activeElement), true);
   assert.equal(await filter.isVisible(), false);
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   if (capture) {
     await page.setViewportSize({ width: 960, height: 600 });
     await page.screenshot({ path: join(capture, "browser-agent-board-plans-empty.png") });
