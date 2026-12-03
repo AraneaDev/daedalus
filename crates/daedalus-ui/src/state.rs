@@ -295,6 +295,8 @@ impl AppState {
 
     pub fn can_create_worktree(&self) -> bool {
         self.connection == ConnectionState::Connected
+            && self.worktree_modal.open
+            && !self.worktree_modal.submitting
             && !self.worktree_modal.branch_input.trim().is_empty()
     }
 

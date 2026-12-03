@@ -140,10 +140,11 @@ fn handle_overlay_click(
             }
         }
         if state.worktree_discovery_supported && state.connection == ConnectionState::Connected {
-            if let Some(index) = list
-                .visible
-                .clone()
-                .find(|index| list.row(*index).contains(x, y))
+            if !worktree.submitting
+                && let Some(index) = list
+                    .visible
+                    .clone()
+                    .find(|index| list.row(*index).contains(x, y))
             {
                 let path = worktree.worktrees[index].path.clone();
                 return Some(OverlayClick::Action(UiAction::WorktreeOpenCheckout(path)));
@@ -361,11 +362,18 @@ mod tests {
                 )
             };
             let mut state = AppState::new();
+            state.worktree_modal.open();
             state.worktree_modal.push_text("topic");
             assert_eq!(click(create, &state), UiAction::Ignore);
             state.connection = ConnectionState::Connected;
             assert_eq!(click(create, &state), UiAction::WorktreeModalConfirm);
+            state.worktree_modal.start_submission();
+            assert_eq!(click(create, &state), UiAction::Ignore);
             assert_eq!(click(cancel, &state), UiAction::WorktreeModalCancel);
+            let session = state.worktree_modal.session();
+            state
+                .worktree_modal
+                .finish_submission(session, Some("Branch already exists.".into()));
             assert_eq!(click(field, &state), UiAction::Ignore);
             state.worktree_modal.branch_input = "  ".into();
             assert_eq!(click(create, &state), UiAction::Ignore);

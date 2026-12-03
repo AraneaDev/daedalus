@@ -4,7 +4,7 @@ use super::{
 };
 use crate::layout::overlays::{
     WorktreeListLayout, worktree_branch_intents, worktree_button_rects, worktree_content_scale,
-    worktree_header, worktree_input_rect,
+    worktree_header, worktree_input_rect, worktree_submission_status,
 };
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::state::{ConnectionState, WorktreeModalState};
@@ -190,11 +190,12 @@ impl TextRenderer {
                 let checkout = &worktree.worktrees[index];
                 let row = list.row(index);
                 let label = WorktreeModalState::checkout_label(checkout);
-                let color = if state.connection == ConnectionState::Connected {
-                    theme.text_primary
-                } else {
-                    theme.text_muted
-                };
+                let color =
+                    if state.connection == ConnectionState::Connected && !worktree.submitting {
+                        theme.text_primary
+                    } else {
+                        theme.text_muted
+                    };
                 self.modal_icon(
                     WorkbenchIcon::ChevronRight,
                     Rect::new(row.x + 4. * s, row.y, 14. * s, row.height),
@@ -218,6 +219,25 @@ impl TextRenderer {
                     bold: false,
                 });
             }
+        }
+
+        if let Some((message, error)) = worktree.submission_status() {
+            let status = worktree_submission_status(modal, dpi);
+            let text = super::truncate_right_with_ellipsis(
+                message,
+                (status.width / (7. * s).max(1.)) as usize,
+            );
+            self.push_modal_line(label_line(
+                &text,
+                status.x,
+                status.y,
+                status.width,
+                if error {
+                    theme.status_err
+                } else {
+                    theme.text_muted
+                },
+            ));
         }
 
         let (cancel, create) = worktree_button_rects(modal, dpi);

@@ -295,6 +295,7 @@ pub enum UiCommand {
         repo_dir: PathBuf,
     },
     CreateWorktreeWorkspace {
+        session: u64,
         repo_dir: PathBuf,
         branch: String,
         intent: Option<daedalus_proto::actions_v2::BranchIntent>,
@@ -541,6 +542,10 @@ pub enum UiEvent {
     WorkspaceCloseFailed(Vec<WorkspaceInfo>),
     WorkspaceCloseFinished(WorkspaceId),
     WorkspaceCreated(WorkspaceInfo),
+    WorktreeSubmission {
+        session: u64,
+        result: Result<WorkspaceInfo, String>,
+    },
     WorkspaceOnlyResult {
         session: u64,
         result: Result<WorkspaceInfo, String>,
@@ -1297,6 +1302,7 @@ async fn handle_command(
             unreachable!("worktree discovery uses a separate session lane")
         }
         UiCommand::CreateWorktreeWorkspace {
+            session,
             repo_dir,
             branch,
             intent,
@@ -1305,11 +1311,11 @@ async fn handle_command(
             create_worktree_and_populate_workspace(
                 conn,
                 sink,
+                session,
                 repo_dir,
                 branch,
                 intent,
                 default_agent,
-                (DEFAULT_PANE_COLS, DEFAULT_PANE_ROWS),
             )
             .await?;
         }

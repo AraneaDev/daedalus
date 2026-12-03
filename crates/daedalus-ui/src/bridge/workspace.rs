@@ -1,10 +1,10 @@
 use super::rpc::{RpcConnection, RpcError};
 use super::typed_actions;
-use super::{PaneSelection, UiEvent, UiEventSink};
+use super::{DEFAULT_PANE_COLS, DEFAULT_PANE_ROWS, PaneSelection, UiEvent, UiEventSink};
 use crate::state::AgentPreset;
 use daedalus_proto::actions::{
     ActionRequest, ActionResult, ClientActionSource, DefaultAgent, PaneProvisionOptions,
-    ProvisionState, VERSION,
+    PaneProvisionOutcome, ProvisionState, VERSION,
 };
 use daedalus_proto::actions_v2::{
     ActionRequest as ActionV2, ActionValue, BranchIntent, ProvisionedWorkspace,
@@ -221,7 +221,8 @@ pub(super) async fn create_and_populate_workspace(
         }
     };
 
-    populate_workspace_panes(conn, sink, ws, requested_agent, cols, rows).await
+    sink.emit(UiEvent::WorkspaceCreated(ws.clone()));
+    publish_legacy_workspace_panes(conn, sink, ws, requested_agent, cols, rows).await
 }
 
 fn provision_options(agent: AgentPreset, cols: u16, rows: u16) -> PaneProvisionOptions {
@@ -254,7 +255,7 @@ async fn publish_provisioned(
     conn: &RpcConnection,
     sink: &Arc<dyn UiEventSink>,
     workspace: WorkspaceInfo,
-    outcomes: Vec<daedalus_proto::actions::PaneProvisionOutcome>,
+    outcomes: Vec<PaneProvisionOutcome>,
 ) -> Result<(), RpcError> {
     let workspace_id = workspace.id;
     let mut complete = true;
@@ -301,15 +302,54 @@ async fn publish_provisioned(
 pub(super) async fn create_worktree_and_populate_workspace(
     conn: &RpcConnection,
     sink: &Arc<dyn UiEventSink>,
+    session: u64,
     repo_dir: PathBuf,
     branch: String,
     intent: Option<BranchIntent>,
     requested_agent: AgentPreset,
-    (cols, rows): (u16, u16),
 ) -> Result<(), RpcError> {
+    let (cols, rows) = (DEFAULT_PANE_COLS, DEFAULT_PANE_ROWS);
+    let options = provision_options(requested_agent, cols, rows);
+    let (workspace, outcomes) =
+        match create_worktree_workspace(conn, repo_dir, branch, intent, options).await {
+            Ok(result) => result,
+            Err(RpcError::Proto(error)) => {
+                let message = error.to_string();
+                let message = message
+                    .strip_prefix("invalid request: git worktree add failed (")
+                    .and_then(|detail| detail.split_once("): "))
+                    .and_then(|(_, stderr)| {
+                        stderr.lines().find_map(|line| line.strip_prefix("fatal: "))
+                    })
+                    .unwrap_or(&message);
+                sink.emit(UiEvent::WorktreeSubmission {
+                    session,
+                    result: Err(message.to_owned()),
+                });
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+    sink.emit(UiEvent::WorktreeSubmission {
+        session,
+        result: Ok(workspace.clone()),
+    });
+    if let Some(outcomes) = outcomes {
+        publish_provisioned(conn, sink, workspace, outcomes).await
+    } else {
+        publish_legacy_workspace_panes(conn, sink, workspace, requested_agent, cols, rows).await
+    }
+}
+
+async fn create_worktree_workspace(
+    conn: &RpcConnection,
+    repo_dir: PathBuf,
+    branch: String,
+    intent: Option<BranchIntent>,
+    options: PaneProvisionOptions,
+) -> Result<(WorkspaceInfo, Option<Vec<PaneProvisionOutcome>>), RpcError> {
     let (intent, retry_existing) = (intent.unwrap_or(BranchIntent::Create), intent.is_none());
     if conn.supports("worktree.create") {
-        let options = provision_options(requested_agent, cols, rows);
         let result = provision_result(
             conn,
             ActionV2::CreateWorktree {
@@ -336,8 +376,7 @@ pub(super) async fn create_worktree_and_populate_workspace(
             result => result?,
         };
         let workspace = load_workspace(conn, provisioned.workspace_id).await?;
-        sink.emit(UiEvent::WorkspaceCreated(workspace.clone()));
-        return publish_provisioned(conn, sink, workspace, provisioned.outcomes).await;
+        return Ok((workspace, Some(provisioned.outcomes)));
     }
     let first_attempt = conn
         .call(ClientMessage::CreateWorktreeWorkspace {
@@ -361,15 +400,10 @@ pub(super) async fn create_worktree_and_populate_workspace(
         other => other?,
     };
 
-    let ws = match response {
-        ResponsePayload::WorkspaceCreated(ws) => ws,
-        other => {
-            warn!(response = ?other, "unexpected response to CreateWorktreeWorkspace");
-            return Ok(());
-        }
-    };
-
-    populate_workspace_panes(conn, sink, ws, requested_agent, cols, rows).await
+    match response {
+        ResponsePayload::WorkspaceCreated(workspace) => Ok((workspace, None)),
+        _ => Err(typed_actions::unexpected("worktree creation")),
+    }
 }
 
 fn branch_already_exists(error: &RpcError) -> bool {
@@ -377,7 +411,7 @@ fn branch_already_exists(error: &RpcError) -> bool {
         if message.contains("git worktree add failed") && message.contains("already exists"))
 }
 
-async fn populate_workspace_panes(
+async fn publish_legacy_workspace_panes(
     conn: &RpcConnection,
     sink: &Arc<dyn UiEventSink>,
     ws: WorkspaceInfo,
@@ -386,7 +420,6 @@ async fn populate_workspace_panes(
     rows: u16,
 ) -> Result<(), RpcError> {
     let workspace_id = ws.id;
-    sink.emit(UiEvent::WorkspaceCreated(ws.clone()));
     let result = spawn_workspace_panes(conn, sink, &ws, requested_agent, cols, rows).await;
     sink.emit(UiEvent::WorkspacePanesEnsured {
         workspace_id,

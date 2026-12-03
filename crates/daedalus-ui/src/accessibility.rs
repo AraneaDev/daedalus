@@ -156,7 +156,8 @@ pub(super) fn action(
         && state.connection == ConnectionState::Connected
     {
         let modal = &state.worktree_modal;
-        if let Some(path) = controls.worktree_open_path(modal.session(), request.target_node)
+        if !modal.submitting
+            && let Some(path) = controls.worktree_open_path(modal.session(), request.target_node)
             && modal.worktrees.iter().any(|tree| tree.path == path)
         {
             return Some(UiAction::WorktreeOpenCheckout(path.to_owned()));
@@ -1339,6 +1340,30 @@ mod tests {
         );
         state.connection = ConnectionState::Reconnecting;
         assert_eq!(action(&state, &click(create)), None);
+        state.worktree_modal.start_submission();
+        let pending = tree(&state);
+        let status = &pending
+            .nodes
+            .iter()
+            .find(|n| n.0 == NodeId(branch.0 + 3))
+            .unwrap()
+            .1;
+        assert_eq!(status.label(), Some("Creating worktree…"));
+        assert_eq!(status.live(), Some(Live::Polite));
+        assert_eq!(action(&state, &click(create)), None);
+        state.worktree_modal.finish_submission(
+            state.worktree_modal.session(),
+            Some("Branch already exists.".into()),
+        );
+        let failed = tree(&state);
+        let alert = &failed
+            .nodes
+            .iter()
+            .find(|n| n.0 == NodeId(branch.0 + 3))
+            .unwrap()
+            .1;
+        assert_eq!(alert.label(), Some("Branch already exists."));
+        assert_eq!(alert.live(), Some(Live::Assertive));
         state.worktree_modal.close();
         assert_eq!(action(&state, &click(cancel)), None);
         state.worktree_modal.open();

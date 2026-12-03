@@ -103,7 +103,7 @@ pub(super) fn append_fields(
             if index == worktree.worktree_index {
                 item.set_keyboard_shortcut("Shift+Enter");
             }
-            if connected {
+            if connected && !worktree.submitting {
                 item.add_action(Action::Click);
             } else {
                 item.set_disabled();
@@ -111,6 +111,13 @@ pub(super) fn append_fields(
             node.push_child(id);
             nodes.push((id, item));
         }
+    }
+    if let Some((message, error)) = worktree.submission_status() {
+        let id = NodeId(branch.0 + 3);
+        let mut status = named(if error { Role::Alert } else { Role::Status }, message);
+        status.set_live(if error { Live::Assertive } else { Live::Polite });
+        node.push_child(id);
+        nodes.push((id, status));
     }
     let (cancel_rect, create_rect) = worktree_button_rects(modal, scale);
     for (button_id, name, enabled, rect) in [

@@ -1243,7 +1243,8 @@ fn palette_presets_worktrees_and_confirmation_send_the_selected_workspace_ids() 
         matches!(w.command(), UiCommand::CreateWorktreeWorkspace {repo_dir, branch, .. }
             if repo_dir == std::path::Path::new("/project") && branch == "topic")
     );
-    assert!(!w.app.state.worktree_modal.open);
+    assert!(w.app.state.worktree_modal.submitting);
+    w.app.handle_ui_action(UiAction::WorktreeModalCancel);
     w.app.handle_ui_action(UiAction::OpenCloseWorkspaceModal);
     w.app.handle_ui_action(UiAction::CloseModalToggleCompose);
     w.app.handle_ui_action(UiAction::CloseModalConfirm);
@@ -3254,6 +3255,55 @@ fn worktree_checkouts_scroll_and_open_the_clicked_path() {
 }
 
 #[test]
+fn worktree_submission_waits_for_the_daemon_and_preserves_the_branch() {
+    let mut w = Workbench::new();
+    let modal = &mut w.app.state.worktree_modal;
+    modal.open();
+    let session = modal.session();
+    modal.repository = Some("/project".into());
+    modal.branch_input = "feature/health".into();
+    w.app.handle_ui_action(UiAction::WorktreeModalConfirm);
+    assert!(
+        matches!(w.command(), UiCommand::CreateWorktreeWorkspace { session: queued, branch, .. }
+        if queued == session && branch == "feature/health")
+    );
+    assert!(w.app.state.worktree_modal.open);
+    assert!(!w.app.state.can_create_worktree());
+    assert_eq!(
+        w.app.state.worktree_modal.submission_status(),
+        Some(("Creating worktree…", false))
+    );
+    w.app.handle_ui_action(UiAction::WorktreeModalConfirm);
+    assert!(w.commands.try_recv().is_err());
+    w.app.handle_daemon_event(UiEvent::WorktreeSubmission {
+        session,
+        result: Err("Branch already exists.".into()),
+    });
+    assert!(w.app.state.worktree_modal.open);
+    assert_eq!(w.app.state.worktree_modal.branch_input, "feature/health");
+    assert_eq!(
+        w.app.state.worktree_modal.submission_status(),
+        Some(("Branch already exists.", true))
+    );
+    w.app.handle_ui_action(UiAction::WorktreeSelectBranch(
+        daedalus_proto::actions_v2::BranchIntent::Existing,
+    ));
+    w.app.handle_ui_action(UiAction::WorktreeModalConfirm);
+    assert!(
+        matches!(w.command(), UiCommand::CreateWorktreeWorkspace { session: queued, branch, intent, .. }
+        if queued == session && branch == "feature/health" && intent == Some(daedalus_proto::actions_v2::BranchIntent::Existing))
+    );
+    let created = workspace("Health checkout");
+    let id = created.id;
+    w.app.handle_daemon_event(UiEvent::WorktreeSubmission {
+        session,
+        result: Ok(created),
+    });
+    assert!(!w.app.state.worktree_modal.open);
+    assert_eq!(w.app.state.active_workspace_id, Some(id));
+}
+
+#[test]
 fn worktree_fallback_uses_folder_suggestion() {
     let mut w = Workbench::new();
     w.app.handle_daemon_event(UiEvent::DaemonCapabilities {
@@ -3276,6 +3326,7 @@ fn worktree_fallback_uses_folder_suggestion() {
                 && branch == "topic"
                 && intent.is_none()
     ));
+    w.app.handle_ui_action(UiAction::WorktreeModalCancel);
     w.app.handle_ui_action(UiAction::ToggleWorktreeModal);
     w.app
         .handle_ui_action(UiAction::WorktreeModalSetText("main".into()));

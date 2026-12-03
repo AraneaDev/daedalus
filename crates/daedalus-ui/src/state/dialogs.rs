@@ -365,6 +365,8 @@ pub struct WorktreeModalState {
     pub intent_focused: bool,
     pub repository: Option<std::path::PathBuf>,
     show_missing_branch: bool,
+    pub submitting: bool,
+    submission_error: Option<String>,
     pub worktrees: Vec<daedalus_proto::GitWorktreeInfo>,
     pub discovery_pending: bool,
     pub discovery_error: Option<String>,
@@ -400,6 +402,8 @@ impl WorktreeModalState {
         self.worktrees.clear();
         self.discovery_pending = false;
         self.discovery_error = None;
+        self.submitting = false;
+        self.submission_error = None;
         self.reset_checkouts();
     }
 
@@ -419,6 +423,33 @@ impl WorktreeModalState {
             "Retry loading checkouts"
         } else {
             "No worktrees found."
+        }
+    }
+
+    pub fn start_submission(&mut self) {
+        self.submitting = true;
+        self.submission_error = None;
+    }
+
+    pub fn finish_submission(&mut self, session: u64, error: Option<String>) -> bool {
+        if !self.open || self.session != session || !self.submitting {
+            return false;
+        }
+        self.submitting = false;
+        if error.is_none() {
+            self.close();
+        }
+        self.submission_error = error;
+        true
+    }
+
+    pub fn submission_status(&self) -> Option<(&str, bool)> {
+        if self.submitting {
+            Some(("Creating worktree…", false))
+        } else {
+            self.submission_error
+                .as_deref()
+                .map(|message| (message, true))
         }
     }
 
@@ -469,6 +500,8 @@ impl WorktreeModalState {
         self.show_missing_branch = false;
         self.repository = None;
         self.discovery_pending = false;
+        self.submitting = false;
+        self.submission_error = None;
     }
 
     pub fn toggle(&mut self) {

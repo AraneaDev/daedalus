@@ -78,7 +78,7 @@ impl DaedalusApp {
 
     fn open_existing_worktree(&mut self, path: Option<std::path::PathBuf>) {
         let modal = &self.state.worktree_modal;
-        if self.state.connection != ConnectionState::Connected || !modal.open {
+        if self.state.connection != ConnectionState::Connected || !modal.open || modal.submitting {
             return;
         }
         let worktree = match path {
@@ -163,7 +163,8 @@ impl DaedalusApp {
     }
 
     pub(super) fn submit_worktree_modal(&mut self) {
-        if self.state.connection != ConnectionState::Connected {
+        let modal = &self.state.worktree_modal;
+        if self.state.connection != ConnectionState::Connected || !modal.open || modal.submitting {
             return;
         }
         let Some(repo_dir) = self.state.worktree_modal.repository.clone() else {
@@ -175,12 +176,13 @@ impl DaedalusApp {
             return;
         };
         if self.send_command(UiCommand::CreateWorktreeWorkspace {
+            session: self.state.worktree_modal.session(),
             repo_dir,
             branch,
             intent: self.state.worktree_modal.intent,
             default_agent: self.config.default_agent,
         }) {
-            self.state.worktree_modal.close();
+            self.state.worktree_modal.start_submission();
         }
         self.request_redraw();
     }

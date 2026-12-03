@@ -9,6 +9,17 @@ mod snapshot_recovery;
 pub(crate) use snapshot_recovery::LiveSnapshotRetry;
 
 impl DaedalusApp {
+    fn register_created_workspace(&mut self, workspace: WorkspaceInfo, select: bool) {
+        let id = workspace.id;
+        self.project_setups.absorb(std::slice::from_ref(&workspace));
+        self.state.upsert_workspace(workspace);
+        if select {
+            self.state.select_workspace(id);
+            self.state.close_search();
+            self.schedule_resize_flush();
+        }
+    }
+
     fn on_daemon_connected(&mut self) {
         let previous = self.state.connection;
         if previous == ConnectionState::Reconnecting {
@@ -124,6 +135,11 @@ impl DaedalusApp {
         form.finish_submission(
             form.session(),
             Some("Connection lost. Check the workspace list before retrying.".into()),
+        );
+        let worktree = &mut self.state.worktree_modal;
+        worktree.finish_submission(
+            worktree.session(),
+            Some("The daemon did not confirm the worktree. Check existing checkouts before retrying.".into()),
         );
         self.state.close_modal.submitting = false;
         self.resize_requests.clear();
@@ -407,18 +423,18 @@ impl DaedalusApp {
                 workspace_id,
                 error,
             } => self.setup_applied(workspace_id, error),
+            UiEvent::WorktreeSubmission { session, result } => {
+                let error = result.as_ref().err().cloned();
+                let current = self.state.worktree_modal.finish_submission(session, error);
+                if let Ok(workspace) = result {
+                    self.register_created_workspace(workspace, current);
+                }
+            }
             UiEvent::WorkspaceOnlyResult { session, result } => {
                 let error = result.as_ref().err().cloned();
                 let current = self.state.workspace_form.finish_submission(session, error);
                 if let Ok(workspace) = result {
-                    let id = workspace.id;
-                    self.project_setups.absorb(std::slice::from_ref(&workspace));
-                    self.state.upsert_workspace(workspace);
-                    if current {
-                        self.state.select_workspace(id);
-                        self.state.close_search();
-                        self.schedule_resize_flush();
-                    }
+                    self.register_created_workspace(workspace, current);
                 }
             }
             UiEvent::ManualWorkspaceCreated { session, workspace } => {
@@ -427,14 +443,7 @@ impl DaedalusApp {
             UiEvent::ManualWorkspaceFailed { session, message } => {
                 self.setup_creation_failed(session, message)
             }
-            UiEvent::WorkspaceCreated(ws) => {
-                let ws_id = ws.id;
-                self.project_setups.absorb(std::slice::from_ref(&ws));
-                self.state.upsert_workspace(ws);
-                self.state.select_workspace(ws_id);
-                self.state.close_search();
-                self.schedule_resize_flush();
-            }
+            UiEvent::WorkspaceCreated(ws) => self.register_created_workspace(ws, true),
             UiEvent::WorkspacePanesEnsured {
                 workspace_id,
                 complete,
