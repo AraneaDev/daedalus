@@ -75,7 +75,10 @@ Screen readers can select or close individual terminal tabs, edit workspace assi
 read connection status, dialog feedback and search context.
 In **New Git Worktree**, type the branch name and activate **Create**
 or **Cancel** with the pointer, keyboard, or an assistive tool. Create becomes available when a
-branch name is present and the daemon is connected.
+branch name is present and the daemon is connected. The checkout list scrolls inside the dialog
+while Create and Cancel remain visible.
+
+![New Git Worktree on a phone with the branch controls, checkouts, and actions in view](../screenshots/browser-worktree.png)
 
 ## Activity and failed runs
 
@@ -91,6 +94,8 @@ if the daemon restarted or older events expired.
 Open **Activity** in the workspace rail to browse recorded events with the newest first. Use
 **Check for new activity** to refresh the list. Select an output event to reopen its recorded
 terminal row while it is still available. Other pane events open the terminal that produced them.
+
+![Desktop Workspace Activity showing recorded terminal rows and the refresh action](../screenshots/desktop-workspace-activity.png)
 
 A worktree card shows **Failed →** when one of its runner terminals has failed. Select it to
 select that Runner and open its captured failure details, even from another worktree.

@@ -43,7 +43,9 @@ gh run download RUN_ID -n workbench-screenshots -D dist/screenshots
 
 Review the captures and copy the images used by the guides into `docs/screenshots`. The README
 uses `desktop/workbench-2560.png` as `desktop-workbench.png`. The browser guide uses
-`browser/browser-terminal-find.png` as `browser-workbench.png`.
+`browser/browser-terminal-find.png` as `browser-workbench.png`. The workspaces guide uses
+`desktop/desktop-workspace-activity.png` and `browser/browser-worktree-fit-340.png`.
+Copy the latter as `browser-worktree.png`.
 
 Run `scripts/screenshots.sh --showcase` on Linux to capture the desktop demo. The capture directory
 defaults to `dist/screenshots`.

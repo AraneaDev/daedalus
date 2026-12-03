@@ -114,6 +114,7 @@ jobs:
         run: |
           for screenshot in \
             desktop/desktop-setup-review{,-scrolled}.png browser/browser-setup-review{,-scrolled}.png \
+            desktop/desktop-workspace-activity.png browser/browser-worktree-fit-340.png \
             {desktop/desktop,browser/browser}-agent-board-{policy-draft,result-details}.png \
             browser/{browser-widget-templates-compact,browser-widget-short-editor,browser-template-short-editor}.png \
             browser/{browser-terminal-find,browser-board-keyboard-inbox,browser-board-keyboard-activity,browser-board-activity-labels,browser-inbox-message-wrap}.png \

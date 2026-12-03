@@ -545,6 +545,13 @@ settings_control "Recent actions" activate
 capture workspace-sidebar 880x780+0+0
 settings_control "Recent actions" activate
 settings_control "Workspace details" activate
+xdotool windowsize --sync "$window" 1200 650
+xdotool key ctrl+k
+xdotool type "Workspace activity"
+xdotool key Return
+settings_control "Check for new activity"
+capture desktop-workspace-activity 1200x650+0+0
+xdotool key Escape
 xdotool key ctrl+shift+g
 xdotool windowsize "$window" 1560 820
 sleep .6
