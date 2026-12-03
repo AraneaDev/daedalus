@@ -1010,12 +1010,15 @@ pub(crate) const BOARD_EXPLANATION_FONT_SIZE: f32 = 12.;
 pub(crate) const BOARD_EXPLANATION_LINE_HEIGHT: f32 = 16.;
 pub(crate) const INBOX_META_SIZE: f32 = 12.;
 pub(crate) const INBOX_META_LINE_HEIGHT: f32 = 16.;
+pub(crate) const INBOX_MESSAGE_SIZE: f32 = 13.;
+pub(crate) const INBOX_MESSAGE_LINE_HEIGHT: f32 = 18.;
 const BOARD_ITEM_GAP: f32 = 4.;
 
 struct BoardLabelLayout {
     fonts: FontSystem,
     geometry: Option<(f32, f32)>,
     labels: HashMap<String, InboxLabel>,
+    messages: HashMap<String, InboxLabel>,
     context: Option<WrappedLabel>,
     context_policy: Option<WrappedLabel>,
     section_status: Option<WrappedLabel>,
@@ -1041,6 +1044,7 @@ thread_local! {
         fonts: FontSystem::new(),
         geometry: None,
         labels: HashMap::new(),
+        messages: HashMap::new(),
         context: None,
         context_policy: None,
         section_status: None,
@@ -1123,14 +1127,26 @@ fn measure_board_label(text: &str, width: f32, scale: f32, appearance: Appearanc
     })
 }
 
-fn board_label_lines(fonts: &mut FontSystem, text: &str, width: f32, scale: f32) -> Vec<String> {
+fn board_label_lines(
+    fonts: &mut FontSystem,
+    text: &str,
+    width: f32,
+    scale: f32,
+    appearance: Appearance,
+) -> Vec<String> {
     use glyphon::cosmic_text::{LineIter, Wrap};
 
-    let mut buffer = Buffer::new(
-        fonts,
-        Metrics::new(INBOX_META_SIZE * scale, INBOX_META_LINE_HEIGHT * scale),
-    );
-    let attrs = Attrs::new().family(Family::SansSerif);
+    let (size, line, family) = if appearance == Appearance::MessageBody {
+        (
+            INBOX_MESSAGE_SIZE,
+            INBOX_MESSAGE_LINE_HEIGHT,
+            Family::Monospace,
+        )
+    } else {
+        (INBOX_META_SIZE, INBOX_META_LINE_HEIGHT, Family::SansSerif)
+    };
+    let mut buffer = Buffer::new(fonts, Metrics::new(size * scale, line * scale));
+    let attrs = Attrs::new().family(family);
     buffer.set_wrap(Wrap::None);
     let mut fits = |candidate: &str| {
         buffer.set_text(candidate, &attrs, Shaping::Advanced, None);
@@ -1197,23 +1213,30 @@ impl BoardLabelLayout {
         if self.geometry != geometry {
             self.geometry = geometry;
             self.labels.clear();
+            self.messages.clear();
         }
     }
 
     fn append(
         &mut self,
         rows: &mut Rows,
-        text: String,
+        text: &str,
         width: f32,
         scale: f32,
         appearance: Appearance,
     ) {
-        let cached = match self.labels.entry(text) {
-            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                let lines = board_label_lines(&mut self.fonts, entry.key(), width, scale);
-                entry.insert(InboxLabel { lines, seen: false })
-            }
+        let labels = if appearance == Appearance::MessageBody {
+            &mut self.messages
+        } else {
+            &mut self.labels
+        };
+        let cached = if let Some(cached) = labels.get_mut(text) {
+            cached
+        } else {
+            let lines = board_label_lines(&mut self.fonts, text, width, scale, appearance);
+            labels
+                .entry(text.into())
+                .or_insert(InboxLabel { lines, seen: false })
         };
         cached.seen = true;
         rows.extend(
@@ -1225,8 +1248,9 @@ impl BoardLabelLayout {
     }
 
     fn retain_visible_labels(&mut self) {
-        self.labels
-            .retain(|_, cached| std::mem::take(&mut cached.seen));
+        for labels in [&mut self.labels, &mut self.messages] {
+            labels.retain(|_, cached| std::mem::take(&mut cached.seen));
+        }
     }
 }
 
@@ -1240,7 +1264,7 @@ fn append_brief_lines(
     BOARD_LABEL_LAYOUT.with_borrow_mut(|layout| {
         layout.prepare(width, scale);
         for field in fields {
-            layout.append(rows, field, width, scale, Appearance::BriefLine);
+            layout.append(rows, &field, width, scale, Appearance::BriefLine);
         }
         layout.retain_visible_labels();
     });
@@ -1255,13 +1279,13 @@ fn inbox_label_wrap_keeps_all_source_characters() {
         "Queued · Review the build\r\n\n  Verify\tthe logs\r{} שלום 🌏",
         "W".repeat(96)
     );
-    let lines = board_label_lines(&mut fonts, &text, width, 1.);
+    let lines = board_label_lines(&mut fonts, &text, width, 1., Appearance::InboxMeta);
     assert!(lines.iter().any(String::is_empty));
     assert!(lines.iter().any(|line| line.starts_with("  Verify")));
     assert_eq!(lines.concat(), text.replace(['\r', '\n'], ""));
     for line in &lines {
         assert_eq!(
-            board_label_lines(&mut fonts, line, width, 1.),
+            board_label_lines(&mut fonts, line, width, 1., Appearance::InboxMeta),
             std::slice::from_ref(line)
         );
     }
@@ -1334,7 +1358,6 @@ fn inbox_rows(panel: &AgentBoard, board: &Board, width: usize, span: f32, scale:
             let label_width = (span - (BOARD_ITEM_GAP + 2. * BOARD_TEXT_INSET) * scale).max(1.);
             BOARD_LABEL_LAYOUT.with_borrow_mut(|layout| {
                 layout.prepare(label_width, scale);
-                let message_columns = (width * 7 / 9).max(1);
                 for task in &inbox.tasks {
                     let status = if task.claimed {
                         "In progress"
@@ -1343,7 +1366,7 @@ fn inbox_rows(panel: &AgentBoard, board: &Board, width: usize, span: f32, scale:
                     };
                     layout.append(
                         &mut rows,
-                        format!("{status} · {}", task.goal),
+                        &format!("{status} · {}", task.goal),
                         label_width,
                         scale,
                         Appearance::InboxMeta,
@@ -1353,17 +1376,12 @@ fn inbox_rows(panel: &AgentBoard, board: &Board, width: usize, span: f32, scale:
                     if let EventKind::Message { from, to, text } = &event.kind {
                         layout.append(
                             &mut rows,
-                            format!("{from} → {to}"),
+                            &format!("{from} → {to}"),
                             label_width,
                             scale,
                             Appearance::InboxMeta,
                         );
-                        append_wrapped_as(
-                            &mut rows,
-                            text,
-                            message_columns,
-                            Appearance::MessageBody,
-                        );
+                        layout.append(&mut rows, text, label_width, scale, Appearance::MessageBody);
                     } else {
                         event_rows(&mut rows, std::iter::once(event.clone()), width, false);
                     }
@@ -1379,6 +1397,49 @@ fn inbox_rows(panel: &AgentBoard, board: &Board, width: usize, span: f32, scale:
         }
     }
     rows
+}
+
+#[cfg(test)]
+#[test]
+fn inbox_messages_wrap_at_word_boundaries_and_keep_authored_lines() {
+    let board = Board {
+        participants: vec![Participant {
+            name: "worker".into(),
+            pane: PaneId::new(),
+            online: true,
+        }],
+        ..Board::default()
+    };
+    let mut panel = AgentBoard {
+        inbox_member: Some("worker".into()),
+        ..AgentBoard::default()
+    };
+    panel.inboxes.insert(
+        "worker".into(),
+        Inbox {
+            events: vec![Event {
+                sequence: 1,
+                kind: EventKind::Message {
+                    from: "lead".into(),
+                    to: "worker".into(),
+                    text: "Verify this longer message.\r\n\nLast line\n".into(),
+                },
+            }],
+            ..Inbox::default()
+        },
+    );
+    let rows = inbox_rows(&panel, &board, 16, 150., 1.);
+    let body: Vec<_> = rows
+        .iter()
+        .flatten()
+        .filter_map(|(text, appearance, _)| {
+            (*appearance == Appearance::MessageBody).then_some(text.as_str())
+        })
+        .collect();
+    assert_eq!(
+        body,
+        ["Verify this ", "longer message.", "", "Last line", ""]
+    );
 }
 
 fn activity_rows(panel: &AgentBoard, board: &Board, width: usize) -> Rows {

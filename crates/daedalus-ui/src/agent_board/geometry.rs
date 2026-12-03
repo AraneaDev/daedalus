@@ -1,11 +1,12 @@
 use super::{
     Action, AgentBoard, Appearance, BOARD_CONTEXT_LINE_HEIGHT, BOARD_CONTEXT_POLICY_LINE_HEIGHT,
     BOARD_EXPLANATION_LINE_HEIGHT, BOARD_ITEM_GAP, BOARD_TEXT_INSET, COMPACT_CONTEXT_WIDTH,
-    COMPACT_TAB_STRIP_WIDTH, Cell, EditorKind, PARTICIPANT_ACTION_SPAN, PlanAction, PlanView, Rows,
-    Tab, activity_rows, attention, button, control, details_header, details_rows, editor_rows,
-    eligible_panes, feedback, inbox_rows, label, measure_board_label, navigation_row, online,
-    participant_heading, participant_refresh_rows, participants_rows, plans, policy_label,
-    submit_label, task, task_rows, wrapped_label_lines,
+    COMPACT_TAB_STRIP_WIDTH, Cell, EditorKind, INBOX_MESSAGE_LINE_HEIGHT, INBOX_META_LINE_HEIGHT,
+    PARTICIPANT_ACTION_SPAN, PlanAction, PlanView, Rows, Tab, activity_rows, attention, button,
+    control, details_header, details_rows, editor_rows, eligible_panes, feedback, inbox_rows,
+    label, measure_board_label, navigation_row, online, participant_heading,
+    participant_refresh_rows, participants_rows, plans, policy_label, submit_label, task,
+    task_rows, wrapped_label_lines,
 };
 use crate::{layout::Rect, state::AppState};
 use daedalus_proto::agent_bus::Request;
@@ -186,8 +187,8 @@ fn board_body_row_height(line: &[Cell], standard: f32, scale: f32, width: f32) -
             let lines = wrapped_label_lines(text, available, scale, *appearance);
             standard.max((lines as f32 * BOARD_CONTEXT_LINE_HEIGHT + 8.) * scale)
         }
-        [(_, Appearance::MessageBody, None)] => standard.min(18. * scale),
-        [(_, Appearance::InboxMeta, None)] => standard.min(24. * scale),
+        [(_, Appearance::MessageBody, None)] => standard.min(INBOX_MESSAGE_LINE_HEIGHT * scale),
+        [(_, Appearance::InboxMeta, None)] => standard.min((INBOX_META_LINE_HEIGHT + 8.) * scale),
         [(_, Appearance::BriefLine, None)] => standard.min(21. * scale),
         [
             (

@@ -12147,6 +12147,16 @@ test("Agent Board Inbox shows retry feedback beside the cached thread", async (t
   const refresh = inbox.getByRole("button", { name: "Refresh inbox", exact: true });
   const message = inbox.getByText("The build is ready.", { exact: true });
   await message.waitFor();
+  assert.deepEqual(await message.evaluate((body) => {
+    const row = body.closest("li");
+    const author = row.querySelector(".inbox-message-author");
+    const metrics = author.getBoundingClientRect();
+    const text = body.getBoundingClientRect();
+    const bounds = row.getBoundingClientRect();
+    const margin = parseFloat(getComputedStyle(row).marginBlockEnd);
+    return { top: metrics.top - bounds.top, gap: text.top - metrics.bottom,
+      inset: text.left - bounds.left, pitch: bounds.height + margin };
+  }), { top: 4, gap: 4, inset: 9, pitch: 42 });
   let release;
   const held = new Promise((resolve) => { release = resolve; });
   t.after(() => release());
@@ -12180,6 +12190,24 @@ test("Agent Board Inbox shows retry feedback beside the cached thread", async (t
   assert.equal(await status.getAttribute("data-error"), null);
   assert(await message.isVisible());
   assert(await refresh.evaluate((node) => node === document.activeElement));
+
+  const formatted = "Review the build output before handing the verification back to the lead.\n\n" +
+    "  Run the smoke checks and share the output.\n" + "W".repeat(72);
+  state.board.recent.push({ sequence: 3, kind: "message", from: "lead", to: "builder", text: formatted });
+  await refresh.press("Enter");
+  await status.getByText("3 messages", { exact: true }).waitFor();
+  const wrapped = inbox.locator(".inbox-message-body").first();
+  assert.equal(await wrapped.textContent(), formatted);
+  assert(await wrapped.evaluate((body) => {
+    const { whiteSpace, lineHeight } = getComputedStyle(body);
+    return whiteSpace === "pre-wrap" &&
+      body.clientHeight > 4 * parseFloat(lineHeight) && body.scrollWidth <= body.clientWidth;
+  }));
+  if (capture) {
+    await page.setViewportSize({ width: 376, height: 700 });
+    await wrapped.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: join(capture, "browser-inbox-message-wrap.png") });
+  }
 });
 
 test("Agent Board Inbox follows roster changes at phone width", async (t) => {

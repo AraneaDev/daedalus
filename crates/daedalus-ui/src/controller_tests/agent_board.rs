@@ -849,13 +849,22 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
             .iter()
             .any(|item| item.label == "In progress · Review the build")
     );
+    let mut fonts = glyphon::FontSystem::new();
+    let mut line = glyphon::Buffer::new(&mut fonts, glyphon::Metrics::new(13., 18.));
+    let attrs = glyphon::Attrs::new().family(glyphon::Family::Monospace);
     let wide_rows: Vec<_> = compact
         .items
         .iter()
-        .filter_map(|item| item.label.starts_with('W').then_some(item.label.as_str()))
+        .filter(|item| item.label.starts_with('W'))
+        .map(|item| {
+            line.set_text(&item.label, &attrs, glyphon::Shaping::Advanced, None);
+            line.shape_until_scroll(&mut fonts, false);
+            let run = line.layout_runs().next().unwrap();
+            assert!(run.line_w <= item.rect.width - 18.);
+            item.label.as_str()
+        })
         .collect();
     assert!(wide_rows.len() > 1);
-    assert!(wide_rows.iter().all(|row| row.len() <= 32));
     assert_eq!(wide_rows.concat(), "W".repeat(66));
     let short = |w: &Workbench| {
         daedalus_ui::agent_board::layout(
@@ -878,7 +887,11 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
     let (end_track, end_thumb) = end.list_scroll.as_ref().unwrap().scrollbar.unwrap();
     assert_eq!(track, end_track);
     assert!(end_thumb.y > thumb.y);
-    assert!(end.items.iter().any(|item| item.label == "WWWW"));
+    let last_line = end.items.iter().rfind(|item| item.label.starts_with('W'));
+    assert_eq!(
+        last_line.map(|item| item.label.as_str()),
+        wide_rows.last().copied()
+    );
     w.app.state.agent_board.focused = Some(Action::RefreshInbox("builder".into()));
     assert!(
         short(&w)
