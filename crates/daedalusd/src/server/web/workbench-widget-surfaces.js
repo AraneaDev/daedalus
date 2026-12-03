@@ -18,10 +18,11 @@ function createWidgetSurfaces({
   let pinnedOutputOrigin;
   let settingsOutputOwner;
   const progressMessage = "Running widget action…";
-  const compact = matchMedia("(min-width: 781px) and (not (pointer: coarse))");
+  const touchControls = matchMedia("(max-width: 780px), (pointer: coarse)");
+  const detailButtonWidth = 26;
   const forcedColors = matchMedia("(forced-colors: active)");
-  const more = button("More widgets", () => openPinnedWidgetSettings(null, more));
-  more.className = "widget-strip-more";
+  const more = button("More widgets", () => openPinnedWidgetSettings(null, more), null, "board");
+  more.classList.add("widget-strip-more");
   more.setAttribute("aria-haspopup", "dialog");
   more.hidden = true;
   const observer = new ResizeObserver(layoutPinnedWidgets);
@@ -30,7 +31,7 @@ function createWidgetSurfaces({
   new ResizeObserver(() => {
     notices.style.setProperty("--workbench-footer-height", footer.offsetHeight + "px");
   }).observe(footer);
-  compact.addEventListener("change", layoutPinnedWidgets);
+  touchControls.addEventListener("change", layoutPinnedWidgets);
   forcedColors.addEventListener("change", layoutPinnedWidgets);
   document.addEventListener("workbench:workspace", syncWidgetActionProgress);
   document.addEventListener("workbench:pane", syncWidgetActionProgress);
@@ -142,21 +143,25 @@ function createWidgetSurfaces({
     for (const card of cards) {
       card.hidden = false;
       card.style.removeProperty("--widget-slot-width");
-      if (!compact.matches) showComposition(card, true);
     }
     let visible = cards.length;
-    if (compact.matches && cards.length) {
+    if (cards.length) {
       const style = getComputedStyle(pinned);
       const gap = parseFloat(style.columnGap);
       const room = pinned.clientWidth - parseFloat(style.paddingInlineStart) - parseFloat(style.paddingInlineEnd);
-      const minimum = 110;
+      const minimum = Math.min(110, room);
       const capacity = Math.max(1, Math.floor((room + gap) / (minimum + gap)));
       const overflow = capacity < cards.length;
       visible = overflow ? capacity - 1 : cards.length;
-      const slots = cards.slice(0, visible).map((card) => ({
-        card, width: minimum, preferred: Number(card.dataset.preferredWidth) || 0,
-        full: Number(forcedColors.matches ? card.dataset.forcedComposedWidth : card.dataset.composedWidth) || 0,
-      }));
+      const touchReserve = touchControls.matches
+        ? Math.max(0, parseFloat(style.getPropertyValue("--control-touch-height")) - detailButtonWidth) : 0;
+      const slots = cards.slice(0, visible).map((card) => {
+        const composed = Number(forcedColors.matches ? card.dataset.forcedComposedWidth : card.dataset.composedWidth);
+        return {
+          card, width: minimum, preferred: Number(card.dataset.preferredWidth) || 0,
+          full: composed ? composed + touchReserve : 0,
+        };
+      });
       if (overflow) slots.push({ card: more, width: minimum, preferred: 0, full: 0 });
       let spare = Math.max(0, room - slots.length * minimum - (slots.length - 1) * gap);
       for (const slot of slots) {
@@ -310,7 +315,7 @@ function createWidgetSurfaces({
     if (display.primary_action) addWidgetAction(display.primary_action, null);
     if (openDetails && elements.length) {
       const details = widgetStripDetails(name, openDetails, true);
-      sizeWidgetCell(details, "", 26);
+      sizeWidgetCell(details, "", detailButtonWidth);
       card.append(details);
       const inset = { compact: 4, spacious: 9 }[card.dataset.density] ?? 6;
       const gap = { compact: 2, spacious: 5 }[card.dataset.density] ?? 3;

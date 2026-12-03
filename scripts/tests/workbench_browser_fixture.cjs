@@ -4800,9 +4800,11 @@ test("custom widget strip and preview honor appearance and keep configured actio
   await page.locator("#theme").click();
   await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
   await page.setViewportSize({ width: 350, height: 800 });
+  const narrowChecks = checksCard.getByRole("button", { name: "Details for Checks", exact: true });
+  await narrowChecks.waitFor();
   assert(await strip.evaluate((node) => node.scrollWidth <= node.clientWidth));
-  assert(await checksCard.getByRole("button", { name: "Run tests" }).evaluate((node) => node.offsetHeight >= 44));
-  assert(await primary.evaluate((node) => node.offsetHeight >= 44));
+  assert(await narrowChecks.evaluate((node) => node.matches(".widget-strip-compact") && node.offsetHeight >= 44));
+  assert(!(await primary.isVisible()));
   await page.setViewportSize({ width: 1600, height: 800 });
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
@@ -4949,6 +4951,7 @@ for (const explicit of [true, false]) {
     await details.getByText("Error", { exact: true }).waitFor();
     assert.equal(await details.locator(".widget-indicator[aria-hidden=true]").count(), 1);
     assert(await details.getByText("✓ Pipeline", { exact: true }).isVisible());
+    assert(await details.evaluate((node) => getComputedStyle(node, "::before").content === "none"));
     assert.equal(await details.evaluate((node) =>
       document.getElementById(node.getAttribute("aria-describedby"))?.textContent), "Error · Needs review");
     status = "Review failed";
@@ -4964,6 +4967,109 @@ for (const explicit of [true, false]) {
     assert(!calls.some(({ request }) => request.action === "widget.activate"));
   });
 }
+
+test("pinned widgets keep one touch row and open overflow actions in Settings", async (t) => {
+  const release = {
+    id: "release", name: "Release checklist", pinned: true,
+    definition: {
+      actions: [{ id: "review", label: "Review release notes", kind: "diff" }],
+      display: { elements: [
+        { kind: "label", text: "Release checklist" },
+        { kind: "label", text: "Review build, integration tests, and deployment results" },
+        { kind: "button", action: "review" },
+      ] },
+    },
+  };
+  const overflow = ["Check tests", "Check service"].map((name, index) => ({
+    id: "check-" + index, name, pinned: true,
+    definition: {
+      actions: [{ id: "run", label: name, kind: "diff" }],
+      display: { style: "button", primary_action: "run" },
+    },
+  }));
+  const { page, calls } = await start(t, userWorkspace, async (page, state) => {
+    state.settings.document.widgets = [release, ...overflow];
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.route("**/api/v2/actions/widget.activate", async (route) => {
+      const response = await route.fetch();
+      const payload = await response.json();
+      payload.result = rpc("WidgetAction", {
+        Output: { label: "Detailed check", level: "ok", details: [["Status", "Ready"]] },
+      });
+      await route.fulfill({ response, json: payload });
+    });
+  });
+  await page.setViewportSize({ width: 1440, height: 800 });
+  const strip = page.getByRole("region", { name: "Pinned widgets" });
+  const details = strip.getByRole("button", { name: "Details for Release checklist", exact: true });
+  const more = strip.getByRole("button", { name: "More widgets", exact: true });
+  await details.focus();
+  await page.setViewportSize({ width: 320, height: 720 });
+  await more.waitFor({ timeout: 5000 });
+  await page.waitForFunction(() => document.activeElement?.matches(".widget-strip-compact"));
+  const [detailBox, moreBox] = await Promise.all([details.boundingBox(), more.boundingBox()]);
+  assert.equal(detailBox.y, moreBox.y);
+  assert(detailBox.height >= 44 && moreBox.height >= 44);
+  assert(await more.evaluate((button) =>
+    getComputedStyle(button, "::before").maskImage.includes("/workbench-icons/board.svg")));
+  assert(await strip.evaluate((node) => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight));
+  assert(!(await strip.getByRole("button", { name: "Review release notes", exact: true }).isVisible()));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await strip.screenshot({ path: join(capture, "browser-phone-widget-footer.png") });
+
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await details.press("Enter");
+  const releaseReport = settings.getByRole("article").filter({
+    has: page.getByRole("heading", { name: "Release checklist", exact: true }),
+  });
+  await releaseReport.getByRole("button", { name: "Review release notes", exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await settings.waitFor({ state: "hidden" });
+  assert(await details.evaluate((node) => node === document.activeElement));
+
+  await more.press("Enter");
+  await settings.getByRole("group", { name: "Choose widget" }).getByRole("button", { name: "Check service", exact: true }).press("Enter");
+  await settings.getByRole("article").getByRole("button", { name: "Check service", exact: true }).press("Enter");
+  await settings.getByRole("region", { name: "Action output" }).getByText("Ready", { exact: true }).waitFor();
+  const request = calls.find(({ request }) => request.action === "widget.activate").request;
+  assert.deepEqual([request.workspace_id, request.widget, request.action_id], [userWorkspace.id, "check-1", null]);
+  await page.keyboard.press("Escape");
+  await settings.waitFor({ state: "hidden" });
+  assert(await more.evaluate((node) => node === document.activeElement));
+});
+
+test("fitting composed widget actions stay tappable on a coarse pointer", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.settings.document.widgets = [{
+      id: "ci", name: "CI", pinned: true,
+      definition: {
+        actions: [{ id: "run", label: "Run", kind: "diff" }],
+        display: {
+          appearance: { status: "light" },
+          elements: [{ kind: "label", text: "CI" }, { kind: "button", action: "run" }],
+        },
+      },
+    }];
+  }, { hasTouch: true });
+  const strip = page.getByRole("region", { name: "Pinned widgets" });
+  const action = strip.getByRole("button", { name: "Run", exact: true });
+  const details = strip.getByRole("button", { name: "Details for CI", exact: true });
+  for (const width of [320, 1000]) {
+    await page.setViewportSize({ width, height: 720 });
+    await action.waitFor();
+    await details.waitFor();
+    const [actionBox, detailBox] = await Promise.all([action.boundingBox(), details.boundingBox()]);
+    assert(actionBox && detailBox, `composed actions disappeared at ${width}px`);
+    assert.equal(actionBox.y, detailBox.y);
+    assert(actionBox.width >= 44 && actionBox.height >= 44);
+    assert(detailBox.width >= 44 && detailBox.height >= 44);
+    assert(await strip.evaluate((node) => node.scrollWidth <= node.clientWidth));
+  }
+  await action.tap();
+  await page.getByTestId("workbench-status").getByText("OK · Action performed", { exact: true }).waitFor();
+  const request = calls.find(({ request }) => request.action === "widget.activate").request;
+  assert.deepEqual([request.workspace_id, request.widget, request.action_id], [userWorkspace.id, "ci", "run"]);
+});
 
 test("pinned widget overflow keeps a compact desktop row and returns keyboard focus", async (t) => {
   const widgets = Array.from({ length: 7 }, (_, index) => {
@@ -5005,18 +5111,20 @@ test("pinned widget overflow keeps a compact desktop row and returns keyboard fo
   assert(!await more.isVisible());
   assert(await strip.evaluate((node) => node.contains(document.activeElement)));
   await page.setViewportSize({ width: 350, height: 800 });
-  assert(!await more.isVisible());
+  await more.waitFor();
   assert(await strip.evaluate((node) => node.scrollWidth <= node.clientWidth));
-  assert(await last.evaluate((node) => node.offsetHeight >= 44));
-  await last.click();
+  assert(!(await last.isVisible()));
+  const first = strip.getByRole("button", { name: "Check 1", exact: true });
+  assert(await first.evaluate((node) => node.offsetHeight >= 44));
+  await first.click();
   await page.getByTestId("workbench-status").getByText("OK · Action performed", { exact: true }).waitFor();
   assert(!await page.getByRole("dialog", { name: "Widget output" }).isVisible());
   const invocation = calls.find(({ request }) => request.action === "widget.activate").request;
   assert.deepEqual([invocation.workspace_id, invocation.revision, invocation.widget, invocation.action_id],
-    [userWorkspace.id, 3, "check-7", null]);
+    [userWorkspace.id, 3, "check-1", null]);
 });
 
-test("widget dismissal reveals a reordered mobile opener and falls back when it is removed", async (t) => {
+test("widget dismissal restores More widgets after reordering and falls back when the footer is removed", async (t) => {
   const widgets = Array.from({ length: 7 }, (_, index) => {
     const name = "Check " + (index + 1);
     return {
@@ -5040,28 +5148,22 @@ test("widget dismissal reveals a reordered mobile opener and falls back when it 
   });
   await page.setViewportSize({ width: 320, height: 400 });
   const strip = page.getByRole("region", { name: "Pinned widgets" });
-  const opener = strip.getByRole("button", { name: "Check 7", exact: true });
+  const opener = strip.getByRole("button", { name: "Check 1", exact: true });
+  const more = strip.getByRole("button", { name: "More widgets", exact: true });
   const output = page.getByRole("dialog", { name: "Widget output" });
   const updateWidgets = async (widgets) => {
     state.settings = { ...state.settings, revision: state.settings.revision + 1,
       document: { ...state.settings.document, widgets } };
     await page.evaluate(() => refreshWorkspaceSurface(workspaceId, true));
   };
-  await strip.evaluate((node) => { node.scrollTop = node.scrollHeight; });
   await opener.press("Enter");
   await output.getByText("Ready", { exact: true }).waitFor();
-  assert(await strip.evaluate((node) => node.scrollTop > 0));
   await updateWidgets([...widgets].reverse());
+  assert(!(await opener.isVisible()));
   await page.keyboard.press("Escape");
   await output.waitFor({ state: "hidden" });
-  await page.waitForFunction(() => {
-    const active = document.activeElement;
-    const strip = document.getElementById("pinned-widgets");
-    const button = active.getBoundingClientRect();
-    const bounds = strip.getBoundingClientRect();
-    return active.getAttribute("aria-label") === "Check 7" && strip.contains(active) &&
-      button.top >= bounds.top && button.bottom <= bounds.bottom;
-  });
+  assert(await more.evaluate((node) => node === document.activeElement));
+  await updateWidgets(widgets);
   await opener.press("Enter");
   await output.waitFor();
   await updateWidgets([]);
@@ -10647,6 +10749,7 @@ test("template instantiation keeps the reference and separates displayed and oth
   assert(!await settings.getByText("Warning · Checked changes", { exact: true }).isVisible());
   assert(await refresh.evaluate((node) => node === document.activeElement));
   await settings.getByRole("button", { name: "Close", exact: true }).click();
+  await page.setViewportSize({ width: 1100, height: 720 });
   const pinned = page.getByRole("region", { name: "Pinned widgets" });
   const text = await pinned.textContent();
   assert(text.indexOf("First element") < text.indexOf("Show result"));
@@ -10721,9 +10824,10 @@ test("template instantiation keeps the reference and separates displayed and oth
   await result.getByRole("button", { name: "Close", exact: true }).click();
   await page.waitForFunction(() => {
     const active = document.activeElement;
-    return active?.matches("#pinned-widgets button[data-focus-key='visible']") &&
-      active.textContent.includes("Show result");
+    return active?.matches("#pinned-widgets .widget-strip-compact") &&
+      active.getAttribute("aria-label") === "Details for Team health";
   });
+  await page.setViewportSize({ width: 1100, height: 720 });
   await page.route("**/api/v2/actions/widget.activate", (route) => route.fulfill({ json: {
     result: rpc("WidgetAction", { OpenUrl: "https://example.test/report" }), cursor: fixture.cursor,
   } }), { times: 1 });
@@ -14029,6 +14133,7 @@ test("workbench preserves exact signed and unsigned settings integers in unrelat
       await route.fulfill({ contentType: "application/json", body: reply("18446744073709551615") });
     }, { times: 1 });
   });
+  await page.setViewportSize({ width: 960, height: 720 });
   const pinned = page.getByRole("region", { name: "Pinned widgets" });
   await pinned.getByText("Count: " + exactMax + "/" + exactMax).waitFor();
   assert.equal(await pinned.getByRole("progressbar", { name: "Count" }).evaluate((node) => node.value / node.max), 1);

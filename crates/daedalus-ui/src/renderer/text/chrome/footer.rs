@@ -1,11 +1,12 @@
 use super::{
-    AppState, CHROME_LINE_HEIGHT_LOGICAL, CHROME_SUB_FONT_SIZE_LOGICAL, ChromeLineSpec,
-    TextRenderer, Theme, WorkspaceLayout,
+    AppState, CHROME_LINE_HEIGHT_LOGICAL, CHROME_SUB_FONT_SIZE_LOGICAL, ChromeLineSpec, Rect,
+    TextRenderer, Theme, WorkbenchIcon, WorkspaceLayout,
 };
 use crate::layout::footer::{
     WidgetFooterCellKind, WidgetFooterRow, widget_status_text_inset, widget_text_inset,
 };
 use crate::renderer::footer_widget::{FooterWidget, status_color};
+use crate::theme::Rgba;
 use daedalus_proto::StatusLevel;
 use daedalus_proto::workbench::{WidgetDensity, WidgetStatusPresentation};
 use glyphon::cosmic_text::{FeatureTag, FontFeatures};
@@ -33,13 +34,18 @@ impl TextRenderer {
         }
         for &(index, mut bounds) in &layout.widget_buttons {
             if let Some(details) = index.and_then(|widget| layout.widget_details_rect(widget)) {
-                self.modal_icon(
-                    super::WorkbenchIcon::Output,
-                    details,
-                    14. * s,
-                    theme.text_muted,
-                );
+                self.footer_icon(WorkbenchIcon::Output, details, theme.text_muted);
                 bounds.width = details.x - bounds.x;
+            } else if index.is_none() {
+                let icon = Rect {
+                    x: bounds.x + widget_text_inset(WidgetDensity::Standard) * s,
+                    width: 14. * s,
+                    ..bounds
+                };
+                self.footer_icon(WorkbenchIcon::Board, icon, theme.text_primary);
+                let label_offset = icon.width + 7. * s;
+                bounds.x += label_offset;
+                bounds.width = (bounds.width - label_offset).max(0.);
             }
             if let Some(row) = layout.widget_row(index) {
                 let items = self.widget_row_text(row, theme, s, state.widget_actions_pending());
@@ -50,6 +56,19 @@ impl TextRenderer {
             let items = self.standalone_widget_text(widget.as_ref(), bounds, theme, s);
             self.chrome_items.extend(items.into_iter().flatten());
         }
+    }
+
+    fn footer_icon(&mut self, icon: WorkbenchIcon, bounds: Rect, color: Rgba) {
+        let size = (14. * self.scale_factor)
+            .min(bounds.width)
+            .min(bounds.height);
+        self.workspace_glyph(
+            icon,
+            bounds.x + (bounds.width - size) / 2.,
+            bounds.y + (bounds.height - size) / 2.,
+            size,
+            color,
+        );
     }
 
     pub(in crate::renderer::text) fn standalone_widget_text(
@@ -104,7 +123,8 @@ impl TextRenderer {
             max_w: spec.max_w - width - gap - s,
             ..spec
         });
-        let label = self.build_chrome_item(name_spec, status.is_none() && !light);
+        let label =
+            self.build_chrome_item(name_spec, widget.is_some() && status.is_none() && !light);
         let detail = status.and_then(|(result, color)| {
             let width = label.as_ref()?.buffer.layout_runs().next()?.line_w;
             let status_inset = width + gap;

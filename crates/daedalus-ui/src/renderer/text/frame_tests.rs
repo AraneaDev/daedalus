@@ -2833,6 +2833,28 @@ fn custom_widget_chrome_renders_reports_icons_overflow_and_action_details() {
         item.buffer.lines[0].attrs_list().defaults().family,
         glyphon::Family::Monospace
     );
+    let more = frame
+        .layout
+        .widget_buttons
+        .iter()
+        .find_map(|(slot, rect)| slot.is_none().then_some(*rect))
+        .expect("visible More widgets button");
+    let more_icon = frame
+        .renderer
+        .toolbar_glyphs
+        .iter()
+        .find(|glyph| {
+            glyph.id == crate::renderer::workbench_icons::WorkbenchIcon::Board as u16
+                && more.contains(glyph.left, glyph.top)
+        })
+        .expect("visible More widgets icon");
+    let more_label = frame
+        .renderer
+        .chrome_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text() == "More widgets")
+        .expect("visible More widgets label");
+    assert!((more_label.left - more_icon.left - more_icon.width - 7.).abs() <= 0.5);
     let footer_items: Vec<_> = frame
         .renderer
         .chrome_items
@@ -3133,6 +3155,14 @@ fn composed_footer_paints_ordered_text_and_a_progress_fill() {
         1.,
         (8., 19.),
     );
+    let details = frame
+        .layout
+        .widget_details_rect(0)
+        .expect("visible widget details");
+    assert!(frame.renderer.toolbar_glyphs.iter().any(|glyph| {
+        glyph.id == crate::renderer::workbench_icons::WorkbenchIcon::Output as u16
+            && details.contains(glyph.left, glyph.top)
+    }));
     let row = frame.layout.widget_row(Some(0)).unwrap();
     let status = row.cells[1].bounds;
     let dot = quads

@@ -123,11 +123,11 @@ the selection. Choose **Show all elements** to scroll through the full list.
 | Progress | A source value against a positive maximum |
 | Button | A named action you can run directly |
 
-When the row needs more space than the bottom bar has, choose a compact widget shortcut or
-**More widgets** to see its elements and run its actions in **Custom widgets**. The compact
-shortcut keeps the widget icon and status presentation. Templates store the row
-in `display.elements`. The report lists each counter and progress reading, including
-unavailable readings.
+The bottom bar keeps pinned widgets in one row, including on phones. A compact shortcut
+keeps the widget icon and status visible when its elements need more room. Choose that
+shortcut or **More widgets** to see readings and run actions in **Custom widgets**.
+Templates store the row in `display.elements`. The report lists each counter and
+progress reading, including unavailable readings.
 Each button in the row runs its named action. Clicking the rest of the widget opens its details.
 
 Under **Advanced**, edit structured fields for multiple sources, highlight rules, icons, and
