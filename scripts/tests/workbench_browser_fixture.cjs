@@ -11595,8 +11595,13 @@ test("Agent Board opens Workspace plans and returns to the task list", async (t)
   };
   await assertPlanGap();
   await page.setViewportSize({ width: 940, height: 780 });
+  await page.waitForFunction(() =>
+    document.getElementById("reload-board").previousElementSibling?.id === "board-heading");
   await assertPlanGap();
   await page.setViewportSize({ width: 320, height: 780 });
+  // Refresh moves between the heading and toolbar in the media-query change handler.
+  await page.waitForFunction(() =>
+    document.getElementById("reload-board").parentElement?.id === "board-header-actions");
   const actions = board.locator("#board-header-actions button:visible");
   const assertHeaderActions = async (targetHeight) => {
     const geometry = await actions.evaluateAll((buttons) => buttons.map((button) => {
