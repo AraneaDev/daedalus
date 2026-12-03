@@ -880,6 +880,20 @@ body:has(dialog:modal) > .layout {
 }
 dialog:modal { overscroll-behavior: contain; }
 dialog::backdrop { background: rgb(0 0 0 / 55%); }
+.form-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); overflow: hidden; }
+.form-dialog > form {
+  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto;
+  gap: 6px; min-block-size: 0;
+}
+.dialog-form-fields {
+  display: grid; grid-template-columns: minmax(0, 1fr); align-content: start;
+  gap: 6px; min-block-size: 0; overflow: auto; overscroll-behavior: contain;
+}
+.dialog-form-footer > [role="status"] {
+  margin: 0 0 6px; max-block-size: min(36dvh, 12em); overflow: auto; overflow-wrap: anywhere;
+}
+.dialog-form-footer > [role="status"]:empty { display: none; }
+.dialog-form-footer > .dialog-actions { margin-block-start: 0; }
 dialog > :is(header, h2) {
   margin: calc(-1 * var(--dialog-inset)) calc(-1 * var(--dialog-inset)) var(--space-3);
   min-height: 38px; padding: 0 var(--space-3);
@@ -955,7 +969,6 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
   max-width: min(520px, calc(100vw - 24px)); --dialog-inset: 12px; border-radius: 6px;
 }
 #worktrees { max-width: min(420px, calc(100vw - 24px)); --dialog-inset: var(--space-4); }
-#worktrees[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); overflow: hidden; }
 :is(#create-workspace, #worktrees) > h2 { min-height: 38px; padding-block: 0; margin-bottom: var(--space-2); }
 :is(#pane-dialog, #terminal-menu) {
   --dialog-inset: 12px; max-width: min(380px, calc(100vw - 24px)); font-size: 13px;
@@ -983,7 +996,7 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
 #terminal-input-form .controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: center; }
 #terminal-input-form :is(input, button) { padding-block: 3px; }
 #terminal-input-form .controls button { margin: 0; }
-#pane-form > label { color: var(--muted); }
+#pane-form .dialog-form-fields > label { color: var(--muted); }
 #pane-preset { background: var(--well); padding: 4px; }
 #pane-preset option {
   padding: 5px 8px; border-inline-start: 2px solid transparent; color: var(--muted);
@@ -995,10 +1008,10 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
 :is(#pane-custom, #pane-advanced) :is(input, textarea) { color: var(--text); }
 #pane-advanced { padding: 5px 8px; border: 1px solid var(--line); border-radius: 5px; }
 #pane-form .dialog-actions {
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-block-start: 12px;
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
 }
 #pane-form .dialog-actions button { min-height: var(--button-min-height); padding-block: 2px; }
-:is(#pane-status, #terminal-input-status, #close-pane-status):empty { display: none; }
+:is(#terminal-input-status, #close-pane-status):empty { display: none; }
 @media (max-width: 780px), (pointer: coarse) {
   :is(#terminal-menu .button-list, #pane-form .dialog-actions, #terminal-input-form) button,
   #pane-form summary { min-height: 44px; }
@@ -1021,7 +1034,7 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
   border: 0; background-color: transparent; outline: none;
 }
 .workspace-composer-field label { color: var(--muted); }
-.workspace-composer > :is(details, p, .dialog-actions) { margin-top: 0; }
+.workspace-composer > :is(details, p, .dialog-actions), .workspace-composer .dialog-form-fields > details { margin-top: 0; }
 .workspace-composer > p:empty { display: none; }
 .workspace-composer summary { min-height: 28px; padding: 4px var(--space-2); color: var(--muted); }
 .workspace-composer .dialog-actions { gap: var(--space-1); }
@@ -1058,12 +1071,7 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
 .recent-project > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .recent-project-path { direction: rtl; text-align: left; }
 .recent-project-path, .recent-project-age { color: var(--muted); }
-#worktree-form { grid-template-rows: minmax(0, 1fr) auto; min-block-size: 0; }
-#worktree-form:has(#worktree-status:not(:empty)) { grid-template-rows: minmax(0, 1fr) auto auto; }
-.worktree-fields {
-  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(76px, 1fr);
-  gap: 6px; min-block-size: 0; overflow: auto;
-}
+.worktree-fields { grid-template-rows: auto auto minmax(76px, 1fr); align-content: normal; }
 #worktree-form .worktree-branch-intent {
   display: flex; flex-wrap: wrap; gap: 0 var(--space-3);
   min-inline-size: 0; margin: 0; padding: 0 var(--space-2); border: 0;
@@ -1078,7 +1086,6 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
 }
 #worktree-picker-heading, #worktree-root { margin: 0 var(--space-1); font-size: 12px; }
 #worktree-root { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#worktree-status { margin: 0; max-block-size: min(36dvh, 12em); overflow: auto; overflow-wrap: anywhere; }
 #worktree-list {
   max-block-size: clamp(calc(var(--button-min-height) + 4px), calc(100dvh - 19rem),
     calc(4 * var(--button-min-height) + 3 * var(--space-1) + 4px));
@@ -1093,7 +1100,7 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
 @media (max-height: 350px) {
   #worktrees { --dialog-inset: var(--space-2); }
   .worktree-fields, #worktree-picker { grid-template-rows: none; }
-  #worktree-list { max-block-size: none; overflow: visible; }
+  :is(#worktree-list, #recent-list) { max-block-size: none; overflow: visible; }
 }
 #settings:has(:is(#settings-diagnostics, #settings-status-editor):not([hidden])) > #settings-notice { display: none; }
 .settings-diagnostics-heading { flex-direction: column; }

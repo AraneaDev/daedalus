@@ -1941,6 +1941,67 @@ for (const [colorScheme, focusInk] of [
   });
 }
 
+async function assertDialogActionsVisible(dialog, expected) {
+  const actions = dialog.locator(".dialog-actions button");
+  assert.equal(await actions.count(), expected);
+  assert(await actions.evaluateAll((buttons) => buttons.every((button) => {
+    const { x, y, width, height } = button.getBoundingClientRect();
+    const dialog = button.closest("dialog").getBoundingClientRect();
+    return x >= dialog.left && x + width <= dialog.right && y >= dialog.top && y + height <= dialog.bottom &&
+      button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+  })), "all dialog actions are visible and reachable");
+}
+
+test("short New workspace keeps all actions visible with advanced options open", async (t) => {
+  const { page } = await start(t, userWorkspace, undefined, { hasTouch: true });
+  await page.setViewportSize({ width: 320, height: 420 });
+  await page.getByRole("button", { name: "New workspace" }).click();
+  const dialog = page.getByRole("dialog", { name: "New workspace" });
+  await dialog.getByText("Advanced workspace options", { exact: true }).click();
+  await assertDialogActionsVisible(dialog, 3);
+  const footer = dialog.locator(".dialog-actions");
+  const bounds = await footer.boundingBox();
+  await dialog.getByRole("button", { name: "Open and set up later" }).focus();
+  await assertDialogActionsVisible(dialog, 3);
+  assert.deepEqual(await footer.boundingBox(), bounds);
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-new-workspace-short.png") });
+});
+
+test("short Add terminal keeps actions visible and restores focus after a failed launch", async (t) => {
+  const { page } = await start(t, userWorkspace, undefined, { hasTouch: true });
+  await page.setViewportSize({ width: 320, height: 420 });
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  await page.route("**/api/v2/actions/terminal.spawn", async (route) => {
+    await held;
+    await route.fulfill({ status: 400, json: { error: { code: "spawn_failed", message: "Could not start fixture terminal." } } });
+  }, { times: 1 });
+  await page.getByRole("button", { name: "Add agent", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Add agent" });
+  await assertDialogActionsVisible(dialog, 2);
+  await dialog.getByLabel("Launch preset").selectOption("custom");
+  const executable = dialog.getByLabel("Executable");
+  await executable.fill("fixture-command");
+  await dialog.getByText("Advanced launch options", { exact: true }).click();
+  await dialog.getByLabel("Environment, NAME=value per line").fill("MODE=fixture");
+  await assertDialogActionsVisible(dialog, 2);
+  const launch = dialog.getByRole("button", { name: "Start terminal" });
+  const status = dialog.locator("#pane-status");
+  await launch.press("Enter");
+  await status.getByText("Starting terminal…").waitFor();
+  assert(await status.evaluate((node) => node === document.activeElement));
+  await assertDialogActionsVisible(dialog, 2);
+  release();
+  await status.getByText("Could not start fixture terminal.").waitFor();
+  assert(await launch.evaluate((button) => button === document.activeElement));
+  assert.equal(await executable.inputValue(), "fixture-command");
+  await assertDialogActionsVisible(dialog, 2);
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-add-terminal-short.png") });
+});
+
 test("workspace composer uses compact folder-first fields and omits the empty recent list", async (t) => {
   const { page, calls } = await start(t, userWorkspace, async (page) => {
     await page.route("**/api/v2/actions/workspace.recent", (route) => route.fulfill({ json: {
@@ -1963,7 +2024,7 @@ test("workspace composer uses compact folder-first fields and omits the empty re
   const bounds = await create.boundingBox();
   assert.equal(bounds.width, 520);
   assert(bounds.height <= 258);
-  const fields = create.locator("#workspace-form > .workspace-composer-field");
+  const fields = create.locator("#workspace-form .dialog-form-fields > .workspace-composer-field");
   const fieldHeights = () => fields.evaluateAll((nodes) => nodes.map((node) => node.offsetHeight));
   assert.deepEqual(await fieldHeights(), [34, 34]);
   const actions = create.locator(".dialog-actions button");

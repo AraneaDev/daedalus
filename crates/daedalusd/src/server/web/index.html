@@ -322,47 +322,51 @@
     <div id="command-results" class="button-list" data-testid="command-results"></div>
   </dialog>
 
-  <dialog id="create-workspace" aria-labelledby="create-heading" data-testid="create-workspace-dialog">
+  <dialog id="create-workspace" class="form-dialog" aria-labelledby="create-heading" data-testid="create-workspace-dialog">
     <h2 id="create-heading" class="dialog-icon" data-icon="folder">New workspace</h2>
     <form id="workspace-form" class="workspace-composer" data-testid="create-workspace-form">
-      <div class="workspace-composer-field">
-        <label for="new-directory">Directory on daemon host</label>
-        <input id="new-directory" type="text" required autofocus>
-      </div>
-      <div class="workspace-composer-field">
-        <label for="new-name">Name (optional)</label>
-        <input id="new-name" type="text">
-      </div>
-      <details id="recent-projects" open hidden data-agent-action="workspace.recent">
-        <summary>Recent projects</summary>
-        <div id="recent-feedback">
-          <p id="recent-status" role="status"></p>
-          <button id="retry-recent" class="dialog-icon" data-icon="refresh" type="button"
-            aria-label="Retry recent projects" hidden>Retry</button>
-        </div>
-        <div id="recent-list" class="button-list"></div>
-      </details>
-      <details id="workspace-advanced">
-        <summary>Advanced workspace options</summary>
+      <div class="dialog-form-fields">
         <div class="workspace-composer-field">
-          <label for="new-agent">Default agent</label>
-          <select id="new-agent">
-            <option value="shell">Shell</option>
-            <option value="codex">Codex</option>
-            <option value="claude">Claude</option>
-            <option value="agy">Antigravity</option>
-          </select>
+          <label for="new-directory">Directory on daemon host</label>
+          <input id="new-directory" type="text" required autofocus>
         </div>
-        <button id="create-defaults" type="button" data-agent-action="workspace.create_and_provision">Open with default terminals</button>
-        <label for="workspace-env">Environment on daemon host, NAME=value per line</label>
-        <textarea id="workspace-env" rows="3" spellcheck="false"></textarea>
-        <button id="create-pending" type="button" data-agent-action="workspace.create">Open and set up later</button>
-      </details>
-      <p id="create-status" role="status" tabindex="-1"></p>
-      <div class="dialog-actions">
-        <button id="cancel-create" type="button" data-close>Cancel</button>
-        <button id="create-empty" type="button" data-agent-action="workspace.create_manual" class="dialog-icon" data-icon="folder">Create only</button>
-        <button id="submit-create" class="dialog-icon primary" type="submit" data-agent-action="setup.inspect" data-icon="clipboard">Review setup</button>
+        <div class="workspace-composer-field">
+          <label for="new-name">Name (optional)</label>
+          <input id="new-name" type="text">
+        </div>
+        <details id="recent-projects" open hidden data-agent-action="workspace.recent">
+          <summary>Recent projects</summary>
+          <div id="recent-feedback">
+            <p id="recent-status" role="status"></p>
+            <button id="retry-recent" class="dialog-icon" data-icon="refresh" type="button"
+              aria-label="Retry recent projects" hidden>Retry</button>
+          </div>
+          <div id="recent-list" class="button-list"></div>
+        </details>
+        <details id="workspace-advanced">
+          <summary>Advanced workspace options</summary>
+          <div class="workspace-composer-field">
+            <label for="new-agent">Default agent</label>
+            <select id="new-agent">
+              <option value="shell">Shell</option>
+              <option value="codex">Codex</option>
+              <option value="claude">Claude</option>
+              <option value="agy">Antigravity</option>
+            </select>
+          </div>
+          <button id="create-defaults" type="button" data-agent-action="workspace.create_and_provision">Open with default terminals</button>
+          <label for="workspace-env">Environment on daemon host, NAME=value per line</label>
+          <textarea id="workspace-env" rows="3" spellcheck="false"></textarea>
+          <button id="create-pending" type="button" data-agent-action="workspace.create">Open and set up later</button>
+        </details>
+      </div>
+      <div class="dialog-form-footer">
+        <p id="create-status" role="status" tabindex="-1"></p>
+        <div class="dialog-actions">
+          <button id="cancel-create" type="button" data-close>Cancel</button>
+          <button id="create-empty" type="button" data-agent-action="workspace.create_manual" class="dialog-icon" data-icon="folder">Create only</button>
+          <button id="submit-create" class="dialog-icon primary" type="submit" data-agent-action="setup.inspect" data-icon="clipboard">Review setup</button>
+        </div>
       </div>
     </form>
   </dialog>
@@ -443,10 +447,10 @@
     <div id="saved-runner-options" class="button-list workspace-picker-body" role="group" aria-label="Saved runner choices"></div>
   </dialog>
 
-  <dialog id="worktrees" aria-labelledby="worktrees-heading">
+  <dialog id="worktrees" class="form-dialog" aria-labelledby="worktrees-heading">
     <h2 id="worktrees-heading" class="dialog-icon" data-icon="branch">New Git Worktree</h2>
     <form id="worktree-form" class="workspace-composer" data-agent-action="worktree.create">
-      <div class="worktree-fields">
+      <div class="dialog-form-fields worktree-fields">
         <div class="worktree-branch-field">
           <label for="branch">Branch</label>
           <input id="branch" type="text" placeholder="feat/..." required autofocus>
@@ -468,12 +472,14 @@
           <div id="worktree-list" class="button-list"></div>
         </section>
       </div>
-      <p id="worktree-status" role="status" tabindex="-1"></p>
-      <div class="dialog-actions">
-        <button type="button" data-close>Cancel</button>
-        <button type="submit" class="primary dialog-icon" data-icon="branch" aria-label="Create worktree">
-          <span class="dialog-action-full">Create worktree</span><span class="dialog-action-compact">Create</span>
-        </button>
+      <div class="dialog-form-footer">
+        <p id="worktree-status" role="status" tabindex="-1"></p>
+        <div class="dialog-actions">
+          <button type="button" data-close>Cancel</button>
+          <button type="submit" class="primary dialog-icon" data-icon="branch" aria-label="Create worktree">
+            <span class="dialog-action-full">Create worktree</span><span class="dialog-action-compact">Create</span>
+          </button>
+        </div>
       </div>
     </form>
   </dialog>
@@ -499,32 +505,36 @@
     </form>
   </dialog>
 
-  <dialog id="pane-dialog" aria-labelledby="pane-dialog-heading">
+  <dialog id="pane-dialog" class="form-dialog" aria-labelledby="pane-dialog-heading">
     <h2 id="pane-dialog-heading" class="dialog-icon" data-icon="launch">Add terminal</h2>
     <form id="pane-form" data-agent-action="terminal.spawn">
-      <div class="workspace-composer-field">
-        <label for="pane-role">Role</label>
-        <select id="pane-role"><option value="agent">Agent</option><option value="service">Service</option><option value="runner">Runner</option></select>
+      <div class="dialog-form-fields">
+        <div class="workspace-composer-field">
+          <label for="pane-role">Role</label>
+          <select id="pane-role"><option value="agent">Agent</option><option value="service">Service</option><option value="runner">Runner</option></select>
+        </div>
+        <label for="pane-preset">Launch preset</label>
+        <select id="pane-preset" size="5">
+          <option value="shell" selected>Default shell</option><option value="codex">Codex</option>
+          <option value="claude">Claude</option><option value="agy">Antigravity</option>
+          <option value="custom">Custom command</option>
+        </select>
+        <div id="pane-custom" hidden>
+          <label for="pane-command">Executable</label><input id="pane-command" type="text">
+          <label for="pane-arguments">Arguments, one per line</label><textarea id="pane-arguments" rows="3"></textarea>
+        </div>
+        <details id="pane-advanced">
+          <summary>Advanced launch options</summary>
+          <label for="pane-shell">Shell path on daemon host</label><input id="pane-shell" type="text">
+          <label for="pane-env">Environment, NAME=value per line</label><textarea id="pane-env" rows="3"></textarea>
+        </details>
       </div>
-      <label for="pane-preset">Launch preset</label>
-      <select id="pane-preset" size="5">
-        <option value="shell" selected>Default shell</option><option value="codex">Codex</option>
-        <option value="claude">Claude</option><option value="agy">Antigravity</option>
-        <option value="custom">Custom command</option>
-      </select>
-      <div id="pane-custom" hidden>
-        <label for="pane-command">Executable</label><input id="pane-command" type="text">
-        <label for="pane-arguments">Arguments, one per line</label><textarea id="pane-arguments" rows="3"></textarea>
-      </div>
-      <details id="pane-advanced">
-        <summary>Advanced launch options</summary>
-        <label for="pane-shell">Shell path on daemon host</label><input id="pane-shell" type="text">
-        <label for="pane-env">Environment, NAME=value per line</label><textarea id="pane-env" rows="3"></textarea>
-      </details>
-      <p id="pane-status" role="status"></p>
-      <div class="dialog-actions">
-        <button type="button" data-close>Cancel</button>
-        <button type="submit" class="dialog-icon primary" id="start-terminal" data-icon="launch">Start terminal</button>
+      <div class="dialog-form-footer">
+        <p id="pane-status" role="status" tabindex="-1"></p>
+        <div class="dialog-actions">
+          <button type="button" data-close>Cancel</button>
+          <button type="submit" class="dialog-icon primary" id="start-terminal" data-icon="launch">Start terminal</button>
+        </div>
       </div>
     </form>
   </dialog>

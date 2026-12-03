@@ -2769,7 +2769,7 @@ on("pane-form", "submit", (event) => {
       setPane(pane.id);
     }
     announce(saved.replace ? "Agent replaced." : "Terminal started.");
-  });
+  }, saved?.replace ? "Replacing agent…" : "Starting terminal…");
 });
 
 let menuPane;
