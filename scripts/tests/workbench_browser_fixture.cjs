@@ -480,7 +480,10 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
         result = { type: "rpc", value: "Ok" };
         break;
       case "workspace.recent":
-        result = rpc("RecentProjects", [{ name: userWorkspace.name, root_dir: userWorkspace.root_dir, last_used: 1, has_setup: false }]);
+        result = rpc("RecentProjects", [{
+          name: userWorkspace.name, root_dir: userWorkspace.root_dir,
+          last_used: Math.floor(Date.now() / 1000) - 60, has_setup: false,
+        }]);
         break;
       case "workspace.create_and_provision":
         state.workspace = { ...userWorkspace, name: data.name, root_dir: data.root_dir };
@@ -13956,6 +13959,9 @@ test("Agent Board Inbox shows retry feedback beside the cached thread", async (t
   assert(await message.isVisible());
   assert(await refresh.evaluate((node) => node === document.activeElement));
 
+  const inboxImage = screenshotPath("browser-inbox.png");
+  if (inboxImage) await page.screenshot({ path: inboxImage });
+
   const formatted = "Review the build output before handing the verification back to the lead.\n\n" +
     "  Run the smoke checks and share the output.\n" + "W".repeat(72);
   state.board.recent.push({ sequence: 3, kind: "message", from: "lead", to: "builder", text: formatted });
@@ -13968,11 +13974,10 @@ test("Agent Board Inbox shows retry feedback beside the cached thread", async (t
     return whiteSpace === "pre-wrap" &&
       body.clientHeight > 4 * parseFloat(lineHeight) && body.scrollWidth <= body.clientWidth;
   }));
-  const screenshot = screenshotPath("browser-inbox-message-wrap.png");
-  if (screenshot) {
+  if (capture) {
     await page.setViewportSize({ width: 376, height: 700 });
     await wrapped.scrollIntoViewIfNeeded();
-    await page.screenshot({ path: screenshot });
+    await page.screenshot({ path: join(capture, "browser-inbox-message-wrap.png") });
   }
 });
 
