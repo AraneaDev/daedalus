@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.33](https://github.com/AraneaDev/daedalus/compare/v0.0.32...v0.0.33) (2026-12-03)
+
+
+### Features
+
+* **workbench:** improve widget ordering and participant task navigation ([#93](https://github.com/AraneaDev/daedalus/issues/93)) ([344bdb9](https://github.com/AraneaDev/daedalus/commit/344bdb93b363cf286737d831cd2201139095e86a))
+
 ## [0.0.32](https://github.com/AraneaDev/daedalus/compare/v0.0.31...v0.0.32) (2026-12-02)
 
 
