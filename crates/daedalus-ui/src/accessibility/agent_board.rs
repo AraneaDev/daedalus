@@ -4,7 +4,7 @@ use accesskit::{
 };
 use daedalus_proto::{WorkspaceId, agent_bus::Request};
 use daedalus_ui::{
-    agent_board::{self, Action, Appearance, EditorKind, Item, PlanAction},
+    agent_board::{self, Action, Appearance, Details, EditorKind, Item, PlanAction},
     layout::{WorkspaceControl, WorkspaceLayout},
     state::{AppState, ConnectionState},
 };
@@ -252,6 +252,11 @@ pub(super) fn append(
                         } else {
                             AccessAction::Expand
                         });
+                    }
+                    Action::CloseDetails
+                        if matches!(state.agent_board.details, Some(Details::Result(_))) =>
+                    {
+                        child.set_label("Back to Activity");
                     }
                     Action::TaskFilter => {
                         child.set_expanded(state.agent_board.task_filter_open);

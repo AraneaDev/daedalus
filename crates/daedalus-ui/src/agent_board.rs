@@ -437,6 +437,7 @@ pub enum Appearance {
     DisabledRemove(ParticipantRemovalBlocker),
     BoardMeta,
     BriefLine,
+    ResultBody,
     MessageBody,
     Card,
     AttentionSurface,
@@ -1001,6 +1002,8 @@ pub(crate) const BOARD_EXPLANATION_FONT_SIZE: f32 = 12.;
 pub(crate) const BOARD_EXPLANATION_LINE_HEIGHT: f32 = 16.;
 pub(crate) const BOARD_META_SIZE: f32 = 12.;
 pub(crate) const BOARD_META_LINE_HEIGHT: f32 = 16.;
+pub(crate) const BOARD_RESULT_SIZE: f32 = 13.;
+pub(crate) const BOARD_RESULT_LINE_HEIGHT: f32 = 18.;
 pub(crate) const INBOX_MESSAGE_SIZE: f32 = 13.;
 pub(crate) const INBOX_MESSAGE_LINE_HEIGHT: f32 = 18.;
 const BOARD_ITEM_GAP: f32 = 4.;
@@ -1010,6 +1013,7 @@ struct BoardLabelLayout {
     geometry: Option<(f32, f32)>,
     labels: HashMap<String, BoardLabelLines>,
     messages: HashMap<String, BoardLabelLines>,
+    results: HashMap<String, BoardLabelLines>,
     context: Option<WrappedLabel>,
     context_policy: Option<WrappedLabel>,
     section_status: Option<WrappedLabel>,
@@ -1036,6 +1040,7 @@ thread_local! {
         geometry: None,
         labels: HashMap::new(),
         messages: HashMap::new(),
+        results: HashMap::new(),
         context: None,
         context_policy: None,
         section_status: None,
@@ -1127,14 +1132,18 @@ fn board_label_lines(
 ) -> Vec<String> {
     use glyphon::cosmic_text::{LineIter, Wrap};
 
-    let (size, line, family) = if appearance == Appearance::MessageBody {
-        (
+    let (size, line, family) = match appearance {
+        Appearance::MessageBody => (
             INBOX_MESSAGE_SIZE,
             INBOX_MESSAGE_LINE_HEIGHT,
             Family::Monospace,
-        )
-    } else {
-        (BOARD_META_SIZE, BOARD_META_LINE_HEIGHT, Family::SansSerif)
+        ),
+        Appearance::ResultBody => (
+            BOARD_RESULT_SIZE,
+            BOARD_RESULT_LINE_HEIGHT,
+            Family::SansSerif,
+        ),
+        _ => (BOARD_META_SIZE, BOARD_META_LINE_HEIGHT, Family::SansSerif),
     };
     let mut buffer = Buffer::new(fonts, Metrics::new(size * scale, line * scale));
     let attrs = Attrs::new().family(family);
@@ -1205,6 +1214,7 @@ impl BoardLabelLayout {
             self.geometry = geometry;
             self.labels.clear();
             self.messages.clear();
+            self.results.clear();
         }
     }
 
@@ -1216,10 +1226,10 @@ impl BoardLabelLayout {
         scale: f32,
         appearance: Appearance,
     ) {
-        let labels = if appearance == Appearance::MessageBody {
-            &mut self.messages
-        } else {
-            &mut self.labels
+        let labels = match appearance {
+            Appearance::MessageBody => &mut self.messages,
+            Appearance::ResultBody => &mut self.results,
+            _ => &mut self.labels,
         };
         let cached = if let Some(cached) = labels.get_mut(text) {
             cached
@@ -1238,13 +1248,13 @@ impl BoardLabelLayout {
         );
     }
 
-    fn append_event(
+    fn append_activity_event(
         &mut self,
         rows: &mut Rows,
         event: &Event,
         width: f32,
         scale: f32,
-        show_result: bool,
+        details: Option<Details>,
     ) {
         if let EventKind::TaskFinished {
             name,
@@ -1252,11 +1262,16 @@ impl BoardLabelLayout {
             result,
             ..
         } = &event.kind
-            && show_result
         {
-            rows.push(vec![button(
+            let appearance = if details == Some(Details::Result(event.sequence)) {
+                Appearance::Selected
+            } else {
+                Appearance::Button
+            };
+            rows.push(vec![control(
                 format!("{} · {name}", outcome_label(*outcome)),
                 Action::ResultDetails(event.sequence),
+                appearance,
             )]);
             if let Some(preview) = result.lines().next() {
                 rows.push(vec![label(preview, Appearance::Muted)]);
@@ -1286,6 +1301,7 @@ fn board_label_width(span: f32, scale: f32) -> f32 {
 fn append_brief_lines(
     rows: &mut Rows,
     fields: impl IntoIterator<Item = String>,
+    result: Option<&str>,
     span: f32,
     scale: f32,
 ) {
@@ -1294,6 +1310,9 @@ fn append_brief_lines(
         layout.prepare(width, scale);
         for field in fields {
             layout.append(rows, &field, width, scale, Appearance::BriefLine);
+        }
+        if let Some(result) = result {
+            layout.append(rows, result, width, scale, Appearance::ResultBody);
         }
         layout.retain_visible_labels();
     });
@@ -1412,7 +1431,13 @@ fn inbox_rows(panel: &AgentBoard, board: &Board, span: f32, scale: f32) -> Rows 
                         );
                         layout.append(&mut rows, text, label_width, scale, Appearance::MessageBody);
                     } else {
-                        layout.append_event(&mut rows, event, label_width, scale, false);
+                        layout.append(
+                            &mut rows,
+                            &activity_label(&event.kind),
+                            label_width,
+                            scale,
+                            Appearance::BoardMeta,
+                        );
                     }
                 }
                 // Keep measurements for the current Inbox, including retained authors.
@@ -1519,7 +1544,7 @@ fn activity_rows(panel: &AgentBoard, board: &Board, span: f32, scale: f32) -> Ro
     BOARD_LABEL_LAYOUT.with_borrow_mut(|layout| {
         layout.prepare(width, scale);
         for event in &events {
-            layout.append_event(&mut rows, event, width, scale, true);
+            layout.append_activity_event(&mut rows, event, width, scale, panel.details);
         }
         layout.retain_visible_labels();
     });
@@ -1569,18 +1594,18 @@ fn details_rows(
                     || vec![format!("Task {task}")],
                     |task| brief_fields(task).into(),
                 );
-                append_brief_lines(
-                    &mut rows,
-                    fields.into_iter().chain([format!("Result · {result}")]),
-                    span,
-                    scale,
-                );
+                append_brief_lines(&mut rows, fields, Some(result), span, scale);
                 rows.push(vec![button("Create follow-up", Action::FollowUp(sequence))]);
+            } else {
+                rows.push(vec![label(
+                    "This result is no longer available.",
+                    Appearance::BriefLine,
+                )]);
             }
         }
         Details::Task(id) | Details::Cancel { task: id, .. } => {
             if let Some(task) = task(board, id) {
-                append_brief_lines(&mut rows, brief_fields(task), span, scale);
+                append_brief_lines(&mut rows, brief_fields(task), None, span, scale);
                 if let Details::Cancel {
                     redispatch,
                     stage: expected,
@@ -1726,7 +1751,7 @@ fn editor_rows(
             .context
             .iter()
             .map(|result| format!("Prior result · {result}"));
-        append_brief_lines(&mut rows, brief.chain(result), span, scale);
+        append_brief_lines(&mut rows, brief.chain(result), None, span, scale);
     }
     if editor.kind == EditorKind::Dispatch && board.mode == ApprovalMode::AutoStart {
         append_wrapped(

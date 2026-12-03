@@ -2,9 +2,10 @@ use super::{AppState, ChromeLineSpec, TextRenderer, Theme, WorkspaceLayout};
 use crate::agent_board::{
     Action, Appearance, BOARD_CONTEXT_FONT_SIZE, BOARD_CONTEXT_LINE_HEIGHT,
     BOARD_CONTEXT_POLICY_FONT_SIZE, BOARD_CONTEXT_POLICY_LINE_HEIGHT, BOARD_EXPLANATION_FONT_SIZE,
-    BOARD_EXPLANATION_LINE_HEIGHT, BOARD_META_LINE_HEIGHT, BOARD_META_SIZE, BOARD_TEXT_INSET,
-    COMPACT_CONTEXT_WIDTH, COMPACT_NAVIGATION_WIDTH, COMPACT_TAB_STRIP_WIDTH, Editor, EditorKind,
-    Field, INBOX_MESSAGE_LINE_HEIGHT, INBOX_MESSAGE_SIZE, Item, PlanAction, PlanView, Tab,
+    BOARD_EXPLANATION_LINE_HEIGHT, BOARD_META_LINE_HEIGHT, BOARD_META_SIZE,
+    BOARD_RESULT_LINE_HEIGHT, BOARD_RESULT_SIZE, BOARD_TEXT_INSET, COMPACT_CONTEXT_WIDTH,
+    COMPACT_NAVIGATION_WIDTH, COMPACT_TAB_STRIP_WIDTH, Editor, EditorKind, Field,
+    INBOX_MESSAGE_LINE_HEIGHT, INBOX_MESSAGE_SIZE, Item, PlanAction, PlanView, Tab,
 };
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::renderer::{QuadInstance, approval_style};
@@ -138,6 +139,7 @@ impl TextRenderer {
             Appearance::BoardMeta | Appearance::BriefLine => {
                 (BOARD_META_SIZE, theme.text_muted, false)
             }
+            Appearance::ResultBody => (BOARD_RESULT_SIZE, theme.text_primary, false),
             Appearance::MessageBody => (INBOX_MESSAGE_SIZE, theme.text_primary, false),
             Appearance::Button if item.refresh_icon_only(s) => (13., theme.text_muted, false),
             Appearance::Muted | Appearance::EditorFeedback => (12., theme.text_muted, false),
@@ -163,6 +165,7 @@ impl TextRenderer {
             font
         };
         let line = match item.appearance {
+            Appearance::ResultBody => BOARD_RESULT_LINE_HEIGHT,
             Appearance::MessageBody => INBOX_MESSAGE_LINE_HEIGHT,
             Appearance::BoardMeta | Appearance::BriefLine => BOARD_META_LINE_HEIGHT,
             Appearance::Context
@@ -330,7 +333,7 @@ impl TextRenderer {
             {
                 self.board_editor_label(spec, WorkbenchIcon::Board, true);
             }
-            Some(Action::Plan(PlanAction::Close)) => {
+            Some(Action::CloseDetails | Action::Plan(PlanAction::Close)) => {
                 self.board_editor_label(spec, WorkbenchIcon::ChevronLeft, true);
             }
             Some(Action::Focus(_)) if state.agent_board.tab == Tab::Participants => {
@@ -363,7 +366,9 @@ impl TextRenderer {
             Some(Action::CheckBoard | Action::Request(Request::List)) => {
                 self.board_editor_label(spec, WorkbenchIcon::Refresh, true);
             }
-            Some(Action::Edit(EditorKind::Dispatch | EditorKind::Message)) => {
+            Some(
+                Action::FollowUp(_) | Action::Edit(EditorKind::Dispatch | EditorKind::Message),
+            ) => {
                 self.board_editor_label(spec, WorkbenchIcon::Forward, true);
             }
             Some(Action::Edit(EditorKind::Join(_)) | Action::Plan(PlanAction::NewGoal)) => {
@@ -1085,6 +1090,13 @@ mod tests {
         let state = AppState::new();
         for (width, label, action, appearance) in [
             (44., "Refresh board", Action::CheckBoard, Appearance::Button),
+            (112., "Back", Action::CloseDetails, Appearance::Button),
+            (
+                200.,
+                "Create follow-up",
+                Action::FollowUp(1),
+                Appearance::Button,
+            ),
             (
                 140.,
                 "Blocked · reviewer-with-a-long-name",
@@ -1144,6 +1156,8 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 WorkbenchIcon::Refresh as u16,
+                WorkbenchIcon::ChevronLeft as u16,
+                WorkbenchIcon::Forward as u16,
                 WorkbenchIcon::ChevronRight as u16,
                 WorkbenchIcon::Forward as u16,
                 WorkbenchIcon::Add as u16,
@@ -1152,7 +1166,7 @@ mod tests {
                 WorkbenchIcon::Save as u16,
             ]
         );
-        let outcome_icon = &renderer.toolbar_glyphs[1];
+        let outcome_icon = &renderer.toolbar_glyphs[3];
         assert!((outcome_icon.left - BOARD_TEXT_INSET * 1.5).abs() <= 0.5);
         assert!((outcome_icon.top + outcome_icon.height / 2. - 29. * 1.5 / 2.).abs() <= 0.5);
         let labels: Vec<_> = renderer
@@ -1163,6 +1177,8 @@ mod tests {
         assert_eq!(
             labels,
             [
+                "Back",
+                "Create follow-up",
                 "Blocked · reviewer-with-a-long-name",
                 "Propose task",
                 "New goal",

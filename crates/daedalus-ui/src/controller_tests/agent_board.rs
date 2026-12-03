@@ -4325,13 +4325,13 @@ fn agent_board_list_moves_on_a_subrow_trackpad_delta() {
 #[test]
 fn a_retained_outcome_without_its_brief_can_seed_an_editable_follow_up() {
     use daedalus_proto::agent_bus::{Event, EventKind, Outcome};
-    use daedalus_ui::agent_board::{Field, Tab};
+    use daedalus_ui::agent_board::{Appearance, Field, Tab};
 
     let mut w = Workbench::new();
     let ws = workspace("Retained history");
     let id = ws.id;
     let task_id = uuid::Uuid::new_v4();
-    let result = "Waiting for a decision";
+    let result = "Waiting for a decision\n\nKeep the investigation open.";
     w.app.state.set_workspaces(vec![ws]);
     let snapshot = Board {
         recent: vec![Event {
@@ -4367,6 +4367,35 @@ fn a_retained_outcome_without_its_brief_can_seed_an_editable_follow_up() {
             .iter()
             .any(|item| item.label.contains(&task_id.to_string()))
     );
+    let layout = daedalus_ui::agent_board::layout(
+        &w.app.state,
+        daedalus_ui::layout::Rect::new(0., 0., 1100., 780.),
+        1.,
+    );
+    assert!(
+        layout
+            .items
+            .iter()
+            .any(|item| item.action == Some(Action::ResultDetails(600))
+                && item.appearance == Appearance::Selected)
+    );
+    let body: Vec<_> = layout
+        .items
+        .iter()
+        .filter(|item| item.appearance == Appearance::ResultBody)
+        .collect();
+    let [first, second] = body.as_slice() else {
+        panic!("expected two visible result lines");
+    };
+    assert_eq!(first.label, "Waiting for a decision");
+    assert_eq!(second.label, "Keep the investigation open.");
+    assert_eq!(second.rect.y - first.rect.y, 2. * first.rect.height);
+    w.app.activate_agent_board(Action::CloseDetails);
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::ResultDetails(600))
+    );
+    w.app.activate_agent_board(Action::ResultDetails(600));
     w.app.activate_agent_board(Action::FollowUp(600));
     let editor = w.app.state.agent_board.editor.as_mut().unwrap();
     assert_eq!(editor.context.as_deref(), Some(result));

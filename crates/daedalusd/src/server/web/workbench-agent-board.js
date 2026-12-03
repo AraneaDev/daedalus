@@ -1454,7 +1454,7 @@ function renderResultDetails(view) {
             view.resultDetail === event.sequence && selected) {
           openDispatch(view, selected.brief, selected.event.result);
         }
-      }, "agent.dispatch");
+      }, "agent.dispatch", "forward");
       return [
         element("h3", resultLabel(event)),
         brief ? boardBrief(brief, true, true) : element("p", "Task " + event.task),

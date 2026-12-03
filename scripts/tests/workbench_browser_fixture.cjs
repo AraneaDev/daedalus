@@ -12668,13 +12668,28 @@ test("Agent Board Activity retains a blocked result after the original brief exp
   await outcome.press("Enter");
   const details = board.getByRole("region", { name: "Result details", exact: true });
   await details.getByText("Task " + id, { exact: true }).waitFor();
-  assert(await details.getByText(/Approval is required for the next step/).isVisible());
+  const resultBody = details.getByText(result, { exact: true });
+  assert(await resultBody.isVisible());
+  assert.deepEqual(await resultBody.evaluate((node) => {
+    const style = getComputedStyle(node);
+    return [style.fontSize, style.lineHeight, style.whiteSpace];
+  }), ["13px", "18px", "pre-wrap"]);
+  for (const [label, icon] of [["Back to Activity", "chevron-left"], ["Create follow-up", "forward"]]) {
+    const action = details.getByRole("button", { name: label, exact: true });
+    assert.deepEqual(await action.evaluate((node, id) => [node.offsetHeight,
+      getComputedStyle(node, "::before").height,
+      getComputedStyle(node, "::before").maskImage.includes(`/workbench-icons/${id}.svg`)], icon),
+    [29, "14px", true]);
+  }
   assert(!(await board.locator("#board-timeline-list").isVisible()));
   await page.keyboard.press("Escape");
   assert(await outcome.evaluate((node) => node === document.activeElement));
   await page.setViewportSize({ width: 1440, height: 900 });
   await outcome.press("Enter");
   assert(await board.locator("#board-timeline-list").isVisible());
+  assert.equal(await outcome.getAttribute("aria-current"), "true");
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-result-details.png") });
   const followupAction = details.getByRole("button", { name: "Create follow-up", exact: true });
   await followupAction.press("Enter");
   const draft = board.getByRole("region", { name: "Propose task", exact: true });

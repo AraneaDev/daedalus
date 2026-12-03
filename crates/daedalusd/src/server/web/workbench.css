@@ -119,7 +119,7 @@ button {
 button[data-close] { --button-icon: url("/workbench-icons/close.svg"); }
 button[data-board-policy="require_approval"] { --button-icon: url("/workbench-icons/check.svg"); }
 button[data-board-policy="auto_start"] { --button-icon: url("/workbench-icons/forward.svg"); }
-#back-to-terminals, #board-detail-back, #board-result-back {
+#back-to-terminals {
   --button-icon: url("/workbench-icons/chevron-left.svg");
 }
 select { border-radius: var(--button-radius); }
@@ -2700,7 +2700,9 @@ body:has(#agent-board:not([hidden])) > .layout > main {
 :is(#board-detail-content, #board-result-content) .board-brief dt::after { content: " · "; }
 :is(#board-detail-content, #board-result-content) .board-brief dd:has(> ul) { display: block; }
 #board-result-content > h3 { margin-block: 7px 0; }
+#board-result-content > .board-result { font-size: 13px; line-height: 18px; }
 #board-result-content > button { width: 100%; }
+.board-inspector-header > button.dialog-icon, #board-result-content > button.dialog-icon { justify-content: center; }
 #board-detail-content > .controls {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: center; gap: 4px; margin-block-start: 4px;
