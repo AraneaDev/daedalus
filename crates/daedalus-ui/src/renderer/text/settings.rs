@@ -733,7 +733,14 @@ impl TextRenderer {
                     | Control::CustomElementType
                     | Control::CustomElementAction
             );
-            let arrow_space = if picker.is_some() { 22. * scale } else { 0. };
+            let arrow_space = if c == Control::CustomTemplate {
+                // The shared text inset supplies the rest of the space before the chevron.
+                13. * scale
+            } else if picker.is_some() {
+                22. * scale
+            } else {
+                0.
+            };
             if (pane_caption.is_some()
                 || aligned_assignment
                 || aligned_status
@@ -750,7 +757,7 @@ impl TextRenderer {
                 } else if aligned_preferences {
                     preference_caption_width
                 } else if c == Control::CustomTemplate {
-                    (82. * scale).min(r.width * 0.48)
+                    (60. * scale).min(r.width * 0.48)
                 } else if c == Control::CustomElementTarget {
                     (116. * scale).min(r.width * 0.56)
                 } else if aligned_widget {
@@ -771,7 +778,12 @@ impl TextRenderer {
                     self,
                     pane_caption.unwrap_or(caption),
                     stacked_caption.unwrap_or(Rect {
-                        width: caption_width,
+                        width: if c == Control::CustomTemplate {
+                            // Share the value's leading inset without moving the value.
+                            caption_width + 18. * scale
+                        } else {
+                            caption_width
+                        },
                         ..r
                     }),
                     CHROME_SUB_FONT_SIZE_LOGICAL,
@@ -794,7 +806,11 @@ impl TextRenderer {
                     self,
                     value,
                     Rect::new(r.x + caption_width, r.y, value_width, r.height),
-                    CHROME_FONT_SIZE_LOGICAL,
+                    if c == Control::CustomTemplate {
+                        super::MODAL_BUTTON_FONT_SIZE_LOGICAL
+                    } else {
+                        CHROME_FONT_SIZE_LOGICAL
+                    },
                     color,
                     false,
                     false,

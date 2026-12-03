@@ -121,12 +121,7 @@ impl SettingsDialog {
         let draft = self.custom.draft.as_ref();
         let appearance = draft.map(|draft| &draft.definition.display.appearance);
         Some(match control {
-            CustomTemplate => format!(
-                "Template · {}",
-                self.custom
-                    .selected_widget_template_name()
-                    .unwrap_or("No template")
-            ),
+            CustomTemplate => format!("Template · {}", self.widget_template_picker_text()),
             ChooseWidgetTemplate(index) => match index {
                 Some(index) => self
                     .custom

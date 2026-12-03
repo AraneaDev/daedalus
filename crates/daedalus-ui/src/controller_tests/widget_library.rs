@@ -715,6 +715,113 @@ fn widget_conflict_recovery_loads_the_latest_definition_or_keeps_a_deleted_draft
 }
 
 #[test]
+fn widget_template_picker_reports_loading_failure_and_empty_results() {
+    let mut w = Workbench::new();
+    daemon_capabilities(&mut w, true);
+    let ws = workspace("Template picker");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .handle_daemon_event(UiEvent::WorkbenchCapability(true));
+    w.app.open_workspace_settings();
+    let (read, _) = command(&w);
+    let (library, _) = command(&w);
+    reply(
+        &mut w,
+        id,
+        read,
+        ResponsePayload::Workbench(WorkbenchState {
+            revision: 1,
+            document: WorkspaceDocument::new("Template picker".into()),
+            repo_baseline: None,
+        }),
+    );
+    w.commands.try_iter().for_each(drop);
+    activate(&mut w, Control::CustomWidgetsPage);
+    activate(&mut w, Control::CustomNew);
+    let picker = |w: &Workbench, label| {
+        let settings = &w.app.state.settings;
+        assert_eq!(settings.label(Control::CustomTemplate), label);
+        assert!(!settings.enabled(Control::CustomTemplate));
+        assert!(!settings.enabled(Control::LoadWidgetTemplate));
+    };
+    picker(&w, "Template · Loading templates…");
+    w.app.handle_daemon_event(UiEvent::Workbench {
+        workspace_id: id,
+        operation: library.clone(),
+        response: Box::new(Err("Unable to read template library".into())),
+    });
+    picker(&w, "Template · Templates unavailable");
+
+    w.app
+        .request_workbench(id, ClientMessage::ListWidgetTemplates);
+    let (retry, _) = command(&w);
+    assert_ne!(library, retry);
+    reply(
+        &mut w,
+        id,
+        library,
+        ResponsePayload::WidgetLibrary(WidgetLibrary {
+            revision: 1,
+            templates: vec![WidgetTemplate {
+                id: "stale".into(),
+                name: "Stale template".into(),
+                definition: WidgetDefinition::default(),
+            }],
+        }),
+    );
+    picker(&w, "Template · Loading templates…");
+    // A write can publish a library snapshot while the retry is still in flight.
+    w.app
+        .state
+        .settings
+        .receive_template_library(WidgetLibrary {
+            revision: 1,
+            templates: vec![],
+        });
+    picker(&w, "Template · Loading templates…");
+    reply(
+        &mut w,
+        id,
+        retry,
+        ResponsePayload::WidgetLibrary(WidgetLibrary {
+            revision: 1,
+            templates: vec![],
+        }),
+    );
+    picker(&w, "Template · No templates available");
+
+    w.app
+        .request_workbench(id, ClientMessage::ListWidgetTemplates);
+    let (refresh, _) = command(&w);
+    reply(
+        &mut w,
+        id,
+        refresh,
+        ResponsePayload::WidgetLibrary(WidgetLibrary {
+            revision: 2,
+            templates: vec![WidgetTemplate {
+                id: "current".into(),
+                name: "Current template".into(),
+                definition: WidgetDefinition::default(),
+            }],
+        }),
+    );
+    assert!(w.app.state.settings.enabled(Control::CustomTemplate));
+    assert_eq!(
+        w.app.state.settings.label(Control::CustomTemplate),
+        "Template · No template"
+    );
+    activate(&mut w, Control::CustomTemplate);
+    activate(&mut w, Control::ChooseWidgetTemplate(Some(0)));
+    activate(&mut w, Control::LoadWidgetTemplate);
+    assert_eq!(
+        w.app.state.settings.value(Control::CustomName),
+        Some("Current template")
+    );
+}
+
+#[test]
 fn templates_can_be_saved_applied_reordered_and_shared_from_the_editor() {
     use winit::keyboard::{Key, ModifiersState, NamedKey};
 

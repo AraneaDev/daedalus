@@ -17,6 +17,14 @@ pub(super) struct TemplateWrite {
     submitted: Option<WidgetTemplate>,
 }
 
+#[derive(Clone, Debug, Default)]
+pub(super) enum TemplateRead {
+    #[default]
+    Idle,
+    Pending(uuid::Uuid),
+    Failed(String),
+}
+
 impl SettingsDialog {
     pub(super) fn template_rows(&self, pages: Vec<Control>) -> Vec<Vec<Control>> {
         let mut rows = vec![pages, vec![NewLibraryTemplate, ReviewLibraryTemplate]];
@@ -46,6 +54,9 @@ impl SettingsDialog {
             RemoveLibraryTemplate => "Remove template".into(),
             ReviewLibraryTemplate => "Review template file".into(),
             ExportLibraryTemplate => "Export template TOML".into(),
+            TemplateLibraryEmpty if matches!(self.template_read, TemplateRead::Failed(_)) => {
+                "Templates unavailable".into()
+            }
             TemplateLibraryEmpty if self.custom.template_library_loaded() => {
                 "No widget templates are available.".into()
             }
@@ -97,6 +108,69 @@ impl SettingsDialog {
 
     pub(super) fn template_library_current(&self) -> bool {
         !self.template_library_needs_reload
+    }
+
+    pub(super) fn template_library_should_reload(&self) -> bool {
+        !matches!(self.template_read, TemplateRead::Pending(_))
+            && (self.template_library_needs_reload
+                || matches!(self.template_read, TemplateRead::Failed(_)))
+    }
+
+    fn empty_template_library_text(&self) -> &'static str {
+        match self.template_read {
+            TemplateRead::Pending(_) => "Loading templates…",
+            TemplateRead::Idle
+                if self.template_library_current() && self.custom.template_library_loaded() =>
+            {
+                "No templates available"
+            }
+            TemplateRead::Idle | TemplateRead::Failed(_) => "Templates unavailable",
+        }
+    }
+
+    pub fn widget_template_picker_text(&self) -> &str {
+        self.custom
+            .selected_widget_template_name()
+            .unwrap_or_else(|| {
+                if self.custom.widget_template_options().next().is_some() {
+                    "No template"
+                } else {
+                    self.empty_template_library_text()
+                }
+            })
+    }
+
+    fn clear_template_read(&mut self) {
+        if let TemplateRead::Failed(message) = std::mem::take(&mut self.template_read)
+            && self.error.as_deref() == Some(message.as_str())
+        {
+            self.error = None;
+        }
+    }
+
+    pub fn start_template_read(&mut self) -> uuid::Uuid {
+        self.clear_template_read();
+        let token = uuid::Uuid::new_v4();
+        self.template_read = TemplateRead::Pending(token);
+        token
+    }
+
+    pub fn finish_template_read(
+        &mut self,
+        token: uuid::Uuid,
+        result: Result<WidgetLibrary, String>,
+    ) {
+        if !matches!(self.template_read, TemplateRead::Pending(current) if current == token) {
+            return;
+        }
+        self.template_read = TemplateRead::Idle;
+        match result {
+            Ok(library) => self.receive_template_library(library),
+            Err(error) => {
+                self.error = Some(error.clone());
+                self.template_read = TemplateRead::Failed(error);
+            }
+        }
     }
 
     pub(super) fn template_save_pending(&self) -> bool {
@@ -226,6 +300,7 @@ impl SettingsDialog {
     }
 
     pub fn template_library_disconnected(&mut self) {
+        self.clear_template_read();
         self.interrupt_template_write();
         self.template_library_needs_reload = true;
         if self.open_picker == Some(CustomTemplate) {
@@ -239,6 +314,9 @@ impl SettingsDialog {
     pub fn receive_template_library(&mut self, library: WidgetLibrary) {
         if !self.template_library_needs_reload && self.custom.library.revision > library.revision {
             return;
+        }
+        if matches!(self.template_read, TemplateRead::Failed(_)) {
+            self.clear_template_read();
         }
         self.template_library_needs_reload = false;
         let focused = match self.focus {

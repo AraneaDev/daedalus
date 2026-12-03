@@ -134,6 +134,7 @@ pub enum WorkbenchOperation {
     DecodeTemplateImport(uuid::Uuid),
     ReviewTemplateImport(uuid::Uuid),
     CommitTemplateImport(uuid::Uuid),
+    TemplateRead(uuid::Uuid),
     TemplateWrite(uuid::Uuid),
     Import,
     ImportCreation {

@@ -287,10 +287,18 @@ pub(super) fn fields(
                 }
                 field
             }
-            None if control == Control::RunnerRecipient => {
-                let mut select = named(Role::ComboBox, "Send to agent");
-                select.set_value(state.runner_report_recipient_name());
-                select.set_expanded(false);
+            None if matches!(control, Control::RunnerRecipient | Control::CustomTemplate) => {
+                let (label, value) = if control == Control::CustomTemplate {
+                    (
+                        "Template",
+                        settings.widget_template_picker_text().to_owned(),
+                    )
+                } else {
+                    ("Send to agent", state.runner_report_recipient_name())
+                };
+                let mut select = named(Role::ComboBox, label);
+                select.set_value(value);
+                select.set_expanded(settings.picker_expanded(control).unwrap_or(false));
                 if enabled {
                     select.add_action(Action::Click);
                 }

@@ -401,6 +401,7 @@ pub struct SettingsDialog {
     pub custom: WidgetEditor,
     selected_template: Option<String>,
     template_edit: Option<templates::TemplateEdit>,
+    template_read: templates::TemplateRead,
     template_write: Option<templates::TemplateWrite>,
     template_library_needs_reload: bool,
     template_notice: Option<&'static str>,
@@ -1378,7 +1379,7 @@ impl SettingsDialog {
             CustomWidgetsPage => self.page = Page::CustomWidgets,
             TemplatesPage => {
                 self.page = Page::Templates;
-                if self.template_library_needs_reload {
+                if self.template_library_should_reload() {
                     return SettingsAction::ReloadTemplateLibrary;
                 }
             }

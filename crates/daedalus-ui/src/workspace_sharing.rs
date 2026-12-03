@@ -13,7 +13,17 @@ mod snapshot;
 
 impl DaedalusApp {
     pub(super) fn request_workbench(&mut self, id: WorkspaceId, request: ClientMessage) {
-        self.request_workbench_as(id, WorkbenchOperation::Read, request);
+        if matches!(request, ClientMessage::ListWidgetTemplates) {
+            let token = self.state.settings.start_template_read();
+            if !self.request_workbench_as(id, WorkbenchOperation::TemplateRead(token), request) {
+                self.state.settings.finish_template_read(
+                    token,
+                    Err("Reconnect to the daemon to load templates.".into()),
+                );
+            }
+        } else {
+            self.request_workbench_as(id, WorkbenchOperation::Read, request);
+        }
     }
 
     pub(super) fn request_workbench_as(
@@ -246,6 +256,14 @@ impl DaedalusApp {
         };
         if let Some(token) = operation.widget_save_token() {
             self.widget_save_response(id, settings, token, response);
+        } else if let WorkbenchOperation::TemplateRead(token) = operation {
+            if settings {
+                let result = response.and_then(|payload| match payload {
+                    ResponsePayload::WidgetLibrary(library) => Ok(library),
+                    _ => Err("Unexpected reply while loading templates.".into()),
+                });
+                self.state.settings.finish_template_read(token, result);
+            }
         } else if let WorkbenchOperation::TemplateWrite(token) = operation {
             if settings {
                 self.state.settings.finish_template_write(token, response);

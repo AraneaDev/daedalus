@@ -287,7 +287,7 @@ fn desktop_modal_titles_share_the_left_inset_and_center_of_the_header() {
 
 #[test]
 fn compact_widget_definition_draws_the_bar_field_and_its_syntax_example() {
-    use daedalus_proto::workbench::{WorkbenchState, WorkspaceDocument};
+    use daedalus_proto::workbench::{WidgetLibrary, WorkbenchState, WorkspaceDocument};
 
     let mut frame = Frame::new();
     frame.state.settings.begin(vec![]);
@@ -300,10 +300,36 @@ fn compact_widget_definition_draws_the_bar_field_and_its_syntax_example() {
     });
     frame.state.settings.open_custom_page();
     frame.state.settings.activate(Control::CustomNew);
+    frame
+        .state
+        .settings
+        .receive_template_library(WidgetLibrary {
+            revision: 1,
+            templates: vec![],
+        });
 
     let labels = frame.labels(320., 640.);
     assert!(labels.iter().any(|label| label == "Bar fields"));
     assert!(labels.iter().any(|label| label == "source:field"));
+    let template_status = "No templates available";
+    let status = frame
+        .renderer
+        .modal_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text() == template_status)
+        .expect("compact template placeholder");
+    let run = status.buffer.layout_runs().next().unwrap();
+    assert_eq!(run.glyphs.last().unwrap().end, template_status.len());
+    assert!(status.left + run.line_w <= status.bounds.right as f32);
+    let caption = frame
+        .renderer
+        .modal_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text() == "Template")
+        .expect("compact template caption");
+    let run = caption.buffer.layout_runs().next().unwrap();
+    assert_eq!(run.glyphs.last().unwrap().end, "Template".len());
+    assert!(caption.left + run.line_w < status.left);
     let settings = &mut frame.state.settings;
     let layout = settings.layout(settings.modal_rect(320., 640., 1.), 1.);
     let bar = layout
