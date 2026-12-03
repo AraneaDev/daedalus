@@ -252,8 +252,15 @@ pub(crate) struct AppearanceSample {
 
 impl SettingsDialog {
     pub fn modal_rect(&self, w: f32, h: f32, dpi: f32) -> Rect {
-        let width = (w - 24. * dpi).max(1.).min(MAX_WIDTH * dpi);
-        let preferred_height = if self.is_standalone_output() {
+        let width_limit = if self.is_terminal_launch() {
+            560.
+        } else {
+            MAX_WIDTH
+        };
+        let width = (w - 24. * dpi).max(1.).min(width_limit * dpi);
+        let preferred_height = if let Some(form) = &self.terminal_launch {
+            if form.advanced { 610. } else { 418. }
+        } else if self.is_standalone_output() {
             let rows = self.detail_line_count();
             let (summary, minimum) = if self.is_runner_output() {
                 (0., 220.)
@@ -295,7 +302,9 @@ impl SettingsDialog {
             MARGIN
         };
         let content_inset = navigation.content_inset().unwrap_or(body_inset);
-        let section_height = if widget_editor {
+        let section_height = if self.is_terminal_launch() {
+            0.
+        } else if widget_editor {
             WIDGET_SECTION_TITLE
         } else {
             SECTION_TITLE
@@ -305,9 +314,11 @@ impl SettingsDialog {
         } else {
             360.
         };
-        let stacked_form_fields =
-            (self.is_assignments_page() || self.is_workspace_page() || self.is_preferences_page())
-                && modal.width / dpi - MARGIN - content_inset < min_inline_width;
+        let stacked_form_fields = (self.is_assignments_page()
+            || self.is_workspace_page()
+            || self.is_preferences_page()
+            || self.is_terminal_launch())
+            && modal.width / dpi - MARGIN - content_inset < min_inline_width;
         let stacked_element_navigation = widget_elements && modal.width / dpi < 496.;
         let section_y = navigation.section_top();
         let show_appearance_preview = self.show_appearance_preview();
@@ -318,6 +329,7 @@ impl SettingsDialog {
         };
         let body_gap = if widget_editor { 6. } else { 10. };
         let guidance_height = if self.is_workspace_page()
+            || self.is_terminal_launch()
             || self.is_templates_page()
             || matches!(
                 self.widget_editor_page(),
@@ -562,6 +574,7 @@ impl SettingsDialog {
                             Control::Name
                                 | Control::Role
                                 | Control::Executable
+                                | Control::LaunchShell
                                 | Control::ExecutablePreset
                                 | Control::Argument(_)
                                 | Control::WorkspaceName
@@ -668,6 +681,7 @@ impl SettingsDialog {
                     live_widget_preview.as_ref().unwrap().bounds.height / unit + 8.
                 }
                 [Control::CustomDefinition] => available.min(DEFINITION_EDITOR_HEIGHT),
+                [Control::LaunchArguments | Control::LaunchEnvironment] => available.min(94.),
                 [Control::CustomOpenDefinition] => ROW_CONTROL_SLOT,
                 [Control::CustomAdvancedField(field), ..] if !field.is_json() => FIELD_HEIGHT + 6.,
                 [Control::CustomAdvancedField(field)] if field.is_json() => {
@@ -695,9 +709,12 @@ impl SettingsDialog {
                 _ => ROW,
             };
             // The final field needs its control slot, but no gap for a following row.
-            let trailing_gap = if row.first().is_some_and(
-                |control| matches!(control, Control::CustomAdvancedField(field) if field.is_json()),
-            ) {
+            let trailing_gap = if row.first().is_some_and(|control| {
+                matches!(
+                    control,
+                    Control::LaunchArguments | Control::LaunchEnvironment
+                ) || matches!(control, Control::CustomAdvancedField(field) if field.is_json())
+            }) {
                 argument_gap
             } else if appearance_choice {
                 APPEARANCE_CHOICE_GAP
@@ -918,7 +935,7 @@ impl SettingsDialog {
                     Rect::new(content_left + row_width - size, y, size, size),
                 ));
             } else if let [control] = row
-                && control.is_widget_json_field()
+                && control.is_text_editor()
             {
                 let height = ((offsets[index + 1] - offsets[index] - argument_gap) * unit)
                     .min(footer_top - y);
@@ -1248,9 +1265,8 @@ impl SettingsDialog {
         let layout = self.layout(modal, dpi);
         if let Some((control, rect)) = layout.controls.iter().find(|(control, rect)| {
             *control == Control::CustomDefinition
-                || (control.is_widget_json_field()
-                    && pointer.is_some_and(|(x, y)| rect.contains(x, y)))
-        }) && (self.scroll_json_field(
+                || (control.is_text_editor() && pointer.is_some_and(|(x, y)| rect.contains(x, y)))
+        }) && (self.scroll_text_editor(
             *control,
             steps.saturating_neg(),
             rect.height / layout.unit,
@@ -1279,7 +1295,9 @@ impl SettingsDialog {
             || self.is_diagnostics_page()
             || self.is_assignments_page()
             || self.is_widget_chooser()
+            || self.is_terminal_launch()
             || template_list
+            || (self.is_preferences_page() && matches!(key, PageUp | PageDown | Home | End))
             || custom_readings;
         if !scrollable {
             return false;
@@ -1350,6 +1368,7 @@ impl SettingsDialog {
                 matches!(
                     control.element_base(),
                     Control::Role
+                        | Control::LaunchPreset
                         | Control::ExecutablePreset
                         | Control::PreferenceTheme
                         | Control::PreferenceAgent

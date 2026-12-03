@@ -1,6 +1,6 @@
 use super::rpc::{RpcConnection, RpcError};
 use super::typed_actions;
-use super::workspace::{emit_spawned_pane, load_workspace};
+use super::workspace::{emit_spawned_pane, finish_terminal_launch, load_workspace};
 use super::{
     AssignmentLaunch, DEFAULT_PANE_COLS, DEFAULT_PANE_ROWS, PaneSelection, SettingsPresetLaunch,
     UiEvent, UiEventSink,
@@ -54,19 +54,22 @@ async fn snapshot(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn launch_assignment(
     conn: &RpcConnection,
     sink: &Arc<dyn UiEventSink>,
     workspace_id: WorkspaceId,
     assignment: Assignment,
     launch: AssignmentLaunch,
-    (cols, rows): (u16, u16),
+    size: (u16, u16),
     navigation: u64,
+    ticket: Option<uuid::Uuid>,
 ) -> Result<(), RpcError> {
-    let pane = start_assignment(conn, workspace_id, &assignment, launch, (cols, rows)).await?;
-    let pane_id =
-        publish_assignment_started(conn, sink, workspace_id, assignment, pane, navigation);
-    snapshot(conn, sink, pane_id).await
+    let result = start_assignment(conn, workspace_id, &assignment, launch, size).await;
+    finish_terminal_launch(conn, sink, ticket, result, |summary| {
+        publish_assignment_started(conn, sink, workspace_id, assignment, summary, navigation)
+    })
+    .await
 }
 
 async fn start_assignment(
@@ -679,6 +682,7 @@ async fn launch_entries(
             launch,
             (DEFAULT_PANE_COLS, DEFAULT_PANE_ROWS),
             navigation,
+            None,
         )
         .await
         {
@@ -783,6 +787,104 @@ mod tests {
         fn emit(&self, event: UiEvent) {
             self.0.lock().unwrap().push(event);
         }
+    }
+
+    #[tokio::test]
+    async fn ticketed_saved_terminal_confirms_launch_before_snapshot() {
+        let (stream, mut peer) = ipc_pair().await;
+        let events = Arc::new(Events::default());
+        let sink: Arc<dyn UiEventSink> = events.clone();
+        let mut conn = RpcConnection::new(stream, Arc::clone(&sink));
+        conn.capabilities.action_v2_ids = vec!["setup.launch_assignment".into()];
+        let workspace_id = WorkspaceId::new();
+        let pane_id = PaneId::new();
+        let assignment = Assignment {
+            id: "local-server".into(),
+            name: "Local server".into(),
+            role: PaneRole::Service,
+            argv: vec!["local-server".into(), "with spaces".into(), "".into()],
+        };
+        let ticket = uuid::Uuid::new_v4();
+        let command = super::super::UiCommand::LaunchAssignment {
+            workspace_id,
+            assignment: assignment.clone(),
+            launch: AssignmentLaunch::ReviewedAssignment,
+            cols: 80,
+            rows: 24,
+            navigation: 17,
+            ticket: Some(ticket),
+        };
+        let serve = async {
+            let request: Request = read_frame(&mut peer).await.unwrap().unwrap();
+            let ClientMessage::ExecuteActionV2(call) = request.payload else {
+                panic!("expected a guarded assignment launch");
+            };
+            assert_eq!(
+                call.request,
+                ActionRequest::LaunchAssignment {
+                    workspace_id,
+                    expected: assignment.clone(),
+                    cols: 80,
+                    rows: 24,
+                }
+            );
+            action_reply(
+                &mut peer,
+                request.id,
+                ResponsePayload::PaneSpawned(PaneSummary {
+                    id: pane_id,
+                    workspace_id,
+                    role: PaneRole::Service,
+                    status: daedalus_proto::PaneStatus::Idle,
+                    cols: 80,
+                    rows: 24,
+                    cwd: None,
+                    last_exit_code: None,
+                    has_failure_trace: false,
+                    agent_state: None,
+                    tab_activity: None,
+                    launch_preset: None,
+                    session_name: None,
+                    default_shell_fallback: None,
+                })
+                .into(),
+            )
+            .await;
+
+            let snapshot: Request = read_frame(&mut peer).await.unwrap().unwrap();
+            assert!(
+                matches!(snapshot.payload, ClientMessage::GetSnapshot { pane_id: id } if id == pane_id)
+            );
+            assert!(matches!(events.0.lock().unwrap().as_slice(), [
+                UiEvent::PaneSpawned {
+                    summary,
+                    select_tab: PaneSelection::Preserve,
+                },
+                UiEvent::AssignmentStarted { pane_id: started, assignment: launched, navigation: 17, .. },
+                UiEvent::CustomTerminalLaunchFinished { ticket: finished, result: Ok(()) },
+            ] if summary.id == pane_id && *started == pane_id && *launched == assignment && *finished == ticket));
+            daedalus_proto::write_frame(
+                &mut peer,
+                &daedalus_proto::ServerMessage::Response {
+                    id: snapshot.id,
+                    result: Err(ProtoError::PaneNotFound(pane_id)),
+                },
+            )
+            .await
+            .unwrap();
+        };
+        let launch = super::super::handle_command(&conn, &sink, command);
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(launch, serve)
+        })
+        .await
+        .unwrap();
+        assert!(matches!(
+            result,
+            Err(RpcError::Proto(ProtoError::PaneNotFound(_)))
+        ));
+        assert_eq!(events.0.lock().unwrap().len(), 3);
+        conn.close().await;
     }
 
     #[tokio::test]

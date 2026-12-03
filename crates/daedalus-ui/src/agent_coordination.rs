@@ -1611,6 +1611,7 @@ impl DaedalusApp {
             }
             BoardScrollRegion::List => {
                 panel.list_offset = offset;
+                panel.reveal_inspected_entry = false;
                 if panel.workspace_picker_return.is_some() {
                     Action::WorkspacePicker
                 } else if panel.editor.as_ref().is_some_and(|editor| {
@@ -1657,6 +1658,7 @@ impl DaedalusApp {
         close_goal_lead_picker_unless(&mut self.state.agent_board.editor, &action);
         if let Some(first) = anchor {
             self.state.agent_board.list_offset = first;
+            self.state.agent_board.reveal_inspected_entry = false;
         }
         if !matches!(action, Action::TaskFilter | Action::Filter(_))
             && std::mem::take(&mut self.state.agent_board.task_filter_open)

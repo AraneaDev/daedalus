@@ -226,7 +226,12 @@ impl DaedalusApp {
                 let pane_id = pane.id;
                 let role = pane.role;
                 self.register_widget_runner(pane);
-                self.state.select_role_pane(id, role, pane_id);
+                if matches!(operation, WorkbenchOperation::WidgetAction { .. }) {
+                    self.state.select_session(id, role, pane_id);
+                    self.state.settings.open = false;
+                } else {
+                    self.state.select_role_pane(id, role, pane_id);
+                }
                 self.show_toast("Runner started", false);
             }
             WidgetActionResult::Pane(pane) => {

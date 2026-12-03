@@ -23,6 +23,60 @@ fn terminal_readiness_starts_the_hydrated_dormant_workspace() {
 }
 
 #[test]
+fn workspace_actions_retry_incomplete_default_terminals() {
+    let mut w = Workbench::new();
+    let mut dormant = workspace("Dormant");
+    let id = dormant.id;
+    dormant.panes.clear();
+    dormant.default_panes_pending = Some(true);
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![dormant]));
+    assert!(
+        matches!(w.command(), UiCommand::EnsureWorkspacePanes { workspace_id, .. } if workspace_id == id)
+    );
+    let retry = |w: &Workbench| {
+        w.app
+            .state
+            .action_palette
+            .session_actions
+            .as_ref()
+            .unwrap()
+            .iter()
+            .position(|entry| entry.label() == "Start default terminals")
+    };
+    w.app.open_workspace_actions();
+    assert_eq!(retry(&w), None);
+    w.app.state.action_palette.close();
+    w.app.handle_daemon_event(UiEvent::WorkspacePanesEnsured {
+        workspace_id: id,
+        complete: false,
+    });
+    w.app.open_workspace_actions();
+    assert_eq!(
+        w.app
+            .state
+            .terminal_guidance(PaneRole::Agent)
+            .and_then(|(_, hint)| hint),
+        Some("Choose Launch → Start default terminals.")
+    );
+    w.app.state.action_palette.selected_index = retry(&w).expect("start default terminals action");
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(
+        matches!(w.command(), UiCommand::EnsureWorkspacePanes { workspace_id, .. } if workspace_id == id)
+    );
+    w.app.open_workspace_actions();
+    assert_eq!(retry(&w), None);
+    w.app.state.action_palette.close();
+    w.app.handle_daemon_event(UiEvent::WorkspacePanesEnsured {
+        workspace_id: id,
+        complete: true,
+    });
+    w.app.open_workspace_actions();
+    assert_eq!(retry(&w), None);
+    assert!(w.idle());
+}
+
+#[test]
 fn selecting_an_existing_pane_retries_failed_deferred_hydration() {
     let mut w = Workbench::new();
     let current = workspace("Current");

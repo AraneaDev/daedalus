@@ -30,7 +30,7 @@ impl DaedalusApp {
         }
         panel.details = Some(Details::Task(task));
         panel.inspector_offset = 0.;
-        panel.list_offset = 0.;
+        panel.reveal_inspected_entry = true;
         panel.focused = Some(Action::CloseDetails);
     }
 
@@ -39,7 +39,7 @@ impl DaedalusApp {
         panel.attention_return = None;
         panel.details = Some(Details::Result(sequence));
         panel.inspector_offset = 0.;
-        panel.list_offset = 0.;
+        panel.reveal_inspected_entry = true;
         panel.focused = Some(Action::CloseDetails);
     }
 
@@ -48,7 +48,6 @@ impl DaedalusApp {
         if let Some(Details::Cancel { task, .. }) = panel.details {
             panel.details = Some(Details::Task(task));
             panel.inspector_offset = 0.;
-            panel.list_offset = 0.;
             panel.focused = Some(Action::CloseDetails);
         } else {
             panel.dismiss_details(true);
@@ -68,7 +67,6 @@ impl DaedalusApp {
                 stage,
             });
             panel.inspector_offset = 0.;
-            panel.list_offset = 0.;
             panel.focused = Some(Action::CloseDetails);
         }
     }

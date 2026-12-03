@@ -46,6 +46,8 @@ each action for the workspace. On current daemons, both apps use the same Cargo 
 and save these preferences to the workspace.
 When an agent asks for input, its workspace is highlighted in amber with a **Needs reply** badge.
 
+![Desktop Pane widgets settings with Cargo shortcuts and the Service widget controls](../screenshots/desktop-pane-widgets.png)
+
 ## Create custom widgets
 
 Open **Workspace settings → Templates** and choose **Use template** to add a library template
@@ -54,6 +56,10 @@ as an unpinned widget. You can edit or pin it under **Custom widgets**. Use **Ne
 import file. **Review template file** opens the definition in the editor for review before you
 choose **Save template**. **Export template TOML** saves a copy of the selected definition.
 In narrow windows, these actions are labeled **Review file** and **Export TOML**.
+
+![Browser Templates library with the Git Worktree template selected](../screenshots/browser-widget-templates.png)
+
+![Browser New template editor on its Definition screen](../screenshots/browser-template-editor.png)
 
 Open **Settings → Custom widgets → New widget** to start from a blank widget or an
 editable template. Select a template and choose **Load template** to copy its definition
@@ -130,6 +136,8 @@ that still fit can run directly from the footer.
 
 ![Phone widget footer showing a compact Release checklist and the More widgets button](../screenshots/browser-phone-widget-footer.png)
 
+![Browser Custom widgets settings with saved widgets and actions for the selected widget](../screenshots/browser-custom-widgets.png)
+
 Templates store the row in `display.elements`. The report lists each counter and
 progress reading, including unavailable readings.
 Each button in the row runs its named action. Clicking the rest of the widget opens its details.
@@ -162,6 +170,8 @@ widget definitions it uses. Commit it as `.daedalus-workspace.toml` to offer the
 setup and future updates to teammates. Preview an import before applying it. Repo
 updates retain local changes and offer a choice when the same field changed on
 both sides. Live terminals stay open.
+
+![Browser workspace sharing with a local TOML file selected for import](../screenshots/browser-sharing.png)
 
 The CLI, desktop, and browser save workbench changes through the daemon. Reopening the UI
 or restarting the daemon restores settings for saved workspace registrations.

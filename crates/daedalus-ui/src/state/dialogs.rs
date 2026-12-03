@@ -1,12 +1,14 @@
-use super::{AgentPreset, WorkspaceView, remove_last_grapheme};
+use super::{AgentPreset, WorkspaceActivityRow, WorkspaceView, remove_last_grapheme};
 use crate::input::UiAction;
 use daedalus_proto::actions_v2::BranchIntent;
-use daedalus_proto::{Assignment, CustomAction, PaneId, WorkspaceId};
+use daedalus_proto::{ActivityCursor, Assignment, CustomAction, PaneId, WorkspaceId};
 
 #[derive(Debug, Default)]
 pub struct CloseTerminalModalState {
     pub target: Option<PaneId>,
     pub confirm_focused: bool,
+    pub submitting: bool,
+    submission_error: Option<String>,
     session: u64,
 }
 
@@ -15,10 +17,37 @@ impl CloseTerminalModalState {
         self.session = self.session.wrapping_add(1);
         self.target = Some(pane);
         self.confirm_focused = false;
+        self.submitting = false;
+        self.submission_error = None;
+    }
+
+    pub fn start_submission(&mut self) {
+        self.submitting = true;
+        self.submission_error = None;
+    }
+
+    pub fn fail_submission(&mut self, pane: PaneId, session: u64, message: String) {
+        if self.target == Some(pane) && self.session == session && self.submitting {
+            self.submitting = false;
+            self.confirm_focused = true;
+            self.submission_error = Some(message);
+        }
+    }
+
+    pub fn submission_status(&self) -> Option<(&str, bool)> {
+        if self.submitting {
+            Some(("Closing terminal…", false))
+        } else {
+            self.submission_error
+                .as_deref()
+                .map(|message| (message, true))
+        }
     }
 
     pub fn close(&mut self) {
         self.target = None;
+        self.submitting = false;
+        self.submission_error = None;
     }
 
     pub fn session(&self) -> u64 {
@@ -47,6 +76,27 @@ pub enum SessionAction {
         navigation: u64,
         action: TerminalMenuAction,
     },
+    ReplaceAgent {
+        workspace: WorkspaceId,
+        pane: PaneId,
+        navigation: u64,
+        replacement: AgentReplacement,
+    },
+    ReplaceWithCustomAgent {
+        workspace: WorkspaceId,
+        pane: PaneId,
+        navigation: u64,
+    },
+    WorkspaceActivity {
+        workspace: WorkspaceId,
+        row: WorkspaceActivityRow,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentReplacement {
+    Preset(AgentPreset),
+    Saved(Assignment),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +106,7 @@ pub enum TerminalMenuAction {
     Copy,
     Paste,
     AgentPresets,
+    ReplaceAgent,
     InspectFailure,
     Close,
 }
@@ -68,6 +119,7 @@ impl TerminalMenuAction {
             Self::Copy => "Copy selection",
             Self::Paste => "Paste from clipboard",
             Self::AgentPresets => "Agent presets",
+            Self::ReplaceAgent => "Replace agent",
             Self::InspectFailure => "Inspect runner failure",
             Self::Close => "Close terminal",
         }
@@ -84,6 +136,22 @@ impl SessionAction {
             Self::Stop(_, name) => format!("Stop {name}"),
             Self::ViewFailure(_, name) => format!("View failure · {name}"),
             Self::Terminal { action, .. } => action.label().into(),
+            Self::ReplaceAgent { replacement, .. } => match replacement {
+                AgentReplacement::Preset(preset) => preset.label().into(),
+                AgentReplacement::Saved(assignment) => format!("{} · Saved", assignment.name),
+            },
+            Self::ReplaceWithCustomAgent { .. } => "Custom command".into(),
+            Self::WorkspaceActivity { row, .. } => row.label(),
+        }
+    }
+
+    pub fn activity_cursor(&self) -> Option<ActivityCursor> {
+        match self {
+            Self::WorkspaceActivity {
+                row: WorkspaceActivityRow::Entry { cursor, .. },
+                ..
+            } => Some(*cursor),
+            _ => None,
         }
     }
 }
@@ -91,6 +159,7 @@ impl SessionAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkspaceLaunchAction {
     Sessions,
+    AddTerminal,
     RunTests,
     ProjectActions,
     Settings,
@@ -98,6 +167,8 @@ pub enum WorkspaceLaunchAction {
     Worktrees,
     Status,
     Diagnostics,
+    Activity,
+    StartDefaultTerminals,
     Close,
 }
 
@@ -105,6 +176,7 @@ impl WorkspaceLaunchAction {
     pub fn label(self) -> &'static str {
         match self {
             Self::Sessions => "Launch or stop sessions",
+            Self::AddTerminal => "Add terminal",
             Self::RunTests => "Run saved tests",
             Self::ProjectActions => "Project actions",
             Self::Settings => "Workspace settings",
@@ -112,6 +184,8 @@ impl WorkspaceLaunchAction {
             Self::Worktrees => "Worktrees",
             Self::Status => "Manage status",
             Self::Diagnostics => "Diagnostics",
+            Self::Activity => "Activity",
+            Self::StartDefaultTerminals => "Start default terminals",
             Self::Close => "Close workspace",
         }
     }
@@ -124,7 +198,9 @@ pub enum GlobalCommand {
     NewWorktree,
     WorkspaceSettings,
     WorkspaceActions,
+    WorkspaceActivity,
     WorkspaceSessions,
+    AddTerminal,
     NextWorkspace,
     PreviousWorkspace,
     ToggleWorkspaceSidebar,
@@ -147,7 +223,9 @@ impl GlobalCommand {
             Self::NewWorktree => "New Git worktree",
             Self::WorkspaceSettings => "Workspace settings",
             Self::WorkspaceActions => "Workspace actions",
+            Self::WorkspaceActivity => "Workspace activity",
             Self::WorkspaceSessions => "Launch or stop sessions",
+            Self::AddTerminal => "Add terminal",
             Self::NextWorkspace => "Next workspace",
             Self::PreviousWorkspace => "Previous workspace",
             Self::ToggleWorkspaceSidebar => "Toggle workspace sidebar",
@@ -170,7 +248,9 @@ impl GlobalCommand {
             Self::NewWorktree => UiAction::ToggleWorktreeModal,
             Self::WorkspaceSettings => UiAction::WorkspaceSettings,
             Self::WorkspaceActions => UiAction::OpenWorkspaceActions,
+            Self::WorkspaceActivity => UiAction::OpenWorkspaceActivity,
             Self::WorkspaceSessions => UiAction::OpenSessions,
+            Self::AddTerminal => UiAction::OpenTerminalLaunch,
             Self::NextWorkspace => UiAction::SwitchWorkspaceNext,
             Self::PreviousWorkspace => UiAction::SwitchWorkspacePrev,
             Self::ToggleWorkspaceSidebar => UiAction::ToggleSidebar,
@@ -249,6 +329,24 @@ impl ActionPaletteState {
         )
     }
 
+    pub fn is_replace_agent_picker(&self) -> bool {
+        matches!(
+            self.session_actions
+                .as_deref()
+                .and_then(|actions| actions.first()),
+            Some(SessionAction::ReplaceAgent { .. })
+        )
+    }
+
+    pub fn is_workspace_activity(&self) -> bool {
+        matches!(
+            self.session_actions
+                .as_deref()
+                .and_then(|actions| actions.first()),
+            Some(SessionAction::WorkspaceActivity { .. })
+        )
+    }
+
     pub fn close(&mut self) {
         self.open = false;
         self.session_actions = None;
@@ -299,22 +397,92 @@ impl ActionPaletteState {
     }
 }
 
-/// State of the interactive Agent preset picker modal (`Ctrl+Shift+P`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentPickerChoice {
+    Preset(AgentPreset),
+    Custom,
+    Saved(Assignment),
+}
+
+impl AgentPickerChoice {
+    pub fn label(&self) -> String {
+        match self {
+            Self::Preset(preset) => preset.label().into(),
+            Self::Custom => "Custom command".into(),
+            Self::Saved(assignment) => format!("{} · Saved", assignment.name),
+        }
+    }
+}
+
+/// State of the interactive Agent picker modal (`Ctrl+Shift+P`).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PickerState {
     pub open: bool,
     pub selected_index: usize,
     pub target: Option<(daedalus_proto::WorkspaceId, Option<daedalus_proto::PaneId>)>,
     session: u64,
+    choices: Vec<AgentPickerChoice>,
+}
+
+impl Default for PickerState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            selected_index: 0,
+            target: None,
+            session: 0,
+            choices: AgentPreset::ALL
+                .into_iter()
+                .map(AgentPickerChoice::Preset)
+                .collect(),
+        }
+    }
 }
 
 impl PickerState {
-    pub fn toggle(&mut self) {
-        self.open = !self.open;
-        if self.open {
-            self.session = self.session.wrapping_add(1);
+    pub fn choice_count(&self) -> usize {
+        self.choices.len()
+    }
+
+    pub fn choices(&self) -> &[AgentPickerChoice] {
+        &self.choices
+    }
+
+    pub fn is_custom_choice(&self, index: usize) -> bool {
+        matches!(self.choices.get(index), Some(AgentPickerChoice::Custom))
+    }
+
+    pub fn option_label(&self, index: usize) -> String {
+        self.choices
+            .get(index)
+            .map(AgentPickerChoice::label)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn set_target(&mut self, target: Option<(WorkspaceId, Option<PaneId>)>) {
+        self.target = target;
+        self.choices.truncate(AgentPreset::ALL.len());
+        if target.is_some() {
+            self.choices.push(AgentPickerChoice::Custom);
         }
-        if self.selected_index >= AgentPreset::ALL.len() {
+    }
+
+    pub fn set_saved_agents(&mut self, assignments: Vec<Assignment>) {
+        self.set_target(self.target);
+        if self.target.is_some() {
+            self.choices
+                .extend(assignments.into_iter().map(AgentPickerChoice::Saved));
+        }
+    }
+
+    pub fn toggle(&mut self) {
+        if self.open {
+            self.close();
+            return;
+        }
+        self.open = true;
+        self.session = self.session.wrapping_add(1);
+        if self.selected_index >= self.choice_count() {
             self.selected_index = 0;
         }
     }
@@ -334,11 +502,12 @@ impl PickerState {
 
     pub fn close(&mut self) {
         self.open = false;
-        self.target = None;
+        self.set_target(None);
+        self.selected_index = self.selected_index.min(self.choice_count() - 1);
     }
 
     pub fn move_up(&mut self) {
-        let len = AgentPreset::ALL.len();
+        let len = self.choice_count();
         self.selected_index = if self.selected_index == 0 {
             len - 1
         } else {
@@ -347,12 +516,22 @@ impl PickerState {
     }
 
     pub fn move_down(&mut self) {
-        self.selected_index = (self.selected_index + 1) % AgentPreset::ALL.len();
+        self.selected_index = (self.selected_index + 1) % self.choice_count();
     }
 
     pub fn selected_preset(&self) -> AgentPreset {
         AgentPreset::ALL[self.selected_index % AgentPreset::ALL.len()]
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WorktreeControl {
+    #[default]
+    Branch,
+    Intent,
+    Checkouts,
+    Cancel,
+    Create,
 }
 
 /// State of the centered "New Git Worktree" branch-input modal (`Ctrl+Shift+W` / `+ Worktree`).
@@ -362,9 +541,11 @@ pub struct WorktreeModalState {
     pub open: bool,
     pub branch_input: String,
     pub intent: Option<BranchIntent>,
-    pub intent_focused: bool,
+    pub focus: WorktreeControl,
     pub repository: Option<std::path::PathBuf>,
     show_missing_branch: bool,
+    pub submitting: bool,
+    submission_error: Option<String>,
     pub worktrees: Vec<daedalus_proto::GitWorktreeInfo>,
     pub discovery_pending: bool,
     pub discovery_error: Option<String>,
@@ -396,10 +577,12 @@ impl WorktreeModalState {
         self.branch_input.clear();
         self.show_missing_branch = false;
         self.intent = None;
-        self.intent_focused = false;
+        self.focus = WorktreeControl::Branch;
         self.worktrees.clear();
         self.discovery_pending = false;
         self.discovery_error = None;
+        self.submitting = false;
+        self.submission_error = None;
         self.reset_checkouts();
     }
 
@@ -419,6 +602,52 @@ impl WorktreeModalState {
             "Retry loading checkouts"
         } else {
             "No worktrees found."
+        }
+    }
+
+    pub fn cycle_focus(&mut self, backwards: bool, checkouts_enabled: bool, create_enabled: bool) {
+        let available: Vec<_> = [
+            Some(WorktreeControl::Branch),
+            Some(WorktreeControl::Intent),
+            checkouts_enabled.then_some(WorktreeControl::Checkouts),
+            Some(WorktreeControl::Cancel),
+            create_enabled.then_some(WorktreeControl::Create),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        self.focus = match available.iter().position(|&control| control == self.focus) {
+            Some(index) if backwards => available[(index + available.len() - 1) % available.len()],
+            Some(index) => available[(index + 1) % available.len()],
+            None if backwards => WorktreeControl::Cancel,
+            None => WorktreeControl::Branch,
+        };
+    }
+
+    pub fn start_submission(&mut self) {
+        self.submitting = true;
+        self.submission_error = None;
+    }
+
+    pub fn finish_submission(&mut self, session: u64, error: Option<String>) -> bool {
+        if !self.open || self.session != session || !self.submitting {
+            return false;
+        }
+        self.submitting = false;
+        if error.is_none() {
+            self.close();
+        }
+        self.submission_error = error;
+        true
+    }
+
+    pub fn submission_status(&self) -> Option<(&str, bool)> {
+        if self.submitting {
+            Some(("Creating worktree…", false))
+        } else {
+            self.submission_error
+                .as_deref()
+                .map(|message| (message, true))
         }
     }
 
@@ -469,6 +698,8 @@ impl WorktreeModalState {
         self.show_missing_branch = false;
         self.repository = None;
         self.discovery_pending = false;
+        self.submitting = false;
+        self.submission_error = None;
     }
 
     pub fn toggle(&mut self) {

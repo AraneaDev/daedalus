@@ -13,6 +13,7 @@ mod terminal_commands;
 mod terminal_search;
 mod viewport;
 mod window_events;
+mod workspace_activity;
 mod workspace_settings;
 mod workspace_sharing;
 
@@ -62,6 +63,10 @@ enum ScrollTarget {
 struct WheelScroll {
     target: Option<ScrollTarget>,
     remainder: f64,
+}
+
+fn dominant_scroll_axis(x: f32, y: f32) -> f32 {
+    if x.abs() >= y.abs() { x } else { y }
 }
 
 impl WheelScroll {
@@ -169,6 +174,7 @@ struct DaedalusApp {
     daemon_home: Option<PathBuf>,
     setup: setup::SetupFlow,
     history: daedalus_ui::activity_history::ActivityHistory,
+    workspace_activity: workspace_activity::WorkspaceActivity,
     action_feed: daedalus_ui::action_feed::ActionFeed,
     preferences: daedalus_ui::view_preferences::ViewPreferences,
     diagnostic_ticket: Option<(WorkspaceId, uuid::Uuid)>,
@@ -271,6 +277,7 @@ impl DaedalusApp {
                 profile,
                 &config.socket_path,
             ),
+            workspace_activity: Default::default(),
             action_feed: daedalus_ui::action_feed::ActionFeed::new(profile, &config.socket_path),
             preferences,
             diagnostic_ticket: None,
@@ -669,6 +676,12 @@ impl DaedalusApp {
             UiAction::ToggleSidebarPanel(panel) => self.toggle_sidebar_panel(panel),
             UiAction::RunTests => self.run_saved_tests(),
             UiAction::OpenWorkspaceActions => self.open_workspace_actions(),
+            UiAction::OpenTerminalLaunch => self.open_terminal_form(),
+            UiAction::OpenWorkspaceActivity => {
+                if let Some(workspace) = self.state.active_workspace_id {
+                    self.open_workspace_activity(workspace);
+                }
+            }
             UiAction::OpenSessions => self.open_sessions(),
             UiAction::RunCargo(preset) => self.run_cargo_preset(preset),
             UiAction::WorkspaceSettings => self.open_workspace_settings(),
@@ -732,6 +745,7 @@ impl DaedalusApp {
             | UiAction::CommandPaletteCycleFocus
             | UiAction::ActionPaletteUp
             | UiAction::ActionPaletteDown
+            | UiAction::ActionPaletteBoundary { .. }
             | UiAction::ActionPaletteConfirm
             | UiAction::ActionPaletteCancel
             | UiAction::ToggleAgentPicker
@@ -746,7 +760,10 @@ impl DaedalusApp {
             | UiAction::WorktreeModalSetText(_)
             | UiAction::WorktreeModalBackspace
             | UiAction::WorktreeSelectBranch(_)
-            | UiAction::WorktreeFocusBranch(_)
+            | UiAction::WorktreeCycleFocus(_)
+            | UiAction::WorktreeFocus(_)
+            | UiAction::WorktreeFocusCheckout(_)
+            | UiAction::WorktreeActivateFocus
             | UiAction::WorktreeMoveBranch(_)
             | UiAction::WorktreeModalConfirm
             | UiAction::WorktreeModalCancel
@@ -1171,6 +1188,14 @@ impl DaedalusApp {
 
     fn activate_session(&mut self, target: HitTarget) {
         match target {
+            HitTarget::ScrollTerminalTabsLeft | HitTarget::ScrollTerminalTabsRight => {
+                if let Some(scroll) = self
+                    .compute_current_layout()
+                    .and_then(|layout| layout.terminal_tab_scroll)
+                {
+                    self.step_terminal_tabs(scroll, target == HitTarget::ScrollTerminalTabsRight);
+                }
+            }
             HitTarget::SelectImageTab => {
                 self.state.advance_terminal_navigation();
                 self.state.close_search();
@@ -1327,7 +1352,7 @@ impl DaedalusApp {
                 let (target, count, selected) = if overlay == ActiveOverlay::AgentPicker {
                     (
                         ScrollTarget::Presets,
-                        AgentPreset::ALL.len(),
+                        self.state.picker.choice_count(),
                         &mut self.state.picker.selected_index,
                     )
                 } else {
@@ -1349,6 +1374,27 @@ impl DaedalusApp {
                 }
             }
             _ => self.wheel_scroll = WheelScroll::default(),
+        }
+    }
+
+    fn step_terminal_tabs(
+        &mut self,
+        scroll: daedalus_ui::layout::TerminalTabScroll,
+        forward: bool,
+    ) {
+        let step = if forward { scroll.step } else { -scroll.step };
+        self.scroll_terminal_tabs(scroll, scroll.offset + step);
+    }
+
+    fn scroll_terminal_tabs(
+        &mut self,
+        scroll: daedalus_ui::layout::TerminalTabScroll,
+        requested: f32,
+    ) {
+        let offset = requested.clamp(0., scroll.max_offset);
+        if offset != scroll.offset {
+            self.state.set_terminal_tab_offset(offset);
+            self.request_redraw();
         }
     }
 
@@ -1394,6 +1440,21 @@ impl DaedalusApp {
             return;
         }
 
+        if let Some(scroll) = layout.terminal_tab_scroll
+            && scroll
+                .viewport
+                .contains(self.pointer.position.0, self.pointer.position.1)
+        {
+            let distance = match delta {
+                MouseScrollDelta::LineDelta(x, y) => dominant_scroll_axis(x, y) * 32.,
+                MouseScrollDelta::PixelDelta(position) => {
+                    dominant_scroll_axis(position.x as f32, position.y as f32) / scale_factor
+                }
+            };
+            self.wheel_scroll = WheelScroll::default();
+            self.scroll_terminal_tabs(scroll, scroll.offset - distance);
+            return;
+        }
         if pointer::preview_at(&layout, &self.state, self.pointer.position) {
             return;
         }

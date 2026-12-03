@@ -9,7 +9,8 @@ workbench_width=2304
 workbench_height=1120
 preview_width=1728
 preview_height=920
-screen="-screen 0 ${width}x${height}x24 -nolisten tcp"
+# Keep the display ready between short-lived X clients during setup.
+screen="-screen 0 ${width}x${height}x24 -nolisten tcp -noreset"
 showcase_out=
 if [[ ${1:-} == --showcase ]]; then
     if (( $# > 2 )); then
@@ -36,10 +37,10 @@ if [[ ${1:-} != --capture ]]; then
     cargo build --locked --workspace
     if [[ -n $showcase_out ]]; then
         bin=$(cargo metadata --format-version 1 --no-deps --locked | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"] + "/debug")')
-        exec xvfb-run -a -s "$screen" dbus-run-session -- \
+        exec xvfb-run -a -e /dev/stderr -s "$screen" dbus-run-session -- \
             bash "$root/scripts/screenshot-showcase.sh" "$bin" "$showcase_out"
     fi
-    exec xvfb-run -a -s "$screen" "$root/scripts/screenshots.sh" --capture
+    exec xvfb-run -a -e /dev/stderr -s "$screen" "$root/scripts/screenshots.sh" --capture
 fi
 
 out="$root/dist/screenshots"

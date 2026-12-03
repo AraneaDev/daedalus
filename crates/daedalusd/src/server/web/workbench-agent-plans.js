@@ -191,6 +191,12 @@ function planTaskDetails(view, plan, task, active) {
   return details;
 }
 
+function focusPlanControl(key, focusKey) {
+  const card = [...byId("board-plan").querySelectorAll("[data-focus-group]")]
+    .find((node) => node.dataset.focusGroup === key);
+  card?.querySelector('[data-focus-key="' + focusKey + '"]')?.focus();
+}
+
 function openAttentionPlan(view, target, origin) {
   closeBoardOperation(view, false);
   closeTaskDetails(view, false);
@@ -199,11 +205,7 @@ function openAttentionPlan(view, target, origin) {
   view.planSelection.expandedPlan = target.planId;
   view.planSelection.expandedTask = taskKey;
   renderPlanBoard(view);
-  const key = taskKey ?? target.planId;
-  const card = [...byId("board-plan").querySelectorAll("[data-focus-group]")]
-    .find((node) => node.dataset.focusGroup === key);
-  const focusKey = taskKey ? "task-details" : "plan-details";
-  card?.querySelector('[data-focus-key="' + focusKey + '"]')?.focus();
+  focusPlanControl(taskKey ?? target.planId, taskKey ? "task-details" : "plan-details");
 }
 
 function closeAttentionPlan(view, focus = true, hidePlan = false) {
@@ -213,6 +215,15 @@ function closeAttentionPlan(view, focus = true, hidePlan = false) {
   if (!taskKey || hidePlan) view.planSelection.expandedPlan = null;
   renderPlanBoard(view);
   if (focus) focusAttention(view, origin);
+}
+
+function closePlanDetail(view, hidePlan = false) {
+  const { expandedTask, expandedPlan } = view.planSelection;
+  const task = !hidePlan && expandedTask;
+  if (!task) view.planSelection.expandedPlan = null;
+  view.planSelection.expandedTask = null;
+  renderPlanBoard(view);
+  focusPlanControl(task || expandedPlan, task ? "task-details" : "plan-details");
 }
 
 function openStopConfirmation(view, pane) {
@@ -304,8 +315,10 @@ function renderPlan(view, plan, active) {
   }
   const expand = button(open ? "Hide plan details" : reviewing ? "Review revision " + plan.revision : "View plan details", () => {
     if (open && view.attentionPlan?.planId === plan.id) return closeAttentionPlan(view, true, true);
+    if (open) return closePlanDetail(view, true);
     view.attentionPlan = null;
-    view.planSelection.expandedPlan = open ? null : plan.id;
+    view.planSelection.expandedPlan = plan.id;
+    view.planSelection.expandedTask = null;
     renderPlanBoard(view);
   });
   expand.setAttribute("aria-expanded", String(open));
@@ -661,6 +674,6 @@ function openTaskRecovery(view, plan, task, attempt, alternatives, hold) {
 }
 
 export {
-  closeAttentionPlan, collapsePlanSelection, openAttentionPlan, openStopConfirmation, planSelection, planTaskStatus,
+  closeAttentionPlan, closePlanDetail, collapsePlanSelection, openAttentionPlan, openStopConfirmation, planSelection, planTaskStatus,
   readPlanBoard, renderGoalEntry, renderPlanBoard, setPlanOverview,
 };

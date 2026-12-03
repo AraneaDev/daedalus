@@ -234,9 +234,9 @@ class Workbench:
         )
         self.click(*center)
 
-    def activate_button(self, label):
+    def activate_button(self, label, *, description=None):
         def activated():
-            for node in self.a11y.find_all(self.tree, label):
+            for node in self.a11y.find_all(self.tree, label, description=description):
                 if self.a11y.center(node, button=True):
                     reply = self.a11y.call(
                         node, "org.a11y.atspi.Action.DoAction", "int32:0"
@@ -324,7 +324,7 @@ def capture_window(ui, directory, name):
     )
 
 
-def capture_setup_review(ui, directory):
+def capture_setup_review(ui, directory, name, *, capture_scrolled=False):
     original = ui.window.get_geometry()
     ui.window.configure(x=0, y=0, width=320, height=420)
     ui.screen.sync()
@@ -346,7 +346,7 @@ def capture_setup_review(ui, directory):
         footer = until("compact Setup Review footer", compact_footer)
         command = ui.control_center("Coding agent command", button=False)
         assert command is not None, "the compact draft starts at the coding agent"
-        capture_window(ui, directory, "desktop-setup-review.png")
+        capture_window(ui, directory, name)
         xtest.fake_input(ui.screen, X.MotionNotify, x=160, y=180)
         for event in (X.ButtonPress, X.ButtonRelease):
             xtest.fake_input(ui.screen, event, 5)
@@ -356,7 +356,8 @@ def capture_setup_review(ui, directory):
             lambda: ui.control_center("Coding agent command", button=False) != command,
         )
         assert compact_footer() == footer, "scrolling the draft moved its footer"
-        capture_window(ui, directory, "desktop-setup-review-scrolled.png")
+        if capture_scrolled:
+            capture_window(ui, directory, "desktop-setup-review-scrolled.png")
     finally:
         ui.window.configure(
             x=original.x, y=original.y, width=original.width, height=original.height
@@ -368,6 +369,7 @@ def exercise(binaries, scratch, screen):
     project, env = fixture(scratch)
     screenshots = os.environ.get("DAEDALUS_WIDGET_SCREENSHOTS")
     desktop_captures = os.environ.get("DAEDALUS_DESKTOP_CAPTURE_DIR")
+    docs_captures = os.environ.get("DAEDALUS_DOCS_CAPTURE_DIR")
 
     def capture(ui, name):
         if screenshots:
@@ -417,8 +419,20 @@ def exercise(binaries, scratch, screen):
                 "launch checkbox restored from the keyboard",
                 lambda: ui.a11y.checked(launch),
             )
-            if desktop_captures:
-                capture_setup_review(ui, desktop_captures)
+            if docs_captures:
+                data = Path(__file__).resolve().parents[1] / "data"
+                manifest = data / "docs-screenshots.json"
+                name = json.loads(manifest.read_text(encoding="utf-8"))["desktop"][
+                    "desktop-setup-review.png"
+                ]
+                capture_setup_review(ui, docs_captures, name)
+            elif desktop_captures:
+                capture_setup_review(
+                    ui,
+                    desktop_captures,
+                    "desktop-setup-review.png",
+                    capture_scrolled=True,
+                )
             ui.click_control("Install here")
             until(
                 "tool installation", lambda: os.access(scratch / "bin/codex", os.X_OK)
@@ -637,8 +651,9 @@ def exercise(binaries, scratch, screen):
         ) as client:
             ui = Workbench(screen, client)
             ui.wait_control(project_name_field)
-            ui.click_control("orbit, ", prefix=True)
             try:
+                ui.activate_button(f"orbit, {project}", description="Open saved setup")
+                ui.wait_control("Workspace orbit")
                 until("agent relaunched", lambda: (project / "agent-started").exists())
             except AssertionError as error:
                 try:
@@ -653,7 +668,7 @@ def exercise(binaries, scratch, screen):
                     error.add_note(f"Workbench status and controls: {labels}")
                     listing = cli("workspace", "list", "--json")
                     error.add_note(f"Workspaces: {listing.stdout or listing.stderr}")
-                    recents = cli("workspace", "recent", "--json")
+                    recents = cli("workspace", "recent")
                     error.add_note(
                         f"Recent projects: {recents.stdout or recents.stderr}"
                     )
@@ -664,7 +679,6 @@ def exercise(binaries, scratch, screen):
                 raise
             assert not (project / "server-started").exists()
             ui.wait_absent(project_name_field)
-            ui.wait_control("Workspace orbit")
             assert cli("workspace", "list").stdout.count("panes=") == 1
             ui.click_control("Launch and workspace actions")
             ui.wait_control("Launch or stop sessions")

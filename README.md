@@ -1,17 +1,51 @@
+<!-- rumdl-disable MD033 MD041 -->
+<div align="center">
+
 # Daedalus
 
-Daedalus is a desktop workbench for running coding agents, development services, and tests side
-by side. The daemon keeps each Git worktree’s processes running so you can close the window and
-reconnect later from the desktop or a local browser.
+**Keep your coding agents, development services, and tests together, one Git worktree at a time.**
+
+**[Documentation](https://araneadev.github.io/daedalus/)** ·
+[Install](https://araneadev.github.io/daedalus/guide/getting-started.html) ·
+[Workspaces](https://araneadev.github.io/daedalus/guide/workspaces.html) ·
+[Agent Board](https://araneadev.github.io/daedalus/guide/agent-coordination.html) ·
+[Browser workbench](https://araneadev.github.io/daedalus/guide/browser.html)
+
+[![Release](https://img.shields.io/github/v/release/AraneaDev/daedalus?label=release)](https://github.com/AraneaDev/daedalus/releases)
+[![Tool page](https://img.shields.io/badge/tool%20page-aranea.dev-0b7285)](https://aranea.dev/tools/daedalus)
+[![CI](https://img.shields.io/github/actions/workflow/status/AraneaDev/daedalus/ci.yml?branch=master&label=CI)](https://github.com/AraneaDev/daedalus/actions/workflows/ci.yml)
+[![License](https://img.shields.io/github/license/AraneaDev/daedalus?label=license)](LICENSE)
+[![Language](https://img.shields.io/github/languages/top/AraneaDev/daedalus)](https://github.com/AraneaDev/daedalus)
+
+</div>
+<!-- rumdl-enable MD033 MD041 -->
+
+> **Daedalus** (Δαίδαλος) is the Greek mythological craftsman who built the Labyrinth on Crete.
+
+Daedalus gives each Git worktree its own workspace for agent shells, development services, and
+test commands. A local daemon keeps the processes running when you close a client. Reconnect from
+the desktop or browser to pick up the same terminals and workspace settings.
 
 ![Daedalus desktop with an agent reviewing a Git diff, a service terminal, and a test runner](docs/screenshots/desktop-workbench.png)
 
-## Install
+## Features
 
-Get the latest installer from
-[GitHub Releases](https://github.com/AraneaDev/daedalus/releases/latest).
+- **Workspaces and terminals** keep each branch's processes together. Focus one terminal or put
+  Agent, Service, and Runner side by side in Split view.
+- **Launch presets** save repeatable commands for a workspace. Start a built-in agent preset,
+  open a shell, or supply your own executable and arguments.
+- **Agent Board** assigns work to running agents, shows pending approvals, and keeps messages
+  and results in the workspace.
+- **Widgets and activity** surface service status and test results. Open a recorded terminal
+  row or forward a captured Runner failure to an agent.
+- **Browser workbench** reconnects to the daemon and the same running terminals. Each client
+  keeps its own theme and terminal font size.
 
-| Platform | Download | Install |
+## Installation
+
+[Download a package for your platform](https://github.com/AraneaDev/daedalus/releases/latest)
+
+| Platform | Package | Install |
 | --- | --- | --- |
 | Ubuntu 24.04 or compatible Debian-based Linux, x86-64 | `*-amd64.deb` | `sudo apt install ./daedalus-<version>-amd64.deb` |
 | Arch Linux, x86-64 | `*.pkg.tar.zst` | `sudo pacman -U ./daedalus-<version>-1-x86_64.pkg.tar.zst` |
@@ -19,23 +53,22 @@ Get the latest installer from
 | Windows, x64 | `*.msi` | Open the setup wizard. |
 
 The installers include the desktop app, daemon, and CLI. The macOS and Windows installers are
-unsigned. See
-[Install and get started](https://araneadev.github.io/daedalus/guide/getting-started.html) for
-portable archives and checksum verification.
+unsigned. The installation guide covers portable archives and checksum verification.
+[Install and get started](https://araneadev.github.io/daedalus/guide/getting-started.html)
 
 ## Open a workspace
 
 1. Launch **Daedalus** and choose your project folder.
 2. Select **Review setup** to check the suggested agent, service, and test commands.
-3. Choose **Open workspace** to start the agent. Use **Run tests** when you’re ready.
+3. Choose **Open workspace** to start the agent. Use **Run tests** when you are ready.
 
-To try it with a shell from a project directory, run `daedalus-ui --dir . --agent shell`.
+To start with a shell, run this from your project directory.
 
-Use **Launch** to start a saved preset and **Focus terminal** or **Split terminals** to change the
-layout. The desktop and browser share workspace settings and running terminals. Each client keeps
-its own theme, terminal font size, and default agent for new workspaces.
+```sh
+daedalus-ui --dir . --agent shell
+```
 
-## Documentation
+## Further reading
 
 - [Workspaces and terminals](https://araneadev.github.io/daedalus/guide/workspaces.html)
 - [Widgets and sharing](https://araneadev.github.io/daedalus/guide/widgets.html)
@@ -43,7 +76,13 @@ its own theme, terminal font size, and default agent for new workspaces.
 - [Browser workbench](https://araneadev.github.io/daedalus/guide/browser.html)
 - [CLI and HTTP reference](https://araneadev.github.io/daedalus/reference/cli.html)
 - [Build from source and contribute](https://araneadev.github.io/daedalus/reference/development.html)
+- [Changelog](CHANGELOG.md)
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE).
+
+---
+
+Built by [Tim Schipper](https://tim-schipper.nl/en) and released as open source under
+[aranea.dev](https://aranea.dev).

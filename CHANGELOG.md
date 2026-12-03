@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.0.35](https://github.com/AraneaDev/daedalus/compare/v0.0.34...v0.0.35) (2026-12-03)
+
+
+### Bug Fixes
+
+* **ci:** keep the screenshot X display available ([#99](https://github.com/AraneaDev/daedalus/issues/99)) ([2e67de4](https://github.com/AraneaDev/daedalus/commit/2e67de4f151769c8e3a1f52e259a2ccd632e1214))
+
+## [0.0.34](https://github.com/AraneaDev/daedalus/compare/v0.0.33...v0.0.34) (2026-12-03)
+
+
+### Bug Fixes
+
+* **workbench:** align dialog layout and keyboard controls ([#96](https://github.com/AraneaDev/daedalus/issues/96)) ([b221864](https://github.com/AraneaDev/daedalus/commit/b221864dc65eeab850e26239ef28df559ba42e44))
+
 ## [0.0.33](https://github.com/AraneaDev/daedalus/compare/v0.0.32...v0.0.33) (2026-12-03)
 
 

@@ -69,6 +69,7 @@ impl Control {
             Self::PreferenceTheme | Self::ChoosePreferenceTheme(_) => Self::PreferenceTheme,
             Self::PreferenceAgent | Self::ChoosePreferenceAgent(_) => Self::PreferenceAgent,
             Self::Role | Self::ChooseRole(_) => Self::Role,
+            Self::LaunchPreset | Self::ChooseLaunchPreset(_) => Self::LaunchPreset,
             Self::CustomTemplate | Self::ChooseWidgetTemplate(_) => Self::CustomTemplate,
             Self::CustomOutput | Self::ChooseWidgetOutput(_) => Self::CustomOutput,
             Self::CustomPrimaryAction | Self::ChooseWidgetAction(_) => Self::CustomPrimaryAction,
@@ -98,7 +99,18 @@ impl SettingsDialog {
         self.open_picker
             .filter(|control| match control.element_base() {
                 Control::PreferenceTheme | Control::PreferenceAgent => self.is_preferences_page(),
-                Control::Role | Control::ExecutablePreset => self.page == Page::Assignments,
+                Control::Role => {
+                    self.page == Page::Assignments
+                        || self
+                            .terminal_launch
+                            .as_ref()
+                            .is_some_and(|form| form.can_choose_role())
+                }
+                Control::LaunchPreset => self
+                    .terminal_launch
+                    .as_ref()
+                    .is_some_and(|form| form.mode.can_choose_role()),
+                Control::ExecutablePreset => self.page == Page::Assignments,
                 Control::CustomTemplate => self.widget_template_picker_available(),
                 Control::CustomOutput | Control::CustomPrimaryAction => {
                     self.widget_editor_page() == Some(Control::CustomEditorDefinition)
@@ -200,6 +212,11 @@ impl SettingsDialog {
                 .map_or(0, |draft| draft.available_actions().len()))
                 .map(Control::ChooseWidgetElementAction)
                 .collect(),
+            Control::LaunchPreset => self
+                .terminal_launch
+                .iter()
+                .flat_map(|form| form.preset_options())
+                .collect(),
             Control::Role => [PaneRole::Agent, PaneRole::Service, PaneRole::Runner]
                 .into_iter()
                 .map(Control::ChooseRole)
@@ -266,6 +283,9 @@ impl SettingsDialog {
     }
 
     pub fn picker_expanded(&self, control: Control) -> Option<bool> {
+        if control == Control::TerminalLaunchAdvanced {
+            return self.terminal_launch.as_ref().map(|form| form.advanced);
+        }
         if control == Control::TogglePresetList {
             return Some(self.assignments.expanded());
         }
@@ -280,7 +300,11 @@ impl SettingsDialog {
         Some(match control.element_base() {
             Control::ChoosePreferenceTheme(theme) => self.profile_preferences.theme == theme,
             Control::ChoosePreferenceAgent(preset) => self.profile_preferences.agent == preset,
-            Control::ChooseRole(role) => self.assignments.selected_role() == Some(role),
+            Control::ChooseLaunchPreset(preset) => self.terminal_launch.as_ref()?.preset == preset,
+            Control::ChooseRole(role) => self.terminal_launch.as_ref().map_or_else(
+                || self.assignments.selected_role() == Some(role),
+                |form| form.mode.role() == role,
+            ),
             Control::ChooseWidgetTemplate(index) => match index {
                 Some(index) => self
                     .custom

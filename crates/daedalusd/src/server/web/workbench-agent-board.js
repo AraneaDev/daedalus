@@ -183,11 +183,12 @@ on("agent-board", "keydown", (event) => {
   if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey ||
       event.metaKey || event.shiftKey || !["PageUp", "PageDown", "Home", "End"].includes(key)) return;
   if (!boardView || !isCurrentBoard(boardView) || target.isContentEditable ||
-      target.closest("input, select, textarea, #board-operation")) return;
+      target.closest("input, select, textarea")) return;
   const destinations = byId("board-destinations");
   const fallback = destinations.clientHeight ? destinations
     : byId("board-content").querySelector(":is(#board-detail, #board-result-detail):not([hidden])");
-  const viewport = target.closest("#board-detail, #board-result-detail") ?? fallback;
+  const viewport = target.closest("#board-operation") ? byId("board-operation-fields")
+    : target.closest("#board-detail, #board-result-detail") ?? fallback;
   if (!viewport?.clientHeight || viewport.scrollHeight <= viewport.clientHeight) return;
   event.preventDefault();
   scrollViewportWithKey(viewport, key);
@@ -784,7 +785,7 @@ function renderTaskDetails(view) {
           requireBoard(proposalById(view, task.id), "This proposal is no longer pending.");
           return { task: task.id };
         }, (_, selected) => {
-          if (selected) closeTaskDetails(view);
+          if (selected) closeTaskDetails(view, byId("board-detail").contains(document.activeElement));
           return message;
         }), action, icon));
       }
@@ -911,6 +912,7 @@ function renderMembers(view) {
   renderParticipantCards(view, view.state);
   renderRegistrationEntries(view);
   const compose = byId("send-agent-message");
+  const focusedCompose = document.activeElement === compose;
   compose.disabled = !onlineMembers(view).length;
   compose.hidden = compose.disabled;
   const previousInbox = view.inboxSelection;
@@ -929,7 +931,8 @@ function renderMembers(view) {
   renderInboxChooser(view);
   if (view.section === "inbox") {
     if (previousInbox !== view.inboxSelection) void readInbox(view);
-    if ((focusedChoice && document.activeElement === chooser) || (focusedThread && !view.inboxSelection)) {
+    if ((focusedCompose && compose.hidden) || (focusedChoice && document.activeElement === chooser) ||
+        (focusedThread && !view.inboxSelection)) {
       (chooser.querySelector('[aria-current="true"]') ?? boardDestination(view)).focus();
     }
   }
@@ -1564,13 +1567,15 @@ on("refresh-timeline", "click", () => void readTimeline(boardView));
 
 document.addEventListener("keydown", (event) => {
   const view = boardView;
-  if (event.key !== "Escape" || !view || dialogs.some((dialog) => dialog.open)) return;
+  if (event.key !== "Escape" || event.isComposing || event.keyCode === 229 ||
+      !view || dialogs.some((dialog) => dialog.open)) return;
   event.preventDefault();
   if (!isCurrentBoard(view)) leaveAgentBoard();
   else if (view.operation) backBoardOperation(view);
   else if (view.resultDetail !== null) closeResultDetails(view);
   else if (view.details) closeTaskDetails(view);
   else if (view.attentionPlan && view.section === "tasks") planActions.closeAttentionPlan(view);
+  else if (view.planSelection.expandedPlan && view.section === "tasks") planActions.closePlanDetail(view);
   else if (view.planOverview && view.section === "tasks") planActions.setPlanOverview(view, false);
   else leaveAgentBoard();
 });

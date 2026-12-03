@@ -30,7 +30,8 @@
           aria-controls="split-terminals" aria-expanded="false" aria-labelledby="split-tooltip"></button>
         <span id="split-tooltip" class="utility-tooltip" aria-hidden="true">Split terminals</span>
       </span>
-      <button id="open-board" class="utility-button" data-icon="board" type="button" data-agent-action="agent.board" hidden>Agent Board</button>
+      <button id="open-board" class="utility-button" data-icon="board" type="button" data-agent-action="agent.board"
+        aria-label="Agent Board" title="Agent Board" hidden><span>Agent Board</span></button>
       <span class="utility-divider" aria-hidden="true"></span>
       <span class="icon-control">
         <button type="button" id="theme" class="utility-button" data-icon="sun"
@@ -313,47 +314,51 @@
     <div id="command-results" class="button-list" data-testid="command-results"></div>
   </dialog>
 
-  <dialog id="create-workspace" aria-labelledby="create-heading" data-testid="create-workspace-dialog">
+  <dialog id="create-workspace" class="form-dialog" aria-labelledby="create-heading" data-testid="create-workspace-dialog">
     <h2 id="create-heading" class="dialog-icon" data-icon="folder">New workspace</h2>
     <form id="workspace-form" class="workspace-composer" data-testid="create-workspace-form">
-      <div class="workspace-composer-field">
-        <label for="new-directory">Directory on daemon host</label>
-        <input id="new-directory" type="text" required autofocus>
-      </div>
-      <div class="workspace-composer-field">
-        <label for="new-name">Name (optional)</label>
-        <input id="new-name" type="text">
-      </div>
-      <details id="recent-projects" open hidden data-agent-action="workspace.recent">
-        <summary>Recent projects</summary>
-        <div id="recent-feedback">
-          <p id="recent-status" role="status"></p>
-          <button id="retry-recent" class="dialog-icon" data-icon="refresh" type="button"
-            aria-label="Retry recent projects" hidden>Retry</button>
-        </div>
-        <div id="recent-list" class="button-list"></div>
-      </details>
-      <details id="workspace-advanced">
-        <summary>Advanced workspace options</summary>
+      <div class="dialog-form-fields">
         <div class="workspace-composer-field">
-          <label for="new-agent">Default agent</label>
-          <select id="new-agent">
-            <option value="shell">Shell</option>
-            <option value="codex">Codex</option>
-            <option value="claude">Claude</option>
-            <option value="agy">Antigravity</option>
-          </select>
+          <label for="new-directory">Directory on daemon host</label>
+          <input id="new-directory" type="text" required autofocus>
         </div>
-        <button id="create-defaults" type="button" data-agent-action="workspace.create_and_provision">Open with default terminals</button>
-        <label for="workspace-env">Environment on daemon host, NAME=value per line</label>
-        <textarea id="workspace-env" rows="3" spellcheck="false"></textarea>
-        <button id="create-pending" type="button" data-agent-action="workspace.create">Open and set up later</button>
-      </details>
-      <p id="create-status" role="status" tabindex="-1"></p>
-      <div class="dialog-actions">
-        <button id="cancel-create" type="button" data-close>Cancel</button>
-        <button id="create-empty" type="button" data-agent-action="workspace.create_manual" class="dialog-icon" data-icon="folder">Create only</button>
-        <button id="submit-create" class="dialog-icon primary" type="submit" data-agent-action="setup.inspect" data-icon="clipboard">Review setup</button>
+        <div class="workspace-composer-field">
+          <label for="new-name">Name (optional)</label>
+          <input id="new-name" type="text">
+        </div>
+        <details id="recent-projects" open hidden data-agent-action="workspace.recent">
+          <summary>Recent projects</summary>
+          <div id="recent-feedback">
+            <p id="recent-status" role="status"></p>
+            <button id="retry-recent" class="dialog-icon" data-icon="refresh" type="button"
+              aria-label="Retry recent projects" hidden>Retry</button>
+          </div>
+          <div id="recent-list" class="button-list"></div>
+        </details>
+        <details id="workspace-advanced">
+          <summary>Advanced workspace options</summary>
+          <div class="workspace-composer-field">
+            <label for="new-agent">Default agent</label>
+            <select id="new-agent">
+              <option value="shell">Shell</option>
+              <option value="codex">Codex</option>
+              <option value="claude">Claude</option>
+              <option value="agy">Antigravity</option>
+            </select>
+          </div>
+          <button id="create-defaults" type="button" data-agent-action="workspace.create_and_provision">Open with default terminals</button>
+          <label for="workspace-env">Environment on daemon host, NAME=value per line</label>
+          <textarea id="workspace-env" rows="3" spellcheck="false"></textarea>
+          <button id="create-pending" type="button" data-agent-action="workspace.create">Open and set up later</button>
+        </details>
+      </div>
+      <div class="dialog-form-footer">
+        <p id="create-status" role="status" tabindex="-1"></p>
+        <div class="dialog-actions">
+          <button id="cancel-create" type="button" data-close>Cancel</button>
+          <button id="create-empty" type="button" data-agent-action="workspace.create_manual" class="dialog-icon" data-icon="folder">Create only</button>
+          <button id="submit-create" class="dialog-icon primary" type="submit" data-agent-action="setup.inspect" data-icon="clipboard">Review setup</button>
+        </div>
       </div>
     </form>
   </dialog>
@@ -434,78 +439,98 @@
     <div id="saved-runner-options" class="button-list workspace-picker-body" role="group" aria-label="Saved runner choices"></div>
   </dialog>
 
-  <dialog id="worktrees" aria-labelledby="worktrees-heading">
+  <dialog id="worktrees" class="form-dialog" aria-labelledby="worktrees-heading">
     <h2 id="worktrees-heading" class="dialog-icon" data-icon="branch">New Git Worktree</h2>
     <form id="worktree-form" class="workspace-composer" data-agent-action="worktree.create">
-      <div class="worktree-branch-field">
-        <label for="branch">Branch</label>
-        <input id="branch" type="text" placeholder="feat/..." required autofocus>
+      <div class="dialog-form-fields worktree-fields">
+        <div class="worktree-branch-field">
+          <label for="branch">Branch</label>
+          <input id="branch" type="text" placeholder="feat/..." required autofocus>
+        </div>
+        <fieldset class="worktree-branch-intent">
+          <legend>Branch intent</legend>
+          <label class="checkbox">
+            <input type="radio" name="branch-intent" value="create" aria-label="Create a new branch" checked>
+            <span class="dialog-action-full">Create a new branch</span><span class="dialog-action-compact">New branch</span>
+          </label>
+          <label class="checkbox">
+            <input type="radio" name="branch-intent" value="existing" aria-label="Use an existing branch">
+            <span class="dialog-action-full">Use an existing branch</span><span class="dialog-action-compact">Existing branch</span>
+          </label>
+        </fieldset>
+        <section id="worktree-picker" aria-labelledby="worktree-picker-heading">
+          <h3 id="worktree-picker-heading">Existing checkouts</h3>
+          <p id="worktree-root" class="mono"></p>
+          <div id="worktree-list" class="button-list"></div>
+        </section>
       </div>
-      <fieldset class="worktree-branch-intent">
-        <legend>Branch intent</legend>
-        <label class="checkbox"><input type="radio" name="branch-intent" value="create" checked> Create a new branch</label>
-        <label class="checkbox"><input type="radio" name="branch-intent" value="existing"> Use an existing branch</label>
-      </fieldset>
-      <section id="worktree-picker" aria-labelledby="worktree-picker-heading">
-        <h3 id="worktree-picker-heading">Existing checkouts</h3>
-        <p id="worktree-root" class="mono"></p>
-        <div id="worktree-list" class="button-list"></div>
-      </section>
-      <p id="worktree-status" role="status" tabindex="-1"></p>
-      <div class="dialog-actions">
-        <button type="button" data-close>Cancel</button>
-        <button type="submit" class="primary dialog-icon" data-icon="branch">Create worktree</button>
+      <div class="dialog-form-footer">
+        <p id="worktree-status" role="status" tabindex="-1"></p>
+        <div class="dialog-actions">
+          <button type="button" data-close>Cancel</button>
+          <button type="submit" class="primary dialog-icon" data-icon="branch" aria-label="Create worktree">
+            <span class="dialog-action-full">Create worktree</span><span class="dialog-action-compact">Create</span>
+          </button>
+        </div>
       </div>
     </form>
   </dialog>
 
-  <dialog id="workspace-close-dialog" aria-labelledby="workspace-close-heading" aria-describedby="close-workspace-target">
+  <dialog id="workspace-close-dialog" class="form-dialog" aria-labelledby="workspace-close-heading" aria-describedby="close-workspace-target">
     <h2 id="workspace-close-heading" class="dialog-icon" data-icon="close">Close workspace?</h2>
-    <p id="close-workspace-target"><span id="close-workspace-name"></span> <span id="close-workspace-branch" hidden></span></p>
-    <p id="close-workspace-dirty" hidden>Worktree has uncommitted changes</p>
     <form id="workspace-close-form" data-agent-action="workspace.close">
-      <fieldset id="workspace-close-options" aria-label="Workspace cleanup">
-        <label class="checkbox" id="compose-option"><input type="checkbox" id="compose-down"> Stop Compose services</label>
-        <p id="compose-close-unavailable" hidden>Compose teardown unavailable</p>
-        <label class="checkbox" id="remove-worktree-option"><input type="checkbox" id="remove-worktree"> Remove Git worktree</label>
-        <label class="checkbox" id="force-worktree-option" hidden><input type="checkbox" id="force-worktree"> Confirm removal of a worktree with local changes</label>
-      </fieldset>
-      <p id="workspace-close-status" role="status" tabindex="-1"></p>
-      <div class="dialog-actions">
-        <button type="button" autofocus data-close>Cancel</button>
-        <button type="submit" class="danger dialog-icon" data-icon="close" aria-label="Close workspace">
-          <span class="dialog-action-full">Close workspace</span><span class="dialog-action-compact">Close</span>
-        </button>
+      <div class="dialog-form-fields">
+        <p id="close-workspace-target"><span id="close-workspace-name"></span> <span id="close-workspace-branch" hidden></span></p>
+        <p id="close-workspace-dirty" hidden>Worktree has uncommitted changes</p>
+        <fieldset id="workspace-close-options" aria-label="Workspace cleanup">
+          <label class="checkbox" id="compose-option"><input type="checkbox" id="compose-down" aria-keyshortcuts="C"> Stop Compose services <kbd aria-hidden="true">C</kbd></label>
+          <p id="compose-close-unavailable" hidden>Compose teardown unavailable</p>
+          <label class="checkbox" id="remove-worktree-option"><input type="checkbox" id="remove-worktree" aria-keyshortcuts="W"> Remove Git worktree <kbd aria-hidden="true">W</kbd></label>
+          <label class="checkbox" id="force-worktree-option" hidden><input type="checkbox" id="force-worktree" aria-keyshortcuts="F"> Confirm removal of a worktree with local changes <kbd aria-hidden="true">F</kbd></label>
+        </fieldset>
       </div>
+      <footer class="dialog-form-footer">
+        <p id="workspace-close-status" role="status" tabindex="-1"></p>
+        <div class="dialog-actions">
+          <button type="button" autofocus data-close>Cancel</button>
+          <button type="submit" class="danger dialog-icon" data-icon="close" aria-label="Close workspace">
+            <span class="dialog-action-full">Close workspace</span><span class="dialog-action-compact">Close</span>
+          </button>
+        </div>
+      </footer>
     </form>
   </dialog>
 
-  <dialog id="pane-dialog" aria-labelledby="pane-dialog-heading">
+  <dialog id="pane-dialog" class="form-dialog" aria-labelledby="pane-dialog-heading">
     <h2 id="pane-dialog-heading" class="dialog-icon" data-icon="launch">Add terminal</h2>
     <form id="pane-form" data-agent-action="terminal.spawn">
-      <div class="workspace-composer-field">
-        <label for="pane-role">Role</label>
-        <select id="pane-role"><option value="agent">Agent</option><option value="service">Service</option><option value="runner">Runner</option></select>
+      <div class="dialog-form-fields">
+        <div class="workspace-composer-field">
+          <label for="pane-role">Role</label>
+          <select id="pane-role"><option value="agent">Agent</option><option value="service">Service</option><option value="runner">Runner</option></select>
+        </div>
+        <label for="pane-preset">Launch preset</label>
+        <select id="pane-preset" size="5">
+          <option value="shell" selected>Default shell</option><option value="codex">Codex</option>
+          <option value="claude">Claude</option><option value="agy">Antigravity</option>
+          <option value="custom">Custom command</option>
+        </select>
+        <div id="pane-custom" hidden>
+          <label for="pane-command">Executable</label><input id="pane-command" type="text">
+          <label for="pane-arguments">Arguments, one per line</label><textarea id="pane-arguments" rows="3"></textarea>
+        </div>
+        <details id="pane-advanced">
+          <summary>Advanced launch options</summary>
+          <label for="pane-shell">Shell path on daemon host</label><input id="pane-shell" type="text">
+          <label for="pane-env">Environment, NAME=value per line</label><textarea id="pane-env" rows="3"></textarea>
+        </details>
       </div>
-      <label for="pane-preset">Launch preset</label>
-      <select id="pane-preset" size="5">
-        <option value="shell" selected>Default shell</option><option value="codex">Codex</option>
-        <option value="claude">Claude</option><option value="agy">Antigravity</option>
-        <option value="custom">Custom command</option>
-      </select>
-      <div id="pane-custom" hidden>
-        <label for="pane-command">Executable</label><input id="pane-command" type="text">
-        <label for="pane-arguments">Arguments, one per line</label><textarea id="pane-arguments" rows="3"></textarea>
-      </div>
-      <details id="pane-advanced">
-        <summary>Advanced launch options</summary>
-        <label for="pane-shell">Shell path on daemon host</label><input id="pane-shell" type="text">
-        <label for="pane-env">Environment, NAME=value per line</label><textarea id="pane-env" rows="3"></textarea>
-      </details>
-      <p id="pane-status" role="status"></p>
-      <div class="dialog-actions">
-        <button type="button" data-close>Cancel</button>
-        <button type="submit" class="dialog-icon primary" id="start-terminal" data-icon="launch">Start terminal</button>
+      <div class="dialog-form-footer">
+        <p id="pane-status" role="status" tabindex="-1"></p>
+        <div class="dialog-actions">
+          <button type="button" data-close>Cancel</button>
+          <button type="submit" class="dialog-icon primary" id="start-terminal" data-icon="launch">Start terminal</button>
+        </div>
       </div>
     </form>
   </dialog>
@@ -598,7 +623,13 @@
         <div id="settings-preference-fields">
           <div class="settings-field">
             <label for="preference-theme">Theme</label>
-            <select id="preference-theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
+            <select id="preference-theme">
+              <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
+              <option value="catppuccin-mocha">Catppuccin Mocha</option>
+              <option value="tokyo-night">Tokyo Night</option>
+              <option value="gruvbox-dark">Gruvbox Dark</option>
+              <option value="solarized-light">Solarized Light</option>
+            </select>
           </div>
           <div class="settings-field">
             <label for="preference-agent">Default agent for new workspaces</label>
@@ -607,8 +638,10 @@
           <div class="settings-field">
             <label for="preference-font">Terminal font size</label>
             <div class="preference-font-control">
-              <input id="preference-font" type="range" min="11" max="22" value="13">
-              <output id="preference-font-value" for="preference-font">13 px</output>
+              <input id="preference-font" type="range" min="8" max="32" step="0.5" value="14">
+              <input id="preference-font-value" type="number" min="8" max="32" step="any"
+                value="14" inputmode="decimal" aria-label="Exact terminal font size" required>
+              <span aria-hidden="true">px</span>
             </div>
           </div>
           <label class="checkbox"><input id="preference-details" type="checkbox"> Open workspace details by default</label>
@@ -714,7 +747,7 @@
             <button id="export-workspace" type="button" data-agent-action="sharing.export">Export workspace TOML</button>
           </div>
         </form>
-        <p id="sharing-status" role="status"></p>
+        <p id="sharing-status" role="status" tabindex="-1"></p>
         <section id="sharing-review" aria-label="Import review" hidden>
           <p id="sharing-summary"></p>
           <div id="sharing-conflicts"></div>
@@ -810,6 +843,7 @@
               <span class="template-action-full">Review template file</span><span class="template-action-short" aria-hidden="true">Review file</span>
             </button>
           </div>
+          <p id="template-import-status" role="status"></p>
         </form>
         <div id="template-settings-picker" role="group" aria-label="Choose template" hidden></div>
         <div id="template-settings-list"></div>
@@ -817,7 +851,7 @@
     </div>
     <footer id="settings-actions" class="dialog-actions" hidden>
       <button type="button" data-close>Cancel</button>
-      <button type="submit" form="shared-settings-form" class="dialog-icon primary" id="settings-save" aria-label="Save shared settings" data-icon="save">Save</button>
+      <button type="submit" form="shared-settings-form" class="dialog-icon primary" id="settings-save" aria-label="Save shared settings" aria-keyshortcuts="Control+S Meta+S" data-icon="save">Save</button>
       <button type="submit" form="shared-settings-form" id="settings-save-launch" data-agent-action="setup.launch_reviewed" aria-label="Save and launch selected" aria-describedby="settings-launch-hint" hidden class="dialog-icon" data-icon="launch">Save &amp; launch</button>
     </footer>
     <footer id="diagnostics-footer" class="dialog-actions" hidden>
@@ -1001,7 +1035,7 @@
       <button class="dialog-icon" data-icon="close" type="button" data-close aria-label="Close" title="Close"></button>
     </header>
     <p id="journal-status" role="status"></p>
-    <ol id="journal-list" role="list"></ol>
+    <ol id="journal-list" role="list" aria-label="Activity history" tabindex="0"></ol>
   </dialog>
 
   <dialog id="client-local-approval" aria-labelledby="client-local-title" aria-describedby="client-local-requester client-local-target">

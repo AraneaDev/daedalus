@@ -8,9 +8,7 @@ use daedalus_ui::layout::overlays::{
     worktree_branch_intents, worktree_button_rects, worktree_input_rect,
 };
 use daedalus_ui::settings::SettingsAction;
-use daedalus_ui::state::{
-    ActiveOverlay, AgentPreset, AppState, ConnectionState, WorktreeModalState,
-};
+use daedalus_ui::state::{ActiveOverlay, AppState, ConnectionState, WorktreeModalState};
 use daedalus_ui::workspace_form::WorkspaceFormAction;
 
 enum OverlayClick {
@@ -20,7 +18,6 @@ enum OverlayClick {
     WorkspaceForm(WorkspaceFormAction),
     Settings(SettingsAction),
     ConfirmAction,
-    ApplyPreset(AgentPreset),
     Action(UiAction),
 }
 
@@ -106,7 +103,7 @@ fn handle_overlay_click(
             width,
             height,
             scale,
-            AgentPreset::ALL.len(),
+            state.picker.choice_count(),
             state.picker.selected_index,
             false,
         );
@@ -117,7 +114,7 @@ fn handle_overlay_click(
             OverlayClick::Redraw
         } else if let Some(index) = clicked_item(&layout) {
             state.picker.selected_index = index;
-            OverlayClick::ApplyPreset(AgentPreset::ALL[index])
+            OverlayClick::Action(UiAction::PickerAdd)
         } else {
             OverlayClick::Consumed
         }
@@ -127,9 +124,9 @@ fn handle_overlay_click(
         let (modal, list) =
             WorktreeListLayout::for_view(width, height, scale, count, worktree.checkout_scroll);
         if worktree_input_rect(modal, scale).contains(x, y) {
-            return Some(OverlayClick::Action(UiAction::WorktreeFocusBranch(Some(
-                false,
-            ))));
+            return Some(OverlayClick::Action(UiAction::WorktreeFocus(
+                daedalus_ui::state::WorktreeControl::Branch,
+            )));
         }
         for (intent, rect) in WorktreeModalState::BRANCH_INTENTS
             .into_iter()
@@ -140,10 +137,11 @@ fn handle_overlay_click(
             }
         }
         if state.worktree_discovery_supported && state.connection == ConnectionState::Connected {
-            if let Some(index) = list
-                .visible
-                .clone()
-                .find(|index| list.row(*index).contains(x, y))
+            if !worktree.submitting
+                && let Some(index) = list
+                    .visible
+                    .clone()
+                    .find(|index| list.row(*index).contains(x, y))
             {
                 let path = worktree.worktrees[index].path.clone();
                 return Some(OverlayClick::Action(UiAction::WorktreeOpenCheckout(path)));
@@ -163,6 +161,9 @@ fn handle_overlay_click(
         let modal = close_workspace_modal_rect(width, height, scale);
         OverlayClick::Action(close_modal_click(modal, &state.close_modal, scale, x, y))
     } else if overlay == Some(ActiveOverlay::CloseTerminal) {
+        if state.terminal_close_modal.submitting {
+            return Some(OverlayClick::Consumed);
+        }
         let (_, [cancel, confirm]) =
             daedalus_ui::layout::overlays::confirmation_rects(width, height, scale);
         if cancel.contains(x, y) {
@@ -266,7 +267,6 @@ impl DaedalusApp {
             Some(OverlayClick::WorkspaceForm(action)) => self.handle_workspace_form(action),
             Some(OverlayClick::Settings(action)) => self.handle_settings_action(action),
             Some(OverlayClick::ConfirmAction) => self.confirm_workspace_action(),
-            Some(OverlayClick::ApplyPreset(preset)) => self.apply_agent_preset(preset, true),
             Some(OverlayClick::Action(action)) => self.handle_ui_action(action),
             None => return false,
         }
@@ -335,8 +335,9 @@ mod tests {
         );
         assert!(matches!(
             handle_overlay_click(&mut state, target, width, height, scale),
-            Some(OverlayClick::ApplyPreset(preset)) if preset == AgentPreset::ALL[3]
+            Some(OverlayClick::Action(UiAction::PickerAdd))
         ));
+        assert_eq!(state.picker.selected_index, 3);
     }
 
     #[test]
@@ -361,11 +362,18 @@ mod tests {
                 )
             };
             let mut state = AppState::new();
+            state.worktree_modal.open();
             state.worktree_modal.push_text("topic");
             assert_eq!(click(create, &state), UiAction::Ignore);
             state.connection = ConnectionState::Connected;
             assert_eq!(click(create, &state), UiAction::WorktreeModalConfirm);
+            state.worktree_modal.start_submission();
+            assert_eq!(click(create, &state), UiAction::Ignore);
             assert_eq!(click(cancel, &state), UiAction::WorktreeModalCancel);
+            let session = state.worktree_modal.session();
+            state
+                .worktree_modal
+                .finish_submission(session, Some("Branch already exists.".into()));
             assert_eq!(click(field, &state), UiAction::Ignore);
             state.worktree_modal.branch_input = "  ".into();
             assert_eq!(click(create, &state), UiAction::Ignore);

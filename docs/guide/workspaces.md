@@ -55,11 +55,18 @@ workspaces on this client. Use **Open workspace details by default** and
 
 ![Desktop Preferences for theme, default agent, font size and sidebar sections](../screenshots/workspace-preferences.png)
 
+Open **Diagnostics** in Workspace settings to inspect the daemon, the current session,
+and recent workspace activity.
+
+![Desktop Diagnostics with session origin, daemon version, and recent activity](../screenshots/desktop-diagnostics.png)
+
 ## Work with branches
 
 Use the **+ Worktree** button to open a branch in its own workspace. If you request Compose
 teardown when closing it and Docker fails, Daedalus stops the panes and keeps the workspace and
 checkout so you can retry.
+
+![Close Workspace dialog with Git worktree cleanup options and confirmation](../screenshots/browser-close-workspace.png)
 
 If another workspace uses the same checkout, close without removing the worktree.
 Daedalus keeps each generated Compose project name stable across restarts. When older
@@ -75,7 +82,10 @@ Screen readers can select or close individual terminal tabs, edit workspace assi
 read connection status, dialog feedback and search context.
 In **New Git Worktree**, type the branch name and activate **Create**
 or **Cancel** with the pointer, keyboard, or an assistive tool. Create becomes available when a
-branch name is present and the daemon is connected.
+branch name is present and the daemon is connected. The checkout list scrolls inside the dialog
+while Create and Cancel remain visible.
+
+![New Git Worktree on a phone with the branch controls, checkouts, and actions in view](../screenshots/browser-worktree.png)
 
 ## Activity and failed runs
 
@@ -88,12 +98,20 @@ and press Enter.
 When you reopen the UI, the daemon can replay recent activity for each workspace. A gap is shown
 if the daemon restarted or older events expired.
 
+Open **Activity** in the workspace rail to browse recorded events with the newest first. Use
+**Check for new activity** to refresh the list. Select an output event to reopen its recorded
+terminal row while it is still available. Other pane events open the terminal that produced them.
+
+![Desktop Workspace Activity showing recorded terminal rows and the refresh action](../screenshots/desktop-workspace-activity.png)
+
 A worktree card shows **Failed →** when one of its runner terminals has failed. Select it to
 select that Runner and open its captured failure details, even from another worktree.
 The details show the exit code and any captured output. Use **Forward failure** to send the
 trace to an available Agent. You can also find **View failure** under **Launch → Launch or stop
 sessions**. On desktop, press **Ctrl+Shift+R** (**Cmd+Shift+R** on macOS) to cycle through
 failed Runner terminals in workspace order.
+
+![Browser Runner failure dialog with the exit status, output, and Forward failure action](../screenshots/browser-runner-failure.png)
 
 ## Terminal links and image previews
 
@@ -113,6 +131,8 @@ path for filenames containing spaces.
 The image opens in a tab named for the file. The terminal stays open, so you can switch
 back to it and reopen the same preview from the tab. Opening another image updates the
 preview tab. Click its **Close image preview** button or press Escape while it is active.
+
+![Browser Split view on a phone with the PNG preview open in a terminal tab](../screenshots/browser-image-preview.png)
 
 The daemon reads the file from the workspace and sends a thumbnail up to 192 pixels on its
 longest edge. The preview supports regular PNG files up to 12 MiB and 4096 × 4096 pixels on

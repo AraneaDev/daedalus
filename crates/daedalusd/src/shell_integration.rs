@@ -248,25 +248,22 @@ prompt | Out-Null
         assert!(shell.status.success());
 
         const PROMPT_END: &[u8] = b"\x1b]133;B\x07";
-        let (events, _) = run_interactive_shell(
+        let ShellRun { events, .. } = run_interactive_shell(
             "pwsh",
             "",
             &[
-                (&[(PROMPT_END, 1)], b"& '/bin/sh' -c 'exit 7'\r"),
-                (&[(PROMPT_END, 2)], b"& '/bin/sh' -c 'exit 7'\r"),
+                (&[PROMPT_END], b"& '/bin/sh' -c 'exit 7'\r"),
+                (&[PROMPT_END], b"& '/bin/sh' -c 'exit 7'\r"),
                 (
-                    &[(PROMPT_END, 3)],
+                    &[PROMPT_END],
                     b"Get-Item -LiteralPath './missing' -ErrorAction SilentlyContinue\r",
                 ),
+                (&[PROMPT_END], b"& '/bin/sh' (throw 'before executing')\r"),
                 (
-                    &[(PROMPT_END, 4)],
-                    b"& '/bin/sh' (throw 'before executing')\r",
-                ),
-                (
-                    &[(PROMPT_END, 5)],
+                    &[PROMPT_END],
                     b"if ($global:LASTEXITCODE -eq 7) { 'preserved' } else { throw 'changed' }\r",
                 ),
-                (&[(PROMPT_END, 6)], b""),
+                (&[PROMPT_END], b""),
             ],
         );
         let codes = events
@@ -466,26 +463,27 @@ prompt | Out-Null
     const CWD_OSC: &[u8] = b"\x1b]7;";
 
     #[cfg(unix)]
-    type ShellStep = (&'static [(&'static [u8], usize)], &'static [u8]);
+    type ShellStep = (&'static [&'static [u8]], &'static [u8]);
 
     #[cfg(unix)]
-    fn run_bash_with_bashrc(bashrc_contents: &str) -> (Vec<daedalus_vt::SemanticEvent>, String) {
+    struct ShellRun {
+        events: Vec<daedalus_vt::SemanticEvent>,
+        cwd: PathBuf,
+        output: String,
+        debug_log: String,
+    }
+
+    #[cfg(unix)]
+    fn run_bash_with_bashrc(bashrc_contents: &str) -> ShellRun {
         run_interactive_shell(
             "/bin/bash",
             bashrc_contents,
-            &[
-                (&[(CWD_OSC, 1)], b"echo hello_prompt_cmd\n"),
-                (&[(CWD_OSC, 2)], b""),
-            ],
+            &[(&[CWD_OSC], b"echo hello_prompt_cmd\n"), (&[CWD_OSC], b"")],
         )
     }
 
     #[cfg(unix)]
-    fn run_interactive_shell(
-        shell: &str,
-        rc: &str,
-        steps: &[ShellStep],
-    ) -> (Vec<daedalus_vt::SemanticEvent>, String) {
+    fn run_interactive_shell(shell: &str, rc: &str, steps: &[ShellStep]) -> ShellRun {
         use crate::supervisor::{IsolationMode, Supervisor};
         use daedalus_proto::{PaneId, PaneRole, WorkspaceId};
         use daedalus_vt::{VtConfig, create_vt_engine};
@@ -494,6 +492,7 @@ prompt | Out-Null
         use std::time::{Duration, Instant};
 
         let dir = TempDir::new().unwrap();
+        let cwd = dir.path().canonicalize().unwrap();
         let fake_home = dir.path().join("home");
         fs::create_dir_all(&fake_home).unwrap();
         fs::write(fake_home.join(".hushlogin"), "").unwrap();
@@ -523,7 +522,7 @@ prompt | Out-Null
                 WorkspaceId::new(),
                 PaneId::new(),
                 PaneRole::Runner,
-                dir.path(),
+                &cwd,
                 80,
                 24,
                 &launch,
@@ -549,6 +548,7 @@ prompt | Out-Null
         let mut all_events = Vec::new();
         let mut output = Vec::new();
         let mut next = 0;
+        let mut step_start = 0;
 
         // Give each expected prompt time to arrive, even on a busy coverage runner.
         let step_timeout = Duration::from_secs(10);
@@ -567,18 +567,17 @@ prompt | Out-Null
             }
             output.extend_from_slice(&chunk);
             let (markers, input) = steps[next];
-            if markers.iter().any(|&(marker, count)| {
-                output
+            if markers.iter().any(|marker| {
+                output[step_start..]
                     .windows(marker.len())
-                    .filter(|window| *window == marker)
-                    .count()
-                    >= count
+                    .any(|window| window == *marker)
             }) {
                 if !input.is_empty() {
                     spawned.writer.write_all(input).unwrap();
                     spawned.writer.flush().unwrap();
                 }
                 next += 1;
+                step_start = output.len();
                 deadline = Instant::now() + step_timeout;
             }
         }
@@ -586,14 +585,19 @@ prompt | Out-Null
         drop(spawned.writer);
         drop(spawned.master);
         spawned.handle.teardown();
+        let output = String::from_utf8_lossy(&output).into_owned();
         assert_eq!(
             next,
             steps.len(),
-            "{shell} stopped at step {next}: {:?}",
-            String::from_utf8_lossy(&output)
+            "{shell} stopped at step {next}: {output:?}; events: {all_events:?}"
         );
         let debug_log = fs::read_to_string(fake_home.join("debug.log")).unwrap_or_default();
-        (all_events, debug_log)
+        ShellRun {
+            events: all_events,
+            cwd,
+            output,
+            debug_log,
+        }
     }
 
     #[cfg(unix)]
@@ -603,26 +607,31 @@ prompt | Out-Null
         const PROMPT_END: &[u8] = b"\x1b]133;B\x07";
         const PASTE_ENABLED: &[u8] = b"\x1b[?2004h";
         let mut steps: Vec<ShellStep> = vec![
-            (&[(PROMPT_END, 1)], b"false\n"),
-            (&[(PROMPT_END, 2)], b"\n"),
+            (&[PROMPT_END], b"false\n"),
+            (&[PROMPT_END], b"\n"),
             (
-                &[(PROMPT_END, 3)],
+                &[PROMPT_END],
                 b"sh -c 'printf \"\\122\\105\\101\\104\\131\\n\"; exec sleep 15'\n",
             ),
-            (&[(b"READY\r\n", 1)], b"\x03"),
+            (&[b"READY\r\n"], b"\x03"),
         ];
         if shell.ends_with("bash") {
-            // Readline can redraw while recovering from an idle interrupt.
-            // Bash versions also differ in whether that redraw includes the prompt.
-            steps.push((&[(PROMPT_END, 4)], b"\x03"));
-            steps.push((&[(PROMPT_END, 5), (PASTE_ENABLED, 5)], b""));
+            // Readline can redraw before it finishes recovering from an idle interrupt.
+            // Send it last and accept either kind of redraw across Bash versions.
+            steps.push((&[PROMPT_END], b"\x03"));
+            steps.push((&[PROMPT_END, PASTE_ENABLED], b""));
         } else {
             // Queue an edit and ZLE's send-break key together. A readiness
             // widget can acknowledge before it returns, racing with SIGINT.
-            steps.push((&[(PASTE_ENABLED, 4)], b"false\x07"));
-            steps.push((&[(PROMPT_END, 5)], b""));
+            steps.push((&[PASTE_ENABLED], b"false\x07"));
+            steps.push((&[PROMPT_END], b""));
         }
-        let (events, _) = run_interactive_shell(shell, rc, &steps);
+        let ShellRun {
+            events,
+            cwd,
+            output,
+            ..
+        } = run_interactive_shell(shell, rc, &steps);
         let commands: Vec<_> = events
             .iter()
             .filter(|event| matches!(event, CommandExecuted | CommandFinished { .. }))
@@ -634,17 +643,26 @@ prompt | Out-Null
                 &CommandFinished { exit_code: 1 },
                 &CommandExecuted,
                 &CommandFinished { exit_code: 130 },
-            ]
+            ],
+            "{shell} transcript: {output:?}; events: {events:?}"
         );
         let prompts = events
             .iter()
             .filter(|event| matches!(event, SemanticEvent::PromptStart))
             .count();
-        let cwd_reports = events
+        let cwd_reports: Vec<_> = events
             .iter()
-            .filter(|event| matches!(event, SemanticEvent::CwdChanged(_)))
-            .count();
-        assert!(prompts >= 3 && cwd_reports >= prompts);
+            .filter_map(|event| match event {
+                SemanticEvent::CwdChanged(path) => Some(path),
+                _ => None,
+            })
+            .collect();
+        // A Readline redraw can reprint PS1's OSC 133 without running the OSC 7
+        // prompt hook. Require repeated reports of the actual working directory.
+        assert!(
+            prompts >= 3 && cwd_reports.len() >= 3 && cwd_reports.iter().all(|path| **path == cwd),
+            "{shell} reported {prompts} prompts and cwd {cwd_reports:?}, expected {cwd:?}: {output:?}"
+        );
     }
 
     #[cfg(unix)]
@@ -678,7 +696,9 @@ bindkey '^G' send-break
     fn bash_init_keeps_existing_debug_trap_and_reports_cwd() {
         use daedalus_vt::SemanticEvent;
 
-        let (events, debug_log) = run_bash_with_bashrc(
+        let ShellRun {
+            events, debug_log, ..
+        } = run_bash_with_bashrc(
             r#"trap 'printf "%s
 " "$BASH_COMMAND" >> "$HOME/debug.log"' DEBUG"#,
         );
@@ -711,7 +731,7 @@ bindkey '^G' send-break
             "__user_prompt_hook() { printf ''; }\nPROMPT_COMMAND='__user_prompt_hook'\n",
             "__user_prompt_hook() { printf ''; }\nPROMPT_COMMAND=('__user_prompt_hook')\n",
         ] {
-            let (events, _) = run_bash_with_bashrc(bashrc);
+            let ShellRun { events, .. } = run_bash_with_bashrc(bashrc);
             let first_prompt_idx = events
                 .iter()
                 .position(|e| matches!(e, SemanticEvent::PromptStart))

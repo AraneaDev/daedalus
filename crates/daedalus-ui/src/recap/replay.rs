@@ -81,14 +81,10 @@ pub(super) fn rows(
             .filter(|e| !matches!(e.kind, ActivityKind::AgentOutput { .. })),
     ) {
         let label = activity_excerpt(entry, panes).unwrap_or_else(|| entry.kind.to_string());
-        let pane = match entry.kind {
-            ActivityKind::AgentOutput { pane_id, .. }
-            | ActivityKind::Agent { pane_id, .. }
-            | ActivityKind::Command { pane_id, .. }
-            | ActivityKind::Exit { pane_id, .. } => Some(pane_id),
-            _ => None,
+        let row = RecapEntry {
+            label,
+            pane: entry.pane_id(),
         };
-        let row = RecapEntry { label, pane };
         if !lines.contains(&row) {
             lines.push(row);
         }

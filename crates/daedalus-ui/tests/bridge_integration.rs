@@ -279,6 +279,27 @@ async fn daemon_bridge_bootstraps_three_panes_and_forwards_runner_failure_to_age
     .await
     .expect("daemon should acknowledge closing just the additional agent");
 
+    assert!(bridge.send(UiCommand::ClosePaneFromDialog {
+        pane_id: additional_agent,
+        session: 31
+    }));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let UiEvent::TerminalCloseFailed {
+                pane_id,
+                session,
+                message,
+            } = evt_rx.recv().await.unwrap()
+            {
+                assert_eq!((pane_id, session), (additional_agent, 31));
+                assert!(message.contains("pane not found"), "{message}");
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the rejected close should return to its dialog session");
+
     // Allow interactive shells to finish emitting their initial prompt / OSC 133 hooks.
     tokio::time::sleep(Duration::from_millis(400)).await;
 
@@ -942,6 +963,31 @@ async fn daemon_bridge_delivers_agent_state_changed_and_closes_worktree_with_rem
             .success()
     );
     bridge.send(UiCommand::CreateWorktreeWorkspace {
+        session: 11,
+        repo_dir: repo_dir.clone(),
+        branch: "feat/bridge-cleanup".to_string(),
+        intent: Some(daedalus_proto::actions_v2::BranchIntent::Create),
+        default_agent: AgentPreset::Shell,
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let UiEvent::WorktreeSubmission {
+                session: 11,
+                result,
+            } = evt_rx.recv().await.expect("event channel closed")
+            {
+                let message = result.unwrap_err();
+                assert!(message.contains("already exists"), "{message}");
+                assert!(!message.starts_with("invalid request"), "{message}");
+                break;
+            }
+        }
+    })
+    .await
+    .expect("expected a session-correlated worktree conflict");
+
+    bridge.send(UiCommand::CreateWorktreeWorkspace {
+        session: 12,
         repo_dir,
         branch: "feat/bridge-cleanup".to_string(),
         intent: Some(daedalus_proto::actions_v2::BranchIntent::Existing),
@@ -950,8 +996,10 @@ async fn daemon_bridge_delivers_agent_state_changed_and_closes_worktree_with_rem
 
     let wt_ws = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            if let UiEvent::WorkspaceCreated(ws) =
-                evt_rx.recv().await.expect("event channel closed")
+            if let UiEvent::WorktreeSubmission {
+                session: 12,
+                result: Ok(ws),
+            } = evt_rx.recv().await.expect("event channel closed")
                 && ws.id != ws_id
             {
                 break ws;
@@ -959,7 +1007,7 @@ async fn daemon_bridge_delivers_agent_state_changed_and_closes_worktree_with_rem
         }
     })
     .await
-    .expect("timed out waiting for worktree WorkspaceCreated");
+    .expect("timed out waiting for successful worktree submission");
 
     assert!(
         wt_ws.git_status.is_some_and(|gs| gs.is_worktree),
@@ -1499,6 +1547,7 @@ command = ["sh", "-c", "touch unexpected-manifest-launch"]
                     cols: 80,
                     rows: 24,
                     navigation: 7,
+                    ticket: None,
                 }));
                 let mut spawned = None;
                 loop {

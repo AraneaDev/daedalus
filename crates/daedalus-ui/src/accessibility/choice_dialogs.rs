@@ -7,7 +7,9 @@ use daedalus_ui::input::{UiAction, filter_modal_text};
 use daedalus_ui::layout::overlays::{
     action_palette_layout, choice_picker_layout, picker_item_rect,
 };
-use daedalus_ui::state::{ActiveOverlay, AgentPreset, AppState, GlobalCommand, SessionAction};
+use daedalus_ui::state::{
+    ActiveOverlay, AgentPickerChoice, AppState, GlobalCommand, SessionAction,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scope {
@@ -33,7 +35,7 @@ impl Scope {
 }
 
 enum Choice {
-    Preset(AgentPreset),
+    Agent(AgentPickerChoice),
     Action(CustomAction),
     Session(SessionAction),
     Global(GlobalCommand),
@@ -72,6 +74,7 @@ impl ChoiceControls {
             self.query = Some((next_control_group(serial), next_control_group(serial)));
         }
         let changed = self.scope != scope
+            || (is_picker && self.rows.len() != state.picker.choice_count())
             || (!is_picker
                 && (self.rows.len() != state.palette_len()
                     || if global {
@@ -94,9 +97,12 @@ impl ChoiceControls {
             self.list = Some(next_control_group(serial));
             if is_picker {
                 self.rows.extend(
-                    AgentPreset::ALL
-                        .into_iter()
-                        .map(|preset| (next_control_group(serial), Choice::Preset(preset))),
+                    state
+                        .picker
+                        .choices()
+                        .iter()
+                        .cloned()
+                        .map(|choice| (next_control_group(serial), Choice::Agent(choice))),
                 );
             } else if global {
                 self.rows.extend(
@@ -168,6 +174,10 @@ impl ChoiceControls {
                 "Agent presets"
             } else if global {
                 "Commands"
+            } else if state.action_palette.is_replace_agent_picker() {
+                "Agent choices"
+            } else if state.action_palette.is_workspace_activity() {
+                "Recent workspace activity"
             } else if state.action_palette.is_saved_runner_picker() {
                 "Runner choices"
             } else if state.action_palette.is_workspace_actions_picker() {
@@ -180,22 +190,43 @@ impl ChoiceControls {
         );
         for (index, (node_id, choice)) in self.rows.iter().enumerate() {
             let label = match choice {
-                Choice::Preset(preset) => preset.label().to_owned(),
+                Choice::Agent(choice) => choice.label(),
                 Choice::Action(action) => action.label.clone(),
                 Choice::Session(action) => action.label(),
                 Choice::Global(command) => command.label().into(),
             };
             // A row executes an action when activated. An item-selection role would also
             // invoke its Click handler when a platform selection API just selects it.
-            let mut node = named(Role::Button, label);
+            let activity = match choice {
+                Choice::Session(SessionAction::WorkspaceActivity { row, .. }) => Some(row),
+                _ => None,
+            };
+            let enabled = activity.is_none_or(|row| row.can_activate());
+            let role = match activity {
+                Some(daedalus_ui::state::WorkspaceActivityRow::Notice(_)) => Role::Status,
+                Some(daedalus_ui::state::WorkspaceActivityRow::Entry {
+                    has_terminal: false,
+                    ..
+                }) => Role::Label,
+                _ => Role::Button,
+            };
+            let mut node = named(role, label);
+            if role == Role::Button && !enabled {
+                node.set_disabled();
+            }
+            if let Some(action) = activity.and_then(|row| row.action_label()) {
+                node.set_description(action);
+            }
             if let Choice::Action(action) = choice {
                 node.set_description(format!("{} pane", action.target));
                 if let Some(shortcut) = &action.shortcut {
                     node.set_keyboard_shortcut(shortcut.as_str());
                 }
             }
-            node.add_action(Action::Focus);
-            node.add_action(Action::Click);
+            if enabled {
+                node.add_action(Action::Focus);
+                node.add_action(Action::Click);
+            }
             if layout.visible.contains(&index) {
                 node.set_bounds(bounds(layout.row(index - layout.visible.start)));
             }
@@ -247,7 +278,7 @@ impl ChoiceControls {
             .enumerate()
             .find(|(_, (node_id, _))| *node_id == request.target_node)?;
         let confirm = match choice {
-            Choice::Preset(preset) if AgentPreset::ALL.get(index) == Some(preset) => {
+            Choice::Agent(choice) if state.picker.choices().get(index) == Some(choice) => {
                 state.picker.selected_index = index;
                 UiAction::PickerAdd
             }

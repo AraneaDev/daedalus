@@ -20,6 +20,7 @@ const TOGGLE_WORKSPACES: NodeId = NodeId(31);
 pub(super) struct WorkspaceControls {
     rows: HashMap<WorkspaceId, NodeId>,
     sharing_workspace: Option<WorkspaceId>,
+    activity_workspace: Option<WorkspaceId>,
     panels: [Option<(WorkspaceId, NodeId)>; 2],
 }
 
@@ -152,6 +153,13 @@ impl WorkspaceControls {
                 append_button(root, nodes, sharing_node(base), "Sharing", Some(rect));
                 Some(workspace)
             });
+        self.activity_workspace = geometry
+            .and_then(|(layout, _)| layout.sidebar_activity)
+            .and_then(|(workspace, rect)| {
+                let base = *self.rows.get(&workspace)?;
+                append_button(root, nodes, activity_node(base), "Activity", Some(rect));
+                Some(workspace)
+            });
         self.append_panels(state, root, nodes, serial, sidebar.map(|(list, _)| list));
     }
 
@@ -243,6 +251,11 @@ impl WorkspaceControls {
                 } else if self.sharing_workspace == Some(workspace.id) && target == sharing_node(id)
                 {
                     Some(UiAction::OpenWorkspaceSharing(workspace.id))
+                } else if self.activity_workspace == Some(workspace.id)
+                    && state.active_workspace_id == Some(workspace.id)
+                    && target == activity_node(id)
+                {
+                    Some(UiAction::OpenWorkspaceActivity)
                 } else {
                     None
                 }
@@ -256,6 +269,9 @@ fn close_node(base: NodeId) -> NodeId {
 }
 fn sharing_node(base: NodeId) -> NodeId {
     NodeId(base.0 + 2)
+}
+fn activity_node(base: NodeId) -> NodeId {
+    NodeId(base.0 + 3)
 }
 
 fn append_button(

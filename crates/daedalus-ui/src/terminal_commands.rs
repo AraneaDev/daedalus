@@ -35,6 +35,7 @@ impl DaedalusApp {
         };
         let connected = self.state.connection == ConnectionState::Connected;
         let running = connected && !matches!(pane.summary.status, PaneStatus::Exited { .. });
+        let can_replace_agent = connected && pane.summary.role == PaneRole::Agent;
         [
             (
                 Tool(TerminalTool::Find),
@@ -55,10 +56,8 @@ impl DaedalusApp {
             (Interrupt, running),
             (Copy, pane.selection.is_some()),
             (Paste, running),
-            (
-                AgentPresets,
-                connected && pane.summary.role == PaneRole::Agent,
-            ),
+            (AgentPresets, can_replace_agent),
+            (ReplaceAgent, can_replace_agent),
             (
                 InspectFailure,
                 connected
@@ -113,6 +112,7 @@ impl DaedalusApp {
             Copy => self.copy_focused_selection(),
             Paste => self.paste_clipboard_to_focused(),
             AgentPresets => self.activate_session(HitTarget::PaneHeaderAction(PaneRole::Agent)),
+            ReplaceAgent => self.open_agent_replacement(pane, navigation),
             InspectFailure => {
                 if let Some(workspace) = self.state.active_workspace_id
                     && !self.request_runner_failure_review(
@@ -322,7 +322,7 @@ impl DaedalusApp {
         if delta == 0 {
             return;
         }
-        self.cancel_find_anchor_for(pane_id);
+        self.cancel_manual_history_anchors(pane_id);
         let Some(pane) = self.state.panes.get_mut(&pane_id) else {
             return;
         };
@@ -356,6 +356,11 @@ impl DaedalusApp {
         })
     }
 
+    fn cancel_manual_history_anchors(&mut self, pane_id: PaneId) {
+        self.cancel_find_anchor_for(pane_id);
+        self.cancel_workspace_activity_anchor_for(pane_id);
+    }
+
     pub(super) fn send_focused_terminal_input(
         &mut self,
         command: impl FnOnce(PaneId) -> UiCommand,
@@ -364,7 +369,7 @@ impl DaedalusApp {
             return;
         };
         if self.send_command(command(pane_id)) {
-            self.cancel_find_anchor_for(pane_id);
+            self.cancel_manual_history_anchors(pane_id);
             if let Some(pane) = self.state.panes.get_mut(&pane_id) {
                 pane.reset_scroll();
                 pane.selection = None;
@@ -382,7 +387,9 @@ impl DaedalusApp {
     }
 
     fn terminal_close_action(&mut self, action: TerminalCloseAction) {
-        if self.state.active_overlay() != Some(daedalus_ui::state::ActiveOverlay::CloseTerminal) {
+        if self.state.active_overlay() != Some(daedalus_ui::state::ActiveOverlay::CloseTerminal)
+            || self.state.terminal_close_modal.submitting
+        {
             return;
         }
         let target = self
@@ -406,8 +413,13 @@ impl DaedalusApp {
             TerminalCloseAction::Focus(confirm) => modal.confirm_focused = can_confirm && confirm,
             TerminalCloseAction::Cancel => modal.close(),
             TerminalCloseAction::Confirm if can_confirm => {
-                modal.close();
-                if !self.send_command(UiCommand::ClosePane(target)) {
+                let session = modal.session();
+                if self.send_command(UiCommand::ClosePaneFromDialog {
+                    pane_id: target,
+                    session,
+                }) {
+                    self.state.terminal_close_modal.start_submission();
+                } else {
                     self.show_toast("Reconnect to close this terminal.", true);
                 }
             }
@@ -454,7 +466,7 @@ impl DaedalusApp {
             }
             UiAction::ScrollToBottom => {
                 if let Some(pane_id) = self.state.focused_pane_id() {
-                    self.cancel_find_anchor_for(pane_id);
+                    self.cancel_manual_history_anchors(pane_id);
                     if let Some(pane) = self.state.panes.get_mut(&pane_id) {
                         pane.reset_scroll();
                     }

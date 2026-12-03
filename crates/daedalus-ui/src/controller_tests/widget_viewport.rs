@@ -575,6 +575,11 @@ fn inline_widget_button_sends_its_named_action_and_group_click_opens_details() {
         .iter()
         .find(|(_, node)| node.label() == Some("View diff"))
         .unwrap();
+    assert!(
+        tree.nodes.iter().any(|(_, node)| {
+            node.label() == Some("Open runner terminal") && node.is_disabled()
+        })
+    );
     assert!(button.is_disabled());
     assert!(!button.supports_action(Action::Click));
     assert!(
@@ -632,6 +637,35 @@ fn inline_widget_button_sends_its_named_action_and_group_click_opens_details() {
     );
     let cancel = settings.activate(Control::Cancel);
     w.app.handle_settings_action(cancel);
+
+    let viewport = metrics(1000, 660, 1);
+    let layout = w.app.layout_for(viewport);
+    let row = layout.widget_row(Some(0)).unwrap();
+    let primary = &row.cells[2];
+    assert_eq!(primary.text, "Open runner terminal");
+    w.app.record_painted_widget_footer(&layout);
+    click(&mut w.app, viewport, primary.bounds);
+    let UiCommand::Workbench {
+        operation, request, ..
+    } = w.command()
+    else {
+        panic!("expected a primary widget action");
+    };
+    assert!(matches!(request.as_ref(),
+        ClientMessage::ActivateWidget { widget, action: None, revision: 1, .. }
+        if widget == "widget-0"));
+    w.app.workbench_response(
+        id,
+        operation,
+        Ok(ResponsePayload::WidgetAction(WidgetActionResult::Output(
+            WidgetResult {
+                label: "Primary action ran".into(),
+                level: StatusLevel::Ok,
+                details: Vec::new(),
+                element_values: Default::default(),
+            },
+        ))),
+    );
 
     w.app.activate_session(HitTarget::CustomWidget(Some(0)));
     assert!(w.app.state.settings.custom.showing_details);
@@ -1454,6 +1488,65 @@ fn footer_overflow_opens_the_custom_list_and_details_actions_restore_terminal_fo
     );
     assert!(matches!(w.command(), UiCommand::SendInput { pane_id, data }
             if pane_id == runner && data == b"\t"));
+}
+
+#[test]
+fn settings_keyboard_follows_the_widget_action_when_its_ordinal_changes() {
+    for changed in [false, true] {
+        let mut w = Workbench::new();
+        let ws = workspace("Widget action focus");
+        let id = ws.id;
+        w.app.state.set_workspaces(vec![ws]);
+        w.app
+            .handle_daemon_event(UiEvent::WorkbenchCapability(true));
+        let mut first = widgets(&[true]);
+        first.document.widgets[0]
+            .definition
+            .as_mut()
+            .unwrap()
+            .actions
+            .push(NamedAction {
+                id: "service".into(),
+                label: "Open service terminal".into(),
+                action: WidgetAction::Terminal {
+                    role: PaneRole::Service,
+                },
+            });
+        w.app.state.workbench = Some((id, first.clone()));
+        w.app.open_widget_details(Some(0));
+        w.app.state.settings.set_focus(Control::CustomViewAction(0));
+        w.commands.try_iter().for_each(drop);
+
+        let mut next = first;
+        next.revision += 1;
+        let actions = &mut next.document.widgets[0]
+            .definition
+            .as_mut()
+            .unwrap()
+            .actions;
+        actions.swap(0, 1);
+        if changed {
+            actions[1].action = WidgetAction::Diff;
+        }
+        w.app.workbench_response(
+            id,
+            WorkbenchOperation::Read,
+            Ok(ResponsePayload::Workbench(next)),
+        );
+        w.commands.try_iter().for_each(drop);
+        if changed {
+            assert_eq!(w.app.state.settings.focus, Control::CustomRefresh);
+        } else {
+            w.app.key_pressed(
+                winit::keyboard::KeyCode::Enter.into(),
+                &Key::Named(NamedKey::Enter),
+                None,
+                false,
+            );
+            assert!(matches!(w.command(), UiCommand::Workbench { request, .. }
+                if matches!(request.as_ref(), ClientMessage::InvokeWidgetAction { action, .. } if action == "terminal")));
+        }
+    }
 }
 
 #[test]

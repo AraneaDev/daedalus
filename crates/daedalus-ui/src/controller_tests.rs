@@ -1031,7 +1031,9 @@ fn search_rejects_stale_results_and_routes_input_and_scrollback_to_the_selected_
     assert!(
         matches!(pending.next(), Some(UiCommand::SendInput { pane_id, data}) if pane_id == pane && data == b"pwd\r")
     );
-    assert!(matches!(pending.next(), Some(UiCommand::ClosePane(id)) if id == pane));
+    assert!(
+        matches!(pending.next(), Some(UiCommand::ClosePaneFromDialog { pane_id: id, .. }) if id == pane)
+    );
     w.app
         .handle_daemon_event(UiEvent::PaneClosed { pane_id: pane });
     assert!(!w.app.state.panes.contains_key(&pane));
@@ -1110,9 +1112,14 @@ fn terminal_close_confirms_the_original_pane_and_defaults_to_cancel() {
     assert_eq!(w.app.state.focused_pane_id(), Some(runner));
     press(&mut w.app, KeyCode::Tab, NamedKey::Tab, false);
     press(&mut w.app, KeyCode::Enter, NamedKey::Enter, false);
-    assert!(matches!(w.command(), UiCommand::ClosePane(id) if id == agent));
+    assert!(
+        matches!(w.command(), UiCommand::ClosePaneFromDialog { pane_id: id, .. } if id == agent)
+    );
     press(&mut w.app, KeyCode::Enter, NamedKey::Enter, true);
     assert!(w.idle(), "held Enter must not reach the surviving terminal");
+    w.app
+        .handle_daemon_event(UiEvent::PaneClosed { pane_id: agent });
+    assert!(w.app.state.terminal_close_modal.target.is_none());
 
     w.app.handle_ui_action(UiAction::CloseTerminal);
     w.app
@@ -1121,7 +1128,69 @@ fn terminal_close_confirms_the_original_pane_and_defaults_to_cancel() {
     assert!(
         !w.commands
             .try_iter()
-            .any(|message| matches!(message, UiCommand::ClosePane(_)))
+            .any(|message| matches!(message, UiCommand::ClosePaneFromDialog { .. }))
+    );
+}
+
+#[test]
+fn terminal_close_keeps_its_original_target_until_the_daemon_replies() {
+    use daedalus_ui::input::TerminalCloseAction;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Terminal close retry");
+    let pane = ws.panes[0].id;
+    let runner = ws.panes[2].id;
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws]));
+    w.app.open_terminal_close(pane);
+    let session = w.app.state.terminal_close_modal.session();
+    w.app
+        .handle_ui_action(UiAction::TerminalClose(TerminalCloseAction::Confirm));
+    assert!(
+        matches!(w.command(), UiCommand::ClosePaneFromDialog { pane_id: target, session: sent }
+        if target == pane && sent == session)
+    );
+    assert_eq!(w.app.state.terminal_close_modal.target, Some(pane));
+    assert_eq!(
+        w.app.state.terminal_close_modal.submission_status(),
+        Some(("Closing terminal…", false))
+    );
+    w.app
+        .handle_ui_action(UiAction::TerminalClose(TerminalCloseAction::Activate));
+    assert!(w.idle());
+    w.app.handle_daemon_event(UiEvent::TerminalCloseFailed {
+        pane_id: pane,
+        session,
+        message: "Could not stop terminal.".into(),
+    });
+    assert_eq!(w.app.state.terminal_close_modal.target, Some(pane));
+    assert_eq!(
+        w.app.state.terminal_close_modal.submission_status(),
+        Some(("Could not stop terminal.", true))
+    );
+    w.app.state.focus_role_shortcut(PaneRole::Runner);
+    w.app
+        .handle_ui_action(UiAction::TerminalClose(TerminalCloseAction::Activate));
+    assert!(
+        matches!(w.command(), UiCommand::ClosePaneFromDialog { pane_id: target, session: sent }
+        if target == pane && sent == session)
+    );
+    w.app
+        .handle_daemon_event(UiEvent::PaneClosed { pane_id: pane });
+    assert!(w.app.state.terminal_close_modal.target.is_none());
+    w.app.open_terminal_close(runner);
+    w.app.handle_daemon_event(UiEvent::TerminalCloseFailed {
+        pane_id: pane,
+        session,
+        message: "Stale failure.".into(),
+    });
+    assert_eq!(w.app.state.terminal_close_modal.target, Some(runner));
+    assert!(
+        w.app
+            .state
+            .terminal_close_modal
+            .submission_status()
+            .is_none()
     );
 }
 
@@ -1243,7 +1312,8 @@ fn palette_presets_worktrees_and_confirmation_send_the_selected_workspace_ids() 
         matches!(w.command(), UiCommand::CreateWorktreeWorkspace {repo_dir, branch, .. }
             if repo_dir == std::path::Path::new("/project") && branch == "topic")
     );
-    assert!(!w.app.state.worktree_modal.open);
+    assert!(w.app.state.worktree_modal.submitting);
+    w.app.handle_ui_action(UiAction::WorktreeModalCancel);
     w.app.handle_ui_action(UiAction::OpenCloseWorkspaceModal);
     w.app.handle_ui_action(UiAction::CloseModalToggleCompose);
     w.app.handle_ui_action(UiAction::CloseModalConfirm);
@@ -1635,8 +1705,8 @@ fn pointer_routes_header_sidebar_and_overlay_clicks_using_the_rendered_layout() 
     use daedalus_ui::layout::{
         Rect,
         overlays::{
-            close_modal_cancel_rect, close_workspace_modal_rect, picker_item_rect,
-            preset_picker_layout, worktree_button_rects, worktree_modal_rect,
+            choice_picker_layout, close_modal_cancel_rect, close_workspace_modal_rect,
+            worktree_button_rects, worktree_modal_rect,
         },
         sidebar_workspace_close_rect,
     };
@@ -1753,11 +1823,18 @@ fn pointer_routes_header_sidebar_and_overlay_clicks_using_the_rendered_layout() 
         layout.pane(PaneRole::Agent).unwrap().action_pill.unwrap(),
     );
     assert!(w.app.state.picker.open);
-    let (modal, rows) = preset_picker_layout(1440., 900., 1., w.app.state.picker.selected_index);
-    click(&mut w.app, picker_item_rect(modal, 0, 1.));
+    let picker = choice_picker_layout(
+        1440.,
+        900.,
+        1.,
+        w.app.state.picker.choice_count(),
+        w.app.state.picker.selected_index,
+        false,
+    );
+    click(&mut w.app, picker.row(0));
     assert!(
         matches!(w.command(), UiCommand::AddAgent { workspace_id, preset, .. }
-            if workspace_id == second.id && preset == AgentPreset::ALL[rows.start])
+            if workspace_id == second.id && preset == AgentPreset::ALL[0])
     );
     click(&mut w.app, list.new_worktree);
     assert!(w.app.state.worktree_modal.open);
@@ -1792,7 +1869,9 @@ fn pointer_routes_header_sidebar_and_overlay_clicks_using_the_rendered_layout() 
     assert!(w.idle());
     let (_, [_, confirm]) = daedalus_ui::layout::overlays::confirmation_rects(1440., 900., 1.);
     click(&mut w.app, confirm);
-    assert!(matches!(w.command(), UiCommand::ClosePane(id) if id == runner));
+    assert!(
+        matches!(w.command(), UiCommand::ClosePaneFromDialog { pane_id: id, .. } if id == runner)
+    );
 }
 
 #[test]
@@ -2508,9 +2587,11 @@ fn wheel_gestures_target_hovered_panel_and_modal_without_scrolling_the_terminal_
     wheel(&mut w.app, 20.);
     assert_eq!(w.app.state.picker.selected_index, 0);
     wheel(&mut w.app, -20.);
-    assert_eq!(
-        w.app.state.picker.selected_index,
-        AgentPreset::ALL.len() - 1
+    assert!(
+        w.app
+            .state
+            .picker
+            .is_custom_choice(w.app.state.picker.selected_index)
     );
     assert_eq!(w.app.state.panes[&pane].requested_scroll_offset, offset);
     w.app.handle_ui_action(UiAction::PickerCancel);
@@ -3254,6 +3335,100 @@ fn worktree_checkouts_scroll_and_open_the_clicked_path() {
 }
 
 #[test]
+fn worktree_tab_reaches_the_checkout_list_and_reverse_tab_reaches_cancel() {
+    use winit::keyboard::ModifiersState;
+
+    let mut w = Workbench::new();
+    w.app.state.worktree_discovery_supported = true;
+    let modal = &mut w.app.state.worktree_modal;
+    modal.open();
+    modal.repository = Some("/project".into());
+    modal.worktrees = (1..=2)
+        .map(|index| daedalus_proto::GitWorktreeInfo {
+            path: format!("/project/checkouts/{index}").into(),
+            branch: Some(format!("topic-{index}")),
+            head: "revision".into(),
+            is_primary: false,
+            is_detached: false,
+        })
+        .collect();
+    let press = |w: &mut Workbench, key, mods| {
+        w.app.handle_ui_action(daedalus_ui::input::translate_key(
+            &Key::Named(key),
+            None,
+            mods,
+            false,
+            true,
+            false,
+            false,
+            false,
+        ));
+    };
+    press(&mut w, NamedKey::Tab, ModifiersState::empty());
+    press(&mut w, NamedKey::Tab, ModifiersState::empty());
+    press(&mut w, NamedKey::ArrowDown, ModifiersState::empty());
+    press(&mut w, NamedKey::Enter, ModifiersState::empty());
+    assert!(
+        matches!(w.commands.try_recv(), Ok(UiCommand::CreateWorkspace { root_dir, .. })
+        if root_dir == std::path::Path::new("/project/checkouts/2"))
+    );
+
+    w.app.state.worktree_modal.open();
+    press(&mut w, NamedKey::Tab, ModifiersState::SHIFT);
+    press(&mut w, NamedKey::Enter, ModifiersState::empty());
+    assert!(!w.app.state.worktree_modal.open);
+}
+
+#[test]
+fn worktree_submission_waits_for_the_daemon_and_preserves_the_branch() {
+    let mut w = Workbench::new();
+    let modal = &mut w.app.state.worktree_modal;
+    modal.open();
+    let session = modal.session();
+    modal.repository = Some("/project".into());
+    modal.branch_input = "feature/health".into();
+    w.app.handle_ui_action(UiAction::WorktreeModalConfirm);
+    assert!(
+        matches!(w.command(), UiCommand::CreateWorktreeWorkspace { session: queued, branch, .. }
+        if queued == session && branch == "feature/health")
+    );
+    assert!(w.app.state.worktree_modal.open);
+    assert!(!w.app.state.can_create_worktree());
+    assert_eq!(
+        w.app.state.worktree_modal.submission_status(),
+        Some(("Creating worktree…", false))
+    );
+    w.app.handle_ui_action(UiAction::WorktreeModalConfirm);
+    assert!(w.commands.try_recv().is_err());
+    w.app.handle_daemon_event(UiEvent::WorktreeSubmission {
+        session,
+        result: Err("Branch already exists.".into()),
+    });
+    assert!(w.app.state.worktree_modal.open);
+    assert_eq!(w.app.state.worktree_modal.branch_input, "feature/health");
+    assert_eq!(
+        w.app.state.worktree_modal.submission_status(),
+        Some(("Branch already exists.", true))
+    );
+    w.app.handle_ui_action(UiAction::WorktreeSelectBranch(
+        daedalus_proto::actions_v2::BranchIntent::Existing,
+    ));
+    w.app.handle_ui_action(UiAction::WorktreeModalConfirm);
+    assert!(
+        matches!(w.command(), UiCommand::CreateWorktreeWorkspace { session: queued, branch, intent, .. }
+        if queued == session && branch == "feature/health" && intent == Some(daedalus_proto::actions_v2::BranchIntent::Existing))
+    );
+    let created = workspace("Health checkout");
+    let id = created.id;
+    w.app.handle_daemon_event(UiEvent::WorktreeSubmission {
+        session,
+        result: Ok(created),
+    });
+    assert!(!w.app.state.worktree_modal.open);
+    assert_eq!(w.app.state.active_workspace_id, Some(id));
+}
+
+#[test]
 fn worktree_fallback_uses_folder_suggestion() {
     let mut w = Workbench::new();
     w.app.handle_daemon_event(UiEvent::DaemonCapabilities {
@@ -3276,10 +3451,11 @@ fn worktree_fallback_uses_folder_suggestion() {
                 && branch == "topic"
                 && intent.is_none()
     ));
+    w.app.handle_ui_action(UiAction::WorktreeModalCancel);
     w.app.handle_ui_action(UiAction::ToggleWorktreeModal);
     w.app
         .handle_ui_action(UiAction::WorktreeModalSetText("main".into()));
-    w.app.handle_ui_action(UiAction::WorktreeFocusBranch(None));
+    w.app.handle_ui_action(UiAction::WorktreeCycleFocus(false));
     w.app.handle_ui_action(UiAction::WorktreeMoveBranch(1));
     w.app
         .handle_ui_action(UiAction::WorktreeModalText("a".into()));

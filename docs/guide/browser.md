@@ -11,12 +11,17 @@ assignments. Use **Find** to search terminal output and scrollback. **Take contr
 lets your browser set the PTY dimensions. Other viewers can continue reading the same grid.
 Each pane footer shows how many columns and rows fit in its own visible area.
 Use **Older output** and **Live output** to move between scrollback and the live terminal.
+Press **Shift+End** from a terminal to return to live output.
+Press **Ctrl+Shift+X** (**Cmd+Shift+X** on macOS) to open the terminal close confirmation.
+When an image preview is selected, the shortcut closes the preview.
 Use **Search commands** or **Ctrl/Cmd+K** to find actions.
 
 In **Workspace settings**, use **Workspace** for the name and terminal layout, **Launch presets**
 for saved commands, and **Pane widgets** or **Custom widgets** to configure workbench controls.
+Press **Ctrl/Cmd+S** to save changes in Workspace, Launch presets, or Pane widgets.
 **Preferences** sets the theme, terminal font size, default agent, and which sections of the
-workspace rail open by default in this browser.
+workspace rail open by default in this browser. The browser offers the same named theme
+presets as desktop. Drag the font-size slider or enter an exact size in pixels.
 
 ![Browser Preferences for theme, default agent, font size and sidebar sections](../screenshots/browser-preferences.png)
 

@@ -67,6 +67,13 @@ pub fn worktree_button_rects(modal: Rect, scale_factor: f32) -> (Rect, Rect) {
     )
 }
 
+pub(crate) fn worktree_submission_status(modal: Rect, scale_factor: f32) -> Rect {
+    let input = worktree_input_rect(modal, scale_factor);
+    let s = worktree_content_scale(modal, scale_factor);
+    let (cancel, _) = worktree_button_rects(modal, scale_factor);
+    Rect::new(input.x, cancel.y - 19. * s, input.width, 17. * s)
+}
+
 /// Computes the physical-pixel rectangle of the branch input field inside the worktree modal.
 pub fn worktree_input_rect(modal: Rect, scale_factor: f32) -> Rect {
     let s = worktree_content_scale(modal, scale_factor);

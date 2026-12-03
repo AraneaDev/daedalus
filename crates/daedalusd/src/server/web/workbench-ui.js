@@ -103,7 +103,7 @@ function stableList(parent, signature, render, selector = "button, input, select
   if (focusedKey) {
     const replacement = [...parent.querySelectorAll(selector)]
       .find((control) => !control.disabled && key(control) === focusedKey);
-    if (!replacement && focusFallback === parent) parent.tabIndex = -1;
+    if (!replacement && focusFallback === parent && !parent.hasAttribute("tabindex")) parent.tabIndex = -1;
     (replacement ?? focusFallback).focus({ preventScroll: true });
   }
 }

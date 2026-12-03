@@ -183,7 +183,7 @@ fn workspace_location(
         None
     } else {
         Some(
-            suffixes(&workspace.root_dir)
+            path_suffixes(&workspace.root_dir)
                 .find(|suffix| {
                     namesakes
                         .iter()
@@ -345,14 +345,14 @@ pub(crate) fn repository_groups(workspaces: &[WorkspaceView]) -> Vec<(Option<&Pa
 }
 
 /// Parent prefixes are removed in order, yielding the basename first.
-fn suffixes(path: &Path) -> impl Iterator<Item = &Path> {
+pub(crate) fn path_suffixes(path: &Path) -> impl Iterator<Item = &Path> {
     path.ancestors()
         .skip(1)
         .filter_map(move |ancestor| path.strip_prefix(ancestor).ok())
 }
 
 fn repository_label(path: &Path, suffix_counts: &HashMap<&Path, usize>) -> String {
-    let suffix = suffixes(path)
+    let suffix = path_suffixes(path)
         .find(|suffix| suffix_counts.get(suffix) == Some(&1))
         .unwrap_or(path);
     match suffix.to_str() {
@@ -513,7 +513,7 @@ impl SidebarContent {
         let groups = repository_groups(workspaces);
         let mut suffix_counts = HashMap::new();
         for path in groups.iter().filter_map(|(path, _)| *path) {
-            for suffix in suffixes(path) {
+            for suffix in path_suffixes(path) {
                 *suffix_counts.entry(suffix).or_insert(0) += 1;
             }
         }
@@ -735,7 +735,7 @@ mod tests {
     fn labels(paths: &[&Path]) -> Vec<String> {
         let mut counts = HashMap::new();
         for path in paths {
-            for suffix in suffixes(path) {
+            for suffix in path_suffixes(path) {
                 *counts.entry(suffix).or_insert(0) += 1;
             }
         }

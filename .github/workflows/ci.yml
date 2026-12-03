@@ -18,12 +18,12 @@ env:
 
 jobs:
   check:
-    needs: [source-quality, test-quality, parity]
+    needs: [source-quality, test-quality, parity, docs]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
-      - name: Require source, test and workbench parity gates
-        if: needs.source-quality.result != 'success' || needs.test-quality.result != 'success' || needs.parity.result != 'success'
+      - name: Require source, test, workbench parity, and documentation gates
+        if: needs.source-quality.result != 'success' || needs.test-quality.result != 'success' || needs.parity.result != 'success' || needs.docs.result != 'success'
         run: exit 1
       - uses: actions/checkout@v7
         with:
@@ -96,53 +96,46 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/browser" playwright@1.62.1
           "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium
-      - name: Verify workbench parity
+      - name: Verify workbench parity and capture browser screens
+        env:
+          CARGO_TARGET_DIR: target
+          DAEDALUS_PLAYWRIGHT_MODULE: ${{ runner.temp }}/browser/node_modules/playwright
+          DAEDALUS_DOCS_CAPTURE_DIR: ${{ runner.temp }}/docs-screenshots
         run: |
-          export CARGO_TARGET_DIR=target
-          export DAEDALUS_PLAYWRIGHT_MODULE="$RUNNER_TEMP/browser/node_modules/playwright"
-          export DAEDALUS_BROWSER_CAPTURE_DIR="$RUNNER_TEMP/workbench-screenshots/browser"
-          export DAEDALUS_DESKTOP_CAPTURE_DIR="$RUNNER_TEMP/workbench-screenshots/desktop"
-          mkdir -p -- "$DAEDALUS_BROWSER_CAPTURE_DIR" "$DAEDALUS_DESKTOP_CAPTURE_DIR"
+          mkdir -p -- "$DAEDALUS_DOCS_CAPTURE_DIR"
           scripts/check-workbench-parity.sh
-      - name: Capture the desktop showcase
+      - name: Capture the desktop screens used in the docs
         timeout-minutes: 3
+        env:
+          DAEDALUS_DOCS_CAPTURE_DIR: ${{ runner.temp }}/docs-screenshots
         run: |
-          xvfb-run -a -s '-screen 0 2560x1440x24 -nolisten tcp' dbus-run-session -- \
-            bash scripts/screenshot-showcase.sh "$PWD/target/debug" "$RUNNER_TEMP/workbench-screenshots/desktop"
-      - name: Verify the screenshot set
-        working-directory: ${{ runner.temp }}/workbench-screenshots
-        run: |
-          for screenshot in \
-            desktop/desktop-setup-review{,-scrolled}.png browser/browser-setup-review{,-scrolled}.png \
-            {desktop/desktop,browser/browser}-agent-board-{policy-draft,result-details}.png \
-            browser/{browser-widget-templates-compact,browser-widget-short-editor,browser-template-short-editor}.png \
-            browser/{browser-terminal-find,browser-board-keyboard-inbox,browser-board-keyboard-activity,browser-board-activity-labels,browser-inbox-message-wrap}.png \
-            desktop/{workbench-2560,desktop-terminal-capacity-wide,desktop-terminal-capacity-resized,footer-widgets,compact-footer-widgets,footer-widget-details,footer-widget-keyboard-home,footer-widget-keyboard-end,footer-widget-readings,footer-widget-refresh,widget-action-pending,widget-action-list-scroll,widget-output-scroll,workspace-sidebar,workspace-rail-scrollbar,workspace-rail-scrollbar-partial,agent-coordination,agent-board-participants,agent-board-participants-compact,agent-board-participant-removal-focus,agent-board-activity,agent-board-task-approved,agent-board-task-filter,agent-board-task-recipients,agent-board-attention,agent-board-inspector-back,agent-board-inspector-partial,agent-board-list-scroll,agent-board-draft-selection,agent-board-plans-empty,agent-board-plans-feedback,agent-board-cancel-pending,agent-board-cancel-activity,agent-board-workspace,agent-board-orchestrator,add-agent,workspace-settings,workspace-settings-close,launch-arguments-scroll,workspace-preferences,diagnostics-scroll,pane-widgets,widget-templates,template-editor,template-output-menu,widget-template-menu,widget-template-choice,custom-widgets,widget-chooser-scroll,widget-editor,widget-appearance,widget-elements,widget-elements-all,widget-elements-scroll,widget-live-preview,widget-standalone-preview}.png \
-            browser/{daedalus-workbench-wide,daedalus-workbench-narrow,browser-terminal-capacity-wide,browser-terminal-capacity-resized,browser-footer-widgets,browser-compact-footer-widgets,browser-footer-widget-details,browser-widget-report-keyboard-end,browser-footer-widget-readings,browser-footer-widget-refresh,browser-widget-action-pending,browser-widget-action-list-scroll,browser-widget-output-scroll,browser-sidebar,browser-workspace-rail-scrollbar,browser-workspace-rail-scrollbar-partial,browser-workspace-settings-close,browser-preferences,browser-diagnostics-scroll,browser-local-approval,browser-launch-presets,browser-launch-arguments-scroll,browser-widget-editor,browser-widget-appearance,browser-widget-elements,browser-widget-elements-all,browser-widget-elements-scroll,browser-widget-template-choice,browser-custom-widgets,browser-widget-management-actions,browser-widget-templates,browser-template-editor,browser-template-file,browser-sharing-file,browser-widget-chooser-scroll,browser-widget-actions-refreshed,browser-agent-board-participants,browser-agent-board-activity-retry,browser-agent-board-task-approved,browser-agent-board-task-filter,browser-agent-board-task-recipients,browser-agent-board-attention,browser-agent-board-inspector-back,browser-agent-board-inspector-partial,browser-agent-board-list-scroll,browser-agent-board-draft-selection,browser-agent-board-plans-empty,browser-agent-board-plans-feedback,browser-agent-board-cancel-pending,browser-agent-board-cancel-activity,browser-agent-board-workspace,browser-agent-board-orchestrator,browser-agent-participant-blocker,browser-agent-participant-actions-phone,browser-agent-participant-removal-focus,browser-widget-long-preview,browser-widget-live-preview,browser-standalone-widget-preview}.png; do
-            format=$(identify -regard-warnings -format '%m' "$screenshot")
-            if [[ "$format" != PNG ]]; then
-              echo "Expected a PNG capture at $screenshot." >&2
-              exit 1
-            fi
-          done
-          for screenshot in {desktop/desktop,browser/browser}-setup-review{,-scrolled}.png; do
-            size=$(identify -format '%wx%h' "$screenshot")
-            if [[ "$size" != 320x420 ]]; then
-              echo "Expected a 320x420 Setup Review capture at $screenshot." >&2
-              exit 1
-            fi
-          done
+          xvfb-run -a -e /dev/stderr -s '-screen 0 2560x1440x24 -nolisten tcp -noreset' dbus-run-session -- \
+            bash scripts/screenshot-showcase.sh "$PWD/target/debug" "$DAEDALUS_DOCS_CAPTURE_DIR"
+      - name: Verify the documentation screenshot set
+        run: python3 scripts/check_docs_screenshots.py "$RUNNER_TEMP/docs-screenshots"
       - uses: actions/upload-artifact@v7
         with:
-          name: workbench-screenshots
-          path: ${{ runner.temp }}/workbench-screenshots
+          name: docs-screenshots
+          path: ${{ runner.temp }}/docs-screenshots
           if-no-files-found: error
-      - uses: actions/upload-artifact@v7
-        if: failure()
-        with:
-          name: workbench-failure-screenshots
-          path: ${{ runner.temp }}/workbench-screenshots
-          if-no-files-found: ignore
+
+  docs:
+    needs: parity
+    uses: ./.github/workflows/docs.yml
+
+  deploy-docs:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+    needs: docs
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment
 
   source-quality:
     runs-on: ubuntu-latest

@@ -18,6 +18,7 @@ export function createWidgetSurfaces({
   const outputDialog = byId("widget-result-dialog");
   const outputStatus = byId("widget-action-status");
   const outputBody = byId("widget-action-result");
+  const settingsContent = byId("settings-content");
   const settingsOutput = byId("widget-settings-action-output");
   const settingsResultStatus = byId("widget-settings-output-status");
   const settingsResultBody = byId("widget-settings-output-body");
@@ -525,6 +526,10 @@ export function createWidgetSurfaces({
     const payload = direct ? fields : { ...fields, ...terminalSize() };
     pendingActions.set(workspace, { view, isCurrent });
     syncWidgetActionProgress();
+    const settingsViewport = view && {
+      focus: document.activeElement, dialogTop: settings.scrollTop, contentTop: settingsContent.scrollTop,
+    };
+    let revealOutput;
     try {
       const result = await actionRpc(direct ? "widget.invoke" : "widget.activate", payload, "WidgetAction");
       const pane = result.Pane ?? result.RunnerStarted?.id;
@@ -539,10 +544,13 @@ export function createWidgetSurfaces({
       if (!isCurrent()) return;
       if (result.Output && view) {
         const output = result.Output;
+        const stayedAtAction = document.activeElement === settingsViewport.focus &&
+          settings.scrollTop === settingsViewport.dialogTop && settingsContent.scrollTop === settingsViewport.contentTop;
         settingsOutputOwner = stillEditing;
         settingsResultStatus.replaceChildren(renderWidgetStatus(widgetStatusText(output), output.level));
         settingsResultBody.replaceChildren(renderWidgetActionDetails(output));
         settingsOutput.hidden = !output.details?.length;
+        if (stayedAtAction) revealOutput = settingsOutput.hidden ? settingsResultStatus : byId("widget-settings-output-heading");
         return;
       }
       if (result.Output && !result.Output.details?.length) {
@@ -585,6 +593,8 @@ export function createWidgetSurfaces({
     } finally {
       pendingActions.delete(workspace);
       syncWidgetActionProgress();
+      // Clear the running message before scrolling to its replacement.
+      revealOutput?.scrollIntoView({ block: "nearest", inline: "nearest" });
     }
   }
 

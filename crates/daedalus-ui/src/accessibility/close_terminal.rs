@@ -1,5 +1,5 @@
 use super::{TerminalControls, bounds, named};
-use accesskit::{Action, ActionRequest, Node, NodeId, Role};
+use accesskit::{Action, ActionRequest, Live, Node, NodeId, Role};
 use daedalus_ui::{
     input::{TerminalCloseAction, UiAction},
     layout::overlays::confirmation_rects,
@@ -26,7 +26,7 @@ pub(super) fn append(
         let id = NodeId(base.0 + index as u64);
         let mut button = named(Role::Button, label);
         button.set_bounds(bounds(rect));
-        if index == 0 || enabled {
+        if !modal.submitting && (index == 0 || enabled) {
             button.add_action(Action::Focus);
             button.add_action(Action::Click);
         } else {
@@ -34,6 +34,16 @@ pub(super) fn append(
         }
         dialog.push_child(id);
         nodes.push((id, button));
+    }
+    if let Some((message, error)) = modal.submission_status() {
+        let id = NodeId(base.0 + 2);
+        let mut status = named(if error { Role::Alert } else { Role::Status }, message);
+        status.set_live(if error { Live::Assertive } else { Live::Polite });
+        dialog.push_child(id);
+        nodes.push((id, status));
+        if modal.submitting {
+            return id;
+        }
     }
     NodeId(base.0 + u64::from(modal.confirm_focused && enabled))
 }
@@ -44,6 +54,9 @@ pub(super) fn action(
     controls: &TerminalControls,
 ) -> Option<UiAction> {
     let modal = &state.terminal_close_modal;
+    if modal.submitting {
+        return None;
+    }
     let base = controls.terminal_close_base(modal.session())?;
     let confirm = request.target_node == NodeId(base.0 + 1);
     if confirm {

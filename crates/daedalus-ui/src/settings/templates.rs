@@ -343,6 +343,12 @@ impl SettingsDialog {
             self.clear_template_read();
         }
         self.template_library_needs_reload = false;
+        let action_target = match self.focus {
+            UseTemplate | EditLibraryTemplate | RemoveLibraryTemplate | ExportLibraryTemplate => {
+                self.selected_template().map(|template| template.id.clone())
+            }
+            _ => None,
+        };
         let focused = match self.focus {
             SelectTemplate(index) => self
                 .custom
@@ -360,6 +366,20 @@ impl SettingsDialog {
             }
         }
         self.custom.accept_template_library(library);
+        if let Some(id) = action_target {
+            if self
+                .custom
+                .library
+                .templates
+                .iter()
+                .any(|template| template.id == id)
+            {
+                self.selected_template = Some(id);
+            } else {
+                self.selected_template = None;
+                self.focus = TemplatesPage;
+            }
+        }
         if let Some(id) = focused {
             self.focus = self
                 .custom

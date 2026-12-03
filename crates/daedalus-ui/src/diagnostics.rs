@@ -12,7 +12,7 @@ impl DaedalusApp {
         };
         self.diagnostic_report = None;
         self.diagnostic_ticket = None;
-        self.update_diagnostics_rows();
+        self.state.settings.error = None;
         if self.state.connection == ConnectionState::Connected {
             let ticket = Uuid::new_v4();
             if self.send_command(UiCommand::InspectDiagnostics {
@@ -22,6 +22,7 @@ impl DaedalusApp {
                 self.diagnostic_ticket = Some((workspace, ticket));
             }
         }
+        self.update_diagnostics_rows();
         self.request_redraw();
     }
 
@@ -150,7 +151,10 @@ impl DaedalusApp {
                 "Daemon {} · {} terminal · {} isolation",
                 report.daemon, report.terminal, report.isolation
             ));
-        } else if self.state.connection == ConnectionState::Connected {
+        } else if self
+            .diagnostic_ticket
+            .is_some_and(|(target, _)| target == id)
+        {
             session_lines.push("Waiting for daemon diagnostics…".into());
         }
         self.sync_status_targets();

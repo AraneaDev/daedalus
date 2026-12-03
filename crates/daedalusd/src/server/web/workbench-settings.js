@@ -81,14 +81,29 @@ function readBrowserPreference(key, fallback) {
 function writeBrowserPreference(key, value) {
   storageSet(localStorage, "daedalus.browser." + key, value);
 }
+function displayBrowserFont(size) {
+  setValue("preference-font", size);
+  setValue("preference-font-value", size);
+  document.documentElement.style.setProperty("--terminal-font-size", size + "px");
+}
+function saveBrowserFont(size) {
+  writeBrowserPreference("terminal-font", String(size));
+  displayBrowserFont(size);
+  scheduleResize();
+}
+function saveExactBrowserFont(input) {
+  if (input.reportValidity()) saveBrowserFont(input.valueAsNumber);
+}
 function syncBrowserPreferences() {
-  const size = Math.max(11, Math.min(22, Number(readBrowserPreference("terminal-font", "13")) || 13));
+  const font = byId("preference-font");
+  const storedFont = readBrowserPreference("terminal-font", font.defaultValue);
+  const number = Number(storedFont);
+  const size = storedFont.trim() && Number.isFinite(number)
+    ? Math.max(Number(font.min), Math.min(Number(font.max), number)) : Number(font.defaultValue);
   const theme = storageGet(localStorage, "daedalus.theme") || "system";
   setValue("preference-theme", theme);
   setValue("preference-agent", readBrowserPreference("default-agent", "shell"));
-  setValue("preference-font", size);
-  byId("preference-font-value").textContent = size + " px";
-  document.documentElement.style.setProperty("--terminal-font-size", size + "px");
+  displayBrowserFont(size);
   byId("preference-details").checked = readBrowserPreference("open-details", "false") === "true";
   byId("preference-activity").checked = readBrowserPreference("open-activity", "false") === "true";
   byId("workspace-details").open = byId("preference-details").checked;
@@ -97,10 +112,12 @@ function syncBrowserPreferences() {
 syncBrowserPreferences();
 on("preference-theme", "change", () => setTheme(valueOf("preference-theme")));
 on("preference-agent", "change", () => writeBrowserPreference("default-agent", valueOf("preference-agent")));
-on("preference-font", "input", () => {
-  writeBrowserPreference("terminal-font", valueOf("preference-font"));
-  syncBrowserPreferences();
-  scheduleResize();
+on("preference-font", "input", ({ currentTarget }) => saveBrowserFont(currentTarget.valueAsNumber));
+on("preference-font-value", "change", ({ currentTarget }) => saveExactBrowserFont(currentTarget));
+on("preference-font-value", "keydown", (event) => {
+  if (event.key !== "Enter" || event.isComposing) return;
+  event.preventDefault();
+  saveExactBrowserFont(event.currentTarget);
 });
 on("preference-details", "change", () => {
   writeBrowserPreference("open-details", String(byId("preference-details").checked));
@@ -159,13 +176,25 @@ function showSettingsSection(section) {
   if (section === "diagnostics" && changed && byId("settings").open) void refreshDiagnostics();
   if (section === "status-editor" && (changed || !byId("settings").open)) navigation.resetStatusEditor();
   if (section === "templates") {
+    if (changed || !byId("settings").open) byId("template-import-status").textContent = "";
     renderLibrary();
     void refreshLibrary();
   }
 }
+function revealSettingsFocus(control, block = "nearest") {
+  const settings = byId("settings");
+  const header = settings.querySelector(":scope > header");
+  const bounds = control.getBoundingClientRect();
+  if (bounds.top < header.getBoundingClientRect().bottom || bounds.bottom > settings.getBoundingClientRect().bottom) {
+    control.scrollIntoView({ block });
+  }
+}
 const settingsDestinations = byId("settings-sections").querySelectorAll("[data-settings-section]");
 for (const control of settingsDestinations) {
-  control.addEventListener("click", () => showSettingsSection(control.dataset.settingsSection));
+  control.addEventListener("click", (event) => {
+    showSettingsSection(control.dataset.settingsSection);
+    if (event.detail === 0 && document.activeElement === control) revealSettingsFocus(control);
+  });
 }
 on("settings-open-board", "click", () => {
   if (!canOpenBoardFromSettings()) return;
@@ -295,9 +324,17 @@ function openWidgetSettings(widgetId, origin) {
 }
 
 on("settings", "keydown", (event) => {
+  if (!browserSettings.view || !isCurrentSettingsView(browserSettings.view)) return;
+  if (event.isComposing || event.keyCode === 229) return;
+  if (event.ctrlKey !== event.metaKey && !event.altKey && !event.shiftKey &&
+      event.key.toLowerCase() === "s" && !settingsActions.hidden) {
+    event.preventDefault();
+    const save = byId("settings-save");
+    if (!event.repeat && !save.disabled && !event.currentTarget.dataset.busy) save.form.requestSubmit(save);
+    return;
+  }
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
       !event.target.matches("button, summary")) return;
-  if (!browserSettings.view || !isCurrentSettingsView(browserSettings.view)) return;
   const boundary = event.key === "Home" || event.key === "End";
   for (const area of [byId("settings-content"), event.currentTarget]) {
     if (getComputedStyle(area).overflowY !== "auto" || !scrollViewportWithKey(area, event.key)) continue;
@@ -306,16 +343,20 @@ on("settings", "keydown", (event) => {
   }
 });
 
-function replaceSettingsDraft(state) {
+function adoptSettingsBaseline(state) {
   browserSettings.baseline = state;
+  browserSettings.reviewedSetup = structuredClone(state.revision > 0
+    ? state.document.assignments : activeWorkspace?.setup ?? null);
+}
+
+function replaceSettingsDraft(state) {
+  adoptSettingsBaseline(state);
   browserSettings.conflict = null;
   byId("load-settings-current").hidden = true;
   byId("settings-save").disabled = false;
   showSettingsDraft(browserSettings.section);
   byId("new-widget").disabled = false;
   const doc = state.document;
-  browserSettings.reviewedSetup = structuredClone(state.revision > 0
-    ? doc.assignments : activeWorkspace?.setup ?? null);
   setValue("settings-workspace-name", doc.name);
   byId("settings-split-view").checked = doc.layout.split_view;
   setValue("settings-split-width", currentSplitPercent(doc.layout));
@@ -390,9 +431,12 @@ on("settings-toggle-presets", "click", () => {
 });
 
 function syncSettingsLaunchControls() {
-  const unavailable = !browserSettings.baseline || Boolean(byId("settings").dataset.busy);
+  const busy = Boolean(byId("settings").dataset.busy);
+  const conflict = Boolean(browserSettings.conflict);
+  const unavailable = !browserSettings.baseline || busy;
+  if (!busy || conflict) byId("settings-save").disabled = !browserSettings.baseline || conflict;
   byId("settings-preset-create").disabled = unavailable;
-  byId("settings-save-launch").disabled = unavailable || !browserSettings.assignmentId;
+  byId("settings-save-launch").disabled = unavailable || conflict || !browserSettings.assignmentId;
 }
 
 function addSettingsAssignment(assignment = {}) {
@@ -612,11 +656,16 @@ function buildSettingsDraft() {
   return { document, launch };
 }
 
+function offerCurrentSettings(state) {
+  browserSettings.conflict = state;
+  byId("load-settings-current").hidden = false;
+  syncSettingsLaunchControls();
+}
+
 function adoptSettingsReply(result, owner, conflictMessage) {
   if (result.WorkbenchConflict) {
-    browserSettings.conflict = result.WorkbenchConflict;
+    offerCurrentSettings(result.WorkbenchConflict);
     recordSettings(owner, result.WorkbenchConflict);
-    byId("load-settings-current").hidden = false;
     settingsStatus(conflictMessage);
     return null;
   }
@@ -636,12 +685,17 @@ function currentSettingsWorkspace() {
 on("shared-settings-form", "submit", (event) => {
   event.preventDefault();
   const origin = document.activeElement;
+  const form = event.currentTarget;
+  const view = browserSettings.view;
   const launchSection = browserSettings.section === "launch";
   const inSection = captureSettingsSection();
+  const fieldValues = () => stringifyWorkbenchJson([...form.querySelectorAll("input, select, textarea")]
+    .map((field) => [field.id, field.type === "checkbox" ? field.checked : field.value]));
   let recoverLaunchFocus = true;
   void inDialog("settings", "settings-status", event.submitter, async () => {
     syncSettingsLaunchControls();
     const target = currentSettingsWorkspace();
+    const submitted = fieldValues();
     const { document: draft, launch } = buildSettingsDraft();
     const baseline = browserSettings.baseline;
     const assignments = draft.assignments;
@@ -658,6 +712,7 @@ on("shared-settings-form", "submit", (event) => {
     });
     if (stringifyWorkbenchJson(draft) !== stringifyWorkbenchJson(baseline.document) || (!setupChanged && !starting.length)) {
       const result = await execute("settings.update", { workspace_id: target, revision: baseline.revision, document: draft, scope: null });
+      if (!isCurrentSettingsView(view)) return;
       const state = adoptSettingsReply(result, target, "Workspace settings changed since you opened Settings. Your draft is available for review.");
       if (!state) return;
       if (state.revision > 0) browserSettings.reviewedSetup = structuredClone(state.document.assignments);
@@ -665,33 +720,43 @@ on("shared-settings-form", "submit", (event) => {
     clearSettingsLaunch();
     if (setupChanged || starting.length) {
       let focusSelection = false;
+      let newerEdits = false;
       const result = await execute("setup.save_and_launch", {
         workspace_id: target, expected: { assignments: browserSettings.reviewedSetup },
         assignments, launch: starting, ...terminalSize(),
       });
       await refreshWorkspace(true);
+      if (!isCurrentSettingsView(view)) return;
       if (result.committed) {
         const saved = await loadSettingsState(target);
-        focusSelection = launchSection && canFocusPreset(inSection, origin);
-        recoverLaunchFocus = focusSelection;
-        const keepPresetFocus = launchSection && inSection() &&
-          document.activeElement?.matches('#settings-assignment-picker button[aria-current="true"]');
-        replaceSettingsDraft(saved);
-        if (keepPresetFocus) focusCurrentPreset();
+        if (!isCurrentSettingsView(view)) return;
+        newerEdits = fieldValues() !== submitted;
+        if (newerEdits) {
+          recordSettings(target, saved);
+          adoptSettingsBaseline(saved);
+          recoverLaunchFocus = false;
+        } else {
+          focusSelection = launchSection && canFocusPreset(inSection, origin);
+          recoverLaunchFocus = focusSelection;
+          const keepPresetFocus = launchSection && inSection() &&
+            document.activeElement?.matches('#settings-assignment-picker button[aria-current="true"]');
+          replaceSettingsDraft(saved);
+          if (keepPresetFocus) focusCurrentPreset();
+        }
         if (!starting.length) {
-          showSettingsSaved(focusSelection);
+          showSettingsSaved(focusSelection, newerEdits);
           return;
         }
       }
-      await showSettingsLaunchResult(target, result, focusSelection);
+      await showSettingsLaunchResult(target, result, focusSelection, newerEdits);
     } else {
       await refreshWorkspace(true);
       showSettingsSaved(launchSection && canFocusPreset(inSection, origin));
     }
   }).finally(() => {
     syncSettingsLaunchControls();
-    if (launchSection && recoverLaunchFocus) {
-      restorePresetActionFocus(inSection, origin);
+    if (browserSettings.conflict || (launchSection && recoverLaunchFocus)) {
+      restoreSettingsActionFocus(inSection, origin);
     } else if (!launchSection && origin === event.submitter && inSection() && document.activeElement === document.body) {
       origin.focus({ preventScroll: true });
     }
@@ -708,7 +773,7 @@ function canFocusPreset(inSection, origin) {
   return inSection() && (document.activeElement === document.body || document.activeElement === origin);
 }
 
-function restorePresetActionFocus(inSection, origin) {
+function restoreSettingsActionFocus(inSection, origin) {
   if (byId("settings").dataset.busy || !canFocusPreset(inSection, origin)) return;
   for (const id of ["load-settings-current", "settings-retry-launch"]) {
     const recovery = byId(id);
@@ -725,23 +790,26 @@ function focusCurrentPreset() {
   (current ?? byId("settings-sections").querySelector('[data-settings-section="launch"]')).focus();
 }
 
-function showSettingsSaved(focusSelection) {
-  settingsStatus("Shared settings saved.");
+function settingsSavedStatus(text, newerEdits) {
+  settingsStatus(newerEdits ? text + " Your newer edits are still in this draft." : text);
+}
+
+function showSettingsSaved(focusSelection, newerEdits = false) {
+  settingsSavedStatus("Shared settings saved.", newerEdits);
   if (focusSelection) focusCurrentPreset();
 }
 
-async function showSettingsLaunchResult(target, result, focusSelection) {
+async function showSettingsLaunchResult(target, result, focusSelection, newerEdits = false) {
   if (!result.committed) {
     clearSettingsLaunch();
-    browserSettings.conflict = await loadSettingsState(target);
-    byId("load-settings-current").hidden = false;
+    offerCurrentSettings(await loadSettingsState(target));
     settingsStatus("Launch assignments changed. Load the current settings and review which to start.");
     return;
   }
   const failed = result.outcomes.filter(({ pane }) => !pane);
   if (!failed.length) {
     clearSettingsLaunch();
-    settingsStatus("Shared settings saved and selected terminals started.");
+    settingsSavedStatus("Shared settings saved and selected terminals started.", newerEdits);
     if (focusSelection) focusCurrentPreset();
     return;
   }
@@ -752,7 +820,7 @@ async function showSettingsLaunchResult(target, result, focusSelection) {
       : errorLabels[code] ?? "Launch failed"))));
   byId("settings-launch-outcomes").hidden = false;
   byId("settings-retry-launch").hidden = false;
-  settingsStatus("Shared settings saved. Some terminals failed to start.");
+  settingsSavedStatus("Shared settings saved. Some terminals failed to start.", newerEdits);
 }
 on("settings-retry-launch", "click", (event) => {
   const inSection = captureSettingsSection();
@@ -766,7 +834,7 @@ on("settings-retry-launch", "click", (event) => {
     });
     await refreshWorkspace(true);
     await showSettingsLaunchResult(target, result, canFocusPreset(inSection, trigger));
-  }).finally(() => restorePresetActionFocus(inSection, trigger));
+  }).finally(() => restoreSettingsActionFocus(inSection, trigger));
 });
 
 const widgetLevels = { info: "Status", ok: "OK", warn: "Warning", error: "Error" };
@@ -980,12 +1048,14 @@ async function refreshSettingsWidgetResult(widgetId) {
 
 function widgetOperation(action, fields, trigger, message) {
   const restoreFocus = document.activeElement === trigger;
+  const canSelectCopy = action === "widget.duplicate" ? captureWidgetSettingsNavigation(fields.widget_id) : null;
   void inDialog("settings", "settings-status", trigger, async () => {
     const workspace = currentSettingsWorkspace();
     const result = await execute(action, { workspace_id: workspace, revision: browserSettings.baseline.revision, ...fields });
+    const selectCopy = canSelectCopy?.();
     const committed = adoptSettingsReply(result, workspace, "Workspace settings changed. Load the current widgets before trying again.");
     if (!committed) return;
-    if (action === "widget.duplicate") browserSettings.widgetSelection = fields.new_id;
+    if (selectCopy) browserSettings.widgetSelection = fields.new_id;
     renderWidgetSettings();
     if (restoreFocus && !trigger.isConnected && document.activeElement === document.body &&
         byId("settings").open && browserSettings.section === "widgets") {
@@ -1011,8 +1081,7 @@ on("load-widget-results", "click", (event) => {
       recordSettings(target, state);
       const reviewed = cachedSettingsState(target);
       if (reviewed.revision !== browserSettings.baseline.revision) {
-        browserSettings.conflict = reviewed;
-        byId("load-settings-current").hidden = false;
+        offerCurrentSettings(reviewed);
         settingsStatus("Workspace settings changed. Load current settings to review the new widgets.");
         return;
       }
@@ -1060,7 +1129,7 @@ function showWidgetEditorPage(page) {
     try { commitWidgetDefinitionEdits(); }
     catch (error) {
       byId("widget-editor-status").textContent = error.message;
-      focusInvalidWidgetJson(error);
+      focusInvalidWidgetField(error);
       return;
     }
   }
@@ -1366,11 +1435,13 @@ function editWidgetSource(previous) {
 }
 function editWidgetFields(input, previous) {
   const retained = [...previous];
-  return input.split(",").filter((entry) => entry.trim()).map((entry) => {
+  return input.value.split(",").filter((entry) => entry.trim()).map((entry) => {
     const separator = entry.indexOf(":");
     const source = separator < 0 ? "" : entry.slice(0, separator).trim();
     const field = entry.slice(separator + 1).trim();
-    if (!source || !field || field.startsWith('"')) throw new Error("Use comma-separated source:field selectors, or edit the fields in Advanced.");
+    if (!source || !field || field.startsWith('"')) {
+      throw new WidgetFieldError(input, "Use comma-separated source:field selectors.");
+    }
     const match = retained.findIndex((entry) => entry.source === source && entry.field === field);
     return match < 0 ? { source, field } : retained.splice(match, 1)[0];
   });
@@ -1388,7 +1459,7 @@ function widgetDefinitionFieldUpdates() {
   }
   for (const [name, id] of widgetFieldEditors) {
     if (widgetDefinitionEdits.has(name)) {
-      setJson(name, editWidgetFields(valueOf(id), readJsonArray("widget-" + name, name)));
+      setJson(name, editWidgetFields(byId(id), readJsonArray("widget-" + name, name)));
     }
   }
   if (widgetDefinitionEdits.has("click") || widgetDefinitionEdits.has("url")) {
@@ -1643,7 +1714,7 @@ function readProgressMaximum(value) {
   return maximum <= Number.MAX_SAFE_INTEGER ? Number(maximum) : maximum;
 }
 
-class WidgetJsonFieldError extends Error {
+class WidgetFieldError extends Error {
   constructor(field, message) {
     super(message);
     this.field = field;
@@ -1665,7 +1736,7 @@ function readJsonArray(id, label) {
     if (Array.isArray(value) &&
       value.every(argumentList ? (entry) => typeof entry === "string" : isWidgetJsonObject)) return value;
   } catch { /* Preserve the input for correction. */ }
-  throw new WidgetJsonFieldError(field, label + " must be a JSON array of " + (argumentList ? "strings." : "objects."));
+  throw new WidgetFieldError(field, label + " must be a JSON array of " + (argumentList ? "strings." : "objects."));
 }
 function clearWidgetFieldError(field) {
   field.removeAttribute("aria-invalid");
@@ -1687,8 +1758,8 @@ function showWidgetFieldError(field, message) {
   (field.closest(".widget-json-field") ?? field).scrollIntoView({ block: "nearest", inline: "nearest" });
   field.focus({ preventScroll: true });
 }
-function focusInvalidWidgetJson(error) {
-  if (error instanceof WidgetJsonFieldError && byId("widget-editor").open) {
+function focusInvalidWidgetField(error) {
+  if (error instanceof WidgetFieldError && byId("widget-editor").open) {
     showWidgetFieldError(error.field, error.message);
   }
 }
@@ -1726,7 +1797,7 @@ function editorDefinition() {
       },
     };
   } catch (error) {
-    focusInvalidWidgetJson(error);
+    focusInvalidWidgetField(error);
     throw error;
   }
 }
@@ -1902,7 +1973,11 @@ on("preview-widget-editor", "click", (event) => {
 function returnToSettings() {
   setWidgetDraftDiscard(false);
   swapDialog("widget-editor", "settings");
-  if (browserSettings.section === "widgets") renderWidgetSettings();
+  if (browserSettings.section === "widgets") {
+    renderWidgetSettings();
+    const selected = byId("widget-settings-picker").querySelector('[aria-current="true"]');
+    (selected ?? byId("new-widget")).focus();
+  }
   if (browserSettings.section === "templates") {
     renderLibrary();
     byId("template-settings-picker").querySelector('[aria-current="true"]')?.focus({ preventScroll: true });
@@ -2077,9 +2152,6 @@ on("widget-form", "submit", (event) => {
     const fromTemplateLibrary = previous.kind === "template" && browserSettings.section === "templates";
     if (fromTemplateLibrary) browserSettings.templateSelection = item.id;
     returnToSettings();
-    if (previous.kind === "widget" && browserSettings.section === "widgets") {
-      byId("widget-settings-picker").querySelector('[aria-current="true"]')?.focus({ preventScroll: true });
-    }
     settingsStatus(message);
   }, editorState?.kind === "template" ? "Saving template…" : "Saving widget…");
 });
@@ -2266,17 +2338,27 @@ function renderLibrary() {
 on("new-template", "click", () => {
   void inDialog("settings", "settings-status", null, () => openWidgetEditor("template"));
 });
+on("template-file", "change", () => { byId("template-import-status").textContent = ""; });
 on("template-import-form", "submit", (event) => {
   event.preventDefault();
-  const isCurrent = captureSettingsSection();
-  void inDialog("settings", "settings-status", event.submitter, async () => {
+  const input = byId("template-file");
+  const selected = input.files?.[0];
+  const currentSection = captureSettingsSection();
+  const isCurrent = () => currentSection() && input.files?.[0] === selected;
+  const notice = byId("template-import-status");
+  void inDialog("settings", notice.id, event.submitter, async () => {
     try {
-      const text = await readTomlFile(byId("template-file"), "Choose a template file first.");
+      const text = await readTomlFile(input, "Choose a template file first.");
       if (!isCurrent()) return;
       const template = await actionRpc("widget.template.decode", { text }, "WidgetTemplate");
       await openWidgetEditor("template", template, template.definition, isCurrent);
     } catch (error) {
       if (isCurrent()) throw error;
+    }
+  }).then(() => {
+    const focused = document.activeElement;
+    if (isCurrent() && notice.textContent && (focused === document.body || notice.closest("form").contains(focused))) {
+      notice.scrollIntoView({ block: "nearest" });
     }
   });
 });
@@ -2406,6 +2488,6 @@ function renderPaneWidgetSummary() {
 export {
   cachedSettingsState, captureSettingsPanel, captureSettingsSectionVisit, currentDefinition,
   currentSettingsView, isCurrentSettingsView, readBrowserPreference, readTomlFile, recordSettings,
-  recordSettingsConflict, replaceSettingsDraft, showSettings, showSettingsSection, startSettings,
+  recordSettingsConflict, replaceSettingsDraft, revealSettingsFocus, showSettings, showSettingsSection, startSettings,
   syncBrowserPreferences, syncWidgetActionProgress, writeBrowserPreference,
 };

@@ -2,7 +2,9 @@ use super::{Control, SettingsDialog};
 use crate::layout::footer::widget_progress_reading;
 use crate::settings::OutputRow;
 use Control::*;
-use daedalus_proto::workbench::{WidgetDefinition, WidgetElement, WidgetResult};
+use daedalus_proto::workbench::{
+    WidgetAction, WidgetDefinition, WidgetElement, WidgetResult, WorkbenchState,
+};
 use daedalus_proto::{ClientMessage, StatusLevel, WorkspaceId};
 use std::borrow::Cow;
 
@@ -100,6 +102,77 @@ impl SettingsDialog {
             .as_ref()?
             .document
             .widget_definition(self.custom.selected()?)
+    }
+
+    pub(super) fn widget_action_focus_in(&self, snapshot: &WorkbenchState) -> Option<Control> {
+        let CustomViewAction(index) = self.focus else {
+            return None;
+        };
+        let selected = self.custom.selected()?;
+        let action = self.selected_widget_definition()?.actions.get(index)?;
+        let definition = snapshot
+            .document
+            .widgets
+            .iter()
+            .find(|widget| widget.id == selected.id)
+            .and_then(|widget| snapshot.document.widget_definition(widget));
+        Some(definition.map_or(CustomNew, |definition| {
+            definition
+                .actions
+                .iter()
+                .position(|candidate| candidate == action)
+                .map_or(CustomRefresh, CustomViewAction)
+        }))
+    }
+
+    pub fn widget_runner_request(
+        &self,
+        request: &ClientMessage,
+        (cols, rows): (u16, u16),
+    ) -> Option<ClientMessage> {
+        let ClientMessage::InvokeWidgetAction {
+            workspace_id,
+            widget,
+            action,
+        } = request
+        else {
+            return None;
+        };
+        let state = self.custom.state.as_ref()?;
+        let selected = self
+            .custom
+            .selected()
+            .filter(|selected| selected.id == *widget)?;
+        let definition = state.document.widget_definition(selected)?;
+        let named = definition
+            .actions
+            .iter()
+            .find(|named| named.id == *action)?;
+        if !matches!(
+            named.action,
+            WidgetAction::Command {
+                run_in_runner: true,
+                ..
+            }
+        ) {
+            return None;
+        }
+        let displayed = definition
+            .display
+            .elements
+            .iter()
+            .any(|element| element.action_id() == Some(action.as_str()));
+        if !displayed && definition.display.primary_action.as_ref() != Some(action) {
+            return None;
+        }
+        Some(ClientMessage::ActivateWidget {
+            workspace_id: *workspace_id,
+            widget: widget.clone(),
+            revision: state.revision,
+            action: displayed.then(|| action.clone()),
+            cols,
+            rows,
+        })
     }
 
     fn detail_actions(&self) -> Vec<usize> {

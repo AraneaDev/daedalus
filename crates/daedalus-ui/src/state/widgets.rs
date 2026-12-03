@@ -1,6 +1,9 @@
 use super::{AppState, OutputOpener};
 use crate::assignments::CargoPreset;
-use crate::layout::{HitTarget, Rect, WorkspaceLayout, footer::WidgetFooterCellKind};
+use crate::layout::{
+    HitTarget, Rect, WorkspaceLayout,
+    footer::{WidgetFooterCellKind, widget_footer_action},
+};
 use daedalus_proto::{PaneRole, PaneStatus, WidgetConfig, WorkspaceId, workbench::NamedAction};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -9,17 +12,6 @@ pub struct WidgetActionOrigin {
     widget: String,
     element: Option<usize>,
     action: NamedAction,
-}
-
-fn footer_action(
-    definition: &daedalus_proto::workbench::WidgetDefinition,
-    element: Option<usize>,
-) -> Option<&NamedAction> {
-    match element {
-        Some(index) => definition.element_action(index),
-        None if definition.display.elements.is_empty() => definition.primary_action(),
-        None => None,
-    }
 }
 
 impl AppState {
@@ -34,7 +26,7 @@ impl AppState {
                         .get(widget)
                         .filter(|widget| widget.pinned)
                         .and_then(|widget| state.document.widget_definition(widget))
-                        .and_then(|definition| footer_action(definition, element))
+                        .and_then(|definition| widget_footer_action(definition, element))
                         .is_some()
             })
     }
@@ -53,7 +45,8 @@ impl AppState {
             .widgets
             .get(widget)
             .filter(|instance| instance.pinned)?;
-        let action = footer_action(state.document.widget_definition(instance)?, element)?;
+        let (action, _) =
+            widget_footer_action(state.document.widget_definition(instance)?, element)?;
         Some(WidgetActionOrigin {
             workspace: *workspace,
             widget: instance.id.clone(),
@@ -82,7 +75,7 @@ impl AppState {
             .iter()
             .enumerate()
             .find(|(_, instance)| instance.id == origin.widget && instance.pinned)?;
-        if footer_action(state.document.widget_definition(instance)?, origin.element)?
+        if widget_footer_action(state.document.widget_definition(instance)?, origin.element)?.0
             != &origin.action
         {
             return None;
@@ -158,7 +151,7 @@ impl AppState {
                 let runs_primary_action = state
                     .document
                     .widget_definition(instance)
-                    .is_some_and(|definition| footer_action(definition, None).is_some());
+                    .is_some_and(|definition| widget_footer_action(definition, None).is_some());
                 return (!runs_primary_action)
                     .then_some((HitTarget::CustomWidget(Some(index)), *rect));
             }

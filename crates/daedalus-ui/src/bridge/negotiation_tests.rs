@@ -635,6 +635,7 @@ async fn saved_non_runner_launch_negotiates_reviewed_assignment_or_legacy_spawn(
                 AssignmentLaunch::ReviewedAssignment,
                 (80, 24),
                 0,
+                None,
             ),
         )
         .await
@@ -693,6 +694,7 @@ async fn saved_runner_launch_negotiates_identity_without_changing_ad_hoc_launch(
                 launch,
                 (80, 24),
                 0,
+                None,
             ),
         )
         .await
@@ -737,6 +739,7 @@ async fn saved_shell_preset_uses_default_shell_while_literal_command_keeps_argv(
                 AssignmentLaunch::Direct,
                 (80, 24),
                 0,
+                None,
             )
             .await
             .is_err()

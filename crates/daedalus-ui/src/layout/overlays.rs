@@ -7,7 +7,7 @@ pub use worktree::{
     WorktreeListLayout, worktree_branch_intents, worktree_button_rects, worktree_input_rect,
     worktree_modal_rect,
 };
-pub(crate) use worktree::{worktree_content_scale, worktree_header};
+pub(crate) use worktree::{worktree_content_scale, worktree_header, worktree_submission_status};
 
 pub use super::picker::{
     ChoicePickerLayout, action_palette_layout, choice_picker_layout, picker_item_rect,
