@@ -673,14 +673,14 @@ impl OverlayQuads<'_> {
     fn local_action(&mut self) {
         let (modal, [decline, approve]) =
             crate::layout::overlays::local_action_rects(self.screen.0, self.screen.1, self.s);
-        let header = close_modal_metrics(modal, self.s);
+        let metrics = close_modal_metrics(modal, self.s);
         push_modal_frame(
             self.quads,
             modal,
             self.screen,
             self.theme,
             self.border_w,
-            header.header_height * header.scale,
+            metrics.header(modal).height,
         );
         push_control(
             self.quads,
@@ -688,11 +688,11 @@ impl OverlayQuads<'_> {
             self.theme.bg_header,
             self.theme.border_unfocused,
             self.border_w,
-            4.0 * header.scale,
+            4.0 * metrics.scale,
         );
         self.quads.push(
             QuadInstance::new(approve, selection_background(self.theme)).rounded(
-                4.0 * header.scale,
+                4.0 * metrics.scale,
                 0.,
                 0.,
             ),
@@ -702,7 +702,7 @@ impl OverlayQuads<'_> {
         } else {
             decline
         };
-        push_focus_underline(self.quads, focused, header.scale, self.theme.text_muted);
+        push_focus_underline(self.quads, focused, metrics.scale, self.theme.text_muted);
     }
 
     fn close_workspace(&mut self) {
@@ -721,7 +721,7 @@ impl OverlayQuads<'_> {
             screen,
             theme,
             border_w,
-            metrics.header_height * metrics.scale,
+            metrics.header(modal).height,
         );
 
         // Dirty worktree warning banner
@@ -816,7 +816,7 @@ impl OverlayQuads<'_> {
             self.screen,
             self.theme,
             self.border_w,
-            metrics.header_height * metrics.scale,
+            metrics.header(modal).height,
         );
         let state = &self.state.terminal_close_modal;
         let confirm_enabled = state

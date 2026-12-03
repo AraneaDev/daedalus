@@ -12321,9 +12321,24 @@ test("terminal launch, actions, and close use compact picker and confirmation ch
     return [style.outlineStyle, style.boxShadow, style.borderTopColor];
   }), ["none", "rgb(73, 89, 93) 0px -2px 0px 0px inset", "rgb(129, 143, 152)"]);
 
-  await page.setViewportSize({ width: 320, height: 720 });
+  await page.setViewportSize({ width: 320, height: 640 });
   assert((await confirm.boundingBox()).width <= 296);
   assert((await cancel.boundingBox()).height >= 44);
+  const heading = confirm.getByRole("heading", { name: "Close terminal?" });
+  assert.deepEqual(await heading.evaluate((node) => {
+    const row = node.getBoundingClientRect();
+    const dialog = node.closest("dialog").getBoundingClientRect();
+    const style = getComputedStyle(node);
+    return [
+      row.left - dialog.left + parseFloat(style.paddingLeft),
+      row.height, style.alignItems, style.columnGap, getComputedStyle(node, "::before").height,
+    ];
+  }), [13, 38, "center", "7px", "14px"]);
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.screenshot({ path: join(capture, "browser-confirmation-header-compact.png") });
+  }
   await page.keyboard.press("Escape");
   assert(await tools.evaluate((node) => node === document.activeElement));
   assert(!calls.some(({ request }) => ["terminal.spawn", "terminal.close"].includes(request.action)));

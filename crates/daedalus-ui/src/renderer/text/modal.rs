@@ -492,10 +492,7 @@ impl TextRenderer {
         self.push_dialog_title(
             "Close workspace?",
             WorkbenchIcon::Close,
-            Rect {
-                height: metrics.header_height * s,
-                ..modal
-            },
+            metrics.header(modal),
             s,
             theme.text_primary,
             0.,
@@ -504,7 +501,7 @@ impl TextRenderer {
         let inset = if metrics.compact { 8. } else { 16. } * s;
         let line = if metrics.compact { 12. } else { 16. };
         let left = modal.x + inset;
-        let top = modal.y + (metrics.header_height + if metrics.compact { 0. } else { 8. }) * s;
+        let top = metrics.header(modal).bottom() + if metrics.compact { 0. } else { 8. } * s;
         let width = (modal.width - 2. * inset).max(0.);
         self.push_modal_line(ChromeLineSpec {
             text: &cm.workspace_name,
@@ -711,15 +708,12 @@ impl TextRenderer {
         self.push_dialog_title(
             "Close terminal?",
             WorkbenchIcon::Close,
-            Rect {
-                height: metrics.header_height * s,
-                ..modal
-            },
+            metrics.header(modal),
             s,
             theme.text_primary,
             0.,
         );
-        let content_top = modal.y + (metrics.header_height + 8.) * s;
+        let content_top = metrics.header(modal).bottom() + 8. * s;
         let content = Rect::new(
             modal.x + inset,
             content_top,
@@ -822,7 +816,7 @@ impl TextRenderer {
         let pad = if metrics.compact { 10.0 } else { 16.0 } * s;
         let title = prompt.title();
         let target = prompt.target();
-        let header_bottom = modal.y + metrics.header_height * s;
+        let header_bottom = metrics.header(modal).bottom();
         let body_top = header_bottom + 8.0 * s;
         let target_top = body_top + 25.0 * s;
         let inner_width = modal.width - 2.0 * pad;
@@ -836,10 +830,7 @@ impl TextRenderer {
         self.push_dialog_title(
             &title,
             WorkbenchIcon::Warning,
-            Rect {
-                height: metrics.header_height * s,
-                ..modal
-            },
+            metrics.header(modal),
             s,
             theme.text_primary,
             0.,

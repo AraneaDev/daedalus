@@ -19,6 +19,8 @@ const SEARCH_BAR_LOGICAL_HEIGHT: f32 = FIELD_HEIGHT + BUTTON_HEIGHT;
 
 const CLOSE_MODAL_LOGICAL_WIDTH: f32 = 440.0;
 const CLOSE_MODAL_LOGICAL_HEIGHT: f32 = 272.0;
+// Includes the dirty-worktree warning, three option rows, and the footer.
+const CLOSE_MODAL_COMPACT_MIN_HEIGHT: f32 = 187.0;
 const CLOSE_MODAL_PAD_LOGICAL: f32 = 16.0;
 const CLOSE_MODAL_ROW_LOGICAL_HEIGHT: f32 = 26.0;
 const CLOSE_MODAL_ROW_LOGICAL_GAP: f32 = 6.0;
@@ -101,21 +103,30 @@ pub fn close_workspace_modal_rect(window_w: f32, window_h: f32, scale_factor: f3
 pub(crate) struct CloseModalMetrics {
     pub(crate) scale: f32,
     pub(crate) compact: bool,
-    pub(crate) header_height: f32,
     row_height: f32,
     row_gap: f32,
     pad: f32,
+}
+
+impl CloseModalMetrics {
+    pub(crate) fn header(self, modal: Rect) -> Rect {
+        Rect {
+            height: MODAL_HEADER_HEIGHT * self.scale,
+            ..modal
+        }
+    }
 }
 
 pub(crate) fn close_modal_metrics(modal: Rect, scale_factor: f32) -> CloseModalMetrics {
     let requested = sanitize_scale(scale_factor);
     let compact = modal.height < CLOSE_MODAL_LOGICAL_HEIGHT * requested - 0.01
         || modal.width < 310.0 * requested;
-    let scale = requested.min(modal.height / 174.0).min(modal.width / 235.0);
+    let scale = requested
+        .min(modal.height / CLOSE_MODAL_COMPACT_MIN_HEIGHT)
+        .min(modal.width / 235.0);
     CloseModalMetrics {
         compact,
         scale,
-        header_height: if compact { 25.0 } else { MODAL_HEADER_HEIGHT },
         row_height: if compact {
             22.0
         } else {
@@ -140,7 +151,7 @@ pub(crate) fn close_modal_dirty_banner_rect(modal: Rect, scale_factor: f32) -> R
     let pad = metrics.pad * s;
     Rect::new(
         modal.x + pad,
-        modal.y + (if metrics.compact { 50.0 } else { 82.0 }) * s,
+        metrics.header(modal).bottom() + (if metrics.compact { 25.0 } else { 44.0 }) * s,
         (modal.width - 2.0 * pad).max(0.0),
         (if metrics.compact { 20.0 } else { 24.0 }) * s,
     )
@@ -153,7 +164,7 @@ fn close_modal_checkbox_start_y(
 ) -> f32 {
     let s = metrics.scale;
     if metrics.compact {
-        return modal.y + if close_state.is_dirty { 71.0 } else { 50.0 } * s;
+        return metrics.header(modal).bottom() + if close_state.is_dirty { 46.0 } else { 25.0 } * s;
     }
     if close_state.is_dirty {
         modal.y + 110.0 * s
@@ -274,4 +285,36 @@ pub fn confirmation_rects(width: f32, height: f32, scale: f32) -> (Rect, [Rect; 
             close_modal_confirm_rect(modal, scale),
         ],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_confirmation_keeps_the_standard_header_and_fits_all_workspace_actions() {
+        let mut state = CloseWorkspaceModalState::default();
+        state.is_dirty = true;
+        state.is_worktree = true;
+        state.remove_worktree = true;
+
+        for height in [640., 190.] {
+            let (modal, [cancel, _]) = confirmation_rects(320., height, 1.);
+            let metrics = close_modal_metrics(modal, 1.);
+            assert!(metrics.compact);
+            assert_eq!(
+                metrics.header(modal).height,
+                MODAL_HEADER_HEIGHT * metrics.scale
+            );
+            let warning = close_modal_dirty_banner_rect(modal, 1.);
+            assert!(warning.y >= modal.y + (MODAL_HEADER_HEIGHT + 24.) * metrics.scale);
+            let compose = close_modal_compose_rect(modal, &state, 1.);
+            let worktree = close_modal_worktree_rect(modal, &state, 1.).unwrap();
+            let force = close_modal_force_rect(modal, &state, 1.).unwrap();
+            assert!(warning.bottom() <= compose.y);
+            assert!(compose.bottom() <= worktree.y);
+            assert!(worktree.bottom() <= force.y);
+            assert!(force.bottom() <= cancel.y);
+        }
+    }
 }
