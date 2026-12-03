@@ -234,9 +234,9 @@ class Workbench:
         )
         self.click(*center)
 
-    def activate_button(self, label):
+    def activate_button(self, label, *, description=None):
         def activated():
-            for node in self.a11y.find_all(self.tree, label):
+            for node in self.a11y.find_all(self.tree, label, description=description):
                 if self.a11y.center(node, button=True):
                     reply = self.a11y.call(
                         node, "org.a11y.atspi.Action.DoAction", "int32:0"
@@ -637,8 +637,9 @@ def exercise(binaries, scratch, screen):
         ) as client:
             ui = Workbench(screen, client)
             ui.wait_control(project_name_field)
-            ui.click_control("orbit, ", prefix=True)
             try:
+                ui.activate_button(f"orbit, {project}", description="Open saved setup")
+                ui.wait_control("Workspace orbit")
                 until("agent relaunched", lambda: (project / "agent-started").exists())
             except AssertionError as error:
                 try:
@@ -653,7 +654,7 @@ def exercise(binaries, scratch, screen):
                     error.add_note(f"Workbench status and controls: {labels}")
                     listing = cli("workspace", "list", "--json")
                     error.add_note(f"Workspaces: {listing.stdout or listing.stderr}")
-                    recents = cli("workspace", "recent", "--json")
+                    recents = cli("workspace", "recent")
                     error.add_note(
                         f"Recent projects: {recents.stdout or recents.stderr}"
                     )
@@ -664,7 +665,6 @@ def exercise(binaries, scratch, screen):
                 raise
             assert not (project / "server-started").exists()
             ui.wait_absent(project_name_field)
-            ui.wait_control("Workspace orbit")
             assert cli("workspace", "list").stdout.count("panes=") == 1
             ui.click_control("Launch and workspace actions")
             ui.wait_control("Launch or stop sessions")
