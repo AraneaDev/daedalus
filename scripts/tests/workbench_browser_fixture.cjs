@@ -4,6 +4,7 @@ const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { test } = require("node:test");
 const { chromium } = require(process.env.DAEDALUS_PLAYWRIGHT_MODULE || "playwright");
+const { screenshotPath } = require("./docs-screenshot.cjs");
 const fixture = require("./fixtures/workbench-actions-v2.json");
 const { agentBoardReply, emptyAgentBoard } = require("./fixtures/agent-board.cjs");
 
@@ -1771,16 +1772,17 @@ test("workspace review reports progress and restores the keyboard trigger after 
 
 test("setup review keeps actions visible above a long touch draft", async (t) => {
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
-  const { page } = await start(t, userWorkspace, capture ? (page) => page.emulateMedia({ colorScheme: "dark" }) : undefined);
+  const screenshot = screenshotPath("browser-new-workspace.png");
+  const { page } = await start(t, userWorkspace, (capture || screenshot) ? (page) => page.emulateMedia({ colorScheme: "dark" }) : undefined);
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
   await page.setViewportSize({ width: 320, height: 420 });
   assert(await page.evaluate(() => matchMedia("(pointer: coarse)").matches));
   const create = page.getByRole("dialog", { name: "New workspace" });
   await page.getByRole("button", { name: "New workspace", exact: true }).click();
-  if (capture) {
+  if (screenshot) {
     await create.waitFor();
-    await page.screenshot({ path: join(capture, "browser-new-workspace.png") });
+    await page.screenshot({ path: screenshot });
   }
   await create.getByLabel("Directory on daemon host").fill("/fixture/long-review");
   await create.getByLabel("Name (optional)", { exact: true }).fill("Long review");
@@ -2393,12 +2395,14 @@ test("Templates lists the same built-in choices shown in desktop Settings", asyn
   await editor.getByRole("button", { name: "Back to Settings", exact: true }).click();
   assert(await cargo.evaluate((choice) => choice === document.activeElement));
   await choices.getByRole("button", { name: "Git Worktree", exact: true }).click();
-  if (capture) {
-    await settings.screenshot({ path: join(capture, "browser-widget-templates.png") });
+  const screenshot = screenshotPath("browser-widget-templates.png");
+  if (screenshot) await settings.screenshot({ path: screenshot });
+  const editorImage = screenshotPath("browser-template-editor.png");
+  if (editorImage) {
     await library.getByRole("button", { name: "New template", exact: true }).click();
     const draft = page.getByRole("dialog", { name: "New template", exact: true });
     await draft.getByLabel("Widget name").waitFor();
-    await draft.screenshot({ path: join(capture, "browser-template-editor.png") });
+    await draft.screenshot({ path: editorImage });
   }
 });
 
@@ -3245,11 +3249,11 @@ test("wide touch devices keep Find and command palette controls comfortable to t
     assert.equal((await control.boundingBox()).height, 29);
     assert(await control.evaluate((node) => getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/")));
   }
-  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
-  if (capture) {
+  const screenshot = screenshotPath("browser-command-palette.png");
+  if (screenshot) {
     await page.emulateMedia({ colorScheme: "dark" });
     await page.setViewportSize({ width: 900, height: 720 });
-    await page.screenshot({ path: join(capture, "browser-command-palette.png") });
+    await page.screenshot({ path: screenshot });
   }
   await page.keyboard.press("Escape");
   const cdp = await page.context().newCDPSession(page);
@@ -3404,7 +3408,8 @@ test("terminal search moves between history and live rows without sending input"
   await page.getByTestId("terminal-output").getByText("Delta arrived", { exact: false }).waitFor();
   const position = page.locator("#search-position");
   await position.getByText("(2/2)", { exact: true }).waitFor();
-  if (capture) await page.screenshot({ path: join(capture, "browser-terminal-find.png") });
+  const screenshot = screenshotPath("browser-terminal-find.png");
+  if (screenshot) await page.screenshot({ path: screenshot });
   assert(await position.evaluate((node) =>
     node.scrollWidth <= node.clientWidth && node.getAttribute("aria-hidden") === "true"));
   assert.match(await page.getByRole("status").filter({ hasText: "2 of 2" }).textContent(), /row \d+.*2 of 2/);
@@ -4521,8 +4526,8 @@ for (const viewport of [{ width: 320, height: 262 }, { width: 340, height: 380 }
     await page.getByRole("button", { name: "New Git worktree" }).click();
     const dialog = page.getByRole("dialog", { name: "New Git Worktree" });
     await dialog.getByRole("button", { name: /^feature-0/ }).waitFor();
-    const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
-    if (capture) await page.screenshot({ path: join(capture, `browser-worktree-fit-${viewport.width}.png`) });
+    const screenshot = screenshotPath(`browser-worktree-fit-${viewport.width}.png`);
+    if (screenshot) await page.screenshot({ path: screenshot });
     const geometry = await dialog.evaluate((node) => {
       const frame = node.getBoundingClientRect();
       const visible = (selector) => {
@@ -4756,6 +4761,8 @@ test("short Close workspace keeps its actions visible while dirty cleanup contro
   await force.waitFor();
   await assertDialogActionsVisible(dialog, 2);
   assert.deepEqual(await close.boundingBox(), position);
+  const screenshot = screenshotPath("browser-close-workspace-short.png");
+  if (screenshot) await dialog.screenshot({ path: screenshot });
   await close.tap();
   await dialog.getByRole("status").getByText("Confirm removal of the worktree with local changes before closing.").waitFor();
   assert(!calls.some(({ request }) => request.action === "workspace.close"));
@@ -4763,8 +4770,6 @@ test("short Close workspace keeps its actions visible while dirty cleanup contro
   await force.locator("..").tap();
   assert(await force.isChecked());
   await assertDialogActionsVisible(dialog, 2);
-  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
-  if (capture) await page.screenshot({ path: join(capture, "browser-close-workspace-short.png") });
   await dialog.getByRole("button", { name: "Cancel", exact: true }).tap();
   await dialog.waitFor({ state: "hidden" });
   assert(!calls.some(({ request }) => request.action === "workspace.close"));
@@ -4991,8 +4996,8 @@ test("runner traces are forwarded to the chosen agent and diagnostics show authe
   assert.equal(closeBounds.width, 29);
   assert.equal(closeBounds.height, 29);
   assert.equal((await forward.boundingBox()).height, 29);
-  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
-  if (capture) await page.screenshot({ path: join(capture, "browser-runner-failure-controls.png") });
+  const screenshot = screenshotPath("browser-runner-failure-controls.png");
+  if (screenshot) await failure.screenshot({ path: screenshot });
   assert.equal(await failure.getByRole("heading", { name: "Runner failure", exact: true }).getAttribute("data-icon"), "warning");
   assert.equal(await dismiss.getAttribute("data-icon"), "close");
   assert.equal(await failure.getByRole("button", { name: "Forward failure" }).getAttribute("data-icon"), "forward");
@@ -5682,8 +5687,8 @@ test("pinned widgets keep one touch row and open overflow actions in Settings", 
     getComputedStyle(button, "::before").maskImage.includes("/workbench-icons/board.svg")));
   assert(await strip.evaluate((node) => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight));
   assert(!(await strip.getByRole("button", { name: "Review release notes", exact: true }).isVisible()));
-  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
-  if (capture) await strip.screenshot({ path: join(capture, "browser-phone-widget-footer.png") });
+  const screenshot = screenshotPath("browser-phone-widget-footer.png");
+  if (screenshot) await strip.screenshot({ path: screenshot });
 
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   await details.press("Enter");
@@ -7490,8 +7495,8 @@ test("sharing previews a browser file and requires a reviewed conflict resolutio
     name: "shared.toml", mimeType: "application/toml", buffer: Buffer.from("\ufeff" + contents),
   });
   await sharing.getByText("shared.toml", { exact: true }).waitFor();
-  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
-  if (capture) await sharing.screenshot({ path: join(capture, "browser-sharing-file.png") });
+  const screenshot = screenshotPath("browser-sharing-file.png");
+  if (screenshot) await sharing.screenshot({ path: screenshot });
   await sharing.getByRole("button", { name: "Preview import" }).click();
   await sharing.getByText("A choice is required for each conflict.").waitFor();
   const summary = sharing.getByRole("region", { name: "Proposed setup" });
@@ -12632,9 +12637,10 @@ test("Agent Board lists participants and removes them after rejection or cancell
   assert(await filter.evaluate((node) => node === document.activeElement));
   assert.equal(await leadTask.count(), 0);
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
-  if (capture) {
+  const screenshot = screenshotPath("browser-agent-board-task-filter.png");
+  if (screenshot) {
     await page.emulateMedia({ colorScheme: "dark" });
-    await board.screenshot({ path: join(capture, "browser-agent-board-task-filter.png") });
+    await board.screenshot({ path: screenshot });
     await page.emulateMedia({ colorScheme: null });
   }
   await page.setViewportSize({ width: 320, height: 800 });
@@ -13153,8 +13159,8 @@ test("Agent Board goal drafts show the selection while editing in place", async 
   await goal.press("Home");
   for (let i = 0; i < 6; i++) await goal.press("Shift+ArrowRight");
   assert.deepEqual(await goal.evaluate((node) => [node.selectionStart, node.selectionEnd]), [0, 6]);
-  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
-  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-draft-selection.png") });
+  const screenshot = screenshotPath("browser-agent-board-draft-selection.png");
+  if (screenshot) await draft.screenshot({ path: screenshot });
   await page.keyboard.insertText("Verify");
   assert.equal(await goal.inputValue(), "Verify the platform build");
 
@@ -13295,6 +13301,8 @@ test("Agent Board keeps Back visible while reading a long task brief", async (t)
   assert(Math.abs(refreshBounds.x - titleBounds.x - titleBounds.width - 8) < 1);
   assert(Math.abs(refreshBounds.y - titleBounds.y + (refreshBounds.height - titleBounds.height) / 2) < 1);
   await verifyBriefWrapping();
+  const reviewImage = screenshotPath("browser-agent-board-inspector-toolbar.png");
+  if (reviewImage) await details.screenshot({ path: reviewImage });
   await page.setViewportSize({ width: 376, height: 480 });
   assert(await details.getByRole("listitem").filter({ hasText: "tests/report.txt" }).isVisible());
   const back = details.getByRole("button", { name: "Back to Tasks", exact: true });
@@ -13333,7 +13341,6 @@ test("Agent Board keeps Back visible while reading a long task brief", async (t)
   assert(await details.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop < 1));
   assert(await refresh.evaluate((button) => button === document.activeElement));
   assert.equal((await back.boundingBox()).y, backTop);
-  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-inspector-toolbar.png") });
   await refresh.press("Home");
   assert.equal(await details.evaluate((node) => node.scrollTop), 0);
   const inlineBounds = await details.boundingBox();
@@ -13678,8 +13685,8 @@ test("Agent Board Activity uses the shared event labels", async (t) => {
     (item.querySelector("button") ?? item).textContent));
   assert.deepEqual(labels, cases.map(({ label }) => label).reverse());
   await list.getByText("Suite failed", { exact: true }).waitFor();
-  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
-  if (capture) await page.screenshot({ path: join(capture, "browser-board-activity-labels.png") });
+  const screenshot = screenshotPath("browser-board-activity-labels.png");
+  if (screenshot) await page.screenshot({ path: screenshot });
 
   await page.setViewportSize({ width: 320, height: 720 });
   const name = "a".repeat(64);
@@ -13961,10 +13968,11 @@ test("Agent Board Inbox shows retry feedback beside the cached thread", async (t
     return whiteSpace === "pre-wrap" &&
       body.clientHeight > 4 * parseFloat(lineHeight) && body.scrollWidth <= body.clientWidth;
   }));
-  if (capture) {
+  const screenshot = screenshotPath("browser-inbox-message-wrap.png");
+  if (screenshot) {
     await page.setViewportSize({ width: 376, height: 700 });
     await wrapped.scrollIntoViewIfNeeded();
-    await page.screenshot({ path: join(capture, "browser-inbox-message-wrap.png") });
+    await page.screenshot({ path: screenshot });
   }
 });
 
@@ -14414,8 +14422,8 @@ test("Agent Board Activity retains a blocked result after the original brief exp
   await outcome.press("Enter");
   assert(await board.locator("#board-timeline-list").isVisible());
   assert.equal(await outcome.getAttribute("aria-current"), "true");
-  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
-  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-result-details.png") });
+  const screenshot = screenshotPath("browser-agent-board-result-details.png");
+  if (screenshot) await details.screenshot({ path: screenshot });
   const followupAction = details.getByRole("button", { name: "Create follow-up", exact: true });
   await followupAction.press("Enter");
   const draft = board.getByRole("region", { name: "Propose task", exact: true });
@@ -14894,12 +14902,16 @@ test("terminal controls spawn and replace panes, load a snapshot and render work
   await terminal.getByText("Advanced launch options").click();
   await terminal.getByLabel("Shell path on daemon host").fill("/bin/sh");
   await terminal.getByLabel("Environment, NAME=value per line").fill("MODE=review");
+  const screenshot = screenshotPath("browser-custom-terminal.png");
+  if (screenshot) await terminal.screenshot({ path: screenshot });
   await terminal.getByRole("button", { name: "Start terminal" }).click();
   await page.getByText("Terminal started.").waitFor();
   await output.getByText("Started runner output", { exact: false }).waitFor();
   await page.getByRole("button", { name: "Agent", exact: true }).click();
   const tools = page.getByRole("button", { name: "Terminal actions" });
   await tools.click();
+  const actionsImage = screenshotPath("browser-terminal-actions.png");
+  if (actionsImage) await page.getByRole("dialog", { name: "Terminal actions" }).screenshot({ path: actionsImage });
   await page.getByRole("button", { name: "Replace agent", exact: true }).click();
   terminal = page.getByRole("dialog", { name: "Replace agent" });
   await terminal.getByLabel("Launch preset").selectOption("claude");
@@ -15102,15 +15114,15 @@ test("tall PNG previews stay inside the active Split pane at desktop and phone w
   assert(await fits());
   assert.equal(await page.locator("#pane-id").textContent(), secondPane);
   const image = preview.locator("#image-preview");
-  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  const screenshot = screenshotPath("browser-compact-split-image-preview.png");
   for (const height of [262, 420, 640]) {
     await page.setViewportSize({ width: 320, height });
     assert(await fits());
     assert((await image.boundingBox()).height >= 60,
       `the decoded image must have visible height in the stacked pane at 320×${height}`);
-    if (capture && height === 420) {
+    if (screenshot && height === 420) {
       await preview.scrollIntoViewIfNeeded();
-      await page.screenshot({ path: join(capture, "browser-compact-split-image-preview.png") });
+      await page.screenshot({ path: screenshot });
     }
   }
   assert.equal(await page.locator("dialog[open]").count(), 0);

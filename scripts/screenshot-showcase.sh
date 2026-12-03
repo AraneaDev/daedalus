@@ -5,6 +5,7 @@ set -euo pipefail
 bin=$1
 out=$2
 test_helpers=$(cd -- "$(dirname -- "$0")/tests" && pwd)
+docs_manifest="$test_helpers/../data/docs-screenshots.json"
 export PYTHONPATH="$test_helpers${PYTHONPATH:+:$PYTHONPATH}"
 width=2560
 height=1440
@@ -388,7 +389,12 @@ fi
 sleep 2
 
 capture() {
-    local screenshot="$scratch/$1.png"
+    local name="$1.png"
+    if [[ -n ${DAEDALUS_DOCS_CAPTURE_DIR:-} ]]; then
+        name=$(jq -r --arg name "$name" '.desktop[$name] // empty' "$docs_manifest")
+        [[ -n $name ]] || return 0
+    fi
+    local screenshot="$scratch/$name"
     local geometry=$2
     local expected=${geometry%%+*}
     sleep .6
@@ -671,7 +677,11 @@ xdotool key ctrl+shift+g
 xdotool windowsize "$window" "$width" "$height"
 xdotool key ctrl+shift+p
 xdotool key Up
-capture add-agent 570x328+995+556
+if [[ -n ${DAEDALUS_DOCS_CAPTURE_DIR:-} ]]; then
+    capture add-agent 700x500+930+470
+else
+    capture add-agent 570x328+995+556
+fi
 xdotool key Escape
 sleep .2
 xdotool key ctrl+shift+s

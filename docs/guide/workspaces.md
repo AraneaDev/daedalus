@@ -55,11 +55,18 @@ workspaces on this client. Use **Open workspace details by default** and
 
 ![Desktop Preferences for theme, default agent, font size and sidebar sections](../screenshots/workspace-preferences.png)
 
+Open **Diagnostics** in Workspace settings to inspect the daemon, the current session,
+and recent workspace activity.
+
+![Desktop Diagnostics with session origin, daemon version, and recent activity](../screenshots/desktop-diagnostics.png)
+
 ## Work with branches
 
 Use the **+ Worktree** button to open a branch in its own workspace. If you request Compose
 teardown when closing it and Docker fails, Daedalus stops the panes and keeps the workspace and
 checkout so you can retry.
+
+![Close Workspace dialog with Git worktree cleanup options and confirmation](../screenshots/browser-close-workspace.png)
 
 If another workspace uses the same checkout, close without removing the worktree.
 Daedalus keeps each generated Compose project name stable across restarts. When older
@@ -104,6 +111,8 @@ trace to an available Agent. You can also find **View failure** under **Launch �
 sessions**. On desktop, press **Ctrl+Shift+R** (**Cmd+Shift+R** on macOS) to cycle through
 failed Runner terminals in workspace order.
 
+![Browser Runner failure dialog with the exit status, output, and Forward failure action](../screenshots/browser-runner-failure.png)
+
 ## Terminal links and image previews
 
 Hover over an HTTP or HTTPS link to see its destination. Ctrl-click opens the destination in the
@@ -117,13 +126,13 @@ notification pings, or `reduced_motion = true` for a static activity indicator.
 Open a workspace image from a printed PNG path or a labeled OSC 8 file link in terminal
 output. In the web app, click the link or press Enter when it has focus. In the desktop app,
 Ctrl-click the link, or Cmd-click on macOS. A labeled file link can use a percent-encoded
-path for filenames containing spaces. You can also select a PNG path and press
-**Ctrl+Shift+I** on desktop (**Cmd+Shift+I** on macOS), or enter the path under
-**Terminal actions → Preview workspace PNG** in the browser.
+path for filenames containing spaces.
 
 The image opens in a tab named for the file. The terminal stays open, so you can switch
 back to it and reopen the same preview from the tab. Opening another image updates the
 preview tab. Click its **Close image preview** button or press Escape while it is active.
+
+![Browser Split view on a phone with the PNG preview open in a terminal tab](../screenshots/browser-image-preview.png)
 
 The daemon reads the file from the workspace and sends a thumbnail up to 192 pixels on its
 longest edge. The preview supports regular PNG files up to 12 MiB and 4096 × 4096 pixels on

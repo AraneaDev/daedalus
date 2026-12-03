@@ -26,11 +26,15 @@ select **Review environment**. Daedalus reads the repository configuration and s
 for the coding agent, development server, and tests. Review the commands and choose **Open
 workspace**. Only the agent starts by default. Use **Run tests** when you are ready.
 
+![New workspace on a phone with project fields, Recent projects, and Review setup](../screenshots/browser-new-workspace.png)
+
 The review shows which executables the daemon can find. **Install here** shows the installer
 command and runs it in a setup terminal on that host. When it exits, the review checks again
 without discarding your command edits. For supported tools you can also open the official
 installation guide and select **Check again**. A locked npm project without installed dependencies
 offers a separate `npm ci` action.
+
+![Desktop Setup Review with command checks and controls for opening the workspace](../screenshots/desktop-setup-review.png)
 
 You can skip setup and reopen it from **+ Workspace**. Scroll **Recent projects** below the folder
 and name fields, or use the arrow keys after focusing a project. On desktop, selecting a project
@@ -52,11 +56,17 @@ per line.
 **Advanced launch options** lets you set a shell override and environment variables for a new Agent.
 These commands are for the current launch. Use Workspace Settings to save a reusable preset.
 Agent presets saved for the workspace also appear in **Add agent**.
+
+![Desktop Add agent picker with built-in, custom, and saved choices](../screenshots/desktop-add-agent.png)
 On desktop, `Enter` in the picker adds an agent and `Shift+Enter` replaces the selected Agent
 pane. On either client, **Terminal actions** offers **Replace agent** for the selected Agent.
+
+![Browser Terminal actions for the selected Agent terminal](../screenshots/browser-terminal-actions.png)
 Choose **Add terminal** from the workspace launch menu to open a one-off Agent, Service, or
 Runner. Select **Default shell**, a built-in or saved preset, or **Custom command**. Shell and
 environment overrides under **Advanced launch options** apply only to that launch.
 Docker and Compose are needed only for container workflows.
+
+![Browser Add terminal form with the Runner role and a custom command selected](../screenshots/browser-add-terminal.png)
 
 See [workspaces and terminals](workspaces.md) for saved launch presets and Git worktrees.
