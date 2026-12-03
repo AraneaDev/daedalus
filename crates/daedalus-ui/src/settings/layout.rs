@@ -250,12 +250,6 @@ pub(crate) struct AppearanceSample {
     pub result: WidgetResult,
 }
 
-fn settings_header_height(modal: Rect, logical_height: f32, dpi: f32) -> f32 {
-    // Match the browser even when the form must scale down. In very short
-    // windows keep enough of the modal available for its fields and actions.
-    (logical_height * dpi).min(modal.height / 2.)
-}
-
 impl SettingsDialog {
     pub fn modal_rect(&self, w: f32, h: f32, dpi: f32) -> Rect {
         let width = (w - 24. * dpi).max(1.).min(MAX_WIDTH * dpi);
@@ -291,7 +285,7 @@ impl SettingsDialog {
         } else {
             HEADER
         };
-        let header_height = settings_header_height(modal, header, dpi);
+        let header_height = crate::layout::modal_header_height(modal, header, dpi);
         let rows = self.rows();
         let (navigation, content) = rows.split_first().expect("settings navigation");
         let navigation = navigation::SettingsNavigation::new(modal.width / dpi, navigation);
@@ -1100,7 +1094,7 @@ impl SettingsDialog {
 
     fn output_layout(&self, modal: Rect, dpi: f32) -> SettingsLayout {
         let footer_height = self.output_footer_height(modal.width, dpi);
-        let header_height = settings_header_height(modal, OUTPUT_HEADER, dpi);
+        let header_height = crate::layout::modal_header_height(modal, OUTPUT_HEADER, dpi);
         let min_height = 10. + 28. + OUTPUT_GUIDANCE + OUTPUT_ROW + footer_height;
         let unit = dpi
             .min(modal.width / 296.)

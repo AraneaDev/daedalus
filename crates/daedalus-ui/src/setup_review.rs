@@ -361,11 +361,22 @@ mod tests {
     fn setup_review_actions_use_two_standard_rows_in_compact_windows() {
         let mut review = SetupReview::default();
         review.begin("demo".into(), "/repo".into(), inspection());
-        for (width, height, dpi) in [(320., 420., 1.), (480., 720., 1.5), (480., 420., 1.)] {
+        for (width, height, dpi) in [
+            (320., 280., 1.),
+            (320., 420., 1.),
+            (480., 420., 1.5),
+            (480., 720., 1.5),
+            (480., 420., 1.),
+        ] {
             let modal = modal_rect(width, height, dpi);
             let layout = review.layout(modal, dpi);
             let actions = &layout.controls[layout.controls.len() - 4..];
             assert!(layout.compact);
+            assert_eq!(
+                layout.header.height,
+                crate::layout::MODAL_HEADER_HEIGHT * dpi
+            );
+            assert_eq!(layout.context.y, layout.header.bottom());
             assert_eq!(
                 actions
                     .iter()

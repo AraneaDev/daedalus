@@ -106,6 +106,11 @@ pub(crate) fn button_in(slot: Rect, scale: f32) -> Rect {
     control_in(slot, BUTTON_HEIGHT * scale)
 }
 
+pub(crate) fn modal_header_height(modal: Rect, logical_height: f32, scale: f32) -> f32 {
+    // Reserve room for the body and footer in exceptionally short windows.
+    (logical_height * scale).min(modal.height / 2.)
+}
+
 pub(crate) fn modal_header_content(header: Rect, scale: f32) -> Rect {
     let border = scale.round().max(1.).min(header.height);
     let inset = (MODAL_HEADER_INSET - 1.) * scale + border;

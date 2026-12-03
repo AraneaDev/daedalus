@@ -1,6 +1,7 @@
 use super::{Control, Rect, SetupReview, region};
 use crate::layout::{
-    BUTTON_HEIGHT, MODAL_HEADER_INSET, SCROLLBAR_GUTTER, button_in, field_in, vertical_scrollbar,
+    BUTTON_HEIGHT, MODAL_HEADER_HEIGHT, MODAL_HEADER_INSET, SCROLLBAR_GUTTER, button_in, field_in,
+    modal_header_height, vertical_scrollbar,
 };
 
 const WIDTH: f32 = 700.;
@@ -26,8 +27,7 @@ pub fn modal_rect(w: f32, h: f32, dpi: f32) -> Rect {
 
 fn header_rect(modal: Rect, dpi: f32) -> Rect {
     Rect {
-        // Leave enough room for both the context line and the footer in short windows.
-        height: (crate::layout::MODAL_HEADER_HEIGHT * dpi).min(modal.height * 0.1),
+        height: modal_header_height(modal, MODAL_HEADER_HEIGHT, dpi),
         ..modal
     }
 }
