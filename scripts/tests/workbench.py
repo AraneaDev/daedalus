@@ -774,6 +774,10 @@ def exercise_workspace_status(ui, cli):
     ui.click_control("Refresh diagnostics")
     ui.wait_control("Workbench revision · ", prefix=True)
     ui.wait_control("Agent board · 0 participants, 0 proposals, 0 tasks")
+    status_center = until(
+        "Workspace status at the top of Diagnostics",
+        lambda: ui.control_center("Workspace status"),
+    )
 
     def reveal_session(label, *, prefix=False):
         def visible():
@@ -790,7 +794,12 @@ def exercise_workspace_status(ui, cli):
     identity = ui.a11y.property(session, "Name")
     assert re.fullmatch(r"Session ID · [0-9a-f-]{36}", identity), identity
     ui.key("Home")
-    ui.click_control("Workspace status")
+    # XSync confirms key delivery. Wait for the accessibility bounds to catch up.
+    until(
+        "Workspace status returned to the top of Diagnostics",
+        lambda: ui.control_center("Workspace status") == status_center,
+    )
+    ui.click(*status_center)
     ui.wait_focus("Source")
     ui.click_control("Back")
     ui.wait_focus("Workspace status")
