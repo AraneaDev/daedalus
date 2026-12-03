@@ -77,42 +77,43 @@ async fn agent_next_wait_bounds_an_in_flight_claim() {
         .unwrap();
     let socket = listener.local_endpoint();
     for wait in ["0", "1"] {
-        tokio::time::timeout(Duration::from_secs(4), async {
+        let (client, mut stream, claim_id) = tokio::time::timeout(Duration::from_secs(15), async {
             let mut command = agent(
                 &socket,
                 &workspace.to_string(),
                 &["next", "worker", "--wait", wait],
             );
-            let claim = async |stream: &mut daedalus_proto::transport::IpcStream| {
-                let request: Request = read_frame(stream).await.unwrap().unwrap();
-                assert!(matches!(
-                    request.payload,
-                    ClientMessage::AgentBus {
-                        request: daedalus_proto::agent_bus::Request::Claim { .. },
-                        ..
-                    }
-                ));
-                request.id
-            };
             let client = command
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
                 .spawn()
                 .unwrap();
             let mut stream = listener.accept().await.unwrap();
-            let first = claim(&mut stream).await;
-            let empty = Reply::Claimed { task: None };
-            write_frame(
-                &mut stream,
-                &ServerMessage::Response {
-                    id: first,
-                    result: Ok(ResponsePayload::AgentBus(empty.clone())),
-                },
-            )
-            .await
-            .unwrap();
+            let request: Request = read_frame(&mut stream).await.unwrap().unwrap();
+            assert!(matches!(
+                request.payload,
+                ClientMessage::AgentBus {
+                    request: daedalus_proto::agent_bus::Request::Claim { .. },
+                    ..
+                }
+            ));
+            (client, stream, request.id)
+        })
+        .await
+        .expect("CLI must connect and send its initial claim");
 
-            if wait == "0" {
+        if wait == "0" {
+            tokio::time::timeout(Duration::from_secs(15), async {
+                let empty = Reply::Claimed { task: None };
+                write_frame(
+                    &mut stream,
+                    &ServerMessage::Response {
+                        id: claim_id,
+                        result: Ok(ResponsePayload::AgentBus(empty.clone())),
+                    },
+                )
+                .await
+                .unwrap();
                 assert!(
                     read_frame::<_, Request>(&mut stream)
                         .await
@@ -124,17 +125,19 @@ async fn agent_next_wait_bounds_an_in_flight_claim() {
                     serde_json::from_str::<Reply>(&stdout(output)).unwrap(),
                     empty
                 );
-            } else {
-                claim(&mut stream).await;
-                let output = client.wait_with_output().await.unwrap();
-                assert!(!output.status.success());
-                assert!(
-                    String::from_utf8_lossy(&output.stderr).contains("may have claimed a task")
-                );
-            }
-        })
-        .await
-        .expect("claim must finish within its wait budget");
+            })
+            .await
+            .expect("CLI must exit after a single claim with --wait 0");
+        } else {
+            // Hold the first claim open. The wait budget is shorter than the
+            // default request timeout, even with room for process teardown.
+            let output = tokio::time::timeout(Duration::from_secs(4), client.wait_with_output())
+                .await
+                .expect("in-flight claim must finish within its wait budget")
+                .unwrap();
+            assert!(!output.status.success());
+            assert!(String::from_utf8_lossy(&output.stderr).contains("may have claimed a task"));
+        }
     }
 }
 

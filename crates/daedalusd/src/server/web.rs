@@ -1,4 +1,4 @@
-use super::{action_auth::Credentials, actions, constant_time_eq};
+use super::{action_auth::Credentials, actions, constant_time_eq, report_task_exit};
 use crate::registry::Registry;
 use daedalus_proto::actions::{ActionOrigin, ActionRequest, VERSION, catalog, error_code};
 use daedalus_proto::actions_v2::client_local::{self, ClientCommand};
@@ -57,7 +57,9 @@ impl WebListener {
         let result = loop {
             tokio::select! {
                 _ = super::wait_for_done(&mut shutdown) => break Ok(()),
-                Some(_) = connections.join_next(), if !connections.is_empty() => {},
+                Some(result) = connections.join_next(), if !connections.is_empty() => {
+                    report_task_exit("web_connection", false, false, result);
+                }
                 incoming = self.listener.accept(), if connections.len() < MAX_CONNECTIONS => {
                     let (stream, _) = match incoming {
                         Ok(connection) => connection,
@@ -79,7 +81,10 @@ impl WebListener {
                 }
             }
         };
-        connections.shutdown().await;
+        connections.abort_all();
+        while let Some(result) = connections.join_next().await {
+            report_task_exit("web_connection", false, true, result);
+        }
         // Each accepted mutation owns a permit until its state change and event are settled.
         let _completed = self.routes.actions.acquire_many(MAX_ACTIONS).await;
         result
@@ -130,6 +135,14 @@ impl Routes {
                 "/workbench-agent-board.css" => Some((
                     "text/css; charset=utf-8",
                     include_bytes!("web/workbench-agent-board.css"),
+                )),
+                "/workbench-entry.js" => Some((
+                    "text/javascript; charset=utf-8",
+                    include_bytes!("web/workbench-entry.js"),
+                )),
+                "/workbench-ui.js" => Some((
+                    "text/javascript; charset=utf-8",
+                    include_bytes!("web/workbench-ui.js"),
                 )),
                 "/workbench.js" => Some((
                     "text/javascript; charset=utf-8",

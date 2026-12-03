@@ -108,9 +108,7 @@ notification pings, or `reduced_motion = true` for a static activity indicator.
 Open a workspace image from a printed PNG path or a labeled OSC 8 file link in terminal
 output. In the web app, click the link or press Enter when it has focus. In the desktop app,
 Ctrl-click the link, or Cmd-click on macOS. A labeled file link can use a percent-encoded
-path for filenames containing spaces. You can also select a PNG path and press
-**Ctrl+Shift+I** on desktop (**Cmd+Shift+I** on macOS), or enter the path under
-**Terminal actions → Preview workspace PNG** in the browser.
+path for filenames containing spaces.
 
 The image opens in a tab named for the file. The terminal stays open, so you can switch
 back to it and reopen the same preview from the tab. Opening another image updates the

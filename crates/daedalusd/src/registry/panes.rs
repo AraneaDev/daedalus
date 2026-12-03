@@ -1,5 +1,5 @@
 use super::Registry;
-use crate::pane_actor::{PaneHandle, terminal_grid_dimensions};
+use crate::pane_actor::{PaneHandle, native_terminal_grid_dimensions};
 use daedalus_proto::{
     Assignment, PaneId, PaneRole, PaneStatus, PaneSummary, ProtoError, WorkspaceId,
 };
@@ -356,7 +356,7 @@ impl Registry {
                     .and_then(daedalus_proto::canonical_agent_preset),
             )
         };
-        let (cols, rows) = terminal_grid_dimensions(cols, rows)?;
+        let (cols, rows) = native_terminal_grid_dimensions(cols, rows)?;
         merged_env.extend(pane_env);
 
         let pane_id = PaneId::new();

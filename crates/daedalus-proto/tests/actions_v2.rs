@@ -38,7 +38,6 @@ fn catalog_and_json_decoder_enforce_typed_terminal_dimensions() {
     for action in [
         "setup.save_and_launch",
         "setup.launch_reviewed",
-        "setup.launch_assignment",
         "setup.install",
         "terminal.spawn",
         "terminal.replace_agent",
@@ -54,11 +53,6 @@ fn catalog_and_json_decoder_enforce_typed_terminal_dimensions() {
             );
         }
     }
-    assert_eq!(
-        properties("setup.launch_runner")["cols"]["maximum"],
-        u16::MAX
-    );
-
     let mut call = json!({
         "request_id": Uuid::new_v4(),
         "request": {"action": "terminal.resize", "pane_id": Uuid::new_v4(), "cols": 1, "rows": 1}
@@ -78,6 +72,36 @@ fn catalog_and_json_decoder_enforce_typed_terminal_dimensions() {
             valid,
             "{cols} × {rows}"
         );
+    }
+}
+
+#[test]
+fn saved_launch_json_accepts_terminal_grids_within_the_cell_budget() {
+    for action in ["setup.launch_assignment", "setup.launch_runner"] {
+        let mut call = json!({
+            "request_id": Uuid::new_v4(),
+            "request": {
+                "action": action,
+                "workspace_id": Uuid::new_v4(),
+                "expected": {"id": "checks", "name": "Checks", "role": "runner", "argv": ["make"]}
+            }
+        });
+        for (cols, rows, valid) in [
+            (120, 400, true),
+            (512, 512, true),
+            (u16::MAX, 0, true),
+            (0, 0, true),
+            (513, 512, false),
+            (u16::MAX, u16::MAX, false),
+        ] {
+            call["request"]["cols"] = json!(cols);
+            call["request"]["rows"] = json!(rows);
+            assert_eq!(
+                ActionCall::from_json(&serde_json::to_vec(&call).unwrap()).is_ok(),
+                valid,
+                "{action} at {cols} × {rows}"
+            );
+        }
     }
 }
 

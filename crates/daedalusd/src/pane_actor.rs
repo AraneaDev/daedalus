@@ -1,7 +1,7 @@
 use crate::agent_detector::AgentStateDetector;
 use crate::process::monitor_root::MonitorRoot;
 use crate::supervisor::SpawnedPty;
-use daedalus_proto::actions_v2::TerminalUpdate;
+use daedalus_proto::actions_v2::{TerminalUpdate, terminal_grid_dimensions};
 use daedalus_proto::types::PaneTabActivity;
 use daedalus_proto::{
     AgentState, Assignment, FailureTrace, GridDelta, GridRow, GridSnapshot, PaneId, PaneRole,
@@ -19,7 +19,6 @@ use uuid::Uuid;
 
 const MAX_UPDATE_FRAMES: usize = 32;
 const MAX_UPDATE_CELLS: usize = 64 * 1024;
-const MAX_TERMINAL_GRID_CELLS: u32 = 256 * 1024;
 const MAX_DIRECT_TRACE_ROWS: u64 = 200;
 
 #[derive(Debug)]
@@ -30,15 +29,26 @@ pub(crate) struct ScrollbackAt {
     pub rows: Vec<GridRow>,
 }
 
-pub(crate) fn terminal_grid_dimensions(cols: u16, rows: u16) -> Result<(u16, u16), ProtoError> {
-    let cols = cols.max(1);
-    let rows = rows.max(1);
-    if u32::from(cols) * u32::from(rows) > MAX_TERMINAL_GRID_CELLS {
-        return Err(ProtoError::InvalidRequest(format!(
-            "Terminal dimensions are limited to {MAX_TERMINAL_GRID_CELLS} visible cells."
-        )));
+pub(crate) fn native_terminal_grid_dimensions(
+    cols: u16,
+    rows: u16,
+) -> Result<(u16, u16), ProtoError> {
+    let (cols, rows) = terminal_grid_dimensions(cols, rows)?;
+    if cfg!(windows) {
+        validate_conpty_dimensions(cols, rows)?;
     }
     Ok((cols, rows))
+}
+
+fn validate_conpty_dimensions(cols: u16, rows: u16) -> Result<(), ProtoError> {
+    // ConPTY stores each axis as a signed 16-bit coordinate.
+    let max_axis = i16::MAX as u16;
+    if cols > max_axis || rows > max_axis {
+        return Err(ProtoError::InvalidRequest(format!(
+            "Windows terminal dimensions are limited to {max_axis} columns and {max_axis} rows."
+        )));
+    }
+    Ok(())
 }
 
 fn agent_state_target_is_live(status: PaneStatus, observed_exit: bool) -> bool {
@@ -907,7 +917,7 @@ impl PaneCommands {
                 "Take terminal resize ownership before changing its dimensions.".into(),
             ));
         }
-        let (cols, rows) = terminal_grid_dimensions(cols, rows)?;
+        let (cols, rows) = native_terminal_grid_dimensions(cols, rows)?;
         let size = PtySize {
             cols,
             rows,
@@ -1231,6 +1241,30 @@ mod output_tests {
             terminal_grid_dimensions(513, 512),
             Err(ProtoError::InvalidRequest(_))
         ));
+    }
+
+    #[test]
+    fn conpty_grid_axes_fit_signed_terminal_dimensions() {
+        for (cols, rows) in [(120, 400), (32767, 8), (8, 32767)] {
+            validate_conpty_dimensions(cols, rows).unwrap();
+        }
+        for (cols, rows) in [(32768, 8), (8, 32768)] {
+            assert!(matches!(
+                validate_conpty_dimensions(cols, rows),
+                Err(ProtoError::InvalidRequest(_))
+            ));
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn native_grid_accepts_unsigned_dimensions_outside_windows() {
+        for (cols, rows) in [(u16::MAX, 1), (1, u16::MAX)] {
+            assert_eq!(
+                native_terminal_grid_dimensions(cols, rows).unwrap(),
+                (cols, rows)
+            );
+        }
     }
 
     #[test]

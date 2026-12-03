@@ -1,4 +1,9 @@
-"use strict";
+import { button, byId, element, on } from "./workbench-ui.js";
+import {
+  activeWorkspace, announce, dialogOrigins, execute, focusTerminalCapture, labeledPanes, paneId,
+  paneRequest, reconcileTerminalRows, revealTerminalTab, rpc, setPane, setUtilityAction, terminalGridSize,
+  terminalTabCloseFocus, terminalViewportSize, workspaceGeneration, workspaceId,
+} from "./workbench.js";
 
 const splitDefaults = { column: 550, right_row: 500, upper: 500, lower: 750 };
 const splitNames = {
@@ -10,6 +15,15 @@ const splitHandles = [byId("terminal-divider"), byId("terminal-row-divider")];
 const splitRoles = ["agent", "service", "runner"];
 const splitRoleNames = { agent: "Agent", service: "Service", runner: "Runner" };
 const splitSelections = new Map();
+let sharedLayout;
+
+function startSplitLayout(settings) {
+  sharedLayout = settings;
+}
+
+function workspaceSplitSelection(workspace) {
+  return splitSelections.get(workspace);
+}
 const addAgentButton = byId("terminal-add-agent");
 const liveTerminalHeader = addAgentButton.parentElement;
 const agentHeaderStates = {
@@ -42,7 +56,7 @@ function readSplitValues(layout) {
 function currentSplitPercent(layout) { return readSplitValues(layout).column / 10; }
 function currentSplitValues() {
   const values = {
-    ...readSplitValues(cachedSettingsState(workspaceId)?.document.layout),
+    ...readSplitValues(sharedLayout.cachedSettingsState(workspaceId)?.document.layout),
     ...splitWrites.get(workspaceId)?.values,
   };
   if (splitDrag) values[splitDrag.key] = splitDrag.value;
@@ -90,7 +104,7 @@ function syncSplitHandles(active) {
 }
 let layoutOverride;
 on("toggle-split", "click", () => {
-  const state = cachedSettingsState(workspaceId);
+  const state = sharedLayout.cachedSettingsState(workspaceId);
   layoutOverride = {
     workspace: workspaceId,
     savedSplit: Boolean(state?.document.layout?.split_view),
@@ -106,7 +120,7 @@ function renderSplitLayout() {
   const focused = paneArea.contains(document.activeElement) ? document.activeElement : null;
   const addAgentFocused = document.activeElement === addAgentButton;
   const closeFocused = document.activeElement?.matches(".terminal-tab-close") ? document.activeElement : null;
-  const state = cachedSettingsState(workspaceId);
+  const state = sharedLayout.cachedSettingsState(workspaceId);
   const panes = labeledPanes(activeWorkspace?.panes ?? []);
   const livePane = panes.find(([pane]) => pane.id === paneId)?.[0];
   const liveRole = livePane?.role;
@@ -380,7 +394,7 @@ async function flushSplitWrites(workspace, queue) {
     while (Object.keys(queue.pending).length) {
       const updates = queue.pending;
       queue.pending = {};
-      const state = cachedSettingsState(workspace);
+      const state = sharedLayout.cachedSettingsState(workspace);
       if (!state) break;
       const document = structuredClone(state.document);
       const values = readSplitValues(document.layout);
@@ -403,7 +417,7 @@ async function flushSplitWrites(workspace, queue) {
       }
       if (!result) continue;
       const conflict = result.WorkbenchConflict;
-      recordSettings(workspace, conflict ?? rpc(result, "Workbench"));
+      sharedLayout.recordSettings(workspace, conflict ?? rpc(result, "Workbench"));
       if (conflict && workspace === workspaceId) {
         announce("The shared layout changed. Adjust the divider again to save its position.", true);
       }
@@ -487,3 +501,8 @@ const splitSizeObserver = new ResizeObserver(() => {
 });
 splitSizeObserver.observe(splitHolder);
 splitSizeObserver.observe(byId("terminal-measure"));
+
+export {
+  clearSplitPaneCache, currentSplitPercent, currentSplitValues, drawSplitValues, renderSplitLayout,
+  startSplitLayout, stopSplitDrag, workspaceSplitSelection,
+};

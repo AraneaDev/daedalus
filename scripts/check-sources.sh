@@ -18,26 +18,28 @@ fi
 shellcheck "${shell_sources[@]}"
 # makepkg consumes the metadata and supplies srcdir and pkgdir.
 shellcheck -s bash -e SC2034,SC2154 packaging/arch/PKGBUILD.in
+workbench_sources=()
 found_workbench=false
 while IFS= read -r -d '' path; do
-    if [[ "$path" == crates/daedalusd/src/server/web/workbench.js ]]; then
+    workbench_sources+=("$path")
+    if [[ "$path" == crates/daedalusd/src/server/web/workbench-entry.js ]]; then
         found_workbench=true
     fi
-    if [[ "$path" == *.js ]]; then
-        node --input-type=commonjs -e '
-const { readFileSync } = require("node:fs");
-const { Script } = require("node:vm");
-const filename = process.argv[1];
-new Script(readFileSync(filename, "utf8"), { filename });
-' "$path"
-    else
-        node --check "$path"
-    fi
-done < <(git ls-files -z -- 'crates/daedalusd/src/server/web/*.js' 'scripts/tests/*.cjs')
+done < <(git ls-files -z --cached --others --exclude-standard -- 'crates/daedalusd/src/server/web/*.js')
 if [[ "$found_workbench" != true ]]; then
-    echo "JavaScript syntax selection must include the browser workbench entry point" >&2
+    echo "JavaScript source selection must include the browser workbench entry point" >&2
     exit 1
 fi
+eslint=scripts/source-quality/node_modules/.bin/eslint
+if [[ ! -x "$eslint" ]]; then
+    echo "Run npm ci --prefix scripts/source-quality to install the pinned JavaScript source checker" >&2
+    exit 1
+fi
+"$eslint" --config scripts/source-quality/eslint.config.mjs --no-inline-config -- "${workbench_sources[@]}"
+node scripts/source-quality/check-browser-imports.mjs "${workbench_sources[@]}"
+while IFS= read -r -d '' path; do
+    node --check "$path"
+done < <(git ls-files -z -- 'scripts/tests/*.cjs')
 python_sources=()
 while IFS= read -r -d '' path; do
     python_sources+=("$path")

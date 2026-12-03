@@ -128,7 +128,7 @@ impl DaedalusApp {
         }
     }
 
-    pub(super) fn ensure_clipboard(&mut self) -> Result<&mut arboard::Clipboard, String> {
+    fn ensure_clipboard(&mut self) -> Result<&mut arboard::Clipboard, String> {
         if self.clipboard.is_none() {
             let cb =
                 arboard::Clipboard::new().map_err(|err| format!("Clipboard unavailable: {err}"))?;

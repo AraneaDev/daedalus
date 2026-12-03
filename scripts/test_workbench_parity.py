@@ -62,6 +62,30 @@ class MatrixTest(unittest.TestCase):
         }
         self.assertFalse(check(self.catalog, [self.row], executed, set()))
 
+    def test_passing_browser_file_cannot_satisfy_an_action(self):
+        for suite in (
+            "scripts/tests/workbench_browser.cjs",
+            "scripts/tests/workbench_browser blank.cjs",
+        ):
+            with self.subTest(suite=suite):
+                row = {**self.row, "browser_test": suite}
+                executed = {
+                    "native": passing_tests("test terminal::native_close ... ok\n"),
+                    "typed": passing_tests("test terminal::typed_close ... ok\n"),
+                    "browser": passing_tests(
+                        f"# Subtest: {suite}\nok 1 - {suite}\n"
+                        "# Subtest: unrelated browser scenario\n"
+                        "ok 2 - unrelated browser scenario\n"
+                    ),
+                }
+                self.assertEqual(
+                    check(self.catalog, [row], executed, set()),
+                    [
+                        "terminal.close browser scenario must name a test, not a file: "
+                        f"{suite}"
+                    ],
+                )
+
     def test_requires_the_framed_action_in_the_mapped_passing_scenario(self):
         catalog = {"actions": [{"id": "terminal.resize"}]}
         row = {**self.row, "action": "terminal.resize", "typed": "terminal.resize"}

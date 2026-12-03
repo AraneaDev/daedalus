@@ -1,5 +1,9 @@
+#[cfg(not(windows))]
+use super::LocalPortObservation;
 #[cfg(target_os = "linux")]
-use crate::process::inventory::LinuxProcessTree;
+use super::LocalProbeFailure;
+#[cfg(target_os = "linux")]
+use crate::process::inventory::ProcessTree;
 #[cfg(all(test, unix))]
 use crate::process::inventory::descendant_pids_including_roots;
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
@@ -8,6 +12,8 @@ use daedalus_proto::{PortMapping, PortSource};
 #[cfg(all(unix, not(target_os = "macos")))]
 use std::collections::BTreeMap;
 use std::collections::{BTreeSet, HashMap, HashSet};
+#[cfg(target_os = "linux")]
+use std::io::ErrorKind;
 #[cfg(target_os = "linux")]
 use std::path::Path;
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
@@ -177,6 +183,14 @@ mod native;
 #[cfg(any(target_os = "macos", windows))]
 pub use native::discover_local_ports_for_roots;
 
+#[cfg(windows)]
+pub(super) use native::{discover_local_ports_for_batch, try_discover_local_ports_for_roots};
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub(super) fn try_discover_local_ports_for_roots(roots: &[u32]) -> LocalPortObservation {
+    Ok(discover_local_ports_for_roots(roots))
+}
+
 #[cfg(target_os = "linux")]
 fn parse_socket_inode(link_target: &Path) -> Option<u64> {
     let s = link_target.to_str()?;
@@ -185,8 +199,8 @@ fn parse_socket_inode(link_target: &Path) -> Option<u64> {
 }
 
 #[cfg(target_os = "linux")]
-fn read_process_comm(pid: u32) -> Option<String> {
-    let raw = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+fn read_process_comm(process_dir: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(process_dir.join("comm")).ok()?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         None
@@ -201,53 +215,114 @@ pub fn discover_local_ports_for_roots(root_pids: &[u32]) -> Vec<PortMapping> {
     if root_pids.is_empty() {
         return Vec::new();
     }
-    LinuxPortInventory::capture()
+    LinuxPortInventory::capture(Path::new("/proc"), LinuxInventoryPolicy::BestEffort)
         .map(|inventory| inventory.ports_for_roots(root_pids))
         .unwrap_or_default()
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn try_discover_local_ports_for_roots(roots: &[u32]) -> LocalPortObservation {
+    if roots.is_empty() {
+        return Ok(Vec::new());
+    }
+    LinuxPortInventory::capture(Path::new("/proc"), LinuxInventoryPolicy::Complete)
+        .map(|inventory| inventory.ports_for_roots(roots))
+}
+
 /// Samples all workspace root sets from one Linux host inventory.
 #[cfg(target_os = "linux")]
-pub(super) fn discover_local_ports_for_batch(root_sets: &[Vec<u32>]) -> Vec<Vec<PortMapping>> {
+pub(super) fn discover_local_ports_for_batch(root_sets: &[Vec<u32>]) -> Vec<LocalPortObservation> {
+    discover_batch_from_procfs(root_sets, Path::new("/proc"))
+}
+
+#[cfg(target_os = "linux")]
+fn discover_batch_from_procfs(
+    root_sets: &[Vec<u32>],
+    proc_root: &Path,
+) -> Vec<LocalPortObservation> {
     if root_sets.iter().all(Vec::is_empty) {
-        return vec![Vec::new(); root_sets.len()];
+        return vec![Ok(Vec::new()); root_sets.len()];
     }
-    let Some(inventory) = LinuxPortInventory::capture() else {
-        return vec![Vec::new(); root_sets.len()];
-    };
+    let inventory = LinuxPortInventory::capture(proc_root, LinuxInventoryPolicy::Complete);
     root_sets
         .iter()
-        .map(|roots| inventory.ports_for_roots(roots))
+        .map(|roots| {
+            if roots.is_empty() {
+                Ok(Vec::new())
+            } else {
+                inventory
+                    .as_ref()
+                    .map(|inventory| inventory.ports_for_roots(roots))
+                    .map_err(|&error| error)
+            }
+        })
         .collect()
 }
 
 #[cfg(target_os = "linux")]
-struct LinuxPortInventory {
-    inode_to_port: HashMap<u64, u16>,
-    processes: LinuxProcessTree,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LinuxInventoryPolicy {
+    Complete,
+    BestEffort,
 }
 
 #[cfg(target_os = "linux")]
-impl LinuxPortInventory {
-    fn capture() -> Option<Self> {
+struct LinuxPortInventory<'a> {
+    proc_root: &'a Path,
+    inode_to_port: HashMap<u64, u16>,
+    processes: ProcessTree,
+}
+
+#[cfg(target_os = "linux")]
+impl<'a> LinuxPortInventory<'a> {
+    fn capture(
+        proc_root: &'a Path,
+        policy: LinuxInventoryPolicy,
+    ) -> Result<Self, LocalProbeFailure> {
         let mut inode_to_port = HashMap::new();
-        for path in ["/proc/net/tcp", "/proc/net/tcp6"] {
-            if let Ok(content) = std::fs::read_to_string(path) {
-                for (inode, port) in parse_proc_net_tcp(&content) {
-                    inode_to_port.entry(inode).or_insert(port);
+        for path in ["net/tcp", "net/tcp6"] {
+            match std::fs::read_to_string(proc_root.join(path)) {
+                Ok(content) => {
+                    for (inode, port) in parse_proc_net_tcp(&content) {
+                        inode_to_port.entry(inode).or_insert(port);
+                    }
+                }
+                Err(_) if policy == LinuxInventoryPolicy::BestEffort => {}
+                // Linux registers tcp6 only when IPv6 is available.
+                Err(error) if path == "net/tcp6" && error.kind() == ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(LocalProbeFailure::LinuxProcfs {
+                        path,
+                        kind: error.kind(),
+                    });
                 }
             }
         }
-        if inode_to_port.is_empty() {
-            return None;
-        }
-        Some(Self {
+        let processes = if inode_to_port.is_empty() {
+            ProcessTree::default()
+        } else {
+            match ProcessTree::capture(proc_root) {
+                Ok(processes) => processes,
+                Err(_) if policy == LinuxInventoryPolicy::BestEffort => ProcessTree::default(),
+                Err(error) => {
+                    return Err(LocalProbeFailure::LinuxProcfs {
+                        path: "",
+                        kind: error.kind(),
+                    });
+                }
+            }
+        };
+        Ok(Self {
+            proc_root,
             inode_to_port,
-            processes: LinuxProcessTree::capture(),
+            processes,
         })
     }
 
     fn ports_for_roots(&self, root_pids: &[u32]) -> Vec<PortMapping> {
+        if self.inode_to_port.is_empty() {
+            return Vec::new();
+        }
         let mut pids: Vec<u32> = self
             .processes
             .descendants_including_roots(root_pids)
@@ -257,7 +332,8 @@ impl LinuxPortInventory {
 
         let mut by_port: BTreeMap<u16, Option<String>> = BTreeMap::new();
         for pid in pids {
-            let Ok(fd_entries) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+            let process_dir = self.proc_root.join(pid.to_string());
+            let Ok(fd_entries) = std::fs::read_dir(process_dir.join("fd")) else {
                 continue;
             };
             let mut comm_cache: Option<Option<String>> = None;
@@ -272,7 +348,7 @@ impl LinuxPortInventory {
                     continue;
                 };
                 let service = comm_cache
-                    .get_or_insert_with(|| read_process_comm(pid))
+                    .get_or_insert_with(|| read_process_comm(&process_dir))
                     .clone();
                 match by_port.get_mut(&host_port) {
                     Some(existing) if existing.is_none() && service.is_some() => {
@@ -393,6 +469,52 @@ mod tests {
    1: 00000000000000000000000001000000:AD39 00000000000000000000000000000000:0000 01 00000000:00000000 00:00000000 00000000  1000        0 66666 1 0000000000000000 100 0 0 10 0
 ";
         assert_eq!(parse_proc_net_tcp(ipv6_sample), vec![(55555, 5000)]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_batch_distinguishes_failed_tcp_tables_from_empty_and_absent_tables() {
+        let fixture = tempfile::tempdir().unwrap();
+        let proc_root = fixture.path();
+        let net = proc_root.join("net");
+        let ipv4 = net.join("tcp");
+        let ipv6 = net.join("tcp6");
+        std::fs::create_dir_all(&ipv6).unwrap();
+        std::fs::write(
+            &ipv4,
+            "0: 0100007F:0BB8 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 12345\n",
+        )
+        .unwrap();
+        let sockets = proc_root.join("42/fd");
+        std::fs::create_dir_all(&sockets).unwrap();
+        std::os::unix::fs::symlink("socket:[12345]", sockets.join("3")).unwrap();
+
+        let sample = || discover_batch_from_procfs(&[vec![42], Vec::new()], proc_root);
+        let unavailable = sample();
+        assert!(matches!(
+            unavailable[0],
+            Err(LocalProbeFailure::LinuxProcfs {
+                path: "net/tcp6",
+                kind: ErrorKind::IsADirectory,
+            })
+        ));
+        assert!(unavailable[1].as_ref().unwrap().is_empty());
+
+        std::fs::remove_dir(&ipv6).unwrap();
+        assert_eq!(sample()[0].as_ref().unwrap()[0].host_port, 3000);
+
+        std::fs::write(&ipv4, "sl local_address rem_address st\n").unwrap();
+        std::fs::write(&ipv6, "sl local_address rem_address st\n").unwrap();
+        assert!(sample()[0].as_ref().unwrap().is_empty());
+
+        std::fs::remove_file(&ipv4).unwrap();
+        assert!(matches!(
+            sample()[0],
+            Err(LocalProbeFailure::LinuxProcfs {
+                path: "net/tcp",
+                kind: ErrorKind::NotFound,
+            })
+        ));
     }
 
     #[test]

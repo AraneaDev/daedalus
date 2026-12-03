@@ -31,9 +31,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinSet;
+use tokio::time::{Duration, Instant};
 use tracing::{debug, error, info, warn};
 
 const CLIENT_OUTBOUND_CAPACITY: usize = 256;
+const MAX_TCP_RPC_CLIENTS: usize = 32;
+const RPC_AUTH_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct DaemonServer {
     listener: IpcListener,
@@ -241,16 +244,22 @@ impl DaemonServer {
 
         tokio::pin!(shutdown);
         let mut client_tasks = JoinSet::new();
-        let mut local_expiry = tokio::time::interval(std::time::Duration::from_secs(1));
+        let tcp_listener = matches!(
+            parse_endpoint(&self.listener.local_endpoint()),
+            IpcEndpoint::Tcp(_)
+        );
+        let mut local_expiry = tokio::time::interval(Duration::from_secs(1));
         loop {
             tokio::select! {
                 _ = local_expiry.tick() => self.registry.client_local.sweep(),
-                accept_res = self.listener.accept() => {
+                accept_res = self.listener.accept(),
+                    if !tcp_listener || client_tasks.len() < MAX_TCP_RPC_CLIENTS => {
                     match accept_res {
                         Ok(stream) => {
+                            let auth_deadline = tcp_listener.then(|| Instant::now() + RPC_AUTH_TIMEOUT);
                             let reg = Arc::clone(&self.registry);
                             let credentials = Arc::clone(&self.credentials);
-                            client_tasks.spawn(handle_client(stream, reg, credentials));
+                            client_tasks.spawn(handle_client(stream, reg, credentials, auth_deadline));
                         }
                         Err(e) => {
                             error!(error = %e, "accept failed");
@@ -319,7 +328,18 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-async fn handle_client(stream: IpcStream, registry: Arc<Registry>, credentials: Arc<Credentials>) {
+async fn handle_client(
+    mut stream: IpcStream,
+    registry: Arc<Registry>,
+    credentials: Arc<Credentials>,
+    auth_deadline: Option<Instant>,
+) {
+    let Some(mut origin) = credentials
+        .authenticate_connection(&mut stream, auth_deadline)
+        .await
+    else {
+        return;
+    };
     let (mut reader, mut writer) = stream.into_split();
     let (out_tx, mut out_rx) = mpsc::channel::<ServerMessage>(CLIENT_OUTBOUND_CAPACITY);
     let filter = Arc::new(Subscription::default());
@@ -359,7 +379,6 @@ async fn handle_client(stream: IpcStream, registry: Arc<Registry>, credentials: 
     };
 
     let reader_fut = async move {
-        let mut origin = credentials.default_ipc_origin();
         let mut local_registration: Option<crate::registry::client_local::DesktopRegistration> =
             None;
         loop {
@@ -373,20 +392,12 @@ async fn handle_client(stream: IpcStream, registry: Arc<Registry>, credentials: 
                 Ok(Some(req)) => {
                     let result = match req.payload {
                         ClientMessage::Authenticate { token } => {
-                            match credentials
-                                .authenticate(token.as_bytes())
-                                .or_else(|| credentials.default_ipc_origin())
-                            {
-                                Some(authenticated) => {
-                                    origin = Some(authenticated);
-                                    Ok(ResponsePayload::Ok)
-                                }
-                                None => Err(ProtoError::Unauthorized(
-                                    "invalid authentication token".into(),
-                                )),
-                            }
+                            credentials.authenticate_ipc(&token).map(|authenticated| {
+                                origin = authenticated;
+                                ResponsePayload::Ok
+                            })
                         }
-                        ClientMessage::RegisterDesktopClient { session_id } if origin.is_some() => {
+                        ClientMessage::RegisterDesktopClient { session_id } => {
                             if local_registration.is_some() {
                                 Err(ProtoError::InvalidRequest(
                                     "This connection already owns a client session.".into(),
@@ -400,23 +411,16 @@ async fn handle_client(stream: IpcStream, registry: Arc<Registry>, credentials: 
                                 )
                             }
                         }
-                        ClientMessage::LocalClient(command) if origin.is_some() => {
-                            match &local_registration {
-                                Some(registration) => registry
-                                    .client_local_command(registration.owner, false, command)
-                                    .await
-                                    .map(ResponsePayload::LocalClient),
-                                None => Err(ProtoError::Unauthorized(
-                                    "Register this desktop connection first.".into(),
-                                )),
-                            }
-                        }
-                        other => match origin {
-                            Some(origin) => {
-                                dispatch_request(&registry, &filter, other, origin).await
-                            }
-                            None => Err(ProtoError::Unauthorized("authentication required".into())),
+                        ClientMessage::LocalClient(command) => match &local_registration {
+                            Some(registration) => registry
+                                .client_local_command(registration.owner, false, command)
+                                .await
+                                .map(ResponsePayload::LocalClient),
+                            None => Err(ProtoError::Unauthorized(
+                                "Register this desktop connection first.".into(),
+                            )),
                         },
+                        other => dispatch_request(&registry, &filter, other, origin).await,
                     };
                     let resp = ServerMessage::Response { id: req.id, result };
                     if out_tx.send(resp).await.is_err() {
@@ -848,8 +852,6 @@ mod tests {
     #[cfg(unix)]
     use daedalus_proto::PaneId;
     #[cfg(unix)]
-    use std::time::Duration;
-    #[cfg(unix)]
     use tempfile::TempDir;
 
     #[cfg(unix)]
@@ -870,7 +872,8 @@ mod tests {
         let mut connection = std::pin::pin!(handle_client(
             stream.unwrap(),
             registry,
-            Arc::new(Credentials::default())
+            Arc::new(Credentials::default()),
+            None
         ));
 
         let subscribe = async {
