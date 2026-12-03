@@ -1,4 +1,4 @@
-import { actionRpc, execute, rpc } from "./workbench-connection.js";
+import { actionRpc, captureActionReplyEpochCheck, execute, rpc } from "./workbench-connection.js";
 import {
   button, byId, element, labeledInput, on, stableList, storageGet, storageSet,
 } from "./workbench-ui.js";
@@ -130,9 +130,17 @@ async function listRecentProjects() {
   retry.hidden = true;
   recent.hidden = false;
   status.textContent = "Loading recent projects…";
+  const matchesConnection = captureActionReplyEpochCheck();
+  const read = () => execute("workspace.recent", {}, { includeEpoch: true });
   try {
-    const projects = rpc(await execute("workspace.recent"), "RecentProjects");
+    let reply = await read();
     if (!isCurrent()) return;
+    if (!matchesConnection(reply.epoch)) {
+      reply = await read();
+      if (!isCurrent()) return;
+      if (!matchesConnection(reply.epoch)) throw new Error("The daemon changed while loading recent projects.");
+    }
+    const projects = rpc(reply.value, "RecentProjects");
     const now = Math.floor(Date.now() / 1000);
     const signature = JSON.stringify(projects.map((project) => [project, recentProjectAge(project.last_used, now)]));
     stableList(list, signature, () => projects.map((project) => recentProjectRow(project, now)), "button", byId("new-directory"));

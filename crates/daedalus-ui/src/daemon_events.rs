@@ -386,10 +386,15 @@ impl DaedalusApp {
                     self.state.close_modal.submitting = false;
                 }
             }
-            UiEvent::WorkspacesLoaded(workspaces) => self.apply_workspace_list(workspaces, true),
+            UiEvent::WorkspacesLoaded(workspaces) => {
+                self.apply_workspace_list(workspaces, true, false);
+            }
             UiEvent::WorkspaceMembershipLoaded(workspaces)
             | UiEvent::WorkspaceCloseFailed(workspaces) => {
-                self.apply_workspace_list(workspaces, false);
+                self.apply_workspace_list(workspaces, false, false);
+            }
+            UiEvent::WorkspaceMembershipDuringWorktreeCreation(workspaces) => {
+                self.apply_workspace_list(workspaces, false, true);
             }
             UiEvent::SetupInspected { session, result } => self.setup_inspected(session, result),
             UiEvent::SetupInstallerStarted {
@@ -630,7 +635,12 @@ impl DaedalusApp {
         }
     }
 
-    fn apply_workspace_list(&mut self, workspaces: Vec<WorkspaceInfo>, initialize: bool) {
+    fn apply_workspace_list(
+        &mut self,
+        workspaces: Vec<WorkspaceInfo>,
+        initialize: bool,
+        scoped_worktree: bool,
+    ) {
         let previously_active = self.state.active_workspace_id;
         let new_panes = if initialize {
             Vec::new()
@@ -649,7 +659,8 @@ impl DaedalusApp {
         if initialize {
             self.state.set_workspaces(workspaces);
         } else {
-            self.state.update_workspace_membership(workspaces);
+            self.state
+                .update_workspace_membership(workspaces, scoped_worktree);
         }
         self.resize_requests
             .retain(|pane_id, _| self.state.panes.contains_key(pane_id));

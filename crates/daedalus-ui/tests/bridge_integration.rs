@@ -2129,10 +2129,9 @@ async fn held_worktree_discovery_does_not_delay_terminal_input() {
 }
 
 #[tokio::test]
-async fn held_worktree_creation_does_not_delay_terminal_input() {
-    use daedalus_proto::PaneId;
-    use daedalus_proto::ProtoError;
+async fn held_worktree_creation_does_not_delay_terminal_input_or_membership() {
     use daedalus_proto::actions_v2::{ActionReply, ActionRequest, BranchIntent, EventCursor};
+    use daedalus_proto::{PaneId, ProtoError, ServerEvent, WorkspaceId, WorkspaceInfo};
     use tokio::net::{TcpListener, TcpStream};
 
     async fn reply(peer: &mut TcpStream, request: &Request, value: ResponsePayload) {
@@ -2176,6 +2175,7 @@ async fn held_worktree_creation_does_not_delay_terminal_input() {
                         } else {
                             Vec::new()
                         },
+                        workspace_membership_supported: true,
                         ..Default::default()
                     }),
                 ),
@@ -2183,6 +2183,7 @@ async fn held_worktree_creation_does_not_delay_terminal_input() {
                     ClientMessage::Subscribe { pane_ids: None, project_setup_events: false },
                     ResponsePayload::Ok,
                 ),
+                (ClientMessage::WatchWorkspaceMembership, ResponsePayload::Ok),
                 (ClientMessage::ListWorkspaces, ResponsePayload::Workspaces(vec![])),
             ] {
                 let request: Request = read_frame(&mut main).await.unwrap().unwrap();
@@ -2192,12 +2193,24 @@ async fn held_worktree_creation_does_not_delay_terminal_input() {
             while !matches!(events.recv().await.unwrap(), UiEvent::Connected) {}
 
             let repo_dir = std::path::PathBuf::from("sample-worktree");
-            assert!(bridge.send(UiCommand::CreateWorktreeWorkspace {
-                repo_dir: repo_dir.clone(),
-                branch: "topic".into(),
-                intent: Some(BranchIntent::Create),
-                default_agent: AgentPreset::Shell,
-            }));
+            let create = if typed {
+                UiCommand::CreateWorktreeFromModal {
+                    repo_dir: repo_dir.clone(),
+                    branch: "topic".into(),
+                    intent: Some(BranchIntent::Create),
+                    default_agent: AgentPreset::Shell,
+                    origin: None,
+                    navigation: 1,
+                }
+            } else {
+                UiCommand::CreateWorktreeWorkspace {
+                    repo_dir: repo_dir.clone(),
+                    branch: "topic".into(),
+                    intent: Some(BranchIntent::Create),
+                    default_agent: AgentPreset::Shell,
+                }
+            };
+            assert!(bridge.send(create));
             let (mut background, _) = tokio::select! {
                 accepted = listener.accept() => accepted.unwrap(),
                 request = read_frame::<_, Request>(&mut main) => {
@@ -2245,6 +2258,41 @@ async fn held_worktree_creation_does_not_delay_terminal_input() {
             };
             reply(&mut main, &input, response).await;
 
+            let external_id = WorkspaceId::new();
+            let external: WorkspaceInfo = toml::from_str(&format!(
+                r#"id = "{external_id}"
+                name = "External workspace"
+                root_dir = "/external"
+                panes = []
+                slot_index = 0
+                injected_env = {{}}"#
+            ))
+            .unwrap();
+            write_frame(
+                &mut main,
+                &ServerMessage::Event(ServerEvent::WorkspaceMembershipChanged),
+            )
+            .await
+            .unwrap();
+            let listing: Request = read_frame(&mut main).await.unwrap().unwrap();
+            assert_eq!(listing.payload, ClientMessage::ListWorkspaces);
+            reply(&mut main, &listing, ResponsePayload::Workspaces(vec![external])).await;
+            loop {
+                match events.recv().await.unwrap() {
+                    UiEvent::WorkspaceMembershipDuringWorktreeCreation(workspaces) => {
+                        assert!(typed);
+                        assert_eq!(workspaces[0].id, external_id);
+                        break;
+                    }
+                    UiEvent::WorkspaceMembershipLoaded(workspaces) => {
+                        assert!(!typed);
+                        assert_eq!(workspaces[0].id, external_id);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+
             write_frame(
                 &mut background,
                 &ServerMessage::Response {
@@ -2264,7 +2312,7 @@ async fn held_worktree_creation_does_not_delay_terminal_input() {
             tokio::task::spawn_blocking(move || bridge.shutdown()).await.unwrap();
         })
         .await
-        .expect("worktree creation delayed terminal input");
+        .expect("worktree creation delayed terminal input or membership");
     }
 }
 

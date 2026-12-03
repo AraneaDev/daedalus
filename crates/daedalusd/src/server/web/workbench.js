@@ -448,28 +448,32 @@ function renderTerminalTabs(workspace) {
 }
 
 function beginWorkspaceRead() {
-  return { sequence: ++workspaceReadSequence, generation: workspaceGeneration };
+  return { sequence: ++workspaceReadSequence, generation: workspaceGeneration, eventEpoch: eventCursor?.epoch };
 }
-function workspaceReadIsCurrent(read) {
-  return read.generation === workspaceGeneration && read.sequence >= workspacePublishedSequence;
+function workspaceReadIsCurrent(read, replyEpoch) {
+  const observedEpoch = eventCursor?.epoch;
+  return read.generation === workspaceGeneration && read.sequence >= workspacePublishedSequence &&
+    (!replyEpoch || !observedEpoch || observedEpoch === read.eventEpoch || observedEpoch === replyEpoch);
 }
 async function loadWorkspace(read, recoveryEpoch) {
   const list = await execute("workspace.list", {}, { includeEpoch: true });
-  if (!workspaceReadIsCurrent(read) || (recoveryEpoch && list.epoch !== recoveryEpoch)) return false;
+  if (!workspaceReadIsCurrent(read, list.epoch) || (recoveryEpoch && list.epoch !== recoveryEpoch)) return false;
   const entries = rpc(list.value, "Workspaces");
   const next = entries.some(({ id }) => id === workspaceId) ? workspaceId : entries[0]?.id ?? null;
+  // Publish current workspace membership while the selected workspace loads.
   workspacePublishedSequence = read.sequence;
   renderWorkspaces(entries, next, { chooseWorkspace, confirmWorkspaceClose, inspectWorkspaceFailure },
     dialogs, dialogOrigins);
   if (closingWorkspace) updateWorkspaceCloseReview(workspaceInRail(closingWorkspace.id));
   const state = next ? await execute("workspace.state", { workspace_id: next }, { includeEpoch: true }) : null;
-  if (!workspaceReadIsCurrent(read)) return false;
+  const replyEpoch = state?.epoch ?? list.epoch;
+  if (!workspaceReadIsCurrent(read, replyEpoch)) return false;
   if (recoveryEpoch && (eventCursor?.epoch !== recoveryEpoch || (state && state.epoch !== recoveryEpoch))) return false;
   if (list.epoch && state?.epoch && state.epoch !== list.epoch) {
     throw new Error("The daemon connection changed while reading the workspace. Refresh to try again.");
   }
   const workspace = state ? rpc(state.value, "WorkspaceResolved") : null;
-  observeWorkspaceEpoch(state?.epoch ?? list.epoch);
+  observeWorkspaceEpoch(replyEpoch);
   if (workspaceId !== next) {
     workspaceId = next;
     setPane(null);

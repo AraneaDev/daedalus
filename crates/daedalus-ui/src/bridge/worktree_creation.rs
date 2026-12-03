@@ -23,6 +23,7 @@ struct Creation {
 pub(super) struct Lane {
     pending: VecDeque<Creation>,
     jobs: JoinSet<bool>,
+    scoped_job: bool,
     events: mpsc::UnboundedSender<UiEvent>,
 }
 
@@ -33,6 +34,7 @@ impl Lane {
             Self {
                 pending: VecDeque::new(),
                 jobs: JoinSet::new(),
+                scoped_job: false,
                 events,
             },
             receiver,
@@ -68,6 +70,10 @@ impl Lane {
         !self.jobs.is_empty()
     }
 
+    pub(super) fn has_scoped_job(&self) -> bool {
+        self.scoped_job
+    }
+
     pub(super) fn start_pending(
         &mut self,
         primary: &RpcConnection,
@@ -80,6 +86,7 @@ impl Lane {
         let Some(creation) = self.pending.pop_front() else {
             return;
         };
+        self.scoped_job = creation.selection.is_some();
         let endpoint = endpoint.to_owned();
         let auth_token = auth_token.map(str::to_owned);
         let capabilities = primary.capabilities.clone();
@@ -147,7 +154,9 @@ impl Lane {
     }
 
     pub(super) async fn complete(&mut self) -> bool {
-        match self.jobs.join_next().await {
+        let finished = self.jobs.join_next().await;
+        self.scoped_job = false;
+        match finished {
             Some(Ok(reconcile)) => reconcile,
             Some(Err(error)) => {
                 warn!(%error, "worktree creation task failed");

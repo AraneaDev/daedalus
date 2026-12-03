@@ -3359,6 +3359,12 @@ fn first_worktree_selects_only_the_current_creation() {
     let current = submit();
     let older = workspace("Older worktree");
     w.app
+        .handle_daemon_event(UiEvent::WorkspaceMembershipDuringWorktreeCreation(vec![
+            older.clone(),
+        ]));
+    assert_eq!(w.app.state.active_workspace_id, None);
+    assert_eq!(w.app.state.workspaces[0].id, older.id);
+    w.app
         .handle_daemon_event(UiEvent::WorktreeWorkspaceCreated {
             workspace: older.clone(),
             origin: None,
@@ -3377,6 +3383,20 @@ fn first_worktree_selects_only_the_current_creation() {
             navigation: current,
         });
     assert_eq!(w.app.state.active_workspace_id, Some(latest_id));
+}
+
+#[test]
+fn worktree_membership_refresh_still_selects_a_fallback_after_the_active_workspace_closes() {
+    let mut w = Workbench::new();
+    let closed = workspace("Closed workspace");
+    let remaining = workspace("Remaining workspace");
+    let remaining_id = remaining.id;
+    w.app.state.set_workspaces(vec![closed, remaining.clone()]);
+    w.app
+        .handle_daemon_event(UiEvent::WorkspaceMembershipDuringWorktreeCreation(vec![
+            remaining,
+        ]));
+    assert_eq!(w.app.state.active_workspace_id, Some(remaining_id));
 }
 
 fn stored_setup() -> Vec<daedalus_ui::assignments::Assignment> {

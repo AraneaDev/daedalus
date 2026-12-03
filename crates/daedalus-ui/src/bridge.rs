@@ -544,6 +544,7 @@ pub enum UiEvent {
     Disconnected,
     WorkspacesLoaded(Vec<WorkspaceInfo>),
     WorkspaceMembershipLoaded(Vec<WorkspaceInfo>),
+    WorkspaceMembershipDuringWorktreeCreation(Vec<WorkspaceInfo>),
     WorkspaceCloseFailed(Vec<WorkspaceInfo>),
     WorkspaceCloseFinished(WorkspaceId),
     WorkspaceCreated(WorkspaceInfo),
@@ -837,6 +838,7 @@ async fn run_bridge(
 async fn reconcile_membership(
     conn: &RpcConnection,
     sink: &Arc<dyn UiEventSink>,
+    scoped_worktree: bool,
 ) -> Result<(), RpcError> {
     if let ResponsePayload::Workspaces(workspaces) =
         conn.call(ClientMessage::ListWorkspaces).await?
@@ -849,7 +851,11 @@ async fn reconcile_membership(
                     .iter()
                     .any(|workspace| workspace.panes.iter().any(|pane| pane.id == *pane_id))
             });
-        sink.emit(UiEvent::WorkspaceMembershipLoaded(workspaces));
+        sink.emit(if scoped_worktree {
+            UiEvent::WorkspaceMembershipDuringWorktreeCreation(workspaces)
+        } else {
+            UiEvent::WorkspaceMembershipLoaded(workspaces)
+        });
     }
     Ok(())
 }
@@ -881,12 +887,12 @@ async fn session_loop(
     let mut recents = recent_projects::Lane::new(conn);
     let mut worktrees = JoinSet::new();
     let (mut worktree_creations, mut worktree_events) = worktree_creation::Lane::new();
-    let mut membership_pending = false;
     let mut images = image_requests::Lane::default();
     loop {
         recents.start_pending(conn, endpoint, auth_token);
         images.start_pending(conn, endpoint, auth_token);
         worktree_creations.start_pending(conn, endpoint, auth_token);
+        let scoped_worktree = worktree_creations.has_scoped_job();
         tokio::select! {
             biased;
             _ = conn.disconnected() => {
@@ -927,19 +933,15 @@ async fn session_loop(
                 while let Ok(event) = worktree_events.try_recv() {
                     sink.emit(event);
                 }
-                let membership_changed = std::mem::take(&mut membership_pending);
-                if (reconcile || membership_changed)
-                    && let Err(error) = reconcile_membership(conn, sink).await
+                if reconcile
+                    && let Err(error) = reconcile_membership(conn, sink, scoped_worktree).await
                 {
                     debug!("membership reconciliation interrupted: {error:?}");
                     return;
                 }
             }
             _ = membership.notified() => {
-                if worktree_creations.has_job() {
-                    // Reconcile after the creation and pane events, as on the primary stream.
-                    membership_pending = true;
-                } else if let Err(error) = reconcile_membership(conn, sink).await {
+                if let Err(error) = reconcile_membership(conn, sink, scoped_worktree).await {
                     debug!("membership reconciliation interrupted: {error:?}");
                     return;
                 }
@@ -1072,7 +1074,12 @@ async fn session_loop(
                     UiCommand::CloseWorkspace { id, .. } => Some(*id),
                     _ => None,
                 };
-                match handle_command(conn, sink, cmd).await {
+                let result = if scoped_worktree && matches!(cmd, UiCommand::ReconcileWorkspaceMembership) {
+                    reconcile_membership(conn, sink, true).await
+                } else {
+                    handle_command(conn, sink, cmd).await
+                };
+                match result {
                     Ok(()) => {}
                     Err(failure @ (RpcError::Disconnected | RpcError::TimedOut)) => {
                         let message = if matches!(failure, RpcError::TimedOut) {
@@ -1247,7 +1254,7 @@ async fn handle_command(
             });
         }
         UiCommand::AgentBoard { .. } | UiCommand::AgentPlan { .. } => {}
-        UiCommand::ReconcileWorkspaceMembership => reconcile_membership(conn, sink).await?,
+        UiCommand::ReconcileWorkspaceMembership => reconcile_membership(conn, sink, false).await?,
         UiCommand::CreateWorkspaceOnly {
             session,
             name,

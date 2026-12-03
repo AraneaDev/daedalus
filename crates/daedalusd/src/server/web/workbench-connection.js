@@ -26,6 +26,15 @@ function observeEventEpoch(epoch) {
   eventEpoch = epoch;
 }
 
+function captureActionReplyEpochCheck() {
+  const startingDaemonEpoch = daemonEpoch;
+  const startingEventEpoch = eventEpoch;
+  return (replyEpoch) => {
+    if (!replyEpoch || (daemonEpoch === startingDaemonEpoch && eventEpoch === startingEventEpoch)) return true;
+    return replyEpoch === (eventEpoch === startingEventEpoch ? daemonEpoch : eventEpoch);
+  };
+}
+
 const knownReads = new Set([
   "workspace.list", "workspace.state", "workspace.inspect", "workspace.recent", "session.inspect",
   "worktree.list", "setup.inspect",
@@ -153,6 +162,6 @@ function rpc(result, key) {
 const actionRpc = async (action, fields, key) => rpc(await execute(action, fields), key);
 
 export {
-  actionRpc, daemonEpoch, execute, observeEventEpoch, observeWorkspaceEpoch, parseWorkbenchJson,
+  actionRpc, captureActionReplyEpochCheck, daemonEpoch, execute, observeEventEpoch, observeWorkspaceEpoch, parseWorkbenchJson,
   request, rpc, sessionId, startConnection, stringifyWorkbenchJson, token,
 };

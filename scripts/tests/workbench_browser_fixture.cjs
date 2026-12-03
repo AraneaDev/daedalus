@@ -2086,7 +2086,7 @@ test("workspace composer scrolls to older projects without moving the form actio
   assert(calls.some(({ request }) => request.action === "setup.inspect" && request.root_dir === projects[1].root_dir));
 });
 
-test("a delayed recent-project reply cannot restore the previous daemon epoch", async (t) => {
+test("a delayed worktree-list reply cannot restore the previous daemon epoch", async (t) => {
   let release;
   const held = new Promise((resolve) => { release = resolve; });
   t.after(release);
@@ -2094,13 +2094,13 @@ test("a delayed recent-project reply cannot restore the previous daemon epoch", 
   const { page, state } = await start(t, workspace, suppressBackgroundWorkspacePoll);
   await page.waitForFunction((epoch) => daemonEpoch === epoch && eventCursor?.epoch === epoch, fixture.cursor.epoch);
   let awaiting = false;
-  await page.route("**/api/v2/actions/workspace.recent", async (route) => {
+  await page.route("**/api/v2/actions/worktree.list", async (route) => {
     const response = await route.fetch();
     awaiting = true;
     await held;
     await route.fulfill({ response });
   }, { times: 1 });
-  await page.getByRole("button", { name: "New workspace", exact: true }).click();
+  await page.locator("#quick-worktrees").click();
   await poll(() => awaiting);
 
   const nextEpoch = "77777777-7777-4777-8777-777777777777";
@@ -2109,9 +2109,51 @@ test("a delayed recent-project reply cannot restore the previous daemon epoch", 
   await page.waitForFunction((epoch) => daemonEpoch === epoch && eventCursor?.epoch === epoch, nextEpoch);
   release();
 
-  const dialog = page.getByRole("dialog", { name: "New workspace" });
-  await dialog.getByRole("button", { name: workspace.name, exact: true }).waitFor();
+  const dialog = page.getByRole("dialog", { name: "New Git Worktree" });
+  await dialog.getByRole("button", { name: /main · Primary checkout/ }).waitFor();
   assert.equal(await page.evaluate(() => daemonEpoch), nextEpoch);
+});
+
+test("recent projects reload after a delayed reply from the previous daemon", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  const { page, state } = await start(t, { ...userWorkspace, panes: [] }, suppressBackgroundWorkspacePoll);
+  await page.waitForFunction((epoch) => eventCursor?.epoch === epoch, fixture.cursor.epoch);
+  const oldName = "Recent project from the old daemon";
+  const nextName = "Recent project from the current daemon";
+  let attempts = 0;
+  await page.route("**/api/v2/actions/workspace.recent", async (route) => {
+    const isOld = ++attempts === 1;
+    const cursor = isOld ? fixture.cursor : state.daemonCursor;
+    const name = isOld ? oldName : nextName;
+    if (isOld) await held;
+    await route.fulfill({ json: {
+      cursor, result: rpc("RecentProjects", [{ name, root_dir: "/fixture/" + attempts, has_setup: false }]),
+    } });
+  });
+  await page.evaluate(() => {
+    window.fixtureRecentNames = [];
+    const list = document.querySelector("#recent-list");
+    new MutationObserver(() => {
+      window.fixtureRecentNames.push(...[...list.querySelectorAll("button")].map((row) => row.textContent));
+    }).observe(list, { childList: true });
+  });
+  await page.getByRole("button", { name: "New workspace", exact: true }).click();
+  await poll(() => attempts === 1);
+  const nextEpoch = "77777777-7777-4777-8777-777777777777";
+  state.daemonCursor = { ...fixture.cursor, epoch: nextEpoch };
+  await page.evaluate(() => refreshEvents());
+  assert.equal(await page.evaluate(() => eventCursor.epoch), nextEpoch);
+  release();
+
+  const dialog = page.getByRole("dialog", { name: "New workspace" });
+  const currentProject = dialog.getByRole("button", { name: nextName, exact: true });
+  const oldProject = dialog.getByRole("button", { name: oldName, exact: true });
+  await currentProject.or(oldProject).waitFor();
+  assert.equal(await oldProject.count(), 0);
+  assert.equal(attempts, 2);
+  assert(!(await page.evaluate(() => window.fixtureRecentNames)).some((name) => name.includes(oldName)));
 });
 
 test("recent project refresh keeps cached rows and the workspace draft through failure and retry", async (t) => {
@@ -4531,6 +4573,77 @@ test("an ambiguous write reconciles workspace state and reuses its mutation ID",
   const after = calls.findLastIndex(({ request }) => request.action === "terminal.input");
   assert.deepEqual(calls[before], calls[after]);
   assert(calls.slice(before + 1, after).some(({ request }) => request.action === "workspace.state"));
+});
+
+for (const heldAction of ["workspace.list", "workspace.state"]) {
+  test(`a delayed ${heldAction} cannot publish after events observe a new daemon`, async (t) => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    const workspace = { ...userWorkspace, panes: [] };
+    const { page, state } = await start(t, workspace, suppressBackgroundWorkspacePoll);
+    await page.waitForFunction((epoch) => daemonEpoch === epoch && eventCursor?.epoch === epoch, fixture.cursor.epoch);
+    const railName = page.getByTestId("workspace-" + workspace.id).locator(".workspace-row-name");
+    const detailName = page.locator("#workspace-name");
+    const oldName = "Workspace from the previous daemon";
+    state.workspace = { ...workspace, name: oldName };
+    let awaiting = false;
+    await page.route(`**/api/v2/actions/${heldAction}`, async (route) => {
+      const response = await route.fetch();
+      awaiting = true;
+      await held;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    const oldRead = page.evaluate(() => refreshWorkspace(true));
+    await poll(() => awaiting);
+
+    const nextEpoch = "77777777-7777-4777-8777-777777777777";
+    const nextName = "Workspace from the current daemon";
+    state.daemonCursor = { ...fixture.cursor, epoch: nextEpoch };
+    state.workspace = { ...workspace, name: nextName };
+    await page.evaluate(() => refreshEvents());
+    assert.equal(await page.evaluate(() => eventCursor.epoch), nextEpoch);
+    release();
+    await oldRead;
+
+    assert.equal(await railName.textContent(), heldAction === "workspace.list" ? workspace.name : oldName);
+    assert.equal(await detailName.textContent(), workspace.name);
+    await page.evaluate(() => refreshWorkspace(true));
+    assert.deepEqual(await Promise.all([railName.textContent(), detailName.textContent()]), [nextName, nextName]);
+    assert.equal(await page.evaluate(() => daemonEpoch), nextEpoch);
+  });
+}
+
+test("workspace polling accepts replies without an epoch during an event reconnect", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  const workspace = { ...userWorkspace, panes: [] };
+  const { page, state } = await start(t, workspace, suppressBackgroundWorkspacePoll);
+  await page.waitForFunction((epoch) => daemonEpoch === epoch && eventCursor?.epoch === epoch, fixture.cursor.epoch);
+  const name = "Workspace without reply epochs";
+  state.workspace = { ...workspace, name };
+  let awaiting = false;
+  await page.route("**/api/v2/actions/workspace.list", async (route) => {
+    const { result } = await (await route.fetch()).json();
+    await route.fulfill({ json: { result } });
+  }, { times: 1 });
+  await page.route("**/api/v2/actions/workspace.state", async (route) => {
+    const { result } = await (await route.fetch()).json();
+    awaiting = true;
+    await held;
+    await route.fulfill({ json: { result } });
+  }, { times: 1 });
+  const read = page.evaluate(() => refreshWorkspace(true));
+  await poll(() => awaiting);
+  const nextEpoch = "77777777-7777-4777-8777-777777777777";
+  state.daemonCursor = { ...fixture.cursor, epoch: nextEpoch };
+  await page.evaluate(() => refreshEvents());
+  assert.equal(await page.evaluate(() => eventCursor.epoch), nextEpoch);
+  release();
+  await read;
+  assert.equal(await page.locator("#workspace-name").textContent(), name);
+  assert.equal(await page.evaluate(() => daemonEpoch), fixture.cursor.epoch);
 });
 
 test("an older workspace poll cannot undo a successful write recovery or its subsequent terminal choice", async (t) => {

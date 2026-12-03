@@ -10,9 +10,14 @@ impl AppState {
         self.set_workspace_list(workspaces, false);
     }
 
-    pub fn update_workspace_membership(&mut self, workspaces: Vec<WorkspaceInfo>) {
-        // A stale creation can leave a workspace registered without a selection.
-        let preserve_unselected = self.active_workspace_id.is_none() && !self.workspaces.is_empty();
+    pub fn update_workspace_membership(
+        &mut self,
+        workspaces: Vec<WorkspaceInfo>,
+        scoped_worktree: bool,
+    ) {
+        // Membership can announce a worktree before its scoped result decides selection.
+        let preserve_unselected =
+            self.active_workspace_id.is_none() && (scoped_worktree || !self.workspaces.is_empty());
         self.set_workspace_list(workspaces, preserve_unselected);
     }
 
