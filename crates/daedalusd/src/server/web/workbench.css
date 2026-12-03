@@ -1599,7 +1599,7 @@ dialog fieldset > .checkbox, #workspace-close-form > .checkbox { display: flex; 
 .review-assignment-arguments > button { margin: 0 var(--space-1) 0 0; }
 #review-edit-actions { margin-top: var(--space-2); }
 #setup-installers:empty, #review-feedback:not(:has(#review-status:not(:empty), #launch-outcomes:not([hidden]))) { display: none; }
-#review-feedback { min-height: 0; max-height: 23dvh; overflow: auto; overflow-wrap: anywhere; }
+#review-feedback { flex: none; min-height: 0; max-height: 23dvh; overflow: auto; overflow-wrap: anywhere; }
 #review-status:empty { display: none; }
 #launch-outcomes { margin-block: var(--space-1); }
 #review-form > .dialog-actions {
@@ -2364,6 +2364,11 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 #remove-worktree { accent-color: var(--warning); }
 #force-worktree { accent-color: var(--danger); }
 #workspace-close-form > .dialog-actions { padding-block-start: 5px; }
+.dialog-action-compact { display: none; }
+@media (max-width: 420px) {
+  .dialog-action-full { display: none; }
+  .dialog-action-compact { display: inline; }
+}
 :is(#workspace-close-dialog, #confirm-close) > h2 { margin-block-end: 8px; }
 #close-pane-summary { color: var(--muted); line-height: 16px; }
 #close-pane-target { margin-block-start: 3px; line-height: 16px; overflow-wrap: anywhere; }
@@ -2407,6 +2412,9 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 .plan-task-details li + li { margin-block-start: var(--space-1); }
 .plan-cli code, .plan-task-details code { font-family: var(--mono); font-size: .85em; }
 #board-operation-fields label.checkbox { display: flex; }
+@media (pointer: coarse) {
+  #board-operation-fields label.checkbox { min-height: var(--control-touch-height); }
+}
 #terminals-view:not([hidden]) { display: contents; }
 body:has(#agent-board:not([hidden])) {
   background: var(--well);

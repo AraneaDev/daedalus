@@ -520,16 +520,34 @@ async function launchReviewed(action, assignments, launch) {
   byId("setup-review").close();
   announce(launch.length ? "Terminal setup started." : "Terminal setup saved.");
 }
+function submitReviewedSetup(trigger, pendingMessage, run) {
+  return inDialog("setup-review", "review-status", trigger, async () => {
+    const draft = byId("review-draft");
+    const status = byId("review-status");
+    const previous = draft.contains(document.activeElement) ? document.activeElement : null;
+    if (previous) status.focus({ preventScroll: true });
+    draft.inert = true;
+    try {
+      await run();
+    } finally {
+      draft.inert = false;
+      if (previous?.isConnected && byId("setup-review").open && document.activeElement === status) {
+        previous.focus({ preventScroll: true });
+      }
+    }
+  }, pendingMessage);
+}
+
 on("review-form", "submit", (event) => {
   event.preventDefault();
-  void inDialog("setup-review", "review-status", event.submitter, async () => {
+  void submitReviewedSetup(event.submitter, "Saving terminal setup…", async () => {
     const rows = readAssignments();
     await launchReviewed("setup.save_and_launch", rows.map(({ assignment }) => assignment),
       rows.filter(({ launch }) => launch).map(({ assignment }) => assignment.id));
   });
 });
 on("launch-saved", "click", (event) => {
-  void inDialog("setup-review", "review-status", event.currentTarget, () => {
+  void submitReviewedSetup(event.currentTarget, "Starting selected terminals…", () => {
     const saved = new Set((review.baseline.assignments ?? []).map(({ id }) => id));
     const launch = readAssignments().filter(({ launch, assignment }) => launch && saved.has(assignment.id))
       .map(({ assignment }) => assignment.id);
@@ -538,7 +556,8 @@ on("launch-saved", "click", (event) => {
   });
 });
 on("retry-launches", "click", (event) => {
-  void inDialog("setup-review", "review-status", event.currentTarget, () => launchReviewed("setup.launch_reviewed", null, review.failed));
+  void submitReviewedSetup(event.currentTarget, "Retrying failed launches…", () =>
+    launchReviewed("setup.launch_reviewed", null, review.failed));
 });
 
 on("open-setup", "click", async (event) => {

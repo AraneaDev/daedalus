@@ -369,7 +369,7 @@
         <div id="setup-installers" class="button-list"></div>
       </div>
       <div id="review-feedback">
-        <p id="review-status" role="status"></p>
+        <p id="review-status" role="status" tabindex="-1"></p>
         <ul id="launch-outcomes" hidden></ul>
       </div>
       <div class="dialog-actions">
@@ -440,7 +440,7 @@
         <p id="worktree-root" class="mono"></p>
         <div id="worktree-list" class="button-list"></div>
       </section>
-      <p id="worktree-status" role="status"></p>
+      <p id="worktree-status" role="status" tabindex="-1"></p>
       <div class="dialog-actions">
         <button type="button" data-close>Cancel</button>
         <button type="submit" class="primary dialog-icon" data-icon="branch">Create worktree</button>
@@ -462,7 +462,9 @@
       <p id="workspace-close-status" role="status" tabindex="-1"></p>
       <div class="dialog-actions">
         <button type="button" autofocus data-close>Cancel</button>
-        <button type="submit" class="danger dialog-icon" data-icon="close">Close workspace</button>
+        <button type="submit" class="danger dialog-icon" data-icon="close" aria-label="Close workspace">
+          <span class="dialog-action-full">Close workspace</span><span class="dialog-action-compact">Close</span>
+        </button>
       </div>
     </form>
   </dialog>

@@ -2480,10 +2480,17 @@ function isCurrentWorktrees(view) {
 async function listWorktrees(view) {
   if (!isCurrentWorktrees(view)) return;
   const target = byId("worktree-list");
-  if (target.contains(document.activeElement)) byId("branch").focus();
+  const hadFocus = target.contains(document.activeElement);
   const pending = element("p", "Discovering worktrees…");
   pending.setAttribute("role", "status");
+  pending.tabIndex = -1;
   target.replaceChildren(pending);
+  if (hadFocus) pending.focus();
+  const finish = (nodes, next) => {
+    const restoreFocus = document.activeElement === pending;
+    target.replaceChildren(...nodes);
+    if (restoreFocus) next.focus();
+  };
   try {
     const result = rpc(await execute("worktree.list", { repo_dir: view.repo }), "Worktrees");
     if (!isCurrentWorktrees(view)) return;
@@ -2495,18 +2502,23 @@ async function listWorktrees(view) {
         const workspace = entries.find(({ root_dir: root }) => root === path) ?? await createManual(branch ?? head.slice(0, 8), path);
         byId("worktrees").close();
         await chooseWorkspace(workspace.id);
-      }), "workspace.create_manual", "chevron-right");
+      }, "Opening checkout…"), "workspace.create_manual", "chevron-right");
       control.append(element("span", label));
       control.title = label;
       return control;
     });
-    target.replaceChildren(...(controls.length ? controls : [element("p", "No worktrees found.")]));
+    if (controls.length) finish(controls, controls[0]);
+    else {
+      const empty = element("p", "No worktrees found.");
+      empty.tabIndex = -1;
+      finish([empty], empty);
+    }
   } catch (error) {
     if (isCurrentWorktrees(view)) {
       const status = element("p", error.message);
       status.setAttribute("role", "status");
-      target.replaceChildren(status, button("Retry loading checkouts", () => void listWorktrees(view),
-        "worktree.list", "refresh"));
+      const retry = button("Retry loading checkouts", () => void listWorktrees(view), "worktree.list", "refresh");
+      finish([status, retry], retry);
     }
   }
 }
@@ -2521,7 +2533,7 @@ on("worktree-form", "submit", (event) => {
     byId("worktrees").close();
     await chooseWorkspace(result.workspace_id);
     reportProvision(result, "Worktree opened.");
-  });
+  }, "Creating worktree…");
 });
 
 let closingWorkspace;

@@ -3868,8 +3868,37 @@ test("a stale setup can adopt the current baseline and retry only failed assignm
   assert.equal(await review.getByLabel("Development server argument 1", { exact: true }).inputValue(), "--address");
   assert.equal(await review.getByLabel("Development server argument 2", { exact: true }).inputValue(), "one two");
   await review.getByLabel("Start tests").check();
-  await review.getByRole("button", { name: "Save and launch" }).click();
+  const executable = review.getByLabel("Development server executable", { exact: true });
+  const originalExecutable = await executable.inputValue();
+  let release;
+  let saving = false;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  await page.route("**/api/v2/actions/setup.save_and_launch", async (route) => {
+    saving = true;
+    await held;
+    await route.fallback();
+  }, { times: 1 });
+  await review.getByRole("button", { name: "Save and launch" }).press("Enter");
+  await poll(() => saving);
+  const draft = review.locator("#review-draft");
+  assert(await draft.evaluate((node) => node.inert));
+  assert(await review.locator("#review-status").evaluate((node) => {
+    const status = node.getBoundingClientRect();
+    const feedback = node.parentElement.getBoundingClientRect();
+    return node === document.activeElement && node.textContent === "Saving terminal setup…" &&
+      status.height > 0 && status.bottom <= feedback.bottom;
+  }));
+  await page.keyboard.type("new command");
+  assert.equal(await executable.inputValue(), originalExecutable);
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await review.screenshot({ path: join(capture, "browser-setup-save-pending.png") });
+  }
+  release();
   await review.getByText(/changed since you reviewed/).waitFor();
+  assert.equal(await draft.evaluate((node) => node.inert), false);
   const loadBaseline = review.getByRole("button", { name: "Load current setup" });
   assert(await loadBaseline.evaluate((node) => node === document.activeElement));
   await loadBaseline.click();
@@ -3899,7 +3928,7 @@ test("existing checkouts scroll inside the dialog and discovery can be retried",
   }));
   let attempts = 0;
   await page.route("**/api/v2/actions/worktree.list", async (route) => {
-    if (++attempts === 1) {
+    if (++attempts <= 2) {
       await route.fulfill({ status: 500, json: { error: { code: "io_error", message: "Discovery failed." } } });
     } else {
       await route.fulfill({ json: { result: rpc("Worktrees", checkouts), cursor: fixture.cursor } });
@@ -3908,9 +3937,16 @@ test("existing checkouts scroll inside the dialog and discovery can be retried",
   await page.getByRole("button", { name: "New Git worktree" }).click();
   const dialog = page.getByRole("dialog", { name: "New Git Worktree" });
   await dialog.getByText("Discovery failed.", { exact: true }).waitFor();
-  await dialog.getByRole("button", { name: "Retry loading checkouts", exact: true }).press("Enter");
+  const retry = dialog.getByRole("button", { name: "Retry loading checkouts", exact: true });
+  await retry.press("Enter");
+  await poll(() => attempts === 2);
+  await retry.waitFor();
+  assert(await retry.evaluate((node) => node === document.activeElement));
+  await retry.press("Enter");
   const list = dialog.locator("#worktree-list");
-  await list.getByRole("button", { name: /main · Primary checkout/ }).waitFor();
+  const first = list.getByRole("button", { name: /main · Primary checkout/ });
+  await first.waitFor();
+  assert(await first.evaluate((node) => node === document.activeElement));
   assert.equal(await list.getByRole("button").count(), 7);
   const footer = dialog.locator(".dialog-actions");
   const before = await footer.boundingBox();
@@ -3922,6 +3958,13 @@ test("existing checkouts scroll inside the dialog and discovery can be retried",
   assert(await list.evaluate((node) => node.scrollTop > 0));
   assert.deepEqual(await footer.boundingBox(), before);
   if (capture) await page.screenshot({ path: join(capture, "browser-worktree-checkouts-end.png") });
+  await page.route("**/api/v2/actions/workspace.create_manual", (route) => route.fulfill({ status: 500, json: {
+    error: { code: "io_error", message: "Could not open checkout." },
+  } }), { times: 1 });
+  await last.press("Enter");
+  await dialog.getByText("Could not open checkout.", { exact: true }).waitFor();
+  assert(await last.evaluate((node) => node === document.activeElement));
+  if (capture) await page.screenshot({ path: join(capture, "browser-worktree-open-failed.png") });
   await last.press("Enter");
   await dialog.waitFor({ state: "hidden" });
   assert.deepEqual(calls.filter(({ request }) => request.action === "workspace.create_manual")
@@ -3941,8 +3984,10 @@ test("worktree retry uses explicit branch intent and dirty removal requires conf
   assert((await branch.boundingBox()).y < (await checkout.boundingBox()).y);
   assert(await branch.evaluate((node) => node === document.activeElement));
   await dialog.getByLabel("Branch", { exact: true }).fill("feature");
-  await dialog.getByRole("button", { name: "Create worktree" }).click();
+  const create = dialog.getByRole("button", { name: "Create worktree" });
+  await create.press("Enter");
   await dialog.getByText("Branch already exists.").waitFor();
+  assert(await create.evaluate((node) => node === document.activeElement));
   await dialog.getByRole("radio", { name: "Use an existing branch" }).check();
   await dialog.getByRole("button", { name: "Create worktree" }).click();
   await page.getByRole("heading", { name: "feature" }).waitFor();
@@ -4004,6 +4049,19 @@ test("workspace close adapts to a newly dirty worktree and keeps coarse controls
   for (const control of [cancel, close, remove.locator(".."), compose.locator("..")]) {
     assert((await control.boundingBox()).height >= 44);
   }
+  await page.setViewportSize({ width: 320, height: 640 });
+  assert(await close.evaluate((node) => {
+    const face = getComputedStyle(node, "::after");
+    const button = node.getBoundingClientRect();
+    const text = document.createRange();
+    text.selectNodeContents(node);
+    const lines = [...text.getClientRects()].filter((line) => line.width > 0);
+    return button.height >= 44 && lines.length > 0 && lines.every((line) =>
+      line.top >= button.top + parseFloat(face.top) &&
+      line.bottom <= button.bottom - parseFloat(face.bottom));
+  }), "the phone-width Close action fits within its button face");
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-close-workspace-touch.png") });
   await remove.check();
   await compose.check();
   await compose.focus();
@@ -7322,6 +7380,11 @@ test("Agent Board creates goals and refreshes a stale proposal before approval",
   const create = board.getByRole("region", { name: "New goal", exact: true });
   await create.getByLabel("Goal", { exact: true }).fill("Prepare a verified patch");
   assert.equal(await create.getByLabel("Lead", { exact: true }).inputValue(), "planner");
+  const touch = await page.context().newCDPSession(page);
+  await touch.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  const teammate = create.getByRole("checkbox", { name: "builder" }).locator("..");
+  assert((await teammate.boundingBox()).height >= 44);
+  await touch.send("Emulation.setTouchEmulationEnabled", { enabled: false });
   await create.getByRole("checkbox", { name: "builder" }).check();
   assert.equal(await create.getByRole("checkbox", { name: "offline" }).count(), 0);
   await create.getByRole("button", { name: "Create goal" }).click();
@@ -7440,7 +7503,12 @@ test("Agent Board retains task details and requires confirmation to recover an u
   const recover = board.getByRole("region", { name: "Reassign task", exact: true });
   await recover.getByRole("button", { name: "Reassign" }).click();
   assert(!calls.some(({ request }) => request.command?.kind === "recover"));
-  await recover.getByRole("checkbox", { name: /confirm the previous write terminal/ }).check();
+  const touch = await page.context().newCDPSession(page);
+  await touch.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  const confirmStopped = recover.getByRole("checkbox", { name: /confirm the previous write terminal/ });
+  assert((await confirmStopped.locator("..").boundingBox()).height >= 44);
+  await touch.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await confirmStopped.check();
   await recover.getByRole("button", { name: "Reassign" }).click();
   await board.getByText("Task reassigned.").waitFor();
   assert.deepEqual(calls.find(({ request }) => request.command?.kind === "recover").request.command, {
