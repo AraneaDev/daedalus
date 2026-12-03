@@ -449,11 +449,13 @@ elif actions == ["hidden"]:
 elif actions == ["dismiss-if-open"]:
     if a11y.find(tree, label):
         subprocess.run(["xdotool", "key", "Escape"], check=True)
-elif actions == ["scroll"]:
+elif actions in (["scroll"], ["end"]):
+    key = "End" if actions == ["end"] else "Down"
+
     def reveal():
         if a11y.find(tree, label):
             return True
-        subprocess.run(["xdotool", "key", "Down"], check=True)
+        subprocess.run(["xdotool", "key", key], check=True)
         return False
 
     until(f"scroll to {label}", reveal)
@@ -606,8 +608,9 @@ xdotool key Home
 xdotool mousemove --window "$window" 282 410 click 5
 capture agent-board-inspector-partial 564x720+0+0
 xdotool windowsize --sync "$window" 562 720
-xdotool key End
-settings_control "Approve"
+# X11 can report the new window size before the resized inspector is ready for End.
+settings_control "Back" focus
+settings_control "Approve" end
 settings_control "Back"
 capture agent-board-inspector-back 562x720+0+0
 settings_control "Back" activate
