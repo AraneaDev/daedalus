@@ -302,6 +302,10 @@ pub enum UiCommand {
         default_agent: AgentPreset,
     },
     ClosePane(PaneId),
+    ClosePaneFromDialog {
+        pane_id: PaneId,
+        session: u64,
+    },
     CloseWorkspace {
         id: WorkspaceId,
         compose_down: bool,
@@ -574,6 +578,11 @@ pub enum UiEvent {
     },
     PaneClosed {
         pane_id: PaneId,
+    },
+    TerminalCloseFailed {
+        pane_id: PaneId,
+        session: u64,
+        message: String,
     },
     Snapshot(GridSnapshot),
     RecoveredSnapshot {
@@ -1322,6 +1331,17 @@ async fn handle_command(
         UiCommand::ClosePane(pane_id) => {
             terminal::close(conn, pane_id).await?;
             sink.emit(UiEvent::PaneClosed { pane_id });
+        }
+        UiCommand::ClosePaneFromDialog { pane_id, session } => {
+            match terminal::close(conn, pane_id).await {
+                Ok(()) => sink.emit(UiEvent::PaneClosed { pane_id }),
+                Err(RpcError::Proto(error)) => sink.emit(UiEvent::TerminalCloseFailed {
+                    pane_id,
+                    session,
+                    message: error.to_string(),
+                }),
+                Err(error) => return Err(error),
+            }
         }
         UiCommand::CloseWorkspace {
             id,

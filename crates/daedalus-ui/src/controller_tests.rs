@@ -1031,7 +1031,9 @@ fn search_rejects_stale_results_and_routes_input_and_scrollback_to_the_selected_
     assert!(
         matches!(pending.next(), Some(UiCommand::SendInput { pane_id, data}) if pane_id == pane && data == b"pwd\r")
     );
-    assert!(matches!(pending.next(), Some(UiCommand::ClosePane(id)) if id == pane));
+    assert!(
+        matches!(pending.next(), Some(UiCommand::ClosePaneFromDialog { pane_id: id, .. }) if id == pane)
+    );
     w.app
         .handle_daemon_event(UiEvent::PaneClosed { pane_id: pane });
     assert!(!w.app.state.panes.contains_key(&pane));
@@ -1110,9 +1112,14 @@ fn terminal_close_confirms_the_original_pane_and_defaults_to_cancel() {
     assert_eq!(w.app.state.focused_pane_id(), Some(runner));
     press(&mut w.app, KeyCode::Tab, NamedKey::Tab, false);
     press(&mut w.app, KeyCode::Enter, NamedKey::Enter, false);
-    assert!(matches!(w.command(), UiCommand::ClosePane(id) if id == agent));
+    assert!(
+        matches!(w.command(), UiCommand::ClosePaneFromDialog { pane_id: id, .. } if id == agent)
+    );
     press(&mut w.app, KeyCode::Enter, NamedKey::Enter, true);
     assert!(w.idle(), "held Enter must not reach the surviving terminal");
+    w.app
+        .handle_daemon_event(UiEvent::PaneClosed { pane_id: agent });
+    assert!(w.app.state.terminal_close_modal.target.is_none());
 
     w.app.handle_ui_action(UiAction::CloseTerminal);
     w.app
@@ -1121,7 +1128,69 @@ fn terminal_close_confirms_the_original_pane_and_defaults_to_cancel() {
     assert!(
         !w.commands
             .try_iter()
-            .any(|message| matches!(message, UiCommand::ClosePane(_)))
+            .any(|message| matches!(message, UiCommand::ClosePaneFromDialog { .. }))
+    );
+}
+
+#[test]
+fn terminal_close_keeps_its_original_target_until_the_daemon_replies() {
+    use daedalus_ui::input::TerminalCloseAction;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Terminal close retry");
+    let pane = ws.panes[0].id;
+    let runner = ws.panes[2].id;
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws]));
+    w.app.open_terminal_close(pane);
+    let session = w.app.state.terminal_close_modal.session();
+    w.app
+        .handle_ui_action(UiAction::TerminalClose(TerminalCloseAction::Confirm));
+    assert!(
+        matches!(w.command(), UiCommand::ClosePaneFromDialog { pane_id: target, session: sent }
+        if target == pane && sent == session)
+    );
+    assert_eq!(w.app.state.terminal_close_modal.target, Some(pane));
+    assert_eq!(
+        w.app.state.terminal_close_modal.submission_status(),
+        Some(("Closing terminal…", false))
+    );
+    w.app
+        .handle_ui_action(UiAction::TerminalClose(TerminalCloseAction::Activate));
+    assert!(w.idle());
+    w.app.handle_daemon_event(UiEvent::TerminalCloseFailed {
+        pane_id: pane,
+        session,
+        message: "Could not stop terminal.".into(),
+    });
+    assert_eq!(w.app.state.terminal_close_modal.target, Some(pane));
+    assert_eq!(
+        w.app.state.terminal_close_modal.submission_status(),
+        Some(("Could not stop terminal.", true))
+    );
+    w.app.state.focus_role_shortcut(PaneRole::Runner);
+    w.app
+        .handle_ui_action(UiAction::TerminalClose(TerminalCloseAction::Activate));
+    assert!(
+        matches!(w.command(), UiCommand::ClosePaneFromDialog { pane_id: target, session: sent }
+        if target == pane && sent == session)
+    );
+    w.app
+        .handle_daemon_event(UiEvent::PaneClosed { pane_id: pane });
+    assert!(w.app.state.terminal_close_modal.target.is_none());
+    w.app.open_terminal_close(runner);
+    w.app.handle_daemon_event(UiEvent::TerminalCloseFailed {
+        pane_id: pane,
+        session,
+        message: "Stale failure.".into(),
+    });
+    assert_eq!(w.app.state.terminal_close_modal.target, Some(runner));
+    assert!(
+        w.app
+            .state
+            .terminal_close_modal
+            .submission_status()
+            .is_none()
     );
 }
 
@@ -1793,7 +1862,9 @@ fn pointer_routes_header_sidebar_and_overlay_clicks_using_the_rendered_layout() 
     assert!(w.idle());
     let (_, [_, confirm]) = daedalus_ui::layout::overlays::confirmation_rects(1440., 900., 1.);
     click(&mut w.app, confirm);
-    assert!(matches!(w.command(), UiCommand::ClosePane(id) if id == runner));
+    assert!(
+        matches!(w.command(), UiCommand::ClosePaneFromDialog { pane_id: id, .. } if id == runner)
+    );
 }
 
 #[test]

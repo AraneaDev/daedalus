@@ -734,11 +734,27 @@ impl TextRenderer {
         let line = 16. * s;
         let mut top = content.y;
         for (text, color) in
-            std::iter::once((state.closing_terminal_notice().to_owned(), theme.text_muted)).chain(
-                state
-                    .closing_terminal_label()
-                    .map(|label| (label, theme.text_primary)),
-            )
+            std::iter::once((state.closing_terminal_notice().to_owned(), theme.text_muted))
+                .chain(
+                    state
+                        .closing_terminal_label()
+                        .map(|label| (label, theme.text_primary)),
+                )
+                .chain(
+                    state
+                        .terminal_close_modal
+                        .submission_status()
+                        .map(|(message, error)| {
+                            (
+                                message.to_owned(),
+                                if error {
+                                    theme.status_err
+                                } else {
+                                    theme.text_muted
+                                },
+                            )
+                        }),
+                )
         {
             if let Some(item) = self.build_chrome_text(
                 ChromeLineSpec {
@@ -764,10 +780,9 @@ impl TextRenderer {
                 self.modal_items.push(item);
             }
         }
-        let enabled = state
-            .terminal_close_modal
-            .target
-            .is_some_and(|id| state.can_close_terminal(id));
+        let close = &state.terminal_close_modal;
+        let enabled =
+            !close.submitting && close.target.is_some_and(|id| state.can_close_terminal(id));
         for (text, rect, color) in [
             ("Cancel", cancel, theme.text_primary),
             (

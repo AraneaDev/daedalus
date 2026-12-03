@@ -9091,6 +9091,29 @@ test("Launch presets update the heading position and preserve focus as presets a
   assert(!calls.some(({ request }) => request.action === "setup.save_and_launch"));
 });
 
+test("long Launch presets scroll within Settings without moving navigation or Save", async (t) => {
+  const { page } = await start(t, userWorkspace, (_, state) => {
+    state.settings.document.assignments = Array.from({ length: 10 }, (_, index) => ({
+      id: String(index), name: "Checks " + index, role: "runner", argv: ["cargo", "test"],
+    }));
+  }, { hasTouch: true, ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Launch presets", exact: true }).click();
+  const first = settings.getByRole("button", { name: "Checks 0 · Runner", exact: true });
+  await first.waitFor();
+  const content = settings.locator("#settings-content");
+  const nav = settings.locator("nav");
+  const save = settings.getByRole("button", { name: "Save shared settings" });
+  const baseline = [await nav.boundingBox(), await save.boundingBox()];
+  assert.equal(await settings.evaluate((node) => node.scrollHeight - node.clientHeight), 0);
+  assert(await content.evaluate((node) => node.scrollHeight > node.clientHeight));
+  await settings.getByRole("button", { name: "Checks 9 · Runner", exact: true }).focus();
+  assert(await content.evaluate((node) => node.scrollTop > 0));
+  assert.deepEqual([await nav.boundingBox(), await save.boundingBox()], baseline);
+});
+
 test("Launch presets scroll by default and can use a compact list on a phone", async (t) => {
   const { page } = await start(t, userWorkspace, (_, state) => {
     state.settings.document.assignments = Array.from({ length: 10 }, (_, index) => ({
@@ -13884,6 +13907,33 @@ test("clicking a wrapped PNG path previews it in the web workbench", async (t) =
   await page.getByRole("img", { name: "Image from the workspace", exact: true }).waitFor();
   assert.equal(calls.filter(({ request }) => request.action === "terminal.preview_image").at(-1).request.path,
     "/workspace/Build report.png");
+});
+
+test("the close command dismisses the selected image without offering to stop its terminal", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.copyRows = [row("reports/plot.png", 0, 12)];
+  });
+  const link = page.locator('#screen a[data-preview-image="reports/plot.png"]').first();
+  await link.press("Enter");
+  const preview = page.getByRole("region", { name: "Image preview", exact: true });
+  await preview.waitFor();
+  const closeFromPalette = async () => {
+    await page.getByRole("button", { name: "Search commands", exact: true }).press("Enter");
+    const palette = page.getByRole("dialog", { name: "Command palette" });
+    const query = palette.getByRole("searchbox", { name: "Search commands" });
+    await query.fill("Close terminal");
+    await palette.getByRole("button", { name: "Close terminal", exact: true }).press("Enter");
+  };
+  const confirmation = page.getByRole("dialog", { name: "Close terminal?" });
+  await closeFromPalette();
+  assert(!await confirmation.isVisible());
+  await preview.waitFor({ state: "hidden" });
+  assert(await link.evaluate((node) => node === document.activeElement));
+  assert(!calls.some(({ request }) => request.action === "terminal.close"));
+  await closeFromPalette();
+  await confirmation.waitFor();
+  assert(!calls.some(({ request }) => request.action === "terminal.close"));
+  await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
 });
 
 test("selecting a PNG path does not open a preview or expose a path entry form", async (t) => {

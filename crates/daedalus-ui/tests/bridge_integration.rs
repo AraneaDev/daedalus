@@ -279,6 +279,27 @@ async fn daemon_bridge_bootstraps_three_panes_and_forwards_runner_failure_to_age
     .await
     .expect("daemon should acknowledge closing just the additional agent");
 
+    assert!(bridge.send(UiCommand::ClosePaneFromDialog {
+        pane_id: additional_agent,
+        session: 31
+    }));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let UiEvent::TerminalCloseFailed {
+                pane_id,
+                session,
+                message,
+            } = evt_rx.recv().await.unwrap()
+            {
+                assert_eq!((pane_id, session), (additional_agent, 31));
+                assert!(message.contains("pane not found"), "{message}");
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the rejected close should return to its dialog session");
+
     // Allow interactive shells to finish emitting their initial prompt / OSC 133 hooks.
     tokio::time::sleep(Duration::from_millis(400)).await;
 

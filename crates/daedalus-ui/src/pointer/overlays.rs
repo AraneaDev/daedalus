@@ -164,6 +164,9 @@ fn handle_overlay_click(
         let modal = close_workspace_modal_rect(width, height, scale);
         OverlayClick::Action(close_modal_click(modal, &state.close_modal, scale, x, y))
     } else if overlay == Some(ActiveOverlay::CloseTerminal) {
+        if state.terminal_close_modal.submitting {
+            return Some(OverlayClick::Consumed);
+        }
         let (_, [cancel, confirm]) =
             daedalus_ui::layout::overlays::confirmation_rects(width, height, scale);
         if cancel.contains(x, y) {

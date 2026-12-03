@@ -3300,7 +3300,8 @@ function renderCommands() {
       byId("terminals").querySelector('[aria-current="true"]')?.focus({ preventScroll: true });
     }, imageTab != null, null, "", "image"],
     ["Terminal actions", showTerminalMenu, Boolean(paneId), null, "", "terminal-actions"],
-    ["Close terminal", askCloseTerminal, Boolean(paneId), "terminal.close"],
+    ["Close terminal", imageTabSelected ? closeImagePeek : askCloseTerminal, Boolean(paneId),
+      imageTabSelected ? null : "terminal.close", "", "close"],
     ["Inspect runner failure", showFailure, paneSummary()?.role === "runner", "terminal.failure_trace"],
   ];
   const matches = entries.filter(([label, , available, , keywords = ""]) =>

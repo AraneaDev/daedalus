@@ -891,7 +891,7 @@ impl OverlayQuads<'_> {
                 self.border_w,
                 4. * metrics.scale,
             );
-            if index == focused {
+            if !state.submitting && index == focused {
                 push_focus_underline(self.quads, rect, metrics.scale, self.theme.text_muted);
             }
         }

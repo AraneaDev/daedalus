@@ -382,7 +382,9 @@ impl DaedalusApp {
     }
 
     fn terminal_close_action(&mut self, action: TerminalCloseAction) {
-        if self.state.active_overlay() != Some(daedalus_ui::state::ActiveOverlay::CloseTerminal) {
+        if self.state.active_overlay() != Some(daedalus_ui::state::ActiveOverlay::CloseTerminal)
+            || self.state.terminal_close_modal.submitting
+        {
             return;
         }
         let target = self
@@ -406,8 +408,13 @@ impl DaedalusApp {
             TerminalCloseAction::Focus(confirm) => modal.confirm_focused = can_confirm && confirm,
             TerminalCloseAction::Cancel => modal.close(),
             TerminalCloseAction::Confirm if can_confirm => {
-                modal.close();
-                if !self.send_command(UiCommand::ClosePane(target)) {
+                let session = modal.session();
+                if self.send_command(UiCommand::ClosePaneFromDialog {
+                    pane_id: target,
+                    session,
+                }) {
+                    self.state.terminal_close_modal.start_submission();
+                } else {
                     self.show_toast("Reconnect to close this terminal.", true);
                 }
             }

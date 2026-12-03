@@ -1578,6 +1578,7 @@ dialog fieldset > .checkbox, #workspace-close-form > .checkbox { display: flex; 
 .assignment-argument label { display: block; margin-block-start: var(--space-2); }
 .assignment-argument textarea { min-height: 2rem; resize: vertical; }
 .assignment-argument button { margin-block-end: var(--space-1); }
+#assignment-settings { position: relative; }
 #assignment-settings > fieldset { display: grid; gap: 6px; border: 0; margin: var(--space-2) 0 0; padding: 0; }
 :is(#assignment-settings .assignment-field, #settings-content .settings-field) { display: contents; }
 @container settings-fields (width < 360px) {

@@ -286,7 +286,9 @@ fn workbench_launch_opens_saved_sessions_and_stops_live_panes_without_saving() {
                 metrics.scale_factor,
             );
             click(&mut w.app, metrics, confirm);
-            assert!(matches!(w.command(), UiCommand::ClosePane(pane) if pane == agent));
+            assert!(
+                matches!(w.command(), UiCommand::ClosePaneFromDialog { pane_id: pane, .. } if pane == agent)
+            );
         } else {
             assert!(matches!(
                 w.command(),

@@ -72,6 +72,26 @@ impl Frame {
 }
 
 #[test]
+fn short_terminal_close_keeps_failure_visible_with_a_long_session_name() {
+    let mut frame = Frame::new();
+    let id = frame.state.focused_pane_id().unwrap();
+    frame.state.panes.get_mut(&id).unwrap().summary.session_name =
+        Some("Repository synchronization and verification terminal ".repeat(12));
+    let modal = &mut frame.state.terminal_close_modal;
+    modal.open(id);
+    modal.start_submission();
+    modal.fail_submission(id, modal.session(), "Could not stop terminal.".into());
+
+    let labels = frame.labels(320., 192.);
+    assert!(
+        labels
+            .iter()
+            .any(|label| label == "Could not stop terminal.")
+    );
+    assert!(labels.iter().any(|label| label == "Close terminal"));
+}
+
+#[test]
 fn diagnostics_render_compact_actions_and_name_the_focused_action() {
     use crate::renderer::workbench_icons::WorkbenchIcon;
     let mut frame = Frame::new();

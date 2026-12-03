@@ -141,6 +141,14 @@ impl DaedalusApp {
             worktree.session(),
             Some("The daemon did not confirm the worktree. Check existing checkouts before retrying.".into()),
         );
+        let terminal = &mut self.state.terminal_close_modal;
+        if let Some(pane) = terminal.target {
+            terminal.fail_submission(
+                pane,
+                terminal.session(),
+                "The daemon did not confirm closure. Check the terminal after reconnecting.".into(),
+            );
+        }
         self.state.close_modal.submitting = false;
         self.resize_requests.clear();
         if self.state.worktree_modal.discovery_pending {
@@ -476,6 +484,15 @@ impl DaedalusApp {
                 assignment,
                 navigation,
             } => self.assignment_started(workspace_id, pane_id, assignment, navigation),
+            UiEvent::TerminalCloseFailed {
+                pane_id,
+                session,
+                message,
+            } => {
+                self.state
+                    .terminal_close_modal
+                    .fail_submission(pane_id, session, message);
+            }
             UiEvent::PaneClosed { pane_id } => {
                 self.resize_requests.remove(&pane_id);
                 self.deferred_snapshot_needed.remove(&pane_id);
