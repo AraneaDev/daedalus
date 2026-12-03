@@ -37,9 +37,14 @@ daedalus-ctl agent approve TASK_UUID --workspace WORKSPACE_UUID
 ```
 
 New dispatches require approval by default. Use the board to review a proposal, then approve it
-to put the task in the participant's queue or reject it with `agent reject TASK_UUID`. To queue
-new dispatches immediately, set `agent approval-mode auto-start`. Set `agent approval-mode
-require-approval` to switch back. Existing proposals remain pending until explicitly decided.
+to put the task in the participant's queue or reject it with `agent reject TASK_UUID`.
+To change the workspace policy, open **Participants** and choose **Require approval** or
+**Direct dispatch** under **Approval policy**. The board marks the choice **Unsaved** and keeps
+the current policy active until you select **Save approval mode**. Existing proposals remain
+pending until you decide them.
+
+In the CLI, use `agent approval-mode auto-start` for direct dispatch or
+`agent approval-mode require-approval` to switch back.
 
 Use **Recipient** in the task draft to choose an online participant. On desktop, press
 **Down** on the picker to open it, use the arrow keys to choose a participant, and press

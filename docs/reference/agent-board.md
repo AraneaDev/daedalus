@@ -60,6 +60,11 @@ snapshots change.
 
 ## Refresh and writes
 
+In Participants, selecting an approval policy marks it **Unsaved** while the current policy
+remains active. **Save approval mode** checks the latest policy before writing. If the check
+already finds the selected policy active, clear the draft, confirm the current policy, and
+return focus to its control without sending another write.
+
 Continue refresh while details or forms are open. Immediately before writing, check the workspace
 and a fresh board snapshot. Check the relevant task state, participant eligibility, orchestrator,
 and policy. If the approval policy changed during composition, show the updated policy and ask the

@@ -64,6 +64,11 @@ In **Custom widgets**, scroll through the saved widgets or use **Tab** to move b
 Select a widget to see **Edit widget**, **Duplicate**, and **Pin to bar** or **Unpin** together.
 Use **Move earlier** or **Move later** to change its position in the list and, when pinned, on
 the bottom bar. **Remove widget** removes it from the workspace.
+
+When a widget or template draft has unsaved changes, **Back to Settings** and **Escape**
+ask whether to leave. Choose **Keep editing** to return to the draft or **Discard draft**
+to return to the widget or template list.
+
 Use **On click** in the widget editor to choose between opening details and running
 an action directly from the bottom bar. When a button widget has a report, use its
 **Details** icon beside the primary action to read it. On desktop, select **View widget details**
@@ -104,9 +109,9 @@ keep the widget name or primary action visible as status changes. Status lights 
 status colors and keep their text available to assistive technology in light-only mode. In narrow
 widgets, Warning and Error take priority over the longer status message.
 
-Use **Elements** in the widget editor to build an ordered row. Add the type you need,
-then use **Previous element** and **Next element** to move through the row. The browser also
-offers **Show all elements** for editing several elements from one view.
+Use **Elements** in the widget editor to build an ordered row. Add the type you need.
+In the focused element view, use **Previous element** and **Next element** to move
+the selection. Choose **Show all elements** to scroll through the full list.
 
 | Element | What it shows |
 | --- | --- |
@@ -123,14 +128,14 @@ in `display.elements`. The report lists each counter and progress reading, inclu
 unavailable readings.
 Each button in the row runs its named action. Clicking the rest of the widget opens its details.
 
-The **Advanced** editor accepts the full widget definition, including multiple
-sources, highlight rules, icons, and actions. In the browser, choose **Edit full definition**
-to work in one JSON document. Choose **Apply draft** to bring JSON changes into the widget
-editor, then save the widget. Set `display.style` to `badge`, `button`,
+Under **Advanced**, edit structured fields for multiple sources, highlight rules, icons, and
+actions. Choose **Edit full definition** to work in one JSON document. Use **Apply draft** to
+bring JSON changes into the widget editor, or **Discard JSON** to return without applying them.
+Choose **Save widget** to save the applied draft. Set `display.style` to `badge`, `button`,
 or `led` and `display.primary_action` to a named action ID. Set `run_in_runner` on a
 command action to run its arguments in a terminal.
 
-![Worktree widget open in the editor with appearance and element controls](../screenshots/widget-editor.png)
+![Worktree widget open on the Definition page of the desktop editor](../screenshots/widget-editor.png)
 
 Commands run from the workspace directory on the daemon host. Configure a refresh
 interval or use manual refresh. Advanced definitions also support refreshing when a
