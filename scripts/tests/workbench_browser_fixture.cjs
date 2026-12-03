@@ -90,6 +90,7 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
     const path = new URL(request.url, "http://localhost").pathname;
     const asset = {
       "/": ["index.html", "text/html"], "/workbench.css": ["workbench.css", "text/css"],
+      "/workbench-agent-board.css": ["workbench-agent-board.css", "text/css"],
       "/daedalus.png": ["../../../../../packaging/daedalus.png", "image/png"],
       "/favicon.svg": ["../../../../../packaging/daedalus.svg", "image/svg+xml"],
       "/workbench.js": ["workbench.js", "text/javascript"],
@@ -11419,6 +11420,10 @@ test("Agent Board uses a dedicated centered shell and a responsive desktop inspe
   const heading = board.getByRole("heading", { name: "Agent Board", exact: true });
   await heading.waitFor();
   assert(await heading.evaluate((node) => node === document.activeElement));
+  const stylesheets = await page.evaluate(() => Array.from(document.styleSheets)
+    .filter((sheet) => sheet.href).map((sheet) => new URL(sheet.href).pathname));
+  assert(stylesheets.includes("/workbench.css"));
+  assert(stylesheets.indexOf("/workbench-agent-board.css") > stylesheets.indexOf("/workbench.css"));
   assert.equal((await board.boundingBox()).width, 1120);
   assert.equal((await board.boundingBox()).x, 160);
   for (const selector of [".topbar", ".rail", "#pinned-widgets", "#terminals-view"]) {
