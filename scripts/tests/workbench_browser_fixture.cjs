@@ -4176,6 +4176,15 @@ test("workspace close adapts to a newly dirty worktree and keeps coarse controls
   assert.equal(requests, 0);
   const force = dialog.getByLabel("Confirm removal of a worktree with local changes");
   await force.check();
+  for (const [control, tone] of [[remove, "--warning"], [force, "--danger"]]) {
+    assert(await control.evaluate((node, property) => {
+      const style = getComputedStyle(node);
+      const theme = getComputedStyle(document.documentElement);
+      return style.appearance === "none" && node.offsetWidth === 16 && node.offsetHeight === 16 &&
+        style.getPropertyValue("--checkbox-ink").trim() === theme.getPropertyValue(property).trim() &&
+        getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/check.svg");
+    }, tone));
+  }
   const request = page.waitForRequest((request) => request.url().endsWith("/workspace.close"));
   await close.press("Enter");
   const submit = (await request).postDataJSON().request;
@@ -11603,7 +11612,30 @@ test("Agent Board goal drafts show the selection while editing in place", async 
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   await board.getByRole("button", { name: "New goal", exact: true }).click();
   const draft = board.getByRole("region", { name: "New goal", exact: true });
-  await draft.getByRole("checkbox", { name: "reviewer", exact: true }).check();
+  const teammate = draft.getByRole("checkbox", { name: "reviewer", exact: true });
+  assert(await teammate.isChecked());
+  const indicator = () => teammate.evaluate((node) => {
+    const style = getComputedStyle(node);
+    const check = getComputedStyle(node, "::before");
+    return {
+      appearance: style.appearance, size: [node.offsetWidth, node.offsetHeight],
+      outline: style.outlineStyle, check: check.maskImage.includes("/workbench-icons/check.svg"),
+      border: style.borderColor, fill: style.backgroundColor,
+    };
+  });
+  const selected = await indicator();
+  assert.equal(selected.appearance, "none");
+  assert.deepEqual(selected.size, [14, 14]);
+  assert(selected.check && selected.border !== selected.fill);
+  await teammate.press("Space");
+  assert(!(await teammate.isChecked()));
+  assert.equal((await indicator()).outline, "none");
+  assert(await teammate.evaluate((node) => getComputedStyle(node.parentElement).textDecorationLine === "underline"));
+  await teammate.press("Space");
+  assert(await teammate.isChecked());
+  await page.emulateMedia({ forcedColors: "active" });
+  assert.equal((await indicator()).appearance, "auto");
+  await page.emulateMedia({ forcedColors: "none" });
   const goal = draft.getByLabel("Goal", { exact: true });
   const backButton = draft.getByRole("button", { name: "Back", exact: true });
   const title = draft.getByRole("heading", { name: "New goal", exact: true });

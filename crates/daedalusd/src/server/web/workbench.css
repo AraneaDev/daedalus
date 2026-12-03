@@ -786,7 +786,28 @@ button[data-role="runner"] { --role-color: var(--runner); }
   #terminal-layout[data-split="true"] #search-form { position: relative; inset: auto; align-self: flex-end; }
 }
 .checkbox { display: inline-flex; gap: var(--space-2); min-height: 40px; align-items: center; }
-.checkbox input { flex: none; width: 1.1rem; height: 1.1rem; margin: 0; accent-color: var(--accent); }
+.checkbox input {
+  flex: none; width: var(--checkbox-size, 16px); height: var(--checkbox-size, 16px);
+  margin: 0; accent-color: var(--checkbox-ink, var(--accent));
+}
+@media (forced-colors: none) {
+  :is(#board-operation-fields, #workspace-close-options) .checkbox input[type="checkbox"] {
+    appearance: none; display: grid; place-items: center;
+    border: 1px solid var(--line); border-radius: 3px;
+    background: var(--checkbox-surface, var(--header));
+  }
+  :is(#board-operation-fields, #workspace-close-options) .checkbox input[type="checkbox"]:checked {
+    border-color: var(--checkbox-ink, var(--accent));
+    background: color-mix(in srgb-linear,
+      var(--checkbox-ink, var(--accent)) var(--checkbox-tint, 16%), var(--checkbox-surface, var(--header)));
+  }
+  :is(#board-operation-fields, #workspace-close-options) .checkbox input[type="checkbox"]:checked::before {
+    content: ""; width: 10px; height: 10px;
+    background: var(--checkbox-ink, var(--accent));
+    mask: url("/workbench-icons/check.svg") center / contain no-repeat;
+  }
+  :is(#board-operation-fields, #workspace-close-options) .checkbox input[type="checkbox"]:disabled { opacity: .64; }
+}
 #search-result, .terminal-footer { color: var(--muted); min-height: 1.5em; }
 .terminal-viewport {
   position: relative; flex: 1 1 0; min-height: 260px; overflow: auto; scrollbar-gutter: stable; background: var(--well);
@@ -2371,7 +2392,10 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
   margin-block-start: auto; padding-block-start: var(--space-3);
 }
 #workspace-close-form { display: flex; flex: 1; flex-direction: column; }
-#workspace-close-options { min-inline-size: 0; padding: 0; margin: 0; border: 0; }
+#workspace-close-options {
+  --checkbox-surface: var(--well); --checkbox-tint: 10%;
+  min-inline-size: 0; padding: 0; margin: 0; border: 0;
+}
 #workspace-close-options > .checkbox { font-size: 13px; }
 #close-workspace-target { line-height: 16px; overflow-wrap: anywhere; }
 #close-workspace-name { font-size: 14px; }
@@ -2382,8 +2406,8 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
   background: color-mix(in srgb, var(--warning) 9%, transparent);
 }
 #compose-close-unavailable { padding-block: 2px; color: var(--muted); }
-#remove-worktree { accent-color: var(--warning); }
-#force-worktree { accent-color: var(--danger); }
+#remove-worktree { --checkbox-ink: var(--warning); }
+#force-worktree { --checkbox-ink: var(--danger); }
 #workspace-close-form > .dialog-actions { padding-block-start: 5px; }
 .dialog-action-compact { display: none; }
 @media (max-width: 420px) {
@@ -2751,7 +2775,7 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 #agent-board button:is(.approve-action, [data-agent-action="agent.approve"]):focus-visible:not(:hover) {
   color: var(--text);
 }
-#board-operation-fields { display: grid; gap: var(--space-2); }
+#board-operation-fields { --checkbox-size: 14px; display: grid; gap: var(--space-2); }
 #agent-board #board-operation-fields > select { border-color: var(--control-line); }
 #board-operation-fields > label { color: var(--muted); }
 #board-operation[data-goal-draft] #board-operation-header {
