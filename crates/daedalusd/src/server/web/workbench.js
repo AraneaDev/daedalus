@@ -3193,6 +3193,12 @@ function closeImagePeek() {
   if (link) link.focus({ preventScroll: true });
   else focusTerminalCapture();
 }
+
+function closeSelectedTerminal() {
+  if (imageTabSelected) closeImagePeek();
+  else askCloseTerminal();
+}
+
 on("terminal-area", "keydown", (event) => {
   if (event.key !== "Escape" || !imageTabSelected) return;
   event.preventDefault();
@@ -3300,7 +3306,7 @@ function renderCommands() {
       byId("terminals").querySelector('[aria-current="true"]')?.focus({ preventScroll: true });
     }, imageTab != null, null, "", "image"],
     ["Terminal actions", showTerminalMenu, Boolean(paneId), null, "", "terminal-actions"],
-    ["Close terminal", imageTabSelected ? closeImagePeek : askCloseTerminal, Boolean(paneId),
+    ["Close terminal", closeSelectedTerminal, Boolean(paneId),
       imageTabSelected ? null : "terminal.close", "", "close"],
     ["Inspect runner failure", showFailure, paneSummary()?.role === "runner", "terminal.failure_trace"],
   ];
@@ -3345,6 +3351,17 @@ on("commands", "keydown", (event) => {
     matches[0].click();
   }
 });
+document.addEventListener("keydown", (event) => {
+  if (event.isComposing || event.keyCode === 229 || !event.shiftKey || event.altKey ||
+      event.ctrlKey === event.metaKey || event.key.toLowerCase() !== "x" || !paneId) return;
+  const target = event.target;
+  if (dialogs.some((dialog) => dialog.open) ||
+      (target !== capture && target instanceof Element && target.closest("input, textarea, select, [contenteditable]"))) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (!event.repeat) closeSelectedTerminal();
+}, { capture: true });
+
 document.addEventListener("keydown", (event) => {
   if (event.isComposing) return;
   if (event.key.toLowerCase() === "k" && (event.ctrlKey || event.metaKey) && !event.altKey &&

@@ -1,13 +1,21 @@
 use super::{Control, SettingsAction, SettingsDialog};
 use crate::bridge::WorkbenchOperation;
 use Control::*;
-use daedalus_proto::ClientMessage;
+use daedalus_proto::{ClientMessage, WorkspaceId};
+use uuid::Uuid;
 
 mod definition;
 mod details;
 mod elements;
 pub use elements::ElementCardControl;
 mod sharing;
+
+#[derive(Clone, Debug)]
+pub(super) struct PendingWidgetRefresh {
+    widget: String,
+    revision: u64,
+    token: Uuid,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WidgetAppearanceGroup {
@@ -41,6 +49,44 @@ impl Control {
 }
 
 impl SettingsDialog {
+    pub(super) fn reattach_widget_refresh(&mut self) {
+        let Some(refresh) = self
+            .widget_workspace
+            .and_then(|workspace| self.pending_widget_refreshes.get(&workspace))
+        else {
+            return;
+        };
+        if self
+            .custom
+            .selected()
+            .is_some_and(|widget| widget.id == refresh.widget)
+            && self
+                .custom
+                .state
+                .as_ref()
+                .is_some_and(|state| state.revision == refresh.revision)
+        {
+            self.custom.attach_report_refresh(refresh.token);
+        }
+    }
+
+    pub fn retire_widget_refresh(&mut self, workspace: WorkspaceId, token: Uuid) -> bool {
+        if self
+            .pending_widget_refreshes
+            .get(&workspace)
+            .is_some_and(|refresh| refresh.token == token)
+        {
+            self.pending_widget_refreshes.remove(&workspace);
+            return true;
+        }
+        false
+    }
+
+    pub fn interrupt_widget_refreshes(&mut self) {
+        self.pending_widget_refreshes.clear();
+        self.custom.interrupt_report_refresh();
+    }
+
     pub fn appearance_preview_name(&self) -> Option<&str> {
         let name = self.custom.draft.as_ref()?.widget.name.trim();
         Some(if name.is_empty() { "Widget" } else { name })
@@ -211,6 +257,9 @@ impl SettingsDialog {
         }
         match control {
             CustomNew => self.custom.state.is_some(),
+            CustomRefresh => self
+                .widget_workspace
+                .is_some_and(|workspace| !self.pending_widget_refreshes.contains_key(&workspace)),
             CustomSave if self.template_edit.is_some() => {
                 self.template_library_current()
                     && !self.template_save_pending()
@@ -423,15 +472,25 @@ impl SettingsDialog {
                         WorkbenchOperation::WidgetPreview(token)
                     }
                     ClientMessage::GetWidgetResults {
-                        refresh: Some(_), ..
+                        workspace_id,
+                        refresh: Some(widget),
                     } => {
                         let Some(revision) = self.custom.state.as_ref().map(|state| state.revision)
                         else {
                             return SettingsAction::None;
                         };
-                        let Some(token) = self.custom.start_report_refresh() else {
+                        let token = Uuid::new_v4();
+                        if !self.custom.attach_report_refresh(token) {
                             return SettingsAction::None;
-                        };
+                        }
+                        self.pending_widget_refreshes.insert(
+                            *workspace_id,
+                            PendingWidgetRefresh {
+                                widget: widget.clone(),
+                                revision,
+                                token,
+                            },
+                        );
                         WorkbenchOperation::WidgetRefresh { revision, token }
                     }
                     ClientMessage::InvokeWidgetAction { widget, .. } => {

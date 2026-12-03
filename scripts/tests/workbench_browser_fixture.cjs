@@ -2682,6 +2682,38 @@ test("terminal cursor keys honor application mode in snapshots and deltas", asyn
   assert.equal(bytes(), application + normal);
 });
 
+test("the close shortcut confirms the selected terminal without forwarding Ctrl+X", async (t) => {
+  const { page, calls } = await start(t, userWorkspace);
+  const capture = page.getByRole("textbox", { name: "Interactive terminal" });
+  await page.getByTestId("terminal-output").getByText("Initial text").waitFor();
+  const writes = () => calls.filter(({ request }) => request.action === "terminal.send_bytes")
+    .map(({ request }) => request.data);
+  await capture.press("Control+x");
+  await poll(() => writes().length > 0);
+  assert.deepEqual(writes(), [[24]]);
+
+  const dialog = page.getByRole("dialog", { name: "Close terminal?" });
+  await capture.press("Control+Shift+X");
+  await dialog.waitFor();
+  const cancel = dialog.getByRole("button", { name: "Cancel", exact: true });
+  await cancel.focus();
+  await page.keyboard.down("Control");
+  await page.keyboard.down("Shift");
+  await page.keyboard.down("X");
+  await page.keyboard.down("X");
+  await page.keyboard.up("X");
+  await page.keyboard.up("Shift");
+  await page.keyboard.up("Control");
+  assert(await cancel.evaluate((node) => node === document.activeElement));
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await page.waitForFunction(() => document.activeElement === document.getElementById("terminal-capture"));
+  await capture.press("Control+x");
+  await poll(() => writes().flat().length >= 2);
+  assert.deepEqual(writes().flat(), [24, 24]);
+  assert(!calls.some(({ request }) => request.action === "terminal.close"));
+});
+
 test("an exited terminal keeps keyboard Find, Copy, and history review without PTY writes", async (t) => {
   const workspace = structuredClone(userWorkspace);
   workspace.panes[1].status = { exited: { code: 0 } };
@@ -14027,6 +14059,12 @@ test("the close command dismisses the selected image without offering to stop it
   await preview.waitFor({ state: "hidden" });
   assert(await link.evaluate((node) => node === document.activeElement));
   assert(!calls.some(({ request }) => request.action === "terminal.close"));
+  await link.press("Enter");
+  await preview.waitFor();
+  await page.keyboard.press("Control+Shift+X");
+  await preview.waitFor({ state: "hidden" });
+  assert(!await confirmation.isVisible());
+  assert(await link.evaluate((node) => node === document.activeElement));
   await closeFromPalette();
   await confirmation.waitFor();
   assert(!calls.some(({ request }) => request.action === "terminal.close"));

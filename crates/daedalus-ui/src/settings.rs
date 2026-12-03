@@ -417,6 +417,7 @@ pub struct SettingsDialog {
     open_picker: Option<Control>,
     pub custom_supported: bool,
     pub custom: WidgetEditor,
+    pending_widget_refreshes: std::collections::HashMap<WorkspaceId, custom::PendingWidgetRefresh>,
     widget_exit_confirmation: Option<WidgetExitConfirmation>,
     selected_template: Option<String>,
     template_edit: Option<templates::TemplateEdit>,
@@ -630,6 +631,7 @@ impl SettingsDialog {
         if !self.custom.open_details(index) {
             return false;
         }
+        self.reattach_widget_refresh();
         self.first_row = 0;
         self.set_focus(CloseSettings);
         self.revision = self.revision.wrapping_add(1);
@@ -727,6 +729,7 @@ impl SettingsDialog {
             setup_baseline,
             initial_preset_defaults,
             pending_status: self.pending_status.take(),
+            pending_widget_refreshes: std::mem::take(&mut self.pending_widget_refreshes),
             ..Default::default()
         };
         if self.assignments.is_empty() {

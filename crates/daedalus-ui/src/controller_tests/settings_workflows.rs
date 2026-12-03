@@ -1605,6 +1605,19 @@ fn widget_report_refresh_keeps_the_reading_and_reports_failure_before_retry() {
     apply_control(&mut w, Control::CustomRefresh);
     assert!(w.commands.try_recv().is_err());
 
+    w.app.handle_settings_action(SettingsAction::Cancel);
+    assert!(!w.app.state.settings.open);
+    w.app.open_widget_details(Some(0));
+    w.commands.try_iter().for_each(drop);
+    announces(&w, "Refreshing widget result…");
+    assert!(!w.app.state.settings.enabled(Control::CustomRefresh));
+    assert_eq!(
+        w.app.state.settings.custom.preview.as_ref().unwrap().label,
+        "Recorded result"
+    );
+    apply_control(&mut w, Control::CustomRefresh);
+    assert!(w.commands.try_recv().is_err());
+
     daemon_workbench_reply(
         &mut w,
         id,
@@ -1621,6 +1634,9 @@ fn widget_report_refresh_keeps_the_reading_and_reports_failure_before_retry() {
     let UiCommand::Workbench { operation, .. } = w.command() else {
         panic!("expected retry")
     };
+    w.app.handle_settings_action(SettingsAction::Cancel);
+    w.app.open_widget_details(Some(0));
+    w.commands.try_iter().for_each(drop);
     daemon_workbench_reply(
         &mut w,
         id,

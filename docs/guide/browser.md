@@ -12,6 +12,8 @@ lets your browser set the PTY dimensions. Other viewers can continue reading the
 Each pane footer shows how many columns and rows fit in its own visible area.
 Use **Older output** and **Live output** to move between scrollback and the live terminal.
 Press **Shift+End** from a terminal to return to live output.
+Press **Ctrl+Shift+X** (**Cmd+Shift+X** on macOS) to open the terminal close confirmation.
+When an image preview is selected, the shortcut closes the preview.
 Use **Search commands** or **Ctrl/Cmd+K** to find actions.
 
 In **Workspace settings**, use **Workspace** for the name and terminal layout, **Launch presets**

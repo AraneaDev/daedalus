@@ -72,6 +72,7 @@ impl DaedalusApp {
         }
         if !queued && self.state.settings.widget_workspace == Some(id) {
             if let Some(token) = report_refresh {
+                self.state.settings.retire_widget_refresh(id, token);
                 self.state.settings.custom.finish_report_refresh(
                     token,
                     Err("Reconnect to refresh the widget result.".into()),
@@ -315,6 +316,9 @@ impl DaedalusApp {
         settings: bool,
         response: Result<ResponsePayload, String>,
     ) {
+        if !self.state.settings.retire_widget_refresh(id, token) {
+            return;
+        }
         let current = settings
             && self.state.active_workspace_id == Some(id)
             && self.state.settings.is_custom_page()
