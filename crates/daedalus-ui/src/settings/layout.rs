@@ -346,6 +346,23 @@ impl SettingsDialog {
         } else {
             (None, actions.as_slice())
         };
+        let (json_actions, actions) = if matches!(
+            actions,
+            [
+                Control::CustomDiscardDefinition,
+                Control::CustomApplyDefinition,
+                ..
+            ]
+        ) {
+            actions.split_at(2)
+        } else {
+            (&[][..], actions)
+        };
+        let json_actions_height = if json_actions.is_empty() {
+            0.
+        } else {
+            ROW_CONTROL_SLOT
+        };
         let recovery_height = if recovery.is_some() { ROW } else { 0. };
         let show_footer_hint = !widget_editor || recovery.is_some() || !self.hint().is_empty();
         let footer_height = if show_footer_hint {
@@ -372,6 +389,7 @@ impl SettingsDialog {
             + body_gap
             + preview_height
             + FOOTER
+            + json_actions_height
             + recovery_height
             + row_height
             + if show_first_picker_option { ROW } else { 0. };
@@ -413,7 +431,8 @@ impl SettingsDialog {
             )
         });
         let top = content_top + preview_height * unit;
-        let footer_top = modal.bottom() - (footer_height + recovery_height) * unit;
+        let footer_top =
+            modal.bottom() - (footer_height + json_actions_height + recovery_height) * unit;
 
         let split_preset_shortcuts = self.is_assignments_page() && width / unit < 428.;
         let stack_pane_widgets = self.is_pane_widgets_page() && width / unit < 420.;
@@ -901,8 +920,19 @@ impl SettingsDialog {
                 &mut controls,
                 &[recovery],
                 content_left + width - recovery_width,
-                modal.bottom() - (48. + recovery_height) * unit,
+                modal.bottom() - (48. + json_actions_height + recovery_height) * unit,
                 recovery_width,
+                unit,
+            );
+        }
+        if !json_actions.is_empty() {
+            let json_width = width.min(250. * unit);
+            push_row(
+                &mut controls,
+                json_actions,
+                content_left + width - json_width,
+                modal.bottom() - (48. + json_actions_height) * unit,
+                json_width,
                 unit,
             );
         }

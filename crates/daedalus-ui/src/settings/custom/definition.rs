@@ -31,7 +31,13 @@ impl SettingsDialog {
             return vec![
                 pages,
                 vec![CustomDefinition],
-                vec![CustomBack, CustomDiscardDefinition, CustomApplyDefinition],
+                vec![
+                    CustomDiscardDefinition,
+                    CustomApplyDefinition,
+                    CustomBack,
+                    CustomPreview,
+                    CustomSave,
+                ],
             ];
         }
         if self
@@ -459,6 +465,9 @@ impl SettingsDialog {
                     .as_ref()
                     .ok_or("Open a widget to test it")?
                     .build()?;
+                // Show the result in the draft's existing preview surface.
+                // Unapplied JSON is rejected before this command runs.
+                editor.advanced = false;
                 return Ok(Some(ClientMessage::PreviewWidget {
                     workspace_id: id,
                     name: widget.name,

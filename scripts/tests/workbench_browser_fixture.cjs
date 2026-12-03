@@ -6048,8 +6048,9 @@ test("Save as template retries against the current library after reconnect", asy
 });
 
 test("widget Advanced applies or discards complete JSON without losing the existing fields", async (t) => {
-  const { page, calls } = await start(t);
-  await page.setViewportSize({ width: 320, height: 720 });
+  const { page, calls } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme: "dark" }),
+    { ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.setViewportSize({ width: 320, height: 640 });
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
@@ -6065,10 +6066,26 @@ test("widget Advanced applies or discards complete JSON without losing the exist
   const json = editor.getByRole("textbox", { name: "Widget definition (JSON)", exact: true });
   const apply = editor.getByRole("button", { name: "Apply draft", exact: true });
   const discard = editor.getByRole("button", { name: "Discard JSON edits", exact: true });
+  const save = editor.getByRole("button", { name: "Save widget", exact: true });
   assert(await json.evaluate((node) => node === document.activeElement));
+  assert.deepEqual(await json.evaluate((node) => [node.selectionStart, node.scrollTop, node.scrollLeft]), [0, 0, 0]);
   assert.equal((await apply.boundingBox()).height, 29);
   const [applyBounds, discardBounds] = await Promise.all([apply.boundingBox(), discard.boundingBox()]);
   assert(Math.abs(applyBounds.y - discardBounds.y) <= 1);
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: join(capture, "browser-json-compact.png") });
+    await page.setViewportSize({ width: 900, height: 720 });
+    await page.screenshot({ path: join(capture, "browser-json-wide.png") });
+    await page.setViewportSize({ width: 320, height: 640 });
+  }
+  const footer = editor.locator("#widget-editor-footer");
+  assert.equal(await footer.getByRole("button", { name: "Apply draft", exact: true }).count(), 1);
+  const saveBounds = await save.boundingBox();
+  assert(saveBounds.y - applyBounds.y >= 29 && saveBounds.y - applyBounds.y <= 40);
+  await json.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+  assert.deepEqual(await apply.boundingBox(), applyBounds);
   const original = JSON.parse(await json.inputValue());
   assert.equal(original.sources[0].key, "ci.health");
   await page.setViewportSize({ width: 320, height: 360 });
@@ -6083,8 +6100,9 @@ test("widget Advanced applies or discards complete JSON without losing the exist
   await page.setViewportSize({ width: 320, height: 720 });
   await editor.getByRole("button", { name: "Appearance", exact: true }).press("Enter");
   assert(await json.isVisible());
-  await editor.getByRole("button", { name: "Save widget", exact: true }).press("Enter");
-  assert(!calls.some(({ request }) => request.action === "widget.create"));
+  await save.press("Enter");
+  await editor.getByRole("button", { name: "Preview widget", exact: true }).press("Enter");
+  assert(!calls.some(({ request }) => ["widget.create", "widget.preview"].includes(request.action)));
   await json.press("Escape");
   assert(await json.isVisible());
   assert.equal(await json.inputValue(), "{ invalid");

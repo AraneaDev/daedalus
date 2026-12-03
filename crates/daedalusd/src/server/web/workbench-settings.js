@@ -1034,6 +1034,7 @@ function setFullWidgetDefinition(text) {
   widgetDefinitionJson.value = text ?? "";
   widgetDefinitionJson.removeAttribute("aria-invalid");
   byId("widget-full-definition").hidden = text === null;
+  byId("widget-full-definition-actions").hidden = text === null;
   byId("widget-definition-fields").hidden = text !== null;
 }
 function showUnappliedWidgetJson() {
@@ -1694,6 +1695,9 @@ on("edit-full-widget-definition", "click", () => {
     setFullWidgetDefinition(stringifyWorkbenchJson(editorDefinition(), 2));
     status.textContent = "";
     widgetDefinitionJson.focus();
+    widgetDefinitionJson.setSelectionRange(0, 0);
+    widgetDefinitionJson.scrollTop = 0;
+    widgetDefinitionJson.scrollLeft = 0;
   } catch (error) {
     status.textContent = error.message;
   }

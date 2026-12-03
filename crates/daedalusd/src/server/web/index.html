@@ -920,11 +920,10 @@
             <label for="widget-actions">Actions (JSON)</label><textarea id="widget-actions" rows="4" spellcheck="false" class="mono"></textarea>
           </div>
           <div id="widget-full-definition" hidden>
-            <label for="widget-definition-json">Widget definition (JSON)</label>
-            <textarea id="widget-definition-json" rows="12" wrap="off" spellcheck="false" class="mono"></textarea>
-            <div class="controls">
-              <button type="button" class="dialog-icon" data-icon="close" id="discard-widget-definition" aria-label="Discard JSON edits">Discard JSON</button>
-              <button type="button" class="dialog-icon" data-icon="check" id="apply-widget-definition">Apply draft</button>
+            <p>Edit the widget definition as JSON.<br>Apply to the draft, then save.</p>
+            <div class="widget-json-field">
+              <label for="widget-definition-json">Widget definition (JSON)</label>
+              <textarea id="widget-definition-json" wrap="off" spellcheck="false" class="mono"></textarea>
             </div>
           </div>
         </section>
@@ -932,6 +931,10 @@
       <footer id="widget-editor-footer">
         <p id="widget-editor-status" role="status" tabindex="-1"></p>
         <div id="widget-preview-result"></div>
+        <div id="widget-full-definition-actions" hidden>
+          <button type="button" class="dialog-icon" data-icon="close" id="discard-widget-definition" aria-label="Discard JSON edits">Discard JSON</button>
+          <button type="button" class="dialog-icon primary" data-icon="check" id="apply-widget-definition">Apply draft</button>
+        </div>
         <div class="dialog-actions">
           <button id="widget-editor-reload" type="button" hidden class="dialog-icon" data-icon="history">Load current definition</button>
           <button id="back-widget-editor" type="button" class="dialog-icon" data-icon="chevron-left" aria-label="Back to Settings" title="Back to Settings">

@@ -1358,7 +1358,7 @@ impl SettingsDialog {
     }
 
     fn apply_control(&mut self, c: Control) -> SettingsAction {
-        if c == CustomBack && self.guard_definition_exit() {
+        if matches!(c, CustomBack | CustomPreview | CustomSave) && self.guard_definition_exit() {
             return SettingsAction::None;
         }
         self.dismiss_picker_outside(c);
@@ -1874,8 +1874,25 @@ mod tests {
         });
         dialog.open_custom_page();
         dialog.activate(CustomNew);
+        dialog.set_value(CustomName, "JSON health");
         dialog.activate(CustomAdvanced);
         assert!(dialog.value(CustomDefinition).unwrap().starts_with("{\n"));
+        let compact = dialog.layout(dialog.modal_rect(320., 640., 1.), 1.);
+        let bounds = |control| {
+            compact
+                .controls
+                .iter()
+                .find(|(kind, _)| *kind == control)
+                .unwrap()
+                .1
+        };
+        let apply = bounds(CustomApplyDefinition);
+        let save = bounds(CustomSave);
+        assert_eq!(apply.height, crate::layout::BUTTON_HEIGHT);
+        assert_eq!(apply.y, bounds(CustomDiscardDefinition).y);
+        assert_eq!(save.y, bounds(CustomPreview).y);
+        assert!(bounds(CustomDefinition).bottom() <= apply.y);
+        assert!(apply.bottom() < save.y);
         let layout = dialog.layout(dialog.modal_rect(940., 710., 1.), 1.);
         let panel = layout
             .controls
@@ -1890,6 +1907,13 @@ mod tests {
             dialog.page_selected(CustomAppearance),
             "unchanged JSON should allow switching"
         );
+        dialog.activate(CustomAdvanced);
+        assert!(matches!(
+            dialog.activate(CustomPreview),
+            SettingsAction::Workbench { request, .. }
+                if matches!(*request, daedalus_proto::ClientMessage::PreviewWidget { .. })
+        ));
+        assert!(dialog.page_selected(CustomEditorDefinition));
         dialog.activate(CustomAdvanced);
 
         dialog.set_value(
@@ -1934,9 +1958,12 @@ mod tests {
             key(&mut dialog, NamedKey::Escape, ModifiersState::empty()),
             SettingsAction::None
         ));
-        dialog.activate(CustomBack);
-        assert!(dialog.page_selected(CustomAdvanced));
-        assert_eq!(dialog.value(CustomDefinition), Some(before.as_str()));
+        for control in [CustomBack, CustomPreview, CustomSave] {
+            assert!(matches!(dialog.activate(control), SettingsAction::None));
+            assert!(dialog.page_selected(CustomAdvanced));
+            assert_eq!(dialog.focus, CustomDefinition);
+            assert_eq!(dialog.value(CustomDefinition), Some(before.as_str()));
+        }
 
         dialog.activate(CustomApplyDefinition);
         assert_eq!(dialog.focus, CustomDefinition);

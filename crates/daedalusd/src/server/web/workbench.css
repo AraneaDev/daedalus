@@ -1293,13 +1293,23 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
 #widget-definition-fields, #widget-full-definition, .widget-advanced-ids { display: grid; gap: 6px; min-width: 0; }
 #widget-definition-fields > button { justify-self: start; }
 #widget-editor-advanced textarea { min-width: 0; resize: vertical; font-family: var(--mono); }
-#widget-full-definition textarea { min-height: 180px; }
-#widget-full-definition .controls { justify-content: flex-end; }
+#widget-full-definition > p { margin: 0; color: var(--muted); line-height: 18px; }
+.widget-json-field {
+  display: grid; min-width: 0;
+  border: 1px solid var(--control-line); border-radius: var(--radius); background: var(--base);
+}
+.widget-json-field > label { padding: 3px 11px; color: var(--muted); line-height: 18px; }
+#widget-full-definition textarea {
+  height: clamp(150px, calc(55dvh - 26px), 248px); min-height: 100px;
+  padding: 7px 11px; border: 0; background: transparent; line-height: 20px;
+}
+.widget-json-field:has(:focus-visible) { box-shadow: var(--focus-underline); }
+.widget-json-field textarea:focus-visible { box-shadow: none; }
+@media (forced-colors: active) {
+  .widget-json-field:has(:focus-visible) { border-block-end-color: Highlight; }
+}
 @media (min-width: 840px) {
   .widget-advanced-ids { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-@media (max-width: 780px), (pointer: coarse) {
-  #widget-full-definition .controls > button { flex: 1 1 0; justify-content: center; padding-inline: var(--space-1); }
 }
 #widget-arguments, #widget-bar-fields, #widget-detail-fields { font-family: var(--mono); }
 #widget-editor .widget-definition-grid {
@@ -1388,6 +1398,13 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
   #widget-editor-reload { grid-column: 1 / -1; }
   .widget-editor-action-full { display: none; }
   .widget-editor-action-short { display: inline; }
+}
+#widget-editor-footer > #widget-full-definition-actions {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px;
+  width: min(250px, 100%); margin-block-start: 5px; margin-inline-start: auto;
+}
+#widget-full-definition-actions button {
+  justify-content: center; min-width: 0; padding-inline: var(--space-1); white-space: nowrap;
 }
 @media (max-width: 743px) and (min-height: 520px) {
   :is(#settings, #widget-editor)[open] {
