@@ -4106,13 +4106,14 @@ test("short Workspace activity scrolls history below fixed refresh and close act
   await dialog.getByRole("button", { name: "Check for new activity", exact: true }).click();
   const history = dialog.locator("#journal-list");
   await history.getByRole("listitem").first().waitFor();
+  await poll(() => history.evaluate((node) => node.clientHeight > 0 && node.scrollHeight > node.clientHeight));
   const header = dialog.locator("header");
   const initial = await header.boundingBox();
-  await page.mouse.move(initial.x + initial.width / 2, initial.y + initial.height + 25);
+  const bounds = await history.boundingBox();
+  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
   await page.mouse.wheel(0, 340);
-  await poll(() => dialog.evaluate((node) => node.scrollTop > 0 || node.querySelector("#journal-list").scrollTop > 0));
+  await poll(() => history.evaluate((node) => node.scrollTop > 0));
   assert.deepEqual(await header.boundingBox(), initial);
-  assert(await history.evaluate((node) => node.scrollTop > 0));
   assert.equal(await dialog.evaluate((node) => node.scrollTop), 0);
   await history.focus();
   assert(await history.evaluate((node) => node === document.activeElement));
@@ -6251,12 +6252,21 @@ test("Workspace settings stack labels on phones and align fields at wider widths
   }
   await page.setViewportSize({ width: 320, height: 420 });
   const title = settings.getByRole("heading", { name: "Workspace settings", exact: true });
-  const [dialogBox, titleBox, closeBox] = await Promise.all([
-    settings.boundingBox(), title.boundingBox(), close.boundingBox(),
-  ]);
-  assert.equal(titleBox.x - dialogBox.x, 13);
-  assert(Math.abs(titleBox.y + titleBox.height / 2 - dialogBox.y - 27.5) <= 1);
-  assert(Math.abs(titleBox.y + titleBox.height / 2 - closeBox.y - closeBox.height / 2) <= 1);
+  // The resize handler can recenter the dialog when it changes the scrollbar gutter.
+  const shortHeader = await title.evaluate((heading) => {
+    const dialog = heading.closest("dialog").getBoundingClientRect();
+    const title = heading.getBoundingClientRect();
+    const close = heading.parentElement.querySelector("[data-close]").getBoundingClientRect();
+    const titleCenter = title.y + title.height / 2;
+    return {
+      inset: title.x - dialog.x,
+      verticalInset: titleCenter - dialog.y,
+      closeCenterOffset: titleCenter - close.y - close.height / 2,
+    };
+  });
+  assert.equal(shortHeader.inset, 13);
+  assert(Math.abs(shortHeader.verticalInset - 27.5) <= 1);
+  assert(Math.abs(shortHeader.closeCenterOffset) <= 1);
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   if (capture) await page.screenshot({ path: join(capture, "browser-short-settings-header.png") });
   await close.press("Enter");
