@@ -638,7 +638,30 @@ def exercise(binaries, scratch, screen):
             ui = Workbench(screen, client)
             ui.wait_control(project_name_field)
             ui.click_control("orbit, ", prefix=True)
-            until("agent relaunched", lambda: (project / "agent-started").exists())
+            try:
+                until("agent relaunched", lambda: (project / "agent-started").exists())
+            except AssertionError as error:
+                try:
+                    if desktop_captures:
+                        capture_window(
+                            ui, desktop_captures, "desktop-reopen-timeout.png"
+                        )
+                    labels = [
+                        ui.a11y.property(node, "Name")
+                        for node in ui.a11y.children(ui.tree)
+                    ]
+                    error.add_note(f"Workbench status and controls: {labels}")
+                    listing = cli("workspace", "list", "--json")
+                    error.add_note(f"Workspaces: {listing.stdout or listing.stderr}")
+                    recents = cli("workspace", "recent", "--json")
+                    error.add_note(
+                        f"Recent projects: {recents.stdout or recents.stderr}"
+                    )
+                except (OSError, subprocess.SubprocessError) as diagnostics:
+                    error.add_note(
+                        f"Could not collect reconnect diagnostics: {diagnostics}"
+                    )
+                raise
             assert not (project / "server-started").exists()
             ui.wait_absent(project_name_field)
             ui.wait_control("Workspace orbit")
@@ -1023,6 +1046,9 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.click_control("Activity")
     ui.wait_control("checks blocked")
     ui.click_control(f"Blocked · {worker['name']}")
+    ui.wait_control("Back to Activity")
+    if desktop_captures:
+        capture_window(ui, desktop_captures, "desktop-agent-board-result-details.png")
     ui.click_control("Create follow-up")
     ui.wait_control("Goal")
     ui.wait_control("Done when")

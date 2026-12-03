@@ -114,7 +114,7 @@ jobs:
         run: |
           for screenshot in \
             desktop/desktop-setup-review{,-scrolled}.png browser/browser-setup-review{,-scrolled}.png \
-            {desktop/desktop,browser/browser}-agent-board-policy-draft.png \
+            {desktop/desktop,browser/browser}-agent-board-{policy-draft,result-details}.png \
             browser/{browser-widget-templates-compact,browser-widget-short-editor,browser-template-short-editor}.png \
             browser/{browser-terminal-find,browser-board-keyboard-inbox,browser-board-keyboard-activity,browser-board-activity-labels,browser-inbox-message-wrap}.png \
             desktop/{workbench-2560,desktop-terminal-capacity-wide,desktop-terminal-capacity-resized,footer-widgets,compact-footer-widgets,footer-widget-details,footer-widget-keyboard-home,footer-widget-keyboard-end,footer-widget-readings,footer-widget-refresh,widget-action-pending,widget-action-list-scroll,widget-output-scroll,workspace-sidebar,workspace-rail-scrollbar,workspace-rail-scrollbar-partial,agent-coordination,agent-board-participants,agent-board-participants-compact,agent-board-participant-removal-focus,agent-board-activity,agent-board-task-approved,agent-board-task-filter,agent-board-task-recipients,agent-board-attention,agent-board-inspector-back,agent-board-inspector-partial,agent-board-list-scroll,agent-board-draft-selection,agent-board-plans-empty,agent-board-plans-feedback,agent-board-cancel-pending,agent-board-cancel-activity,agent-board-workspace,agent-board-orchestrator,add-agent,workspace-settings,workspace-settings-close,launch-arguments-scroll,workspace-preferences,diagnostics-scroll,pane-widgets,widget-templates,template-editor,template-output-menu,widget-template-menu,widget-template-choice,custom-widgets,widget-chooser-scroll,widget-editor,widget-appearance,widget-elements,widget-elements-all,widget-elements-scroll,widget-live-preview,widget-standalone-preview}.png \
@@ -137,6 +137,12 @@ jobs:
           name: workbench-screenshots
           path: ${{ runner.temp }}/workbench-screenshots
           if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: workbench-failure-screenshots
+          path: ${{ runner.temp }}/workbench-screenshots
+          if-no-files-found: ignore
 
   source-quality:
     runs-on: ubuntu-latest
