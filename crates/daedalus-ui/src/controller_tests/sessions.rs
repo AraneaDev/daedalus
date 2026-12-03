@@ -1274,7 +1274,11 @@ fn workspace_launch_opens_add_terminal_for_the_focused_role() {
     service.id = PaneId::new();
     service.role = PaneRole::Service;
     let service_id = service.id;
-    ws.panes.push(service);
+    let mut runner = service.clone();
+    runner.id = PaneId::new();
+    runner.role = PaneRole::Runner;
+    let runner_id = runner.id;
+    ws.panes.push(service.clone());
     w.app.state.set_workspaces(vec![ws]);
     w.app
         .state
@@ -1316,6 +1320,7 @@ fn workspace_launch_opens_add_terminal_for_the_focused_role() {
         old_pane_id: None,
         options,
         ticket,
+        navigation,
         ..
     } = w.command()
     else {
@@ -1329,19 +1334,53 @@ fn workspace_launch_opens_add_terminal_for_the_focused_role() {
     assert_eq!(options.shell.as_deref(), Some("/bin/sh"));
     assert_eq!(options.env["MODE"], "review");
     assert!(w.idle(), "the one-off terminal does not write setup");
+    w.app.handle_daemon_event(UiEvent::PaneSpawned {
+        summary: runner,
+        select_tab: PaneSelection::IfCurrent(navigation),
+    });
     w.app
         .handle_daemon_event(UiEvent::CustomTerminalLaunchFinished {
             ticket,
             result: Ok(()),
         });
+    assert_eq!(w.app.state.focused_pane_id(), Some(runner_id));
 
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Service, service_id);
     w.app.handle_ui_action(UiAction::OpenTerminalLaunch);
     let action = w.app.state.settings.activate(Control::LaunchCustomTerminal);
     w.app.handle_settings_action(action);
-    assert!(matches!(w.command(), UiCommand::CustomTerminalLaunch {
-        workspace_id: workspace, role: PaneRole::Service, old_pane_id: None, options, ..
-    } if workspace == workspace_id && options.command.is_none()));
+    let UiCommand::CustomTerminalLaunch {
+        workspace_id: workspace,
+        role: PaneRole::Service,
+        old_pane_id: None,
+        options,
+        navigation,
+        ..
+    } = w.command()
+    else {
+        panic!("one-off default shell must start a Service");
+    };
+    assert_eq!(workspace, workspace_id);
+    assert!(options.command.is_none());
     assert!(w.idle());
+
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Runner, runner_id);
+    service.id = PaneId::new();
+    let spawned_service = service.id;
+    w.app.handle_daemon_event(UiEvent::PaneSpawned {
+        summary: service,
+        select_tab: PaneSelection::IfCurrent(navigation),
+    });
+    assert!(w.app.state.panes.contains_key(&spawned_service));
+    assert_eq!(w.app.state.focused_pane_id(), Some(runner_id));
+    assert_eq!(
+        w.app.state.pane_id_for_role(PaneRole::Service),
+        Some(service_id)
+    );
 }
 
 #[test]

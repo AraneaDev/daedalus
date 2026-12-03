@@ -436,6 +436,7 @@ pub enum PaneSelection {
     Unspecified,
     Preserve,
     Select,
+    /// Focus the spawned terminal if its launch still owns navigation.
     IfCurrent(u64),
 }
 

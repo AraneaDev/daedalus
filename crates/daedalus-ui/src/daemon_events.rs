@@ -497,7 +497,11 @@ impl DaedalusApp {
                             .state
                             .launch_selection_is_current(summary.workspace_id, navigation) =>
                     {
-                        self.state.register_pane(summary, true);
+                        let (workspace, role, pane) =
+                            (summary.workspace_id, summary.role, summary.id);
+                        self.state.register_pane(summary, false);
+                        self.state
+                            .select_session_automatically(workspace, role, pane);
                     }
                     PaneSelection::Preserve | PaneSelection::IfCurrent(_) => {
                         self.state.register_pane_preserving_tab(summary);
