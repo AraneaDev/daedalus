@@ -4017,6 +4017,91 @@ test("a stale setup can adopt the current baseline and retry only failed assignm
   assert.deepEqual(errors, []);
 });
 
+for (const viewport of [{ width: 320, height: 262 }, { width: 340, height: 380 }, { width: 816, height: 493 }]) {
+  test(`worktree inputs and actions fit a ${viewport.width}x${viewport.height} viewport`, async (t) => {
+    const repository = `/fixture/${"very-long-repository-name/".repeat(10)}project`;
+    const workspace = { ...userWorkspace, project: { ...userWorkspace.project, repository } };
+    const hasTouch = viewport.width === 340;
+    const { page } = await start(t, workspace, undefined, { hasTouch, ignoreDefaultArgs: ["--hide-scrollbars"] });
+    await page.setViewportSize(viewport);
+    await page.route("**/api/v2/actions/worktree.list", (route) => route.fulfill({ json: {
+      cursor: fixture.cursor,
+      result: rpc("Worktrees", Array.from({ length: 7 }, (_, index) => ({
+        path: `${repository}/${index}`, branch: `feature-${index}`, head: "abc",
+        is_primary: index === 0, is_detached: false,
+      }))),
+    } }));
+    await page.getByRole("button", { name: "New Git worktree" }).click();
+    const dialog = page.getByRole("dialog", { name: "New Git Worktree" });
+    await dialog.getByRole("button", { name: /^feature-0/ }).waitFor();
+    const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+    if (capture) await page.screenshot({ path: join(capture, `browser-worktree-fit-${viewport.width}.png`) });
+    const geometry = await dialog.evaluate((node) => {
+      const frame = node.getBoundingClientRect();
+      const visible = (selector) => {
+        const control = node.querySelector(selector);
+        const bounds = control.getBoundingClientRect();
+        const top = document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+        return bounds.left >= frame.left && bounds.right <= frame.right &&
+          bounds.top >= frame.top && bounds.bottom <= frame.bottom && control.contains(top);
+      };
+      return {
+        horizontalOverflow: node.scrollWidth - node.clientWidth,
+        dialogOverflow: node.scrollHeight - node.clientHeight,
+        branch: visible("#branch"), intent: visible("[value=existing]"),
+        cancel: visible("[data-close]"), create: visible("[type=submit]"),
+      };
+    });
+    assert.deepEqual(geometry, {
+      horizontalOverflow: 0, dialogOverflow: 0, branch: true, intent: true, cancel: true, create: true,
+    });
+    const footer = dialog.locator(".dialog-actions");
+    if (hasTouch) {
+      assert(await footer.getByRole("button").evaluateAll((buttons) =>
+        buttons.every((button) => button.getBoundingClientRect().height >= 44)));
+    }
+    const actions = await footer.boundingBox();
+    const last = dialog.getByRole("button", { name: /^feature-6/ });
+    await last.focus();
+    assert(await last.evaluate((control) => {
+      const { x, y, width, height } = control.getBoundingClientRect();
+      return control.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+    }), "keyboard focus reveals the last checkout");
+    assert.deepEqual(await footer.boundingBox(), actions);
+  });
+}
+
+test("short worktree dialog shows pending and failed creation beside the actions", async (t) => {
+  const { page } = await start(t, userWorkspace, undefined, { hasTouch: true });
+  await page.setViewportSize({ width: 320, height: 262 });
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  await page.route("**/api/v2/actions/worktree.create", async (route) => {
+    await held;
+    await route.fulfill({ status: 400, json: { error: { code: "invalid_request", message: "Branch already exists." } } });
+  }, { times: 1 });
+  await page.getByRole("button", { name: "New Git worktree" }).click();
+  const dialog = page.getByRole("dialog", { name: "New Git Worktree" });
+  const input = dialog.getByLabel("Branch", { exact: true });
+  await input.fill("feature");
+  const create = dialog.getByRole("button", { name: "Create worktree" });
+  await create.focus();
+  await create.press("Enter");
+  const status = dialog.locator("#worktree-status");
+  const visible = () => status.evaluate((node) => {
+    const { x, y, width, height } = node.getBoundingClientRect();
+    return node.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+  });
+  await status.getByText(/Creating/).waitFor();
+  assert(await visible(), "the pending message is visible without scrolling");
+  release();
+  await status.getByText("Branch already exists.").waitFor();
+  assert(await visible(), "the error is visible without scrolling");
+  assert(await create.evaluate((button) => button === document.activeElement));
+  assert.equal(await input.inputValue(), "feature");
+});
+
 test("existing checkouts scroll inside the dialog and discovery can be retried", async (t) => {
   const { page, calls } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme: "dark" }),
     { ignoreDefaultArgs: ["--hide-scrollbars"] });

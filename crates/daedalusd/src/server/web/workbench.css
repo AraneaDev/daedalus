@@ -955,6 +955,7 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
   max-width: min(520px, calc(100vw - 24px)); --dialog-inset: 12px; border-radius: 6px;
 }
 #worktrees { max-width: min(420px, calc(100vw - 24px)); --dialog-inset: var(--space-4); }
+#worktrees[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); overflow: hidden; }
 :is(#create-workspace, #worktrees) > h2 { min-height: 38px; padding-block: 0; margin-bottom: var(--space-2); }
 :is(#pane-dialog, #terminal-menu) {
   --dialog-inset: 12px; max-width: min(380px, calc(100vw - 24px)); font-size: 13px;
@@ -1003,7 +1004,9 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
   #pane-form summary { min-height: 44px; }
   #pane-preset option { min-height: 44px; align-content: center; }
 }
-.workspace-composer { display: grid; gap: 6px; min-width: 0; font-size: 13px; }
+.workspace-composer {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; font-size: 13px;
+}
 .workspace-composer-field {
   display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: var(--space-2);
   min-width: 0; padding-inline: var(--space-2); border: 1px solid var(--control-line);
@@ -1028,7 +1031,7 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
 #workspace-advanced[open] { display: grid; gap: 6px; }
 #workspace-advanced > label { color: var(--muted); }
 .workspace-composer .button-list {
-  display: grid; gap: var(--space-1); max-height: 9rem; overflow: auto;
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-1); max-height: 9rem; overflow: auto;
   margin: 0; padding: 2px;
 }
 #recent-feedback {
@@ -1055,17 +1058,27 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
 .recent-project > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .recent-project-path { direction: rtl; text-align: left; }
 .recent-project-path, .recent-project-age { color: var(--muted); }
+#worktree-form { grid-template-rows: minmax(0, 1fr) auto; min-block-size: 0; }
+#worktree-form:has(#worktree-status:not(:empty)) { grid-template-rows: minmax(0, 1fr) auto auto; }
+.worktree-fields {
+  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(76px, 1fr);
+  gap: 6px; min-block-size: 0; overflow: auto;
+}
 #worktree-form .worktree-branch-intent {
   display: flex; flex-wrap: wrap; gap: 0 var(--space-3);
-  margin: 0; padding: 0 var(--space-2); border: 0;
+  min-inline-size: 0; margin: 0; padding: 0 var(--space-2); border: 0;
 }
 .worktree-branch-field { display: grid; gap: var(--space-1); }
 .worktree-branch-field > label { color: var(--muted); }
 .worktree-branch-field > input { min-width: 0; background: var(--well); }
 .worktree-branch-intent .checkbox { min-height: 28px; }
-#worktree-picker { padding: var(--space-1); border: 1px solid var(--line); border-radius: 5px; }
+#worktree-picker {
+  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr);
+  min-block-size: 0; padding: var(--space-1); border: 1px solid var(--line); border-radius: 5px;
+}
 #worktree-picker-heading, #worktree-root { margin: 0 var(--space-1); font-size: 12px; }
-#worktree-root { overflow-wrap: anywhere; }
+#worktree-root { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#worktree-status { margin: 0; max-block-size: min(36dvh, 12em); overflow: auto; overflow-wrap: anywhere; }
 #worktree-list {
   max-block-size: clamp(calc(var(--button-min-height) + 4px), calc(100dvh - 19rem),
     calc(4 * var(--button-min-height) + 3 * var(--space-1) + 4px));
@@ -1075,8 +1088,13 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
 #worktree-list button > span {
   min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
-#worktree-form .dialog-actions { justify-content: flex-end; gap: var(--space-2); }
-#worktree-form .dialog-actions button { flex: 0 1 144px; }
+#worktree-form .dialog-actions { justify-content: flex-end; flex-wrap: nowrap; gap: var(--space-2); }
+#worktree-form .dialog-actions button { flex: 0 1 144px; min-inline-size: 0; }
+@media (max-height: 350px) {
+  #worktrees { --dialog-inset: var(--space-2); }
+  .worktree-fields, #worktree-picker { grid-template-rows: none; }
+  #worktree-list { max-block-size: none; overflow: visible; }
+}
 #settings:has(:is(#settings-diagnostics, #settings-status-editor):not([hidden])) > #settings-notice { display: none; }
 .settings-diagnostics-heading { flex-direction: column; }
 .settings-diagnostics-heading > h3 { margin: 0 0 2px; font-size: 14px; font-weight: 400; }

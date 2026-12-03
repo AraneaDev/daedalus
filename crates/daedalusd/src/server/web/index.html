@@ -446,24 +446,34 @@
   <dialog id="worktrees" aria-labelledby="worktrees-heading">
     <h2 id="worktrees-heading" class="dialog-icon" data-icon="branch">New Git Worktree</h2>
     <form id="worktree-form" class="workspace-composer" data-agent-action="worktree.create">
-      <div class="worktree-branch-field">
-        <label for="branch">Branch</label>
-        <input id="branch" type="text" placeholder="feat/..." required autofocus>
+      <div class="worktree-fields">
+        <div class="worktree-branch-field">
+          <label for="branch">Branch</label>
+          <input id="branch" type="text" placeholder="feat/..." required autofocus>
+        </div>
+        <fieldset class="worktree-branch-intent">
+          <legend>Branch intent</legend>
+          <label class="checkbox">
+            <input type="radio" name="branch-intent" value="create" aria-label="Create a new branch" checked>
+            <span class="dialog-action-full">Create a new branch</span><span class="dialog-action-compact">New branch</span>
+          </label>
+          <label class="checkbox">
+            <input type="radio" name="branch-intent" value="existing" aria-label="Use an existing branch">
+            <span class="dialog-action-full">Use an existing branch</span><span class="dialog-action-compact">Existing branch</span>
+          </label>
+        </fieldset>
+        <section id="worktree-picker" aria-labelledby="worktree-picker-heading">
+          <h3 id="worktree-picker-heading">Existing checkouts</h3>
+          <p id="worktree-root" class="mono"></p>
+          <div id="worktree-list" class="button-list"></div>
+        </section>
       </div>
-      <fieldset class="worktree-branch-intent">
-        <legend>Branch intent</legend>
-        <label class="checkbox"><input type="radio" name="branch-intent" value="create" checked> Create a new branch</label>
-        <label class="checkbox"><input type="radio" name="branch-intent" value="existing"> Use an existing branch</label>
-      </fieldset>
-      <section id="worktree-picker" aria-labelledby="worktree-picker-heading">
-        <h3 id="worktree-picker-heading">Existing checkouts</h3>
-        <p id="worktree-root" class="mono"></p>
-        <div id="worktree-list" class="button-list"></div>
-      </section>
       <p id="worktree-status" role="status" tabindex="-1"></p>
       <div class="dialog-actions">
         <button type="button" data-close>Cancel</button>
-        <button type="submit" class="primary dialog-icon" data-icon="branch">Create worktree</button>
+        <button type="submit" class="primary dialog-icon" data-icon="branch" aria-label="Create worktree">
+          <span class="dialog-action-full">Create worktree</span><span class="dialog-action-compact">Create</span>
+        </button>
       </div>
     </form>
   </dialog>

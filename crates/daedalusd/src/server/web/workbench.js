@@ -2486,6 +2486,7 @@ function showWorktrees(event) {
   worktreeView = view;
   byId("worktree-form").reset();
   byId("worktree-root").textContent = repo;
+  byId("worktree-root").title = repo;
   byId("worktree-status").textContent = "";
   if (byId("workspace-menu").open) swapDialog("workspace-menu", "worktrees");
   else showDialog("worktrees", event.currentTarget);
