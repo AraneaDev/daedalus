@@ -1906,7 +1906,11 @@ on("preview-widget-editor", "click", (event) => {
 function returnToSettings() {
   setWidgetDraftDiscard(false);
   swapDialog("widget-editor", "settings");
-  if (browserSettings.section === "widgets") renderWidgetSettings();
+  if (browserSettings.section === "widgets") {
+    renderWidgetSettings();
+    const selected = byId("widget-settings-picker").querySelector('[aria-current="true"]');
+    (selected ?? byId("new-widget")).focus();
+  }
   if (browserSettings.section === "templates") {
     renderLibrary();
     byId("template-settings-picker").querySelector('[aria-current="true"]')?.focus({ preventScroll: true });
@@ -2081,9 +2085,6 @@ on("widget-form", "submit", (event) => {
     const fromTemplateLibrary = previous.kind === "template" && browserSettings.section === "templates";
     if (fromTemplateLibrary) browserSettings.templateSelection = item.id;
     returnToSettings();
-    if (previous.kind === "widget" && browserSettings.section === "widgets") {
-      byId("widget-settings-picker").querySelector('[aria-current="true"]')?.focus({ preventScroll: true });
-    }
     settingsStatus(message);
   }, editorState?.kind === "template" ? "Saving template…" : "Saving widget…");
 });

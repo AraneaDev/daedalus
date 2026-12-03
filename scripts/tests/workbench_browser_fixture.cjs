@@ -5913,6 +5913,7 @@ test("Preferences keeps labels and controls aligned at phone and desktop widths"
 test("Workspace settings stack labels on phones and align fields at wider widths", async (t) => {
   const { page } = await start(t);
   await page.emulateMedia({ colorScheme: "dark" });
+  await page.getByRole("heading", { name: userWorkspace.name, exact: true }).waitFor();
   await page.getByRole("button", { name: "Workspace settings", exact: true }).press("Enter");
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   const close = settings.getByRole("button", { name: "Close", exact: true });
@@ -13018,6 +13019,55 @@ test("Agent Board Activity distinguishes loading, failure, and an empty result",
   }), [44, 44, 29]);
 });
 
+test("a short Agent Board Inbox can scroll back to the terminal action by touch", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, state } = await start(t, workspace, undefined, { hasTouch: true });
+  const reviewer = "reviewer-testing-subproject-west";
+  const recipient = "reviewer-testing-subproject-east";
+  state.board.orchestrator = reviewer;
+  state.board.participants = [
+    { name: reviewer, pane: fixture.pane, online: true },
+    { name: recipient, pane: secondPane, online: true },
+  ];
+  state.board.recent = Array.from({ length: 18 }, (_, index) => ({
+    sequence: index + 1, kind: "message", from: reviewer, to: recipient, text: "Report " + index + " " + "Abc".repeat(60),
+  }));
+  await page.setViewportSize({ width: 320, height: 262 });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).tap();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Inbox", exact: true }).tap();
+  const inbox = board.getByRole("region", { name: "Inbox", exact: true });
+  await inbox.getByRole("button", { name: "Open inbox · " + recipient, exact: true }).tap();
+  await inbox.getByText(/^Report 17 /).first().waitFor();
+
+  const back = board.getByRole("button", { name: "Back to terminals", exact: true });
+  const list = board.locator("#board-destinations");
+  assert((await back.boundingBox()).y < 0);
+  const cdp = await page.context().newCDPSession(page);
+  const swipeDown = async () => {
+    const box = await list.boundingBox();
+    const x = Math.round(box.x + box.width / 2);
+    const y = Math.max(12, Math.round(box.y + 16));
+    const end = Math.min(120, 250 - y);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    for (let distance = 20; distance <= end; distance += 20) {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y + distance }] });
+    }
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  };
+  await swipeDown();
+  await page.waitForFunction(() => document.getElementById("board-destinations").scrollTop === 0);
+  await swipeDown();
+  await page.waitForFunction(() => {
+    const back = document.getElementById("back-to-terminals");
+    const rect = back.getBoundingClientRect();
+    return rect.top >= 0 && rect.bottom <= innerHeight &&
+      back.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  });
+  await back.tap();
+  await board.waitFor({ state: "hidden" });
+});
+
 test("Agent Board opening an Inbox reveals the thread below a long roster", async (t) => {
   const { page, state } = await start(t, userWorkspace, undefined, { deviceScaleFactor: 1.5 });
   await page.emulateMedia({ colorScheme: "dark" });
@@ -15016,6 +15066,41 @@ for (const kind of ["widget", "template"]) {
     await editor.getByRole("button", { name: "Keep editing", exact: true }).waitFor({ timeout: 3000 });
   });
 }
+
+test("leaving the widget editor keeps keyboard focus in the selected widget", async (t) => {
+  const { page, state } = await start(t);
+  const definition = { display: { elements: [] } };
+  state.settings.document.widgets = [
+    { id: "health", name: "Health", pinned: false, definition },
+    { id: "checks", name: "Checks", pinned: false, definition },
+  ];
+  const opener = page.getByRole("button", { name: "Workspace settings", exact: true });
+  await opener.press("Enter");
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).press("Enter");
+  const checks = settings.getByRole("button", { name: "Checks", exact: true });
+  await checks.press("Enter");
+  const edit = settings.getByRole("button", { name: "Edit widget", exact: true });
+  const editor = page.getByRole("dialog", { name: "Edit widget", exact: true });
+  const back = editor.getByRole("button", { name: "Back to Settings", exact: true });
+  const assertReturn = async () => {
+    await settings.waitFor();
+    assert.equal(await checks.getAttribute("aria-current"), "true");
+    assert(await checks.evaluate((node) => node === document.activeElement));
+  };
+
+  await edit.press("Enter");
+  await back.press("Enter");
+  await assertReturn();
+  await edit.press("Enter");
+  await editor.getByRole("textbox", { name: "Widget name", exact: true }).fill("Changed Checks");
+  await back.press("Enter");
+  await editor.getByRole("button", { name: "Discard draft", exact: true }).press("Enter");
+  await assertReturn();
+  await settings.getByRole("button", { name: "Close", exact: true }).press("Enter");
+  await settings.waitFor({ state: "hidden" });
+  assert(await opener.evaluate((node) => node === document.activeElement));
+});
 
 test("widget exit protects a pending return to template inheritance", async (t) => {
   const { page, state } = await start(t);

@@ -3179,6 +3179,78 @@ fn late_approval_keeps_a_new_task_detail_open() {
 }
 
 #[test]
+fn agent_board_keeps_a_scrolled_task_visible_through_inspection_and_cancel_review() {
+    use daedalus_ui::agent_board::{Details, layout};
+    use daedalus_ui::layout::Rect;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Long task list");
+    let id = ws.id;
+    let proposals: Vec<_> = (1..=30)
+        .map(|index| Task {
+            id: uuid::Uuid::new_v4(),
+            from: "lead".into(),
+            to: "builder".into(),
+            goal: format!("Review task {index}"),
+            done_when: "Checks pass".into(),
+            artifacts: vec![],
+            claimed: false,
+        })
+        .collect();
+    let target = proposals.last().unwrap().id;
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            proposals,
+            orchestrator: Some("lead".into()),
+            ..Default::default()
+        },
+    );
+
+    let frame = |w: &Workbench| layout(&w.app.state, Rect::new(0., 0., 1200., 620.), 1.);
+    let task_visible = |w: &Workbench| {
+        let view = frame(w);
+        assert!(
+            view.items
+                .iter()
+                .any(|item| item.action == Some(Action::TaskDetails(target))),
+            "the last scrolled task stays visible"
+        );
+        view.list_scroll.unwrap().offset
+    };
+    let end = frame(&w).list_scroll.unwrap().max_offset;
+    assert!(end > 0.);
+    w.app.state.agent_board.list_offset = end;
+    assert_eq!(task_visible(&w), end);
+    w.app.activate_agent_board(Action::TaskDetails(target));
+    assert!(task_visible(&w) > 0.);
+    w.app.activate_agent_board(Action::ConfirmCancel {
+        task: target,
+        redispatch: false,
+    });
+    assert!(task_visible(&w) > 0.);
+    w.app.activate_agent_board(Action::CloseDetails);
+    assert_eq!(w.app.state.agent_board.details, Some(Details::Task(target)));
+    assert!(task_visible(&w) > 0.);
+    w.app.activate_agent_board(Action::CloseDetails);
+    assert_eq!(task_visible(&w), end);
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::TaskDetails(target))
+    );
+    w.app.activate_agent_board(Action::TaskDetails(target));
+    let list = frame(&w).list_scroll.unwrap();
+    w.app.scroll_agent_board(
+        crate::agent_coordination::BoardScrollRegion::List,
+        &list,
+        0.,
+    );
+    assert_eq!(frame(&w).list_scroll.unwrap().offset, 0.);
+}
+
+#[test]
 fn agent_board_keeps_the_selected_task_beside_its_inspector_on_wide_windows() {
     use daedalus_ui::agent_board::layout;
     use daedalus_ui::layout::Rect;

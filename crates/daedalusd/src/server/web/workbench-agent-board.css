@@ -323,6 +323,7 @@ body:has(#agent-board:not([hidden])) > .layout > main {
 main:has(#board-operation:not([hidden])) { scroll-padding-block-end: 88px; }
 @media (max-width: 780px) {
   html:has(#board-operation:not([hidden])) { scroll-padding-block-end: 88px; }
+  #board-content > #board-destinations:has(> #board-inbox:not([hidden])) { overscroll-behavior-y: auto; }
 }
 #agent-board button.approve-action { min-height: var(--control-touch-height); }
 button:is([data-agent-action="agent.approve"], .approve-action, #client-local-approve) {
