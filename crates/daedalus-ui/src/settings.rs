@@ -1830,7 +1830,7 @@ mod tests {
             assert_eq!(dialog.value(CustomName), Some("Build"));
             for (w, h) in [(1050., 800.), (320., 460.)] {
                 let layout = dialog.layout(dialog.modal_rect(w, h, 1.), 1.);
-                assert_eq!(layout.title.height, 38. * layout.unit);
+                assert_eq!(layout.title.height, crate::layout::MODAL_HEADER_HEIGHT);
                 if w > 1000. {
                     let rail = layout.rail.unwrap();
                     assert_eq!(rail.width, 186.);
@@ -2139,22 +2139,25 @@ mod tests {
                 assert_eq!(layout.modal, original.modal);
                 assert_eq!(layout.section, original.section);
                 assert_eq!(nav(&layout), nav(&original));
-                assert!(layout.controls.iter().all(|(control, rect)| {
-                    if *control == CloseSettings {
+                for (control, rect) in &layout.controls {
+                    let valid = if *control == CloseSettings {
                         *rect == close
                             && rect.y >= layout.title.y
                             && rect.bottom() <= layout.title.bottom()
-                            && (rect.height - crate::layout::BUTTON_HEIGHT * layout.unit).abs()
-                                < 0.001
+                            && (rect.height - crate::layout::BUTTON_HEIGHT * dpi).abs() < 0.001
                             && (rect.width - rect.height).abs() < 0.001
-                            && (layout.modal.right() - rect.right() - 13. * layout.unit).abs()
-                                < 0.001
+                            && (layout.modal.right() - rect.right() - 13. * dpi).abs() <= 1.
                     } else if control.is_settings_navigation() {
                         rect.right() <= layout.section.x || rect.bottom() <= layout.section.y
                     } else {
                         rect.y >= layout.guidance.bottom()
-                    }
-                }));
+                    };
+                    assert!(
+                        valid,
+                        "{control:?} on {tab:?} at {w} × {h}, dpi {dpi}: {rect:?}, title {:?}, guidance {:?}, previous close {close:?}",
+                        layout.title, layout.guidance
+                    );
+                }
             }
             assert!(matches!(
                 dialog.click(

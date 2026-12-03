@@ -304,6 +304,84 @@ fn desktop_modal_titles_share_the_left_inset_and_center_of_the_header() {
 }
 
 #[test]
+fn compact_settings_and_setup_keep_title_and_icons_at_browser_header_metrics() {
+    use crate::renderer::workbench_icons::WorkbenchIcon;
+
+    let mut frame = Frame::new();
+    let (width, height) = (320., 420.);
+    let assert_header =
+        |frame: &mut Frame, text: &str, icon: WorkbenchIcon, modal: Rect, height: f32| {
+            let title = frame
+                .renderer
+                .modal_items
+                .iter()
+                .find(|item| item.buffer.lines[0].text() == text)
+                .expect("visible heading");
+            let glyph = frame
+                .renderer
+                .modal_glyphs
+                .iter()
+                .find(|glyph| glyph.id == icon as u16)
+                .expect("visible heading icon");
+            let center = modal.y + (height + 1.) / 2.;
+            assert!((title.top + title.buffer.metrics().line_height / 2. - center).abs() <= 0.5);
+            assert!((glyph.top + glyph.height / 2. - center).abs() <= 0.5);
+            assert_eq!(glyph.left, modal.x + 13.);
+            assert_eq!(glyph.width, 14.);
+            assert_eq!(title.left, glyph.left + glyph.width + 7.);
+        };
+
+    frame.state.settings.begin(vec![]);
+    let modal = frame.state.settings.modal_rect(width, height, 1.);
+    frame.labels(width, height);
+    assert_header(
+        &mut frame,
+        "Workspace settings",
+        WorkbenchIcon::Settings,
+        modal,
+        54.,
+    );
+    let close = frame
+        .renderer
+        .modal_glyphs
+        .iter()
+        .find(|glyph| glyph.id == WorkbenchIcon::Close as u16 && glyph.top < modal.y + 54.)
+        .expect("visible header close icon");
+    assert_eq!(close.width, 14.);
+    assert!((close.top + close.height / 2. - modal.y - 27.5).abs() <= 0.5);
+
+    frame.state.settings.open = false;
+    frame.state.setup_review.begin(
+        "Demo".into(),
+        "/repo".into(),
+        daedalus_proto::SetupInspection {
+            commands: vec![],
+            available: vec!["sh".into()],
+            host: "local".into(),
+            platform: "linux".into(),
+            dependency_install: None,
+        },
+    );
+    let modal = crate::setup_review::modal_rect(width, height, 1.);
+    assert_eq!((modal.x, modal.y), (12., 12.));
+    frame.labels(width, height);
+    assert_header(
+        &mut frame,
+        "Review setup",
+        WorkbenchIcon::Clipboard,
+        modal,
+        38.,
+    );
+    let context = frame
+        .renderer
+        .modal_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text().starts_with("Demo ·"))
+        .expect("visible setup context");
+    assert!(context.top >= modal.y + 38.);
+}
+
+#[test]
 fn compact_workspace_dialog_keeps_the_standard_title_inset_and_size() {
     use crate::renderer::workbench_icons::WorkbenchIcon;
 

@@ -1,9 +1,17 @@
 use super::{Control, Rect, SetupReview, region};
 
 pub fn modal_rect(w: f32, h: f32, dpi: f32) -> Rect {
-    let width = (w - 12. * dpi).max(1.).min(700. * dpi);
-    let height = (h - 12. * dpi).max(1.).min(500. * dpi);
+    let width = (w - 24. * dpi).max(1.).min(700. * dpi);
+    let height = (h - 24. * dpi).max(1.).min(500. * dpi);
     Rect::new((w - width) / 2., (h - height) / 2., width, height)
+}
+
+pub(crate) fn header_rect(modal: Rect, dpi: f32) -> Rect {
+    Rect {
+        // Leave room for the context line above the first form control.
+        height: (crate::layout::MODAL_HEADER_HEIGHT * dpi).min(modal.height * 0.1),
+        ..modal
+    }
 }
 
 impl SetupReview {

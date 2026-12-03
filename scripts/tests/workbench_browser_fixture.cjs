@@ -1799,7 +1799,13 @@ test("setup review keeps actions visible above a long touch draft", async (t) =>
   assert.equal(await footer.getByRole("button").evaluateAll((buttons) =>
     new Set(buttons.map((button) => button.offsetTop)).size), 2);
   const heading = review.getByRole("heading", { name: "Review setup" });
-  const before = (await heading.boundingBox()).y;
+  const headingBox = await heading.boundingBox();
+  const reviewBox = await review.boundingBox();
+  assert.equal(reviewBox.x, 12);
+  assert.equal(headingBox.height, 38);
+  assert.equal(await heading.evaluate((node) =>
+    node.getBoundingClientRect().x + Number.parseFloat(getComputedStyle(node).paddingLeft)), reviewBox.x + 13);
+  const before = headingBox.y;
   assert(await draft.evaluate((node) => {
     node.scrollTop = node.scrollHeight;
     return node.scrollTop > 0;
@@ -5322,6 +5328,16 @@ test("Workspace settings stack labels on phones and align fields at wider widths
       await page.screenshot({ path: join(capture, screenshot) });
     }
   }
+  await page.setViewportSize({ width: 320, height: 420 });
+  const title = settings.getByRole("heading", { name: "Workspace settings", exact: true });
+  const [dialogBox, titleBox, closeBox] = await Promise.all([
+    settings.boundingBox(), title.boundingBox(), close.boundingBox(),
+  ]);
+  assert.equal(titleBox.x - dialogBox.x, 13);
+  assert(Math.abs(titleBox.y + titleBox.height / 2 - dialogBox.y - 27.5) <= 1);
+  assert(Math.abs(titleBox.y + titleBox.height / 2 - closeBox.y - closeBox.height / 2) <= 1);
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-short-settings-header.png") });
   await close.press("Enter");
   await settings.waitFor({ state: "hidden" });
 });

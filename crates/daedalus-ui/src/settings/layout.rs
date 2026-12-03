@@ -5,7 +5,8 @@ use super::{
     SettingsDialog, WidgetAppearanceGroup,
 };
 use crate::layout::{
-    BUTTON_HEIGHT, FIELD_HEIGHT, Rect, footer::WidgetFooterPreview, modal_header_action,
+    BUTTON_HEIGHT, FIELD_HEIGHT, MODAL_HEADER_HEIGHT, Rect, footer::WidgetFooterPreview,
+    modal_header_action,
 };
 use daedalus_proto::StatusLevel;
 use daedalus_proto::workbench::{WidgetDisplay, WidgetResult};
@@ -249,6 +250,12 @@ pub(crate) struct AppearanceSample {
     pub result: WidgetResult,
 }
 
+fn settings_header_height(modal: Rect, logical_height: f32, dpi: f32) -> f32 {
+    // Match the browser even when the form must scale down. In very short
+    // windows keep enough of the modal available for its fields and actions.
+    (logical_height * dpi).min(modal.height / 2.)
+}
+
 impl SettingsDialog {
     pub fn modal_rect(&self, w: f32, h: f32, dpi: f32) -> Rect {
         let width = (w - 24. * dpi).max(1.).min(MAX_WIDTH * dpi);
@@ -279,10 +286,15 @@ impl SettingsDialog {
         let editor_page = self.widget_editor_page();
         let widget_editor = editor_page.is_some();
         let widget_elements = editor_page == Some(Control::CustomElements);
-        let header = if widget_editor { 38. } else { HEADER };
+        let header = if widget_editor {
+            MODAL_HEADER_HEIGHT
+        } else {
+            HEADER
+        };
+        let header_height = settings_header_height(modal, header, dpi);
         let rows = self.rows();
         let (navigation, content) = rows.split_first().expect("settings navigation");
-        let navigation = navigation::SettingsNavigation::new(modal.width / dpi, header, navigation);
+        let navigation = navigation::SettingsNavigation::new(modal.width / dpi, navigation);
         let body_inset = if widget_editor {
             crate::layout::MODAL_HEADER_INSET
         } else {
@@ -401,19 +413,19 @@ impl SettingsDialog {
             (modal.height / FULL_SCALE_COMPACT_HEIGHT).min(modal.width / MIN_FULL_SCALE_WIDTH),
         );
         let unit = dpi
-            .min(modal.height / min_height.max(navigation.min_height()))
+            .min((modal.height - header_height) / min_height.max(navigation.min_height()))
             .min(width_scale);
         let title = Rect::new(
             modal.x + MARGIN * unit,
             modal.y,
             modal.width - 2. * MARGIN * unit,
-            header * unit,
+            header_height,
         );
         let content_left = modal.x + content_inset * unit;
         let width = modal.right() - body_inset * unit - content_left;
         let section = Rect::new(
             content_left,
-            modal.y + section_y * unit,
+            title.bottom() + section_y * unit,
             width,
             section_height * unit,
         );
@@ -779,11 +791,17 @@ impl SettingsDialog {
                         height: title.height,
                         ..modal
                     },
-                    unit,
+                    dpi,
                 ),
             ));
         }
-        let rail = navigation.append_controls(&mut controls, modal, unit);
+        let body = Rect::new(
+            modal.x,
+            title.bottom(),
+            modal.width,
+            modal.height - header_height,
+        );
+        let rail = navigation.append_controls(&mut controls, body, unit);
         let mut pane_widget_groups: Vec<PaneWidgetGroupLayout> = Vec::new();
         let mut widget_appearance_groups = Vec::new();
         let mut element_cards: Vec<(usize, Rect)> = Vec::new();
@@ -986,7 +1004,7 @@ impl SettingsDialog {
         );
 
         for (control, rect) in &mut controls {
-            if self.is_standard_button(*control) {
+            if *control != Control::CloseSettings && self.is_standard_button(*control) {
                 *rect = crate::layout::button_in(*rect, unit);
             } else if uses_standard_field_height(*control) {
                 *rect = crate::layout::field_in(*rect, unit);
@@ -1079,12 +1097,15 @@ impl SettingsDialog {
 
     fn output_layout(&self, modal: Rect, dpi: f32) -> SettingsLayout {
         let footer_height = self.output_footer_height(modal.width, dpi);
-        let min_height = OUTPUT_HEADER + 10. + 28. + OUTPUT_GUIDANCE + OUTPUT_ROW + footer_height;
-        let unit = dpi.min(modal.width / 296.).min(modal.height / min_height);
+        let header_height = settings_header_height(modal, OUTPUT_HEADER, dpi);
+        let min_height = 10. + 28. + OUTPUT_GUIDANCE + OUTPUT_ROW + footer_height;
+        let unit = dpi
+            .min(modal.width / 296.)
+            .min((modal.height - header_height) / min_height);
         let inset = MARGIN * unit;
         let width = modal.width - 2. * inset;
         let x = modal.x + inset;
-        let title = Rect::new(x, modal.y, width, OUTPUT_HEADER * unit);
+        let title = Rect::new(x, modal.y, width, header_height);
         let summary_height = if self.output_runner.is_none() || !self.position_label().is_empty() {
             28.
         } else {
@@ -1172,7 +1193,7 @@ impl SettingsDialog {
                         height: title.height,
                         ..modal
                     },
-                    unit,
+                    dpi,
                 ),
             ));
         }

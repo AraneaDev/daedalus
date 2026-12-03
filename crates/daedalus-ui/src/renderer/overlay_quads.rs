@@ -163,7 +163,7 @@ impl OverlayQuads<'_> {
             screen,
             theme,
             border_w,
-            crate::layout::MODAL_HEADER_HEIGHT * scale,
+            crate::setup_review::header_rect(modal, s).height,
         );
         for (control, rect) in state.setup_review.controls(modal) {
             if control == crate::setup_review::Control::Tool
@@ -370,11 +370,16 @@ impl OverlayQuads<'_> {
                 || (control == Control::Cancel && state.settings.is_standalone_output())
             {
                 if state.settings.focus == control {
+                    let scale = if state.settings.is_runner_output() {
+                        unit
+                    } else {
+                        s
+                    };
                     let underline = Rect::new(
-                        rect.x + (rect.width - 10. * unit) * 0.5,
-                        rect.y + rect.height * 0.5 + 9. * unit,
-                        10. * unit,
-                        unit,
+                        rect.x + (rect.width - 10. * scale) * 0.5,
+                        rect.y + rect.height * 0.5 + 9. * scale,
+                        10. * scale,
+                        scale,
                     );
                     quads.push(QuadInstance::new(underline, theme.text_primary));
                 }

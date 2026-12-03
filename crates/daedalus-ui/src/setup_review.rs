@@ -6,6 +6,7 @@ use crate::layout::Rect;
 pub use crate::layout::relative_rect as region;
 use crate::setup_tools::{guide_url, install_command};
 use command_line::CommandLine;
+pub(crate) use controls::header_rect;
 pub use controls::modal_rect;
 use daedalus_proto::{PaneRole, SetupInspection};
 use fields::CommandFields;

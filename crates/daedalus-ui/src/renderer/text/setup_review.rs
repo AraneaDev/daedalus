@@ -1,6 +1,6 @@
 use super::{AppState, ChromeLineSpec, Rect, TextRenderer, Theme, truncate_right_with_ellipsis};
 use crate::renderer::workbench_icons::WorkbenchIcon;
-use crate::setup_review::{Control, modal_rect, region, role_label};
+use crate::setup_review::{Control, header_rect, modal_rect, region, role_label};
 use unicode_width::UnicodeWidthStr;
 
 impl TextRenderer {
@@ -16,13 +16,11 @@ impl TextRenderer {
         let modal = modal_rect(w, h, dpi);
         let scale = dpi.min(modal.width / 400.).min(modal.height / 405.);
         let glyph = self.cell_w / (self.font_size_logical * dpi);
+        let header = header_rect(modal, dpi);
         self.push_dialog_title(
             "Review setup",
             WorkbenchIcon::Clipboard,
-            Rect {
-                height: crate::layout::MODAL_HEADER_HEIGHT * scale,
-                ..modal
-            },
+            header,
             dpi,
             theme.text_primary,
             0.,
@@ -49,6 +47,8 @@ impl TextRenderer {
                 self.push_modal_line(spec);
             }
         };
+        let mut context = region(modal, 0.035, 0.084, 0.93, 0.052);
+        context.y = context.y.max(header.bottom());
         line(
             &format!(
                 "{} · {} · {}",
@@ -56,7 +56,7 @@ impl TextRenderer {
                 review.host(),
                 review.folder.display()
             ),
-            region(modal, 0.035, 0.084, 0.93, 0.052),
+            context,
             super::CHROME_SUB_FONT_SIZE_LOGICAL,
             theme.text_muted,
             false,

@@ -11,19 +11,17 @@ const BOARD_SHORTCUT_GAP: f32 = 8.;
 const CONTENT_GAP: f32 = 18.;
 
 pub(super) struct SettingsNavigation<'a> {
-    header: f32,
     controls: &'a [Control],
     wide: bool,
     columns: usize,
 }
 
 impl<'a> SettingsNavigation<'a> {
-    pub(super) fn new(width: f32, header: f32, controls: &'a [Control]) -> Self {
+    pub(super) fn new(width: f32, controls: &'a [Control]) -> Self {
         let available = width - 2. * MODAL_HEADER_INSET;
         let columns =
             ((available + COMPACT_GAP) / (COMPACT_MIN_COLUMN_WIDTH + COMPACT_GAP)).floor() as usize;
         Self {
-            header,
             controls,
             wide: width >= WIDE_WIDTH,
             columns: columns.max(2).min(controls.len().max(1)),
@@ -37,9 +35,9 @@ impl<'a> SettingsNavigation<'a> {
 
     pub(super) fn section_top(&self) -> f32 {
         if self.wide {
-            self.header + 10.
+            10.
         } else {
-            self.top()
+            MODAL_HEADER_INSET
                 + self.controls.len().div_ceil(self.columns) as f32 * (BUTTON_HEIGHT + COMPACT_GAP)
         }
     }
@@ -49,8 +47,7 @@ impl<'a> SettingsNavigation<'a> {
             return 0.;
         }
         let count = self.controls.len();
-        self.top()
-            + MODAL_HEADER_INSET
+        2. * MODAL_HEADER_INSET
             + 2. * RAIL_PADDING
             + count as f32 * BUTTON_HEIGHT
             + count.saturating_sub(1) as f32 * RAIL_GAP
@@ -68,7 +65,7 @@ impl<'a> SettingsNavigation<'a> {
         unit: f32,
     ) -> Option<Rect> {
         let inset = MODAL_HEADER_INSET * unit;
-        let top = modal.y + self.top() * unit;
+        let top = modal.y + MODAL_HEADER_INSET * unit;
         if self.wide {
             let rail = Rect::new(
                 modal.x + inset,
@@ -108,9 +105,5 @@ impl<'a> SettingsNavigation<'a> {
             }));
             None
         }
-    }
-
-    fn top(&self) -> f32 {
-        self.header + MODAL_HEADER_INSET
     }
 }

@@ -121,12 +121,7 @@ pub(crate) fn modal_header_action(header: Rect, scale: f32) -> Rect {
     let content = modal_header_content(header, scale);
     let size = BUTTON_HEIGHT * scale;
     button_in(
-        Rect::new(
-            header.right() - MODAL_HEADER_INSET * scale - size,
-            content.y,
-            size,
-            content.height,
-        ),
+        Rect::new(content.right() - size, content.y, size, content.height),
         scale,
     )
 }
