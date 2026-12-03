@@ -1087,6 +1087,191 @@ fn run_git(repo: &Path, args: &[&str]) {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn graceful_shutdown_finishes_legacy_worktree_registration() {
+    check_shutdown_during_worktree_registration(|repo_dir| {
+        ClientMessage::CreateWorktreeWorkspace {
+            repo_dir,
+            branch: "draining".into(),
+            create_branch: true,
+            env: HashMap::new(),
+        }
+    })
+    .await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn graceful_shutdown_finishes_typed_worktree_registration() {
+    use daedalus_proto::actions::{DefaultAgent, PaneProvisionOptions};
+    use daedalus_proto::actions_v2::{ActionCall, ActionRequest, BranchIntent};
+
+    check_shutdown_during_worktree_registration(|repo_dir| {
+        ClientMessage::ExecuteActionV2(Box::new(ActionCall {
+            request_id: Some(uuid::Uuid::new_v4()),
+            session_id: None,
+            request: ActionRequest::CreateWorktree {
+                repo_dir,
+                branch: "draining".into(),
+                intent: BranchIntent::Create,
+                options: PaneProvisionOptions {
+                    agent: DefaultAgent::Shell,
+                    cols: 80,
+                    rows: 24,
+                    launch_project_commands: false,
+                },
+            },
+        }))
+    })
+    .await;
+}
+
+#[cfg(unix)]
+async fn check_shutdown_during_worktree_registration(
+    create: impl FnOnce(PathBuf) -> ClientMessage,
+) {
+    use daedalusd::persistence::StateStore;
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::time::{sleep, timeout};
+
+    let dir = TempDir::new().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    run_git(&repo, &["init", "-b", "main"]);
+    run_git(
+        &repo,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "initial commit",
+        ],
+    );
+    let started = dir.path().join("checkout-started");
+    let release = dir.path().join("checkout-release");
+    let hooks = dir.path().join("hooks");
+    std::fs::create_dir(&hooks).unwrap();
+    for (key, path) in [
+        ("core.hooksPath", &hooks),
+        ("daedalus.checkoutStarted", &started),
+        ("daedalus.checkoutRelease", &release),
+    ] {
+        run_git(&repo, &["config", key, path.to_str().unwrap()]);
+    }
+    let hook = hooks.join("post-checkout");
+    std::fs::write(
+        &hook,
+        r#"#!/bin/sh
+set -eu
+started=$(git config --get daedalus.checkoutStarted)
+release=$(git config --get daedalus.checkoutRelease)
+: > "$started"
+while [ ! -f "$release" ]; do
+    sleep 0.02
+done
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let sock = dir.path().join("daemon.sock");
+    let state_path = dir.path().join("state.json");
+    let server = DaemonServer::bind_with_options(
+        sock.clone(),
+        dir.path().join("runtime"),
+        None,
+        Some(state_path.clone()),
+        test_supervisor(),
+    )
+    .await
+    .unwrap();
+    let worktrees = dir.path().join("worktrees");
+    server.set_worktrees_dir(worktrees.clone());
+    let (shutdown, shutdown_rx) = oneshot::channel::<()>();
+    let (shutdown_seen, seen) = oneshot::channel();
+    let mut serving = tokio::spawn(server.serve(async move {
+        let _ = shutdown_rx.await;
+        let _ = shutdown_seen.send(());
+    }));
+
+    let deadline = Duration::from_secs(3);
+    let mut client = timeout(deadline, IpcStream::connect(&sock))
+        .await
+        .unwrap()
+        .unwrap();
+    timeout(
+        deadline,
+        write_frame(
+            &mut client,
+            &Request {
+                id: 1,
+                payload: create(repo.clone()),
+            },
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    timeout(deadline, async {
+        while !started.is_file() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the admitted request should reach Git's post-checkout hook");
+    timeout(
+        deadline,
+        write_frame(
+            &mut client,
+            &Request {
+                id: 2,
+                payload: ClientMessage::CreateWorkspace {
+                    name: "queued after Git".into(),
+                    root_dir: repo,
+                    env: HashMap::new(),
+                },
+            },
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    shutdown.send(()).unwrap();
+    timeout(deadline, seen).await.unwrap().unwrap();
+    let before_release = timeout(Duration::from_millis(200), &mut serving).await;
+    std::fs::write(&release, "").unwrap();
+    assert!(
+        before_release.is_err(),
+        "shutdown should wait for the admitted worktree request"
+    );
+    timeout(Duration::from_secs(15), serving)
+        .await
+        .expect("shutdown should finish after the checkout hook is released")
+        .unwrap()
+        .unwrap();
+    let state = StateStore::new(state_path).load().unwrap();
+    let [workspace] = state.workspaces.as_slice() else {
+        panic!("only the admitted worktree should be registered");
+    };
+    assert!(
+        workspace
+            .root_dir
+            .canonicalize()
+            .unwrap()
+            .starts_with(worktrees.canonicalize().unwrap())
+    );
+    run_git(
+        &workspace.root_dir,
+        &["show-ref", "--verify", "refs/heads/draining"],
+    );
+}
+
 #[tokio::test]
 async fn create_worktree_workspace_isolates_ports_and_injects_env() {
     let dir = TempDir::new().unwrap();

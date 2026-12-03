@@ -1,4 +1,4 @@
-import { actionRpc, captureActionReplyEpochCheck, execute, rpc } from "./workbench-connection.js";
+import { actionRpc, captureConnection, connectionReplyIsCurrent, execute, rpc } from "./workbench-connection.js";
 import {
   button, byId, element, labeledInput, on, stableList, storageGet, storageSet,
 } from "./workbench-ui.js";
@@ -130,15 +130,15 @@ async function listRecentProjects() {
   retry.hidden = true;
   recent.hidden = false;
   status.textContent = "Loading recent projects…";
-  const matchesConnection = captureActionReplyEpochCheck();
+  const connection = captureConnection();
   const read = () => execute("workspace.recent", {}, { includeEpoch: true });
   try {
     let reply = await read();
     if (!isCurrent()) return;
-    if (!matchesConnection(reply.epoch)) {
+    if (!connectionReplyIsCurrent(connection, reply.epoch)) {
       reply = await read();
       if (!isCurrent()) return;
-      if (!matchesConnection(reply.epoch)) throw new Error("The daemon changed while loading recent projects.");
+      if (!connectionReplyIsCurrent(connection, reply.epoch)) throw new Error("The daemon changed while loading recent projects.");
     }
     const projects = rpc(reply.value, "RecentProjects");
     const now = Math.floor(Date.now() / 1000);
@@ -152,6 +152,14 @@ async function listRecentProjects() {
       retry.hidden = false;
     }
   }
+}
+
+function refreshRecentProjectsAfterReconnect() {
+  const list = byId("recent-list");
+  if (list.contains(document.activeElement)) byId("new-directory").focus({ preventScroll: true });
+  list.replaceChildren();
+  delete list.dataset.signature;
+  if (byId("create-workspace").open) void listRecentProjects();
 }
 
 on("retry-recent", "click", () => void listRecentProjects());
@@ -616,5 +624,5 @@ on("provision", "click", async (event) => {
 
 export {
   askWorkspace, assignmentArguments, assignmentFieldValue, createManual, launchSavedRunner,
-  matchesSavedAssignment, presetEditorField, provisionOptions, reportProvision,
+  matchesSavedAssignment, presetEditorField, provisionOptions, refreshRecentProjectsAfterReconnect, reportProvision,
 };

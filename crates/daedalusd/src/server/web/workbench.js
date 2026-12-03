@@ -1,5 +1,6 @@
 import {
-  actionRpc, daemonEpoch, execute, observeEventEpoch, observeWorkspaceEpoch, request, rpc, sessionId,
+  actionRpc, captureConnection, connectionReplyIsCurrent, daemonEpoch, execute, observeConnectionEpoch,
+  request, rpc, sessionId,
 } from "./workbench-connection.js";
 import { createTerminalInput } from "./workbench-terminal-input.js";
 import {
@@ -448,12 +449,11 @@ function renderTerminalTabs(workspace) {
 }
 
 function beginWorkspaceRead() {
-  return { sequence: ++workspaceReadSequence, generation: workspaceGeneration, eventEpoch: eventCursor?.epoch };
+  return { sequence: ++workspaceReadSequence, generation: workspaceGeneration, connection: captureConnection() };
 }
 function workspaceReadIsCurrent(read, replyEpoch) {
-  const observedEpoch = eventCursor?.epoch;
   return read.generation === workspaceGeneration && read.sequence >= workspacePublishedSequence &&
-    (!replyEpoch || !observedEpoch || observedEpoch === read.eventEpoch || observedEpoch === replyEpoch);
+    connectionReplyIsCurrent(read.connection, replyEpoch);
 }
 async function loadWorkspace(read, recoveryEpoch) {
   const list = await execute("workspace.list", {}, { includeEpoch: true });
@@ -473,7 +473,7 @@ async function loadWorkspace(read, recoveryEpoch) {
     throw new Error("The daemon connection changed while reading the workspace. Refresh to try again.");
   }
   const workspace = state ? rpc(state.value, "WorkspaceResolved") : null;
-  observeWorkspaceEpoch(replyEpoch);
+  observeConnectionEpoch(read.connection, replyEpoch);
   if (workspaceId !== next) {
     workspaceId = next;
     setPane(null);
@@ -558,11 +558,15 @@ function renderActivity() {
 
 function refreshEvents() {
   if (eventsFlight) return eventsFlight;
+  const connection = captureConnection();
   const after = eventCursor ? "?epoch=" + eventCursor.epoch + "&after=" + eventCursor.sequence : "";
   eventsFlight = request("/api/v2/events" + after).then((page) => {
+    const events = [...(page.gap ? [] : actionEvents), ...page.events].slice(-256);
+    if (!observeConnectionEpoch(connection, page.cursor?.epoch)) {
+      throw new Error("The daemon connection changed while reading activity.");
+    }
     eventCursor = page.cursor;
-    observeEventEpoch(eventCursor.epoch);
-    actionEvents = [...(page.gap ? [] : actionEvents), ...page.events].slice(-256);
+    actionEvents = events;
     renderActivity();
     document.dispatchEvent(new CustomEvent("workbench:events", { detail: page }));
     return page;

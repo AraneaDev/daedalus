@@ -11,28 +11,30 @@ if (/^[0-9a-f]{32}$/.test(suppliedToken)) {
 const sessionId = crypto.randomUUID();
 
 let daemonEpoch = null;
-let eventEpoch = null;
-let recovery;
+let connectionGeneration = 0;
+let connectionCallbacks;
 
 function startConnection(callbacks) {
-  recovery = callbacks;
+  connectionCallbacks = callbacks;
 }
 
-function observeWorkspaceEpoch(epoch) {
-  daemonEpoch = epoch ?? daemonEpoch;
+function captureConnection() {
+  return connectionGeneration;
 }
 
-function observeEventEpoch(epoch) {
-  eventEpoch = epoch;
+function connectionReplyIsCurrent(connection, epoch) {
+  return !epoch || connection === connectionGeneration || epoch === daemonEpoch;
 }
 
-function captureActionReplyEpochCheck() {
-  const startingDaemonEpoch = daemonEpoch;
-  const startingEventEpoch = eventEpoch;
-  return (replyEpoch) => {
-    if (!replyEpoch || (daemonEpoch === startingDaemonEpoch && eventEpoch === startingEventEpoch)) return true;
-    return replyEpoch === (eventEpoch === startingEventEpoch ? daemonEpoch : eventEpoch);
-  };
+function observeConnectionEpoch(connection, epoch) {
+  if (!connectionReplyIsCurrent(connection, epoch)) return false;
+  if (epoch && epoch !== daemonEpoch) {
+    const previousEpoch = daemonEpoch;
+    daemonEpoch = epoch;
+    connectionGeneration++;
+    if (previousEpoch) connectionCallbacks.onReconnect();
+  }
+  return true;
 }
 
 const knownReads = new Set([
@@ -130,7 +132,7 @@ async function execute(action, fields = {}, { replayUnconfirmed = true, includeE
   const path = "/api/v2/actions/" + action;
   const payload = { request_id: mutates ? crypto.randomUUID() : null, session_id: sessionId, request: { action, ...fields } };
   const epoch = daemonEpoch;
-  const eventsEpoch = eventEpoch;
+  const connection = captureConnection();
   let reply;
   try {
     reply = await request(path, payload, mutates);
@@ -139,9 +141,9 @@ async function execute(action, fields = {}, { replayUnconfirmed = true, includeE
     // Reconcile through read endpoints before replaying the same request ID.
     // A daemon restart loses the original deduplication record.
     try {
-      const page = await recovery.refreshEvents();
-      if (page.cursor.epoch !== epoch) throw error;
-      if (!await recovery.reconcileWorkspace(epoch)) throw error;
+      const page = await connectionCallbacks.refreshEvents();
+      if (page.cursor.epoch !== epoch || !connectionReplyIsCurrent(connection, epoch)) throw error;
+      if (!await connectionCallbacks.reconcileWorkspace(epoch) || !connectionReplyIsCurrent(connection, epoch)) throw error;
     } catch {
       throw error;
     }
@@ -149,8 +151,7 @@ async function execute(action, fields = {}, { replayUnconfirmed = true, includeE
   }
   const value = reply.result.value;
   if (includeEpoch) return { value, epoch: reply.cursor?.epoch };
-  // Keep newer connection observations when a delayed action reply arrives.
-  if (daemonEpoch === epoch && eventEpoch === eventsEpoch) daemonEpoch = reply.cursor.epoch;
+  observeConnectionEpoch(connection, reply.cursor?.epoch);
   return value;
 }
 
@@ -162,6 +163,6 @@ function rpc(result, key) {
 const actionRpc = async (action, fields, key) => rpc(await execute(action, fields), key);
 
 export {
-  actionRpc, captureActionReplyEpochCheck, daemonEpoch, execute, observeEventEpoch, observeWorkspaceEpoch, parseWorkbenchJson,
+  actionRpc, captureConnection, connectionReplyIsCurrent, daemonEpoch, execute, observeConnectionEpoch, parseWorkbenchJson,
   request, rpc, sessionId, startConnection, stringifyWorkbenchJson, token,
 };

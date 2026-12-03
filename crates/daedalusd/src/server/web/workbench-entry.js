@@ -9,7 +9,7 @@ import { startSplitLayout } from "./workbench-split-layout.js";
 import { reconcileWorkspace, refreshEvents, startWorkbench } from "./workbench.js";
 
 // Connect feature callbacks before any polling begins.
-startConnection({ refreshEvents, reconcileWorkspace });
+startConnection({ refreshEvents, reconcileWorkspace, onReconnect: setup.refreshRecentProjectsAfterReconnect });
 startSplitLayout({ cachedSettingsState: settings.cachedSettingsState, recordSettings: settings.recordSettings });
 settings.startSettings({
   clearSharingReview: coordination.clearSharingReview,

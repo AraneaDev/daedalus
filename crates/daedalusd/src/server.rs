@@ -244,19 +244,12 @@ impl DaemonServer {
         let mut local_expiry = tokio::time::interval(std::time::Duration::from_secs(1));
         loop {
             tokio::select! {
-                _ = local_expiry.tick() => self.registry.client_local.sweep(),
-                accept_res = self.listener.accept() => {
-                    match accept_res {
-                        Ok(stream) => {
-                            let reg = Arc::clone(&self.registry);
-                            let credentials = Arc::clone(&self.credentials);
-                            client_tasks.spawn(handle_client(stream, reg, credentials));
-                        }
-                        Err(e) => {
-                            error!(error = %e, "accept failed");
-                        }
-                    }
+                biased;
+                _ = &mut shutdown => {
+                    info!("shutting down daedalusd");
+                    break;
                 }
+                _ = local_expiry.tick() => self.registry.client_local.sweep(),
                 Some(result) = client_tasks.join_next(), if !client_tasks.is_empty() => {
                     report_task_exit("rpc_client", false, false, result);
                 }
@@ -272,15 +265,23 @@ impl DaemonServer {
                 result = join_worker(&mut web_handle) => {
                     report_task_exit("web_workbench", true, false, result);
                 }
-                _ = &mut shutdown => {
-                    info!("shutting down daedalusd");
-                    break;
+                accept_res = self.listener.accept() => {
+                    match accept_res {
+                        Ok(stream) => {
+                            let reg = Arc::clone(&self.registry);
+                            let credentials = Arc::clone(&self.credentials);
+                            client_tasks.spawn(handle_client(stream, reg, credentials, shutdown_rx.clone()));
+                        }
+                        Err(e) => {
+                            error!(error = %e, "accept failed");
+                        }
+                    }
                 }
             }
         }
 
         let _ = shutdown_tx.send(true);
-        client_tasks.abort_all();
+        // Let admitted worktree creations settle before closing their workspaces.
         while let Some(result) = client_tasks.join_next().await {
             report_task_exit("rpc_client", false, true, result);
         }
@@ -319,13 +320,19 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-async fn handle_client(stream: IpcStream, registry: Arc<Registry>, credentials: Arc<Credentials>) {
+async fn handle_client(
+    stream: IpcStream,
+    registry: Arc<Registry>,
+    credentials: Arc<Credentials>,
+    mut shutdown: watch::Receiver<bool>,
+) {
     let (mut reader, mut writer) = stream.into_split();
     let (out_tx, mut out_rx) = mpsc::channel::<ServerMessage>(CLIENT_OUTBOUND_CAPACITY);
     let filter = Arc::new(Subscription::default());
     let (done_tx, mut done_rx) = watch::channel(false);
     let (lag_tx, mut reader_lag) = watch::channel(false);
     let mut writer_lag = reader_lag.clone();
+    let mut reader_shutdown = shutdown.clone();
     let event_lag = lag_tx.clone();
 
     let writer_fut = async move {
@@ -363,60 +370,82 @@ async fn handle_client(stream: IpcStream, registry: Arc<Registry>, credentials: 
         let mut local_registration: Option<crate::registry::client_local::DesktopRegistration> =
             None;
         loop {
-            // Finish an in-flight mutation before closing. Only cancel idle reads.
+            // Stop intake on shutdown or subscription lag, including partial frames.
             let frame = tokio::select! {
                 biased;
+                _ = wait_for_done(&mut reader_shutdown) => break,
                 _ = wait_for_done(&mut reader_lag) => break,
                 frame = read_frame::<_, Request>(&mut reader) => frame,
             };
             match frame {
                 Ok(Some(req)) => {
-                    let result = match req.payload {
-                        ClientMessage::Authenticate { token } => {
-                            match credentials
-                                .authenticate(token.as_bytes())
-                                .or_else(|| credentials.default_ipc_origin())
-                            {
-                                Some(authenticated) => {
-                                    origin = Some(authenticated);
-                                    Ok(ResponsePayload::Ok)
+                    let creates_worktree =
+                        matches!(&req.payload, ClientMessage::CreateWorktreeWorkspace { .. })
+                            || matches!(&req.payload, ClientMessage::ExecuteActionV2(call)
+                                if call.request.kind() == ActionKind::CreateWorktree);
+                    let dispatch = async {
+                        match req.payload {
+                            ClientMessage::Authenticate { token } => {
+                                match credentials
+                                    .authenticate(token.as_bytes())
+                                    .or_else(|| credentials.default_ipc_origin())
+                                {
+                                    Some(authenticated) => {
+                                        origin = Some(authenticated);
+                                        Ok(ResponsePayload::Ok)
+                                    }
+                                    None => Err(ProtoError::Unauthorized(
+                                        "invalid authentication token".into(),
+                                    )),
                                 }
-                                None => Err(ProtoError::Unauthorized(
-                                    "invalid authentication token".into(),
-                                )),
                             }
+                            ClientMessage::RegisterDesktopClient { session_id }
+                                if origin.is_some() =>
+                            {
+                                if local_registration.is_some() {
+                                    Err(ProtoError::InvalidRequest(
+                                        "This connection already owns a client session.".into(),
+                                    ))
+                                } else {
+                                    registry.client_local.register_desktop(session_id).map(
+                                        |registration| {
+                                            local_registration = Some(registration);
+                                            ResponsePayload::Ok
+                                        },
+                                    )
+                                }
+                            }
+                            ClientMessage::LocalClient(command) if origin.is_some() => {
+                                match &local_registration {
+                                    Some(registration) => registry
+                                        .client_local_command(registration.owner, false, command)
+                                        .await
+                                        .map(ResponsePayload::LocalClient),
+                                    None => Err(ProtoError::Unauthorized(
+                                        "Register this desktop connection first.".into(),
+                                    )),
+                                }
+                            }
+                            other => match origin {
+                                Some(origin) => {
+                                    dispatch_request(&registry, &filter, other, origin).await
+                                }
+                                None => {
+                                    Err(ProtoError::Unauthorized("authentication required".into()))
+                                }
+                            },
                         }
-                        ClientMessage::RegisterDesktopClient { session_id } if origin.is_some() => {
-                            if local_registration.is_some() {
-                                Err(ProtoError::InvalidRequest(
-                                    "This connection already owns a client session.".into(),
-                                ))
-                            } else {
-                                registry.client_local.register_desktop(session_id).map(
-                                    |registration| {
-                                        local_registration = Some(registration);
-                                        ResponsePayload::Ok
-                                    },
-                                )
-                            }
+                    };
+                    let result = if creates_worktree {
+                        // Git can finish creating the checkout after a cancelled await.
+                        // Let the registry publish it or complete its rollback.
+                        dispatch.await
+                    } else {
+                        tokio::select! {
+                            biased;
+                            _ = wait_for_done(&mut reader_shutdown) => break,
+                            result = dispatch => result,
                         }
-                        ClientMessage::LocalClient(command) if origin.is_some() => {
-                            match &local_registration {
-                                Some(registration) => registry
-                                    .client_local_command(registration.owner, false, command)
-                                    .await
-                                    .map(ResponsePayload::LocalClient),
-                                None => Err(ProtoError::Unauthorized(
-                                    "Register this desktop connection first.".into(),
-                                )),
-                            }
-                        }
-                        other => match origin {
-                            Some(origin) => {
-                                dispatch_request(&registry, &filter, other, origin).await
-                            }
-                            None => Err(ProtoError::Unauthorized("authentication required".into())),
-                        },
                     };
                     let resp = ServerMessage::Response { id: req.id, result };
                     if out_tx.send(resp).await.is_err() {
@@ -434,7 +463,16 @@ async fn handle_client(stream: IpcStream, registry: Arc<Registry>, credentials: 
         drop(out_tx);
     };
 
-    tokio::join!(reader_fut, writer_fut, event_fut);
+    let output_fut = async move {
+        // Drop the outbound receiver on shutdown so dispatch can finish even
+        // when the peer is stalled and the outbound queue is full.
+        tokio::select! {
+            biased;
+            _ = wait_for_done(&mut shutdown) => {}
+            _ = async { tokio::join!(writer_fut, event_fut); } => {}
+        }
+    };
+    tokio::join!(reader_fut, output_fut);
     drop(lag_tx);
 }
 
@@ -867,10 +905,12 @@ mod tests {
             events.clone(),
             None,
         ));
+        let (_shutdown, shutdown_rx) = watch::channel(false);
         let mut connection = std::pin::pin!(handle_client(
             stream.unwrap(),
             registry,
-            Arc::new(Credentials::default())
+            Arc::new(Credentials::default()),
+            shutdown_rx,
         ));
 
         let subscribe = async {
