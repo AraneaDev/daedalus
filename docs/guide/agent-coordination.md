@@ -12,6 +12,8 @@ to clear the filter.
 Task creation appears while the orchestrator is online. Direct dispatch queues work for the
 recipient to claim.
 
+![Desktop Agent Board showing Needs you and tasks grouped by status](../screenshots/agent-coordination.png)
+
 **Inbox** shows messages and assignments per participant. **Activity** records who canceled a task
 and who it was assigned to. It also shows results and lets you
 create a follow-up from an earlier task. When multiple workspaces are open, select the workspace

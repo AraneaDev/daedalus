@@ -26,6 +26,8 @@ lacks project setup support, Daedalus saves them in the client’s local configu
 **Save & launch** starts the presets marked **Launch after saving**, or the open preset if none
 are marked.
 
+![Launch presets in Workspace settings with the navigation sidebar visible](../screenshots/workspace-settings.png)
+
 Open **Launch** in the workspace rail to find session controls, saved runners, project actions,
 and workspace settings. Choose **Launch or stop sessions** to launch a preset, stop a live
 terminal, or inspect a Runner failure. Stopping a session asks for confirmation.
@@ -36,8 +38,6 @@ Switching workspaces restores your selected terminal.
 Choose **Run saved tests** in Launch or in the command palette to start a saved Runner.
 If the workspace has more than one, **Saved runners** lists the presets by name. Use Up or Down
 to choose one and press Enter to start it.
-
-![Launch presets in Workspace settings with the navigation sidebar visible](../screenshots/workspace-settings.png)
 
 ## Workspace settings and preferences
 
