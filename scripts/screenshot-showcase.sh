@@ -573,7 +573,7 @@ capture agent-board-activity 480x900+0+0
 xdotool windowsize --sync "$window" 1560 820
 settings_control "Tasks" activate
 settings_control "Check service restart handling" activate
-settings_control "Approve" activate
+settings_control "Approve task" activate
 settings_control "Task approved."
 settings_control "Check service restart handling" focused
 capture agent-board-task-approved 1560x820+0+0
@@ -610,7 +610,7 @@ capture agent-board-inspector-partial 564x720+0+0
 xdotool windowsize --sync "$window" 562 720
 # X11 can report the new window size before the resized inspector is ready for End.
 settings_control "Refresh board" focus
-settings_control "Approve" end
+settings_control "Approve task" end
 settings_control "Refresh board" focused
 settings_control "Back"
 capture agent-board-inspector-back 562x720+0+0

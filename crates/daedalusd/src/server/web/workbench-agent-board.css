@@ -308,8 +308,9 @@ body:has(#agent-board:not([hidden])) > .layout > main {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: center; gap: 4px; margin-block-start: 4px;
 }
-#board-detail-content button:last-child:nth-child(odd) { grid-column: 1 / -1; }
-#board-detail-content button[data-agent-action="agent.approve"] { text-align: start; }
+#board-detail-content > .controls > button { justify-content: center; }
+#board-detail-content button:is([data-agent-action="agent.finish"], [data-agent-action="agent.cancel"]) { grid-column: 1 / -1; }
+#board-detail-content > .controls > button[data-agent-action="agent.approve"] { justify-content: flex-start; text-align: start; }
 #agent-board #board-operation-heading { font-size: 16px; }
 #agent-board :is(.board-operation-footer, #board-operation-header) button.dialog-icon { justify-content: center; }
 #board-operation { padding-block-start: 4px; }
@@ -323,7 +324,7 @@ main:has(#board-operation:not([hidden])) { scroll-padding-block-end: 88px; }
 @media (max-width: 780px) {
   html:has(#board-operation:not([hidden])) { scroll-padding-block-end: 88px; }
 }
-#agent-board button:is(.approve-action, [data-agent-action="agent.approve"]) { min-height: var(--control-touch-height); }
+#agent-board button.approve-action { min-height: var(--control-touch-height); }
 button:is([data-agent-action="agent.approve"], .approve-action, #client-local-approve) {
   border-color: transparent; background: transparent;
 }

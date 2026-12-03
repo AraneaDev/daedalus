@@ -750,9 +750,9 @@ function renderTaskDetails(view) {
     const controls = element("div");
     controls.className = "controls";
     if (proposed) {
-      for (const [action, label, message] of [
-        ["agent.approve", "Approve task", "Task approved."],
-        ["agent.reject", "Reject task", "Task rejected."],
+      for (const [action, label, message, icon] of [
+        ["agent.approve", "Approve task", "Task approved.", "check"],
+        ["agent.reject", "Reject task", "Task rejected.", "close"],
       ]) {
         controls.append(button(label, () => void writeBoard(view, action, () => {
           requireBoard(proposalById(view, task.id), "This proposal is no longer pending.");
@@ -760,14 +760,18 @@ function renderTaskDetails(view) {
         }, (_, selected) => {
           if (selected) closeTaskDetails(view);
           return message;
-        }), action));
+        }), action, icon));
       }
     }
-    if (task.claimed && online) controls.append(button("Report result", () => openFinishTask(view, task), "agent.finish"));
+    if (task.claimed && online) {
+      const report = button("Report result", () => openFinishTask(view, task), "agent.finish", "output");
+      report.classList.add("primary");
+      controls.append(report);
+    }
     if (canCancel) {
-      controls.append(button("Cancel task", () => openCancelTask(view, task, false), "agent.cancel"));
+      controls.append(button("Cancel task", () => openCancelTask(view, task, false), "agent.cancel", "close"));
       if (!online) {
-        controls.append(button("Cancel and redispatch", () => openCancelTask(view, task, true), "agent.cancel"));
+        controls.append(button("Cancel and redispatch", () => openCancelTask(view, task, true), "agent.cancel", "forward"));
       }
     }
     const state = element("p", proposed ? "Needs approval" : task.claimed ? "In progress" : "Queued");
@@ -1024,6 +1028,7 @@ function openRegistration(view, pane) {
 const boardOperationIcons = {
   "agent.dispatch": ["forward", "forward"],
   "agent.finish": ["output", "save"],
+  "agent.cancel": [null, "close"],
   "agent.join": ["refresh", "refresh"],
   "agent.send": ["forward", "forward"],
 };

@@ -997,7 +997,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
         ui.click_control(task["goal"])
         ui.wait_control("Done when · checks pass")
         ui.wait_control("Artifacts · report, notes")
-        ui.click_control("Approve")
+        ui.click_control("Approve task")
         until(
             "approval adds the reviewed task to the queue",
             lambda task=task: any(
@@ -1083,7 +1083,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
 
     rejected = dispatch("Propose task", "review rejected work")
     ui.click_control(rejected["goal"])
-    ui.click_control("Reject")
+    ui.click_control("Reject task")
     until("proposal removed after rejection", lambda: not agent("board")["proposals"])
     ui.click_control("Activity")
     ui.wait_control("Proposal rejected", prefix=True)

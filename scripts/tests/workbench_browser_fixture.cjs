@@ -6920,7 +6920,11 @@ test("Agent Board makes approval explicit and lets the selected participant clai
         fill: style.backgroundColor,
       };
     });
-    assert(approvalChrome.height >= 40);
+    assert.equal(approvalChrome.height, 29);
+    for (const [label, icon] of [["Approve task", "check"], ["Reject task", "close"], ["Cancel task", "close"]]) {
+      const action = details.getByRole("button", { name: label, exact: true });
+      assert.equal(await action.getAttribute("data-icon"), icon);
+    }
     assert.equal(approvalChrome.border, "rgba(0, 0, 0, 0)");
     assert.equal(approvalChrome.fill, "rgba(0, 0, 0, 0)");
     await details.getByRole("heading", { name: goal, exact: true }).focus();
@@ -6941,7 +6945,12 @@ test("Agent Board makes approval explicit and lets the selected participant clai
   assert(!calls.some(({ request }) => request.action === "agent.claim"));
   await board.getByRole("button", { name: "Claim next · worker", exact: true }).click();
   await board.getByText("Claimed Run the fixture.", { exact: true }).waitFor();
-  await details.getByRole("button", { name: "Report result", exact: true }).click();
+  const reportResult = details.getByRole("button", { name: "Report result", exact: true });
+  assert.equal(await reportResult.getAttribute("data-icon"), "output");
+  const cancel = details.getByRole("button", { name: "Cancel task", exact: true });
+  assert.equal((await reportResult.boundingBox()).width, (await cancel.boundingBox()).width);
+  assert((await reportResult.boundingBox()).y < (await cancel.boundingBox()).y);
+  await reportResult.click();
   const finish = board.getByRole("region", { name: "Report result", exact: true });
   await finish.getByText("Output is green", { exact: true }).waitFor();
   const brief = finish.locator(".board-brief");
@@ -11906,6 +11915,29 @@ test("Agent Board keeps Back visible while reading a long task brief", async (t)
   assert(await details.getByRole("listitem").filter({ hasText: "tests/report.txt" }).isVisible());
   const back = details.getByRole("button", { name: "Back to Tasks", exact: true });
   const approve = details.getByRole("button", { name: "Approve task", exact: true });
+  const reject = details.getByRole("button", { name: "Reject task", exact: true });
+  const cancel = details.getByRole("button", { name: "Cancel task", exact: true });
+  const redispatch = details.getByRole("button", { name: "Cancel and redispatch", exact: true });
+  const assertActionRows = async (targetHeight) => {
+    const [left, right, cancelBox, redispatchBox] = await Promise.all(
+      [approve, reject, cancel, redispatch].map((control) => control.boundingBox()));
+    assert.equal(left.y, right.y);
+    assert(left.x < right.x && right.y < cancelBox.y && cancelBox.y < redispatchBox.y);
+    assert.equal(cancelBox.x, left.x);
+    assert.equal(redispatchBox.x, left.x);
+    assert.equal(cancelBox.width, right.x + right.width - left.x);
+    assert.equal(redispatchBox.width, cancelBox.width);
+    assert([left, right, cancelBox, redispatchBox].every((box) => box.height === targetHeight));
+  };
+  await page.setViewportSize({ width: 320, height: 480 });
+  await assertActionRows(29);
+  assert.equal(await redispatch.getAttribute("data-icon"), "forward");
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  await assertActionRows(44);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await cdp.detach();
+  await page.setViewportSize({ width: 376, height: 480 });
   assert((await approve.boundingBox()).y > 480);
   assert(await page.evaluate(() => {
     const pageBounds = document.scrollingElement;

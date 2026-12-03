@@ -1653,8 +1653,8 @@ fn details_rows(
                     }
                     if board.proposals.iter().any(|proposal| proposal.id == id) {
                         rows.push(vec![
-                            control("Approve", Action::Approve(id), Appearance::Approval),
-                            button("Reject", Action::Reject(id)),
+                            control("Approve task", Action::Approve(id), Appearance::Approval),
+                            button("Reject task", Action::Reject(id)),
                         ]);
                     } else if task.claimed && online(board, &task.to) {
                         rows.push(vec![control(

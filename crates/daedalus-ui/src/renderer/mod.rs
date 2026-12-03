@@ -251,6 +251,9 @@ fn push_control(
     quads.push(QuadInstance::new(rect, edge).rounded(radius, stroke, 0.0));
 }
 
+const BOARD_ACTION_ICON_SIZE: f32 = 14.;
+const BOARD_ACTION_ICON_GAP: f32 = 7.;
+
 struct ApprovalStyle {
     rect: Rect,
     focused: bool,
@@ -271,9 +274,10 @@ fn approval_style(
     let action = item.action.as_ref()?;
     // Keep the label and focus underline compact inside the full input target.
     let hit = item.rect;
+    let icon_span = BOARD_ACTION_ICON_SIZE + BOARD_ACTION_ICON_GAP;
     let width = hit
         .width
-        .min((item.label.width() as f32 * 8. + 20.) * scale);
+        .min((item.label.width() as f32 * 8. + 20. + icon_span) * scale);
     let height = hit.height.min(23. * scale);
     Some(ApprovalStyle {
         rect: Rect::new(hit.x, hit.y + (hit.height - height) / 2., width, height),

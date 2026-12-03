@@ -8,7 +8,9 @@ use crate::agent_board::{
     INBOX_MESSAGE_LINE_HEIGHT, INBOX_MESSAGE_SIZE, Item, PlanAction, PlanView, Tab,
 };
 use crate::renderer::workbench_icons::WorkbenchIcon;
-use crate::renderer::{QuadInstance, approval_style};
+use crate::renderer::{
+    BOARD_ACTION_ICON_GAP, BOARD_ACTION_ICON_SIZE, QuadInstance, approval_style,
+};
 use crate::settings::argument_line_ranges;
 use daedalus_proto::agent_bus::{Outcome, Request};
 use glyphon::Family;
@@ -340,6 +342,18 @@ impl TextRenderer {
             {
                 self.board_editor_label(spec, WorkbenchIcon::Board, true);
             }
+            Some(Action::Approve(_)) => self.board_editor_label(spec, WorkbenchIcon::Check, false),
+            Some(Action::ConfirmCancel {
+                redispatch: true, ..
+            }) => {
+                self.board_editor_label(spec, WorkbenchIcon::Forward, true);
+            }
+            Some(Action::Reject(_) | Action::ConfirmCancel { .. } | Action::CancelTask { .. }) => {
+                self.board_editor_label(spec, WorkbenchIcon::Close, true);
+            }
+            Some(Action::Edit(EditorKind::Finish { .. })) => {
+                self.board_editor_label(spec, WorkbenchIcon::Output, true);
+            }
             Some(Action::CloseDetails | Action::Plan(PlanAction::Close)) => {
                 self.board_editor_label(spec, WorkbenchIcon::ChevronLeft, true);
             }
@@ -567,8 +581,8 @@ impl TextRenderer {
         centered: bool,
     ) {
         let scale = self.scale_factor;
-        let size = 14. * scale;
-        let span = size + 7. * scale;
+        let size = BOARD_ACTION_ICON_SIZE * scale;
+        let span = size + BOARD_ACTION_ICON_GAP * scale;
         let icon_top = spec.bounds.y + (spec.bounds.height - size) / 2.;
         if !centered && spec.max_w > span + 1. && size <= spec.bounds.height {
             self.workspace_glyph(icon, spec.left, icon_top, size, spec.color);
@@ -1158,6 +1172,54 @@ mod tests {
             (44., "Refresh board", Action::CheckBoard, Appearance::Button),
             (112., "Back", Action::CloseDetails, Appearance::Button),
             (
+                142.,
+                "Approve task",
+                Action::Approve(uuid::Uuid::nil()),
+                Appearance::Approval,
+            ),
+            (
+                142.,
+                "Reject task",
+                Action::Reject(uuid::Uuid::nil()),
+                Appearance::Button,
+            ),
+            (
+                288.,
+                "Report result",
+                Action::Edit(EditorKind::Finish {
+                    name: "reviewer".into(),
+                    task: uuid::Uuid::nil(),
+                }),
+                Appearance::Primary,
+            ),
+            (
+                288.,
+                "Cancel task",
+                Action::ConfirmCancel {
+                    task: uuid::Uuid::nil(),
+                    redispatch: false,
+                },
+                Appearance::Button,
+            ),
+            (
+                288.,
+                "Cancel and redispatch",
+                Action::ConfirmCancel {
+                    task: uuid::Uuid::nil(),
+                    redispatch: true,
+                },
+                Appearance::Button,
+            ),
+            (
+                288.,
+                "Confirm cancellation",
+                Action::CancelTask {
+                    task: uuid::Uuid::nil(),
+                    redispatch: true,
+                },
+                Appearance::Primary,
+            ),
+            (
                 200.,
                 "Create follow-up",
                 Action::FollowUp(1),
@@ -1223,6 +1285,12 @@ mod tests {
             [
                 WorkbenchIcon::Refresh as u16,
                 WorkbenchIcon::ChevronLeft as u16,
+                WorkbenchIcon::Check as u16,
+                WorkbenchIcon::Close as u16,
+                WorkbenchIcon::Output as u16,
+                WorkbenchIcon::Close as u16,
+                WorkbenchIcon::Forward as u16,
+                WorkbenchIcon::Close as u16,
                 WorkbenchIcon::Forward as u16,
                 WorkbenchIcon::ChevronRight as u16,
                 WorkbenchIcon::Forward as u16,
@@ -1232,7 +1300,7 @@ mod tests {
                 WorkbenchIcon::Save as u16,
             ]
         );
-        let outcome_icon = &renderer.toolbar_glyphs[3];
+        let outcome_icon = &renderer.toolbar_glyphs[9];
         assert!((outcome_icon.left - BOARD_TEXT_INSET * 1.5).abs() <= 0.5);
         assert!((outcome_icon.top + outcome_icon.height / 2. - 29. * 1.5 / 2.).abs() <= 0.5);
         let labels: Vec<_> = renderer
@@ -1244,6 +1312,12 @@ mod tests {
             labels,
             [
                 "Back",
+                "Approve task",
+                "Reject task",
+                "Report result",
+                "Cancel task",
+                "Cancel and redispatch",
+                "Confirm cancellation",
                 "Create follow-up",
                 "Blocked · reviewer-with-a-long-name",
                 "Propose task",

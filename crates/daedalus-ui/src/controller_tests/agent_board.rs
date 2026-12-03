@@ -56,7 +56,12 @@ fn agent_board_approves_the_visible_proposal_and_ignores_retired_replies() {
         "the Agent Board replaces the terminal destination even at desktop widths"
     );
     let board = layout.agent_board.unwrap();
-    assert!(board.items.iter().all(|item| item.label != "Approve"));
+    assert!(
+        board
+            .items
+            .iter()
+            .all(|item| item.action != Some(Action::Approve(task.id)))
+    );
     let task_card = board
         .items
         .iter()
