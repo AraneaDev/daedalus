@@ -11,7 +11,7 @@ use crate::layout::overlays::{
     worktree_header, worktree_input_rect,
 };
 use crate::settings::{Control, OutputRow};
-use crate::state::{ActiveOverlay, AgentPreset, AppState, ConnectionState};
+use crate::state::{ActiveOverlay, AgentPreset, AppState, ConnectionState, WorktreeControl};
 
 fn push_modal_frame(
     quads: &mut Vec<QuadInstance>,
@@ -615,7 +615,7 @@ impl OverlayQuads<'_> {
             border_w,
             6.0 * s,
         );
-        if !worktree.intent_focused {
+        if worktree.focus == WorktreeControl::Branch {
             push_focus_underline(quads, input_rect, scale, theme.text_muted);
         }
         for (intent, rect) in crate::state::WorktreeModalState::BRANCH_INTENTS
@@ -643,7 +643,7 @@ impl OverlayQuads<'_> {
                     8. * scale,
                 );
                 quads.push(QuadInstance::new(dot, ring).rounded(4. * scale, 0., 0.));
-                if worktree.intent_focused {
+                if worktree.focus == WorktreeControl::Intent {
                     push_focus_underline(quads, rect, scale, theme.text_muted);
                 }
             }
@@ -666,6 +666,9 @@ impl OverlayQuads<'_> {
                     border_w,
                     5. * s,
                 );
+                if worktree.focus == WorktreeControl::Checkouts {
+                    push_focus_underline(quads, list.row(0), scale, theme.text_muted);
+                }
             }
             for index in list.visible.clone() {
                 let fill = if count > 1 && index == worktree.worktree_index {
@@ -681,6 +684,10 @@ impl OverlayQuads<'_> {
                     border_w,
                     5. * s,
                 );
+                if worktree.focus == WorktreeControl::Checkouts && index == worktree.worktree_index
+                {
+                    push_focus_underline(quads, list.row(index), scale, theme.text_muted);
+                }
             }
             if let Some((track, thumb)) = list.scrollbar {
                 quads.push(QuadInstance::new(track, theme.border_unfocused));
@@ -713,6 +720,13 @@ impl OverlayQuads<'_> {
             border_w,
             6.0 * s,
         );
+        match worktree.focus {
+            WorktreeControl::Cancel => push_focus_underline(quads, cancel, scale, theme.text_muted),
+            WorktreeControl::Create if can_create => {
+                push_focus_underline(quads, create, scale, theme.text_muted)
+            }
+            _ => {}
+        }
     }
 
     fn local_action(&mut self) {

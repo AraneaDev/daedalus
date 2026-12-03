@@ -19,7 +19,7 @@ mod widgets;
 pub use dialogs::{
     ActionPaletteState, CloseTerminalModalState, CloseWorkspaceControl, CloseWorkspaceModalState,
     GlobalCommand, PickerState, SessionAction, TerminalMenuAction, WorkspaceLaunchAction,
-    WorktreeModalState,
+    WorktreeControl, WorktreeModalState,
 };
 pub use pane::PaneViewState;
 pub use search::SearchState;

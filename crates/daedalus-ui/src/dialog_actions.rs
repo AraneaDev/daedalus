@@ -2,7 +2,9 @@ use super::{DaedalusApp, FALLBACK_PANE_COLS, FALLBACK_PANE_ROWS};
 use daedalus_proto::{Assignment, FailureTrace, PaneId, PaneRole, PaneStatus, WorkspaceId};
 use daedalus_ui::bridge::{AssignmentLaunch, UiCommand};
 use daedalus_ui::input::UiAction;
-use daedalus_ui::state::{AgentPreset, ConnectionState, SessionAction, WorkspaceLaunchAction};
+use daedalus_ui::state::{
+    AgentPreset, ConnectionState, SessionAction, WorkspaceLaunchAction, WorktreeControl,
+};
 
 pub(super) struct RunnerFailureReview {
     workspace: WorkspaceId,
@@ -162,6 +164,20 @@ impl DaedalusApp {
         self.request_redraw();
     }
 
+    fn activate_worktree_focus(&mut self) {
+        match self.state.worktree_modal.focus {
+            WorktreeControl::Branch | WorktreeControl::Intent | WorktreeControl::Create => {
+                self.submit_worktree_modal()
+            }
+            WorktreeControl::Checkouts if self.state.worktree_modal.discovery_error.is_some() => {
+                self.discover_worktrees()
+            }
+            WorktreeControl::Checkouts => self.open_existing_worktree(None),
+            WorktreeControl::Cancel => self.state.worktree_modal.close(),
+        }
+        self.request_redraw();
+    }
+
     pub(super) fn submit_worktree_modal(&mut self) {
         let modal = &self.state.worktree_modal;
         if self.state.connection != ConnectionState::Connected || !modal.open || modal.submitting {
@@ -171,7 +187,7 @@ impl DaedalusApp {
             return;
         };
         let Some(branch) = self.state.worktree_modal.branch_for_submit() else {
-            self.state.worktree_modal.intent_focused = false;
+            self.state.worktree_modal.focus = WorktreeControl::Branch;
             self.request_redraw();
             return;
         };
@@ -744,7 +760,7 @@ impl DaedalusApp {
                 self.request_redraw();
             }
             UiAction::WorktreeModalText(text) => {
-                if !self.state.worktree_modal.intent_focused {
+                if self.state.worktree_modal.focus == WorktreeControl::Branch {
                     self.state.worktree_modal.push_text(&text);
                 }
                 self.request_redraw();
@@ -754,24 +770,53 @@ impl DaedalusApp {
                 self.request_redraw();
             }
             UiAction::WorktreeModalBackspace => {
-                if !self.state.worktree_modal.intent_focused {
+                if self.state.worktree_modal.focus == WorktreeControl::Branch {
                     self.state.worktree_modal.pop_char();
                 }
                 self.request_redraw();
             }
             UiAction::WorktreeSelectBranch(intent) => {
                 self.state.worktree_modal.intent = Some(intent);
-                self.state.worktree_modal.intent_focused = true;
+                self.state.worktree_modal.focus = WorktreeControl::Intent;
                 self.request_redraw();
             }
-            UiAction::WorktreeFocusBranch(focus_intent) => {
+            UiAction::WorktreeCycleFocus(backwards) => {
+                let modal = &self.state.worktree_modal;
+                let checkouts_enabled = self.state.worktree_discovery_supported
+                    && self.state.connection == ConnectionState::Connected
+                    && !modal.submitting
+                    && (!modal.worktrees.is_empty() || modal.discovery_error.is_some());
+                let create_enabled = self.state.can_create_worktree();
+                let capacity = self
+                    .viewport_metrics()
+                    .map_or(1, |metrics| self.worktree_list_layout(metrics).capacity);
                 let modal = &mut self.state.worktree_modal;
-                modal.intent_focused = focus_intent.unwrap_or(!modal.intent_focused);
+                modal.cycle_focus(backwards, checkouts_enabled, create_enabled);
+                if modal.focus == WorktreeControl::Checkouts {
+                    modal.reveal_selected_checkout(capacity);
+                }
                 self.request_redraw();
             }
+            UiAction::WorktreeFocus(control) => {
+                self.state.worktree_modal.focus = control;
+                self.request_redraw();
+            }
+            UiAction::WorktreeFocusCheckout(path) => {
+                let modal = &mut self.state.worktree_modal;
+                if let Some(index) = modal
+                    .worktrees
+                    .iter()
+                    .position(|checkout| checkout.path == path)
+                {
+                    modal.worktree_index = index;
+                    modal.focus = WorktreeControl::Checkouts;
+                    self.request_redraw();
+                }
+            }
+            UiAction::WorktreeActivateFocus => self.activate_worktree_focus(),
             UiAction::WorktreeMoveBranch(direction) => {
                 let modal = &mut self.state.worktree_modal;
-                if modal.intent_focused {
+                if modal.focus == WorktreeControl::Intent {
                     modal.intent = Some(
                         daedalus_ui::state::WorktreeModalState::BRANCH_INTENTS
                             [usize::from(direction > 0)],

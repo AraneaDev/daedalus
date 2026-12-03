@@ -3255,6 +3255,51 @@ fn worktree_checkouts_scroll_and_open_the_clicked_path() {
 }
 
 #[test]
+fn worktree_tab_reaches_the_checkout_list_and_reverse_tab_reaches_cancel() {
+    use winit::keyboard::ModifiersState;
+
+    let mut w = Workbench::new();
+    w.app.state.worktree_discovery_supported = true;
+    let modal = &mut w.app.state.worktree_modal;
+    modal.open();
+    modal.repository = Some("/project".into());
+    modal.worktrees = (1..=2)
+        .map(|index| daedalus_proto::GitWorktreeInfo {
+            path: format!("/project/checkouts/{index}").into(),
+            branch: Some(format!("topic-{index}")),
+            head: "revision".into(),
+            is_primary: false,
+            is_detached: false,
+        })
+        .collect();
+    let press = |w: &mut Workbench, key, mods| {
+        w.app.handle_ui_action(daedalus_ui::input::translate_key(
+            &Key::Named(key),
+            None,
+            mods,
+            false,
+            true,
+            false,
+            false,
+            false,
+        ));
+    };
+    press(&mut w, NamedKey::Tab, ModifiersState::empty());
+    press(&mut w, NamedKey::Tab, ModifiersState::empty());
+    press(&mut w, NamedKey::ArrowDown, ModifiersState::empty());
+    press(&mut w, NamedKey::Enter, ModifiersState::empty());
+    assert!(
+        matches!(w.commands.try_recv(), Ok(UiCommand::CreateWorkspace { root_dir, .. })
+        if root_dir == std::path::Path::new("/project/checkouts/2"))
+    );
+
+    w.app.state.worktree_modal.open();
+    press(&mut w, NamedKey::Tab, ModifiersState::SHIFT);
+    press(&mut w, NamedKey::Enter, ModifiersState::empty());
+    assert!(!w.app.state.worktree_modal.open);
+}
+
+#[test]
 fn worktree_submission_waits_for_the_daemon_and_preserves_the_branch() {
     let mut w = Workbench::new();
     let modal = &mut w.app.state.worktree_modal;
@@ -3330,7 +3375,7 @@ fn worktree_fallback_uses_folder_suggestion() {
     w.app.handle_ui_action(UiAction::ToggleWorktreeModal);
     w.app
         .handle_ui_action(UiAction::WorktreeModalSetText("main".into()));
-    w.app.handle_ui_action(UiAction::WorktreeFocusBranch(None));
+    w.app.handle_ui_action(UiAction::WorktreeCycleFocus(false));
     w.app.handle_ui_action(UiAction::WorktreeMoveBranch(1));
     w.app
         .handle_ui_action(UiAction::WorktreeModalText("a".into()));

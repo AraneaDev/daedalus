@@ -355,6 +355,16 @@ impl PickerState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WorktreeControl {
+    #[default]
+    Branch,
+    Intent,
+    Checkouts,
+    Cancel,
+    Create,
+}
+
 /// State of the centered "New Git Worktree" branch-input modal (`Ctrl+Shift+W` / `+ Worktree`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WorktreeModalState {
@@ -362,7 +372,7 @@ pub struct WorktreeModalState {
     pub open: bool,
     pub branch_input: String,
     pub intent: Option<BranchIntent>,
-    pub intent_focused: bool,
+    pub focus: WorktreeControl,
     pub repository: Option<std::path::PathBuf>,
     show_missing_branch: bool,
     pub submitting: bool,
@@ -398,7 +408,7 @@ impl WorktreeModalState {
         self.branch_input.clear();
         self.show_missing_branch = false;
         self.intent = None;
-        self.intent_focused = false;
+        self.focus = WorktreeControl::Branch;
         self.worktrees.clear();
         self.discovery_pending = false;
         self.discovery_error = None;
@@ -424,6 +434,25 @@ impl WorktreeModalState {
         } else {
             "No worktrees found."
         }
+    }
+
+    pub fn cycle_focus(&mut self, backwards: bool, checkouts_enabled: bool, create_enabled: bool) {
+        let available: Vec<_> = [
+            Some(WorktreeControl::Branch),
+            Some(WorktreeControl::Intent),
+            checkouts_enabled.then_some(WorktreeControl::Checkouts),
+            Some(WorktreeControl::Cancel),
+            create_enabled.then_some(WorktreeControl::Create),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        self.focus = match available.iter().position(|&control| control == self.focus) {
+            Some(index) if backwards => available[(index + available.len() - 1) % available.len()],
+            Some(index) => available[(index + 1) % available.len()],
+            None if backwards => WorktreeControl::Cancel,
+            None => WorktreeControl::Branch,
+        };
     }
 
     pub fn start_submission(&mut self) {

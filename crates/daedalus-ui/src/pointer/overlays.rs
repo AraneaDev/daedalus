@@ -127,9 +127,9 @@ fn handle_overlay_click(
         let (modal, list) =
             WorktreeListLayout::for_view(width, height, scale, count, worktree.checkout_scroll);
         if worktree_input_rect(modal, scale).contains(x, y) {
-            return Some(OverlayClick::Action(UiAction::WorktreeFocusBranch(Some(
-                false,
-            ))));
+            return Some(OverlayClick::Action(UiAction::WorktreeFocus(
+                daedalus_ui::state::WorktreeControl::Branch,
+            )));
         }
         for (intent, rect) in WorktreeModalState::BRANCH_INTENTS
             .into_iter()

@@ -7,7 +7,7 @@ use crate::layout::overlays::{
     worktree_header, worktree_input_rect, worktree_submission_status,
 };
 use crate::renderer::workbench_icons::WorkbenchIcon;
-use crate::state::{ConnectionState, WorktreeModalState};
+use crate::state::{ConnectionState, WorktreeControl, WorktreeModalState};
 use daedalus_proto::actions_v2::BranchIntent;
 
 impl TextRenderer {
@@ -49,7 +49,7 @@ impl TextRenderer {
 
         let text_top = input_rect.y + (input_rect.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5;
         if worktree.branch_input.is_empty() || worktree.missing_branch() {
-            if !worktree.intent_focused {
+            if worktree.focus == WorktreeControl::Branch {
                 self.push_modal_line(ChromeLineSpec {
                     text: "|",
                     left: input_rect.x + 10.0 * s,
@@ -88,10 +88,10 @@ impl TextRenderer {
                 .saturating_sub(1)
                 .max(4);
             let truncated = truncate_left_with_ellipsis(&worktree.branch_input, max_chars);
-            let typed = if worktree.intent_focused {
-                truncated
-            } else {
+            let typed = if worktree.focus == WorktreeControl::Branch {
                 format!("{truncated}|")
+            } else {
+                truncated
             };
             self.push_modal_line(ChromeLineSpec {
                 text: &typed,

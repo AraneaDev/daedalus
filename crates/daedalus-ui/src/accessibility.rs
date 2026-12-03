@@ -141,17 +141,29 @@ pub(super) fn action(
         };
         return Some(UiAction::WorktreeModalSetText(text));
     }
-    if request.action == Action::Focus && request.target_node == branch {
-        return Some(UiAction::WorktreeFocusBranch(Some(false)));
+    use daedalus_ui::state::WorktreeControl;
+    if request.action == Action::Focus {
+        if request.target_node == branch {
+            return Some(UiAction::WorktreeFocus(WorktreeControl::Branch));
+        }
+        if request.target_node == cancel {
+            return Some(UiAction::WorktreeFocus(WorktreeControl::Cancel));
+        }
+        if request.target_node == create && state.can_create_worktree() {
+            return Some(UiAction::WorktreeFocus(WorktreeControl::Create));
+        }
     }
-    if request.action == Action::Click
-        && let Some(index @ 6..=7) = request.target_node.0.checked_sub(branch.0)
-    {
-        return Some(UiAction::WorktreeSelectBranch(
-            daedalus_ui::state::WorktreeModalState::BRANCH_INTENTS[(index - 6) as usize],
-        ));
+    if let Some(index @ 6..=7) = request.target_node.0.checked_sub(branch.0) {
+        let intent = daedalus_ui::state::WorktreeModalState::BRANCH_INTENTS[(index - 6) as usize];
+        return match request.action {
+            Action::Click => Some(UiAction::WorktreeSelectBranch(intent)),
+            Action::Focus if state.worktree_modal.branch_intent() == intent => {
+                Some(UiAction::WorktreeFocus(WorktreeControl::Intent))
+            }
+            _ => None,
+        };
     }
-    if request.action == Action::Click
+    if matches!(request.action, Action::Click | Action::Focus)
         && state.worktree_discovery_supported
         && state.connection == ConnectionState::Connected
     {
@@ -160,10 +172,18 @@ pub(super) fn action(
             && let Some(path) = controls.worktree_open_path(modal.session(), request.target_node)
             && modal.worktrees.iter().any(|tree| tree.path == path)
         {
-            return Some(UiAction::WorktreeOpenCheckout(path.to_owned()));
+            return Some(if request.action == Action::Focus {
+                UiAction::WorktreeFocusCheckout(path.to_owned())
+            } else {
+                UiAction::WorktreeOpenCheckout(path.to_owned())
+            });
         }
         if request.target_node.0 == branch.0 + 4 && modal.discovery_error.is_some() {
-            return Some(UiAction::WorktreeRefresh);
+            return Some(if request.action == Action::Focus {
+                UiAction::WorktreeFocus(WorktreeControl::Checkouts)
+            } else {
+                UiAction::WorktreeRefresh
+            });
         }
     }
     if request.action != Action::Click {
@@ -650,6 +670,17 @@ mod tests {
             super::action(&state, &other, &controls),
             Some(UiAction::WorktreeOpenCheckout("/tmp/feature".into()))
         );
+        let focus_checkout = ActionRequest {
+            action: Action::Focus,
+            ..other
+        };
+        assert_eq!(
+            super::action(&state, &focus_checkout, &controls),
+            Some(UiAction::WorktreeFocusCheckout("/tmp/feature".into()))
+        );
+        state.worktree_modal.focus = daedalus_ui::state::WorktreeControl::Checkouts;
+        let focused = workbench_tree(&state, 800., 600., 1., &mut controls);
+        assert_eq!(focused.focus, focus_checkout.target_node);
         state.worktree_modal.open();
         assert_eq!(super::action(&state, &primary, &controls), None);
     }
@@ -1303,7 +1334,7 @@ mod tests {
             Some(UiAction::WorktreeSelectBranch(existing_intent))
         );
         state.worktree_modal.intent = Some(existing_intent);
-        state.worktree_modal.intent_focused = true;
+        state.worktree_modal.focus = daedalus_ui::state::WorktreeControl::Intent;
         let selection = tree(&state);
         assert_eq!(selection.focus, existing);
         let radio = &selection
