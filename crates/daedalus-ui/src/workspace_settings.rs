@@ -81,6 +81,7 @@ impl DaedalusApp {
             }
 
             Action::Reopen(project) => self.reopen_project(project),
+            Action::RefreshRecent => self.refresh_recent_projects(),
         }
         self.request_redraw();
     }

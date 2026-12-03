@@ -401,11 +401,24 @@ impl DaedalusApp {
         let folder = self.folder_suggestion();
         self.state.workspace_form.begin(&folder);
         self.hide_open_recent_projects();
-        self.send_command(UiCommand::RefreshRecentProjects);
+        self.refresh_recent_projects();
         self.state
             .workspace_form
             .set_focus(daedalus_ui::workspace_form::Control::Folder);
         self.state.close_search();
+        self.request_redraw();
+    }
+
+    fn refresh_recent_projects(&mut self) {
+        if !self.state.workspace_form.begin_recent_refresh() {
+            return;
+        }
+        let session = self.state.workspace_form.session();
+        if !self.send_command(UiCommand::RefreshRecentProjects { session }) {
+            self.state
+                .workspace_form
+                .finish_recent_refresh(session, true);
+        }
         self.request_redraw();
     }
 

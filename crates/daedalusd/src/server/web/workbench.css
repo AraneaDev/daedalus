@@ -1010,6 +1010,13 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
   display: grid; gap: var(--space-1); max-height: 9rem; overflow: auto;
   margin: 0; padding: 2px;
 }
+#recent-feedback {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: var(--space-2); padding-inline: var(--space-2); color: var(--muted);
+}
+#retry-recent { flex: none; inline-size: 86px; justify-content: center; white-space: nowrap; }
+#recent-feedback:has(> #recent-status:empty) { display: none; }
+#recent-feedback:has(> #retry-recent:not([hidden])) > #recent-status { color: var(--danger); }
 #recent-list {
   max-block-size: clamp(5rem, calc(100dvh - 19rem), calc(5 * var(--button-min-height) + 4 * var(--space-1) + 4px));
   overscroll-behavior: contain; scrollbar-gutter: stable;

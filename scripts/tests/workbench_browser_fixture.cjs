@@ -2030,6 +2030,54 @@ test("workspace composer scrolls to older projects without moving the form actio
   assert(calls.some(({ request }) => request.action === "setup.inspect" && request.root_dir === projects[1].root_dir));
 });
 
+test("recent project refresh keeps cached rows and the workspace draft through failure and retry", async (t) => {
+  const { page } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme: "dark" }));
+  await page.setViewportSize({ width: 320, height: 640 });
+  const opener = page.getByRole("button", { name: "New workspace", exact: true });
+  const dialog = page.getByRole("dialog", { name: "New workspace", exact: true });
+  const cached = dialog.getByRole("button", { name: userWorkspace.name, exact: true });
+  await opener.click();
+  await cached.waitFor();
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  await page.route("**/api/v2/actions/workspace.recent", async (route) => {
+    await held;
+    await route.fulfill({ status: 500, json: { error: { code: "io_error", message: "Fixture recent history unavailable." } } });
+  }, { times: 1 });
+  await opener.click();
+  const status = dialog.locator("#recent-status");
+  await status.getByText("Loading recent projects…", { exact: true }).waitFor({ timeout: 3000 });
+  assert(await cached.isVisible());
+  const folder = dialog.getByLabel("Directory on daemon host");
+  await folder.fill("/fixture/draft");
+  release();
+  await status.getByText("Could not load recent projects.", { exact: true }).waitFor();
+  assert(await cached.isVisible());
+  assert.equal(await folder.inputValue(), "/fixture/draft");
+  assert(await folder.evaluate((node) => node === document.activeElement));
+  const retry = dialog.getByRole("button", { name: "Retry recent projects", exact: true });
+  assert(await retry.evaluate((node) => {
+    const text = document.createRange();
+    text.selectNodeContents(node);
+    return [...text.getClientRects()].filter((line) => line.width > 0).length === 1;
+  }));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-recent-projects-failed.png") });
+
+  await page.route("**/api/v2/actions/workspace.recent", (route) => route.fulfill({ json: {
+    cursor: fixture.cursor,
+    result: rpc("RecentProjects", [{ name: "Refreshed project", root_dir: "/fixture/refreshed", has_setup: false }]),
+  } }), { times: 1 });
+  await retry.press("Enter");
+  await dialog.getByRole("button", { name: "Refreshed project", exact: true }).waitFor();
+  assert.equal(await status.textContent(), "");
+  assert.equal(await folder.inputValue(), "/fixture/draft");
+  assert(await folder.evaluate((node) => node === document.activeElement));
+});
+
 for (const action of ["workspace.recent", "worktree.list"]) {
   for (const outcome of ["success", "failure"]) {
     test(`an older ${action} ${outcome} cannot overwrite a reopened dialog`, async (t) => {

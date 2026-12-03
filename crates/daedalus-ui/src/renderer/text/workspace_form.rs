@@ -85,7 +85,7 @@ impl TextRenderer {
         let mut actions = Vec::new();
         let mut recent_icons = Vec::new();
         for (control, rect) in form.controls(modal) {
-            if matches!(control, Control::Recent(_))
+            if !matches!(control, Control::Folder | Control::Name)
                 && let Some(band) = recent_heading.take()
             {
                 line(
@@ -96,6 +96,16 @@ impl TextRenderer {
                     false,
                     false,
                 );
+                if let Some((message, band)) =
+                    form.recent_message().zip(form.recent_feedback(modal))
+                {
+                    let color = if form.recent_failed() {
+                        theme.status_err
+                    } else {
+                        theme.text_muted
+                    };
+                    line(message, band, 12.0, color, false, false);
+                }
             }
             let is_recent = matches!(control, Control::Recent(_));
             let label_inset = if is_recent { 19. * scale } else { 0. };
@@ -117,6 +127,7 @@ impl TextRenderer {
                 Control::Cancel => Some(WorkbenchIcon::Close),
                 Control::CreateOnly => Some(WorkbenchIcon::Folder),
                 Control::Save => Some(WorkbenchIcon::Clipboard),
+                Control::RetryRecent => Some(WorkbenchIcon::Refresh),
                 _ => None,
             };
             if let Some(icon) = icon {

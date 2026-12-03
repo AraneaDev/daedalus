@@ -7,6 +7,8 @@ use crate::layout::{
 const FORM_HEIGHT: f32 = 236.0;
 /// Logical heights of the recent list: its heading band, each row, and the gap below it.
 const RECENT_HEADING: f32 = 40.0;
+const RECENT_FEEDBACK: f32 = 34.0;
+const RECENT_RETRY_SPAN: f32 = 86.0;
 const RECENT_ROW: f32 = 34.0;
 const VISIBLE_RECENT_ROWS: usize = 5;
 const RECENT_GAP: f32 = 6.0;
@@ -51,10 +53,16 @@ impl WorkspaceForm {
     }
 
     pub fn recent_viewport(&self, modal: Rect) -> Option<Rect> {
+        if self.recent().is_empty() {
+            return None;
+        }
         let heading = self.recent_heading(modal)?;
+        let top = self
+            .recent_feedback(modal)
+            .map_or(heading.bottom(), |feedback| feedback.bottom());
         Some(Rect::new(
             heading.x,
-            heading.bottom(),
+            top,
             heading.width,
             self.recent_row_height(modal) * self.visible_recent_count() as f32,
         ))
@@ -83,10 +91,15 @@ impl WorkspaceForm {
     }
 
     fn recent_height(&self) -> f32 {
-        if self.recent().is_empty() {
+        let feedback = if self.recent_message().is_some() {
+            RECENT_FEEDBACK
+        } else {
+            0.0
+        };
+        if self.recent().is_empty() && feedback == 0.0 {
             0.0
         } else {
-            RECENT_HEADING + RECENT_ROW * self.visible_recent_count() as f32 + RECENT_GAP
+            RECENT_HEADING + feedback + RECENT_ROW * self.visible_recent_count() as f32 + RECENT_GAP
         }
     }
 
@@ -114,7 +127,7 @@ impl WorkspaceForm {
 
     /// The band that holds the "Recent projects" heading, when the list is shown.
     pub fn recent_heading(&self, modal: Rect) -> Option<Rect> {
-        (!self.recent().is_empty()).then(|| {
+        (self.recent_height() > 0.0).then(|| {
             let form = self.form_area(modal);
             relative_rect(
                 form,
@@ -126,6 +139,23 @@ impl WorkspaceForm {
         })
     }
 
+    pub fn recent_feedback(&self, modal: Rect) -> Option<Rect> {
+        self.recent_message()?;
+        let heading = self.recent_heading(modal)?;
+        let unit = self.form_area(modal).height / FORM_HEIGHT;
+        let action = if self.recent_failed() {
+            (RECENT_RETRY_SPAN * unit).min(heading.width / 2.)
+        } else {
+            0.
+        };
+        Some(Rect::new(
+            heading.x,
+            heading.bottom(),
+            heading.width - action,
+            RECENT_FEEDBACK * unit,
+        ))
+    }
+
     pub fn controls(&self, modal: Rect) -> Vec<(Control, Rect)> {
         let form = self.form_area(modal);
         let unit = form.height / FORM_HEIGHT;
@@ -134,6 +164,19 @@ impl WorkspaceForm {
             relative_rect(form, 0.04, 0.21, 0.92, 0.18),
             relative_rect(form, 0.04, 0.40, 0.92, 0.18),
         ]);
+        let retry = self
+            .recent_feedback(modal)
+            .filter(|_| self.recent_failed())
+            .zip(self.recent_heading(modal))
+            .map(|(feedback, heading)| {
+                let slot = Rect::new(
+                    feedback.right(),
+                    feedback.y,
+                    heading.right() - feedback.right(),
+                    feedback.height,
+                );
+                (Control::RetryRecent, slot)
+            });
         let viewport = self.recent_viewport(modal);
         let gutter = if self.max_recent_scroll() > 0 {
             SCROLLBAR_GUTTER * unit
@@ -165,7 +208,10 @@ impl WorkspaceForm {
         fields
             .map(|(control, slot)| (control, field_in(slot, unit)))
             .chain(
-                rows.chain(actions)
+                retry
+                    .into_iter()
+                    .chain(rows)
+                    .chain(actions)
                     .map(|(control, slot)| (control, button_in(slot, unit))),
             )
             .collect()

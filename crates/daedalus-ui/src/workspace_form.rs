@@ -14,11 +14,13 @@ pub enum WorkspaceFormAction {
     Save { name: String, folder: PathBuf },
     CreateOnly { name: String, folder: PathBuf },
     Reopen(RecentProject),
+    RefreshRecent,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Control {
     Recent(usize),
+    RetryRecent,
     Name,
     #[default]
     Folder,
@@ -56,6 +58,14 @@ fn unix_now() -> u64 {
         .map_or(0, |elapsed| elapsed.as_secs())
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RecentStatus {
+    #[default]
+    Idle,
+    Loading,
+    Failed,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct WorkspaceForm {
     pub open: bool,
@@ -69,6 +79,7 @@ pub struct WorkspaceForm {
     cursor: usize,
     select_all: bool,
     recent: Vec<RecentProject>,
+    recent_status: RecentStatus,
     recent_row_ids: Vec<u64>,
     recent_scroll: usize,
     /// Folders that are open as a workspace; they are never offered for reopening.
@@ -131,9 +142,45 @@ impl WorkspaceForm {
         }
     }
 
+    pub fn begin_recent_refresh(&mut self) -> bool {
+        if self.recent_status == RecentStatus::Loading {
+            return false;
+        }
+        if self.focus == Control::RetryRecent {
+            self.set_focus(Control::Folder);
+        }
+        self.recent_status = RecentStatus::Loading;
+        true
+    }
+
+    pub fn finish_recent_refresh(&mut self, session: u64, failed: bool) -> bool {
+        if self.session != session || self.recent_status != RecentStatus::Loading {
+            return false;
+        }
+        self.recent_status = if failed {
+            RecentStatus::Failed
+        } else {
+            RecentStatus::Idle
+        };
+        true
+    }
+
+    pub fn recent_message(&self) -> Option<&'static str> {
+        match self.recent_status {
+            RecentStatus::Idle => None,
+            RecentStatus::Loading => Some("Loading recent projects…"),
+            RecentStatus::Failed => Some("Could not load recent projects."),
+        }
+    }
+
+    pub fn recent_failed(&self) -> bool {
+        self.recent_status == RecentStatus::Failed
+    }
+
     pub fn ordered_controls(&self) -> Vec<Control> {
         FIELDS
             .into_iter()
+            .chain(self.recent_failed().then_some(Control::RetryRecent))
             .chain((0..self.recent.len()).map(Control::Recent))
             .chain(ACTIONS)
             .collect()
@@ -219,6 +266,7 @@ impl WorkspaceForm {
         let available = match control {
             Control::Name => !self.name_is_fixed(),
             Control::Recent(i) => i < self.recent.len(),
+            Control::RetryRecent => self.recent_failed(),
             _ => true,
         };
         available && (!self.submitting || control == Control::Cancel)
@@ -283,6 +331,7 @@ impl WorkspaceForm {
             Control::Save => self.submit(false),
             Control::CreateOnly => self.submit(true),
             Control::Recent(i) => WorkspaceFormAction::Reopen(self.recent[i].clone()),
+            Control::RetryRecent => WorkspaceFormAction::RefreshRecent,
             _ => WorkspaceFormAction::None,
         }
     }
@@ -302,14 +351,17 @@ impl WorkspaceForm {
                 return WorkspaceFormAction::Cancel;
             }
             Key::Named(NamedKey::Enter)
-                if matches!(self.focus, Control::Recent(_) | Control::CreateOnly) =>
+                if matches!(
+                    self.focus,
+                    Control::Recent(_) | Control::CreateOnly | Control::RetryRecent
+                ) =>
             {
                 return self.activate(self.focus);
             }
             Key::Named(NamedKey::Enter) => return self.submit(false),
             Key::Named(NamedKey::Space) => match self.focus {
                 Control::Cancel => return WorkspaceFormAction::Cancel,
-                Control::Save | Control::CreateOnly | Control::Recent(_) => {
+                Control::Save | Control::CreateOnly | Control::Recent(_) | Control::RetryRecent => {
                     return self.activate(self.focus);
                 }
                 Control::Name | Control::Folder => self.insert_text(" "),
@@ -350,6 +402,7 @@ impl WorkspaceForm {
             Control::Save => return "Review setup".into(),
             Control::CreateOnly => return "Create only".into(),
             Control::Recent(i) => return self.recent_label(i, columns, unix_now()),
+            Control::RetryRecent => return "Retry".into(),
         };
         if control == self.focus {
             crate::renderer::text::editable_label(label, text, self.cursor, columns)
@@ -787,7 +840,9 @@ mod tests {
                     assert!(matches!(action, WorkspaceFormAction::CreateOnly { .. }))
                 }
                 Control::Cancel => assert_eq!(action, WorkspaceFormAction::Cancel),
-                Control::Recent(_) => unreachable!("no recent projects in this form"),
+                Control::Recent(_) | Control::RetryRecent => {
+                    unreachable!("no recent controls in this form")
+                }
             }
         }
     }

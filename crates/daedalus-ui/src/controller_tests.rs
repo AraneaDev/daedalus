@@ -376,7 +376,7 @@ impl Workbench {
     fn idle(&self) -> bool {
         self.commands
             .try_iter()
-            .all(|command| matches!(command, UiCommand::RefreshRecentProjects))
+            .all(|command| matches!(command, UiCommand::RefreshRecentProjects { .. }))
     }
 
     /// The next command, past the recent-project refresh every opened form asks for.
@@ -387,7 +387,7 @@ impl Workbench {
                 .try_recv()
                 .expect("expected controller command")
             {
-                UiCommand::RefreshRecentProjects => continue,
+                UiCommand::RefreshRecentProjects { .. } => continue,
                 command => return command,
             }
         }
@@ -3003,7 +3003,7 @@ fn startup_without_dir_never_uses_working_directory() {
     assert_eq!(form_folder(&w), "");
     assert!(matches!(
         w.commands.try_recv(),
-        Ok(UiCommand::RefreshRecentProjects)
+        Ok(UiCommand::RefreshRecentProjects { .. })
     ));
     w.app.handle_daemon_event(UiEvent::DaemonCapabilities {
         persistence_health: None,
@@ -3016,7 +3016,7 @@ fn startup_without_dir_never_uses_working_directory() {
     assert_eq!(form_folder(&w), "/home/dev");
     assert!(matches!(
         w.commands.try_recv(),
-        Ok(UiCommand::RefreshRecentProjects)
+        Ok(UiCommand::RefreshRecentProjects { .. })
     ));
 
     let mut w = Workbench::new();
@@ -3031,6 +3031,76 @@ fn startup_without_dir_never_uses_working_directory() {
     });
     w.app.handle_ui_action(UiAction::NewWorkspace);
     assert_eq!(form_folder(&w), "/p");
+}
+
+#[test]
+fn recent_refresh_preserves_the_workspace_draft_and_ignores_a_stale_dialog_reply() {
+    use daedalus_ui::workspace_form::Control;
+    use winit::keyboard::{Key, ModifiersState, NamedKey};
+
+    let mut w = Workbench::new();
+    let cached = recent_project("Cached project", "/cached", false);
+    w.app
+        .handle_daemon_event(UiEvent::RecentProjectsLoaded(vec![cached.clone()]));
+    w.app.handle_ui_action(UiAction::NewWorkspace);
+    let earlier = w.app.state.workspace_form.session();
+    assert!(
+        matches!(w.commands.try_recv(), Ok(UiCommand::RefreshRecentProjects { session }) if session == earlier)
+    );
+    w.app.handle_ui_action(UiAction::NewWorkspace);
+    let session = w.app.state.workspace_form.session();
+    assert!(
+        matches!(w.commands.try_recv(), Ok(UiCommand::RefreshRecentProjects { session: queued }) if queued == session)
+    );
+    w.app
+        .state
+        .workspace_form
+        .set_value(Control::Folder, "/draft");
+    w.app.handle_daemon_event(UiEvent::RecentProjectsFinished {
+        session: earlier,
+        result: Ok(vec![recent_project("Stale project", "/stale", false)]),
+    });
+    assert_eq!(
+        w.app.state.workspace_form.recent_message(),
+        Some("Loading recent projects…")
+    );
+    assert_eq!(
+        w.app.state.workspace_form.recent(),
+        std::slice::from_ref(&cached)
+    );
+
+    w.app.handle_daemon_event(UiEvent::RecentProjectsFinished {
+        session,
+        result: Err("Fixture unavailable".into()),
+    });
+    let form = &mut w.app.state.workspace_form;
+    assert_eq!(
+        form.recent_message(),
+        Some("Could not load recent projects.")
+    );
+    assert!(form.error.is_none());
+    assert_eq!(form.recent(), std::slice::from_ref(&cached));
+    form.set_focus(Control::RetryRecent);
+    let retry = form.key(&Key::Named(NamedKey::Enter), ModifiersState::empty());
+    w.app.handle_workspace_form(retry);
+    assert!(
+        matches!(w.commands.try_recv(), Ok(UiCommand::RefreshRecentProjects { session: queued }) if queued == session)
+    );
+    assert_eq!(w.app.state.workspace_form.focus, Control::Folder);
+    assert_eq!(form_folder(&w), "/draft");
+    assert_eq!(
+        w.app.state.workspace_form.recent(),
+        std::slice::from_ref(&cached)
+    );
+
+    let fresh = recent_project("Fresh project", "/fresh", false);
+    w.app.handle_daemon_event(UiEvent::RecentProjectsFinished {
+        session,
+        result: Ok(vec![fresh.clone()]),
+    });
+    assert_eq!(w.app.state.workspace_form.recent_message(), None);
+    assert_eq!(w.app.state.workspace_form.recent(), &[fresh]);
+    assert_eq!(form_folder(&w), "/draft");
 }
 
 #[test]
@@ -3200,7 +3270,7 @@ fn start_screen_with_recent(w: &mut Workbench, has_setup: bool) {
         ]));
     assert!(matches!(
         w.commands.try_recv(),
-        Ok(UiCommand::RefreshRecentProjects)
+        Ok(UiCommand::RefreshRecentProjects { .. })
     ));
     assert_eq!(w.app.state.workspace_form.recent().len(), 2);
 }
@@ -3372,7 +3442,7 @@ fn reopen_without_setup_opens_review() {
         w.app.handle_ui_action(UiAction::NewWorkspace);
         assert!(matches!(
             w.commands.try_recv(),
-            Ok(UiCommand::RefreshRecentProjects)
+            Ok(UiCommand::RefreshRecentProjects { .. })
         ));
     }
 }

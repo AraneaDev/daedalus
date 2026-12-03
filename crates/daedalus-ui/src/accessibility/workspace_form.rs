@@ -6,7 +6,7 @@ use daedalus_ui::workspace_form::{Control, WorkspaceForm, WorkspaceFormAction};
 
 // The high bit keeps form control IDs separate from the worktree dialog's IDs.
 pub(super) fn form_node(form: &WorkspaceForm, offset: u64) -> NodeId {
-    NodeId((1 << 63) | form.session().wrapping_mul(8) | offset)
+    NodeId((1 << 63) | form.session().wrapping_mul(16) | offset)
 }
 
 pub(super) fn control_node(form: &WorkspaceForm, control: Control) -> NodeId {
@@ -16,6 +16,7 @@ pub(super) fn control_node(form: &WorkspaceForm, control: Control) -> NodeId {
         Control::Cancel => form_node(form, 2),
         Control::Save => form_node(form, 3),
         Control::CreateOnly => form_node(form, 7),
+        Control::RetryRecent => form_node(form, 9),
         Control::Recent(i) => NodeId((0b110 << 61) | form.recent_row_id(i)),
     }
 }
@@ -90,8 +91,22 @@ pub(super) fn workspace_fields(
             )));
             list
         });
+    let status = form.recent_message().zip(form.recent_feedback(modal));
+    let mut status = status.map(|(message, rect)| {
+        let mut node = named(Role::Status, message);
+        node.set_bounds(bounds(rect));
+        node.set_live(Live::Polite);
+        node
+    });
+    let status_id = form_node(form, 8);
     let visible = form.controls(modal);
     for control in form.ordered_controls() {
+        if !matches!(control, Control::Folder | Control::Name)
+            && let Some(status) = status.take()
+        {
+            dialog.push_child(status_id);
+            nodes.push((status_id, status));
+        }
         let id = control_node(form, control);
         let label = match control {
             Control::Name if form.name_is_fixed() => "Workspace name",
@@ -101,6 +116,7 @@ pub(super) fn workspace_fields(
             Control::Cancel => "Cancel",
             Control::Save => "Review setup",
             Control::CreateOnly => "Create only",
+            Control::RetryRecent => "Retry recent projects",
             Control::Recent(_) => "",
         };
         let mut node = if let Control::Recent(i) = control {

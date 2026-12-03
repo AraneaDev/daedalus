@@ -120,6 +120,7 @@ impl DaedalusApp {
         self.update_diagnostics_rows();
         self.state.workspace_list_loaded = false;
         let form = &mut self.state.workspace_form;
+        form.finish_recent_refresh(form.session(), true);
         form.finish_submission(
             form.session(),
             Some("Connection lost. Check the workspace list before retrying.".into()),
@@ -304,6 +305,17 @@ impl DaedalusApp {
             UiEvent::RecentProjectsLoaded(projects) => {
                 self.hide_open_recent_projects();
                 self.state.workspace_form.set_recent(projects);
+            }
+            UiEvent::RecentProjectsFinished { session, result } => {
+                if self
+                    .state
+                    .workspace_form
+                    .finish_recent_refresh(session, result.is_err())
+                    && let Ok(projects) = result
+                {
+                    self.hide_open_recent_projects();
+                    self.state.workspace_form.set_recent(projects);
+                }
             }
             UiEvent::ProjectSetupChanged {
                 root_dir,

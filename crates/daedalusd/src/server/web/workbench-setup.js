@@ -77,6 +77,7 @@ function recentProjectRow(project, now) {
   const node = button("", (event) => openRecentProject(project, event.currentTarget));
   node.className = "recent-project";
   node.title = root;
+  node.dataset.focusKey = root;
   node.setAttribute("aria-label", label);
   node.setAttribute("aria-description", age ? root + " · " + age : root);
 
@@ -110,26 +111,34 @@ function openRecentProject({ name, root_dir: root, has_setup: saved }, trigger) 
 }
 
 async function listRecentProjects() {
+  const dialog = byId("create-workspace");
   const opening = ++recentProjectsOpening;
-  const isCurrent = () => byId("create-workspace").open && recentProjectsOpening === opening;
+  const isCurrent = () => dialog.open && recentProjectsOpening === opening;
   const recent = byId("recent-projects");
   const list = byId("recent-list");
-  recent.hidden = true;
-  list.replaceChildren();
+  const status = byId("recent-status");
+  const retry = byId("retry-recent");
+  if (document.activeElement === retry) byId("new-directory").focus({ preventScroll: true });
+  retry.hidden = true;
+  recent.hidden = false;
+  status.textContent = "Loading recent projects…";
   try {
     const projects = rpc(await execute("workspace.recent"), "RecentProjects");
     if (!isCurrent()) return;
     const now = Math.floor(Date.now() / 1000);
-    const nodes = projects.map((project) => recentProjectRow(project, now));
-    list.replaceChildren(...nodes);
-    recent.hidden = nodes.length === 0;
-  } catch (error) {
+    const signature = JSON.stringify(projects.map((project) => [project, recentProjectAge(project.last_used, now)]));
+    stableList(list, signature, () => projects.map((project) => recentProjectRow(project, now)), "button", byId("new-directory"));
+    status.textContent = "";
+    recent.hidden = projects.length === 0;
+  } catch {
     if (isCurrent()) {
-      list.textContent = error.message;
-      recent.hidden = false;
+      status.textContent = "Could not load recent projects.";
+      retry.hidden = false;
     }
   }
 }
+
+on("retry-recent", "click", () => void listRecentProjects());
 
 on("recent-list", "keydown", (event) => {
   if (!["ArrowUp", "ArrowDown"].includes(event.key) || !event.target.matches("button")) return;
