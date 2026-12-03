@@ -408,6 +408,55 @@ fn widget_appearance_fits_full_choice_labels_and_stacks_compact_fields() {
 }
 
 #[test]
+fn compact_widget_elements_keeps_the_selected_element_and_its_actions_in_view() {
+    let mut frame = Frame::widget_editor();
+    frame.state.settings.activate(Control::CustomElements);
+    frame
+        .state
+        .settings
+        .activate(Control::CustomElementAddLabel);
+    frame
+        .state
+        .settings
+        .activate(Control::CustomElementAddLabel);
+
+    let labels = frame.labels(320., 640.);
+    for label in ["Previous", "Next", "Remove"] {
+        assert!(labels.iter().any(|text| text == label), "{labels:?}");
+    }
+    let settings = &frame.state.settings;
+    assert_eq!(
+        settings.label(Control::CustomElementPrev),
+        "Previous element"
+    );
+    assert_eq!(
+        settings.label(Control::CustomElementRemove),
+        "Remove element"
+    );
+    let layout = settings.layout(settings.modal_rect(320., 640., 1.), 1.);
+    let bounds = |control| {
+        layout
+            .controls
+            .iter()
+            .find(|(kind, _)| *kind == control)
+            .unwrap()
+            .1
+    };
+    let add = bounds(Control::CustomElementAddLabel);
+    let add_button = bounds(Control::CustomElementAddButton);
+    let remove = bounds(Control::CustomElementRemove);
+    let earlier = bounds(Control::CustomElementEarlier);
+    assert_eq!(
+        add_button.height,
+        crate::layout::BUTTON_HEIGHT * layout.unit
+    );
+    assert!(add_button.width >= 2. * add.width);
+    assert_eq!(earlier.y, remove.y);
+    assert!(remove.bottom() <= layout.hint.y);
+    assert!(layout.scrollbar.is_none());
+}
+
+#[test]
 fn settings_navigation_draws_shared_icons_before_its_labels() {
     use crate::renderer::workbench_icons::WorkbenchIcon;
     use daedalus_proto::workbench::{WorkbenchState, WorkspaceDocument};

@@ -275,7 +275,9 @@ impl SettingsDialog {
         if self.is_standalone_output() {
             return self.output_layout(modal, dpi);
         }
-        let widget_editor = self.widget_editor_page().is_some();
+        let editor_page = self.widget_editor_page();
+        let widget_editor = editor_page.is_some();
+        let widget_elements = editor_page == Some(Control::CustomElements);
         let header = if widget_editor { 38. } else { HEADER };
         let rows = self.rows();
         let (navigation, content) = rows.split_first().expect("settings navigation");
@@ -299,8 +301,7 @@ impl SettingsDialog {
         let stacked_form_fields =
             (self.is_assignments_page() || self.is_workspace_page() || self.is_preferences_page())
                 && modal.width / dpi - MARGIN - content_inset < min_inline_width;
-        let stacked_element_navigation =
-            self.widget_editor_page() == Some(Control::CustomElements) && modal.width / dpi < 496.;
+        let stacked_element_navigation = widget_elements && modal.width / dpi < 496.;
         let section_y = navigation.section_top();
         let show_appearance_preview = self.show_appearance_preview();
         let preview_height = if show_appearance_preview {
@@ -427,10 +428,8 @@ impl SettingsDialog {
         } else {
             5
         };
-        let stack_element_additions = self.widget_editor_page() == Some(Control::CustomElements)
-            && element_addition_columns < 5;
-        let stack_element_view =
-            self.widget_editor_page() == Some(Control::CustomElements) && width / unit < 420.;
+        let stack_element_additions = widget_elements && element_addition_columns < 5;
+        let stack_element_view = widget_elements && width / unit < 420.;
         let stack_widget_choices =
             (self.is_widget_chooser() || self.is_templates_page()) && modal.width <= 396. * dpi;
         let stacked_rows = (split_preset_shortcuts
@@ -459,10 +458,6 @@ impl SettingsDialog {
                         ] if stack_element_view => {
                             row.iter().map(|&control| vec![control]).collect()
                         }
-                        [
-                            Control::ElementCard(_, super::ElementCardControl::MoveUp),
-                            ..,
-                        ] if stack_element_view => row.chunks(2).map(<[_]>::to_vec).collect(),
                         [Control::CustomTemplate, ..]
                         | [Control::LoadWidgetTemplate, Control::CustomPin]
                             if stack_widget_template =>
@@ -629,6 +624,8 @@ impl SettingsDialog {
                 .first()
                 .and_then(|control| control.widget_appearance_group())
                 .is_some();
+            let element_buttons =
+                widget_elements && row.iter().copied().all(|c| self.is_standard_button(c));
             let extent = match row.as_slice() {
                 _ if appearance_choice => BUTTON_HEIGHT + APPEARANCE_CHOICE_GAP,
                 [Control::CustomDetail(0)] if live_widget_preview.is_some() => {
@@ -645,8 +642,9 @@ impl SettingsDialog {
                         && control.element_base() == Control::CustomElementRemove
                 }) =>
                 {
-                    ROW + 8.
+                    ROW_CONTROL_SLOT + 8.
                 }
+                _ if element_buttons => ROW_CONTROL_SLOT,
                 _ => ROW,
             };
             // The final field needs its control slot, but no gap for a following row.
@@ -1336,10 +1334,11 @@ fn push_row(
         controls.push((DiagnosticCopy, Rect::new(x + 43. * unit, y, size, size)));
         return;
     }
-    let card_actions = matches!(
-        row,
-        [ElementCard(_, super::ElementCardControl::MoveUp), _, _]
+    let element_actions = matches!(
+        row.first().map(|control| control.element_base()),
+        Some(CustomElementEarlier)
     );
+    let card_actions = element_actions && row[0].element_card_index().is_some();
     let width = if card_actions {
         width.min(374. * unit)
     } else if matches!(row, [DiagnosticTheme, StatusPage]) {
@@ -1380,8 +1379,8 @@ fn push_row(
         CustomSave if row.len() == 3 => 0.93,
         CustomTemplate if row.len() == 3 => 2.5,
         CustomPin if row.contains(&CustomTemplate) => 1.3,
-        ElementCard(_, super::ElementCardControl::MoveDown) if card_actions => 1.15,
-        ElementCard(_, super::ElementCardControl::Remove) if card_actions => 1.5,
+        control if element_actions && control.element_base() == CustomElementLater => 1.15,
+        control if element_actions && control.element_base() == CustomElementRemove => 1.5,
         _ => 1.,
     };
     let total = row.iter().copied().map(weights).sum::<f32>();

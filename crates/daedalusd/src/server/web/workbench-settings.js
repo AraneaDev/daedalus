@@ -1432,14 +1432,26 @@ function addWidgetElement(entry) {
   }
   const up = button("Move up", () => move(-1), null, "chevron-up");
   const down = button("Move down", () => move(1), null, "chevron-down");
-  controls.append(up, down, button("Remove element", () => {
+  const remove = button("Remove element", () => {
     const next = group.nextElementSibling ?? group.previousElementSibling;
     group.remove();
     selectedWidgetElement = next;
     updateElementOrder();
     if (next) next.focusEditor();
     else byId("add-widget-element").focus();
-  }, null, "close"));
+  }, null, "close");
+  for (const action of [up, down, remove]) {
+    const label = action.textContent;
+    action.title = label;
+    action.setAttribute("aria-label", label);
+    const full = element("span", label);
+    full.className = "widget-element-action-full";
+    action.replaceChildren(full);
+  }
+  const compactRemove = element("span", "Remove");
+  compactRemove.className = "widget-element-action-compact";
+  remove.append(compactRemove);
+  controls.append(up, down, remove);
   group.append(controls);
   group.reorder = { legend, up, down, type };
   group.focusEditor = () => (byId(id + "-field") ?? fields.querySelector("input") ?? type).focus();

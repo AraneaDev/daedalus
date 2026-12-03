@@ -655,9 +655,9 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
       }
     }
   });
-  const { deviceScaleFactor = 1, ...launchOptions } = browserOptions;
+  const { deviceScaleFactor = 1, hasTouch = false, ...launchOptions } = browserOptions;
   browser = await chromium.launch({ executablePath: process.env.DAEDALUS_CHROMIUM, headless: true, ...launchOptions });
-  page = await browser.newPage({ viewport: { width: 320, height: 720 }, deviceScaleFactor });
+  page = await browser.newPage({ viewport: { width: 320, height: 720 }, deviceScaleFactor, hasTouch });
   page.setDefaultTimeout(3000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -5479,8 +5479,9 @@ test("the widget Definition form aligns captions on wide screens and groups temp
 });
 
 test("widget Elements focuses one card, keeps every draft, and reveals an invalid hidden element", async (t) => {
-  const { page, calls } = await start(t);
-  await page.setViewportSize({ width: 320, height: 720 });
+  const { page, calls } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme: "dark" }),
+    { ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.setViewportSize({ width: 320, height: 640 });
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
@@ -5493,12 +5494,34 @@ test("widget Elements focuses one card, keeps every draft, and reveals an invali
   const second = editor.locator("#widget-elements fieldset").nth(1);
   await add.press("Enter");
   await add.press("Enter");
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.mouse.move(0, 0);
+    await editor.locator("#widget-editor-content").evaluate((area) => { area.scrollTop = 0; });
+    await page.screenshot({ path: join(capture, "browser-elements-compact.png") });
+    await page.setViewportSize({ width: 900, height: 720 });
+    await page.screenshot({ path: join(capture, "browser-elements-wide.png") });
+    await page.setViewportSize({ width: 320, height: 640 });
+  }
   await second.getByLabel("Label text").fill("Second");
   assert.equal(await first.isVisible(), false);
   assert.equal(await second.isVisible(), true);
   const previous = editor.getByRole("button", { name: "Previous element", exact: true });
   const next = editor.getByRole("button", { name: "Next element", exact: true });
-  assert((await previous.boundingBox()).height >= 44);
+  const addButton = editor.getByRole("button", { name: "Add button", exact: true });
+  const toggle = editor.getByRole("button", { name: "Show all elements", exact: true });
+  const remove = second.getByRole("button", { name: "Remove element", exact: true });
+  await editor.locator("#widget-editor-content").evaluate((area) => { area.scrollTop = 0; });
+  for (const control of [add, addButton, previous, next, toggle, remove]) {
+    assert.equal((await control.boundingBox()).height, 29);
+  }
+  assert((await addButton.boundingBox()).width >= 2 * (await add.boundingBox()).width);
+  assert.equal(await previous.innerText(), "Previous");
+  assert.equal(await next.innerText(), "Next");
+  assert.equal(await remove.innerText(), "Remove");
+  const body = await editor.locator("#widget-editor-content").boundingBox();
+  const removeBounds = await remove.boundingBox();
+  assert(removeBounds.y + removeBounds.height <= body.y + body.height);
   await previous.press("Enter");
   assert.equal(await first.isVisible(), true);
   assert(await next.evaluate((node) => node === document.activeElement));
@@ -5524,6 +5547,30 @@ test("widget Elements focuses one card, keeps every draft, and reveals an invali
   await settings.getByText("Widget saved.", { exact: true }).waitFor();
   const { definition } = calls.find(({ request }) => request.action === "widget.create").request.widget;
   assert.deepEqual(definition.display.elements.map(({ text }) => text), ["First", "Second"]);
+});
+
+test("widget Elements keeps compact button faces inside touch targets", async (t) => {
+  const { page } = await start(t, userWorkspace, null, { hasTouch: true });
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "New widget", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "New widget" });
+  await editor.getByRole("button", { name: "Elements", exact: true }).click();
+  const add = editor.getByRole("button", { name: "Add label", exact: true });
+  await add.tap();
+  await add.tap();
+  const previous = editor.getByRole("button", { name: "Previous element", exact: true });
+  for (const control of [add, previous, editor.getByRole("button", { name: "Move up", exact: true })]) {
+    assert((await control.boundingBox()).height >= 44);
+    assert.equal(await control.evaluate((node) => {
+      const after = getComputedStyle(node, "::after");
+      return parseFloat(after.height) + parseFloat(after.borderTopWidth) + parseFloat(after.borderBottomWidth);
+    }), 29);
+  }
+  await previous.tap();
+  await editor.getByText("Label · 1 of 2").waitFor();
 });
 
 test("widget Elements can add by type and jump to the same draft after reordering", async (t) => {
@@ -5613,7 +5660,7 @@ test("widget Elements can add by type and jump to the same draft after reorderin
   const kinds = ["label", "status", "counter", "progress", "button"];
   for (const [index, kind] of kinds.entries()) {
     const add = editor.getByRole("button", { name: "Add " + kind, exact: true });
-    assert((await add.boundingBox()).height >= 44);
+    assert.equal((await add.boundingBox()).height, 29);
     await add.press("Enter");
     assert.equal(await element(index + 1).getByLabel("Element type").inputValue(), kind);
   }

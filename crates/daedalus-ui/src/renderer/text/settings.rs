@@ -39,6 +39,8 @@ impl TextRenderer {
         let preference_caption_width = (236. * scale).min(layout.section.width * 0.64);
         let editor_page = dialog.widget_editor_page();
         let widget_editor = editor_page.is_some();
+        let compact_elements =
+            editor_page == Some(Control::CustomElements) && layout.section.width / scale < 420.;
         let runner_output = dialog.is_runner_output();
         let output = dialog.is_standalone_output();
         let icon = if runner_output {
@@ -877,7 +879,14 @@ impl TextRenderer {
                 navigation_icons.push((WorkbenchIcon::Close, r, color));
                 continue;
             }
-            let icon = match c.element_base() {
+            let base = c.element_base();
+            match base {
+                Control::CustomElementPrev => label = "Previous".into(),
+                Control::CustomElementNext => label = "Next".into(),
+                Control::CustomElementRemove if compact_elements => label = "Remove".into(),
+                _ => {}
+            }
+            let icon = match base {
                 Control::AddArgument => Some(WorkbenchIcon::Add),
                 Control::Add
                 | Control::Agy
@@ -962,7 +971,16 @@ impl TextRenderer {
                 _ => None,
             };
             if let Some(icon) = icon {
-                labeled_actions.push((label, r, icon, color));
+                if compact_elements
+                    && matches!(
+                        base,
+                        Control::CustomElementEarlier | Control::CustomElementLater
+                    )
+                {
+                    navigation_icons.push((icon, r, color));
+                } else {
+                    labeled_actions.push((label, r, icon, color));
+                }
                 continue;
             }
             if c.widget_appearance_group().is_some() {
