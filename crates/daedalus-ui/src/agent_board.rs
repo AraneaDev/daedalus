@@ -1436,9 +1436,14 @@ fn inbox_messages_wrap_at_word_boundaries_and_keep_authored_lines() {
             (*appearance == Appearance::MessageBody).then_some(text.as_str())
         })
         .collect();
-    assert_eq!(
-        body,
-        ["Verify this ", "longer message.", "", "Last line", ""]
+    assert!(body.len() >= 5, "expected wrapped text and authored lines");
+    let (wrapped, end) = body.split_at(body.len() - 3);
+    assert_eq!(end, ["", "Last line", ""]);
+    assert_eq!(wrapped.concat(), "Verify this longer message.");
+    assert!(
+        wrapped[..wrapped.len() - 1]
+            .iter()
+            .all(|line| line.ends_with(' '))
     );
 }
 

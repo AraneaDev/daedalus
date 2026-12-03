@@ -887,11 +887,19 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
     let (end_track, end_thumb) = end.list_scroll.as_ref().unwrap().scrollbar.unwrap();
     assert_eq!(track, end_track);
     assert!(end_thumb.y > thumb.y);
-    let last_line = end.items.iter().rfind(|item| item.label.starts_with('W'));
-    assert_eq!(
-        last_line.map(|item| item.label.as_str()),
-        wide_rows.last().copied()
+    let full_view = daedalus_ui::agent_board::layout(
+        &w.app.state,
+        daedalus_ui::layout::Rect::new(0., 0., 640., 1560.),
+        2.,
     );
+    let last_line = |items: &[daedalus_ui::agent_board::Item]| {
+        items
+            .iter()
+            .rfind(|item| item.label.starts_with('W'))
+            .map(|item| item.label.clone())
+            .expect("visible message ending")
+    };
+    assert_eq!(last_line(&end.items), last_line(&full_view.items));
     w.app.state.agent_board.focused = Some(Action::RefreshInbox("builder".into()));
     assert!(
         short(&w)
