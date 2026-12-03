@@ -1097,6 +1097,8 @@ const resizeFlights = new Set();
 let resizeAttempt;
 const maxResizeAttempts = 2;
 let renderDeferred = false;
+const findCasePreferences = new Map();
+const findCaseKey = (workspace) => "daedalus.browser.find-case." + workspace;
 
 function captureTerminalNavigation(workspace) {
   const { navigation } = terminal;
@@ -1127,6 +1129,8 @@ function setPane(id, { automatic = false } = {}) {
     imagePeek.hidden = true;
   }
   paneId = id;
+  byId("case-sensitive").checked = workspaceId != null && (findCasePreferences.get(workspaceId) ??
+    storageGet(localStorage, findCaseKey(workspaceId)) === "true");
   updateInputAvailability();
   if (paneId && workspaceId) storageSet(localStorage, "daedalus.browser.pane." + workspaceId, paneId);
   Object.assign(terminal, {
@@ -1761,7 +1765,14 @@ function toggleSearch(open = byId("search-form").hidden, restoreFocus = true) {
 }
 on("toggle-search", "click", () => toggleSearch());
 on("search", "input", changeFindScope);
-on("case-sensitive", "change", changeFindScope);
+on("case-sensitive", "change", (event) => {
+  if (workspaceId) {
+    const checked = event.currentTarget.checked;
+    findCasePreferences.set(workspaceId, checked);
+    storageSet(localStorage, findCaseKey(workspaceId), String(checked));
+  }
+  changeFindScope();
+});
 on("search-form", "keydown", (event) => {
   if (event.key === "Escape") {
     event.stopPropagation();
@@ -3357,7 +3368,8 @@ on("commands", "keydown", (event) => {
 });
 document.addEventListener("keydown", (event) => {
   if (event.isComposing || event.keyCode === 229 || !event.shiftKey || event.altKey ||
-      event.ctrlKey === event.metaKey || event.key.toLowerCase() !== "x" || !paneId) return;
+      event.ctrlKey === event.metaKey || event.key.toLowerCase() !== "x" ||
+      !paneId || byId("terminals-view").hidden) return;
   const target = event.target;
   if (dialogs.some((dialog) => dialog.open) ||
       (target !== capture && target instanceof Element && target.closest("input, textarea, select, [contenteditable]"))) return;

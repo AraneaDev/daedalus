@@ -2416,6 +2416,9 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
   #terminal-layout[data-split="true"]:has(#search-form:not([hidden])) { --split-find-room: 10rem; }
   #terminal-layout[data-split="true"] > #terminal-area { min-block-size: min-content; }
   #terminal-layout[data-split="true"] .terminal-viewport { min-block-size: calc(1lh + 2 * var(--space-3)); }
+  #terminal-layout[data-split="true"] #terminal-preview-anchor:has(> #image-peek:not([hidden])) {
+    min-block-size: min(120px, 30dvh);
+  }
 }
 @media (max-width: 780px) {
   .split-pane header button { min-height: 44px; }

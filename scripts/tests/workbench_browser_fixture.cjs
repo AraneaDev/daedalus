@@ -2789,6 +2789,67 @@ test("the close shortcut confirms the selected terminal without forwarding Ctrl+
   assert(!calls.some(({ request }) => request.action === "terminal.close"));
 });
 
+test("Find remembers Match case per workspace across workspace changes and reload", async (t) => {
+  const workspaceId = "77777777-7777-4777-8777-777777777777";
+  const paneId = "abcdef00-0000-4000-8000-000000000001";
+  const other = { ...userWorkspace, id: workspaceId, name: "Other workspace", root_dir: "/fixture/other",
+    panes: [{ ...userWorkspace.panes[0], id: paneId, workspace_id: workspaceId, cwd: "/fixture/other" }] };
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.workspaces = [userWorkspace, other];
+  });
+  await page.setViewportSize({ width: 1200, height: 720 });
+  const button = page.getByRole("button", { name: "Find", exact: true });
+  const query = page.getByRole("searchbox", { name: "Find terminal text" });
+  const matchCase = page.getByRole("checkbox", { name: "Match case", exact: true });
+  const open = async () => {
+    if (await button.getAttribute("aria-expanded") !== "true") await button.press("Enter");
+    await query.waitFor();
+  };
+  const switchTo = async (target) => {
+    await page.getByRole("navigation", { name: "Workspaces", exact: true })
+      .getByRole("button", { name: target.name, exact: true }).press("Enter");
+    await page.getByRole("heading", { name: target.name, exact: true }).waitFor();
+    await page.getByTestId("terminal-" + target.panes[0].id).waitFor();
+    await open();
+  };
+
+  await page.getByTestId("terminal-" + fixture.pane).waitFor();
+  await open();
+  assert(!await matchCase.isChecked());
+  await query.press("F4");
+  assert(await matchCase.isChecked());
+  await switchTo(other);
+  assert(!await matchCase.isChecked());
+  await query.fill("Initial");
+  await query.press("Enter");
+  await poll(() => calls.some(({ request }) => request.action === "terminal.search" && request.pane_id === paneId));
+  assert.equal(calls.find(({ request }) => request.action === "terminal.search" && request.pane_id === paneId).request.case_sensitive, false);
+  await switchTo(userWorkspace);
+  assert(await matchCase.isChecked());
+  await page.reload();
+  await page.getByTestId("terminal-" + fixture.pane).waitFor();
+  await open();
+  assert(await matchCase.isChecked());
+});
+
+test("Agent Board does not route the close shortcut to its hidden terminal", async (t) => {
+  const { page, calls } = await start(t);
+  await page.getByTestId("terminal-output").getByText("Initial text", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Agent Board", exact: true }).press("Enter");
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const title = board.getByRole("heading", { name: "Agent Board", exact: true });
+  await title.waitFor();
+  const confirmation = page.getByRole("dialog", { name: "Close terminal?", exact: true });
+  await title.focus();
+  await page.keyboard.press("Control+Shift+X");
+  assert(!await confirmation.isVisible());
+  assert(await title.evaluate((node) => node === document.activeElement));
+  assert(!calls.some(({ request }) => ["terminal.close", "terminal.send_bytes"].includes(request.action)));
+  await board.getByRole("button", { name: "Back to terminals", exact: true }).press("Enter");
+  await page.getByRole("textbox", { name: "Interactive terminal" }).press("Control+Shift+X");
+  await confirmation.waitFor();
+});
+
 test("an exited terminal keeps keyboard Find, Copy, and history review without PTY writes", async (t) => {
   const workspace = structuredClone(userWorkspace);
   workspace.panes[1].status = { exited: { code: 0 } };
@@ -14338,7 +14399,9 @@ test("tall PNG previews stay inside the active Split pane at desktop and phone w
     await page.route("**/api/v2/actions/terminal.preview_image", async (route) => {
       const response = await route.fetch();
       const reply = await response.json();
-      reply.result.value.ImagePreview = { width: 4, height: 100, rgba: Array(1600).fill(255) };
+      reply.result.value.ImagePreview = {
+        width: 40, height: 100, rgba: Array(4000).fill([25, 136, 117, 255]).flat(),
+      };
       await route.fulfill({ response, json: reply });
     });
   });
@@ -14354,8 +14417,18 @@ test("tall PNG previews stay inside the active Split pane at desktop and phone w
   });
   assert(await fits());
   assert.equal(await page.locator("#pane-id").textContent(), secondPane);
-  await page.setViewportSize({ width: 320, height: 400 });
-  assert(await fits());
+  const image = preview.locator("#image-preview");
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  for (const height of [262, 420, 640]) {
+    await page.setViewportSize({ width: 320, height });
+    assert(await fits());
+    assert((await image.boundingBox()).height >= 60,
+      `the decoded image must have visible height in the stacked pane at 320×${height}`);
+    if (capture && height === 420) {
+      await preview.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(capture, "browser-compact-split-image-preview.png") });
+    }
+  }
   assert.equal(await page.locator("dialog[open]").count(), 0);
   const close = page.getByRole("navigation", { name: "Terminals", exact: true }).getByRole("button", { name: "Close image preview", exact: true });
   assert((await close.boundingBox()).height >= 44);
