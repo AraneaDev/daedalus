@@ -3742,6 +3742,32 @@ test("the rail recaps a workspace visit without consuming the Activity dialog hi
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 });
 
+test("short Workspace activity scrolls history below fixed refresh and close actions", async (t) => {
+  const { page, state } = await start(t, userWorkspace, undefined, { hasTouch: true, ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.setViewportSize({ width: 320, height: 420 });
+  await page.getByRole("button", { name: "Activity", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Workspace activity" });
+  await dialog.getByText("This workspace has no recorded activity.").waitFor();
+  for (let bound = 1; bound <= 30; bound++) {
+    recordFixtureActivity(state, fixture.workspace, { Ports: { bound } });
+  }
+  await dialog.getByRole("button", { name: "Check for new activity", exact: true }).click();
+  const history = dialog.locator("#journal-list");
+  await history.getByRole("listitem").first().waitFor();
+  const header = dialog.locator("header");
+  const initial = await header.boundingBox();
+  await page.mouse.move(initial.x + initial.width / 2, initial.y + initial.height + 25);
+  await page.mouse.wheel(0, 340);
+  await poll(() => dialog.evaluate((node) => node.scrollTop > 0 || node.querySelector("#journal-list").scrollTop > 0));
+  assert.deepEqual(await header.boundingBox(), initial);
+  assert(await history.evaluate((node) => node.scrollTop > 0));
+  assert.equal(await dialog.evaluate((node) => node.scrollTop), 0);
+  await history.focus();
+  assert(await history.evaluate((node) => node === document.activeElement));
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+});
+
 test("Activity replays only new entries when each workspace is reopened", async (t) => {
   const second = { ...userWorkspace, id: "77777777-7777-4777-8777-777777777777", name: "Other workspace", panes: [] };
   const { page, calls, state } = await start(t, userWorkspace, (_, state) => {
@@ -4265,6 +4291,51 @@ test("worktree retry uses explicit branch intent and dirty removal requires conf
   const data = calls.find(({ request }) => request.action === "workspace.close").request;
   assert.equal(data.workspace_id, fixture.workspace);
   assert(data.compose_down && data.remove_worktree && data.force_remove_worktree);
+});
+
+test("Close workspace shortcuts only toggle available cleanup options before confirmation", async (t) => {
+  const workspace = { ...userWorkspace, git_branch: "feature",
+    git_status: { is_worktree: true, dirty: true, ahead: 0, behind: 0 }, compose_teardown_available: true };
+  let release;
+  let submitted;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  const { page } = await start(t, workspace, async (page) => {
+    await page.route("**/api/v2/actions/workspace.close", async (route) => {
+      submitted = route.request().postDataJSON().request;
+      await held;
+      await route.fulfill({ status: 400, json: { error: { code: "invalid_request", message: "Workspace close failed." } } });
+    });
+  });
+  await page.getByRole("button", { name: "Workspace actions" }).click();
+  await page.getByRole("button", { name: "Close workspace" }).click();
+  const dialog = page.getByRole("dialog", { name: "Close workspace?" });
+  const compose = dialog.getByLabel("Stop Compose services");
+  const remove = dialog.getByLabel("Remove Git worktree");
+  const force = dialog.getByLabel("Confirm removal of a worktree with local changes");
+  await page.keyboard.press("f");
+  assert(!await force.isChecked());
+  await page.keyboard.press("Control+c");
+  assert(!await compose.isChecked());
+  await page.keyboard.press("c");
+  assert(await compose.isChecked());
+  await page.keyboard.press("w");
+  await page.keyboard.press("f");
+  assert(await remove.isChecked() && await force.isChecked());
+  await page.keyboard.press("w");
+  assert(!await remove.isChecked() && !await force.isChecked());
+  await page.keyboard.press("w");
+  await page.keyboard.press("f");
+  assert.equal(submitted, undefined);
+  await dialog.getByRole("button", { name: "Close workspace", exact: true }).press("Enter");
+  await poll(() => Boolean(submitted));
+  assert(submitted.compose_down && submitted.remove_worktree && submitted.force_remove_worktree);
+  await page.keyboard.press("c");
+  await page.keyboard.press("w");
+  await page.keyboard.press("f");
+  assert(await compose.isChecked() && await remove.isChecked() && await force.isChecked());
+  release();
+  await dialog.getByText("Workspace close failed.", { exact: true }).waitFor();
 });
 
 test("workspace close adapts to a newly dirty worktree and keeps coarse controls reachable", async (t) => {

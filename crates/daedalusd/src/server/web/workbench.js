@@ -2627,6 +2627,16 @@ function updateForceOption() {
   byId("force-worktree-option").hidden = !(byId("remove-worktree").checked && dirty);
 }
 on("remove-worktree", "change", updateForceOption);
+on("workspace-close-dialog", "keydown", (event) => {
+  if (event.defaultPrevented || event.isComposing || event.repeat || event.ctrlKey || event.altKey ||
+      event.metaKey || event.currentTarget.dataset.busy) return;
+  const key = event.key.toUpperCase();
+  const checkbox = [...byId("workspace-close-options").querySelectorAll("input[aria-keyshortcuts]")]
+    .find((input) => input.getAttribute("aria-keyshortcuts") === key);
+  if (!checkbox || checkbox.matches(":disabled") || checkbox.closest("label").hidden) return;
+  event.preventDefault();
+  checkbox.click();
+});
 on("workspace-close-form", "submit", (event) => {
   event.preventDefault();
   const target = closingWorkspace;

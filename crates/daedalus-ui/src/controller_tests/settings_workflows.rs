@@ -2975,6 +2975,45 @@ fn diagnostics_reject_stale_reports_and_scroll_to_attributed_activity() {
     w.app.handle_daemon_event(UiEvent::Diagnostics {
         workspace_id: id,
         ticket,
+        result: Box::new(Err("Could not load diagnostics.".into())),
+    });
+    assert_eq!(
+        w.app.state.settings.error.as_deref(),
+        Some("Could not load diagnostics.")
+    );
+    assert!(
+        !w.app
+            .state
+            .settings
+            .diagnostics
+            .lines
+            .iter()
+            .any(|line| line == "Waiting for daemon diagnostics…")
+    );
+
+    apply_control(&mut w, Control::DiagnosticRefresh);
+    let UiCommand::InspectDiagnostics {
+        workspace_id,
+        ticket,
+    } = w.command()
+    else {
+        panic!("expected a new diagnostics request");
+    };
+    assert_eq!(workspace_id, id);
+    assert!(w.app.state.settings.error.is_none());
+    assert!(
+        w.app
+            .state
+            .settings
+            .diagnostics
+            .lines
+            .iter()
+            .any(|line| line == "Waiting for daemon diagnostics…")
+    );
+
+    w.app.handle_daemon_event(UiEvent::Diagnostics {
+        workspace_id: id,
+        ticket,
         result: Box::new(Ok(DiagnosticReport {
             daemon: "fixture daemon".into(),
             terminal: "fixture PTY".into(),
@@ -2998,6 +3037,7 @@ fn diagnostics_reject_stale_reports_and_scroll_to_attributed_activity() {
         })),
     });
     let settings = &w.app.state.settings;
+    assert!(settings.error.is_none());
     assert!(
         settings
             .diagnostics

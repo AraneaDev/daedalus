@@ -2371,9 +2371,14 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 .terminal-viewport, .split-pane pre, #terminal-measure { font-size: var(--terminal-font-size, 13px); }
 #board-approval, #journal-list, #board-timeline-list { overflow-wrap: anywhere; }
 #workspace-journal { max-width: min(700px, calc(100vw - 24px)); }
+#workspace-journal[open] { display: flex; flex-direction: column; overflow: hidden; }
+#workspace-journal > :is(header, #journal-status) { flex: none; }
 #workspace-journal > header h2 { flex: 1; }
-#journal-status:empty { display: none; }
-#journal-list { list-style: none; margin-block: 0; padding: 0; }
+:is(#journal-status, #journal-list):empty { display: none; }
+#journal-list {
+  min-block-size: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable;
+  list-style: none; margin-block: 0; padding: 0;
+}
 #journal-list li {
   padding: var(--space-2); border-bottom: 1px solid var(--line); font-size: 13px;
 }
@@ -2419,6 +2424,10 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
   min-inline-size: 0; padding: 0; margin: 0; border: 0;
 }
 #workspace-close-options > .checkbox { font-size: 13px; }
+#workspace-close-options kbd { margin-inline-start: auto; }
+@media (pointer: coarse) {
+  #workspace-close-options kbd { display: none; }
+}
 #close-workspace-target { line-height: 16px; overflow-wrap: anywhere; }
 #close-workspace-name { font-size: 14px; }
 #close-workspace-branch { display: block; color: var(--secondary); font: 12px/16px var(--mono); }

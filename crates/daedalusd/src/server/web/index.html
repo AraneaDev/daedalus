@@ -490,10 +490,10 @@
     <p id="close-workspace-dirty" hidden>Worktree has uncommitted changes</p>
     <form id="workspace-close-form" data-agent-action="workspace.close">
       <fieldset id="workspace-close-options" aria-label="Workspace cleanup">
-        <label class="checkbox" id="compose-option"><input type="checkbox" id="compose-down"> Stop Compose services</label>
+        <label class="checkbox" id="compose-option"><input type="checkbox" id="compose-down" aria-keyshortcuts="C"> Stop Compose services <kbd aria-hidden="true">C</kbd></label>
         <p id="compose-close-unavailable" hidden>Compose teardown unavailable</p>
-        <label class="checkbox" id="remove-worktree-option"><input type="checkbox" id="remove-worktree"> Remove Git worktree</label>
-        <label class="checkbox" id="force-worktree-option" hidden><input type="checkbox" id="force-worktree"> Confirm removal of a worktree with local changes</label>
+        <label class="checkbox" id="remove-worktree-option"><input type="checkbox" id="remove-worktree" aria-keyshortcuts="W"> Remove Git worktree <kbd aria-hidden="true">W</kbd></label>
+        <label class="checkbox" id="force-worktree-option" hidden><input type="checkbox" id="force-worktree" aria-keyshortcuts="F"> Confirm removal of a worktree with local changes <kbd aria-hidden="true">F</kbd></label>
       </fieldset>
       <p id="workspace-close-status" role="status" tabindex="-1"></p>
       <div class="dialog-actions">
@@ -1030,7 +1030,7 @@
       <button class="dialog-icon" data-icon="close" type="button" data-close aria-label="Close" title="Close"></button>
     </header>
     <p id="journal-status" role="status"></p>
-    <ol id="journal-list" role="list"></ol>
+    <ol id="journal-list" role="list" aria-label="Activity history" tabindex="0"></ol>
   </dialog>
 
   <dialog id="client-local-approval" aria-labelledby="client-local-title" aria-describedby="client-local-requester client-local-target">
