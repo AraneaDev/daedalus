@@ -242,6 +242,16 @@ fn template_editor_preserves_later_edits_and_requires_review_after_a_conflict() 
             .contains("Template saved")
     );
 
+    for (name, dirty) in [
+        ("Submitted template", false),
+        ("Newer template draft", true),
+    ] {
+        let settings = &mut w.app.state.settings;
+        settings.set_value(Control::CustomName, name);
+        let mut exit = settings.clone();
+        exit.activate(Control::CustomBack);
+        assert_eq!(exit.widget_exit_prompt().is_some(), dirty);
+    }
     click(&mut w, "Save template");
     let (operation, request) = command(&w);
     let ClientMessage::UpdateWidgetTemplates {
@@ -518,6 +528,13 @@ fn widget_save_acknowledgement_keeps_later_edits_and_rebases_the_draft() {
                 w.app.state.settings.value(Control::CustomName),
                 Some("Newer name")
             );
+            for (name, dirty) in [("Submitted widget", false), ("Newer name", true)] {
+                let settings = &mut w.app.state.settings;
+                settings.set_value(Control::CustomName, name);
+                let mut exit = settings.clone();
+                exit.activate(Control::CustomBack);
+                assert_eq!(exit.widget_exit_prompt().is_some(), dirty);
+            }
         } else {
             assert!(w.app.state.settings.page_selected(Control::CustomAdvanced));
             assert_eq!(

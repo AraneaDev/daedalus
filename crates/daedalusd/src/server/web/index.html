@@ -842,7 +842,7 @@
           </div>
           <label class="workspace-composer-field"><span>Widget name</span><input id="widget-name" type="text" required autofocus></label>
           <p id="widget-quick-source-note" hidden>Edit this widget's sources in Advanced.</p>
-          <fieldset id="widget-quick-source" class="widget-definition-grid">
+          <fieldset id="widget-quick-source" data-widget-derived-field class="widget-definition-grid">
             <legend class="sr-only">Source</legend>
             <label class="workspace-composer-field"><span>Executable</span><input id="widget-executable" type="text"></label>
             <label class="workspace-composer-field"><span>Published status key</span><input id="widget-published-key" type="text"></label>
@@ -853,10 +853,10 @@
             </label>
           </fieldset>
           <div class="widget-definition-grid">
-            <label class="workspace-composer-field widget-definition-wide"><span>Bar fields</span><input id="widget-bar-fields" type="text" placeholder="source:field"></label>
-            <label class="workspace-composer-field widget-definition-wide"><span>Detail fields</span><input id="widget-detail-fields" type="text" placeholder="source:field"></label>
-            <label class="workspace-composer-field widget-definition-wide"><span>Open URL</span><input id="widget-open-url" type="url"></label>
-            <label class="workspace-composer-field widget-definition-wide"><span id="widget-on-click-label">On click</span><select id="widget-on-click" aria-labelledby="widget-on-click-label"></select></label>
+            <label class="workspace-composer-field widget-definition-wide"><span>Bar fields</span><input id="widget-bar-fields" data-widget-derived-field type="text" placeholder="source:field"></label>
+            <label class="workspace-composer-field widget-definition-wide"><span>Detail fields</span><input id="widget-detail-fields" data-widget-derived-field type="text" placeholder="source:field"></label>
+            <label class="workspace-composer-field widget-definition-wide"><span>Open URL</span><input id="widget-open-url" data-widget-derived-field type="url"></label>
+            <label class="workspace-composer-field widget-definition-wide"><span id="widget-on-click-label">On click</span><select id="widget-on-click" data-widget-derived-field aria-labelledby="widget-on-click-label"></select></label>
           </div>
           <button type="button" class="dialog-icon" data-icon="save" id="save-template-from-widget"
             data-agent-action="widget.template.update" hidden>Save as template</button>
@@ -956,6 +956,13 @@
         <div id="widget-full-definition-actions" hidden>
           <button type="button" class="dialog-icon" data-icon="close" id="discard-widget-definition" aria-label="Discard JSON edits">Discard JSON</button>
           <button type="button" class="dialog-icon primary" data-icon="check" id="apply-widget-definition">Apply draft</button>
+        </div>
+        <div id="widget-draft-discard" hidden>
+          <p id="widget-draft-discard-status" role="status"></p>
+          <div class="widget-draft-discard-actions">
+            <button id="keep-widget-draft" class="dialog-icon" data-icon="edit" type="button" aria-describedby="widget-draft-discard-status">Keep editing</button>
+            <button id="discard-widget-draft" class="dialog-icon danger" data-icon="close" type="button">Discard draft</button>
+          </div>
         </div>
         <div class="dialog-actions">
           <button id="widget-editor-reload" type="button" hidden class="dialog-icon" data-icon="history">Load current definition</button>

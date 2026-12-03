@@ -134,12 +134,13 @@ impl SettingsDialog {
                 self.append_detail_rows(&mut rows);
                 rows.push(actions);
             }
-            if self.template_edit_conflicted()
+            let actions = rows.last_mut().expect("widget editor actions");
+            if self.widget_exit_prompt().is_some() {
+                *actions = vec![CustomKeepEditing, CustomDiscardDraft];
+            } else if self.template_edit_conflicted()
                 || (self.template_edit.is_none() && self.custom.widget_draft_conflicted())
             {
-                rows.last_mut()
-                    .expect("widget editor actions")
-                    .insert(0, CustomReloadDefinition);
+                actions.insert(0, CustomReloadDefinition);
             }
             return rows;
         }
@@ -194,6 +195,8 @@ impl SettingsDialog {
             }
             CustomSharing => "Import / export".into(),
             CustomBack => "Back".into(),
+            CustomKeepEditing => "Keep editing".into(),
+            CustomDiscardDraft => "Discard draft".into(),
             _ => format!(
                 "{}   {}",
                 control.field_label()?,
@@ -218,7 +221,9 @@ impl SettingsDialog {
                     && self.template_edit_conflicted()
                     && !self.template_save_pending()
             }
-            CustomBack if self.template_edit.is_some() => !self.template_save_pending(),
+            CustomBack if self.widget_editor_page().is_some() => {
+                !self.template_save_pending() && !self.custom.is_saving_widget()
+            }
             CustomDefinition | CustomDiscardDefinition | CustomApplyDefinition => {
                 self.custom.advanced
             }
@@ -622,6 +627,20 @@ impl SettingsDialog {
     }
 
     fn custom_command(&mut self, control: Control) -> Result<Option<ClientMessage>, String> {
+        if control == CustomBack {
+            if self.template_edit.is_some() {
+                self.close_template_editor();
+            } else {
+                self.custom.sharing = false;
+                self.custom.close_details();
+                self.custom.advanced = false;
+                self.custom.draft = None;
+                self.custom.clear_preview();
+                self.custom.clear_import_review();
+                self.focus = CustomNew;
+            }
+            return Ok(None);
+        }
         let id = self.widget_workspace.ok_or("No workspace is open")?;
         if self.apply_element_control(control) {
             return Ok(None);
@@ -642,15 +661,6 @@ impl SettingsDialog {
             CustomSharing => {
                 editor.sharing = true;
                 editor.clear_import_review();
-            }
-            CustomBack if self.template_edit.is_some() => self.close_template_editor(),
-            CustomBack => {
-                editor.sharing = false;
-                editor.close_details();
-                editor.advanced = false;
-                editor.draft = None;
-                editor.clear_import_review();
-                self.focus = CustomNew;
             }
             CustomName
             | CustomExecutable

@@ -73,6 +73,51 @@ fn widget_template_selection_checks_the_reviewed_definition_and_unlinks_without_
 }
 
 #[test]
+fn draft_exit_reversions_ignore_inactive_quick_fields() {
+    let mut editor = WidgetEditor::default();
+    editor.accept_snapshot(snapshot(1, &["Health"]));
+    editor.edit();
+    let draft = editor.draft.as_mut().unwrap();
+    draft.open_advanced_fields().unwrap();
+    let field = AdvancedField::Sources;
+    *draft.advanced_fields.as_mut().unwrap().value_mut(field) =
+        r#"[{"id":"health","kind":"published","key":"ci.health"}]"#.into();
+    draft.commit_advanced_fields().unwrap();
+    draft.advanced_fields = None;
+    assert_eq!(draft.publish_key, "ci.health");
+    assert!(draft.has_unsaved_edits());
+    draft.open_advanced_fields().unwrap();
+    *draft.advanced_fields.as_mut().unwrap().value_mut(field) = "[]".into();
+    assert_eq!(draft.publish_key, "ci.health");
+    assert!(!draft.has_unsaved_edits());
+}
+
+#[test]
+fn draft_exit_protects_inheritance_restoration_and_deleted_widget_copies() {
+    let mut state = snapshot(1, &["Health"]);
+    state.document.widgets[0].template = Some("health-template".into());
+    state.document.templates.push(WidgetTemplate {
+        id: "health-template".into(),
+        name: "Health".into(),
+        definition: WidgetDefinition::default(),
+    });
+    let mut editor = WidgetEditor::default();
+    editor.accept_snapshot(state.clone());
+    editor.edit();
+    assert!(!editor.draft.as_ref().unwrap().has_unsaved_edits());
+    editor.load_widget_template().unwrap();
+    assert!(editor.draft.as_ref().unwrap().has_unsaved_edits());
+
+    editor.edit();
+    state.revision += 1;
+    state.document.widgets.clear();
+    editor.accept_snapshot(state);
+    assert!(!editor.draft.as_ref().unwrap().has_unsaved_edits());
+    assert_eq!(editor.reload_widget_draft(), Some(false));
+    assert!(editor.draft.as_ref().unwrap().has_unsaved_edits());
+}
+
+#[test]
 fn widget_chooser_scrolls_directly_to_later_entries_and_keeps_focus_by_identity() {
     use winit::keyboard::{Key, ModifiersState, NamedKey};
 

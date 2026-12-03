@@ -1017,6 +1017,7 @@ function emptyDefinition() {
 }
 const widgetDefinitionEdits = new Set();
 const widgetDefinitionJson = byId("widget-definition-json");
+const widgetDraftDiscard = byId("widget-draft-discard");
 const unappliedWidgetJson = "Apply the definition to the draft or discard JSON edits first.";
 let widgetJsonBaseline = null;
 
@@ -1125,6 +1126,8 @@ async function openWidgetEditor(kind, item, definition = item?.definition, isCur
   preview.title = preview.disabled ? "Open a workspace to preview a widget." : preview.getAttribute("aria-label");
   populateEditor(item, definition);
   showWidgetEditorPage("definition");
+  editorState.savedDraft = editorDraft({ forExit: true });
+  setWidgetDraftDiscard(false);
   byId("widget-editor-reload").hidden = true;
   byId("widget-editor-status").textContent = item?.template && kind === "widget" ? "Saving this definition will customize the widget." : "";
   clearWidgetPreview();
@@ -1360,21 +1363,33 @@ function editWidgetFields(input, previous) {
     return match < 0 ? { source, field } : retained.splice(match, 1)[0];
   });
 }
-function commitWidgetDefinitionEdits() {
-  const values = [];
+function widgetDefinitionFieldUpdates() {
+  const values = new Map();
+  const setJson = (name, value) => values.set("widget-" + name, stringifyWorkbenchJson(value, 2));
   if (widgetDefinitionEdits.has("sources")) {
     const [source] = readJsonArray("widget-sources", "Sources");
-    values.push(["sources", editWidgetSource(source)]);
+    setJson("sources", editWidgetSource(source));
   }
   if (widgetDefinitionEdits.has("url")) {
     if (!byId("widget-open-url").validity.valid) throw new Error("Enter a complete URL.");
-    values.push(["actions", widgetActionsWithUrl(readJsonArray("widget-actions", "Actions"))]);
+    setJson("actions", widgetActionsWithUrl(readJsonArray("widget-actions", "Actions")));
   }
   for (const [name, id] of widgetFieldEditors) {
-    if (widgetDefinitionEdits.has(name)) values.push([name, editWidgetFields(valueOf(id), readJsonArray("widget-" + name, name))]);
+    if (widgetDefinitionEdits.has(name)) {
+      setJson(name, editWidgetFields(valueOf(id), readJsonArray("widget-" + name, name)));
+    }
   }
-  for (const [name, value] of values) setWidgetJsonArray(name, value);
-  if (widgetDefinitionEdits.has("click") || widgetDefinitionEdits.has("url")) setValue("widget-primary-action", valueOf("widget-on-click"));
+  if (widgetDefinitionEdits.has("click") || widgetDefinitionEdits.has("url")) {
+    values.set("widget-primary-action", valueOf("widget-on-click"));
+  }
+  return values;
+}
+function commitWidgetDefinitionEdits() {
+  for (const [id, value] of widgetDefinitionFieldUpdates()) {
+    const field = byId(id);
+    field.value = value;
+    field.removeAttribute("aria-invalid");
+  }
   widgetDefinitionEdits.clear();
 }
 
@@ -1784,9 +1799,13 @@ on("apply-widget-definition", "click", () => {
   }
 });
 on("widget-editor", "cancel", (event) => {
-  if (!widgetJsonChanged()) return;
-  event.preventDefault();
-  showUnappliedWidgetJson();
+  if (event.currentTarget.dataset.busy) return;
+  if (!widgetDraftDiscard.hidden) {
+    event.preventDefault();
+    keepWidgetDraft();
+  } else if (guardWidgetDraftExit(document.activeElement)) {
+    event.preventDefault();
+  }
 });
 on("save-template-from-widget", "click", (event) => {
   const editor = editorState;
@@ -1861,6 +1880,7 @@ on("preview-widget-editor", "click", (event) => {
 });
 
 function returnToSettings() {
+  setWidgetDraftDiscard(false);
   swapDialog("widget-editor", "settings");
   if (browserSettings.section === "widgets") renderWidgetSettings();
   if (browserSettings.section === "templates") {
@@ -1869,29 +1889,85 @@ function returnToSettings() {
     if (!currentLibraryConnection().library) void refreshLibrary();
   }
 }
-on("back-widget-editor", "click", () => {
-  if (widgetJsonChanged()) showUnappliedWidgetJson();
-  else if (!byId("widget-editor").dataset.busy) returnToSettings();
+function setWidgetDraftDiscard(show) {
+  widgetDraftDiscard.hidden = !show;
+  byId("widget-editor-pages").inert = show;
+  byId("widget-editor-content").inert = show;
+  byId("widget-draft-discard-status").textContent = show ? "Discard unsaved changes?" : "";
+}
+function guardWidgetDraftExit(origin) {
+  if (widgetJsonChanged()) {
+    showUnappliedWidgetJson();
+    return true;
+  }
+  if (!editorState || (editorDraft({ forExit: true }) === editorState.savedDraft &&
+      !widgetHasUnsubmittedTemplate(editorState, editorState.submittedTemplate))) return false;
+  editorState.discardOrigin = origin;
+  setWidgetDraftDiscard(true);
+  byId("keep-widget-draft").focus();
+  return true;
+}
+function keepWidgetDraft() {
+  const { discardOrigin } = editorState;
+  editorState.discardOrigin = null;
+  setWidgetDraftDiscard(false);
+  const target = byId("widget-editor").contains(discardOrigin) &&
+    discardOrigin.getClientRects().length && !discardOrigin.matches(":disabled")
+    ? discardOrigin : byId("back-widget-editor");
+  target.focus();
+}
+on("back-widget-editor", "click", (event) => {
+  if (!byId("widget-editor").dataset.busy && !guardWidgetDraftExit(event.currentTarget)) returnToSettings();
 });
-function editorDraft() {
-  // Keep the form's raw values so incomplete JSON and partially typed numbers survive a save.
+on("keep-widget-draft", "click", keepWidgetDraft);
+on("discard-widget-draft", "click", returnToSettings);
+on("widget-draft-discard", "keydown", (event) => {
+  if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey) return;
+  const keep = byId("keep-widget-draft");
+  const discard = byId("discard-widget-draft");
+  if (event.target !== (event.shiftKey ? keep : discard)) return;
+  event.preventDefault();
+  (event.shiftKey ? discard : keep).focus();
+});
+function editorDraft({ forExit = false } = {}) {
+  // Retain every raw input when matching an in-flight save. Exit compares the
+  // authoritative fields, with pending quick edits applied without mutating them.
+  let projected;
+  if (forExit) {
+    if (widgetDefinitionEdits.has("sources") && byId("widget-refresh-seconds").validity.badInput) return null;
+    try { projected = widgetDefinitionFieldUpdates(); }
+    catch { return null; }
+  }
   return JSON.stringify([editorState.templateId, widgetJsonChanged() ? widgetDefinitionJson.value : null,
     ...[...byId("widget-form").querySelectorAll("input, select, textarea")]
-      .filter((field) => field !== widgetTemplateSelect && field !== widgetElementSelect && field !== widgetDefinitionJson)
-      .map((field) => ["checkbox", "radio"].includes(field.type) ? field.checked : [field.value, field.validity.badInput]),
+      .filter((field) => field !== widgetTemplateSelect && field !== widgetElementSelect && field !== widgetDefinitionJson &&
+        (!forExit || !field.closest("[data-widget-derived-field]")))
+      .map((field) => ["checkbox", "radio"].includes(field.type) ? field.checked :
+        [projected?.get(field.id) ?? field.value, field.validity.badInput]),
   ]);
 }
+function widgetTemplateApplication(editor) {
+  if (!editor.appliedTemplate) return null;
+  const { template, definition } = editor.appliedTemplate;
+  const embedded = editor.document.templates.find(({ id }) => id === template.id);
+  return {
+    template, definition, embed: !embedded,
+    inherit: !embedded || stringifyWorkbenchJson(embedded.definition) === stringifyWorkbenchJson(template.definition),
+  };
+}
+function widgetHasUnsubmittedTemplate(editor, submittedTemplate) {
+  if (editor.appliedTemplate === submittedTemplate) return false;
+  const application = widgetTemplateApplication(editor);
+  return application && (application.embed || (application.inherit && editor.item?.definition != null));
+}
 function saveWidgetDraft(editor, widget) {
-  const { workspace, revision, document, appliedTemplate } = editor;
+  const { workspace, revision, document } = editor;
   if (editor.templateId) widget.template = editor.templateId;
-  if (appliedTemplate) {
-    const { template, definition } = appliedTemplate;
-    const embedded = document.templates.find(({ id }) => id === template.id);
-    if (stringifyWorkbenchJson(widget.definition) === definition &&
-        (!embedded || stringifyWorkbenchJson(embedded.definition) === stringifyWorkbenchJson(template.definition))) {
-      delete widget.definition;
-    }
-    if (!embedded) {
+  const application = widgetTemplateApplication(editor);
+  if (application) {
+    const { template, definition, embed, inherit } = application;
+    if (inherit && stringifyWorkbenchJson(widget.definition) === definition) delete widget.definition;
+    if (embed) {
       // Save the reviewed template and widget together so library updates cannot change the reviewed definition.
       const widgets = editor.existing ? document.widgets.map((item) => item.id === widget.id ? widget : item)
         : [...document.widgets, widget];
@@ -1923,6 +1999,7 @@ function revealDuplicateWidgetId(editor, entries) {
 
 on("widget-form", "submit", (event) => {
   event.preventDefault();
+  if (!widgetDraftDiscard.hidden) return;
   void inDialog("widget-editor", "widget-editor-status", event.submitter, async () => {
     const previous = editorState;
     if (previous.conflict) throw new Error("Load the current definition before saving.");
@@ -1931,6 +2008,8 @@ on("widget-form", "submit", (event) => {
     const isCurrent = () => editorState === previous && byId("widget-editor").open && generation === workspaceGeneration;
     const item = { id: valueOf("widget-id").trim(), name: valueOf("widget-name").trim(), definition: editorDefinition() };
     const submitted = editorDraft();
+    const savedDraft = editorDraft({ forExit: true });
+    const submittedTemplate = previous.appliedTemplate;
     if (!item.name || !item.id) {
       const field = byId(!item.name ? "widget-name" : "widget-id");
       showWidgetFieldError(field, widgetRequiredFieldMessage(field));
@@ -1964,12 +2043,12 @@ on("widget-form", "submit", (event) => {
       browserSettings.widgetSelection = item.id;
     }
     const message = previous.kind === "template" ? "Template saved." : "Widget saved.";
-    if (editorDraft() !== submitted) {
+    if (editorDraft() !== submitted || widgetHasUnsubmittedTemplate(previous, submittedTemplate)) {
       const entries = previous.kind === "template" ? saved.templates : saved.document.widgets;
       const current = item.id === valueOf("widget-id").trim() ? entries.find(({ id }) => id === item.id) : undefined;
       editorState = {
         ...previous, item: current, existing: Boolean(current), originalId: current?.id ?? null, revision: saved.revision,
-        document: saved.document ?? null,
+        document: saved.document ?? null, savedDraft, submittedTemplate,
       };
       updateEditorMode();
       byId("widget-editor-status").textContent = message + " Your newer edits are still in this draft.";
@@ -2018,6 +2097,9 @@ on("widget-editor-reload", "click", () => {
     editorState.templateId = item.template ?? null;
     editorState.appliedTemplate = null;
     populateEditor(item, editorKind === "template" ? item.definition : currentDefinition(conflict.document, item));
+  } else {
+    // When the saved original no longer exists, this draft is the only copy.
+    editorState.savedDraft = undefined;
   }
   if (editorKind === "widget") {
     editorState.document = conflict.document;
@@ -2028,6 +2110,7 @@ on("widget-editor-reload", "click", () => {
   status.textContent = item ? "Current definition loaded." : `Draft kept as a new ${editorKind}.`;
   if (item) {
     showWidgetEditorPage("definition");
+    editorState.savedDraft = editorDraft({ forExit: true });
     byId("widget-name").focus();
   } else if (!revealDuplicateWidgetId(editorState, entries)) {
     status.focus();

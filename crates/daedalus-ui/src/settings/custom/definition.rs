@@ -284,6 +284,36 @@ impl SettingsDialog {
         })
     }
 
+    pub fn widget_exit_prompt(&self) -> Option<&'static str> {
+        self.widget_exit_confirmation
+            .as_ref()
+            .map(|_| "Discard unsaved changes?")
+    }
+
+    pub(in crate::settings) fn request_widget_exit(&mut self, return_focus: Control) -> bool {
+        if self.widget_editor_page().is_none() {
+            return false;
+        }
+        if self.custom.is_saving_widget() || self.template_save_pending() {
+            return true;
+        }
+        let Some(draft) = &self.custom.draft else {
+            return false;
+        };
+        if !draft.has_unsaved_edits() {
+            return false;
+        }
+        let preserve_selection = return_focus == self.focus;
+        self.widget_exit_confirmation = Some(crate::settings::WidgetExitConfirmation {
+            return_focus,
+            select_all: preserve_selection && self.select_all,
+            from_end: if preserve_selection { self.from_end } else { 0 },
+        });
+        self.set_focus(CustomKeepEditing);
+        self.revision = self.revision.wrapping_add(1);
+        true
+    }
+
     pub(in crate::settings) fn guard_definition_exit(&mut self) -> bool {
         if !self.custom.advanced
             || self.custom.definition_json == self.custom.definition_json_baseline

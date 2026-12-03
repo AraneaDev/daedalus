@@ -466,6 +466,7 @@ fn late_widget_test_cannot_populate_the_next_draft() {
     };
     let first = start_test(&mut w, "First");
     apply_control(&mut w, Control::CustomBack);
+    apply_control(&mut w, Control::CustomDiscardDraft);
     let second = start_test(&mut w, "Second");
     daemon_workbench_reply(&mut w, id, first.clone(), result("First result"));
     assert!(w.app.state.settings.custom.preview.is_none());

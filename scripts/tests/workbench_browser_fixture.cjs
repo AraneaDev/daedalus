@@ -13301,6 +13301,7 @@ for (const inFlight of [false, true]) {
     assert.equal(writes, inFlight ? 1 : 0);
     assert.equal(await draft.inputValue(), "Unsaved draft");
     await editor.getByRole("button", { name: "Back to Settings" }).click();
+    await editor.getByRole("button", { name: "Discard draft", exact: true }).click();
     await settings.getByRole("button", { name: "Current daemon template", exact: true }).waitFor();
   });
 }
@@ -13490,6 +13491,91 @@ for (const kind of ["new widget", "widget", "template"]) {
 }
 
 for (const kind of ["widget", "template"]) {
+  test(`new ${kind} prompts before leaving an unsaved draft`, async (t) => {
+    const { page, calls } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme: "dark" }));
+    const write = kind === "widget" ? "widget.create" : "widget.template.update";
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Workspace settings" });
+    await settings.getByRole("button", { name: kind === "widget" ? "Custom widgets" : "Templates", exact: true }).click();
+    const open = settings.getByRole("button", { name: "New " + kind, exact: true });
+    const editor = page.getByRole("dialog", { name: "New " + kind, exact: true });
+    const back = editor.getByRole("button", { name: "Back to Settings", exact: true });
+    const keep = editor.getByRole("button", { name: "Keep editing", exact: true });
+    const discard = editor.getByRole("button", { name: "Discard draft", exact: true });
+    const name = editor.getByLabel("Widget name");
+
+    await open.click();
+    for (const pageName of ["Elements", "Appearance", "Advanced", "Definition"]) {
+      await editor.getByRole("button", { name: pageName, exact: true }).click();
+    }
+    await back.click();
+    await settings.waitFor({ timeout: 3000 });
+
+    await open.click();
+    await name.fill("Build status");
+    await back.click();
+    await editor.getByRole("status").getByText("Discard unsaved changes?", { exact: true }).waitFor({ timeout: 3000 });
+    assert(await keep.evaluate((node) => node === document.activeElement));
+    assert(!await back.isVisible());
+    assert(!await editor.getByRole("button", { name: "Save " + kind, exact: true }).isVisible());
+    const boxes = await Promise.all([keep, discard].map((control) => control.boundingBox()));
+    assert.equal(boxes[0].y, boxes[1].y);
+    assert(Math.abs(boxes[0].width - boxes[1].width) < 1);
+    assert(boxes.every(({ height }) => height === 29));
+    const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+    if (capture) await page.screenshot({ path: join(capture, `browser-${kind}-discard-draft.png`) });
+    assert(await editor.locator("#widget-editor-content").evaluate((body) => body.inert));
+    assert(await editor.locator("#widget-editor-pages").evaluate((navigation) => navigation.inert));
+    await keep.press("Tab");
+    assert(await discard.evaluate((node) => node === document.activeElement));
+    await discard.press("Tab");
+    assert(await keep.evaluate((node) => node === document.activeElement));
+    await keep.press("Shift+Tab");
+    assert(await discard.evaluate((node) => node === document.activeElement));
+    await discard.press("Shift+Tab");
+    assert(await keep.evaluate((node) => node === document.activeElement));
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+    for (const control of [keep, discard]) {
+      assert(await control.evaluate((node) => {
+        const rect = node.getBoundingClientRect();
+        const face = getComputedStyle(node, "::after");
+        return rect.height >= 44 && parseFloat(face.height) + parseFloat(face.borderTopWidth) +
+          parseFloat(face.borderBottomWidth) === 29;
+      }));
+    }
+    await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+
+    await keep.press("Enter");
+    await back.waitFor();
+    assert(await back.evaluate((node) => node === document.activeElement));
+    assert.equal(await name.inputValue(), "Build status");
+    await name.press("Escape");
+    await keep.waitFor();
+    assert(await keep.evaluate((node) => node === document.activeElement));
+    await keep.press("Escape");
+    await back.waitFor();
+    assert(await name.evaluate((node) => node === document.activeElement));
+    assert.equal(await name.inputValue(), "Build status");
+
+    await editor.getByRole("button", { name: "Advanced", exact: true }).click();
+    const sources = editor.getByLabel("Sources (JSON)", { exact: true });
+    await sources.fill("{incomplete");
+    await sources.press("Escape");
+    await keep.waitFor();
+    await keep.click();
+    assert.equal(await sources.inputValue(), "{incomplete");
+    await back.click();
+    await discard.click();
+    await settings.waitFor({ timeout: 3000 });
+    assert(!calls.some(({ request }) => request.action === write));
+    await open.click();
+    assert.equal(await name.inputValue(), "");
+  });
+}
+
+for (const kind of ["widget", "template"]) {
   test(`new ${kind} Save reveals required fields on other tabs`, async (t) => {
     const { page, calls } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme: "dark" }));
     const write = kind === "widget" ? "widget.create" : "widget.template.update";
@@ -13589,6 +13675,118 @@ for (const kind of ["widget", "template"]) {
     assert.deepEqual(entries.map(({ id, name }) => [id, name]), [["shared-id", "Saved elsewhere"], ["my-new-id", "My draft"]]);
   });
 }
+
+test("widget exit ignores quick fields derived from an earlier Advanced value", async (t) => {
+  const { page, state } = await start(t);
+  state.settings.document.widgets = [{
+    id: "checks", name: "Checks", pinned: false, definition: {
+      sources: [{ id: "main", kind: "command", command: { argv: ["cargo"] }, output: { kind: "exit_status" } }],
+    },
+  }];
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "Edit widget", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "Edit widget" });
+  const advanced = editor.getByRole("button", { name: "Advanced", exact: true });
+  const executable = editor.getByLabel("Executable", { exact: true });
+  const back = editor.getByRole("button", { name: "Back to Settings", exact: true });
+  assert.equal(await executable.inputValue(), "cargo");
+  await advanced.click();
+  const sources = editor.getByLabel("Sources (JSON)", { exact: true });
+  const originalSources = await sources.inputValue();
+  await sources.fill(originalSources.replace('"cargo"', '"make"'));
+  await editor.getByRole("button", { name: "Definition", exact: true }).click();
+  assert.equal(await executable.inputValue(), "make");
+  await advanced.click();
+  await sources.fill(originalSources);
+  await back.click();
+  await settings.waitFor({ timeout: 3000 });
+});
+
+for (const kind of ["widget", "template"]) {
+  test(`keeping a deleted ${kind} as new protects the only draft`, async (t) => {
+    const { page, state } = await start(t);
+    const old = { id: "health", name: "Health", definition: { display: { elements: [] } } };
+    const template = kind === "template";
+    const action = template ? "widget.template.update" : "widget.update";
+    if (template) state.library.templates = [old];
+    else state.settings.document.widgets = [{ ...old, pinned: false }];
+    await page.route(`**/api/v2/actions/${action}`, async (route) => {
+      if (template) {
+        state.library = { revision: state.library.revision + 1, templates: [] };
+        await route.fulfill({ json: { cursor: fixture.cursor, result: rpc("WidgetLibraryConflict", state.library) } });
+      } else {
+        state.settings = { revision: state.settings.revision + 1, document: { ...state.settings.document, widgets: [] } };
+        await route.fulfill({ json: { cursor: fixture.cursor, result: rpc("WorkbenchConflict", state.settings) } });
+      }
+    }, { times: 1 });
+    await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Workspace settings" });
+    await settings.getByRole("button", { name: template ? "Templates" : "Custom widgets", exact: true }).click();
+    await settings.getByRole("button", { name: "Edit " + kind, exact: true }).click();
+    const editor = page.locator("#widget-editor");
+    await editor.getByRole("button", { name: "Save " + kind, exact: true }).click();
+    await editor.getByRole("button", { name: "Keep as new " + kind, exact: true }).click();
+    assert.equal(await editor.getByLabel("Widget name").inputValue(), "Health");
+    await editor.getByRole("button", { name: "Back to Settings", exact: true }).click();
+    await editor.getByRole("button", { name: "Keep editing", exact: true }).waitFor({ timeout: 3000 });
+  });
+}
+
+test("widget exit protects a pending return to template inheritance", async (t) => {
+  const { page, state } = await start(t);
+  const template = { id: "checks-template", name: "Checks", definition: { display: { elements: [] } } };
+  state.library.templates = [template];
+  state.settings.document.templates = [template];
+  state.settings.document.widgets = [
+    { id: "inline", name: template.name, pinned: false, template: template.id, definition: template.definition },
+    { id: "inherited", name: template.name, pinned: false, template: template.id },
+  ];
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "Edit widget", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "Edit widget" });
+  const load = editor.getByRole("button", { name: "Load template", exact: true });
+  const back = editor.getByRole("button", { name: "Back to Settings", exact: true });
+  const keep = editor.getByRole("button", { name: "Keep editing", exact: true });
+  await load.click();
+  await back.click();
+  await keep.waitFor({ timeout: 3000 });
+  await editor.getByRole("button", { name: "Discard draft", exact: true }).click();
+  await settings.getByRole("group", { name: "Choose widget" }).getByRole("button", { name: "Checks", exact: true }).nth(1).click();
+  await settings.getByRole("button", { name: "Edit widget", exact: true }).click();
+  await load.click();
+  await back.click();
+  await settings.waitFor({ timeout: 3000 });
+});
+
+test("loading the current template during Save protects the newer inheritance choice", async (t) => {
+  const { page, state, calls } = await start(t);
+  const template = { id: "checks-template", name: "Checks", definition: { display: { elements: [] } } };
+  state.library.templates = [template];
+  state.settings.document.templates = [template];
+  state.settings.document.widgets = [
+    { id: "checks", name: template.name, pinned: false, template: template.id, definition: template.definition },
+  ];
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  state.beforeActionReply = ({ action }) => action === "widget.update" ? held : undefined;
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "Edit widget", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "Edit widget" });
+  await editor.getByRole("button", { name: "Save widget", exact: true }).click();
+  await poll(() => calls.some(({ request }) => request.action === "widget.update" && request.widget.definition));
+  await editor.getByRole("button", { name: "Load template", exact: true }).click();
+  release();
+  await editor.getByText("Widget saved. Your newer edits are still in this draft.", { exact: true }).waitFor({ timeout: 3000 });
+  await editor.getByRole("button", { name: "Back to Settings", exact: true }).click();
+  await editor.getByRole("button", { name: "Keep editing", exact: true }).waitFor({ timeout: 3000 });
+});
 
 test("widget conflict reloads the newest saved definition and focuses the name", async (t) => {
   const { page, state, calls } = await start(t);

@@ -1,6 +1,6 @@
 use super::{Control, SettingsAction, SettingsDialog};
 use crate::bridge::WorkbenchOperation;
-use crate::widget_editor::AdvancedFields;
+use crate::widget_editor::{DraftExitBaseline, WidgetDraft};
 use Control::*;
 use daedalus_proto::actions_v2::ActionRequest;
 use daedalus_proto::workbench::{WidgetInstance, WidgetLibrary, WidgetTemplate};
@@ -16,7 +16,7 @@ pub(super) struct TemplateEdit {
 pub(super) struct TemplateWrite {
     token: uuid::Uuid,
     submitted: Option<WidgetTemplate>,
-    advanced_fields: Option<AdvancedFields>,
+    exit_baseline: Option<DraftExitBaseline>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -225,6 +225,7 @@ impl SettingsDialog {
             self.open_template_editor(template, true);
         } else if let Some(draft) = &mut self.custom.draft {
             draft.existing = false;
+            draft.invalidate_exit_baseline();
             self.template_edit = Some(TemplateEdit {
                 revision: self.custom.library.revision,
                 review_required: false,
@@ -282,15 +283,14 @@ impl SettingsDialog {
         submitted: Option<WidgetTemplate>,
     ) -> WorkbenchOperation {
         let token = uuid::Uuid::new_v4();
-        let advanced_fields = self
-            .custom
-            .draft
+        let exit_baseline = submitted
             .as_ref()
-            .and_then(|draft| draft.advanced_fields.clone());
+            .and(self.custom.draft.as_ref())
+            .map(WidgetDraft::exit_baseline);
         self.template_write = Some(TemplateWrite {
             token,
             submitted,
-            advanced_fields,
+            exit_baseline,
         });
         WorkbenchOperation::TemplateWrite(token)
     }
@@ -403,7 +403,12 @@ impl SettingsDialog {
                         && self.custom.definition_json != self.custom.definition_json_baseline;
                     let newer = raw_changed
                         || self.custom.draft.as_ref().is_some_and(|draft| {
-                            draft.advanced_text_changed(write.advanced_fields.as_ref())
+                            draft.advanced_text_changed(
+                                write
+                                    .exit_baseline
+                                    .as_ref()
+                                    .and_then(|saved| saved.advanced.as_ref()),
+                            )
                         })
                         || self.template_from_draft().as_ref() != Ok(&submitted);
                     if newer {
@@ -414,6 +419,9 @@ impl SettingsDialog {
                         if let Some(draft) = &mut self.custom.draft {
                             draft.existing = true;
                             draft.newer_edits_retained = true;
+                            if let Some(baseline) = write.exit_baseline {
+                                draft.accept_exit_baseline(baseline);
+                            }
                         }
                     } else {
                         self.close_template_editor();

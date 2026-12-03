@@ -961,7 +961,9 @@ impl SettingsDialog {
                 );
             }
         }
-        let actions_width = if self.template_edit.is_some() {
+        let actions_width = if self.widget_exit_prompt().is_some() {
+            width.min(320. * unit)
+        } else if self.template_edit.is_some() {
             width.min(468. * unit)
         } else if widget_editor {
             width.min(424. * unit)

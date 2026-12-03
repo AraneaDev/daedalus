@@ -704,6 +704,12 @@ fn appearance_form_validates_and_preserves_widget_edits() {
         templates,
     });
     dialog.activate(CustomBack);
+    // Saving a template copy leaves the workspace widget draft unsaved.
+    assert_eq!(
+        dialog.widget_exit_prompt(),
+        Some("Discard unsaved changes?")
+    );
+    dialog.activate(CustomDiscardDraft);
     dialog.activate(CustomNew);
     dialog.activate(CustomTemplate);
     dialog.activate(ChooseWidgetTemplate(Some(0)));

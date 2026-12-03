@@ -690,6 +690,8 @@ impl TextRenderer {
                 theme.text_primary
             } else if !enabled {
                 theme.text_muted
+            } else if c == Control::CustomDiscardDraft {
+                theme.status_err
             } else if c.primary() || selected {
                 theme.border_focused
             } else {
@@ -911,7 +913,9 @@ impl TextRenderer {
                 Control::CustomSharing | Control::ExportLibraryTemplate => {
                     Some(WorkbenchIcon::Sharing)
                 }
-                Control::CustomEdit | Control::EditLibraryTemplate => Some(WorkbenchIcon::Edit),
+                Control::CustomEdit | Control::EditLibraryTemplate | Control::CustomKeepEditing => {
+                    Some(WorkbenchIcon::Edit)
+                }
                 Control::CustomOpenDefinition => Some(WorkbenchIcon::Output),
                 Control::UseTemplate | Control::NewLibraryTemplate => Some(WorkbenchIcon::Add),
                 Control::CustomInspect => Some(WorkbenchIcon::Output),
@@ -930,6 +934,7 @@ impl TextRenderer {
                 | Control::CustomRemove
                 | Control::CustomElementRemove
                 | Control::CustomDiscardDefinition
+                | Control::CustomDiscardDraft
                 | Control::RemoveLibraryTemplate => Some(WorkbenchIcon::Close),
                 Control::ServiceWidget | Control::RunnerWidget => {
                     if let Some(text) = label.strip_prefix("+ ") {
@@ -1023,7 +1028,9 @@ impl TextRenderer {
         let forwarding = runner_output
             .then(|| state.runner_report_recipient().err())
             .flatten();
-        let hint = if dialog.is_standalone_output() {
+        let hint = if let Some(prompt) = dialog.widget_exit_prompt() {
+            prompt
+        } else if dialog.is_standalone_output() {
             dialog.error.as_deref().or(forwarding).unwrap_or_default()
         } else if dialog.status_feedback().is_some()
             || dialog.preset_launch_feedback().is_some()
@@ -1042,7 +1049,9 @@ impl TextRenderer {
             dialog.hint()
         };
         if !hint.is_empty() {
-            let color = if dialog.error.is_some()
+            let color = if dialog.widget_exit_prompt().is_some() {
+                theme.text_muted
+            } else if dialog.error.is_some()
                 || dialog.widget_recovery_hint().is_some()
                 || dialog
                     .status_feedback()
@@ -1061,7 +1070,8 @@ impl TextRenderer {
             } else {
                 theme.text_muted
             };
-            if dialog.error.is_some()
+            if dialog.widget_exit_prompt().is_none()
+                && dialog.error.is_some()
                 && dialog.invalid_field.is_some_and(|field| {
                     field.is_widget_json_field() || matches!(field, Control::CustomAdvancedField(_))
                 })

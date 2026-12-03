@@ -80,7 +80,13 @@ pub(super) fn fields(
         dialog.push_child(guidance_id);
         nodes.push((guidance_id, guidance));
     }
-    if let Some(error) = settings
+    if let Some(prompt) = settings.widget_exit_prompt() {
+        let mut status = named(Role::Status, prompt);
+        status.set_live(Live::Polite);
+        status.set_bounds(bounds(layout.hint));
+        dialog.push_child(error_id);
+        nodes.push((error_id, status));
+    } else if let Some(error) = settings
         .error
         .as_deref()
         .or_else(|| settings.widget_recovery_hint())
@@ -285,7 +291,10 @@ pub(super) fn fields(
                 if let Some(placeholder) = control.field_placeholder() {
                     field.set_placeholder(placeholder);
                 }
-                if settings.error.is_some() && settings.invalid_field == Some(control) {
+                if settings.widget_exit_prompt().is_none()
+                    && settings.error.is_some()
+                    && settings.invalid_field == Some(control)
+                {
                     field.set_invalid(Invalid::True);
                     field.set_error_message(error_id);
                 }
@@ -323,6 +332,8 @@ pub(super) fn fields(
                 let mut button = named(Role::Button, label);
                 if control == Control::Launch {
                     button.set_described_by(vec![guidance_id]);
+                } else if control == Control::CustomKeepEditing {
+                    button.set_described_by(vec![error_id]);
                 }
                 if let Some(expanded) = settings.picker_expanded(control) {
                     button.set_expanded(expanded);

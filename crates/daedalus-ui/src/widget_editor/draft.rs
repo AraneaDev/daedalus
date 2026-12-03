@@ -35,6 +35,7 @@ impl std::fmt::Display for AppearanceInputError {
 #[derive(Clone, Debug)]
 pub struct WidgetDraft {
     pub(super) pending_save: Option<PendingWidgetSave>,
+    exit_baseline: Option<DraftExitBaseline>,
     pub(crate) newer_edits_retained: bool,
     pub(super) revision: u64,
     pub existing: bool,
@@ -69,7 +70,16 @@ pub(super) struct PendingWidgetSave {
     pub(super) token: uuid::Uuid,
     pub(super) widget: WidgetInstance,
     pub(super) definition: Option<WidgetDefinition>,
-    pub(super) advanced_fields: Option<AdvancedFields>,
+    pub(super) exit_baseline: DraftExitBaseline,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct DraftExitBaseline {
+    widget: WidgetInstance,
+    text: Vec<String>,
+    output: CommandOutput,
+    template_applied: bool,
+    pub(crate) advanced: Option<AdvancedFields>,
 }
 
 impl WidgetDraft {
@@ -81,6 +91,7 @@ impl WidgetDraft {
     ) -> Self {
         let mut draft = Self {
             pending_save: None,
+            exit_baseline: None,
             newer_edits_retained: false,
             revision,
             existing,
@@ -110,7 +121,86 @@ impl WidgetDraft {
             new_url_action_id: uuid::Uuid::new_v4().to_string(),
         };
         draft.load_fields();
+        draft.exit_baseline = Some(draft.exit_baseline());
         draft
+    }
+
+    pub(crate) fn exit_baseline(&self) -> DraftExitBaseline {
+        DraftExitBaseline {
+            widget: self.exit_widget(),
+            text: self.exit_text().map(str::to_owned).collect(),
+            output: self.output.clone(),
+            template_applied: self.template.is_some(),
+            advanced: self.advanced_fields.clone(),
+        }
+    }
+
+    pub(crate) fn accept_exit_baseline(&mut self, baseline: DraftExitBaseline) {
+        self.exit_baseline = Some(baseline);
+    }
+
+    pub(crate) fn invalidate_exit_baseline(&mut self) {
+        self.exit_baseline = None;
+    }
+
+    pub(crate) fn has_unsaved_edits(&self) -> bool {
+        self.exit_baseline.as_ref().is_none_or(|baseline| {
+            if self.exit_widget() != baseline.widget
+                || (self.widget.definition.is_some()
+                    && self.template.is_some() != baseline.template_applied)
+            {
+                return true;
+            }
+            if let Some(fields) = &self.advanced_fields {
+                // Quick fields can still reflect the definition from before
+                // the latest Advanced edit. Compare only the active values.
+                baseline.advanced.as_ref() != Some(fields)
+                    && baseline
+                        .widget
+                        .definition
+                        .as_ref()
+                        .and_then(|definition| {
+                            AdvancedFields::new(&baseline.widget.id, definition).ok()
+                        })
+                        .as_ref()
+                        != Some(fields)
+            } else {
+                self.output != baseline.output
+                    || self
+                        .exit_text()
+                        .ne(baseline.text.iter().map(String::as_str))
+            }
+        })
+    }
+
+    fn exit_widget(&self) -> WidgetInstance {
+        // A new draft with an empty name can still be clean. Keep the form text
+        // separately so draft validation and normalization cannot mask edits.
+        let mut widget = self.widget.clone();
+        widget.definition = self.build_definition().ok();
+        widget
+    }
+
+    fn exit_text(&self) -> impl Iterator<Item = &str> {
+        [
+            &self.executable,
+            &self.arguments,
+            &self.interval,
+            &self.publish_key,
+            &self.summary,
+            &self.details,
+            &self.url,
+            &self.accent,
+            &self.width,
+            &self.icon,
+        ]
+        .into_iter()
+        .chain(
+            self.elements
+                .iter()
+                .flat_map(|element| [&element.maximum, &element.caption]),
+        )
+        .map(String::as_str)
     }
 
     pub fn set_template(&mut self, template: &WidgetTemplate) {

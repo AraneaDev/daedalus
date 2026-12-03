@@ -122,8 +122,9 @@ impl DaedalusApp {
         use daedalus_ui::settings::Control;
         let settings = &self.state.settings;
         let assignments = settings.is_assignments_page();
+        let widget_editor = settings.widget_editor_page().is_some();
         if self.state.active_overlay() != Some(ActiveOverlay::Settings)
-            || !(assignments || settings.is_status_page())
+            || !(assignments || settings.is_status_page() || widget_editor)
         {
             return None;
         }
@@ -135,6 +136,20 @@ impl DaedalusApp {
             .controls
             .into_iter()
             .filter(|(control, _)| {
+                if widget_editor {
+                    // Save and Discard draft can occupy the same space during a footer transition.
+                    return matches!(
+                        control,
+                        Control::CustomBack
+                            | Control::CustomPreview
+                            | Control::CustomSave
+                            | Control::CustomKeepEditing
+                            | Control::CustomDiscardDraft
+                            | Control::CustomReloadDefinition
+                            | Control::CustomApplyDefinition
+                            | Control::CustomDiscardDefinition
+                    );
+                }
                 // Focus, expansion and pagination can all shift assignment rows between frames.
                 assignments
                     || control.picker().is_some()

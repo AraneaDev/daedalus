@@ -1404,6 +1404,21 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
 }
 #widget-preview-result { max-height: 20dvh; overflow: auto; overscroll-behavior: contain; }
 #widget-editor-footer { container: widget-editor-footer / inline-size; }
+#widget-editor-footer:has(> #widget-draft-discard:not([hidden])) > :not(#widget-draft-discard) { display: none; }
+.widget-draft-discard-actions,
+#widget-editor-footer > #widget-full-definition-actions {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px;
+  margin-inline-start: auto;
+}
+.widget-draft-discard-actions {
+  width: min(320px, 100%); margin-block-start: var(--space-2);
+}
+#widget-editor-footer > #widget-full-definition-actions {
+  width: min(250px, 100%); margin-block-start: 5px;
+}
+:is(#widget-draft-discard, #widget-full-definition-actions) button {
+  justify-content: center; min-width: 0; padding-inline: var(--space-1); white-space: nowrap;
+}
 .widget-editor-action-full, .widget-editor-action-short { pointer-events: none; }
 .widget-editor-action-short { display: none; }
 @container widget-editor-footer (width <= 389px) {
@@ -1415,13 +1430,6 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
   #widget-editor-reload { grid-column: 1 / -1; }
   .widget-editor-action-full { display: none; }
   .widget-editor-action-short { display: inline; }
-}
-#widget-editor-footer > #widget-full-definition-actions {
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px;
-  width: min(250px, 100%); margin-block-start: 5px; margin-inline-start: auto;
-}
-#widget-full-definition-actions button {
-  justify-content: center; min-width: 0; padding-inline: var(--space-1); white-space: nowrap;
 }
 @media (max-width: 743px) and (min-height: 520px) {
   :is(#settings, #widget-editor)[open] {

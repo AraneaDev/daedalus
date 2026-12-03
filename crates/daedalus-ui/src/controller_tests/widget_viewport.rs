@@ -11,6 +11,74 @@ use daedalus_ui::layout::{
 use daedalus_ui::settings::Control;
 
 #[test]
+fn widget_editor_ignores_stale_clicks_between_save_and_discard() {
+    let mut w = Workbench::new();
+    let ws = workspace("Widget editor");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.state.workbench_capable = true;
+    w.app.open_workspace_settings();
+    w.app.workbench_response(
+        id,
+        WorkbenchOperation::Read,
+        Ok(ResponsePayload::Workbench(WorkbenchState {
+            revision: 1,
+            document: WorkspaceDocument::new("Widget editor".into()),
+            repo_baseline: None,
+        })),
+    );
+    w.commands.try_iter().for_each(drop);
+    let settings = &mut w.app.state.settings;
+    settings.activate(Control::CustomWidgetsPage);
+    settings.activate(Control::CustomNew);
+    settings.set_value(Control::CustomName, "Draft");
+
+    let metrics = metrics(320, 640, 1);
+    let bounds = |w: &Workbench, action| {
+        let settings = &w.app.state.settings;
+        settings
+            .layout(settings.modal_rect(320., 640., 1.), 1.)
+            .controls
+            .into_iter()
+            .find_map(|(control, rect)| (control == action).then_some(rect))
+            .expect("visible footer action")
+    };
+    let escape = Key::Named(NamedKey::Escape);
+    let save = bounds(&w, Control::CustomSave);
+    w.app.record_painted_settings_controls(metrics);
+    w.app.settings_key(&escape);
+    let discard = bounds(&w, Control::CustomDiscardDraft);
+    w.app.pointer.position = (
+        (save.x.max(discard.x) + save.right().min(discard.right())) / 2.,
+        (save.y.max(discard.y) + save.bottom().min(discard.bottom())) / 2.,
+    );
+    let (x, y) = w.app.pointer.position;
+    assert!(save.contains(x, y) && discard.contains(x, y));
+
+    w.app.click_at(metrics);
+    assert_eq!(w.app.state.settings.focus, Control::CustomKeepEditing);
+    assert_eq!(
+        w.app.state.settings.value(Control::CustomName),
+        Some("Draft")
+    );
+
+    w.app.record_painted_settings_controls(metrics);
+    w.app.settings_key(&escape);
+    w.app.click_at(metrics);
+    assert_eq!(w.app.state.settings.focus, Control::CustomName);
+    assert!(w.idle(), "the stale click must not save the draft");
+
+    w.app.settings_key(&escape);
+    w.app.record_painted_settings_controls(metrics);
+    w.app.click_at(metrics);
+    assert!(w.app.state.settings.widget_editor_page().is_none());
+    assert!(
+        w.idle(),
+        "the painted discard button only closes the editor"
+    );
+}
+
+#[test]
 fn terminal_header_tools_have_live_targets_and_keep_terminal_space() {
     let mut workbench = Workbench::new();
     let workspace = workspace("Build");

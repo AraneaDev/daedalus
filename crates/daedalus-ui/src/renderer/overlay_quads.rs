@@ -478,7 +478,12 @@ impl OverlayQuads<'_> {
                 if appearance_choice { 4. * unit } else { 6. * s },
             );
             if state.settings.focus == control {
-                push_focus_underline(quads, rect, unit, theme.text_muted);
+                let focus_color = if state.settings.widget_exit_prompt().is_some() {
+                    theme.border_focused
+                } else {
+                    theme.text_muted
+                };
+                push_focus_underline(quads, rect, unit, focus_color);
             }
         }
     }

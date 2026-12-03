@@ -12,8 +12,8 @@ mod import_review;
 
 pub use advanced::AdvancedField;
 pub(crate) use advanced::AdvancedFields;
-pub(crate) use draft::AppearanceInputError;
 pub use draft::WidgetDraft;
+pub(crate) use draft::{AppearanceInputError, DraftExitBaseline};
 use draft::{PendingWidgetSave, TemplateChoice};
 pub use elements::WidgetElementKind;
 use import_review::ImportReview;
@@ -583,7 +583,7 @@ impl WidgetEditor {
             token,
             widget: widget.clone(),
             definition: document.widget_definition(widget).cloned(),
-            advanced_fields: draft.advanced_fields.clone(),
+            exit_baseline: draft.exit_baseline(),
         });
         Some(token)
     }
@@ -631,9 +631,10 @@ impl WidgetEditor {
         draft.existing = true;
         let has_raw_edits = self.advanced && self.definition_json != self.definition_json_baseline;
         let has_newer_edits = has_raw_edits
-            || draft.advanced_text_changed(pending.advanced_fields.as_ref())
+            || draft.advanced_text_changed(pending.exit_baseline.advanced.as_ref())
             || draft.build_for_document(&current.document).as_ref() != Ok(&pending.widget);
         draft.widget.definition = pending.widget.definition;
+        draft.accept_exit_baseline(pending.exit_baseline);
         self.selection = WidgetSelection::Selected(draft.widget.id.clone());
         if has_newer_edits {
             draft.newer_edits_retained = true;
@@ -692,6 +693,7 @@ impl WidgetEditor {
             let draft = self.draft.as_mut()?;
             draft.revision = state.revision;
             draft.existing = false;
+            draft.invalidate_exit_baseline();
             if draft.template.is_none()
                 && draft.widget.template.as_ref().is_some_and(|id| {
                     !state

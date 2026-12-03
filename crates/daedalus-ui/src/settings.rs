@@ -141,6 +141,8 @@ pub enum Control {
     CustomMoveLater,
     CustomSharing,
     CustomBack,
+    CustomKeepEditing,
+    CustomDiscardDraft,
     CustomTemplate,
     ChooseWidgetTemplate(Option<usize>),
     LoadWidgetTemplate,
@@ -388,6 +390,13 @@ struct PendingSave {
     assignments: Vec<Assignment>,
 }
 
+#[derive(Clone, Debug)]
+struct WidgetExitConfirmation {
+    return_focus: Control,
+    select_all: bool,
+    from_end: usize,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SettingsDialog {
     pub open: bool,
@@ -407,6 +416,7 @@ pub struct SettingsDialog {
     open_picker: Option<Control>,
     pub custom_supported: bool,
     pub custom: WidgetEditor,
+    widget_exit_confirmation: Option<WidgetExitConfirmation>,
     selected_template: Option<String>,
     template_edit: Option<templates::TemplateEdit>,
     template_read: templates::TemplateRead,
@@ -776,16 +786,19 @@ impl SettingsDialog {
         if self.select_all && self.focus.field_label().is_some() {
             description.push_str(" All text selected.");
         }
-        let feedback =
-            if self.is_saving() || self.error.is_some() || self.widget_recovery_hint().is_some() {
-                Some(self.hint())
-            } else {
-                self.widget_report_refresh_feedback()
-                    .map(|(message, _)| message)
-                    .or_else(|| self.widget_save_feedback())
-                    .or(self.template_notice)
-                    .or_else(|| self.preset_launch_feedback().map(|(message, _)| message))
-            };
+        let feedback = if self.widget_exit_prompt().is_some()
+            || self.is_saving()
+            || self.error.is_some()
+            || self.widget_recovery_hint().is_some()
+        {
+            Some(self.hint())
+        } else {
+            self.widget_report_refresh_feedback()
+                .map(|(message, _)| message)
+                .or_else(|| self.widget_save_feedback())
+                .or(self.template_notice)
+                .or_else(|| self.preset_launch_feedback().map(|(message, _)| message))
+        };
         if let Some(message) = feedback {
             description.push(' ');
             description.push_str(message);
@@ -814,7 +827,9 @@ impl SettingsDialog {
     }
 
     pub(crate) fn hint(&self) -> &str {
-        if self.preset_launch.pending.is_some() {
+        if let Some(prompt) = self.widget_exit_prompt() {
+            prompt
+        } else if self.preset_launch.pending.is_some() {
             "Starting terminals…"
         } else if self.is_saving() {
             "Saving workspace settings…"
@@ -1134,6 +1149,10 @@ impl SettingsDialog {
         if self.is_saving() {
             return false;
         }
+        let exit_action = matches!(c, CustomKeepEditing | CustomDiscardDraft);
+        if self.widget_exit_confirmation.is_some() || exit_action {
+            return self.widget_exit_confirmation.is_some() && exit_action;
+        }
         if c == CloseSettings {
             return self.has_header_close();
         }
@@ -1369,6 +1388,27 @@ impl SettingsDialog {
         if matches!(c, CustomBack | CustomPreview | CustomSave) && self.guard_definition_exit() {
             return SettingsAction::None;
         }
+        let c = match c {
+            CustomKeepEditing => {
+                if let Some(confirmation) = self.widget_exit_confirmation.take() {
+                    let control = confirmation.return_focus;
+                    if self.enabled(control) && self.control_order().any(|entry| entry == control) {
+                        self.set_focus(control);
+                        self.select_all = confirmation.select_all;
+                        self.from_end = confirmation.from_end;
+                    } else {
+                        self.set_focus(CustomBack);
+                    }
+                }
+                return SettingsAction::None;
+            }
+            CustomDiscardDraft => {
+                self.widget_exit_confirmation = None;
+                CustomBack
+            }
+            CustomBack if self.request_widget_exit(CustomBack) => return SettingsAction::None,
+            _ => c,
+        };
         self.dismiss_picker_outside(c);
         self.focus = c;
         self.from_end = 0;
@@ -1507,14 +1547,17 @@ impl SettingsDialog {
         let appearance_group = self.focus.widget_appearance_group();
         match key {
             Key::Named(NamedKey::Escape) => {
+                if self.widget_exit_confirmation.is_some() {
+                    return self.activate(CustomKeepEditing);
+                }
                 if let Some(trigger) = self.picker_trigger() {
                     return self.activate(trigger);
                 }
+                if self.guard_definition_exit() || self.request_widget_exit(self.focus) {
+                    return SettingsAction::None;
+                }
                 if self.template_edit.is_some() {
                     return self.activate(CustomBack);
-                }
-                if self.guard_definition_exit() {
-                    return SettingsAction::None;
                 }
                 return SettingsAction::Cancel;
             }
@@ -1864,8 +1907,134 @@ mod tests {
         dialog.activate(CustomApplyDefinition);
         assert!(dialog.page_selected(pages[3]));
         dialog.activate(CustomBack);
+        assert_eq!(dialog.focus, CustomKeepEditing);
+        dialog.activate(CustomDiscardDraft);
         assert_eq!(dialog.dialog_title(), "Workspace settings");
         assert_eq!(nav(&dialog), parents);
+    }
+
+    #[test]
+    fn widget_and_template_exit_confirm_only_when_the_draft_changes() {
+        use daedalus_proto::workbench::{
+            WidgetInstance, WidgetLibrary, WidgetTemplate, WorkbenchState, WorkspaceDocument,
+        };
+
+        for entry in [
+            CustomNew,
+            CustomEdit,
+            NewLibraryTemplate,
+            EditLibraryTemplate,
+        ] {
+            let mut dialog = SettingsDialog::default();
+            dialog.begin(Vec::new());
+            dialog.custom_supported = true;
+            dialog.widget_workspace = Some(WorkspaceId::new());
+            let mut document = WorkspaceDocument::new("Project".into());
+            document.widgets.push(WidgetInstance {
+                id: "original".into(),
+                name: "Original widget".into(),
+                pinned: true,
+                template: None,
+                definition: Some(Default::default()),
+            });
+            dialog.custom.accept_snapshot(WorkbenchState {
+                revision: 1,
+                document,
+                repo_baseline: None,
+            });
+            dialog.receive_template_library(WidgetLibrary {
+                revision: 1,
+                templates: vec![WidgetTemplate {
+                    id: "test".into(),
+                    name: "Original template".into(),
+                    definition: Default::default(),
+                }],
+            });
+            let parent = if matches!(entry, CustomNew | CustomEdit) {
+                CustomWidgetsPage
+            } else {
+                TemplatesPage
+            };
+            dialog.activate(parent);
+            if entry == EditLibraryTemplate {
+                dialog.activate(SelectTemplate(0));
+            }
+            dialog.activate(entry);
+            assert!(dialog.widget_editor_page().is_some(), "{entry:?}");
+            dialog.activate(CustomAppearance);
+            dialog.activate(CustomElements);
+            dialog.activate(CustomAdvanced);
+            dialog.activate(CustomEditorDefinition);
+            dialog.activate(CustomBack);
+            assert!(dialog.widget_editor_page().is_none(), "{entry:?}");
+
+            dialog.activate(entry);
+            dialog.set_value(CustomName, "Unsaved draft");
+            dialog.activate(CustomBack);
+            assert_eq!(
+                dialog.widget_exit_prompt(),
+                Some("Discard unsaved changes?")
+            );
+            assert_eq!(dialog.focus, CustomKeepEditing);
+            assert_eq!(dialog.value(CustomName), Some("Unsaved draft"));
+            assert!(!dialog.enabled(CustomName));
+            assert!(!dialog.enabled(CustomSave));
+            let (width, height) = (320., 460.);
+            let layout = dialog.layout(dialog.modal_rect(width, height, 1.), 1.);
+            assert_eq!(
+                layout
+                    .controls
+                    .iter()
+                    .filter(|(control, _)| dialog.enabled(*control))
+                    .map(|(control, _)| *control)
+                    .collect::<Vec<_>>(),
+                [CustomKeepEditing, CustomDiscardDraft]
+            );
+
+            dialog.activate(CustomKeepEditing);
+            assert_eq!(dialog.focus, CustomBack);
+            dialog.set_focus(CustomName);
+            dialog.key(&Key::Named(NamedKey::ArrowLeft), ModifiersState::empty());
+            dialog.key(&Key::Named(NamedKey::ArrowRight), ModifiersState::empty());
+            let selection = dialog.selection(CustomName);
+            assert_eq!(selection, 1..1);
+            let escape = Key::Named(NamedKey::Escape);
+            dialog.key(&escape, ModifiersState::empty());
+            assert_eq!(dialog.focus, CustomKeepEditing);
+            dialog.key(&escape, ModifiersState::empty());
+            assert_eq!(dialog.focus, CustomName);
+            assert_eq!(dialog.selection(CustomName), selection);
+            assert_eq!(dialog.value(CustomName), Some("Unsaved draft"));
+
+            dialog.activate(CustomAdvanced);
+            dialog.set_value(CustomAdvancedField(AdvancedField::Sources), "[invalid");
+            dialog.key(&escape, ModifiersState::empty());
+            dialog.key(&Key::Named(NamedKey::Tab), ModifiersState::empty());
+            assert_eq!(dialog.focus, CustomDiscardDraft);
+            dialog.key(&Key::Named(NamedKey::Enter), ModifiersState::empty());
+            assert!(dialog.widget_editor_page().is_none(), "{entry:?}");
+            assert!(dialog.page_selected(parent));
+        }
+    }
+
+    #[test]
+    fn widget_exit_protects_output_choice_without_an_executable() {
+        use daedalus_proto::workbench::{WorkbenchState, WorkspaceDocument};
+
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(Vec::new());
+        dialog.widget_workspace = Some(WorkspaceId::new());
+        dialog.custom.accept_snapshot(WorkbenchState {
+            revision: 1,
+            document: WorkspaceDocument::new("Project".into()),
+            repo_baseline: None,
+        });
+        dialog.open_custom_page();
+        dialog.activate(CustomNew);
+        dialog.activate(CustomOutput);
+        dialog.activate(ChooseWidgetOutput(WidgetOutputChoice::Json));
+        dialog.activate(CustomBack);
+        assert_eq!(dialog.focus, CustomKeepEditing);
     }
 
     #[test]
