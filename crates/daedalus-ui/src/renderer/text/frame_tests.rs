@@ -304,6 +304,60 @@ fn desktop_modal_titles_share_the_left_inset_and_center_of_the_header() {
 }
 
 #[test]
+fn short_picker_titles_keep_the_standard_icon_gap_and_align_with_close() {
+    use crate::layout::overlays::choice_picker_layout;
+    use crate::renderer::workbench_icons::WorkbenchIcon;
+
+    let mut frame = Frame::new();
+    let (width, height, dpi) = (480., 134., 1.5);
+    frame
+        .renderer
+        .resize(&frame.queue, width as u32, height as u32, dpi);
+    frame.state.action_palette.open();
+    frame.state.action_palette.global = true;
+    frame.state.action_palette.commands = frame.state.global_palette_commands();
+    let picker = choice_picker_layout(width, height, dpi, frame.state.palette_len(), 0, true);
+    assert!(picker.unit < dpi);
+
+    frame.labels(width, height);
+    let header = picker.title();
+    let close = picker.close();
+    let title = frame
+        .renderer
+        .modal_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text() == "Command palette")
+        .expect("visible heading");
+    let icon = |icon: WorkbenchIcon| {
+        frame
+            .renderer
+            .modal_glyphs
+            .iter()
+            .find(|glyph| glyph.id == icon as u16)
+            .expect("visible header icon")
+    };
+    let heading_icon = icon(WorkbenchIcon::CommandSearch);
+    let close_icon = icon(WorkbenchIcon::Close);
+    let center = header.y + (header.height + dpi.round()) / 2.;
+    let inset = 12. * dpi + dpi.round();
+
+    assert_eq!(title.buffer.metrics().font_size, 14. * dpi);
+    assert_eq!(heading_icon.width, (14. * dpi).round());
+    assert_eq!(close_icon.width, heading_icon.width);
+    assert_eq!(heading_icon.left, (header.x + inset).round());
+    assert_eq!(close.right(), (header.right() - inset).round());
+    assert_eq!(
+        title.left,
+        heading_icon.left + heading_icon.width + (7. * dpi).round()
+    );
+    for glyph in [heading_icon, close_icon] {
+        assert!((glyph.top + glyph.height / 2. - center).abs() <= 0.5);
+    }
+    assert!((title.top + title.buffer.metrics().line_height / 2. - center).abs() <= 0.5);
+    assert!(close.bottom() <= picker.query().y);
+}
+
+#[test]
 fn compact_settings_and_setup_keep_title_and_icons_at_browser_header_metrics() {
     use crate::renderer::workbench_icons::WorkbenchIcon;
 

@@ -25,7 +25,6 @@ impl TextRenderer {
             "Review setup",
             WorkbenchIcon::Clipboard,
             layout.header,
-            dpi,
             theme.text_primary,
             0.,
         );

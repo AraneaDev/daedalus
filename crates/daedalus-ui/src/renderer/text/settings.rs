@@ -62,7 +62,6 @@ impl TextRenderer {
                 height: layout.title.height,
                 ..modal
             },
-            dpi,
             theme.text_primary,
             title_end,
         );

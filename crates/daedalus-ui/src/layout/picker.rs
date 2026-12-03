@@ -18,6 +18,7 @@ pub struct ChoicePickerLayout {
     pub visible: std::ops::Range<usize>,
     pub(crate) unit: f32,
     header: f32,
+    device_scale: f32,
     has_query: bool,
 }
 
@@ -39,7 +40,7 @@ impl ChoicePickerLayout {
     }
 
     pub fn close(&self) -> Rect {
-        modal_header_action(self.title(), self.unit)
+        modal_header_action(self.title(), self.device_scale)
     }
 
     pub fn query(&self) -> Rect {
@@ -92,6 +93,7 @@ pub fn choice_picker_layout(
         visible: start..(start + rows).min(count),
         unit,
         header,
+        device_scale: scale,
         has_query,
     }
 }

@@ -106,6 +106,13 @@ impl PickerKind {
     }
 }
 
+fn dialog_title_scale(height_scale: f32, text_width: f32) -> f32 {
+    // Allow room for the label in very narrow windows, while keeping the
+    // normal size when only the controls below the title need to shrink.
+    let width_scale = (text_width / 180.).max(height_scale * 0.5);
+    height_scale.min(width_scale)
+}
+
 fn picker_hint<'a>(
     text: &'a str,
     layout: &ChoicePickerLayout,
@@ -156,24 +163,26 @@ impl TextRenderer {
         text: &str,
         icon: WorkbenchIcon,
         header: Rect,
-        title_scale: f32,
         color: theme::Rgba,
         trailing_width: f32,
     ) {
         let content = modal_header_content(header, self.scale_factor);
-        // A compact dialog can shrink the body controls while keeping a readable title.
-        let scale = title_scale.min(content.height / MODAL_TITLE_LINE_HEIGHT_LOGICAL);
-        let icon_size = (14. * scale).round();
-        let gap = (7. * scale).round();
-        let line_height = MODAL_TITLE_LINE_HEIGHT_LOGICAL * scale;
+        let height_scale = self
+            .scale_factor
+            .min(content.height / MODAL_TITLE_LINE_HEIGHT_LOGICAL);
+        let icon_size = (14. * self.scale_factor).min(content.height).round();
+        let gap = (7. * self.scale_factor).round();
         let icon_rect = Rect::new(content.x, content.y, icon_size, content.height);
         let left = icon_rect.right() + gap;
+        let max_w = (content.right() - trailing_width - left).max(0.);
+        let scale = dialog_title_scale(height_scale, max_w);
+        let line_height = MODAL_TITLE_LINE_HEIGHT_LOGICAL * scale;
         self.modal_icon(icon, icon_rect, icon_size, color);
         self.push_modal_line(ChromeLineSpec {
             text,
             left,
             top: content.y + (content.height - line_height) / 2.,
-            max_w: (content.right() - trailing_width - left).max(0.),
+            max_w,
             bounds: content,
             font_size_logical: MODAL_TITLE_FONT_SIZE_LOGICAL * scale / self.scale_factor,
             line_height_logical: line_height / self.scale_factor,
@@ -194,7 +203,6 @@ impl TextRenderer {
             title,
             kind.icon(),
             layout.title(),
-            layout.unit,
             theme.text_primary,
             trailing_width,
         );
@@ -298,7 +306,6 @@ impl TextRenderer {
                 title,
                 kind.icon(),
                 layout.title(),
-                layout.unit,
                 theme.text_primary,
                 layout.close().width,
             );
@@ -344,7 +351,7 @@ impl TextRenderer {
         self.modal_icon(
             WorkbenchIcon::Close,
             layout.close(),
-            14. * s,
+            14. * self.scale_factor,
             theme.text_muted,
         );
 
@@ -494,7 +501,6 @@ impl TextRenderer {
             "Close workspace?",
             WorkbenchIcon::Close,
             metrics.header(modal),
-            self.scale_factor,
             theme.text_primary,
             0.,
         );
@@ -710,7 +716,6 @@ impl TextRenderer {
             "Close terminal?",
             WorkbenchIcon::Close,
             metrics.header(modal),
-            self.scale_factor,
             theme.text_primary,
             0.,
         );
@@ -832,7 +837,6 @@ impl TextRenderer {
             &title,
             WorkbenchIcon::Warning,
             metrics.header(modal),
-            self.scale_factor,
             theme.text_primary,
             0.,
         );
@@ -1032,10 +1036,22 @@ impl TextRenderer {
 #[cfg(test)]
 mod picker_tests {
     use super::*;
-    use unicode_width::UnicodeWidthStr;
+    use glyphon::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping};
 
     #[test]
     fn picker_shortcuts_fit_the_compact_header_above_the_first_row() {
+        let mut fonts = FontSystem::new();
+        let mut text_width = |text, size, line_height| {
+            let mut buffer = Buffer::new(&mut fonts, Metrics::new(size, line_height));
+            buffer.set_text(
+                text,
+                &Attrs::new().family(Family::SansSerif),
+                Shaping::Advanced,
+                None,
+            );
+            buffer.shape_until_scroll(&mut fonts, false);
+            buffer.layout_runs().next().unwrap().line_w
+        };
         for (width, height, scale) in [(320., 144., 1.), (640., 288., 2.), (300., 96., 2.)] {
             let layout =
                 choice_picker_layout(width, height, scale, AgentPreset::ALL.len(), 3, false);
@@ -1044,24 +1060,47 @@ mod picker_tests {
             for kind in [
                 PickerKind::Preset,
                 PickerKind::Action,
+                PickerKind::Sessions,
+                PickerKind::TerminalActions,
+                PickerKind::SavedRunners,
+                PickerKind::WorkspaceActions,
                 PickerKind::Recipient,
+                PickerKind::ReportRecipient,
             ] {
                 let (title, hint) = kind.labels(unit < scale);
                 let hint = picker_hint(hint, &layout, scale, &Theme::dark());
                 assert!(layout.title().bottom() <= hint.top);
                 assert!(hint.top + hint.line_height_logical * scale <= row.y);
                 let content = modal_header_content(layout.title(), scale);
-                let title_scale = unit.min(content.height / MODAL_TITLE_LINE_HEIGHT_LOGICAL);
-                let header_text_width = content.width - 21. * title_scale;
-                assert!(
-                    title.width() as f32 * MODAL_TITLE_FONT_SIZE_LOGICAL * 0.65 * title_scale
-                        <= header_text_width,
-                    "{title}"
+                let height_scale = scale.min(content.height / MODAL_TITLE_LINE_HEIGHT_LOGICAL);
+                let trailing = match kind {
+                    PickerKind::Recipient | PickerKind::ReportRecipient => 0.,
+                    _ => layout.close().width,
+                };
+                let header_text_width = content.width
+                    - (14. * scale).min(content.height).round()
+                    - (7. * scale).round()
+                    - trailing;
+                let title_scale = dialog_title_scale(height_scale, header_text_width);
+                let width = text_width(
+                    title,
+                    MODAL_TITLE_FONT_SIZE_LOGICAL * title_scale,
+                    MODAL_TITLE_LINE_HEIGHT_LOGICAL * title_scale,
                 );
                 assert!(
-                    hint.text.width() as f32 * hint.font_size_logical * 0.65 * scale <= hint.max_w,
-                    "{}",
-                    hint.text
+                    width <= header_text_width,
+                    "{title}: {width} > {header_text_width}"
+                );
+                let width = text_width(
+                    hint.text,
+                    hint.font_size_logical * scale,
+                    hint.line_height_logical * scale,
+                );
+                assert!(
+                    width <= hint.max_w,
+                    "{}: {width} > {}",
+                    hint.text,
+                    hint.max_w
                 );
             }
             assert!(

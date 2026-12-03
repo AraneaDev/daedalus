@@ -35,7 +35,6 @@ impl TextRenderer {
                 height: MODAL_HEADER_HEIGHT * s,
                 ..modal
             },
-            dpi,
             theme.text_primary,
             0.,
         );
