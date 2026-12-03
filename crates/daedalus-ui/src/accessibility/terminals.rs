@@ -387,16 +387,10 @@ impl TerminalControls {
                 |action| action.label.clone(),
             );
             let mut control = named(Role::Button, label);
-            let status_in_fallback = definition.is_some_and(|definition| {
-                definition.display.elements.is_empty()
-                    || (layout
-                        .and_then(|layout| layout.widget_row(Some(index)))
-                        .is_none()
-                        && definition.display.elements.iter().any(|element| {
-                            matches!(element, daedalus_proto::workbench::WidgetElement::Status)
-                        }))
-            });
-            if status_in_fallback {
+            if layout
+                .and_then(|layout| layout.widget_row(Some(index)))
+                .is_none()
+            {
                 let description = state
                     .widget_results
                     .iter()
@@ -429,7 +423,7 @@ impl TerminalControls {
                     group.set_bounds(bounds(rect));
                     group.push_child(node);
                     nodes.push((node, control));
-                    for (index, cell) in row.cells.iter().enumerate() {
+                    for (index, cell) in row.cells_in_reading_order() {
                         let key = WidgetCellId {
                             workspace: *workspace,
                             revision: stored.revision,

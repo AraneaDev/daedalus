@@ -105,10 +105,11 @@ the draft to check the new definition.
 A preferred width is measured in logical pixels and can shrink with the bottom bar. **Automatic**
 leaves the background clear except for a subtle tint on standalone button widgets. **Flat**
 also leaves standalone buttons clear. **Outline** draws an accent border.
-Status presentation applies to standalone widgets and Status elements. Standalone widgets
-keep the widget name or primary action visible as status changes. Status lights use the theme's
-status colors and keep their text available to assistive technology in light-only mode. In narrow
-widgets, Warning and Error take priority over the longer status message.
+Status presentation applies to all pinned widgets. A composed row shows the widget's status
+automatically when it has no Status element. Standalone widgets keep the widget name or primary
+action visible as status changes. Status lights use the theme's status colors and keep their text
+available to assistive technology in light-only mode. In narrow widgets, Warning and Error take
+priority over the longer status message.
 
 Use **Elements** in the widget editor to build an ordered row. Add the type you need.
 In the focused element view, use **Previous element** and **Next element** to move
@@ -124,7 +125,7 @@ the selection. Choose **Show all elements** to scroll through the full list.
 
 When the row needs more space than the bottom bar has, choose a compact widget shortcut or
 **More widgets** to see its elements and run its actions in **Custom widgets**. The compact
-shortcut keeps the widget icon and any configured Status indicator. Templates store the row
+shortcut keeps the widget icon and status presentation. Templates store the row
 in `display.elements`. The report lists each counter and progress reading, including
 unavailable readings.
 Each button in the row runs its named action. Clicking the rest of the widget opens its details.

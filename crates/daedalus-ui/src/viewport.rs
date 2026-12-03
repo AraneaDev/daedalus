@@ -687,6 +687,83 @@ mod tests {
     }
 
     #[test]
+    fn composed_footer_exposes_implicit_status_without_shifting_action_indices() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut app = app_with_composed_footer(profile.path());
+        let (_, workbench) = app.state.workbench.as_mut().unwrap();
+        let definition = workbench.document.widgets[0].definition.as_mut().unwrap();
+        assert_eq!(definition.display.elements.remove(2), WidgetElement::Status);
+        app.state.widget_results.push(WidgetSnapshot {
+            id: "build".into(),
+            result: WidgetResult {
+                label: "Needs review".into(),
+                level: StatusLevel::Warn,
+                details: Vec::new(),
+                element_values: Default::default(),
+            },
+        });
+
+        let mut controls = TerminalControls::default();
+        for width in [800., 240.] {
+            let layout = layout_at(&app, width, 1.);
+            let tree = workbench_tree_with_layout(
+                &app.state,
+                width,
+                500.,
+                1.,
+                &mut controls,
+                None,
+                Some(&layout),
+            );
+            if width == 800. {
+                let (status_id, status) = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| {
+                        node.role() == Role::Status
+                            && node.label() == Some("Warning · Needs review")
+                    })
+                    .unwrap();
+                let row = layout.widget_row(Some(0)).unwrap();
+                let label = &row.cells[0];
+                assert_eq!(label.text, "Build pipeline");
+                assert!(status.bounds().unwrap().x1 <= f64::from(label.bounds.x));
+                let (_, group) = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| {
+                        node.role() == Role::Group && node.label() == Some("Build pipeline")
+                    })
+                    .unwrap();
+                assert_eq!(group.children()[1], *status_id);
+                let (id, _) = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| node.label() == Some("Open service results"))
+                    .unwrap();
+                let click = ActionRequest {
+                    action: Action::Click,
+                    target_tree: TreeId::ROOT,
+                    target_node: *id,
+                    data: None,
+                };
+                assert_eq!(
+                    controls.action_with_layout(&app.state, &click, || Some(layout.clone())),
+                    Some(HitTarget::WidgetElementAction {
+                        widget: 0,
+                        element: 2,
+                    })
+                );
+            } else {
+                assert!(tree.nodes.iter().any(|(_, node)| {
+                    node.label() == Some("Open Build pipeline widget")
+                        && node.description() == Some("Warning · Needs review")
+                }));
+            }
+        }
+    }
+
+    #[test]
     fn footer_accesskit_exposes_only_visible_pinned_widgets() {
         let profile = tempfile::tempdir().unwrap();
         let mut app = app_with_composed_footer(profile.path());

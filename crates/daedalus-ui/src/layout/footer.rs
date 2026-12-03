@@ -66,6 +66,21 @@ pub struct WidgetFooterRow {
     pub cells: Vec<WidgetFooterCell>,
     pub(crate) text_inset: f32,
     pub(crate) status: WidgetStatusPresentation,
+    leading_status: Option<usize>,
+}
+
+impl WidgetFooterRow {
+    /// Returns cells in visual order with their stable storage indices.
+    pub fn cells_in_reading_order(&self) -> impl Iterator<Item = (usize, &WidgetFooterCell)> {
+        let (configured, implicit) = self
+            .cells
+            .split_at(self.leading_status.unwrap_or(self.cells.len()));
+        implicit
+            .iter()
+            .enumerate()
+            .map(|(index, cell)| (configured.len() + index, cell))
+            .chain(configured.iter().enumerate())
+    }
 }
 
 pub struct WidgetFooterPreview {
@@ -122,16 +137,11 @@ impl WidgetFooterPreview {
         }
         let mut definition = definition.clone();
         let elements = &mut definition.display.elements;
-        let mut initial = 0;
-        if !elements
+        let prepend_name = !elements
             .iter()
-            .any(|element| matches!(element, WidgetElement::Label { text } if text == name))
-        {
+            .any(|element| matches!(element, WidgetElement::Label { text } if text == name));
+        if prepend_name {
             elements.insert(0, WidgetElement::Label { text: name.into() });
-            initial += 1;
-        }
-        if !elements.contains(&WidgetElement::Status) {
-            elements.insert(initial, WidgetElement::Status);
         }
         if let Some(action) = &definition.display.primary_action
             && !elements
@@ -150,11 +160,16 @@ impl WidgetFooterPreview {
             .map_or_else(|| content.width(scale), |width| f32::from(width) * scale)
             .min(available_width);
         let RowContent {
-            cells,
+            mut cells,
             gutter,
             text_inset,
             status,
+            implicit_status,
         } = content;
+        if implicit_status {
+            let status = cells.pop().expect("implicit status cell");
+            cells.insert(usize::from(prepend_name), status);
+        }
         let inset = 2. * gutter;
         let row_height = 24. * scale;
         let usable = (width / scale - inset).max(0.);
@@ -169,6 +184,7 @@ impl WidgetFooterPreview {
                     gutter,
                     text_inset,
                     status,
+                    implicit_status: false,
                 }
                 .into_row(0, Rect::new(0., y, width, row_height), scale),
             );
@@ -229,6 +245,7 @@ struct RowContent {
     gutter: f32,
     text_inset: f32,
     status: WidgetStatusPresentation,
+    implicit_status: bool,
 }
 
 impl RowContent {
@@ -253,7 +270,7 @@ impl RowContent {
             .elements
             .iter()
             .position(|element| matches!(element, WidgetElement::Label { text } if text == name));
-        let cells = display
+        let mut cells: Vec<_> = display
             .elements
             .iter()
             .enumerate()
@@ -274,11 +291,24 @@ impl RowContent {
                 cell
             })
             .collect();
+        let implicit_status = !display.elements.contains(&WidgetElement::Status);
+        if implicit_status {
+            // Keep the configured cells at their original indices for pointer and keyboard actions.
+            cells.push(CellContent::build(
+                definition,
+                result,
+                cells.len(),
+                &WidgetElement::Status,
+                text_inset,
+                status,
+            ));
+        }
         Some(Self {
             cells,
             gutter,
             text_inset,
             status,
+            implicit_status,
         })
     }
 
@@ -305,16 +335,28 @@ impl RowContent {
                         && matches!(cell.kind, WidgetFooterCellKind::Status(_))
                 })
             });
-        let mut left = bounds.x + gutter;
+        let width_of = |index, cell: &CellContent| {
+            cell.min_logical_width * scale + if flexible == Some(index) { extra } else { 0. }
+        };
+        let row_left = bounds.x + gutter;
+        let leading_status = self.implicit_status.then(|| self.cells.len() - 1);
+        let mut configured_left = leading_status.map_or(row_left, |index| {
+            row_left + width_of(index, &self.cells[index]) + gutter
+        });
         let cells = self
             .cells
             .into_iter()
             .enumerate()
             .map(|(index, cell)| {
-                let width = cell.min_logical_width * scale
-                    + if flexible == Some(index) { extra } else { 0. };
+                let width = width_of(index, &cell);
+                let left = if leading_status == Some(index) {
+                    row_left
+                } else {
+                    let left = configured_left;
+                    configured_left += width + gutter;
+                    left
+                };
                 let bounds = Rect::new(left, bounds.y, width, bounds.height);
-                left += width + gutter;
                 WidgetFooterCell {
                     bounds,
                     text: cell.text,
@@ -329,6 +371,7 @@ impl RowContent {
             cells,
             text_inset: self.text_inset,
             status: self.status,
+            leading_status,
         }
     }
 }

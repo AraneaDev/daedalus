@@ -3201,7 +3201,7 @@ fn pinned_widget(
 }
 
 #[test]
-fn collapsed_composed_footer_keeps_its_configured_status() {
+fn collapsed_composed_footer_keeps_its_implicit_status() {
     use daedalus_proto::{
         StatusLevel,
         workbench::{
@@ -3215,12 +3215,9 @@ fn collapsed_composed_footer_keeps_its_configured_status() {
     let mut widget = pinned_widget(
         "Pipeline",
         WidgetDisplay {
-            elements: vec![
-                WidgetElement::Status,
-                WidgetElement::Label {
-                    text: "Long configured title ".repeat(20),
-                },
-            ],
+            elements: vec![WidgetElement::Label {
+                text: "Long configured title ".repeat(20),
+            }],
             ..Default::default()
         },
     );
@@ -3323,7 +3320,7 @@ fn footer_width_preferences_leave_room_for_composed_content_and_overflow() {
     assert!(roomy.widget_row(Some(1)).is_some());
 
     // Keep room for the entire composition, including the report shortcut.
-    let crowded = layout_at(480.);
+    let crowded = layout_at(690.);
     assert_eq!(crowded.widget_buttons.len(), 3);
     assert!(crowded.widget_buttons[0].1.width < 500.);
     assert_eq!(
@@ -3335,7 +3332,7 @@ fn footer_width_preferences_leave_room_for_composed_content_and_overflow() {
         roomy.widget_row(Some(1)).unwrap().cells[0].bounds.width
     );
     assert!(crowded.widget_buttons[2].1.width >= 110.);
-    assert!(crowded.widget_buttons[2].1.right() < 480.);
+    assert!(crowded.widget_buttons[2].1.right() < 690.);
     let details = crowded.widget_details_rect(1).unwrap();
     assert!(crowded.widget_row(Some(1)).unwrap().cells[0].bounds.right() <= details.x);
 

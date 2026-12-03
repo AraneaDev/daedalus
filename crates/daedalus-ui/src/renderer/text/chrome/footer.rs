@@ -141,7 +141,7 @@ impl TextRenderer {
     ) -> Vec<crate::renderer::text::ChromeTextItem> {
         let trailing = row.text_inset * scale;
         let mut items = Vec::new();
-        for cell in &row.cells {
+        for (_, cell) in row.cells_in_reading_order() {
             if matches!(cell.kind, WidgetFooterCellKind::Status(_))
                 && row.status == WidgetStatusPresentation::Light
             {
