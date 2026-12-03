@@ -11931,6 +11931,14 @@ test("Agent Board guides an empty workspace to Participants", async (t) => {
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   const guidance = board.getByText("Register an open Agent terminal in Participants.", { exact: true });
   await guidance.waitFor();
+  const context = board.locator("#board-context");
+  assert(await context.evaluate((node) => {
+    const lead = node.querySelector("#board-lead");
+    const approval = node.querySelector("#board-approval");
+    const row = lead.getBoundingClientRect();
+    const policy = approval.getBoundingClientRect();
+    return row.height <= parseFloat(getComputedStyle(lead).lineHeight) + 1 && row.right <= policy.left;
+  }), "the phone-width context fits the unassigned status beside the approval mode");
   const filter = board.getByLabel("Participant filter", { exact: true });
   assert.equal(await filter.isVisible(), false);
   const setup = board.getByRole("button", { name: "Go to Participants", exact: true });

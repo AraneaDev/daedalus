@@ -1,10 +1,11 @@
 use super::{
-    Action, AgentBoard, Appearance, BOARD_CONTEXT_LINE_HEIGHT, BOARD_EXPLANATION_LINE_HEIGHT,
-    BOARD_ITEM_GAP, BOARD_TEXT_INSET, COMPACT_TAB_STRIP_WIDTH, Cell, EditorKind,
-    PARTICIPANT_ACTION_SPAN, PlanAction, PlanView, Rows, Tab, activity_rows, attention, button,
-    control, details_header, details_rows, editor_rows, eligible_panes, feedback, inbox_rows,
-    label, navigation_row, online, participant_heading, participant_refresh_rows,
-    participants_rows, plans, policy_label, submit_label, task, task_rows, wrapped_label_lines,
+    Action, AgentBoard, Appearance, BOARD_CONTEXT_LINE_HEIGHT, BOARD_CONTEXT_POLICY_LINE_HEIGHT,
+    BOARD_EXPLANATION_LINE_HEIGHT, BOARD_ITEM_GAP, BOARD_TEXT_INSET, COMPACT_CONTEXT_WIDTH,
+    COMPACT_TAB_STRIP_WIDTH, Cell, EditorKind, PARTICIPANT_ACTION_SPAN, PlanAction, PlanView, Rows,
+    Tab, activity_rows, attention, button, control, details_header, details_rows, editor_rows,
+    eligible_panes, feedback, inbox_rows, label, measure_board_label, navigation_row, online,
+    participant_heading, participant_refresh_rows, participants_rows, plans, policy_label,
+    submit_label, task, task_rows, wrapped_label_lines,
 };
 use crate::{layout::Rect, state::AppState};
 use daedalus_proto::agent_bus::Request;
@@ -108,6 +109,47 @@ fn setup_guidance_rows(text: &str, width: f32, scale: f32) -> Rows {
     } else {
         vec![vec![label_row], vec![action]]
     }
+}
+
+fn context_row_geometry(
+    lead: &str,
+    policy: &str,
+    width: f32,
+    scale: f32,
+    compact: bool,
+) -> (f32, f32, f32) {
+    let half = width / 2.;
+    let gap = BOARD_ITEM_GAP * scale;
+    let (policy_width, policy_height) = if compact {
+        let (_, natural_width) =
+            measure_board_label(policy, f32::INFINITY, scale, Appearance::ContextPolicy);
+        let fitted = natural_width.ceil().min(half);
+        let lines = if fitted >= natural_width {
+            1
+        } else {
+            wrapped_label_lines(policy, fitted, scale, Appearance::ContextPolicy)
+        };
+        (fitted, lines as f32 * BOARD_CONTEXT_POLICY_LINE_HEIGHT)
+    } else {
+        (half, 0.)
+    };
+    let lead_width = width - policy_width;
+    let inset = if compact {
+        BOARD_TEXT_INSET
+    } else {
+        2. * BOARD_TEXT_INSET
+    };
+    let text_width = lead_width - inset * scale - gap;
+    let lines = wrapped_label_lines(lead, text_width, scale, Appearance::Context);
+    let padding = if compact { BOARD_ITEM_GAP } else { 8. };
+    let height = ((lines as f32 * BOARD_CONTEXT_LINE_HEIGHT).max(policy_height) + padding) * scale;
+    // The row painter removes one gap from each column. Keep only the interior gap.
+    let policy_span = if compact {
+        policy_width + gap
+    } else {
+        policy_width
+    };
+    (lead_width, policy_span, height)
 }
 
 fn board_body_row_height(line: &[Cell], standard: f32, scale: f32, width: f32) -> f32 {
@@ -232,7 +274,7 @@ fn layout_inspector(
 pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let panel = &state.agent_board;
     let wide = bounds.width >= 860. * scale;
-    let wide_header = bounds.width > 630. * scale;
+    let wide_header = bounds.width > COMPACT_CONTEXT_WIDTH * scale;
     let refresh_span = (if wide_header { 36. } else { 44. } + BOARD_ITEM_GAP) * scale;
     let current = panel.workspace == state.active_workspace_id;
     let workspace_picker = state.workspaces.len() > 1 && panel.workspace_picker_return.is_some();
@@ -693,7 +735,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             setup_guidance_rows(text, guidance_span, scale)
         });
         let actions = status.split_off(2);
-        let narrow_context = bounds.width <= 630. * scale;
+        let narrow_context = bounds.width <= COMPACT_CONTEXT_WIDTH * scale;
         let actions_span: f32 = actions
             .iter()
             .map(|(_, _, action)| match action {
@@ -708,19 +750,20 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                 || capacity.saturating_sub(top) >= 4 + usize::from(stacked_actions));
         if board_editor.is_none() && context_fits {
             let status_span = if stacked_actions { w } else { w - actions_span };
-            let policy_span = if narrow_context {
-                (128. * scale).min(status_span / 2.)
-            } else {
-                status_span / 2.
-            };
-            let lead_span = status_span - policy_span;
-            let text_width = lead_span - (2. * BOARD_TEXT_INSET + BOARD_ITEM_GAP) * scale;
-            let lines = wrapped_label_lines(&status[0].0, text_width, scale, Appearance::Context);
-            let required = (lines as f32 * BOARD_CONTEXT_LINE_HEIGHT + 8.) * scale;
+            let mut policy = status.pop().unwrap();
+            if narrow_context {
+                policy.1 = Appearance::ContextPolicy;
+            }
+            let (lead_span, policy_span, required) =
+                context_row_geometry(&status[0].0, &policy.0, status_span, scale, narrow_context);
             let downstream = 3 + usize::from(stacked_actions);
             let limit = capacity.saturating_sub(top + downstream).max(1) as f32 * row_height;
-            let height = required.clamp(row_height, limit);
-            let policy = status.pop().unwrap();
+            let min = if narrow_context && stacked_actions {
+                ((crate::layout::BUTTON_HEIGHT - BOARD_ITEM_GAP) * scale).min(row_height)
+            } else {
+                row_height
+            };
+            let height = required.clamp(min, limit);
             status[0].1 = Appearance::Context;
             push(status, row_y(top), height, x, lead_span, None);
             push(

@@ -1,7 +1,8 @@
 use super::{AppState, ChromeLineSpec, TextRenderer, Theme, WorkspaceLayout};
 use crate::agent_board::{
     Action, Appearance, BOARD_CONTEXT_FONT_SIZE, BOARD_CONTEXT_LINE_HEIGHT,
-    BOARD_EXPLANATION_FONT_SIZE, BOARD_EXPLANATION_LINE_HEIGHT, BOARD_TEXT_INSET,
+    BOARD_CONTEXT_POLICY_FONT_SIZE, BOARD_CONTEXT_POLICY_LINE_HEIGHT, BOARD_EXPLANATION_FONT_SIZE,
+    BOARD_EXPLANATION_LINE_HEIGHT, BOARD_TEXT_INSET, COMPACT_CONTEXT_WIDTH,
     COMPACT_NAVIGATION_WIDTH, COMPACT_TAB_STRIP_WIDTH, Editor, EditorKind, Field,
     INBOX_META_LINE_HEIGHT, INBOX_META_SIZE, Item, PlanAction, PlanView, Tab,
 };
@@ -108,11 +109,15 @@ impl TextRenderer {
         let rect = approval.as_ref().map_or(item.rect, |style| style.rect);
         let is_navigation = matches!(item.action, Some(Action::Tab(_)));
         let compact_navigation = is_navigation && board_width <= COMPACT_TAB_STRIP_WIDTH * s;
+        let compact_context =
+            item.appearance == Appearance::Context && board_width <= COMPACT_CONTEXT_WIDTH * s;
+        let context_policy = item.appearance == Appearance::ContextPolicy;
         let (font, fg, bold) = match item.appearance {
             Appearance::Title => (18., theme.text_primary, false),
             Appearance::EditorTitle => (16., theme.text_primary, false),
             Appearance::Section | Appearance::AttentionTitle => (14., theme.text_primary, false),
             Appearance::Context => (BOARD_CONTEXT_FONT_SIZE, theme.text_primary, false),
+            Appearance::ContextPolicy => (BOARD_CONTEXT_POLICY_FONT_SIZE, theme.text_muted, false),
             Appearance::AttentionReason
             | Appearance::Explanation
             | Appearance::SectionStatus { failed: false } => {
@@ -158,6 +163,7 @@ impl TextRenderer {
             Appearance::MessageBody => 18.,
             Appearance::InboxMeta | Appearance::BriefLine => INBOX_META_LINE_HEIGHT,
             Appearance::Context | Appearance::AttentionTitle => BOARD_CONTEXT_LINE_HEIGHT,
+            Appearance::ContextPolicy => BOARD_CONTEXT_POLICY_LINE_HEIGHT,
             Appearance::AttentionReason
             | Appearance::Explanation
             | Appearance::SectionStatus { .. }
@@ -169,7 +175,9 @@ impl TextRenderer {
                 item.action,
                 Some(Action::Edit(EditorKind::Dispatch) | Action::Plan(PlanAction::NewGoal))
             );
-        let padding = if compact_navigation {
+        let padding = if context_policy {
+            0.
+        } else if compact_navigation {
             1.
         } else if is_navigation
             || compact_header_action
@@ -186,11 +194,12 @@ impl TextRenderer {
         } else {
             BOARD_TEXT_INSET
         } * s;
+        let trailing_padding = if compact_context { 0. } else { padding };
         let spec = ChromeLineSpec {
             text: &item.label,
             left: rect.x + padding,
             top: rect.y + ((rect.height - line * s) / 2.).max(0.),
-            max_w: (rect.width - padding * 2.).max(1.),
+            max_w: (rect.width - padding - trailing_padding).max(1.),
             bounds: rect,
             font_size_logical: font,
             line_height_logical: line,
@@ -340,6 +349,21 @@ impl TextRenderer {
                     true,
                 );
                 self.chrome_items.extend(text);
+            }
+            None if compact_context || context_policy => {
+                if let Some(mut item) = self.build_chrome_text(spec, false, true) {
+                    let (rows, width) = item
+                        .buffer
+                        .layout_runs()
+                        .fold((0, 0_f32), |(rows, width), run| {
+                            (rows + 1, width.max(run.line_w))
+                        });
+                    item.top = rect.y + ((rect.height - rows as f32 * line * s) / 2.).max(0.);
+                    if context_policy {
+                        item.left = (rect.right() - width).max(rect.x);
+                    }
+                    self.chrome_items.push(item);
+                }
             }
             None if matches!(
                 item.appearance,
@@ -1117,7 +1141,7 @@ mod tests {
         assert!(
             lines
                 .iter()
-                .all(|line| line.line_w <= context.rect.width - 18.)
+                .all(|line| line.line_w <= context.rect.width - BOARD_TEXT_INSET)
         );
     }
 
@@ -1153,6 +1177,83 @@ mod tests {
                 || explanation.label[end..].starts_with(char::is_whitespace)
         );
         assert_eq!(lines[1].glyphs.last().unwrap().end, explanation.label.len());
+    }
+
+    #[test]
+    fn compact_board_status_reserves_only_the_width_the_policy_needs() {
+        use daedalus_proto::agent_bus::ApprovalMode;
+
+        let (device, queue) = wgpu::Device::noop(&Default::default());
+        let theme = Theme::dark();
+        let mut state = AppState::new();
+        state.agent_board.supported = true;
+        let mut renderer = TextRenderer::new(
+            &device,
+            &queue,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            320,
+            640,
+            1.,
+            14.,
+            None,
+        );
+        for (scale, mode, policy, orchestrator) in [
+            (1., ApprovalMode::RequireApproval, "Require approval", None),
+            (1.25, ApprovalMode::AutoStart, "Direct dispatch", None),
+            (
+                1.,
+                ApprovalMode::RequireApproval,
+                "Require approval",
+                Some("an orchestrator with a long display name"),
+            ),
+        ] {
+            state.agent_board.snapshot = Some(daedalus_proto::agent_bus::Board {
+                mode,
+                orchestrator: orchestrator.map(str::to_owned),
+                ..Default::default()
+            });
+            let (width, height) = (320. * scale, 640. * scale);
+            renderer.resize(&queue, width as u32, height as u32, scale);
+            renderer.chrome_items.clear();
+            let layout =
+                crate::agent_board::layout(&state, Rect::new(0., 0., width, height), scale);
+            let lead = layout
+                .items
+                .iter()
+                .find(|item| item.appearance == Appearance::Context)
+                .unwrap();
+            let policy = layout
+                .items
+                .iter()
+                .find(|item| item.label == policy)
+                .unwrap();
+            renderer.board_label(lead, &state, &theme, width);
+            renderer.board_label(policy, &state, &theme, width);
+            let runs: Vec<_> = renderer.chrome_items[0].buffer.layout_runs().collect();
+            if orchestrator.is_some() {
+                assert!(runs.len() > 1, "a long orchestrator label can wrap");
+            } else {
+                assert_eq!(
+                    runs.len(),
+                    1,
+                    "the empty orchestrator status fits on one line"
+                );
+                assert!(lead.rect.height <= crate::layout::BUTTON_HEIGHT * scale);
+            }
+            assert_eq!(
+                runs.last().unwrap().glyphs.last().unwrap().end,
+                lead.label.len()
+            );
+            assert!(lead.rect.right() <= policy.rect.x);
+            assert_eq!(lead.rect.y, policy.rect.y);
+            assert!((policy.rect.right() - (width - 8. * scale)).abs() < 0.01);
+            let policy = &renderer.chrome_items[1];
+            let run = policy.buffer.layout_runs().next().unwrap();
+            assert_eq!(
+                run.glyphs.last().unwrap().end,
+                policy.buffer.lines[0].text().len()
+            );
+        }
     }
 
     #[test]

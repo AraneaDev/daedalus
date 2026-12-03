@@ -429,6 +429,7 @@ pub enum Appearance {
     EditorFeedback,
     Section,
     Context,
+    ContextPolicy,
     Explanation,
     SectionStatus { failed: bool },
     BoardFeedback { failed: bool },
@@ -987,6 +988,8 @@ fn event_rows(
 pub(crate) const BOARD_TEXT_INSET: f32 = 9.;
 pub(crate) const BOARD_CONTEXT_FONT_SIZE: f32 = 14.;
 pub(crate) const BOARD_CONTEXT_LINE_HEIGHT: f32 = 19.6;
+pub(crate) const BOARD_CONTEXT_POLICY_FONT_SIZE: f32 = 13.;
+pub(crate) const BOARD_CONTEXT_POLICY_LINE_HEIGHT: f32 = 18.2;
 pub(crate) const BOARD_EXPLANATION_FONT_SIZE: f32 = 12.;
 pub(crate) const BOARD_EXPLANATION_LINE_HEIGHT: f32 = 16.;
 pub(crate) const INBOX_META_SIZE: f32 = 12.;
@@ -998,6 +1001,7 @@ struct BoardLabelLayout {
     geometry: Option<(f32, f32)>,
     labels: HashMap<String, InboxLabel>,
     context: Option<WrappedLabel>,
+    context_policy: Option<WrappedLabel>,
     section_status: Option<WrappedLabel>,
     explanations: HashMap<String, Option<WrappedLabel>>,
 }
@@ -1008,6 +1012,7 @@ struct WrappedLabel {
     scale: f32,
     font: f32,
     lines: usize,
+    line_width: f32,
 }
 
 struct InboxLabel {
@@ -1021,24 +1026,35 @@ thread_local! {
         geometry: None,
         labels: HashMap::new(),
         context: None,
+        context_policy: None,
         section_status: None,
         explanations: HashMap::new(),
     });
 }
 
 fn wrapped_label_lines(text: &str, width: f32, scale: f32, appearance: Appearance) -> usize {
+    measure_board_label(text, width, scale, appearance).0
+}
+
+fn measure_board_label(text: &str, width: f32, scale: f32, appearance: Appearance) -> (usize, f32) {
     use glyphon::cosmic_text::Wrap;
 
     BOARD_LABEL_LAYOUT.with_borrow_mut(|layout| {
         let BoardLabelLayout {
             fonts,
             context,
+            context_policy,
             section_status,
             explanations,
             ..
         } = layout;
         let (cached, font, line_height) = match appearance {
             Appearance::Context => (context, BOARD_CONTEXT_FONT_SIZE, BOARD_CONTEXT_LINE_HEIGHT),
+            Appearance::ContextPolicy => (
+                context_policy,
+                BOARD_CONTEXT_POLICY_FONT_SIZE,
+                BOARD_CONTEXT_POLICY_LINE_HEIGHT,
+            ),
             Appearance::AttentionTitle => (
                 explanations.entry(text.into()).or_default(),
                 BOARD_CONTEXT_FONT_SIZE,
@@ -1061,11 +1077,11 @@ fn wrapped_label_lines(text: &str, width: f32, scale: f32, appearance: Appearanc
             && label.scale == scale
             && label.font == font
         {
-            return label.lines;
+            return (label.lines, label.line_width);
         }
         let mut buffer = Buffer::new(fonts, Metrics::new(font * scale, line_height * scale));
         buffer.set_wrap(Wrap::WordOrGlyph);
-        buffer.set_size(Some(width.max(1.)), None);
+        buffer.set_size(width.is_finite().then_some(width.max(1.)), None);
         buffer.set_text(
             text,
             &Attrs::new().family(Family::SansSerif),
@@ -1073,15 +1089,21 @@ fn wrapped_label_lines(text: &str, width: f32, scale: f32, appearance: Appearanc
             None,
         );
         buffer.shape_until_scroll(fonts, false);
-        let lines = buffer.layout_runs().count().max(1);
+        let (lines, line_width) = buffer
+            .layout_runs()
+            .fold((0, 0_f32), |(lines, width), run| {
+                (lines + 1, width.max(run.line_w))
+            });
+        let lines = lines.max(1);
         *cached = Some(WrappedLabel {
             text: text.into(),
             width,
             scale,
             font,
             lines,
+            line_width,
         });
-        lines
+        (lines, line_width)
     })
 }
 
@@ -1709,6 +1731,7 @@ fn editor_rows(
 }
 
 pub(crate) const COMPACT_NAVIGATION_WIDTH: f32 = 400.;
+pub(crate) const COMPACT_CONTEXT_WIDTH: f32 = 630.;
 // Keep the tab strip’s compact layout in step with the browser’s 460 px breakpoint.
 pub(crate) const COMPACT_TAB_STRIP_WIDTH: f32 = 460.;
 
