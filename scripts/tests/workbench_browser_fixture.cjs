@@ -6152,6 +6152,64 @@ test("widget Advanced applies or discards complete JSON without losing the exist
   assert.equal(widget.definition.display.elements[0].max, 75);
 });
 
+test("widget Advanced validation reveals the invalid field and keeps its text", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme: "dark" }),
+    { ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "New widget", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "New widget" });
+  await editor.getByLabel("Widget name").fill("Health");
+  await editor.getByRole("button", { name: "Advanced", exact: true }).press("Enter");
+  const actions = editor.getByLabel("Actions (JSON)", { exact: true });
+  const openJson = editor.getByRole("button", { name: "Edit full definition", exact: true });
+  const preview = editor.getByRole("button", { name: "Preview widget", exact: true });
+  const save = editor.getByRole("button", { name: "Save widget", exact: true });
+  const status = editor.getByRole("status");
+  const error = "Actions must be a JSON array of objects.";
+  await actions.fill("[null]");
+  await openJson.press("Enter");
+  await status.getByText(error, { exact: true }).waitFor();
+  assert.equal(await actions.inputValue(), "[null]");
+  assert.equal(await actions.getAttribute("aria-invalid"), "true");
+  assert(await actions.evaluate((node) => node === document.activeElement));
+
+  await actions.fill("[{");
+  assert.equal(await actions.getAttribute("aria-invalid"), null);
+  await editor.getByRole("button", { name: "Appearance", exact: true }).press("Enter");
+  assert(await editor.getByRole("heading", { name: "Appearance", exact: true }).isVisible());
+  await preview.press("Enter");
+  await status.getByText(error, { exact: true }).waitFor();
+  assert(await editor.getByRole("heading", { name: "Advanced", exact: true }).isVisible());
+  assert(await actions.evaluate((node) => node === document.activeElement));
+  assert.equal(await actions.inputValue(), "[{");
+  assert(await actions.evaluate((node) => {
+    const field = node.closest(".widget-json-field").getBoundingClientRect();
+    const content = node.closest("#widget-editor-content").getBoundingClientRect();
+    return field.top >= content.top - 1 && field.bottom <= content.bottom + 1;
+  }));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: join(capture, "browser-advanced-invalid.png") });
+  }
+  await page.setViewportSize({ width: 320, height: 360 });
+  await save.press("Enter");
+  await status.getByText(error, { exact: true }).waitFor();
+  assert(await actions.evaluate((node) => {
+    const rect = node.getBoundingClientRect();
+    return node === document.activeElement && rect.bottom > 0 && rect.top < innerHeight;
+  }));
+  assert(!calls.some(({ request }) => ["widget.preview", "widget.create"].includes(request.action)));
+  await actions.fill("[]");
+  assert.equal(await actions.getAttribute("aria-invalid"), null);
+  await save.press("Enter");
+  await settings.getByText("Widget saved.", { exact: true }).waitFor();
+  assert.deepEqual(calls.find(({ request }) => request.action === "widget.create").request.widget.definition.actions, []);
+});
+
 test("widget Definition retains advanced source metadata and compound definitions", async (t) => {
   const command = {
     id: "cargo", kind: "command", command: { argv: ["cargo", "check", "one two", ""], env: ["RUST_LOG"], timeout_seconds: 30 },
@@ -13136,7 +13194,7 @@ test("workbench preserves exact signed and unsigned settings integers in unrelat
   assert.match(rawRules, new RegExp('"value":\\s*' + signedMin));
   await rules.fill(`[{${exactMax}: "unquoted key"}]`);
   await editor.getByRole("button", { name: "Save widget" }).click();
-  await editor.getByText("Rules must be a JSON array.").waitFor();
+  await editor.getByText("Rules must be a JSON array of objects.").waitFor();
   assert.equal(sentWidget, undefined);
   await rules.fill(rawRules);
   await editor.getByRole("button", { name: "Save widget" }).click();

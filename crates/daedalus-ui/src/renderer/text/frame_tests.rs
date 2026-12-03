@@ -457,6 +457,30 @@ fn compact_widget_elements_keeps_the_selected_element_and_its_actions_in_view() 
 }
 
 #[test]
+fn compact_widget_json_error_shows_the_complete_message() {
+    let mut frame = Frame::widget_editor();
+    frame.state.settings.activate(Control::CustomAdvanced);
+    let actions = Control::CustomAdvancedField(crate::settings::AdvancedField::Actions);
+    frame.state.settings.set_value(actions, "[{");
+    frame.state.settings.activate(Control::CustomPreview);
+    let error = frame.state.settings.error.clone().expect("invalid JSON");
+    frame.labels(320., 640.);
+    assert_eq!(frame.state.settings.focus, actions);
+    let message = frame
+        .renderer
+        .modal_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text() == error)
+        .unwrap();
+    let lines: Vec<_> = message.buffer.layout_runs().collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(
+        lines.last().unwrap().glyphs.last().unwrap().end,
+        error.len()
+    );
+}
+
+#[test]
 fn settings_navigation_draws_shared_icons_before_its_labels() {
     use crate::renderer::workbench_icons::WorkbenchIcon;
     use daedalus_proto::workbench::{WorkbenchState, WorkspaceDocument};

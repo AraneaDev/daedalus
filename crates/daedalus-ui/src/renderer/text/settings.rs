@@ -1042,33 +1042,58 @@ impl TextRenderer {
             dialog.hint()
         };
         if !hint.is_empty() {
-            line(
-                self,
-                hint,
-                layout.hint,
-                CHROME_SUB_FONT_SIZE_LOGICAL,
-                if dialog.error.is_some()
-                    || dialog.widget_recovery_hint().is_some()
-                    || dialog
-                        .status_feedback()
-                        .or_else(|| dialog.preset_launch_feedback())
-                        .or(refresh_feedback)
-                        .is_some_and(|(_, failed)| failed)
-                {
-                    theme.status_err
-                } else if let Some(result) = inline_result
-                    .filter(|_| !state.widget_action_in_view() && refresh_feedback.is_none())
-                {
-                    match result.level {
-                        daedalus_proto::StatusLevel::Info => theme.text_muted,
-                        level => crate::renderer::external_status_color(level, theme),
-                    }
-                } else {
-                    theme.text_muted
-                },
-                false,
-                false,
-            );
+            let color = if dialog.error.is_some()
+                || dialog.widget_recovery_hint().is_some()
+                || dialog
+                    .status_feedback()
+                    .or_else(|| dialog.preset_launch_feedback())
+                    .or(refresh_feedback)
+                    .is_some_and(|(_, failed)| failed)
+            {
+                theme.status_err
+            } else if let Some(result) = inline_result
+                .filter(|_| !state.widget_action_in_view() && refresh_feedback.is_none())
+            {
+                match result.level {
+                    daedalus_proto::StatusLevel::Info => theme.text_muted,
+                    level => crate::renderer::external_status_color(level, theme),
+                }
+            } else {
+                theme.text_muted
+            };
+            if dialog.error.is_some()
+                && dialog
+                    .invalid_field
+                    .is_some_and(Control::is_widget_json_field)
+            {
+                let rect = layout.hint;
+                let inset = 11. * scale;
+                self.push_modal_wrapped_text(
+                    ChromeLineSpec {
+                        text: hint,
+                        left: rect.x + inset,
+                        top: rect.y,
+                        max_w: (rect.width - 2. * inset).max(1.),
+                        bounds: rect,
+                        font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL * scale / dpi,
+                        line_height_logical: 14. * scale / dpi,
+                        color,
+                        bold: false,
+                    },
+                    glyphon::Family::SansSerif,
+                    0,
+                );
+            } else {
+                line(
+                    self,
+                    hint,
+                    layout.hint,
+                    CHROME_SUB_FONT_SIZE_LOGICAL,
+                    color,
+                    false,
+                    false,
+                );
+            }
         }
         for reading in &layout.report_readings {
             let control = reading.control;
