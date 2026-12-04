@@ -11,7 +11,7 @@ use crate::layout::overlays::{
     worktree_button_rects, worktree_content_scale, worktree_header, worktree_input_rect,
 };
 use crate::settings::{Control, OutputRow};
-use crate::state::{ActiveOverlay, AgentPreset, AppState, ConnectionState, WorktreeControl};
+use crate::state::{ActiveOverlay, AppState, ConnectionState, WorktreeControl};
 
 fn push_modal_frame(
     quads: &mut Vec<QuadInstance>,
@@ -544,7 +544,7 @@ impl OverlayQuads<'_> {
                     screen_w,
                     screen_h,
                     s,
-                    AgentPreset::ALL.len(),
+                    state.picker.choice_count(),
                     selected,
                     false,
                 ),

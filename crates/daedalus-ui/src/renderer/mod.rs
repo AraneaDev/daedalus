@@ -1169,12 +1169,19 @@ pub(crate) mod tests {
         let theme = Theme::dark();
         let (width, height) = (1000., 700.);
         state.picker.toggle();
+        state.picker.offer_focused_replacement(
+            state.focused_pane_id().unwrap(),
+            state.terminal_navigation(),
+            "Reviewer".into(),
+        );
+        let selected = state.picker.choice_count() - 1;
+        state.picker.selected_index = selected;
         let picker = crate::layout::overlays::choice_picker_layout(
             width,
             height,
             1.,
-            crate::state::AgentPreset::ALL.len(),
-            0,
+            state.picker.choice_count(),
+            selected,
             false,
         );
         let (quads, overlay_start) =
@@ -1188,6 +1195,11 @@ pub(crate) mod tests {
                     1.,
                 ]
                 && quad.color == theme.border_unfocused.to_array()
+        }));
+        let row = picker.choice_rect(selected).unwrap();
+        assert!(quads[overlay_start as usize..].iter().any(|quad| {
+            quad.rect == [row.x, row.y, row.width, row.height]
+                && quad.color == super::selection_background(&theme).to_array()
         }));
     }
 
