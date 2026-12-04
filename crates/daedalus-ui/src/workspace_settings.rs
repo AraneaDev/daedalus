@@ -101,6 +101,7 @@ impl DaedalusApp {
             return;
         };
         let id = ws.id;
+        let sharing_destination = format!("{} · {}", ws.name, ws.root_dir.display());
         let defaults = initial_assignments(ws, self.config.default_agent);
         if let Some(migration) = self
             .project_setups
@@ -119,6 +120,9 @@ impl DaedalusApp {
                     .settings
                     .begin_with_setup_baseline(entries, baseline);
                 self.state.settings.widget_workspace = Some(id);
+                self.state
+                    .settings
+                    .set_sharing_workspace_label(sharing_destination);
                 self.state.settings.diagnostics.theme = self.ui_config.theme;
                 self.initialize_preferences_dialog();
                 self.state.settings.cargo_shortcuts_available =
@@ -162,8 +166,7 @@ impl DaedalusApp {
         self.open_workspace_settings();
         let settings = &mut self.state.settings;
         if settings.open && settings.widget_workspace == Some(workspace) {
-            settings.activate(Control::CustomWidgetsPage);
-            settings.activate(Control::CustomSharing);
+            settings.activate(Control::SharingPage);
             settings.set_focus(Control::CustomPath);
             self.request_redraw();
         }
@@ -220,6 +223,34 @@ impl DaedalusApp {
             }
             SettingsAction::CopyDiagnostics => {
                 self.copy_diagnostics();
+                return;
+            }
+            action @ (SettingsAction::PickSharingImport(workspace)
+            | SettingsAction::PickSharingExport(workspace)) => {
+                if !self.state.settings.sharing_active()
+                    || self.state.settings.widget_workspace != Some(workspace)
+                    || self.state.active_workspace_id != Some(workspace)
+                {
+                    return;
+                }
+                if matches!(action, SettingsAction::PickSharingExport(_)) {
+                    if let Some(path) = self
+                        .toml_dialog("Export workspace TOML")
+                        .set_file_name("daedalus-workspace.toml")
+                        .save_file()
+                    {
+                        self.request_workbench_as(
+                            workspace,
+                            WorkbenchOperation::Export(path),
+                            ClientMessage::ExportWorkspace {
+                                workspace_id: workspace,
+                            },
+                        );
+                    }
+                } else if let Some(path) = self.toml_dialog("Import workspace TOML").pick_file() {
+                    self.state.settings.set_sharing_import_file(path);
+                }
+                self.request_redraw();
                 return;
             }
             SettingsAction::ChooseRunnerRecipient(workspace, runner) => {
@@ -557,6 +588,14 @@ impl DaedalusApp {
                         self.request_status_update(*id, token, Some(*request));
                     }
                 } else if let Some(id) = self.state.settings.widget_workspace {
+                    if matches!(
+                        operation,
+                        WorkbenchOperation::Import | WorkbenchOperation::ImportCreation { .. }
+                    ) && (!self.state.settings.sharing_active()
+                        || self.state.active_workspace_id != Some(id))
+                    {
+                        return;
+                    }
                     let request = if matches!(operation, WorkbenchOperation::WidgetAction { .. }) {
                         self.state
                             .settings

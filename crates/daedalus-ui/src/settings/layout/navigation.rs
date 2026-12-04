@@ -55,7 +55,7 @@ impl<'a> SettingsNavigation<'a> {
                     BUTTON_HEIGHT
                 };
                 y += RAIL_GAP;
-            } else if !heading && control != Control::StatusPage {
+            } else if !heading && !matches!(control, Control::StatusPage | Control::SharingPage) {
                 controls.push((control, column, y));
                 column += 1;
                 if column == self.columns {

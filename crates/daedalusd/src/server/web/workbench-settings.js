@@ -165,9 +165,8 @@ function showSettingsSection(section) {
   byId("status-editor-back").hidden = section !== "status-editor";
   byId("status-editor-feedback").hidden = section !== "status-editor";
   byId("sharing-footer").hidden = section !== "sharing";
-  const railSection = section === "sharing" ? "widgets" : section;
   for (const control of settingsDestinations) {
-    if (control.dataset.settingsSection === railSection) control.setAttribute("aria-current", "true");
+    if (control.dataset.settingsSection === section) control.setAttribute("aria-current", "true");
     else control.removeAttribute("aria-current");
   }
   byId("load-settings-current").hidden = !browserSettings.conflict ||
@@ -194,6 +193,10 @@ const settingsDestinations = byId("settings-sections").querySelectorAll("[data-s
 for (const control of settingsDestinations) {
   if (control.id === "settings-workspace-status") continue;
   control.addEventListener("click", (event) => {
+    if (control.dataset.settingsSection === "sharing") {
+      navigation.showSharing();
+      return;
+    }
     showSettingsSection(control.dataset.settingsSection);
     if (event.detail === 0 && document.activeElement === control) revealSettingsFocus(control);
   });

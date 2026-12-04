@@ -8013,6 +8013,63 @@ test("settings preserve a stale draft and widget preview and create use the revi
   assert.match(mutation.request_id, uuid);
 });
 
+test("sharing_review_scope keeps file, workspace and export distinct", async (t) => {
+  const { page, calls } = await start(t);
+  await page.locator("#open-settings").click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  const workspace = settings.getByRole("group", { name: "This workspace", exact: true });
+  const sharing = workspace.getByRole("button", { name: "Sharing", exact: true });
+  assert(await sharing.isVisible());
+  await sharing.click();
+  const panel = settings.getByRole("region", { name: "Workspace sharing", exact: true });
+  await panel.waitFor();
+  assert.equal(await sharing.getAttribute("aria-current"), "true");
+  const source = 'version = 1\nname = "Imported project"\n';
+  const importer = panel.getByRole("region", { name: "Import", exact: true });
+  await importer.locator("#sharing-file").setInputFiles({
+    name: "reviewed.toml", mimeType: "application/toml", buffer: Buffer.from(source),
+  });
+  await importer.getByRole("button", { name: "Preview import" }).click();
+  const review = panel.getByRole("region", { name: "Import review", exact: true });
+  const scope = review.getByRole("group", { name: "Reviewed import scope", exact: true });
+  assert.match(await scope.textContent(), /reviewed\.toml/);
+  assert.match(await scope.textContent(), /Fixture project.*\/fixture\/project/s);
+  await review.getByRole("radio", { name: "Use incoming" }).check();
+  await review.getByRole("button", { name: "Review resolutions" }).click();
+  assert.match(await scope.textContent(), /reviewed\.toml/);
+  const download = page.waitForEvent("download");
+  await panel.getByRole("region", { name: "Export", exact: true })
+    .getByRole("button", { name: "Export workspace TOML" }).click();
+  assert.equal((await download).suggestedFilename(), "daedalus-workspace.toml");
+  assert(await scope.isVisible());
+  assert.equal(calls.filter(({ request }) => request.action === "sharing.apply_import").length, 0);
+  assert.deepEqual(calls.find(({ request }) => request.action === "sharing.preview_import").request.source, { Text: source });
+  assert.equal(calls.find(({ request }) => request.action === "sharing.export").request.workspace_id, fixture.workspace);
+});
+
+test("sharing_review_scope invalidates the reviewed repository destination after editing it", async (t) => {
+  const { page, calls } = await start(t);
+  await page.getByRole("button", { name: "Sharing", exact: true }).click();
+  const panel = page.getByRole("region", { name: "Workspace sharing", exact: true });
+  await panel.getByLabel("Apply to").selectOption("new");
+  const destination = panel.getByLabel("Directory on daemon host");
+  await destination.fill("/fixture/reviewed-checkout");
+  await panel.getByRole("radio", { name: "Repository configuration", exact: true }).check();
+  await panel.getByRole("button", { name: "Preview import" }).click();
+  const review = panel.getByRole("region", { name: "Import review", exact: true });
+  await review.waitFor();
+  const scope = review.getByRole("group", { name: "Reviewed import scope", exact: true });
+  assert(await scope.isVisible());
+  assert.match(await scope.textContent(), /Repository configuration/);
+  assert.match(await scope.textContent(), /\/fixture\/reviewed-checkout/);
+  await destination.fill("/fixture/replacement-checkout");
+  await review.waitFor({ state: "hidden" });
+  assert.equal(await panel.getByRole("button", { name: "Create reviewed workspace" }).count(), 0);
+  assert.deepEqual(calls.find(({ request }) => request.action === "sharing.preview_creation").request,
+    { action: "sharing.preview_creation", root_dir: "/fixture/reviewed-checkout", source: "Repo", linked: false });
+  assert.equal(calls.filter(({ request }) => request.action === "sharing.apply_creation").length, 0);
+});
+
 test("sharing previews a browser file and requires a reviewed conflict resolution before apply", async (t) => {
   const { page, calls } = await start(t, userWorkspace, (_, state) => {
     state.settings.document.assignments = [{ id: "agent", name: "Coding agent", role: "agent", argv: ["codex", "one two"] }];
@@ -8031,7 +8088,7 @@ test("sharing previews a browser file and requires a reviewed conflict resolutio
   assert.equal((await sharing.boundingBox()).width, 940);
   const panel = sharing.getByRole("region", { name: "Workspace sharing" });
   const rail = sharing.getByRole("navigation", { name: "Settings sections" });
-  assert.equal(await rail.getByRole("button", { name: "Custom widgets" }).getAttribute("aria-current"), "true");
+  assert.equal(await rail.getByRole("button", { name: "Sharing", exact: true }).getAttribute("aria-current"), "true");
   assert((await panel.boundingBox()).x > (await rail.boundingBox()).x);
   await sharing.getByRole("button", { name: "Back", exact: true }).click();
   const internalEntry = sharing.getByRole("button", { name: "Import / export", exact: true });
@@ -8044,8 +8101,8 @@ test("sharing previews a browser file and requires a reviewed conflict resolutio
   const previewButton = await sharing.getByRole("button", { name: "Preview import" }).boundingBox();
   const exportButton = await sharing.getByRole("button", { name: "Export workspace TOML" }).boundingBox();
   assert.equal(previewButton.height, 29);
-  assert.equal(previewButton.y, exportButton.y);
-  assert.equal(previewButton.width, exportButton.width);
+  assert.equal(exportButton.height, 29);
+  assert(previewButton.x < exportButton.x);
   assert.deepEqual(calls.find(({ request }) => request.action === "sharing.repo_status").request,
     { action: "sharing.repo_status", workspace_id: fixture.workspace });
   const contents = 'version = 1\nname = "Imported project"\n';

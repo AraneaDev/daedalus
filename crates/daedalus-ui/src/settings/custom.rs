@@ -419,6 +419,7 @@ impl SettingsDialog {
 
     pub(super) fn custom_field(&mut self) -> Option<&mut String> {
         if self.focus == CustomPath {
+            self.sharing_import_file = None;
             self.custom.clear_import_review();
             return Some(&mut self.custom.path);
         }
@@ -723,6 +724,7 @@ impl SettingsDialog {
             }
             SelectWidget(index) => editor.select(index),
             CustomSharing => {
+                editor.close_details();
                 editor.sharing = true;
                 editor.clear_import_review();
             }

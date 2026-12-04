@@ -64,6 +64,8 @@ pub enum SettingsAction {
     OpenAgents,
     RefreshDiagnostics,
     CopyDiagnostics,
+    PickSharingImport(WorkspaceId),
+    PickSharingExport(WorkspaceId),
     ChooseRunnerRecipient(WorkspaceId, PaneId),
     ForwardRunnerFailure(WorkspaceId, PaneId),
     RerunRunnerFailure(WorkspaceId, PaneId),
@@ -111,6 +113,7 @@ pub enum Control {
     AssignmentsPage,
     WidgetsPage,
     CustomWidgetsPage,
+    SharingPage,
     TemplatesPage,
     SelectTemplate(usize),
     UseTemplate,
@@ -236,6 +239,8 @@ pub enum Control {
     CustomPath,
     CustomRoot,
     CustomImport,
+    SharingChooseImport,
+    SharingChooseExport,
     CustomExport,
     CustomImportTemplate,
     CustomExportTemplate,
@@ -300,6 +305,7 @@ impl Control {
                 | AssignmentsPage
                 | WidgetsPage
                 | CustomWidgetsPage
+                | SharingPage
                 | TemplatesPage
                 | AgentDispatch
                 | DiagnosticsPage
@@ -437,6 +443,8 @@ struct WidgetExitConfirmation {
 pub struct SettingsDialog {
     pub open: bool,
     standalone_output: Option<&'static str>,
+    sharing_workspace_label: String,
+    sharing_import_file: Option<std::path::PathBuf>,
     output_runner: Option<PaneId>,
     runner_heading: Option<String>,
     pub(crate) runner_assignment: Option<Assignment>,
@@ -617,7 +625,7 @@ impl SettingsDialog {
             pages.push(CustomWidgetsPage);
         }
         if self.custom_supported {
-            pages.push(TemplatesPage);
+            pages.extend([TemplatesPage, SharingPage]);
         }
         pages.extend([
             StatusPage,
@@ -657,6 +665,20 @@ impl SettingsDialog {
 
     pub(crate) fn is_workspace_page(&self) -> bool {
         self.page == Page::Workspace
+    }
+
+    pub fn sharing_active(&self) -> bool {
+        self.open && self.is_custom_page() && self.custom.sharing
+    }
+
+    pub fn set_sharing_workspace_label(&mut self, label: String) {
+        self.sharing_workspace_label = label;
+    }
+
+    pub fn set_sharing_import_file(&mut self, path: std::path::PathBuf) {
+        self.set_value(CustomPath, &path.to_string_lossy());
+        self.sharing_import_file = Some(path);
+        self.set_focus(CustomImport);
     }
 
     pub fn is_assignments_page(&self) -> bool {
@@ -805,6 +827,9 @@ impl SettingsDialog {
         }
         if let Some(label) = self.preference_label(c) {
             return label;
+        }
+        if c == SharingPage {
+            return "Sharing".into();
         }
         if c == RunnerRecipient {
             return "Send to agent".into();
@@ -1178,7 +1203,7 @@ impl SettingsDialog {
         self.focus = Cancel;
     }
 
-    pub fn guidance(&self) -> [&'static str; 2] {
+    pub fn guidance(&self) -> [&str; 2] {
         if self.is_standalone_output() {
             return if self.custom.action_output {
                 ["Scroll with arrow or page keys.", ""]
@@ -1220,10 +1245,17 @@ impl SettingsDialog {
                 "Workspace status appears in navigation.",
                 "Agent status updates the selected Agent terminal.",
             ],
-            Page::CustomWidgets if self.custom.sharing => [
-                "Import or export this workspace.",
-                "Review changes before applying.",
-            ],
+            Page::CustomWidgets if self.custom.sharing => {
+                self.custom.import_review_scope().map_or_else(
+                    || {
+                        [
+                            "Review imports before applying.",
+                            self.sharing_workspace_label.as_str(),
+                        ]
+                    },
+                    |[source, destination]| [source.as_str(), destination.as_str()],
+                )
+            }
             Page::CustomWidgets if self.custom.showing_details => [
                 "See the latest result and actions.",
                 "Refresh checks the widget sources.",
@@ -1272,7 +1304,8 @@ impl SettingsDialog {
             return false;
         }
         if c.is_settings_navigation() {
-            return (!matches!(c, WorkspacePage | TemplatesPage) || self.custom_supported)
+            return (!matches!(c, WorkspacePage | TemplatesPage | SharingPage)
+                || self.custom_supported)
                 && (!self.local_preferences_only || c == PreferencesPage)
                 && c.is_widget_editor_navigation() == self.widget_editor_page().is_some();
         }
@@ -1542,12 +1575,33 @@ impl SettingsDialog {
         if c.is_widget_editor_navigation() {
             return self.select_widget_editor_page(c);
         }
+        if self.custom.sharing && c.is_settings_navigation() && c != SharingPage {
+            self.custom.sharing = false;
+            self.custom.clear_import_review();
+        }
         match c {
             WorkspacePage => self.page = Page::Workspace,
             PreferencesPage => self.page = Page::Preferences,
             AssignmentsPage => self.page = Page::Assignments,
             WidgetsPage => self.page = Page::PaneWidgets,
             CustomWidgetsPage => self.page = Page::CustomWidgets,
+            SharingPage => {
+                self.page = Page::CustomWidgets;
+                self.custom.close_details();
+                self.custom.sharing = true;
+                self.custom.clear_import_review();
+                self.focus = CustomPath;
+                self.first_row = 0;
+            }
+            SharingChooseImport | SharingChooseExport if self.sharing_active() => {
+                if let Some(workspace) = self.widget_workspace {
+                    return if c == SharingChooseImport {
+                        SettingsAction::PickSharingImport(workspace)
+                    } else {
+                        SettingsAction::PickSharingExport(workspace)
+                    };
+                }
+            }
             TemplatesPage => {
                 self.page = Page::Templates;
                 if self.template_library_should_reload() {
@@ -1632,6 +1686,7 @@ impl SettingsDialog {
             Page::Workspace => WorkspacePage,
             Page::Assignments => AssignmentsPage,
             Page::PaneWidgets => WidgetsPage,
+            Page::CustomWidgets if self.custom.sharing => SharingPage,
             Page::CustomWidgets => CustomWidgetsPage,
             Page::Templates => TemplatesPage,
             Page::Diagnostics => DiagnosticsPage,

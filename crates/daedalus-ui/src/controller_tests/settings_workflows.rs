@@ -999,6 +999,138 @@ fn unrelated_workbench_save_preserves_the_widget_draft() {
 }
 
 #[test]
+fn sharing_review_scope_keeps_source_destination_and_export_independent() {
+    use daedalus_proto::workbench::{WorkspaceCreationPreview, WorkspaceImportSource};
+
+    let ws = workspace("Sharing scope");
+    let id = ws.id;
+    let mut w = modern_client(ws);
+    let current = workbench_snapshot(5);
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        WorkbenchOperation::Read,
+        Ok(ResponsePayload::Workbench(current.clone())),
+    );
+    w.commands.try_iter().for_each(drop);
+    let navigation: Vec<_> = w.app.state.settings.control_order().collect();
+    let workspace_scope = navigation
+        .iter()
+        .position(|control| *control == Control::WorkspaceScopeHeading);
+    let sharing = navigation
+        .iter()
+        .position(|control| *control == Control::SharingPage);
+    let client_scope = navigation
+        .iter()
+        .position(|control| *control == Control::ClientScopeHeading);
+    assert!(
+        matches!((workspace_scope, sharing, client_scope), (Some(workspace), Some(sharing), Some(client)) if workspace < sharing && sharing < client)
+    );
+    apply_control(&mut w, Control::WorkspacePage);
+    let settings = &w.app.state.settings;
+    let compact = settings.layout(settings.modal_rect(375., 620., 1.), 1.);
+    let rect_for = |target| compact.controls.iter().find(|(control, _)| *control == target).unwrap().1;
+    let status = rect_for(Control::StatusPage);
+    let sharing = rect_for(Control::SharingPage);
+    assert_eq!(status.y, sharing.y);
+    assert!(status.right() < sharing.x);
+    apply_control(&mut w, Control::SharingPage);
+    assert!(w.app.state.settings.page_selected(Control::SharingPage));
+    assert!(matches!(
+        w.app.state.settings.activate(Control::SharingChooseImport),
+        SettingsAction::PickSharingImport(workspace) if workspace == id
+    ));
+
+    let file_name = if cfg!(target_os = "windows") {
+        "sharing-source.toml"
+    } else {
+        "sharing-source.toml "
+    };
+    let local = w.root.path().join(file_name);
+    let text = "name = 'Incoming'";
+    std::fs::write(&local, text).unwrap();
+    w.app.state.settings.set_sharing_import_file(local);
+    apply_control(&mut w, Control::CustomImport);
+    let UiCommand::Workbench {
+        operation, request, ..
+    } = w.command()
+    else {
+        panic!("expected preview request");
+    };
+    assert!(
+        matches!(request.as_ref(), ClientMessage::PreviewWorkspaceImport {
+        workspace_id, source: WorkspaceImportSource::Text(contents), linked: false,
+    } if *workspace_id == id && contents == text)
+    );
+    let preview = WorkspaceImportPreview {
+        workspace_id: id,
+        revision: 5,
+        current: current.document.clone(),
+        incoming: current.document.clone(),
+        proposed: current.document.clone(),
+        conflicts: Vec::new(),
+        linked: false,
+    };
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        operation,
+        Ok(ResponsePayload::WorkspaceImportPreview(preview)),
+    );
+    let guidance = w.app.state.settings.guidance();
+    assert_eq!(guidance[0], format!("From · {file_name}"));
+    assert_eq!(guidance[1], "To · Sharing scope · /project");
+    assert!(matches!(
+        w.app.state.settings.activate(Control::SharingChooseExport),
+        SettingsAction::PickSharingExport(workspace) if workspace == id
+    ));
+    assert!(w.app.state.settings.enabled(Control::CustomApplyImport));
+    assert!(
+        w.idle(),
+        "opening the export picker does not apply the import"
+    );
+
+    let new_root = w.root.path().join("new-checkout");
+    w.app
+        .state
+        .settings
+        .set_value(Control::CustomRoot, new_root.to_str().unwrap());
+    assert!(!w.app.state.settings.enabled(Control::CustomApplyImport));
+    apply_control(&mut w, Control::CustomRepo);
+    let UiCommand::Workbench {
+        operation, request, ..
+    } = w.command()
+    else {
+        panic!("expected repository creation preview request");
+    };
+    assert!(
+        matches!(request.as_ref(), ClientMessage::PreviewWorkspaceCreation {
+        root_dir, source: WorkspaceImportSource::Repo, linked: true,
+    } if root_dir == &new_root)
+    );
+    let preview = WorkspaceCreationPreview {
+        root_dir: new_root.clone(),
+        incoming: current.document,
+        linked: true,
+    };
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        operation,
+        Ok(ResponsePayload::WorkspaceCreationPreview(preview)),
+    );
+    let guidance = w.app.state.settings.guidance();
+    assert_eq!(guidance[0], "From · Repository configuration");
+    assert!(guidance[1].contains("new-checkout"));
+    w.app
+        .state
+        .settings
+        .set_value(Control::CustomRoot, "/replacement");
+    apply_control(&mut w, Control::CustomApplyImport);
+    assert!(w.idle(), "a changed destination must be reviewed again");
+}
+
+#[test]
 fn sharing_conflicts_take_both_choices_and_export_paths_stay_with_the_request() {
     let ws = workspace("Share");
     let id = ws.id;

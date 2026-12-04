@@ -315,7 +315,11 @@ impl SettingsDialog {
         let mut rows = self.rows();
         if self.is_workspace_page() && !navigation::SettingsNavigation::uses_rail(modal.width / dpi)
         {
-            rows.insert(rows.len() - 1, vec![Control::StatusPage]);
+            let mut workspace_actions = vec![Control::StatusPage];
+            if rows[0].contains(&Control::SharingPage) {
+                workspace_actions.push(Control::SharingPage);
+            }
+            rows.insert(rows.len() - 1, workspace_actions);
         }
         let (navigation, content) = rows.split_first().expect("settings navigation");
         let navigation = navigation::SettingsNavigation::new(modal.width / dpi, navigation);

@@ -20,11 +20,21 @@ let sharingReview;
 let sharingGeneration = 0;
 let sharingOpening = 0;
 let sharingPreservesSettingsDraft = false;
+let sharingBack;
+
+function sharingWorkspaceLabel(target) {
+  const workspace = activeWorkspace?.id === target ? activeWorkspace : null;
+  return workspace ? [workspace.name, workspace.root_dir].filter(Boolean).join(" · ") : target ? "Current workspace" : "";
+}
+
 function syncSharingControls() {
   const create = valueOf("sharing-target") === "new";
   const repository = document.querySelector('input[name="sharing-source"]:checked').value === "repo";
   byId("sharing-new-root").hidden = !create;
   byId("sharing-root").required = create;
+  const destination = byId("sharing-current-workspace");
+  destination.textContent = create ? "" : sharingWorkspaceLabel(sharingTarget);
+  destination.hidden = !destination.textContent;
   byId("sharing-file-field").hidden = repository;
   byId("sharing-linked-label").hidden = !repository;
   byId("sharing-preview").dataset.agentAction = create ? "sharing.preview_creation" : "sharing.preview_import";
@@ -35,21 +45,32 @@ function clearSharingReview(returnFocus = false) {
   sharingGeneration++;
   sharingReview = null;
   byId("sharing-review").hidden = true;
+  byId("sharing-reviewed-source").textContent = "";
+  byId("sharing-reviewed-destination").textContent = "";
   status.textContent = "";
   byId("sharing-conflicts").replaceChildren();
   byId("sharing-comparison").replaceChildren();
   byId("sharing-review-items").replaceChildren();
   if (restore) byId("sharing-preview").focus();
 }
-function showSharing(opener) {
+function showSharing(opener, previousControl) {
   const settings = byId("settings");
   if (settings.dataset.busy) return;
+  const current = settings.querySelector("#settings-sections [aria-current=true]");
+  if (!settings.open || current?.dataset.settingsSection !== "sharing") {
+    const section = settings.open ? current?.dataset.settingsSection : null;
+    sharingBack = {
+      section: section || (workspaceId ? "widgets" : "preferences"),
+      control: previousControl || (settings.open && section ? current : null),
+    };
+  }
   sharingOpening++;
   sharingPreservesSettingsDraft = settings.open;
   sharingTarget = workspaceId;
   byId("sharing-form").reset();
   byId("sharing-target").options[0].disabled = !sharingTarget;
   setValue("sharing-target", sharingTarget ? "current" : "new");
+  byId("sharing-export-workspace").textContent = sharingWorkspaceLabel(sharingTarget);
   byId("export-workspace").disabled = !sharingTarget;
   byId("export-workspace").title = sharingTarget ? "" : "Open a workspace to export its settings.";
   byId("sharing-repo-status").textContent = sharingTarget ? "Checking repository configuration…" : "";
@@ -93,13 +114,14 @@ async function refreshRepoStatus(target, isCurrent = captureSharingView(target))
   }
 }
 on("open-sharing", "click", () => showSharing());
-on("open-settings-sharing", "click", () => showSharing());
+on("open-settings-sharing", "click", (event) => showSharing(undefined, event.currentTarget));
 on("workspace-menu-sharing", "click", () => showSharing("workspace-menu"));
 on("sharing-back", "click", () => {
-  void showSettings(workspaceId ? "widgets" : "preferences");
-  const focus = workspaceId ? byId("open-settings-sharing") :
-    byId("settings-sections").querySelector('[data-settings-section="preferences"]');
-  focus.focus();
+  const section = sharingBack?.section || (workspaceId ? "shared" : "preferences");
+  void showSettings(section);
+  const control = sharingBack?.control ?? (section === "widgets" ? byId("open-settings-sharing") :
+    byId("settings-sections").querySelector('[data-settings-section="' + section + '"]'));
+  control?.focus();
 });
 on("sharing-form", "input", () => {
   clearSharingReview();
@@ -123,13 +145,16 @@ on("sharing-form", "submit", (event) => {
   const isCurrent = captureSharingView(target, true);
   void inSharing(event.submitter, async () => {
     const repository = data.get("sharing-source") === "repo";
-    const source = repository ? "Repo" : { Text: await readTomlFile(byId("sharing-file"), "Choose a workspace TOML file.") };
-    if (!isCurrent()) return;
+    const file = byId("sharing-file");
+    const sourceLabel = repository ? "Repository configuration" : file.files[0]?.name;
+    const workspaceLabel = sharingWorkspaceLabel(target);
     const linked = repository && byId("sharing-linked").checked;
     const create = valueOf("sharing-target") === "new";
+    const root = valueOf("sharing-root").trim();
+    const source = repository ? "Repo" : { Text: await readTomlFile(file, "Choose a workspace TOML file.") };
+    if (!isCurrent()) return;
     let preview;
     if (create) {
-      const root = valueOf("sharing-root").trim();
       if (!root) throw new Error("Enter the directory on the daemon host.");
       preview = await actionRpc("sharing.preview_creation", { root_dir: root, source, linked }, "WorkspaceCreationPreview");
     } else {
@@ -137,7 +162,9 @@ on("sharing-form", "submit", (event) => {
       preview = await actionRpc("sharing.preview_import", { workspace_id: target, source, linked }, "WorkspaceImportPreview");
     }
     if (!isCurrent()) return;
-    sharingReview = { create, preview, choices: Object.create(null) };
+    if (!create && preview.workspace_id !== target) throw new Error("The workspace changed. Preview the import again.");
+    const destinationLabel = create ? "New workspace · " + preview.root_dir : workspaceLabel;
+    sharingReview = { create, preview, sourceLabel, destinationLabel, choices: Object.create(null) };
     renderSharingReview();
     byId("sharing-review").querySelector("input:not(:disabled), button:not([hidden]):not(:disabled)")?.focus();
   });
@@ -195,7 +222,9 @@ function sharingReviewItems(current, proposed) {
 }
 
 function renderSharingReview() {
-  const { create, preview, choices } = sharingReview;
+  const { create, preview, choices, sourceLabel, destinationLabel } = sharingReview;
+  byId("sharing-reviewed-source").textContent = sourceLabel;
+  byId("sharing-reviewed-destination").textContent = destinationLabel;
   const conflicts = preview.conflicts ?? [];
   const target = create ? preview.incoming : preview.proposed;
   const commandCount = target.assignments?.length ?? 0;
@@ -288,9 +317,11 @@ on("apply-sharing", "click", (event) => {
         clearSharingReview();
         await chooseWorkspace(workspace.id);
         if (!sectionIsCurrent() || sharingOpening !== opening || workspaceId !== workspace.id) return;
+        if (!sharingTarget) sharingBack = { section: "widgets", control: byId("open-settings-sharing") };
         sharingTarget = workspace.id;
         void showSettings("sharing");
         byId("sharing-target").options[0].disabled = false;
+        byId("sharing-export-workspace").textContent = sharingWorkspaceLabel(workspace.id);
         byId("export-workspace").disabled = false;
         byId("sharing-status").textContent = "Workspace created from the reviewed settings.";
         byId("sharing-preview").focus();
@@ -881,5 +912,5 @@ window.addEventListener("blur", () => { recapVisit = null; });
 
 export {
   clearSharingReview, eligibleAgentPanes, fillSelect, paneOptions, resetAgentPicker, resetStatusEditor,
-  syncWorkspaceRecap, updateAgentPicker,
+  showSharing, syncWorkspaceRecap, updateAgentPicker,
 };

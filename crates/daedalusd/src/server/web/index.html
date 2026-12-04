@@ -644,6 +644,7 @@
         <button type="button" class="dialog-icon" data-icon="split" data-settings-section="pane">Pane widgets</button>
         <button type="button" class="dialog-icon" data-icon="board" data-settings-section="widgets" data-agent-action="widget.results">Custom widgets</button>
         <button type="button" class="dialog-icon" data-icon="copy" data-settings-section="templates" data-agent-action="widget.template.list">Templates</button>
+        <button type="button" class="dialog-icon" data-icon="sharing" data-settings-section="sharing" data-agent-action="sharing.repo_status">Sharing</button>
         <button id="settings-workspace-status" class="dialog-icon" data-icon="activity" type="button" data-settings-section="status-editor" data-agent-action="status.publish">Workspace status</button>
         <button id="settings-open-board" type="button" class="dialog-icon" data-icon="board" data-agent-action="agent.board" disabled>Agent Board</button>
       </div>
@@ -759,37 +760,53 @@
       <section id="settings-sharing" aria-labelledby="sharing-heading" hidden>
         <h3 id="sharing-heading" class="dialog-icon" data-icon="sharing" tabindex="-1">Workspace sharing</h3>
         <p id="sharing-repo-status" data-agent-action="sharing.repo_status"></p>
-        <form id="sharing-form" class="workspace-composer">
-          <div class="workspace-composer-field">
-            <label for="sharing-target">Apply to</label>
-            <select id="sharing-target"><option value="current">Current workspace</option><option value="new">New workspace</option></select>
-          </div>
-          <div id="sharing-new-root" class="workspace-composer-field" hidden>
-            <label for="sharing-root">Directory on daemon host</label><input id="sharing-root" type="text">
-          </div>
-          <fieldset id="sharing-source-options">
-            <legend>Import source</legend>
-            <div class="sharing-source-choices">
-              <label class="checkbox"><input name="sharing-source" type="radio" value="file" checked> Local TOML file</label>
-              <label class="checkbox"><input name="sharing-source" type="radio" value="repo"> Repository configuration</label>
+        <div id="sharing-workflows">
+          <section aria-labelledby="sharing-import-heading">
+            <h4 id="sharing-import-heading">Import</h4>
+            <form id="sharing-form" class="workspace-composer">
+              <fieldset id="sharing-source-options">
+                <legend>Import source</legend>
+                <div class="sharing-source-choices">
+                  <label class="checkbox"><input name="sharing-source" type="radio" value="file" checked> Local TOML file</label>
+                  <label class="checkbox"><input name="sharing-source" type="radio" value="repo"> Repository configuration</label>
+                </div>
+                <div id="sharing-file-field" class="workspace-composer-field">
+                  <label for="sharing-file-picker">Workspace TOML file</label>
+                  <button id="sharing-file-picker" class="file-field dialog-icon" type="button" data-icon="folder"
+                          data-file-picker="sharing-file" aria-label="Select TOML file for workspace import">
+                    <span id="sharing-file-name" data-file-name>Select TOML file</span>
+                  </button>
+                  <input id="sharing-file" type="file" accept=".toml,application/toml,text/plain" hidden>
+                </div>
+                <label class="checkbox" id="sharing-linked-label" hidden><input id="sharing-linked" type="checkbox"> Link to repository for updates</label>
+              </fieldset>
+              <div class="workspace-composer-field">
+                <label for="sharing-target">Apply to</label>
+                <select id="sharing-target" aria-describedby="sharing-current-workspace"><option value="current">Current workspace</option><option value="new">New workspace</option></select>
+                <p id="sharing-current-workspace"></p>
+              </div>
+              <div id="sharing-new-root" class="workspace-composer-field" hidden>
+                <label for="sharing-root">Directory on daemon host</label><input id="sharing-root" type="text">
+              </div>
+              <div class="dialog-actions">
+                <button id="sharing-preview" type="submit" data-agent-action="sharing.preview_import">Preview import</button>
+              </div>
+            </form>
+          </section>
+          <section aria-labelledby="sharing-export-heading">
+            <h4 id="sharing-export-heading">Export</h4>
+            <p id="sharing-export-workspace"></p>
+            <div class="dialog-actions">
+              <button id="export-workspace" type="button" data-agent-action="sharing.export" aria-describedby="sharing-export-workspace">Export workspace TOML</button>
             </div>
-            <div id="sharing-file-field" class="workspace-composer-field">
-              <label for="sharing-file-picker">Workspace TOML file</label>
-              <button id="sharing-file-picker" class="file-field dialog-icon" type="button" data-icon="folder"
-                      data-file-picker="sharing-file" aria-label="Select TOML file for workspace import">
-                <span id="sharing-file-name" data-file-name>Select TOML file</span>
-              </button>
-              <input id="sharing-file" type="file" accept=".toml,application/toml,text/plain" hidden>
-            </div>
-            <label class="checkbox" id="sharing-linked-label" hidden><input id="sharing-linked" type="checkbox"> Link to repository for updates</label>
-          </fieldset>
-          <div class="dialog-actions">
-            <button id="sharing-preview" type="submit" data-agent-action="sharing.preview_import">Preview import</button>
-            <button id="export-workspace" type="button" data-agent-action="sharing.export">Export workspace TOML</button>
-          </div>
-        </form>
+          </section>
+        </div>
         <p id="sharing-status" role="status" tabindex="-1"></p>
         <section id="sharing-review" aria-label="Import review" hidden>
+          <dl id="sharing-review-context" role="group" aria-label="Reviewed import scope">
+            <dt>From</dt><dd id="sharing-reviewed-source"></dd>
+            <dt>To</dt><dd id="sharing-reviewed-destination"></dd>
+          </dl>
           <p id="sharing-summary"></p>
           <div id="sharing-conflicts"></div>
           <section id="sharing-review-proposed" aria-labelledby="sharing-proposed-heading" hidden>
@@ -802,7 +819,7 @@
           </details>
           <div class="dialog-actions">
             <button id="resolve-sharing" type="button" data-agent-action="sharing.resolve_import" hidden>Review resolutions</button>
-            <button id="apply-sharing" type="button" class="primary dialog-icon" data-icon="check" data-agent-action="sharing.apply_import">Apply reviewed import</button>
+            <button id="apply-sharing" type="button" class="primary dialog-icon" data-icon="check" data-agent-action="sharing.apply_import" aria-describedby="sharing-reviewed-source sharing-reviewed-destination">Apply reviewed import</button>
           </div>
         </section>
       </section>

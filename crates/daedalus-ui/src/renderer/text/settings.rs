@@ -16,6 +16,7 @@ fn navigation_icon(control: Control) -> Option<WorkbenchIcon> {
         Control::AssignmentsPage => WorkbenchIcon::Launch,
         Control::WidgetsPage => WorkbenchIcon::Split,
         Control::CustomWidgetsPage | Control::CustomElements => WorkbenchIcon::Board,
+        Control::SharingPage => WorkbenchIcon::Sharing,
         Control::TemplatesPage => WorkbenchIcon::Copy,
         Control::DiagnosticsPage | Control::StatusPage => WorkbenchIcon::Activity,
         Control::AgentDispatch => WorkbenchIcon::Board,
@@ -348,6 +349,8 @@ impl TextRenderer {
                 let icon = match c {
                     Control::Cancel => Some(WorkbenchIcon::Close),
                     Control::ForwardOutput => Some(WorkbenchIcon::Forward),
+                    Control::SharingChooseImport => Some(WorkbenchIcon::Folder),
+                    Control::SharingChooseExport => Some(WorkbenchIcon::Save),
                     Control::RerunOutput => Some(WorkbenchIcon::Refresh),
                     _ => None,
                 };
