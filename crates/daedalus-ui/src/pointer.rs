@@ -338,8 +338,10 @@ impl DaedalusApp {
                 self.focus_agent_board(action.clone());
             }
             self.activate_agent_board(action);
-        } else if !daedalus_ui::agent_board::is_visible(&self.state) {
-            self.state.agent_board.focused = None;
+        } else {
+            if !daedalus_ui::agent_board::is_visible(&self.state) {
+                self.state.agent_board.focused = None;
+            }
             self.handle_viewport_click(metrics);
         }
     }

@@ -215,10 +215,17 @@ class Workbench:
         return until(f"keyboard focus on {label}", focused)
 
     def control_center(
-        self, label, *, prefix=False, button=True, index=0, description=None
+        self,
+        label,
+        *,
+        prefix=False,
+        button=True,
+        index=0,
+        description=None,
+        within=None,
     ):
         nodes = self.a11y.find_all(
-            self.tree, label, prefix=prefix, description=description
+            within or self.tree, label, prefix=prefix, description=description
         )
         centers = (self.a11y.center(node, button=button) for node in nodes)
         for match, center in enumerate(value for value in centers if value):
@@ -227,7 +234,14 @@ class Workbench:
         return None
 
     def click_control(
-        self, label, *, prefix=False, button=True, index=0, description=None
+        self,
+        label,
+        *,
+        prefix=False,
+        button=True,
+        index=0,
+        description=None,
+        within=None,
     ):
         center = until(
             f"enabled, visible {label}",
@@ -237,6 +251,7 @@ class Workbench:
                 button=button,
                 index=index,
                 description=description,
+                within=within,
             ),
         )
         self.click(*center)
@@ -976,6 +991,8 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.wait_focus(terminal)
     ui.shortcut("g")
     ui.wait_focus("Back to terminals")
+    ui.wait_control("Workspaces")
+    ui.wait_control("Workspace settings")
     ui.wait_control("New goal")
     ui.key("Tab")
     ui.wait_focus("Refresh board")
@@ -1121,7 +1138,18 @@ def exercise_agent_board(ui, cli, desktop_captures):
     replacement = spawn_agent()
     ui.click_control("Participants")
     ui.click_control("Reconnect participant")
-    ui.click_control("Agent", prefix=True)
+    board = until(
+        "Agent Board content",
+        lambda: next(
+            (
+                node
+                for node in ui.a11y.find_all(ui.tree, "Agent Board")
+                if ui.a11y.children(node)
+            ),
+            None,
+        ),
+    )
+    ui.click_control("Agent", prefix=True, within=board)
     ui.click_control("Reconnect participant")
     until(
         "offline participant reconnected to the replacement terminal",

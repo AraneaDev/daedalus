@@ -157,7 +157,13 @@ impl WorkspaceControls {
             .and_then(|(layout, _)| layout.sidebar_activity)
             .and_then(|(workspace, rect)| {
                 let base = *self.rows.get(&workspace)?;
-                append_button(root, nodes, activity_node(base), "Activity", Some(rect));
+                append_button(
+                    root,
+                    nodes,
+                    activity_node(base),
+                    "Workspace activity",
+                    Some(rect),
+                );
                 Some(workspace)
             });
         self.append_panels(state, root, nodes, serial, sidebar.map(|(list, _)| list));

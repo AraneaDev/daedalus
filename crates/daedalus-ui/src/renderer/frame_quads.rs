@@ -352,7 +352,18 @@ pub(super) fn collect_prepared_quads(
         ));
         if let Some(toolbar) = layout.workspace_toolbar(s) {
             for (control, rect) in toolbar.controls {
-                if state.hovered_workspace_control == Some(control) {
+                if control == crate::layout::WorkspaceControl::AgentBoard
+                    && layout.agent_board.is_some()
+                {
+                    push_control(
+                        &mut quads,
+                        rect,
+                        theme.border_focused.with_alpha(0.10),
+                        theme.border_focused.with_alpha(0.45),
+                        border_w,
+                        5. * s,
+                    );
+                } else if state.hovered_workspace_control == Some(control) {
                     quads.push(
                         QuadInstance::new(rect, theme.border_focused.with_alpha(0.055)).rounded(
                             5. * s,

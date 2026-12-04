@@ -331,7 +331,6 @@ impl TextRenderer {
             Some(Action::ParticipantTasks(_)) => {
                 self.board_icon_label(spec, Tab::Tasks, theme, false)
             }
-            Some(Action::SetupNext) => self.board_icon_label(spec, Tab::Participants, theme, false),
             Some(Action::Lead(_)) => self.board_editor_label(spec, WorkbenchIcon::Check, true),
             Some(Action::Plan(PlanAction::Open(PlanView::Overview))) if item.label == "Goals" => {
                 self.board_editor_label(spec, WorkbenchIcon::Board, true);

@@ -3,8 +3,8 @@ use daedalus_proto::{PaneId, PaneRole};
 use daedalus_ui::{
     bridge::{TerminalResizeOutcome, UiCommand},
     layout::{
-        LayoutInput, Rect, TerminalTool, WorkspaceLayout, compute_split_layout,
-        persistence_notice_rect,
+        LayoutInput, Rect, TerminalTool, WorkspaceLayout, compute_board_canvas,
+        compute_split_layout, persistence_notice_rect,
     },
     state::ConnectionState,
 };
@@ -107,7 +107,7 @@ impl DaedalusApp {
         Some(self.layout_for(self.viewport_metrics()?))
     }
 
-    fn pane_geometry(&self, metrics: ViewportMetrics) -> WorkspaceLayout {
+    fn workbench_geometry(&self, metrics: ViewportMetrics) -> WorkspaceLayout {
         let ViewportMetrics {
             size,
             scale_factor,
@@ -124,8 +124,10 @@ impl DaedalusApp {
         let cargo_presets = daedalus_ui::assignments::CargoPreset::ALL
             .map(|preset| self.state.cargo_preset_visible(preset));
         let cargo = cargo_presets.contains(&true);
-        let show_footer =
-            (cargo || widget_document.is_some()) && size.height as f32 >= footer_height * 5.;
+        let board_open = daedalus_ui::agent_board::is_visible(&self.state);
+        let show_footer = !board_open
+            && (cargo || widget_document.is_some())
+            && size.height as f32 >= footer_height * 5.;
         let width = size.width as f32;
         let full_height = size.height as f32;
         let header =
@@ -143,23 +145,31 @@ impl DaedalusApp {
         );
         let notice = self.persistence_notice(notice_bounds, scale_factor);
         let content_top = notice.map_or(header, |rect| rect.bottom());
-        let terminal_width = width;
         let height = (full_height - content_top - footer).max(1.);
-        let mut layout = compute_split_layout(
-            &LayoutInput {
-                window_w: terminal_width,
-                window_h: height,
+        let input = LayoutInput {
+            window_w: width,
+            window_h: height,
+            scale_factor,
+            cell_w,
+            cell_h,
+            sidebar_override: self.state.sidebar_override,
+            has_top_banner: self.has_top_banner(),
+            zoomed: self.state.zoomed && !board_open,
+            focused_role: self.state.focused_role,
+            runner_has_failure: self.state.runner_has_failure(),
+        };
+        let mut layout = if board_open {
+            let (mut layout, mut canvas) = compute_board_canvas(&input);
+            canvas.y += content_top;
+            layout.agent_board = Some(daedalus_ui::agent_board::layout(
+                &self.state,
+                canvas,
                 scale_factor,
-                cell_w,
-                cell_h,
-                sidebar_override: self.state.sidebar_override,
-                has_top_banner: self.has_top_banner(),
-                zoomed: self.state.zoomed,
-                focused_role: self.state.focused_role,
-                runner_has_failure: self.state.runner_has_failure(),
-            },
-            &self.pointer.splits,
-        );
+            ));
+            layout
+        } else {
+            compute_split_layout(&input, &self.pointer.splits)
+        };
         if self.state.toast.is_none()
             && self.state.connection == ConnectionState::Connected
             && !self.state.has_input_overlay()
@@ -207,7 +217,7 @@ impl DaedalusApp {
             }
         }
         if show_footer {
-            let bar = Rect::new(0., content_top + height, terminal_width, footer_height);
+            let bar = Rect::new(0., content_top + height, width, footer_height);
             if cargo {
                 layout.cargo_bar = Some(bar);
                 layout.cargo_presets = cargo_presets;
@@ -219,28 +229,8 @@ impl DaedalusApp {
         layout
     }
 
-    pub(super) fn layout_for(&self, metrics: ViewportMetrics) -> WorkspaceLayout {
+    fn decorate_terminal_layout(&self, layout: &mut WorkspaceLayout, metrics: ViewportMetrics) {
         let scale_factor = metrics.scale_factor;
-        if daedalus_ui::agent_board::is_visible(&self.state) {
-            use daedalus_ui::agent_board;
-            let mut bounds = Rect::new(
-                0.,
-                0.,
-                metrics.size.width as f32,
-                metrics.size.height as f32,
-            );
-            let notice = self.persistence_notice(bounds, scale_factor);
-            if let Some(rect) = notice {
-                bounds.y += rect.height;
-                bounds.height -= rect.height;
-            }
-            return WorkspaceLayout {
-                agent_board: Some(agent_board::layout(&self.state, bounds, scale_factor)),
-                persistence_notice: notice,
-                ..WorkspaceLayout::default()
-            };
-        }
-        let mut layout = self.pane_geometry(metrics);
         let role = self.state.focused_role;
         let focused_pane = self.state.pane_for_role(role);
         let agent_badge = |layout: &WorkspaceLayout| {
@@ -260,8 +250,7 @@ impl DaedalusApp {
                 tools.push(TerminalTool::Live);
             }
             tools.extend([TerminalTool::Actions, TerminalTool::TakeSize]);
-            let badge_width =
-                agent_badge(&layout).map_or(0., |rect| rect.width + 4. * scale_factor);
+            let badge_width = agent_badge(layout).map_or(0., |rect| rect.width + 4. * scale_factor);
             layout.set_terminal_tools(role, &tools, badge_width, scale_factor);
         }
         if self.state.workspaces.is_empty() {
@@ -270,7 +259,7 @@ impl DaedalusApp {
             }
         }
         if self.state.image_preview_tab().is_some() {
-            let badge = agent_badge(&layout);
+            let badge = agent_badge(layout);
             layout.place_preview_tab(role, badge, scale_factor);
         }
         if self.state.zoomed
@@ -306,7 +295,7 @@ impl DaedalusApp {
         if !self.state.zoomed
             && let Some(ws) = self.state.active_workspace()
         {
-            let badge = agent_badge(&layout);
+            let badge = agent_badge(layout);
             layout.set_split_named_tabs(
                 role,
                 &self.state.terminal_tabs(ws),
@@ -324,6 +313,14 @@ impl DaedalusApp {
             if self.state.pane_for_role(pane.role).is_some() {
                 pane.reserve_terminal_footer(scale_factor, metrics.cell);
             }
+        }
+    }
+
+    pub(super) fn layout_for(&self, metrics: ViewportMetrics) -> WorkspaceLayout {
+        let scale_factor = metrics.scale_factor;
+        let mut layout = self.workbench_geometry(metrics);
+        if layout.agent_board.is_none() {
+            self.decorate_terminal_layout(&mut layout, metrics);
         }
         if let Some(sidebar) = layout.sidebar {
             use daedalus_ui::sidebar_content::{SidebarContent, SidebarPanel, SidebarRow};

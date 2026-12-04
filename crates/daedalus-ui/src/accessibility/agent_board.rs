@@ -107,6 +107,7 @@ pub(super) fn append(
         let control = WorkspaceControl::AgentBoard;
         let mut button = named(Role::Button, control.label(state));
         button.add_action(AccessAction::Click);
+        button.set_toggled(layout.agent_board.is_some().into());
         button.set_bounds(bounds(toolbar.rect(control)));
         button.set_keyboard_shortcut(if cfg!(target_os = "macos") {
             "Cmd+Shift+G"

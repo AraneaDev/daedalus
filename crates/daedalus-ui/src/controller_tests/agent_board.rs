@@ -1836,6 +1836,62 @@ fn task_creation_returns_focus_to_the_board_when_the_orchestrator_goes_offline()
 }
 
 #[test]
+fn desktop_agent_board_keeps_the_workbench_header_and_workspace_rail() {
+    use daedalus_ui::{layout::WorkspaceControl, sidebar_content::SidebarRow};
+
+    let mut w = Workbench::new();
+    let first = workspace("Staging workspace");
+    let second = workspace("Release workspace");
+    let (first_id, second_id) = (first.id, second.id);
+    w.app.state.set_workspaces(vec![first, second]);
+    w.app.state.select_workspace(first_id);
+    w.app.state.agent_board.supported = true;
+    let metrics = ViewportMetrics {
+        size: (2160, 1350).into(),
+        scale_factor: 1.5,
+        cell: (12., 24.),
+    };
+    w.app.open_agent_board();
+    let layout = w.app.layout_for(metrics);
+    let header = layout.workspace_header.expect("shared workspace header");
+    let sidebar = layout.sidebar.expect("shared workspace rail");
+    let board = layout.agent_board.as_ref().unwrap();
+    assert!(board.bounds.x >= sidebar.right());
+    assert!(board.bounds.y >= header.bottom());
+    assert!(layout.panes.is_empty());
+
+    let rail = layout.sidebar_content.as_ref().unwrap();
+    let row = rail.rows[rail.visible.clone()]
+        .iter()
+        .zip(&rail.rects)
+        .find_map(|(row, rect)| matches!(row, SidebarRow::Workspace(1)).then_some(rect))
+        .expect("second workspace in the rail");
+    w.app.pointer.position = (row.x + 30., row.y + row.height / 2.);
+    w.app.click_at(metrics);
+    assert_eq!(w.app.state.active_workspace_id, Some(second_id));
+    assert!(daedalus_ui::agent_board::is_visible(&w.app.state));
+
+    let toolbar = layout.workspace_toolbar(metrics.scale_factor).unwrap();
+    let settings = toolbar.rect(WorkspaceControl::Settings);
+    w.app.pointer.position = (
+        settings.x + settings.width / 2.,
+        settings.y + settings.height / 2.,
+    );
+    w.app.click_at(metrics);
+    assert_eq!(w.app.state.active_overlay(), Some(ActiveOverlay::Settings));
+
+    let compact = w.app.layout_for(ViewportMetrics {
+        size: (540, 1000).into(),
+        ..metrics
+    });
+    assert!(compact.sidebar.is_none());
+    let reveal_workspaces = compact.workspace_disclosure(metrics.scale_factor).unwrap();
+    let compact_board = compact.agent_board.as_ref().unwrap();
+    assert_eq!(compact_board.bounds.x, 0.);
+    assert!(compact_board.bounds.y >= reveal_workspaces.bottom());
+}
+
+#[test]
 fn workspace_shortcut_keeps_agent_board_open_in_the_destination() {
     use daedalus_ui::agent_board::Tab;
     use daedalus_ui::view_preferences::WorkspaceViewPreferences;

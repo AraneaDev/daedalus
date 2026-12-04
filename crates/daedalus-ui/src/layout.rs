@@ -1308,6 +1308,18 @@ pub fn compute_split_layout(input: &LayoutInput, splits: &PaneSplits) -> Workspa
     }
 }
 
+pub fn compute_board_canvas(input: &LayoutInput) -> (WorkspaceLayout, Rect) {
+    let metrics = LayoutMetrics::for_scale(input.scale_factor);
+    let canvas = resolve_workbench_canvas(input, &metrics);
+    let layout = WorkspaceLayout {
+        sidebar: canvas.sidebar,
+        sidebar_toggle: canvas.sidebar_toggle,
+        stacked: canvas.stacked,
+        ..WorkspaceLayout::default()
+    };
+    (layout, canvas.bounds)
+}
+
 /// Hit-tests a physical pixel coordinate `(x, y)` against the current `WorkspaceLayout`.
 pub fn hit_test(
     layout: &WorkspaceLayout,
