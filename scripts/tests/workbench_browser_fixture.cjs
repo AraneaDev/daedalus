@@ -10414,7 +10414,7 @@ test("the rail exposes Sharing and reports detected tools and manifest statuses"
   assert.equal(await page.locator("#workspace-menu").evaluate((dialog) => dialog.open), false);
 });
 
-test("the top toolbar stays on one row with long workspace names and touch controls", async (t) => {
+test("the top toolbar keeps workspace views and touch controls reachable with long names", async (t) => {
   const { page, state } = await start(t, userWorkspace, undefined, { hasTouch: true, ignoreDefaultArgs: ["--hide-scrollbars"] });
   const toolbar = page.locator(".topbar");
   const title = toolbar.locator("#workspace-name");
@@ -10432,12 +10432,19 @@ test("the top toolbar stays on one row with long workspace names and touch contr
         const bar = node.getBoundingClientRect();
         const controls = [...node.querySelectorAll(".workbench-utilities button")]
           .filter((button) => button.getClientRects().length > 0);
-        return bar.height <= 50 && node.scrollWidth <= node.clientWidth && controls.length === 5 &&
-          controls.every((button) => {
+        const views = node.querySelector("#workspace-views");
+        const tabBounds = views.getBoundingClientRect();
+        const actionBounds = node.querySelector(".workbench-utilities").getBoundingClientRect();
+        const workspace = node.querySelector("#workspace-name").getBoundingClientRect();
+        const compact = innerWidth <= 520;
+        return bar.height <= (compact ? 100 : 50) && node.scrollWidth <= node.clientWidth &&
+          workspace.width >= 32 && controls.length === 4 && views.querySelectorAll("button").length === 2 &&
+          (compact ? tabBounds.top >= actionBounds.bottom : Math.abs(tabBounds.top - actionBounds.top) < 2) &&
+          [...controls, ...views.querySelectorAll("button")].every((button) => {
             const rect = button.getBoundingClientRect();
             return rect.width >= 44 && rect.height >= 44 && rect.top >= bar.top && rect.bottom <= bar.bottom;
           });
-      }), `single-row toolbar at ${viewport.width}px for ${workspace.name}`);
+      }), `reachable toolbar controls at ${viewport.width}px for ${workspace.name}`);
     }
   }
   await page.setViewportSize({ width: 320, height: 262 });
