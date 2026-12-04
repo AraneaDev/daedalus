@@ -6,6 +6,11 @@ impl SettingsDialog {
         self.revision
     }
 
+    pub fn scrollbar_revision(&self) -> u64 {
+        // Scrolling can replace visible control nodes without replacing the scrollbar.
+        self.revision.wrapping_sub(self.scroll_revisions)
+    }
+
     pub fn reconcile_controls(&mut self, previous: &[Control]) {
         let current: Vec<_> = self.control_order().collect();
         if previous != current {

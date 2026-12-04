@@ -437,6 +437,7 @@ pub struct SettingsDialog {
     pub(crate) navigation_focus_visible: bool,
     pub invalid_field: Option<Control>,
     revision: u64,
+    scroll_revisions: u64,
     first_row: usize,
     json_scroll_line: Option<(Control, usize)>,
     select_all: bool,

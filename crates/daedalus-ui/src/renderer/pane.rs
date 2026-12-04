@@ -4,7 +4,7 @@ use super::{emit_cell_run_quad, push_chrome_badge, status_dot_color};
 use crate::layout::{PaneRect, Rect};
 use crate::state::{AppState, PaneViewState, SearchState};
 use crate::theme::{Rgba, Theme};
-use daedalus_proto::{CellFlags, GridRow, PaneRole, PaneStatus};
+use daedalus_proto::{CellFlags, Color, GridRow, PaneRole, PaneStatus};
 use std::collections::HashMap;
 
 pub(super) fn collect_pane_quads(
@@ -207,24 +207,35 @@ impl PaneGrid<'_> {
                     continue;
                 }
                 let is_active = match_idx == search.current_index;
-                let fill = if is_active {
-                    self.theme.status_busy.with_alpha(0.55)
-                } else {
-                    self.theme.status_busy.with_alpha(0.24)
-                };
-                emit_cell_run_quad(quads, vp, row_y, start_col, end_col, cell_w, cell_h, fill);
+                let uses_default_background =
+                    row.cells.iter().take(end_col).skip(start_col).all(|cell| {
+                        cell.bg == Color::Default && !cell.flags.contains(CellFlags::INVERSE)
+                    });
+                if uses_default_background {
+                    let fill = self.theme.terminal_match_fill(is_active);
+                    emit_cell_run_quad(quads, vp, row_y, start_col, end_col, cell_w, cell_h, fill);
+                }
+                let x = vp.x + (start_col as f32) * cell_w;
+                let width =
+                    (((end_col - start_col) as f32) * cell_w).min((vp.right() - x).max(0.0));
+                if width <= 0.0 {
+                    continue;
+                }
                 if is_active {
-                    let x = vp.x + (start_col as f32) * cell_w;
-                    let w =
-                        (((end_col - start_col) as f32) * cell_w).min((vp.right() - x).max(0.0));
-                    if w > 0.0 {
-                        push_rect_border(
-                            quads,
-                            Rect::new(x, row_y, w, cell_h),
-                            self.border_w,
-                            self.theme.status_busy,
-                        );
-                    }
+                    push_rect_border(
+                        quads,
+                        Rect::new(x, row_y, width, cell_h),
+                        self.border_w,
+                        self.theme.status_busy,
+                    );
+                } else {
+                    quads.push(QuadInstance::from_xywh(
+                        x,
+                        row_y + cell_h - self.border_w,
+                        width,
+                        self.border_w,
+                        self.theme.status_busy,
+                    ));
                 }
             }
         }

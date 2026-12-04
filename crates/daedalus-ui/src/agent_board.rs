@@ -37,7 +37,9 @@ pub use plans::{PlanAction, PlanView};
 
 const BOARD_ITEM_GAP: f32 = 4.;
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Tab {
     #[default]
@@ -88,7 +90,7 @@ pub enum Action {
     AttentionBack,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Details {
     Task(Uuid),
     Result(u64),
@@ -99,7 +101,7 @@ pub enum Details {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Stage {
     Proposal,
     Queued,

@@ -3,8 +3,12 @@
   --base: #08090b;
   --panel: #101418;
   --header: #101418;
-  --well: #0b1015;
-  --terminal-text: #edf2f8;
+  --well-dark: #0b1015;
+  --well-light: #f8fafc;
+  --terminal-text-dark: #edf2f8;
+  --terminal-text-light: #162330;
+  --well: var(--well-dark);
+  --terminal-text: var(--terminal-text-dark);
   --text: #edf2f8;
   --muted: #a5b3bc;
   --line: #33424b;
@@ -17,7 +21,9 @@
   --button-radius: 4px;
   --field-height: 34px;
   --field-min-height: var(--field-height);
-  --accent: #3bff9e;
+  --accent-dark: #3bff9e;
+  --accent-light: #00744a;
+  --accent: var(--accent-dark);
   --secondary: #a88bff;
   --tint: #152820;
   --danger: #ffb5ad;
@@ -44,13 +50,13 @@
   --base: #fbfcfd;
   --panel: #fbfcfd;
   --header: #f0f5f4;
-  --well: #f8fafc;
-  --terminal-text: #162330;
+  --well: var(--well-light);
+  --terminal-text: var(--terminal-text-light);
   --text: #172021;
   --muted: #49595d;
   --line: #bac9c8;
   --control-line: #818f98;
-  --accent: #00744a;
+  --accent: var(--accent-light);
   --secondary: #6945c1;
   --tint: #e5f3eb;
   --danger: #9e2927;
@@ -460,6 +466,22 @@ body:has(#agent-board:not([hidden])) .icon-control:has(> #toggle-split) { displa
   .topbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
   #workspace-views { grid-column: 1 / -1; grid-row: 2; }
   .topbar > .workbench-utilities { grid-column: 2; grid-row: 1; }
+  .topbar:has(#workspace-views:not([hidden])) { row-gap: var(--space-1); }
+  .topbar:has(#workspace-views:not([hidden])) .workbench-utilities { position: relative; }
+  .topbar:has(#workspace-views:not([hidden])) .icon-control { position: static; }
+  .topbar:has(#workspace-views:not([hidden])) .utility-tooltip {
+    /* Dock the tooltip beside the view tabs so it cannot cover their targets. */
+    inset: calc(100% + var(--space-1)) 0 auto auto; transform: none;
+    max-inline-size: calc(100vw - 228px); padding-inline: var(--space-1);
+  }
+  .topbar:has(#workspace-views:not([hidden])) .utility-tooltip::before {
+    /* Keep a hover path from any of the four utility buttons in the row above. */
+    inset-inline: auto 0;
+    inline-size: calc(4 * (var(--control-touch-height) + var(--space-1)));
+    block-size: var(--space-1);
+  }
+  .topbar:has(#workspace-views:not([hidden])) .workbench-utilities:has(.icon-control:not([data-tooltip-dismissed]):hover)
+    .icon-control:not(:hover) > .utility-tooltip { visibility: hidden; }
 }
 @media (max-width: 360px) {
   #workspace-branch { display: none; }
@@ -869,6 +891,8 @@ button[data-role="runner"] { --role-color: var(--runner); }
 #screen[data-mouse="true"] { cursor: default; }
 .terminal-row { display: block; height: 1.35em; width: max-content; min-width: 100%; }
 .terminal-cells { display: inline-block; height: 100%; vertical-align: top; white-space: pre; }
+.terminal-cells[data-adaptive-ink] { color: var(--terminal-run-ink-dark); }
+:root[data-theme="light"] .terminal-cells[data-adaptive-ink] { color: var(--terminal-run-ink-light); }
 .terminal-cells.fixed-cell { width: calc(var(--cells) * 1ch); }
 .terminal-cells.terminal-cursor { outline: 1px solid currentColor; outline-offset: -1px; }
 .terminal-cells.terminal-match {
@@ -876,8 +900,15 @@ button[data-role="runner"] { --role-color: var(--runner); }
   background-image: linear-gradient(var(--highlight), var(--highlight));
 }
 .terminal-cells.terminal-match-active {
-  --highlight: color-mix(in srgb, var(--warning) 55%, transparent);
+  --highlight: color-mix(in srgb, var(--warning) 48%, transparent);
   box-shadow: inset 0 0 0 1px var(--match);
+}
+.terminal-cells.terminal-colored-background.terminal-match {
+  background-image: none;
+  box-shadow: inset 0 -1px currentColor;
+}
+.terminal-cells.terminal-colored-background.terminal-match-active {
+  box-shadow: inset 0 0 0 1px currentColor;
 }
 @media (forced-colors: active) {
   .terminal-cells.terminal-match { outline: 1px dotted Highlight; outline-offset: -1px; }

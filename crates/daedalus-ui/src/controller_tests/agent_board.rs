@@ -3390,6 +3390,126 @@ fn compact_task_inspector_keeps_board_controls_and_can_switch_sections() {
 }
 
 #[test]
+fn agent_board_accessibility_has_distinct_scrollbars_for_the_list_and_inspector() {
+    use accesskit::{Action as AccessAction, ActionData, ActionRequest, Role, TreeId};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Board scrolling");
+    let id = ws.id;
+    let proposals: Vec<_> = (0..30)
+        .map(|index| Task {
+            id: uuid::Uuid::new_v4(),
+            from: "lead".into(),
+            to: "reviewer".into(),
+            goal: format!("Check report {index}"),
+            done_when: "Check each deployment note in the release log. ".repeat(35),
+            artifacts: vec!["tests/report.txt".into()],
+            claimed: false,
+        })
+        .collect();
+    let first = proposals[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            proposals,
+            ..Default::default()
+        },
+    );
+    let metrics = ViewportMetrics {
+        size: (1200, 360).into(),
+        scale_factor: 1.,
+        cell: (8., 18.),
+    };
+    w.app.activate_agent_board(Action::TaskDetails(first));
+    let tree = |app: &mut DaedalusApp, layout: &daedalus_ui::layout::WorkspaceLayout| {
+        accessibility::workbench_tree_with_layout(
+            &app.state,
+            1200.,
+            360.,
+            1.,
+            &mut app.terminal_controls,
+            None,
+            Some(layout),
+        )
+    };
+    let layout = w.app.layout_for(metrics);
+    let initial = tree(&mut w.app, &layout);
+    let scroll = |label| {
+        let (id, node) = initial
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::ScrollBar && node.label() == Some(label))
+            .unwrap_or_else(|| panic!("missing scrollbar for {label}"));
+        assert!(node.supports_action(AccessAction::SetValue));
+        assert_eq!(node.numeric_value(), Some(0.));
+        assert_eq!(node.max_numeric_value(), Some(100.));
+        ActionRequest {
+            action: AccessAction::SetValue,
+            data: Some(ActionData::NumericValue(100.)),
+            target_tree: TreeId::ROOT,
+            target_node: *id,
+        }
+    };
+    let list_request = scroll("Agent Board list");
+    let details_request = scroll("Agent Board details");
+    let contains = |tree: &accesskit::TreeUpdate, label| {
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some(label))
+    };
+    assert!(!contains(&initial, "Check report 29"));
+    assert!(!contains(&initial, "Approve task"));
+    assert!(
+        w.app
+            .handle_agent_board_accessibility(&layout, &details_request)
+    );
+    let layout = w.app.layout_for(metrics);
+    let details_end = tree(&mut w.app, &layout);
+    assert!(contains(&details_end, "Approve task"));
+    assert!(!contains(&details_end, "Check report 29"));
+    assert!(
+        w.app
+            .handle_agent_board_accessibility(&layout, &list_request)
+    );
+    let layout = w.app.layout_for(metrics);
+    let list_end = tree(&mut w.app, &layout);
+    assert!(contains(&list_end, "Check report 29"));
+    assert!(contains(&list_end, "Approve task"));
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::CloseDetails));
+    let task_node = list_end
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Check report 29"))
+        .unwrap()
+        .0;
+    let focus_request = ActionRequest {
+        action: AccessAction::Focus,
+        data: None,
+        target_tree: TreeId::ROOT,
+        target_node: task_node,
+    };
+    assert!(
+        w.app
+            .handle_agent_board_accessibility(&layout, &focus_request)
+    );
+    let layout = w.app.layout_for(metrics);
+    let list_start = ActionRequest {
+        data: Some(ActionData::NumericValue(0.)),
+        ..list_request
+    };
+    assert!(w.app.handle_agent_board_accessibility(&layout, &list_start));
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::Toggle));
+    w.app.activate_agent_board(Action::CloseDetails);
+    let layout = w.app.layout_for(metrics);
+    assert!(
+        !w.app
+            .handle_agent_board_accessibility(&layout, &details_request)
+    );
+}
+
+#[test]
 fn task_inspector_scrolls_long_briefs_and_keeps_back_visible() {
     use daedalus_ui::agent_board::{Appearance, Tab};
     use winit::event::MouseScrollDelta;

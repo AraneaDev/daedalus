@@ -353,7 +353,9 @@ fn pointer_drag_selects_cells_from_a_visible_terminal_row() {
 #[ignore = "run under the isolated Xvfb display in the quality gate"]
 fn terminal_copy_and_paste_use_the_real_clipboard_and_focused_pane() {
     use daedalus_proto::{Cell, GridRow};
+    use daedalus_ui::input::{SearchMove, translate_overlay_key};
     use daedalus_ui::selection::{CellPos, Selection};
+    use daedalus_ui::state::ActiveOverlay;
 
     let mut workbench = Workbench::new();
     let mut ws = workspace("Clipboard");
@@ -387,6 +389,38 @@ fn terminal_copy_and_paste_use_the_real_clipboard_and_focused_pane() {
         if pane_id == agent && data == b"hello")
     );
     assert!(workbench.app.state.panes[&agent].selection.is_none());
+
+    workbench.app.handle_ui_action(UiAction::ToggleSearch);
+    let search = workbench.app.state.search.as_mut().unwrap();
+    search.set_query("first 界 👨‍👩‍👦".into());
+    search.move_cursor(SearchMove::Left, true);
+    let find_key = |key| {
+        translate_overlay_key(
+            &Key::Character(key),
+            None,
+            ModifiersState::CONTROL,
+            Some(ActiveOverlay::Search),
+            false,
+        )
+    };
+    workbench.app.handle_ui_action(find_key("c".into()));
+    assert_eq!(workbench.app.clipboard_text().as_deref(), Some("👨‍👩‍👦"));
+    assert_eq!(
+        workbench.app.state.search.as_ref().unwrap().query,
+        "first 界 👨‍👩‍👦"
+    );
+    assert!(workbench.idle());
+    workbench.app.handle_ui_action(find_key("x".into()));
+    assert_eq!(workbench.app.clipboard_text().as_deref(), Some("👨‍👩‍👦"));
+    assert_eq!(
+        workbench.app.state.search.as_ref().unwrap().query,
+        "first 界 "
+    );
+    assert!(matches!(
+        workbench.command(),
+        UiCommand::SearchPane { pane_id, query, .. } if pane_id == agent && query == "first 界 "
+    ));
+    workbench.app.handle_ui_action(UiAction::SearchCancel);
 
     workbench
         .app

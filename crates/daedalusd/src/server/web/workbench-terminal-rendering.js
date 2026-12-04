@@ -5,18 +5,68 @@ function validWorkspacePngPath(text) {
     && !/[\\\p{Cc}]/u.test(text) && new TextEncoder().encode(text).length <= 4096;
 }
 
-function terminalColor(color, fallback) {
-  if (!color || color === "Default") return fallback;
-  if (color.Rgb) return "rgb(" + color.Rgb.join(" ") + ")";
+export const terminalPalettes = {
+  dark: [
+    "#101419", "#f48e86", "#a4d68d", "#f5cf7b", "#a3bcff", "#e9a6f0", "#8cddd8", "#d2d9e3",
+    "#8595a8", "#ffc0b6", "#c5f3ab", "#ffe398", "#bcd4ff", "#f6c4ff", "#adf9f3", "#f9fbfd",
+  ],
+  light: [
+    "#162330", "#a1322b", "#2c6323", "#74510c", "#2c4994", "#80458c", "#1b6365", "#526476",
+    "#566879", "#9f3931", "#336b24", "#775711", "#335bac", "#895294", "#256e70", "#243043",
+  ],
+};
+
+function terminalRgb(color) {
+  if (color.Rgb) return color.Rgb;
   const index = color.Indexed;
-  if (index < 16) return "var(--ansi-" + index + ")";
   if (index < 232) {
     const value = index - 16;
     const channel = (component) => component === 0 ? 0 : 55 + 40 * component;
-    return "rgb(" + [Math.floor(value / 36), Math.floor(value / 6) % 6, value % 6].map(channel).join(" ") + ")";
+    return [Math.floor(value / 36), Math.floor(value / 6) % 6, value % 6].map(channel);
   }
   const gray = 8 + (index - 232) * 10;
-  return "rgb(" + [gray, gray, gray].join(" ") + ")";
+  return [gray, gray, gray];
+}
+
+function terminalColor(color, fallback) {
+  if (!color || color === "Default") return fallback;
+  if (color.Indexed < 16) return "var(--ansi-" + color.Indexed + ")";
+  return "rgb(" + terminalRgb(color).join(" ") + ")";
+}
+
+function luminance([r, g, b]) {
+  const linear = (channel) => {
+    const value = channel / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+}
+
+function hexLuminance(color) {
+  return luminance([1, 3, 5].map((start) => parseInt(color.slice(start, start + 2), 16)));
+}
+
+const luminanceContrast = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+
+let themeLuminance;
+function applyAdaptiveInk(part, defaultToken, background) {
+  if (!themeLuminance) {
+    const css = getComputedStyle(document.documentElement);
+    themeLuminance = Object.entries(terminalPalettes).map(([theme, palette]) => ({
+      theme, ansi: palette.map(hexLuminance),
+      ink: Object.fromEntries(["terminal-text", "well", "accent"].map((token) =>
+        [token, hexLuminance(css.getPropertyValue("--" + token + "-" + theme).trim())])),
+    }));
+  }
+  const indexed = background.Indexed < 16;
+  const explicitLuminance = indexed ? null : luminance(terminalRgb(background));
+  part.dataset.adaptiveInk = "";
+  for (const { theme, ansi, ink } of themeLuminance) {
+    const bg = indexed ? ansi[background.Indexed] : explicitLuminance;
+    const bestInk = luminanceContrast(0, bg) > luminanceContrast(1, bg) ? "#000" : "#fff";
+    const readableInk = luminanceContrast(ink[defaultToken], bg) >= 4.5 ? "var(--" + defaultToken + ")" : bestInk;
+    part.style.setProperty("--terminal-run-ink-" + theme, readableInk);
+  }
 }
 
 function printedUrl(value) {
@@ -144,7 +194,8 @@ function rowNode(row, cursor, highlights = [], printedLinks = []) {
     const flags = new Set(typeof cell.flags === "string" ? cell.flags.split(" | ") : []);
     let fg = terminalColor(cell.fg, "var(--terminal-text)");
     let bg = terminalColor(cell.bg, "var(--well)");
-    if (flags.has("INVERSE")) [fg, bg] = [bg, fg];
+    const inverse = flags.has("INVERSE");
+    if (inverse) [fg, bg] = [bg, fg];
     const includesCell = ({ start, end }) => start <= col && col < end;
     const explicitLink = explicitLinks.find(includesCell);
     const printedLink = explicitLink ? undefined : printedLinks.find(includesCell);
@@ -162,7 +213,8 @@ function rowNode(row, cursor, highlights = [], printedLinks = []) {
     if (previous?.key === key && cell.width === 1) {
       previous.text += cell.text || " ";
     } else {
-      runs.push({ key, col, fg, bg, flags, url, imagePath, printedLink, isCursor, highlighted, width: cell.width, text: cell.text || " " });
+      runs.push({ key, col, fg, bg, flags, url, imagePath, printedLink, isCursor, highlighted,
+        background: inverse ? cell.fg : cell.bg, width: cell.width, text: cell.text || " " });
     }
   }
   for (const run of runs) {
@@ -191,8 +243,15 @@ function rowNode(row, cursor, highlights = [], printedLinks = []) {
     if (run.isCursor) part.classList.add("terminal-cursor");
     if (run.highlighted) part.classList.add("terminal-match");
     if (run.highlighted === 2) part.classList.add("terminal-match-active");
-    if (run.fg !== "var(--terminal-text)") part.style.color = run.fg;
-    if (run.bg !== "var(--well)") part.style.backgroundColor = run.bg;
+    const defaultInk = run.fg === "var(--terminal-text)" || run.fg === "var(--well)";
+    if (defaultInk && run.background && run.background !== "Default" && !run.flags.has("DIM")) {
+      const defaultToken = run.fg === "var(--well)" ? "well" : href ? "accent" : "terminal-text";
+      applyAdaptiveInk(part, defaultToken, run.background);
+    } else if (run.fg !== "var(--terminal-text)") part.style.color = run.fg;
+    if (run.bg !== "var(--well)") {
+      part.classList.add("terminal-colored-background");
+      part.style.backgroundColor = run.bg;
+    }
     if (run.flags.has("BOLD")) part.style.fontWeight = "bold";
     if (run.flags.has("ITALIC")) part.style.fontStyle = "italic";
     const decoration = [run.flags.has("UNDERLINE") || href ? "underline" : "", run.flags.has("STRIKETHROUGH") ? "line-through" : ""].filter(Boolean);

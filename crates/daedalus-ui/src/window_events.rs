@@ -141,21 +141,13 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                                     return;
                                 }
                                 if self.state.active_overlay().is_none()
-                                    && let Some(action) =
-                                        self.compute_current_layout().as_ref().and_then(|layout| {
-                                            accessibility::agent_board_action(
-                                                &self.state,
-                                                layout,
-                                                &request,
-                                            )
-                                        })
+                                    && self.compute_current_layout().is_some_and(|layout| {
+                                        self.handle_agent_board_accessibility(&layout, &request)
+                                    })
                                 {
-                                    if request.action == accesskit::Action::Focus {
-                                        self.focus_agent_board(action);
-                                    } else {
-                                        self.activate_agent_board(action);
-                                    }
-                                } else if let Some(action) =
+                                    return;
+                                }
+                                if let Some(action) =
                                     self.compute_current_layout().as_ref().and_then(|layout| {
                                         accessibility::divider_action(
                                             &self.state,
@@ -184,6 +176,18 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                                     accessibility::settings_action(&mut self.state, &request)
                                 {
                                     self.handle_settings_action(action);
+                                } else if self.viewport_metrics().is_some_and(|metrics| {
+                                    accessibility::settings_scroll_action(
+                                        &mut self.state,
+                                        &request,
+                                        (
+                                            metrics.size.width as f32,
+                                            metrics.size.height as f32,
+                                            metrics.scale_factor,
+                                        ),
+                                    )
+                                }) {
+                                    self.request_redraw();
                                 } else if let Some(action) =
                                     accessibility::workspace_action(&mut self.state, &request)
                                 {

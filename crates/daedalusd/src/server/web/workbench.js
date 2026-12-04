@@ -4,7 +4,7 @@ import {
 } from "./workbench-connection.js";
 import { createTerminalInput } from "./workbench-terminal-input.js";
 import {
-  reconcileTerminalRows, selectedTerminalText, terminalSelectionRange,
+  reconcileTerminalRows, selectedTerminalText, terminalPalettes, terminalSelectionRange,
 } from "./workbench-terminal-rendering.js";
 import {
   argumentLines, button, byId, element, markCurrent, on, scrollViewportWithKey, storageGet, storageSet,
@@ -684,14 +684,6 @@ function setPane(id, { automatic = false } = {}) {
   document.dispatchEvent(new CustomEvent("workbench:pane"));
 }
 
-const ansiDark = [
-  "#101419", "#f48e86", "#a4d68d", "#f5cf7b", "#a3bcff", "#e9a6f0", "#8cddd8", "#d2d9e3",
-  "#8595a8", "#ffc0b6", "#c5f3ab", "#ffe398", "#bcd4ff", "#f6c4ff", "#adf9f3", "#f9fbfd",
-];
-const ansiLight = [
-  "#162330", "#a1322b", "#2c6323", "#74510c", "#2c4994", "#80458c", "#1b6365", "#526476",
-  "#566879", "#9f3931", "#336b24", "#775711", "#335bac", "#895294", "#256e70", "#243043",
-];
 function drawTerminal() {
   const grid = terminal.grid;
   if (!grid) return;
@@ -2479,7 +2471,7 @@ function setTheme(theme) {
   byId("diagnostics-theme").textContent = "Theme · daedalus-" + value;
   if (value === "light") setUtilityAction(byId("theme"), "moon", "Switch to dark theme");
   else setUtilityAction(byId("theme"), "sun", "Switch to light theme");
-  (value === "light" ? ansiLight : ansiDark).forEach((color, index) => document.documentElement.style.setProperty("--ansi-" + index, color));
+  terminalPalettes[value].forEach((color, index) => document.documentElement.style.setProperty("--ansi-" + index, color));
   storageSet(localStorage, "daedalus.theme", theme);
 }
 setTheme(storageGet(localStorage, "daedalus.theme") || "system");

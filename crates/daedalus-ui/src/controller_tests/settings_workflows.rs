@@ -3996,6 +3996,49 @@ fn saving_a_template_preserves_the_loaded_revision_zero_library() {
 }
 
 #[test]
+fn settings_precision_wheel_moves_the_same_number_of_rows_at_each_scale() {
+    use daedalus_ui::settings::DiagnosticSection;
+    use winit::{dpi::PhysicalPosition, event::MouseScrollDelta};
+
+    for scale in [1, 2] {
+        let mut w = modern_client(workspace("Scrollable settings"));
+        let scale_factor = scale as f32;
+        let size = (900 * scale, 420 * scale);
+        let metrics = ViewportMetrics {
+            size: size.into(),
+            scale_factor,
+            cell: (8. * scale_factor, 16. * scale_factor),
+        };
+        let settings = &mut w.app.state.settings;
+        settings.activate(Control::DiagnosticsPage);
+        settings.set_diagnostics([(
+            DiagnosticSection::Workspace,
+            (0..100).map(|row| format!("Reading {row}")).collect(),
+        )]);
+        let scroll = |app: &DaedalusApp| {
+            let settings = &app.state.settings;
+            let modal = settings.modal_rect(size.0 as f32, size.1 as f32, scale_factor);
+            settings.layout(modal, scale_factor).scrollbar.unwrap().1.y
+        };
+        let first = scroll(&w.app);
+        w.app
+            .scroll_at(Some(metrics), MouseScrollDelta::LineDelta(0., -1.));
+        let next = scroll(&w.app);
+        assert!(next > first);
+        w.app
+            .scroll_at(Some(metrics), MouseScrollDelta::LineDelta(0., 1.));
+        assert_eq!(scroll(&w.app), first);
+        for expected in [first, next] {
+            w.app.scroll_at(
+                Some(metrics),
+                MouseScrollDelta::PixelDelta(PhysicalPosition::new(0., -15. * f64::from(scale))),
+            );
+            assert_eq!(scroll(&w.app), expected, "scale {scale}");
+        }
+    }
+}
+
+#[test]
 fn settings_scrollbar_drags_to_the_end_and_clicks_back_to_the_start() {
     use daedalus_ui::settings::DiagnosticSection;
 

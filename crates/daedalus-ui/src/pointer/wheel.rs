@@ -145,7 +145,9 @@ impl DaedalusApp {
                 }
             }
             ActiveOverlay::Settings => {
-                let steps = self.wheel_scroll.steps(ScrollTarget::Settings, delta, 30.);
+                let steps = self
+                    .wheel_scroll
+                    .steps(ScrollTarget::Settings, delta, 30. * scale);
                 if steps != 0
                     && let Some(metrics) = metrics
                 {

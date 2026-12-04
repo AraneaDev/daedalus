@@ -11,16 +11,19 @@ mod workspace_toolbar;
 mod worktree;
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use daedalus_proto::{CellFlags, GridRow, PaneId};
+use glyphon::cosmic_text::{Cursor, Ellipsize};
 use glyphon::{
     Attrs, Buffer, Cache, Color as GlyphonColor, Family, FontSystem, Metrics, Resolution, Shaping,
     Style, SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer as GlyphonTextRenderer,
     Viewport, Weight, Wrap,
 };
 
+use super::QuadInstance;
 use crate::config::clamp_font_size;
 use crate::layout::overlays::sanitize_scale;
 use crate::layout::{Rect, WorkspaceLayout};
@@ -251,6 +254,11 @@ struct VisiblePaneDraw {
     row_count: usize,
 }
 
+enum TextLayer {
+    Chrome,
+    Modal { caret_visible: bool },
+}
+
 /// `glyphon` / `cosmic-text` text renderer (Pass 2 of the two-pass renderer).
 pub struct TextRenderer {
     font_system: FontSystem,
@@ -274,6 +282,8 @@ pub struct TextRenderer {
     toolbar_glyph_clips: Vec<(std::ops::Range<usize>, TextBounds)>,
     toolbar_glyph_buffer: Buffer,
     modal_items: Vec<ChromeTextItem>,
+    pub(super) modal_text_quads: Vec<QuadInstance>,
+    find_query_hit: Option<modal::FindQueryHit>,
     modal_glyphs: Vec<glyphon::CustomGlyph>,
     pub(super) has_modal_text: bool,
     pub(super) local_prompt_scroll_limit: usize,
@@ -343,6 +353,8 @@ impl TextRenderer {
             toolbar_glyph_clips: Vec::new(),
             toolbar_glyph_buffer: Buffer::new_empty(Metrics::new(14., 19.)),
             modal_items: Vec::new(),
+            modal_text_quads: Vec::new(),
+            find_query_hit: None,
             modal_glyphs: Vec::new(),
             has_modal_text: false,
             local_prompt_scroll_limit: 0,
@@ -665,6 +677,8 @@ impl TextRenderer {
     ) {
         let (screen_w, screen_h) = screen_size;
         self.modal_items.clear();
+        self.modal_text_quads.clear();
+        self.find_query_hit = None;
         self.modal_glyphs.clear();
         self.local_prompt_scroll_limit = 0;
         let overlay = state.active_overlay();
@@ -902,6 +916,101 @@ impl TextRenderer {
             bounds: rect_to_bounds(spec.bounds),
             default_color: spec.color.to_glyphon_color(),
         })
+    }
+
+    fn push_editable_line(
+        &mut self,
+        mut spec: ChromeLineSpec<'_>,
+        value: &str,
+        selection: Range<usize>,
+        line: Range<usize>,
+        theme: &Theme,
+        layer: TextLayer,
+    ) {
+        let viewport = spec.max_w;
+        let caret_width = self.scale_factor.max(1.);
+        spec.bounds.x = spec.left;
+        spec.bounds.width = viewport;
+        let line_height = spec.line_height_logical * self.scale_factor;
+        let Some(mut item) = self.build_chrome_text_with(
+            spec,
+            false,
+            false,
+            Family::SansSerif,
+            |buffer, attrs, shaping| {
+                buffer.set_ellipsize(Ellipsize::None);
+                buffer.set_size(None, Some(line_height * 1.5));
+                buffer.set_text(value, attrs, shaping, None);
+            },
+        ) else {
+            return;
+        };
+        let offset = line.start;
+        let line_end = offset + value.len();
+        let caret = (offset..=line_end)
+            .contains(&selection.end)
+            .then(|| Cursor::new(0, selection.end - offset));
+        let local = |index: usize| Cursor::new(0, index.clamp(offset, line_end) - offset);
+        let start = local(selection.start.min(selection.end));
+        let end = local(selection.start.max(selection.end));
+        let top = spec.top.max(spec.bounds.y);
+        let height = ((spec.top + line_height).min(spec.bounds.bottom()) - top).max(0.);
+        let run = item.buffer.layout_runs().next();
+        let caret_x = caret.map(|cursor| {
+            run.as_ref()
+                .and_then(|run| run.cursor_position(&cursor))
+                .unwrap_or_default()
+        });
+        let shift = caret_x.map_or(0., |x| (x - (viewport - caret_width).max(0.)).max(0.));
+        let (items, quads, caret_visible) = match layer {
+            TextLayer::Chrome => (&mut self.chrome_items, &mut self.board_icon_quads, true),
+            TextLayer::Modal { caret_visible } => (
+                &mut self.modal_items,
+                &mut self.modal_text_quads,
+                caret_visible,
+            ),
+        };
+        let mut highlight = |x: f32, width: f32| {
+            let left = (x - shift).clamp(0., viewport);
+            let right = (x + width - shift).clamp(0., viewport);
+            if right > left {
+                quads.push(QuadInstance::from_xywh(
+                    spec.left + left,
+                    top,
+                    right - left,
+                    height,
+                    theme.text_muted.with_alpha(0.24),
+                ));
+            }
+        };
+        if start != end
+            && let Some(run) = run.as_ref()
+        {
+            for (x, width) in run.highlight(start, end) {
+                highlight(x, width);
+            }
+        }
+        if line_end < line.end
+            && selection.start.min(selection.end) < line.end
+            && selection.start.max(selection.end) > line_end
+        {
+            let x = run
+                .as_ref()
+                .and_then(|run| run.cursor_position(&Cursor::new(0, value.len())))
+                .unwrap_or_default();
+            highlight(x, 4. * caret_width);
+        }
+        if caret_visible && let Some(x) = caret_x {
+            quads.push(QuadInstance::from_xywh(
+                spec.left + (x - shift).max(0.),
+                top,
+                caret_width.min(viewport),
+                height,
+                theme.text_primary,
+            ));
+        }
+        item.left -= shift;
+        items.push(item);
     }
 
     fn push_chrome_line(&mut self, spec: ChromeLineSpec<'_>) {

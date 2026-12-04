@@ -32,7 +32,7 @@ use daedalus_ui::input::{
 };
 use daedalus_ui::layout::HitTarget;
 use daedalus_ui::renderer::GpuRenderer;
-use daedalus_ui::state::{ActiveOverlay, AgentPreset, AppState, ConnectionState};
+use daedalus_ui::state::{ActiveOverlay, AgentPreset, AppState, ConnectionState, SearchControl};
 use pointer::WheelScroll;
 use tracing_subscriber::EnvFilter;
 use viewport::ViewportMetrics;
@@ -686,12 +686,17 @@ impl DaedalusApp {
             | UiAction::CloseModalCancel => self.handle_dialog_action(action),
             UiAction::ToggleSearch
             | UiAction::PasteSearchQuery
+            | UiAction::CopySearchQuery
+            | UiAction::CutSearchQuery
             | UiAction::SearchSetQuery(_)
             | UiAction::SearchText(_)
             | UiAction::SearchBackspace
             | UiAction::SearchDelete
             | UiAction::SearchMove(..)
             | UiAction::SearchSelectAll
+            | UiAction::SearchFocusControl(_)
+            | UiAction::SearchCycleControl(_)
+            | UiAction::SearchActivateControl
             | UiAction::SearchToggleCase
             | UiAction::SearchNext
             | UiAction::SearchSubmit
@@ -818,7 +823,25 @@ impl DaedalusApp {
         } else {
             None
         };
-        let action = terminal_shortcut.unwrap_or_else(|| {
+        let activate_find_control = overlay == Some(ActiveOverlay::Search)
+            && self
+                .state
+                .search
+                .as_ref()
+                .is_some_and(|search| search.focused_control() != SearchControl::Query)
+            && self.modifiers.difference(ModifiersState::SHIFT).is_empty()
+            && (matches!(
+                logical_key,
+                winit::keyboard::Key::Named(
+                    winit::keyboard::NamedKey::Enter | winit::keyboard::NamedKey::Space
+                )
+            ) || matches!(logical_key, winit::keyboard::Key::Character(text) if text == " "));
+        let shortcut = if activate_find_control {
+            Some(UiAction::SearchActivateControl)
+        } else {
+            terminal_shortcut
+        };
+        let action = shortcut.unwrap_or_else(|| {
             let modes = self
                 .state
                 .focused_pane_id()

@@ -10,11 +10,12 @@ use daedalus_proto::{PaneId, PaneRole, WorkspaceId};
 use daedalus_ui::agent_board::{Action, Appearance};
 use daedalus_ui::input::UiAction;
 use daedalus_ui::layout::footer::WidgetFooterCellKind;
+use daedalus_ui::layout::overlays::{search_control_rect, search_query_rect};
 use daedalus_ui::layout::{
     Divider, HitTarget, PaneSplits, Rect, WorkspaceControl, WorkspaceLayout, hit_test,
 };
 use daedalus_ui::selection::CellPos;
-use daedalus_ui::state::{ActiveOverlay, AppState};
+use daedalus_ui::state::{ActiveOverlay, AppState, SearchControl};
 use std::time::Instant;
 
 use dividers::{DividerDrag, divider_at};
@@ -87,6 +88,7 @@ struct PointerHit {
     target: HitTarget,
     board_hover: Option<Action>,
     over_board_action: bool,
+    find_control: Option<SearchControl>,
     workspace_control: Option<WorkspaceControl>,
     viewport_available: bool,
 }
@@ -380,11 +382,26 @@ impl DaedalusApp {
         if preview_at(layout, &self.state, (x, y)) {
             return true;
         }
-        if let Some(bar) = layout.terminal_search_bar(&self.state, scale)
-            && let Some(action) = search_click(bar, x, y)
-        {
-            self.handle_ui_action(action);
-            return true;
+        if let Some(bar) = layout.terminal_search_bar(&self.state, scale) {
+            let query = search_query_rect(bar);
+            if query.contains(x, y) {
+                if let Some(search) = self.state.search.as_mut() {
+                    if let Some(index) = self
+                        .renderer
+                        .as_ref()
+                        .and_then(|renderer| renderer.find_query_index_at(query, search, x))
+                    {
+                        search.place_cursor(index, self.modifiers.shift_key());
+                    }
+                    search.focus_control(SearchControl::Query);
+                    self.request_redraw();
+                }
+                return true;
+            }
+            if let Some(action) = search_click(bar, x, y) {
+                self.handle_ui_action(action);
+                return true;
+            }
         }
         if self.state.active_overlay().is_none()
             && let Some(workspace) = self.state.active_workspace_id
@@ -626,11 +643,24 @@ impl DaedalusApp {
                     .find(|(_, rect)| rect.contains(x, y))
             })
             .map(|(control, _)| control);
+        let find_control = self
+            .state
+            .search
+            .as_ref()
+            .filter(|_| self.state.active_overlay() == Some(ActiveOverlay::Search))
+            .and_then(|search| {
+                let bar = layout.terminal_search_bar(&self.state, metrics.scale_factor)?;
+                SearchControl::ORDER.into_iter().find(|&control| {
+                    search.control_enabled(control)
+                        && search_control_rect(bar, control).contains(x, y)
+                })
+            });
         PointerHit {
             divider,
             target,
             board_hover,
             over_board_action: board_action.is_some(),
+            find_control,
             workspace_control,
             viewport_available,
         }
@@ -674,6 +704,8 @@ impl DaedalusApp {
             window.set_cursor(match hit.divider {
                 Some(Divider::Column) => CursorIcon::ColResize,
                 Some(_) => CursorIcon::RowResize,
+                None if hit.find_control == Some(SearchControl::Query) => CursorIcon::Text,
+                None if hit.find_control.is_some() => CursorIcon::Pointer,
                 None if self.pointer.hovered_url.is_some()
                     || hit.over_board_action
                     || hit.workspace_control.is_some()

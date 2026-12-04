@@ -214,9 +214,17 @@ pub(super) fn translate_search_key(
         ModifiersState::CONTROL
     };
     if mods.difference(ModifiersState::SHIFT) == primary
-        && matches!(key, Key::Character(ch) if ch.eq_ignore_ascii_case("v"))
+        && let Key::Character(ch) = key
     {
-        return UiAction::PasteSearchQuery;
+        if ch.eq_ignore_ascii_case("v") {
+            return UiAction::PasteSearchQuery;
+        }
+        if ch.eq_ignore_ascii_case("c") {
+            return UiAction::CopySearchQuery;
+        }
+        if ch.eq_ignore_ascii_case("x") {
+            return UiAction::CutSearchQuery;
+        }
     }
 
     if mods == primary && matches!(key, Key::Character(ch) if ch.eq_ignore_ascii_case("a")) {
@@ -229,6 +237,7 @@ pub(super) fn translate_search_key(
 
     match key {
         Key::Named(NamedKey::Escape) => UiAction::SearchCancel,
+        Key::Named(NamedKey::Tab) => UiAction::SearchCycleControl(mods.shift_key()),
         Key::Named(NamedKey::F4) => UiAction::SearchToggleCase,
         Key::Named(NamedKey::Enter) => {
             if mods.shift_key() {

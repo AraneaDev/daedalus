@@ -1,11 +1,22 @@
 use super::{TerminalControls, bounds, editable_field, named};
 use accesskit::{Action, ActionData, ActionRequest, Live, Node, NodeId, Role, TreeId};
 use daedalus_ui::input::{UiAction, filter_modal_text};
-use daedalus_ui::layout::{
-    Rect,
-    overlays::{search_controls, search_query_rect, search_submit_rect},
-};
-use daedalus_ui::state::AppState;
+use daedalus_ui::layout::{Rect, overlays::search_control_rect};
+use daedalus_ui::state::{AppState, SearchControl};
+
+fn control_id(base: NodeId, control: SearchControl) -> NodeId {
+    NodeId(
+        base.0
+            + match control {
+                SearchControl::Previous => 0,
+                SearchControl::Next => 1,
+                SearchControl::MatchCase => 2,
+                SearchControl::Query => 3,
+                SearchControl::Submit => 6,
+                SearchControl::Close => 7,
+            },
+    )
+}
 
 pub(super) fn append(
     state: &AppState,
@@ -20,71 +31,59 @@ pub(super) fn append(
         search_node.set_bounds(bounds(bar));
     }
     let base = controls.register_search(search.session());
-    let rectangles = bar.map(search_controls);
-    for (index, (label, shortcut)) in [
-        ("Previous match", "Shift+Enter"),
-        ("Next match", "Enter"),
-        ("Match case", "F4"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let is_case = index == 2;
-        let mut control = named(
-            if is_case {
-                Role::CheckBox
-            } else {
-                Role::Button
-            },
-            label,
-        );
-        control.set_keyboard_shortcut(shortcut);
-        if let Some(rectangles) = rectangles {
-            control.set_bounds(bounds(rectangles[index]));
-        }
-        if is_case {
-            control.set_toggled(search.case_sensitive.into());
-        }
-        if is_case || !search.matches.is_empty() || (index == 1 && search.error.is_some()) {
-            control.add_action(Action::Click);
+    for control in SearchControl::ORDER {
+        let mut node = match control {
+            SearchControl::Query => {
+                let mut query = editable_field(
+                    "Search query",
+                    &search.query,
+                    NodeId(base.0 + 4),
+                    search.selection(),
+                    nodes,
+                );
+                query.clear_required();
+                query.set_placeholder("Find in terminal");
+                query
+            }
+            SearchControl::MatchCase => {
+                let mut toggle = named(Role::CheckBox, "Match case");
+                toggle.set_toggled(search.case_sensitive.into());
+                toggle.set_keyboard_shortcut("F4");
+                toggle
+            }
+            _ => {
+                let (label, shortcut) = match control {
+                    SearchControl::Submit => ("Search terminal", None),
+                    SearchControl::Previous => ("Previous match", Some("Shift+Enter")),
+                    SearchControl::Next if search.error.is_some() => {
+                        ("Retry search", Some("Enter"))
+                    }
+                    SearchControl::Next => ("Next match", Some("Enter")),
+                    SearchControl::Close => ("Close Find", Some("Escape")),
+                    _ => unreachable!("query and match case handled above"),
+                };
+                let mut button = named(Role::Button, label);
+                if let Some(shortcut) = shortcut {
+                    button.set_keyboard_shortcut(shortcut);
+                }
+                button
+            }
+        };
+        if search.control_enabled(control) {
+            node.add_action(Action::Focus);
+            if control.activation().is_some() {
+                node.add_action(Action::Click);
+            }
         } else {
-            control.set_disabled();
+            node.set_disabled();
         }
-        let id = NodeId(base.0 + index as u64);
+        if let Some(bar) = bar {
+            node.set_bounds(bounds(search_control_rect(bar, control)));
+        }
+        let id = control_id(base, control);
         search_node.push_child(id);
-        nodes.push((id, control));
+        nodes.push((id, node));
     }
-    let query_id = NodeId(base.0 + 3);
-    let mut query = editable_field(
-        "Search query",
-        &search.query,
-        NodeId(base.0 + 4),
-        search.selection(),
-        nodes,
-    );
-    query.clear_required();
-    query.add_action(Action::Focus);
-    query.set_placeholder("Find in terminal");
-    if let Some(bar) = bar {
-        query.set_bounds(bounds(search_query_rect(bar)));
-    }
-    let submit_id = NodeId(base.0 + 6);
-    let mut submit = named(Role::Button, "Search terminal");
-    if let Some(bar) = bar {
-        submit.set_bounds(bounds(search_submit_rect(bar)));
-    }
-    if search.query.is_empty() {
-        submit.set_disabled();
-    } else {
-        submit.add_action(Action::Click);
-    }
-    let children: Vec<_> = [query_id, submit_id]
-        .into_iter()
-        .chain(search_node.children().iter().copied())
-        .collect();
-    search_node.set_children(children);
-    nodes.push((query_id, query));
-    nodes.push((submit_id, submit));
     if let Some(label) = search.status_label(rendered_cols) {
         let mut status = named(Role::Status, label);
         status.set_live(Live::Polite);
@@ -100,7 +99,7 @@ pub(super) fn append(
         search_node.push_child(id);
         nodes.push((id, status));
     }
-    query_id
+    control_id(base, search.focused_control())
 }
 
 pub(super) fn action(
@@ -113,25 +112,16 @@ pub(super) fn action(
     }
     let search = state.search.as_ref()?;
     let base = controls.search_base(search.session())?;
-    let control = request.target_node.0.checked_sub(base.0)?;
-    if control == 3 {
-        return match (request.action, request.data.as_ref()) {
-            (Action::Focus, _) => Some(UiAction::Ignore),
-            (Action::SetValue, Some(ActionData::Value(text))) => {
-                let query = filter_modal_text(text, true).unwrap_or_default();
-                Some(UiAction::SearchSetQuery(query))
-            }
-            _ => None,
-        };
-    }
-    if request.action != Action::Click {
-        return None;
-    }
-    match control {
-        0 if !search.matches.is_empty() => Some(UiAction::SearchPrev),
-        1 if !search.matches.is_empty() || search.error.is_some() => Some(UiAction::SearchNext),
-        2 => Some(UiAction::SearchToggleCase),
-        6 if !search.query.is_empty() => Some(UiAction::SearchSubmit),
+    let control = SearchControl::ORDER.into_iter().find(|&control| {
+        control_id(base, control) == request.target_node && search.control_enabled(control)
+    })?;
+    match (request.action, request.data.as_ref()) {
+        (Action::Focus, _) => Some(UiAction::SearchFocusControl(control)),
+        (Action::Click, _) => control.activation(),
+        (Action::SetValue, Some(ActionData::Value(text))) if control == SearchControl::Query => {
+            let query = filter_modal_text(text, true).unwrap_or_default();
+            Some(UiAction::SearchSetQuery(query))
+        }
         _ => None,
     }
 }

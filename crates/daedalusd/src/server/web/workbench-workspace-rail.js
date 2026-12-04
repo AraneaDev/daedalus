@@ -254,7 +254,7 @@ function renderWorkspaceRow(model, { chooseWorkspace, confirmWorkspaceClose, ins
     result.dataset.result = failed ? "failed" : "passed";
     if (failed) {
       result.dataset.rowAction = "failure";
-      result.setAttribute("aria-label", "Inspect runner failure in " + label);
+      result.setAttribute("aria-label", result.textContent + " · Inspect runner failure in " + label);
     } else {
       result.id = "workspace-result-" + id;
       description.push(result.id);

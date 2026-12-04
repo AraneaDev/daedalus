@@ -218,6 +218,29 @@ fn push_reading_viewport(
 }
 
 impl SettingsLayout {
+    fn page_rows(&self) -> usize {
+        self.end_row
+            .saturating_sub(self.first_row)
+            .saturating_sub(1)
+            .max(1)
+    }
+
+    pub fn scroll_fraction_after_pages(&self, pages: isize) -> f32 {
+        let max = self.max_first_row;
+        if max == 0 {
+            return 0.;
+        }
+        let page = self.page_rows() as isize;
+        let row = self
+            .first_row
+            .saturating_add_signed(page.saturating_mul(pages))
+            .min(max);
+        self.scroll_offsets.as_ref().map_or_else(
+            || row as f32 / max as f32,
+            |offsets| offsets[row] / offsets[max],
+        )
+    }
+
     pub fn scrollbar_hit(&self, x: f32, y: f32) -> bool {
         self.scrollbar.is_some_and(|(track, _)| {
             let width = 9. * self.unit;
@@ -1082,7 +1105,7 @@ impl SettingsDialog {
         }
         let modal = self.modal_rect(w, h, dpi);
         let layout = self.layout(modal, dpi);
-        let page = (layout.end_row - layout.first_row).saturating_sub(1).max(1);
+        let page = layout.page_rows();
         let first_row = match key {
             ArrowUp => layout.first_row.saturating_sub(1),
             ArrowDown => layout.first_row + 1,
@@ -1121,6 +1144,7 @@ impl SettingsDialog {
         }
         self.first_row = first_row;
         self.revision = self.revision.wrapping_add(1);
+        self.scroll_revisions = self.scroll_revisions.wrapping_add(1);
         let previous_focus = self.focus;
         self.focus = if self.is_standalone_output() {
             Control::Cancel
