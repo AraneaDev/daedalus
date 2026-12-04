@@ -77,6 +77,28 @@ and removes its scratch directory when it exits. Set `CARGO_TARGET_DIR` to reuse
 build cache between runs. See the [Agent Board interaction contract](agent-board.md) for shared
 coordination behaviors and fixture scenarios.
 
+### Comparing Workbench clients
+
+Use the same workspace state and scenario ID in browser and desktop tests. Shared scenario
+fixtures live in `scripts/tests/fixtures/workbench-ux-scenarios.json`. Compare action labels and
+order, focus return, status and recovery, and the typed action each control requests. Capture each
+client in both themes and compare the amount of space given to decisions, details, and feedback.
+
+The Agent Board switches to a side-by-side inspector at 860 logical pixels of available
+Workbench width. Measure the main container content box in the browser and the Board bounds in
+the native client. The browser has 8 px of main padding on each side and a 240 px rail when it is
+expanded. The native Board takes the full window width. For a 980 px wide comparison, use
+approximately 1236 CSS px with the browser rail open and 980 logical px on desktop. For the compact
+390 CSS px browser capture with the rail above the Board, compare about 374 logical px on desktop.
+Measure the actual content width before recording captures, especially when zoom or scrollbars
+affect the layout.
+
+Use keyboard focus and the accessibility tree to compare interactions. Browser coarse-pointer
+targets and desktop AccessKit actions are equivalent paths, with platform-specific rendering.
+Keep local file picker and clipboard approval behavior within each platform's permission model
+and compare the action and resulting state. Test browser forced colors separately from desktop
+light and dark themes. Document other platform differences with the affected paired scenario.
+
 After changing the typed action catalog, regenerate its reference from the current CLI build:
 
 ```sh

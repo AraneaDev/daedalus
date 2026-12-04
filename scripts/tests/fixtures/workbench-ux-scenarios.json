@@ -1,0 +1,30 @@
+{
+  "board_destination_baseline": {
+    "id": "board_destination_baseline",
+    "seed": { "participants": ["lead", "worker"] },
+    "expected": {
+      "destinations": ["Tasks", "Participants", "Inbox", "Activity"],
+      "requiredReads": ["agent.board", "agent.list", "agent.timeline"]
+    },
+    "viewport": {
+      "compact": { "width": 390, "height": 780 },
+      "wide": { "boardWidth": 980, "height": 850 }
+    }
+  },
+  "board_decision_queue": {
+    "id": "board_decision_queue",
+    "seed": {
+      "participants": ["lead", "worker", "reviewer"],
+      "proposal": "Review release notes",
+      "queued": "Collect evidence",
+      "goal": "Prepare release",
+      "recipientFilter": "reviewer"
+    },
+    "expected": {
+      "decisionSection": "Needs you",
+      "standaloneSection": "Standalone tasks",
+      "recipientLabel": "Standalone tasks for",
+      "goalsEntry": "Goals"
+    }
+  }
+}
