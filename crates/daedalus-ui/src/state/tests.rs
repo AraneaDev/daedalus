@@ -376,7 +376,7 @@ fn history_reset_discards_displayed_rows_inflight_reads_and_search_results() {
     pane.viewport_rows = vec![make_row(0, 12, "live")];
     pane.set_scroll_offset(4);
     let initial = pane.begin_scrollback_request().unwrap();
-    pane.apply_scrollback(initial, 12, vec![make_row(0, 8, "old")]);
+    pane.apply_scrollback(initial, 12, vec![make_row(0, 8, "old")], None);
     pane.set_scroll_offset(5);
     let late = pane.begin_scrollback_request().unwrap();
     let reset = GridDelta {
@@ -394,7 +394,7 @@ fn history_reset_discards_displayed_rows_inflight_reads_and_search_results() {
     };
     app.apply_server_event(ServerEvent::GridDelta(reset));
     let pane = app.panes.get_mut(&pane_id).unwrap();
-    pane.apply_scrollback(late, 12, vec![make_row(0, 7, "wrong")]);
+    pane.apply_scrollback(late, 12, vec![make_row(0, 7, "wrong")], None);
     assert_eq!(pane.requested_scroll_offset, 0);
     assert_eq!(pane.scroll_offset, 0);
     assert_eq!(pane.scrollback_len, 0);
@@ -435,7 +435,7 @@ fn resync_snapshot_invalidates_erased_history_even_if_new_lines_already_accumula
     assert_eq!(app.apply_grid_snapshot(stale), Some(id));
     assert!(!app.apply_search_results(id, generation, 20, vec![]));
     let pane = app.panes.get_mut(&id).unwrap();
-    pane.apply_scrollback(pending, 20, vec![make_row(0, 1, "old")]);
+    pane.apply_scrollback(pending, 20, vec![make_row(0, 1, "old")], None);
     assert_eq!(pane.scrollback_len, 5);
     assert_eq!(pane.requested_scroll_offset, 0);
     assert_eq!(row_text(&pane.visible_rows()[0]), "live");

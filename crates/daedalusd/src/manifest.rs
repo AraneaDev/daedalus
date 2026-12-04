@@ -246,7 +246,7 @@ pub fn parse_project_manifest(contents: &str) -> Result<LoadedManifest, toml::de
 /// warning via `tracing::warn!` and fall back cleanly to `None`.
 pub fn load_project_manifest(root_dir: &Path) -> Option<LoadedManifest> {
     let path = root_dir.join(MANIFEST_FILENAME);
-    let contents = match std::fs::read_to_string(&path) {
+    let contents = match crate::file_read::read_repo_config(&path) {
         Ok(c) => c,
         Err(err) if err.kind() == ErrorKind::NotFound => return None,
         Err(err) => {
@@ -392,6 +392,20 @@ API_BASE = "http://localhost:8080"
     fn returns_none_when_manifest_is_missing() {
         let dir = tempdir().unwrap();
         assert_eq!(load_project_manifest(dir.path()), None);
+    }
+
+    #[test]
+    fn limits_project_manifest_bytes_before_decoding() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(MANIFEST_FILENAME);
+        let mut contents = "[agent]\npreset = 'codex'\n#".to_owned();
+        contents.push_str(&" ".repeat(2 * 1024 * 1024 - contents.len()));
+        std::fs::write(&path, &contents).unwrap();
+        assert!(load_project_manifest(dir.path()).is_some());
+
+        contents.push(' ');
+        std::fs::write(&path, contents).unwrap();
+        assert!(load_project_manifest(dir.path()).is_none());
     }
 
     #[test]

@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const RUNNER_MODE: &str = "run_in_runner";
 const INLINE_OPTIONS: [&str; 2] = ["env", "timeout_seconds"];
+const COLLECTION_ORDER: &str = "$order";
 
 pub fn merge_workspace(
     base: &WorkspaceDocument,
@@ -292,7 +293,7 @@ impl Merge<'_> {
         let local_order = common_order(&local);
         let incoming_order = common_order(&incoming);
         let order = self.value(
-            &child(path, "$order"),
+            &child(path, COLLECTION_ORDER),
             Some(&base_order),
             Some(&local_order),
             Some(&incoming_order),
@@ -314,8 +315,15 @@ impl Merge<'_> {
                 if !seen.insert(*id) {
                     return None;
                 }
+                let item_path = if *id == COLLECTION_ORDER {
+                    // A literal ID cannot claim the ordering path. The escaping
+                    // of '~' in child() keeps this additional escape unambiguous.
+                    format!("{path}/~2order")
+                } else {
+                    child(path, id)
+                };
                 self.value(
-                    &child(path, id),
+                    &item_path,
                     base.values.get(id).copied(),
                     local.values.get(id).copied(),
                     incoming.values.get(id).copied(),
@@ -438,7 +446,57 @@ fn child(path: &str, key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use daedalus_proto::{Assignment, PaneRole};
     use serde_json::json;
+
+    #[test]
+    fn audit_assignment_named_order_has_a_separate_conflict_from_reordering() {
+        let workspace = |entries: &[(&str, &str)]| {
+            let mut workspace = WorkspaceDocument::new("Fixture".into());
+            workspace.assignments = entries
+                .iter()
+                .map(|&(id, name)| Assignment {
+                    id: id.into(),
+                    name: name.into(),
+                    role: PaneRole::Runner,
+                    argv: vec!["echo".into()],
+                })
+                .collect();
+            workspace
+        };
+        let base = workspace(&[("a", "A"), ("b", "B"), ("c", "C"), ("$order", "Before")]);
+        let local = workspace(&[("b", "B"), ("a", "A"), ("c", "C")]);
+        let incoming = workspace(&[("a", "A"), ("c", "C"), ("b", "B"), ("$order", "After")]);
+        let (_, conflicts) = merge_workspace(&base, &local, &incoming, &BTreeMap::new()).unwrap();
+
+        assert_eq!(conflicts.len(), 2);
+        assert_eq!(conflicts[0].path, "/assignments/$order");
+        assert_ne!(conflicts[0].path, conflicts[1].path);
+
+        for (order, assignment) in [
+            (ConflictChoice::Incoming, ConflictChoice::Local),
+            (ConflictChoice::Local, ConflictChoice::Incoming),
+        ] {
+            let choices = BTreeMap::from([
+                (conflicts[0].path.clone(), order),
+                (conflicts[1].path.clone(), assignment),
+            ]);
+            let (result, unresolved) = merge_workspace(&base, &local, &incoming, &choices).unwrap();
+            assert!(unresolved.is_empty());
+            let ids: Vec<_> = result
+                .assignments
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect();
+            match order {
+                ConflictChoice::Incoming => assert_eq!(ids, ["a", "c", "b"]),
+                ConflictChoice::Local => {
+                    assert_eq!(ids, ["b", "a", "c", "$order"]);
+                    assert_eq!(result.assignments[3].name, "After");
+                }
+            }
+        }
+    }
 
     #[test]
     fn execution_context_replaces_option_conflicts_and_preserves_argv_conflicts() {

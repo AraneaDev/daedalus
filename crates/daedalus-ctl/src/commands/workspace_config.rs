@@ -2,7 +2,7 @@ use super::document_io::{edit_text, read_input, write_output};
 use super::workspace::{persistence_warning, print_persistence_warning};
 use super::workspace_target::Target;
 use crate::client::{ClientError, DaemonClient};
-use crate::{resolve_dir, unexpected_response};
+use crate::unexpected_response;
 use clap::Args;
 use daedalus_proto::workbench::{
     ConflictChoice, WorkbenchState, WorkspaceDocument, WorkspaceImportPreview,
@@ -41,6 +41,9 @@ impl Configure {
             let draft = edit_text(&text)?;
             let saved = async {
                 let document = preview_text(client, id, draft.text()?).await?.incoming;
+                if document == current.document {
+                    return print_unchanged(&current, self.json);
+                }
                 let state = if current.revision == 0 && current.repo_baseline.is_none() {
                     // At revision zero siblings can update inherited assignments
                     // without changing our revision. This existing import RPC
@@ -104,7 +107,7 @@ impl Import {
         if let Some(root_dir) = self.new {
             let preview = match client
                 .request(ClientMessage::PreviewWorkspaceCreation {
-                    root_dir: resolve_dir(Some(root_dir))?,
+                    root_dir: client.resolve_directory(Some(root_dir))?,
                     source,
                     linked: self.repo && !self.copy,
                 })
@@ -388,6 +391,18 @@ pub(super) fn print_state(state: &WorkbenchState, json: bool) -> Result<(), Clie
     } else {
         println!(
             "{} saved at revision {}",
+            state.document.name, state.revision
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn print_unchanged(state: &WorkbenchState, json: bool) -> Result<(), ClientError> {
+    if json {
+        print_state(state, true)?;
+    } else {
+        println!(
+            "{} unchanged at revision {}",
             state.document.name, state.revision
         );
     }

@@ -1,4 +1,4 @@
-use super::{DaedalusApp, import_review};
+use super::{DaedalusApp, import_review, widget_readings_match_revision};
 use daedalus_proto::workbench::WidgetActionResult;
 use daedalus_proto::{ClientMessage, PaneSummary, ResponsePayload, WorkspaceId, WorkspaceInfo};
 use daedalus_ui::bridge::{UiCommand, WorkbenchOperation};
@@ -55,7 +55,12 @@ impl DaedalusApp {
                 self.state.settings.show_widget_test_result(result);
             }
             ResponsePayload::WidgetResults(results)
-                if self.state.active_workspace_id == Some(id) =>
+                if matches!(operation, WorkbenchOperation::WidgetRead { revision, navigation }
+                    if self.state.launch_selection_is_current(id, navigation)
+                        && self.state.workbench.as_ref().is_some_and(|(workspace, state)| {
+                            *workspace == id && state.revision == revision
+                        })
+                        && widget_readings_match_revision(&results, revision)) =>
             {
                 if settings
                     && self.state.settings.custom.showing_details

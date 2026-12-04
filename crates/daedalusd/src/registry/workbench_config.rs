@@ -163,7 +163,7 @@ impl Registry {
     }
 
     pub(super) fn publish_workbench_change(
-        events: &tokio::sync::broadcast::Sender<ServerEvent>,
+        events: &crate::event_broadcast::EventPublisher,
         id: WorkspaceId,
         widget_commands: &WidgetCommands,
         state: &WorkbenchState,

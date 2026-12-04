@@ -833,6 +833,7 @@ fn workspace_activity_replays_events_between_overlapping_first_reads() {
 fn workspace_activity_uses_its_own_cursor_and_opens_the_exact_selected_recording() {
     use daedalus_proto::{
         ActivityCursor, ActivityEntry, ActivityKind, ActivityPage, GridRow, GridSnapshot,
+        HistoryPageBounds,
     };
     use daedalus_ui::bridge::AnchoredScrollback;
 
@@ -1022,8 +1023,14 @@ fn workspace_activity_uses_its_own_cursor_and_opens_the_exact_selected_recording
         ticket,
         result: Ok(AnchoredScrollback {
             history_generation: 2,
-            total_scrollback: 1000,
-            offset_from_bottom: Some(87),
+            total_scrollback: 87,
+            offset_from_bottom: Some(86),
+            page: Some(HistoryPageBounds {
+                offset_from_bottom: 87,
+                oldest_offset: 87,
+                older_offset: 87,
+                newer_offset: 82,
+            }),
             rows: vec![row(102)],
         }),
     };
@@ -1048,6 +1055,15 @@ fn workspace_activity_uses_its_own_cursor_and_opens_the_exact_selected_recording
     let anchor = open_recording(&mut w);
     w.app.handle_daemon_event(reply(anchor));
     assert_eq!(w.app.state.panes[&agent].visible_rows()[0].abs_row, 102);
+    assert_eq!(w.app.state.panes[&agent].scroll_offset, 87);
+
+    let current = open(&mut w, 13);
+    receive(&mut w, current, 13, vec![]);
+    let anchor = open_recording(&mut w);
+    assert!(w.app.is_workspace_activity_reply(agent, anchor));
+    w.app.handle_ui_action(UiAction::ScrollPageUp);
+    assert!(!w.app.is_workspace_activity_reply(agent, anchor));
+    assert!(w.idle(), "the oldest history page has no previous page");
 
     w.app.handle_ui_action(UiAction::ScrollToBottom);
     let current = open(&mut w, 13);
@@ -1060,6 +1076,7 @@ fn workspace_activity_uses_its_own_cursor_and_opens_the_exact_selected_recording
             history_generation: 2,
             total_scrollback: 1000,
             offset_from_bottom: Some(0),
+            page: None,
             rows: vec![],
         }),
     });

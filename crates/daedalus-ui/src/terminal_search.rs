@@ -96,16 +96,23 @@ impl DaedalusApp {
                     return;
                 }
                 search.total_scrollback = page.total_scrollback;
-                match page.offset_from_bottom {
+                let offset = page
+                    .page
+                    .map(|bounds| bounds.offset_from_bottom)
+                    .or(page.offset_from_bottom);
+                match offset {
                     Some(0) => {
                         pane.scrollback_len = page.total_scrollback;
                         if !pane.reveal_live_row(anchor.abs_row) {
                             pane.reset_scroll();
                         }
                     }
-                    Some(offset) => {
-                        pane.show_anchored_history(page.total_scrollback, offset, page.rows)
-                    }
+                    Some(offset) => pane.show_anchored_history(
+                        page.total_scrollback,
+                        offset,
+                        page.rows,
+                        page.page,
+                    ),
                     None => {
                         search.error = Some("This match is no longer available. Retry Find.".into())
                     }

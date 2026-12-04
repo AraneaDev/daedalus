@@ -465,6 +465,8 @@ impl WidgetResult {
 pub struct WidgetSnapshot {
     pub id: String,
     pub result: WidgetResult,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workbench_revision: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

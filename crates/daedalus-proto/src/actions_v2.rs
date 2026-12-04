@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use uuid::Uuid;
 
 pub const VERSION: u32 = 2;
-pub const MAX_TERMINAL_GRID_CELLS: u32 = 256 * 1024;
+pub const MAX_TERMINAL_GRID_CELLS: u32 = crate::types::MAX_TERMINAL_GRID_CELLS as u32;
 
 /// Normalize zero dimensions and enforce the total visible-cell limit.
 pub fn terminal_grid_dimensions(cols: u16, rows: u16) -> Result<(u16, u16), ProtoError> {

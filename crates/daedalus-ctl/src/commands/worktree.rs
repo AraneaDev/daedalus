@@ -1,6 +1,6 @@
 use super::workspace::{persistence_warning, print_persistence_warning};
 use crate::client::DaemonClient;
-use crate::{WorktreeAction, parse_env_pairs, resolve_dir, unexpected_response};
+use crate::{WorktreeAction, parse_env_pairs, unexpected_response};
 use daedalus_proto::ClientMessage;
 use daedalus_proto::ResponsePayload;
 
@@ -10,7 +10,7 @@ pub(crate) async fn execute(
 ) -> Result<(), Box<dyn std::error::Error>> {
     match action {
         WorktreeAction::List { dir } => {
-            let repo_dir = resolve_dir(dir)?;
+            let repo_dir = client.resolve_directory(dir)?;
             match client
                 .request(ClientMessage::DiscoverWorktrees { repo_dir })
                 .await?
@@ -32,7 +32,7 @@ pub(crate) async fn execute(
             existing,
             env,
         } => {
-            let repo_dir = resolve_dir(dir)?;
+            let repo_dir = client.resolve_directory(dir)?;
             let env_map = parse_env_pairs(&env)?;
             let warning = persistence_warning(client).await?;
             match client

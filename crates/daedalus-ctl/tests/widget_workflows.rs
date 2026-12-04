@@ -1138,6 +1138,19 @@ async fn terminal_editor_updates_a_definition_and_keeps_state_on_cancel() {
             "draft retained unexpectedly: {path}"
         );
     };
+    set_editor("#!/bin/sh\nexit 0\n");
+    let unchanged = output(
+        app.command(&["workspace", "configure", "--edit", "--workspace", id])
+            .env("VISUAL", &editor)
+            .env("DAEDALUS_TEST_DRAFT_PATH", &recorded)
+            .env("TMPDIR", app.directory.path())
+            .output()
+            .await
+            .unwrap(),
+    );
+    assert!(unchanged.contains("unchanged at revision 0"));
+    assert_draft_removed();
+
     set_editor("#!/bin/sh\nprintf 'version = 1\\nname = \"Custom workspace\"\\n' > \"$1\"\n");
     let saved = output(
         app.command(&["workspace", "configure", "--edit", "--workspace", id])
@@ -1149,6 +1162,32 @@ async fn terminal_editor_updates_a_definition_and_keeps_state_on_cancel() {
             .unwrap(),
     );
     assert!(saved.contains("Custom workspace saved"));
+    assert_draft_removed();
+
+    app.run(&[
+        "widget",
+        "create",
+        "linked-edit",
+        "--template",
+        "git-worktree",
+        "--workspace",
+        id,
+    ])
+    .await;
+    let state = app
+        .run(&["workspace", "configure", "--workspace", id, "--json"])
+        .await;
+    set_editor("#!/bin/sh\nexit 0\n");
+    let unchanged = output(
+        app.command(&["widget", "edit", "linked-edit", "--workspace", id, "--json"])
+            .env("VISUAL", &editor)
+            .env("DAEDALUS_TEST_DRAFT_PATH", &recorded)
+            .env("TMPDIR", app.directory.path())
+            .output()
+            .await
+            .unwrap(),
+    );
+    assert_eq!(unchanged, state);
     assert_draft_removed();
 
     app.run(&["widget", "create", "edit-me", "--workspace", id])

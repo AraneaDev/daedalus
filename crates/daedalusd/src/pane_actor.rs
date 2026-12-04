@@ -1,25 +1,62 @@
 use crate::agent_detector::AgentStateDetector;
+use crate::event_broadcast::EventPublisher;
 use crate::process::monitor_root::MonitorRoot;
 use crate::supervisor::SpawnedPty;
+use crate::terminal_wire::{MAX_GRID_ROW_BYTES, bound_history, bound_viewport};
 use daedalus_proto::actions_v2::{TerminalUpdate, terminal_grid_dimensions};
 use daedalus_proto::types::PaneTabActivity;
 use daedalus_proto::{
-    AgentState, Assignment, FailureTrace, GridDelta, GridRow, GridSnapshot, PaneId, PaneRole,
-    PaneStatus, PaneSummary, ProtoError, SearchMatch, ServerEvent, WorkspaceId, single_line_paste,
-    wrap_bracketed_paste,
+    AgentState, Assignment, FailureTrace, GridDelta, GridRow, GridSnapshot, HistoryPageBounds,
+    PaneId, PaneRole, PaneStatus, PaneSummary, ProtoError, SearchMatch, ServerEvent, WorkspaceId,
+    single_line_paste, wrap_bracketed_paste,
 };
 use daedalus_vt::{CommandTracker, VtConfig, create_vt_engine};
 use portable_pty::PtySize;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 use uuid::Uuid;
 
 const MAX_UPDATE_FRAMES: usize = 32;
 const MAX_UPDATE_CELLS: usize = 64 * 1024;
+const MAX_SCROLLBACK_ROWS: usize = 256;
 const MAX_DIRECT_TRACE_ROWS: u64 = 200;
+const RUNNER_EXIT_DEDUP: Duration = Duration::from_millis(250);
+
+/// Coalesces runner completion signals until the widget scheduler receives them.
+#[derive(Default)]
+pub(crate) struct RunnerCompletions {
+    pending: Mutex<HashSet<WorkspaceId>>,
+    ready: Notify,
+}
+
+impl RunnerCompletions {
+    fn record(&self, workspace: WorkspaceId) {
+        if self.pending.lock().unwrap().insert(workspace) {
+            self.ready.notify_one();
+        }
+    }
+
+    pub(crate) async fn next(&self) -> HashSet<WorkspaceId> {
+        loop {
+            let pending = std::mem::take(&mut *self.pending.lock().unwrap());
+            if !pending.is_empty() {
+                return pending;
+            }
+            self.ready.notified().await;
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct ScrollbackPage {
+    pub total_scrollback: usize,
+    pub rows: Vec<GridRow>,
+    pub page: Option<HistoryPageBounds>,
+}
 
 #[derive(Debug)]
 pub(crate) struct ScrollbackAt {
@@ -27,6 +64,7 @@ pub(crate) struct ScrollbackAt {
     pub total_scrollback: usize,
     pub offset_from_bottom: Option<usize>,
     pub rows: Vec<GridRow>,
+    pub page: Option<HistoryPageBounds>,
 }
 
 pub(crate) fn native_terminal_grid_dimensions(
@@ -86,7 +124,7 @@ enum PaneCmd {
     GetScrollback {
         offset_from_bottom: usize,
         count: usize,
-        reply: oneshot::Sender<(usize, Vec<GridRow>)>,
+        reply: oneshot::Sender<ScrollbackPage>,
     },
     GetScrollbackAt {
         abs_row: u64,
@@ -206,8 +244,9 @@ impl PaneHandle {
             cols,
             rows,
             spawned,
-            event_tx,
+            EventPublisher::new(event_tx),
             Default::default(),
+            None,
             None,
         )
     }
@@ -220,9 +259,10 @@ impl PaneHandle {
         cols: u16,
         rows: u16,
         spawned: SpawnedPty,
-        event_tx: broadcast::Sender<ServerEvent>,
+        event_tx: EventPublisher,
         journal: crate::journal::Journal,
         runner_launch: Option<(Vec<String>, PathBuf)>,
+        runner_completions: Option<Arc<RunnerCompletions>>,
     ) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::channel(128);
         let (pty_tx, pty_rx) = mpsc::channel(256);
@@ -272,6 +312,7 @@ impl PaneHandle {
             event_tx,
             journal,
         );
+        output.runner_completions = runner_completions;
         if direct && role == PaneRole::Runner {
             let (command, cwd) = runner_launch
                 .map(|(argv, cwd)| (Some(argv.join(" ")), Some(cwd)))
@@ -438,11 +479,20 @@ impl PaneHandle {
         offset_from_bottom: usize,
         count: usize,
     ) -> Result<(usize, Vec<GridRow>), ProtoError> {
+        let history = self.scrollback_page(offset_from_bottom, count).await?;
+        Ok((history.total_scrollback, history.rows))
+    }
+
+    pub(crate) async fn scrollback_page(
+        &self,
+        offset_from_bottom: usize,
+        count: usize,
+    ) -> Result<ScrollbackPage, ProtoError> {
         let (tx, rx) = oneshot::channel();
         self.cmd_tx
             .send(PaneCmd::GetScrollback {
                 offset_from_bottom,
-                count,
+                count: count.min(MAX_SCROLLBACK_ROWS),
                 reply: tx,
             })
             .await
@@ -461,7 +511,7 @@ impl PaneHandle {
             .send(PaneCmd::GetScrollbackAt {
                 abs_row,
                 history_generation,
-                count,
+                count: count.min(MAX_SCROLLBACK_ROWS),
                 reply: tx,
             })
             .await
@@ -564,8 +614,9 @@ struct DirectRunner {
 
 struct PaneOutput {
     last_frame: Option<GridDelta>,
-    frames: VecDeque<(GridDelta, usize)>,
+    frames: VecDeque<(GridDelta, usize, usize)>,
     retained_cells: usize,
+    retained_bytes: usize,
     direct_runner: Option<DirectRunner>,
     direct_failure: Option<FailureTrace>,
     received_output: bool,
@@ -578,7 +629,9 @@ struct PaneOutput {
     seq: u64,
     dirty: bool,
     runner_metadata_dirty: bool,
-    events: broadcast::Sender<ServerEvent>,
+    runner_completions: Option<Arc<RunnerCompletions>>,
+    last_runner_command: Option<Instant>,
+    events: EventPublisher,
 }
 
 impl PaneOutput {
@@ -588,7 +641,7 @@ impl PaneOutput {
         role: PaneRole,
         cols: u16,
         rows: u16,
-        events: broadcast::Sender<ServerEvent>,
+        events: EventPublisher,
         journal: crate::journal::Journal,
     ) -> Self {
         let engine = create_vt_engine(VtConfig {
@@ -604,6 +657,7 @@ impl PaneOutput {
             last_frame: None,
             frames: VecDeque::new(),
             retained_cells: 0,
+            retained_bytes: 0,
             direct_runner: None,
             direct_failure: None,
             received_output: false,
@@ -618,6 +672,8 @@ impl PaneOutput {
             seq: 0,
             dirty: false,
             runner_metadata_dirty: false,
+            runner_completions: None,
+            last_runner_command: None,
             events,
         }
     }
@@ -634,6 +690,23 @@ impl PaneOutput {
                 state,
             });
         }
+    }
+
+    fn report_runner_completion(&mut self, pane_exited: bool) {
+        let Some(completions) = &self.runner_completions else {
+            return;
+        };
+        if pane_exited {
+            if self
+                .last_runner_command
+                .is_some_and(|last| last.elapsed() < RUNNER_EXIT_DEDUP)
+            {
+                return;
+            }
+        } else {
+            self.last_runner_command = Some(Instant::now());
+        }
+        completions.record(self.workspace_id);
     }
 
     fn feed(&mut self, bytes: &[u8], writer: &mpsc::Sender<WriteRequest>) {
@@ -662,6 +735,7 @@ impl PaneOutput {
                 role: self.role,
                 exit_code,
             });
+            self.report_runner_completion(false);
             let _ = self.events.send(ServerEvent::CommandFinished {
                 pane_id: self.pane_id,
                 command,
@@ -756,13 +830,17 @@ impl PaneOutput {
                         });
                 }
                 let cells = delta.dirty_rows.iter().map(|row| row.cells.len()).sum();
-                self.frames.push_back((delta.clone(), cells));
+                let bytes = bound_viewport(&mut delta.dirty_rows, delta.cols, delta.rows);
+                self.frames.push_back((delta.clone(), cells, bytes));
                 self.retained_cells += cells;
+                self.retained_bytes += bytes;
                 while self.frames.len() > MAX_UPDATE_FRAMES
                     || self.retained_cells > MAX_UPDATE_CELLS
+                    || self.retained_bytes > MAX_GRID_ROW_BYTES
                 {
-                    if let Some((_, cells)) = self.frames.pop_front() {
+                    if let Some((_, cells, bytes)) = self.frames.pop_front() {
                         self.retained_cells -= cells;
+                        self.retained_bytes -= bytes;
                     }
                 }
                 let _ = self.events.send(ServerEvent::GridDelta(delta));
@@ -776,6 +854,7 @@ impl PaneOutput {
         let mut snapshot = self.tracker.engine().snapshot(self.pane_id, self.seq);
         snapshot.activity = self.tracker.activity().cloned();
         snapshot.insight = self.tracker.runner_insight();
+        bound_viewport(&mut snapshot.rows_data, snapshot.cols, snapshot.rows);
         snapshot
     }
 
@@ -787,7 +866,7 @@ impl PaneOutput {
                     && self
                         .frames
                         .front()
-                        .is_some_and(|(frame, _)| frame.seq <= *after + 1))
+                        .is_some_and(|(frame, _, _)| frame.seq <= *after + 1))
         }) else {
             return TerminalUpdate {
                 snapshot: Some(self.snapshot()),
@@ -800,8 +879,8 @@ impl PaneOutput {
             deltas: self
                 .frames
                 .iter()
-                .filter(|(frame, _)| frame.seq > after)
-                .map(|(frame, _)| frame.clone())
+                .filter(|(frame, _, _)| frame.seq > after)
+                .map(|(frame, _, _)| frame.clone())
                 .collect(),
             resize_owner,
         }
@@ -847,6 +926,7 @@ impl PaneOutput {
             role: self.role,
             exit_code,
         });
+        self.report_runner_completion(true);
         let _ = self.events.send(ServerEvent::PaneExited {
             pane_id: self.pane_id,
             exit_code,
@@ -984,10 +1064,13 @@ impl PaneCommands {
                 reply,
             } => {
                 let engine = output.tracker.engine();
-                let _ = reply.send((
-                    engine.scrollback_len(),
-                    engine.scrollback_window(offset_from_bottom, count),
-                ));
+                let (mut rows, page) = engine.scrollback_page(offset_from_bottom, count);
+                bound_history(&mut rows);
+                let _ = reply.send(ScrollbackPage {
+                    total_scrollback: engine.scrollback_len(),
+                    rows,
+                    page,
+                });
             }
             PaneCmd::GetScrollbackAt {
                 abs_row,
@@ -997,18 +1080,35 @@ impl PaneCommands {
             } => {
                 let engine = output.tracker.engine();
                 let current_generation = engine.history_generation();
-                let offset_from_bottom = if history_generation == current_generation {
-                    engine.history_offset_at(abs_row, count)
+                let anchor_offset = if history_generation == current_generation && count > 0 {
+                    engine.history_offset_at(abs_row, 1)
                 } else {
                     None
                 };
+                let mut offset_from_bottom = anchor_offset.and_then(|anchor_offset| {
+                    let outside_live = anchor_offset >= usize::from(self.size.rows);
+                    engine
+                        .history_offset_at(abs_row, count)
+                        .map(|offset| offset.max(usize::from(outside_live)))
+                });
+                let (mut rows, mut page) = offset_from_bottom
+                    .map(|offset| engine.scrollback_page(offset, count))
+                    .unwrap_or_default();
+                if offset_from_bottom.is_some() && !rows.iter().any(|row| row.abs_row == abs_row) {
+                    offset_from_bottom = anchor_offset;
+                    (rows, page) = offset_from_bottom
+                        .map(|offset| engine.scrollback_page(offset, count))
+                        .unwrap_or_default();
+                }
+                bound_history(&mut rows);
                 let _ = reply.send(ScrollbackAt {
                     history_generation: current_generation,
                     total_scrollback: engine.scrollback_len(),
-                    offset_from_bottom,
-                    rows: offset_from_bottom
-                        .map(|offset| engine.scrollback_window(offset, count))
-                        .unwrap_or_default(),
+                    offset_from_bottom: page
+                        .map(|page| page.offset_from_bottom)
+                        .or(offset_from_bottom),
+                    rows,
+                    page,
                 });
             }
             PaneCmd::Search {
@@ -1299,7 +1399,7 @@ mod output_tests {
             PaneRole::Service,
             8,
             2,
-            events,
+            EventPublisher::new(events),
             Default::default(),
         );
         output.feed(b"seed", &writer);
@@ -1333,7 +1433,7 @@ mod output_tests {
             PaneRole::Service,
             8,
             2,
-            events,
+            EventPublisher::new(events),
             Default::default(),
         );
         output.feed(b"seed", &writer);
@@ -1364,7 +1464,7 @@ mod output_tests {
             PaneRole::Service,
             8,
             2,
-            events,
+            EventPublisher::new(events),
             Default::default(),
         );
         let initial = output.updates(None, None).snapshot.unwrap();
@@ -1407,7 +1507,7 @@ mod output_tests {
             PaneRole::Runner,
             80,
             24,
-            events,
+            EventPublisher::new(events),
             journal.clone(),
         );
         let (tx, mut rx) = mpsc::channel(2);

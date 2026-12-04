@@ -5,7 +5,7 @@ use super::{
 };
 use crate::client::{ClientError, DaemonClient};
 use crate::commands::document_io::edit_text;
-use crate::commands::workspace_config::workbench;
+use crate::commands::workspace_config::{print_unchanged, workbench};
 use daedalus_proto::workbench::WidgetTemplate;
 
 pub(super) async fn edit(
@@ -25,10 +25,13 @@ pub(super) async fn edit(
             .cloned()
             .unwrap_or_default(),
     };
-    let text = encode(client, template).await?;
+    let text = encode(client, template.clone()).await?;
     let edited = edit_text(&text)?;
     let saved = async {
         let draft = decode_text(client, edited.text()?).await?;
+        if draft.name == template.name && draft.definition == template.definition {
+            return print_unchanged(&state, selection.json);
+        }
         Change::Edit {
             id,
             draft: Some(draft),

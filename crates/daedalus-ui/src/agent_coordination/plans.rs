@@ -119,22 +119,25 @@ impl DaedalusApp {
                 if pending.write {
                     panel.plans.refresh_at = Some(Instant::now());
                 }
-                if pending.write || !panel.plans.write_error {
+                if pending.write
+                    || !panel.plans.write_error
+                    || (panel.editor.is_none() && panel.suspended_goal.is_none())
+                {
                     panel.plans.error = None;
+                    panel.plans.write_error = false;
                 }
                 if let Some(editor) = panel.editor.as_ref().filter(|editor| editor.kind.is_plan()) {
                     let succeeded = pending.editor_session == Some(editor.session);
                     if editor.kind == EditorKind::NewGoal {
                         let confirms_create =
                             succeeded || (!pending.write && editor.goal_submitted);
-                        if confirms_create
-                            && board
+                        if confirms_create && plans::find_plan(&board, editor.session).is_some() {
+                            let id = editor.session;
+                            panel.plans.created_goal = board
                                 .active
                                 .as_ref()
-                                .is_some_and(|plan| plan.id == editor.session)
-                        {
-                            let id = editor.session;
-                            panel.plans.created_goal = Some(id);
+                                .filter(|plan| plan.id == id)
+                                .map(|_| id);
                             panel.plans.view = Some(PlanView::Plan(id));
                             panel.plans.error = None;
                             panel.plans.write_error = false;
@@ -207,7 +210,6 @@ impl DaedalusApp {
                 if closed_editor && panel.plans.view.is_none() {
                     panel.restore_attention_focus();
                 }
-                panel.sync_attention_focus();
             }
             Err(error) => {
                 if checked {
@@ -228,6 +230,7 @@ impl DaedalusApp {
                 }
             }
         }
+        self.state.sync_agent_board_attention_focus();
         self.request_redraw();
     }
 

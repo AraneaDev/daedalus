@@ -10,7 +10,6 @@ use std::path::PathBuf;
 use uuid::Uuid;
 
 const MAX_TERMINAL_INPUT_BYTES: usize = 256 * 1024;
-const MAX_SCROLLBACK_ROWS: usize = 256;
 
 impl Registry {
     pub(crate) async fn execute_workspace_action(
@@ -298,14 +297,13 @@ impl Registry {
                 count,
             } => {
                 let pane = self.get_pane(pane_id).await?;
-                let (total_scrollback, rows) = pane
-                    .scrollback(offset_from_bottom, count.min(MAX_SCROLLBACK_ROWS))
-                    .await?;
+                let history = pane.scrollback_page(offset_from_bottom, count).await?;
                 (
                     Reply::ScrollbackRows {
                         pane_id,
-                        total_scrollback,
-                        rows,
+                        total_scrollback: history.total_scrollback,
+                        rows: history.rows,
+                        page: history.page,
                     }
                     .into(),
                     Some(pane.workspace_id()),
@@ -320,7 +318,7 @@ impl Registry {
             } => {
                 let pane = self.get_pane(pane_id).await?;
                 let page = pane
-                    .scrollback_at(abs_row, history_generation, count.min(MAX_SCROLLBACK_ROWS))
+                    .scrollback_at(abs_row, history_generation, count)
                     .await?;
                 (
                     Reply::ScrollbackAt {
@@ -329,6 +327,7 @@ impl Registry {
                         total_scrollback: page.total_scrollback,
                         offset_from_bottom: page.offset_from_bottom,
                         rows: page.rows,
+                        page: page.page,
                     }
                     .into(),
                     Some(pane.workspace_id()),

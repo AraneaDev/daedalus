@@ -165,9 +165,24 @@ fn try_git_observation(path: &Path) -> Result<Option<GitObservation>, String> {
 fn has_repository_marker(path: &Path) -> Result<bool, String> {
     let path = path.canonicalize().map_err(|error| error.to_string())?;
     // A damaged .git entry can make Git report the same error as a plain directory.
+    // An empty directory alone contains no evidence of Git metadata.
     for dir in path.ancestors() {
-        match dir.join(".git").symlink_metadata() {
-            Ok(_) => return Ok(true),
+        let marker = dir.join(".git");
+        match marker.symlink_metadata() {
+            Ok(metadata) => {
+                let is_directory = metadata.is_dir()
+                    || metadata.is_symlink()
+                        && marker.metadata().is_ok_and(|target| target.is_dir());
+                if !is_directory {
+                    return Ok(true);
+                }
+                let first_entry = std::fs::read_dir(marker)
+                    .and_then(|mut entries| entries.next().transpose())
+                    .map_err(|error| error.to_string())?;
+                if first_entry.is_some() {
+                    return Ok(true);
+                }
+            }
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(error.to_string()),
         }
@@ -216,6 +231,28 @@ mod tests {
             before,
             "ordinary status refreshes this fixture's index"
         );
+    }
+
+    #[test]
+    fn git_runtime_probe_ignores_an_empty_git_directory_in_an_ancestor() {
+        let temp = tempfile::tempdir().unwrap();
+        let unrelated_marker = temp.path().join(".git");
+        let nested = temp.path().join("plain/nested");
+        std::fs::create_dir(&unrelated_marker).unwrap();
+        std::fs::create_dir_all(&nested).unwrap();
+
+        assert_eq!(probe_git_status_and_branch(&nested).unwrap(), (None, None));
+
+        #[cfg(unix)]
+        {
+            let target = temp.path().join("unrelated-metadata");
+            std::fs::rename(&unrelated_marker, &target).unwrap();
+            std::os::unix::fs::symlink(&target, &unrelated_marker).unwrap();
+            assert_eq!(probe_git_status_and_branch(&nested).unwrap(), (None, None));
+
+            std::fs::remove_dir(target).unwrap();
+            assert!(probe_git_status_and_branch(&nested).is_err());
+        }
     }
 
     #[test]

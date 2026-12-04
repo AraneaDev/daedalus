@@ -2,11 +2,12 @@ use daedalus_proto::{Assignment, WorkspaceId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Write};
 #[cfg(unix)]
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub const STATE_VERSION: u32 = 1;
 
@@ -32,6 +33,9 @@ pub struct PersistedWorkspace {
     pub compose_project_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compose_project_override: Option<String>,
+    /// The managed project may depend on caller values that are never saved.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compose_requires_caller_environment: bool,
 }
 
 impl PersistedWorkspace {
@@ -106,11 +110,84 @@ impl Default for PersistedState {
 #[derive(Debug, Clone)]
 pub struct StateStore {
     path: PathBuf,
+    _directory_lock: Option<Arc<StateDirectoryLock>>,
+    durability_unconfirmed: Arc<AtomicBool>,
+}
+
+#[derive(Debug)]
+struct StateDirectoryLock(fs::File);
+
+impl Drop for StateDirectoryLock {
+    fn drop(&mut self) {
+        // A subprocess between fork and exec can briefly share this file
+        // description even though the descriptor is close-on-exec.
+        let _ = self.0.unlock();
+    }
 }
 
 impl StateStore {
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            path,
+            _directory_lock: None,
+            durability_unconfirmed: Arc::default(),
+        }
+    }
+
+    pub(crate) fn acquire(path: PathBuf) -> io::Result<Self> {
+        const LOCK_NAME: &str = ".daedalus-daemon.lock";
+        let Some(name) = path
+            .file_name()
+            .filter(|name| !name.eq_ignore_ascii_case(LOCK_NAME))
+        else {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "Choose a daemon state filename distinct from its directory lock.",
+            ));
+        };
+        let parent = parent_directory(&path);
+        #[cfg(unix)]
+        let directory_handles = prepare_directory(parent)?;
+        #[cfg(not(unix))]
+        fs::create_dir_all(parent)?;
+        let parent = fs::canonicalize(parent).map(daedalus_proto::strip_windows_verbatim_prefix)?;
+        let path = parent.join(name);
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        options
+            .mode(0o600)
+            .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK);
+        let lock = options.open(parent.join(LOCK_NAME))?;
+        if !lock.metadata()?.is_file() {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "The daemon directory lock must be a regular file.",
+            ));
+        }
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err(io::Error::new(
+                    ErrorKind::AddrInUse,
+                    format!(
+                        "A Daedalus daemon already owns state directory {}. Use a separate state directory for each daemon.",
+                        parent.display()
+                    ),
+                ));
+            }
+            Err(fs::TryLockError::Error(error)) => return Err(error),
+        }
+        let lock = StateDirectoryLock(lock);
+        #[cfg(unix)]
+        for (_, directory) in directory_handles {
+            directory.sync_all()?;
+        }
+        Ok(Self {
+            path,
+            _directory_lock: Some(Arc::new(lock)),
+            durability_unconfirmed: Arc::default(),
+        })
     }
 
     pub fn path(&self) -> &Path {
@@ -122,11 +199,13 @@ impl StateStore {
     }
 
     pub(crate) fn load_snapshot(&self) -> io::Result<Option<PersistedState>> {
-        let contents = match fs::read_to_string(&self.path) {
-            Ok(raw) => raw,
+        let mut file = match crate::file_read::open_regular_file(&self.path) {
+            Ok(file) => file,
             Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
             Err(err) => return Err(err),
         };
+        let mut contents = String::new();
+        file.read_to_string(&mut contents)?;
 
         let state: PersistedState = serde_json::from_str(&contents).map_err(|e| {
             io::Error::new(ErrorKind::InvalidData, format!("invalid state.json: {e}"))
@@ -144,27 +223,40 @@ impl StateStore {
     }
 
     pub fn save(&self, state: &PersistedState) -> io::Result<()> {
-        write_json_atomic(&self.path, state)
+        let durable = write_json_and_sync(&self.path, state)?;
+        self.durability_unconfirmed
+            .store(!durable, Ordering::Release);
+        Ok(())
+    }
+
+    pub(crate) fn durability_confirmed(&self) -> bool {
+        !self.durability_unconfirmed.load(Ordering::Acquire)
     }
 }
 
 pub(crate) fn write_json_atomic(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    write_json_and_sync(path, value).map(|_| ())
+}
+
+fn write_json_and_sync(path: &Path, value: &impl Serialize) -> io::Result<bool> {
     let mut bytes = serde_json::to_vec_pretty(value)
         .map_err(|e| io::Error::other(format!("failed to serialize {}: {e}", path.display())))?;
     bytes.push(b'\n');
-    write_bytes_atomic(path, &bytes)
+    replace_bytes_and_sync(path, &bytes)
 }
 
 pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        #[cfg_attr(not(unix), allow(unused_variables))]
-        let created = !parent.exists();
-        fs::create_dir_all(parent)?;
-        #[cfg(unix)]
-        if created {
-            fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
-        }
-    }
+    replace_bytes_and_sync(path, bytes).map(|_| ())
+}
+
+/// A successful replacement can be visible even when the directory sync fails.
+fn replace_bytes_and_sync(path: &Path, bytes: &[u8]) -> io::Result<bool> {
+    let parent = parent_directory(path);
+    // Open before the commit so permission errors leave the old file in place.
+    #[cfg(unix)]
+    let directory_handles = prepare_directory(parent)?;
+    #[cfg(not(unix))]
+    fs::create_dir_all(parent)?;
 
     let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp_name = format!(
@@ -175,10 +267,7 @@ pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         std::process::id(),
         seq
     );
-    let tmp_path = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent.join(tmp_name),
-        _ => PathBuf::from(tmp_name),
-    };
+    let tmp_path = parent.join(tmp_name);
 
     let mut open_opts = OpenOptions::new();
     open_opts.write(true).create_new(true);
@@ -205,8 +294,79 @@ pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&tmp_path);
         return Err(err);
     }
+    #[cfg(unix)]
+    {
+        let mut durable = true;
+        for (directory, file) in directory_handles {
+            if let Err(error) = file.sync_all() {
+                // Publish the visible replacement to keep caches and disk in agreement.
+                tracing::warn!(path = %path.display(), directory = %directory.display(), %error,
+                    "state file replaced but directory sync failed; crash durability is uncertain");
+                durable = false;
+            }
+        }
+        Ok(durable)
+    }
+    #[cfg(not(unix))]
+    Ok(true)
+}
 
-    Ok(())
+fn parent_directory(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+pub(crate) fn same_file_destination(left: &Path, right: &Path, case_insensitive: bool) -> bool {
+    if left == right {
+        return true;
+    }
+    let (Some(left), Some(right)) = (canonical_destination(left), canonical_destination(right))
+    else {
+        return false;
+    };
+    left == right
+        || case_insensitive
+            && left.parent() == right.parent()
+            && left
+                .file_name()
+                .zip(right.file_name())
+                .is_some_and(|(left, right)| left.eq_ignore_ascii_case(right))
+}
+
+fn canonical_destination(path: &Path) -> Option<PathBuf> {
+    let mut path = path.to_path_buf();
+    // A dangling leaf can become an alias once the daemon creates its target.
+    // Bound the walk for symlink cycles.
+    for _ in 0..40 {
+        if let Ok(existing) = fs::canonicalize(&path) {
+            return Some(existing);
+        }
+        let parent = fs::canonicalize(parent_directory(&path)).ok()?;
+        let Ok(target) = fs::read_link(&path) else {
+            return Some(parent.join(path.file_name()?));
+        };
+        path = parent.join(target);
+    }
+    None
+}
+
+#[cfg(unix)]
+fn prepare_directory(parent: &Path) -> io::Result<Vec<(&Path, fs::File)>> {
+    let mut directories = vec![parent];
+    let mut ancestor = parent;
+    while !ancestor.try_exists()? {
+        ancestor = parent_directory(ancestor);
+        directories.push(ancestor);
+    }
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(parent)?;
+    directories
+        .into_iter()
+        .map(|directory| fs::File::open(directory).map(|file| (directory, file)))
+        .collect()
 }
 
 #[cfg(test)]
@@ -214,6 +374,63 @@ mod tests {
     use super::*;
     use daedalus_proto::{Assignment, PaneRole};
     use tempfile::tempdir;
+
+    #[test]
+    fn daemon_state_directory_has_one_owner_for_all_its_stores() {
+        let dir = tempdir().unwrap();
+        let state = StateStore::acquire(dir.path().join("one.json")).unwrap();
+        let held = state.clone();
+        drop(state);
+        assert_eq!(
+            StateStore::acquire(dir.path().join("two.json"))
+                .unwrap_err()
+                .kind(),
+            ErrorKind::AddrInUse
+        );
+        drop(held);
+        StateStore::acquire(dir.path().join("two.json")).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn daemon_releases_state_ownership_while_a_file_descriptor_is_still_shared() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let state = StateStore::acquire(path.clone()).unwrap();
+        let shared_descriptor = state
+            ._directory_lock
+            .as_ref()
+            .unwrap()
+            .0
+            .try_clone()
+            .unwrap();
+
+        drop(state);
+        assert!(StateStore::acquire(path).is_ok());
+        drop(shared_descriptor);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn daemon_state_directory_keeps_its_locked_target_after_an_alias_changes() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempdir().unwrap();
+        let original = dir.path().join("original");
+        let other = dir.path().join("other");
+        let alias = dir.path().join("alias");
+        fs::create_dir(&original).unwrap();
+        fs::create_dir(&other).unwrap();
+        symlink(&original, &alias).unwrap();
+        let state = StateStore::acquire(alias.join("state.json")).unwrap();
+
+        fs::remove_file(&alias).unwrap();
+        symlink(&other, &alias).unwrap();
+        state.save(&PersistedState::default()).unwrap();
+
+        assert!(original.join("state.json").is_file());
+        assert!(!other.join("state.json").exists());
+    }
 
     #[test]
     fn round_trips_persisted_state_and_sets_restrictive_permissions() {
@@ -238,6 +455,7 @@ mod tests {
                 agent_preset: Some("agy".to_string()),
                 compose_project_name: Some("alpha".to_string()),
                 compose_project_override: None,
+                compose_requires_caller_environment: true,
             }],
             ..PersistedState::default()
         };
@@ -335,6 +553,7 @@ mod tests {
                 agent_preset: None,
                 compose_project_name: None,
                 compose_project_override: Some("external".to_string()),
+                compose_requires_caller_environment: false,
             }],
             ..PersistedState::default()
         };
@@ -353,6 +572,7 @@ mod tests {
                 agent_preset: Some("claude".to_string()),
                 compose_project_name: None,
                 compose_project_override: None,
+                compose_requires_caller_environment: false,
             }],
             ..PersistedState::default()
         };
@@ -369,6 +589,19 @@ mod tests {
         let loaded = StateStore::new(path).load().unwrap();
         assert!(loaded.recent_projects.is_empty());
         assert!(loaded.project_setups.is_empty());
+    }
+
+    #[test]
+    fn startup_snapshot_rejects_non_regular_files() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        fs::create_dir(&path).unwrap();
+
+        let error = StateStore::new(path.clone()).load().unwrap_err();
+
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert!(error.to_string().contains("regular file"), "{error}");
+        assert!(path.is_dir());
     }
 
     fn sample_project_state() -> PersistedState {

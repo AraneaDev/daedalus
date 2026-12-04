@@ -330,14 +330,14 @@ impl DaedalusApp {
             pane.set_rendered_rows(rows);
         }
         let delta = pane.scroll_shifted_live(delta);
-        if delta > 0 {
+        if delta > 0 && !pane.has_history_page_bounds() {
             // Older daemons omit history length from deltas. Let the daemon clamp the request.
             let offset = pane
                 .requested_scroll_offset
                 .max(pane.history_live_origin())
                 .saturating_add(delta as usize);
             pane.set_scroll_offset(offset);
-        } else if delta < 0 {
+        } else if delta != 0 {
             pane.adjust_scroll_offset(delta);
         }
         self.request_scrollback_if_needed(pane_id);
@@ -456,12 +456,18 @@ impl DaedalusApp {
                 let Some(pane) = self.state.panes.get(&pane_id) else {
                     return;
                 };
+                let older = action == UiAction::ScrollPageUp;
+                if let Some(offset) = pane.history_page_target(older) {
+                    self.cancel_manual_history_anchors(pane_id);
+                    if let Some(pane) = self.state.panes.get_mut(&pane_id) {
+                        pane.set_scroll_offset(offset);
+                    }
+                    self.request_scrollback_if_needed(pane_id);
+                    self.request_redraw();
+                    return;
+                }
                 let page = (pane.history_page_rows() as isize - 1).max(1);
-                let delta = if action == UiAction::ScrollPageUp {
-                    page
-                } else {
-                    -page
-                };
+                let delta = if older { page } else { -page };
                 self.scroll_pane(pane_id, delta, None);
             }
             UiAction::ScrollToBottom => {

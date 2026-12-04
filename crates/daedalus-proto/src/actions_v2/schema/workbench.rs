@@ -144,6 +144,8 @@ record!(WidgetResult {
 record!(WidgetSnapshot {
     id: String,
     result: WidgetResult,
+} optional {
+    workbench_revision: u64,
 });
 
 shape!(ConflictChoice, json!({"enum": ["local", "incoming"]}));

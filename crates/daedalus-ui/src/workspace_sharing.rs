@@ -1,4 +1,5 @@
 use super::DaedalusApp;
+use daedalus_proto::workbench::WidgetSnapshot;
 use daedalus_proto::{ClientMessage, ResponsePayload, WorkspaceId};
 use daedalus_ui::bridge::{UiCommand, WorkbenchOperation};
 use daedalus_ui::layout::footer::widget_footer_action;
@@ -11,6 +12,14 @@ mod layout_saves;
 pub(super) use layout_saves::LayoutSave;
 mod replies;
 mod snapshot;
+
+fn widget_readings_match_revision(results: &[WidgetSnapshot], revision: u64) -> bool {
+    results.iter().all(|reading| {
+        reading
+            .workbench_revision
+            .is_none_or(|origin| origin == revision)
+    })
+}
 
 impl DaedalusApp {
     pub(super) fn request_workbench(&mut self, id: WorkspaceId, request: ClientMessage) {
@@ -142,23 +151,27 @@ impl DaedalusApp {
         if self.widget_refresh_at.is_none_or(|at| now >= at) {
             self.widget_refresh_at = Some(now + Duration::from_secs(3));
             self.request_workbench(id, ClientMessage::CheckWorkspaceRepo { workspace_id: id });
-            if self
-                .state
-                .workbench
-                .as_ref()
-                .is_some_and(|(workspace, state)| {
-                    *workspace == id && state.revision > 0 && !state.document.widgets.is_empty()
-                })
-            {
-                self.request_workbench(
-                    id,
-                    ClientMessage::GetWidgetResults {
-                        workspace_id: id,
-                        refresh: None,
-                    },
-                );
-            }
+            self.request_widget_readings(id);
         }
+    }
+
+    fn request_widget_readings(&mut self, id: WorkspaceId) {
+        let Some((_, state)) = self.state.workbench.as_ref().filter(|(workspace, state)| {
+            *workspace == id && state.revision > 0 && !state.document.widgets.is_empty()
+        }) else {
+            return;
+        };
+        self.request_workbench_as(
+            id,
+            WorkbenchOperation::WidgetRead {
+                revision: state.revision,
+                navigation: self.state.terminal_navigation(),
+            },
+            ClientMessage::GetWidgetResults {
+                workspace_id: id,
+                refresh: None,
+            },
+        );
     }
 
     pub(super) fn workbench_response(
@@ -328,7 +341,9 @@ impl DaedalusApp {
             && !self.workbench_snapshot_is_stale(id, revision, false)
             && (!settings || !self.workbench_snapshot_is_stale(id, revision, true));
         let outcome = match response {
-            Ok(ResponsePayload::WidgetResults(results)) if fresh => {
+            Ok(ResponsePayload::WidgetResults(results))
+                if fresh && widget_readings_match_revision(&results, revision) =>
+            {
                 let selected = current
                     .then(|| self.state.settings.custom.selected())
                     .flatten()
@@ -344,6 +359,9 @@ impl DaedalusApp {
                 } else {
                     Err("The widget returned no result. Refresh again to retry.".into())
                 }
+            }
+            Ok(ResponsePayload::WidgetResults(_)) => {
+                Err("Widget settings changed. Refresh again.".into())
             }
             _ if !fresh => Err("Widget settings changed. Refresh again.".into()),
             Err(error) => Err(error),

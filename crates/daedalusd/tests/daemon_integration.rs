@@ -37,6 +37,70 @@ fn test_supervisor() -> Supervisor {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn daemon_rejects_a_state_file_that_overlaps_an_ipc_endpoint() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new().unwrap();
+    let storage = dir.path().join("storage");
+    std::fs::create_dir(&storage).unwrap();
+    std::fs::set_permissions(&storage, std::fs::Permissions::from_mode(0o750)).unwrap();
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(&storage, &alias).unwrap();
+    let state = storage.join("state.json");
+    for (socket, events) in [
+        (state.clone(), None),
+        (dir.path().join("rpc.sock"), Some(alias.join("state.json"))),
+        (dir.path().join("not-created/../storage/state.json"), None),
+    ] {
+        let error = DaemonServer::bind_with_options(
+            socket.clone(),
+            dir.path().join("runtime"),
+            events,
+            Some(state.clone()),
+            test_supervisor(),
+        )
+        .await
+        .err()
+        .expect("overlapping paths must fail before binding");
+        assert_eq!(
+            error.kind(),
+            std::io::ErrorKind::InvalidInput,
+            "unexpected error for socket path {}: {error}",
+            socket.display()
+        );
+        assert!(!state.exists());
+        assert!(!socket.exists());
+        assert_eq!(
+            std::fs::metadata(&storage).unwrap().permissions().mode() & 0o777,
+            0o750
+        );
+    }
+}
+
+#[tokio::test]
+async fn daemon_preserves_state_at_a_generated_shell_asset_path() {
+    let dir = TempDir::new().unwrap();
+    let runtime = dir.path().join("runtime");
+    let state = runtime.join("shell/bash-init.sh");
+    let snapshot = br#"{"version":1,"workspaces":[]}"#;
+    std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+    std::fs::write(&state, snapshot).unwrap();
+    let error = DaemonServer::bind_with_options(
+        dir.path().join("daemon.sock"),
+        runtime,
+        None,
+        Some(state.clone()),
+        test_supervisor(),
+    )
+    .await
+    .err()
+    .expect("overlapping shell assets must fail before writing");
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(std::fs::read(&state).unwrap(), snapshot);
+}
+
 #[tokio::test]
 async fn workbench_configuration_survives_reconnect_and_rejects_a_stale_write() {
     let dir = TempDir::new().unwrap();
@@ -951,6 +1015,7 @@ async fn get_scrollback_returns_lines_scrolled_above_viewport() {
             pane_id,
             total_scrollback,
             rows,
+            ..
         } => {
             assert_eq!(pane_id, pane.id);
             (total_scrollback, rows)
@@ -976,6 +1041,7 @@ async fn get_scrollback_returns_lines_scrolled_above_viewport() {
             pane_id,
             total_scrollback,
             rows,
+            ..
         } => {
             assert_eq!(pane_id, pane.id);
             (total_scrollback, rows)
@@ -3484,6 +3550,9 @@ async fn failed_compose_teardown_preserves_worktree_for_retry() {
         &docker,
         r#"#!/bin/sh
 test "$*" = "compose -p retry down" || exit 2
+test -n "$ALLOW_TEARDOWN" || { echo "workspace environment missing" >&2; exit 3; }
+test "${COMPOSE_FILE%%:*}" = "$(pwd)/compose.yaml" && test -f "${COMPOSE_FILE##*:}" ||
+    { echo "workspace Compose files missing" >&2; exit 4; }
 test -f "$ALLOW_TEARDOWN" || { echo "service unavailable" >&2; exit 1; }
 "#,
     )
@@ -3506,7 +3575,8 @@ test -f "$ALLOW_TEARDOWN" || { echo "service unavailable" >&2; exit 1; }
         .arg("--state-file")
         .arg(dir.path().join("state.json"))
         .env("PATH", path)
-        .env("ALLOW_TEARDOWN", &marker)
+        .env_remove("ALLOW_TEARDOWN")
+        .env_remove("COMPOSE_FILE")
         .env_remove("DAEDALUS_AUTH_TOKEN")
         .kill_on_drop(true)
         .spawn()
@@ -3527,7 +3597,7 @@ test -f "$ALLOW_TEARDOWN" || { echo "service unavailable" >&2; exit 1; }
         ClientMessage::CreateWorkspace {
             name: "retry".into(),
             root_dir: checkout.clone(),
-            env: HashMap::new(),
+            env: HashMap::from([("ALLOW_TEARDOWN".into(), marker.to_str().unwrap().into())]),
         },
     )
     .await

@@ -1,5 +1,5 @@
 use crate::client::{ClientError, DaemonClient};
-use crate::{resolve_dir, unexpected_response};
+use crate::unexpected_response;
 use clap::Args;
 use daedalus_proto::{ClientMessage, ResponsePayload, WorkspaceId};
 use std::path::PathBuf;
@@ -36,7 +36,7 @@ impl Target {
         }
         match client
             .request(ClientMessage::ResolveWorkspaceDirectory {
-                root_dir: resolve_dir(self.dir)?,
+                root_dir: client.resolve_directory(self.dir)?,
             })
             .await?
         {

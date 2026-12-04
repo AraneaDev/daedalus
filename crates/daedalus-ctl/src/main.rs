@@ -356,33 +356,6 @@ fn parse_env_pairs(pairs: &[String]) -> Result<HashMap<String, String>, String> 
     Ok(map)
 }
 
-/// Anchors a relative directory at the client's working directory. A path with a root is sent as
-/// given, because on Windows `/home/dev/project` has no drive and may name a directory on a
-/// daemon running in WSL or on another host.
-fn resolve_dir(dir: Option<PathBuf>) -> Result<PathBuf, std::io::Error> {
-    match dir {
-        Some(d) if !d.has_root() => {
-            let joined = std::env::current_dir()?.join(d);
-            Ok(daedalus_proto::strip_windows_verbatim_prefix(
-                std::fs::canonicalize(&joined).unwrap_or(joined),
-            ))
-        }
-        Some(d) => Ok(d),
-        None => std::env::current_dir(),
-    }
-}
-
-fn resolve_target_root_dir(
-    has_direct_id: bool,
-    dir: Option<PathBuf>,
-) -> Result<Option<PathBuf>, std::io::Error> {
-    if has_direct_id {
-        Ok(None)
-    } else {
-        Ok(Some(resolve_dir(dir)?))
-    }
-}
-
 fn unexpected_response(payload: ResponsePayload) -> Box<dyn std::error::Error> {
     format!("unexpected response payload: {payload:?}").into()
 }
@@ -478,14 +451,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Commands::Worktree { action } => commands::worktree::execute(&mut client, action).await?,
         Commands::Status { action } => commands::status::execute(&mut client, action).await?,
         Commands::Pane { action } => commands::pane::execute(&mut client, action).await?,
-        Commands::Action { action } => {
-            commands::action::execute(
-                &mut client,
-                action,
-                socket.to_string_lossy().starts_with("ssh://"),
-            )
-            .await?
-        }
+        Commands::Action { action } => commands::action::execute(&mut client, action).await?,
         Commands::AgentState { action } => {
             commands::status::set_agent_state(&mut client, action).await?
         }
@@ -741,13 +707,6 @@ mod tests {
             "--pane and --workspace should conflict"
         );
 
-        let default_target = resolve_target_root_dir(false, None).expect("resolve default cwd");
-        assert_eq!(default_target, Some(std::env::current_dir().unwrap()));
-        assert_eq!(
-            resolve_target_root_dir(true, None).expect("direct id skips root_dir"),
-            None
-        );
-
         let ft_json = Cli::try_parse_from(["daedalus-ctl", "failure-trace", &id_str, "--json"])
             .expect("parse failure-trace --json");
         assert!(matches!(
@@ -869,31 +828,6 @@ mod tests {
                 .unwrap(),
             "custom"
         );
-    }
-
-    #[test]
-    fn resolve_dir_makes_relative_paths_absolute() {
-        let resolved = resolve_dir(Some(PathBuf::from("."))).expect("resolve '.'");
-        assert!(
-            resolved.is_absolute(),
-            "expected absolute path, got {}",
-            resolved.display()
-        );
-        let cwd = std::env::current_dir().unwrap();
-        let expected = daedalus_proto::strip_windows_verbatim_prefix(
-            std::fs::canonicalize(&cwd).unwrap_or(cwd),
-        );
-        assert_eq!(resolved, expected);
-    }
-
-    #[test]
-    fn resolve_dir_sends_rooted_daemon_paths_unchanged() {
-        for raw in ["/home/dev/project", "/tmp/does-not-exist-here"] {
-            assert_eq!(
-                resolve_dir(Some(PathBuf::from(raw))).unwrap(),
-                PathBuf::from(raw)
-            );
-        }
     }
 
     #[test]

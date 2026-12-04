@@ -2970,6 +2970,7 @@ fn custom_widget_chrome_renders_reports_icons_overflow_and_action_details() {
         };
         if let Some(level) = level {
             frame.state.widget_results.push(WidgetSnapshot {
+                workbench_revision: None,
                 id: widget.id.clone(),
                 result: WidgetResult {
                     label: label.into(),
@@ -3161,6 +3162,7 @@ fn styled_footer_renders_a_button_and_a_labeled_led() {
         },
     ));
     frame.state.widget_results.push(WidgetSnapshot {
+        workbench_revision: None,
         id: "Endpoint".into(),
         result: WidgetResult {
             label: "Ready".into(),
@@ -3277,6 +3279,7 @@ fn composed_footer_paints_ordered_text_and_a_progress_fill() {
         }),
     });
     frame.state.widget_results.push(WidgetSnapshot {
+        workbench_revision: None,
         id: "build".into(),
         result: WidgetResult {
             label: "Checks pending".into(),
@@ -3460,6 +3463,7 @@ fn collapsed_composed_footer_keeps_its_implicit_status() {
     display.icon = Some("✓".into());
     document.widgets.push(widget);
     frame.state.widget_results.push(WidgetSnapshot {
+        workbench_revision: None,
         id: "Pipeline".into(),
         result: WidgetResult {
             label: "Needs review".into(),
@@ -3660,6 +3664,7 @@ fn widget_appearance_styles_footer_controls_and_preserves_status_meaning() {
     ];
     frame.state.widget_results = vec![
         WidgetSnapshot {
+            workbench_revision: None,
             id: "Checks".into(),
             result: WidgetResult {
                 label: "Checks pending".into(),
@@ -3670,6 +3675,7 @@ fn widget_appearance_styles_footer_controls_and_preserves_status_meaning() {
             },
         },
         WidgetSnapshot {
+            workbench_revision: None,
             id: "Endpoint".into(),
             result: WidgetResult {
                 label: "Serving".into(),

@@ -9,6 +9,11 @@ on:
       - 'tests/**'
       - '.github/**'
   workflow_dispatch:
+    inputs:
+      draft_tag:
+        description: Existing draft release tag to rebuild and publish
+        type: string
+        required: false
 
 permissions:
   contents: write
@@ -20,21 +25,26 @@ concurrency:
 
 jobs:
   release-please:
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     permissions:
       contents: write
       pull-requests: write
     outputs:
-      release_created: ${{ steps.release.outputs.release_created }}
-      tag_name: ${{ steps.release.outputs.tag_name }}
+      tag_name: ${{ steps.prepare.outputs.tag }}
+      release_id: ${{ steps.prepare.outputs.id }}
+      tag_object: ${{ steps.prepare.outputs.tag_object }}
       pr: ${{ steps.candidate.outputs.number }}
       branch: ${{ steps.candidate.outputs.branch }}
       head: ${{ steps.sync.outputs.head }}
       token_type: ${{ steps.release-token.outputs.token != '' && 'app' || 'github' }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/create-github-app-token@v3
         id: release-token
-        if: vars.RELEASE_APP_ID != ''
+        if: vars.RELEASE_APP_ID != '' && !inputs.draft_tag
         with:
           app-id: ${{ vars.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
@@ -42,14 +52,23 @@ jobs:
           permission-pull-requests: write
       - uses: googleapis/release-please-action@v5
         id: release
+        if: "!inputs.draft_tag"
         with:
           token: ${{ steps.release-token.outputs.token || github.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+      - name: Verify the draft release and its tag
+        id: prepare
+        if: steps.release.outputs.release_created == 'true' || inputs.draft_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ inputs.draft_tag || steps.release.outputs.tag_name }}
+        run: scripts/release-pr.sh prepare-release "$TAG_NAME"
 
       # Also find an existing PR on retries after a partial synchronization.
       - name: Find the open release branch
         id: candidate
+        if: "!inputs.draft_tag"
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -58,10 +77,6 @@ jobs:
           number=$(gh pr list --base master --head "$branch" --state open --json number,isCrossRepository --jq '.[] | select(.isCrossRepository == false) | .number')
           echo "number=$number" >> "$GITHUB_OUTPUT"
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v7
-        if: steps.candidate.outputs.number != ''
-        with:
-          persist-credentials: false
       - uses: actions/checkout@v7
         if: steps.candidate.outputs.number != ''
         with:
@@ -101,7 +116,7 @@ jobs:
 
   package:
     needs: release-please
-    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    if: needs.release-please.outputs.tag_name != ''
     strategy:
       fail-fast: false
       matrix:
@@ -116,8 +131,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.release-please.outputs.tag_name }}
+          ref: refs/tags/${{ needs.release-please.outputs.tag_name }}
           persist-credentials: false
+      - name: Verify the checked-out release tag
+        shell: bash
+        env:
+          TAG_NAME: ${{ needs.release-please.outputs.tag_name }}
+          TAG_OBJECT: ${{ needs.release-please.outputs.tag_object }}
+        run: test "$(git rev-parse --verify "refs/tags/$TAG_NAME")" = "$TAG_OBJECT"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -207,7 +228,26 @@ jobs:
 
   installers:
     needs: release-please
-    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    if: needs.release-please.outputs.tag_name != ''
     uses: ./.github/workflows/installers.yml
     with:
       tag: ${{ needs.release-please.outputs.tag_name }}
+      tag_object: ${{ needs.release-please.outputs.tag_object }}
+
+  publish:
+    needs: [release-please, package, installers]
+    if: needs.package.result == 'success' && needs.installers.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify release assets and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ needs.release-please.outputs.tag_name }}
+          RELEASE_ID: ${{ needs.release-please.outputs.release_id }}
+          TAG_OBJECT: ${{ needs.release-please.outputs.tag_object }}
+        run: scripts/release-pr.sh publish-release "$TAG_NAME" "$RELEASE_ID" "$TAG_OBJECT"

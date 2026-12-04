@@ -461,8 +461,9 @@ impl DaedalusApp {
                     .as_deref()
                     .is_some_and(|name| agent_board::online(&board, name));
                 let missing_action = match panel.focused {
-                    Some(Action::SetupNext) if panel.plans.view.is_none() => orchestrator_online,
-                    Some(Action::FocusApprovals) => board.proposals.is_empty(),
+                    Some(Action::SetupNext) if panel.supported && panel.plans.view.is_none() => {
+                        orchestrator_online
+                    }
                     Some(Action::Edit(EditorKind::Dispatch)) => !orchestrator_online,
                     _ => false,
                 };
@@ -571,7 +572,6 @@ impl DaedalusApp {
                         panel.focused = Some(Action::Tab(panel.tab));
                     }
                 }
-                panel.sync_attention_focus();
                 if checked {
                     let message = if panel.needs_review {
                         "Board refreshed. Check the current assignments before taking another action."
@@ -751,6 +751,7 @@ impl DaedalusApp {
                 }
             });
         }
+        self.state.sync_agent_board_attention_focus();
         self.request_redraw();
     }
 
@@ -1377,6 +1378,7 @@ impl DaedalusApp {
                 self.request_agent_board(request);
             }
         }
+        self.state.sync_agent_board_attention_focus();
         self.request_redraw();
     }
 

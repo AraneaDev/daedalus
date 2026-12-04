@@ -1,7 +1,8 @@
-use daedalus_proto::{PaneId, ServerEvent, ServerMessage, WorkspaceId};
+use super::outbound::{AdmissionError, Outbound};
+use daedalus_proto::{PaneId, ServerEvent, ServerMessage, WorkspaceId, encode_frame};
 use std::collections::HashSet;
 use std::sync::Arc;
-use tokio::sync::{RwLock, broadcast, mpsc};
+use tokio::sync::{RwLock, broadcast};
 use tracing::warn;
 
 #[derive(Default)]
@@ -92,25 +93,24 @@ enum DrainResult {
     Closed,
 }
 
-fn drain_pending_resync(
-    pending_resync: &mut HashSet<PaneId>,
-    out_tx: &mpsc::Sender<ServerMessage>,
-) -> DrainResult {
-    let pane_ids: Vec<PaneId> = pending_resync.drain().collect();
-    for (idx, pane_id) in pane_ids.iter().enumerate() {
-        let msg = ServerMessage::Event(ServerEvent::ResyncRequired { pane_id: *pane_id });
-        match out_tx.try_send(msg) {
-            Ok(()) => {}
-            Err(mpsc::error::TrySendError::Full(_)) => {
-                pending_resync.extend(pane_ids[idx..].iter().copied());
-                return DrainResult::StillFull;
+fn drain_pending_resync(pending_resync: &mut HashSet<PaneId>, out_tx: &Outbound) -> DrainResult {
+    while let Some(&pane_id) = pending_resync.iter().next() {
+        match out_tx.try_send(resync_frame(pane_id)) {
+            Ok(()) => {
+                pending_resync.remove(&pane_id);
             }
-            Err(mpsc::error::TrySendError::Closed(_)) => {
-                return DrainResult::Closed;
-            }
+            Err(AdmissionError::Full) => return DrainResult::StillFull,
+            Err(AdmissionError::Closed) => return DrainResult::Closed,
         }
     }
     DrainResult::Drained
+}
+
+fn resync_frame(pane_id: PaneId) -> Box<[u8]> {
+    encode_frame(&ServerMessage::Event(ServerEvent::ResyncRequired {
+        pane_id,
+    }))
+    .expect("resync marker fits the RPC frame")
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -121,38 +121,37 @@ pub(super) enum SubscriberExit {
 
 pub(super) async fn forward_subscriber_events(
     mut event_rx: broadcast::Receiver<ServerEvent>,
-    sub_out_tx: mpsc::Sender<ServerMessage>,
+    sub_out_tx: Outbound,
     sub_filter: Arc<Subscription>,
 ) -> SubscriberExit {
     loop {
-        let has_pending_resync = !sub_filter.filter.read().await.pending_resync.is_empty();
-        let recv_res = if !has_pending_resync {
-            event_rx.recv().await
-        } else {
+        let pending_pane = sub_filter
+            .filter
+            .read()
+            .await
+            .pending_resync
+            .iter()
+            .next()
+            .copied();
+        let recv_res = if let Some(pane_id) = pending_pane {
             tokio::select! {
-                permit = sub_out_tx.reserve() => {
-                    match permit {
-                        Ok(permit) => {
-                            let mut filter = sub_filter.filter.write().await;
-                            let pending_resync = &mut filter.pending_resync;
-                            if let Some(&pane_id) = pending_resync.iter().next() {
-                                pending_resync.remove(&pane_id);
-                                permit.send(ServerMessage::Event(ServerEvent::ResyncRequired {
-                                    pane_id,
-                                }));
-                            }
-                            if let DrainResult::Closed =
-                                drain_pending_resync(pending_resync, &sub_out_tx)
-                            {
-                                break;
-                            }
-                            continue;
-                        }
-                        Err(_) => break,
+                reservation = sub_out_tx.reserve(resync_frame(pane_id)) => {
+                    let Some(reservation) = reservation else { break };
+                    let mut filter = sub_filter.filter.write().await;
+                    if filter.pending_resync.remove(&pane_id) {
+                        reservation.send();
                     }
+                    if let DrainResult::Closed =
+                        drain_pending_resync(&mut filter.pending_resync, &sub_out_tx)
+                    {
+                        break;
+                    }
+                    continue;
                 }
                 res = event_rx.recv() => res,
             }
+        } else {
+            event_rx.recv().await
         };
 
         match recv_res {
@@ -161,38 +160,50 @@ pub(super) async fn forward_subscriber_events(
                 if !filter.matches(&evt) {
                     continue;
                 }
+                let recoverable_pane = match &evt {
+                    ServerEvent::GridDelta(delta) => Some(delta.pane_id),
+                    ServerEvent::ResyncRequired { pane_id } => Some(*pane_id),
+                    _ => None,
+                };
                 match drain_pending_resync(&mut filter.pending_resync, &sub_out_tx) {
                     DrainResult::Drained => {}
                     DrainResult::StillFull => {
-                        if let ServerEvent::GridDelta(delta) = &evt {
-                            filter.pending_resync.insert(delta.pane_id);
+                        if let Some(pane_id) = recoverable_pane {
+                            filter.pending_resync.insert(pane_id);
                             continue;
                         }
                     }
                     DrainResult::Closed => break,
                 }
-                match &evt {
-                    ServerEvent::GridDelta(delta) => {
-                        let pane_id = delta.pane_id;
-                        match sub_out_tx.try_send(ServerMessage::Event(evt)) {
-                            Ok(()) => {}
-                            Err(mpsc::error::TrySendError::Full(_)) => {
-                                filter.pending_resync.insert(pane_id);
-                            }
-                            Err(mpsc::error::TrySendError::Closed(_)) => break,
+                let frame = match encode_frame(&ServerMessage::Event(evt)) {
+                    Ok(frame) => frame,
+                    Err(error) => {
+                        if let Some(pane_id) = recoverable_pane {
+                            filter.pending_resync.insert(pane_id);
+                            continue;
                         }
+                        warn!(kind = ?std::mem::discriminant(&error), "event cannot be delivered; disconnecting stale client");
+                        return SubscriberExit::Lagged;
                     }
-                    _ => {
-                        drop(filter);
-                        if sub_out_tx.send(ServerMessage::Event(evt)).await.is_err() {
-                            break;
+                };
+                if let Some(pane_id) = recoverable_pane {
+                    match sub_out_tx.try_send(frame) {
+                        Ok(()) => {}
+                        Err(AdmissionError::Full) => {
+                            filter.pending_resync.insert(pane_id);
                         }
-                        let mut filter = sub_filter.filter.write().await;
-                        if let DrainResult::Closed =
-                            drain_pending_resync(&mut filter.pending_resync, &sub_out_tx)
-                        {
-                            break;
-                        }
+                        Err(AdmissionError::Closed) => break,
+                    }
+                } else {
+                    drop(filter);
+                    if !sub_out_tx.send(frame).await {
+                        break;
+                    }
+                    let mut filter = sub_filter.filter.write().await;
+                    if let DrainResult::Closed =
+                        drain_pending_resync(&mut filter.pending_resync, &sub_out_tx)
+                    {
+                        break;
                     }
                 }
             }
@@ -224,6 +235,16 @@ pub(super) mod tests {
     use daedalus_proto::{CursorState, GridDelta};
     use std::path::PathBuf;
     use std::time::Duration;
+    use tokio::sync::mpsc;
+
+    use super::super::outbound::OutboundFrame;
+
+    async fn recv_message(rx: &mut mpsc::Receiver<OutboundFrame>) -> Option<ServerMessage> {
+        let frame = rx.recv().await?;
+        daedalus_proto::read_frame(&mut frame.bytes.as_ref())
+            .await
+            .unwrap()
+    }
 
     pub(in crate::server) fn dummy_delta(pane_id: PaneId, seq: u64) -> ServerEvent {
         ServerEvent::GridDelta(GridDelta {
@@ -264,7 +285,7 @@ pub(super) mod tests {
     async fn resync_required_is_delivered_after_backpressure_drains() {
         let (event_tx, _) = broadcast::channel(16);
         let event_rx = event_tx.subscribe();
-        let (out_tx, mut out_rx) = mpsc::channel(2);
+        let (out_tx, mut out_rx) = Outbound::channel(2, 4096);
         let filter = Arc::new(Subscription::default());
         filter.subscribe(None, false).await;
 
@@ -278,8 +299,8 @@ pub(super) mod tests {
         // Yield so forwarder fills the 2-slot mpsc and queues pending_resync
         tokio::time::sleep(Duration::from_millis(20)).await;
 
-        let m1 = out_rx.recv().await.unwrap();
-        let m2 = out_rx.recv().await.unwrap();
+        let m1 = recv_message(&mut out_rx).await.unwrap();
+        let m2 = recv_message(&mut out_rx).await.unwrap();
         assert!(matches!(
             m1,
             ServerMessage::Event(ServerEvent::GridDelta(_))
@@ -290,7 +311,7 @@ pub(super) mod tests {
         ));
 
         // Even with no further events on event_tx, ResyncRequired must arrive
-        let m3 = tokio::time::timeout(Duration::from_secs(1), out_rx.recv())
+        let m3 = tokio::time::timeout(Duration::from_secs(1), recv_message(&mut out_rx))
             .await
             .expect("timed out waiting for ResyncRequired")
             .unwrap();
@@ -307,10 +328,68 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
+    async fn terminal_events_coalesce_when_in_flight_bytes_fill_the_queue_budget() {
+        let (event_tx, event_rx) = broadcast::channel(16);
+        let pane_id = PaneId::new();
+        let second_pane = PaneId::new();
+        let first = dummy_delta(pane_id, 1);
+        let first_wire = encode_frame(&ServerMessage::Event(first.clone())).unwrap();
+        let (out_tx, mut out_rx) = Outbound::channel(8, first_wire.len());
+        let filter = Arc::new(Subscription::default());
+        filter.subscribe(None, false).await;
+        let handle = tokio::spawn(forward_subscriber_events(
+            event_rx,
+            out_tx,
+            Arc::clone(&filter),
+        ));
+
+        event_tx.send(first).unwrap();
+        let writing = tokio::time::timeout(Duration::from_secs(1), out_rx.recv())
+            .await
+            .expect("first frame should reach writer")
+            .unwrap();
+        assert_eq!(writing.bytes, first_wire);
+        event_tx.send(dummy_delta(pane_id, 2)).unwrap();
+        event_tx
+            .send(ServerEvent::ResyncRequired { pane_id })
+            .unwrap();
+        event_tx
+            .send(ServerEvent::ResyncRequired {
+                pane_id: second_pane,
+            })
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while filter.filter.read().await.pending_resync.len() != 2 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("both affected panes should have one pending marker");
+        assert!(out_rx.is_empty());
+
+        drop(writing);
+        let mut recovered = HashSet::new();
+        for _ in 0..2 {
+            let message = tokio::time::timeout(Duration::from_secs(1), recv_message(&mut out_rx))
+                .await
+                .expect("marker should reach writer without another event")
+                .unwrap();
+            let ServerMessage::Event(ServerEvent::ResyncRequired { pane_id }) = message else {
+                panic!("expected resync marker, got {message:?}");
+            };
+            recovered.insert(pane_id);
+        }
+        assert_eq!(recovered, HashSet::from([pane_id, second_pane]));
+        drop(event_tx);
+        assert_eq!(handle.await.unwrap(), SubscriberExit::Closed);
+        assert!(out_rx.is_empty());
+    }
+
+    #[tokio::test]
     async fn pending_resync_survives_only_for_continuously_subscribed_panes() {
         for unsubscribe in [false, true] {
             let (event_tx, event_rx) = broadcast::channel(16);
-            let (out_tx, mut out_rx) = mpsc::channel(1);
+            let (out_tx, mut out_rx) = Outbound::channel(1, 4096);
             let filter = Arc::new(Subscription::default());
             let retired = PaneId::new();
             let retained = PaneId::new();
@@ -341,7 +420,7 @@ pub(super) mod tests {
                 filter.subscribe(Some(vec![retained]), false).await;
             }
             assert_eq!(
-                out_rx.recv().await.unwrap(),
+                recv_message(&mut out_rx).await.unwrap(),
                 ServerMessage::Event(dummy_delta(retired, 1))
             );
             let expected = if unsubscribe {
@@ -351,7 +430,7 @@ pub(super) mod tests {
             } else {
                 ServerEvent::ResyncRequired { pane_id: retained }
             };
-            let received = tokio::time::timeout(Duration::from_secs(1), out_rx.recv())
+            let received = tokio::time::timeout(Duration::from_secs(1), recv_message(&mut out_rx))
                 .await
                 .expect("retained event")
                 .unwrap();
@@ -365,7 +444,7 @@ pub(super) mod tests {
                 SubscriberExit::Closed
             );
             assert!(
-                out_rx.recv().await.is_none(),
+                recv_message(&mut out_rx).await.is_none(),
                 "retired recovery must never be queued"
             );
         }
@@ -374,7 +453,7 @@ pub(super) mod tests {
     #[tokio::test]
     async fn broadcast_lag_ends_subscription_instead_of_forwarding_incomplete_state() {
         let (events, receiver) = broadcast::channel(2);
-        let (out_tx, mut out_rx) = mpsc::channel(4);
+        let (out_tx, mut out_rx) = Outbound::channel(4, 4096);
         let filter = Arc::new(Subscription {
             filter: RwLock::new(SubscriptionFilter {
                 active: true,
@@ -400,14 +479,14 @@ pub(super) mod tests {
         .await
         .expect("a lagged stream cannot continue with a partial view");
         assert_eq!(exit, SubscriberExit::Lagged);
-        assert!(out_rx.recv().await.is_none());
+        assert!(recv_message(&mut out_rx).await.is_none());
     }
 
     #[tokio::test]
     async fn event_forwarder_exits_when_outbound_receiver_closes() {
         let (event_tx, _) = broadcast::channel(16);
         let event_rx = event_tx.subscribe();
-        let (out_tx, out_rx) = mpsc::channel(1);
+        let (out_tx, out_rx) = Outbound::channel(1, 4096);
         let filter = Arc::new(Subscription::default());
         filter.subscribe(None, false).await;
 

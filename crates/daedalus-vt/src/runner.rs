@@ -111,7 +111,7 @@ impl RunnerObserver {
     }
     pub fn feed(&mut self, bytes: &[u8]) {
         if self.started.is_some() {
-            self.parser.advance(&mut self.lines, bytes);
+            crate::advance_parser(&mut self.parser, &mut self.lines, bytes);
         }
     }
     pub fn snapshot(&self) -> RunnerInsight {

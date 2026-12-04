@@ -25,6 +25,24 @@ let workspaceReadSequence = 0;
 let workspacePublishedSequence = 0;
 let eventCursor = null;
 let daemonEpoch = null;
+let connectionGeneration = 0;
+
+function captureConnection() {
+  return connectionGeneration;
+}
+
+function connectionReplyIsCurrent(connection, epoch) {
+  return !epoch || connection === connectionGeneration || epoch === daemonEpoch;
+}
+
+function observeConnectionEpoch(connection, epoch) {
+  if (!connectionReplyIsCurrent(connection, epoch)) return false;
+  if (epoch && epoch !== daemonEpoch) {
+    daemonEpoch = epoch;
+    connectionGeneration++;
+  }
+  return true;
+}
 let actionEvents = [];
 let eventsFlight;
 let noticeExpiry = null;
@@ -171,6 +189,7 @@ async function execute(action, fields = {}, { replayUnconfirmed = true, includeE
   const path = "/api/v2/actions/" + action;
   const payload = { request_id: mutates ? crypto.randomUUID() : null, session_id: sessionId, request: { action, ...fields } };
   const epoch = daemonEpoch;
+  const connection = captureConnection();
   let reply;
   try {
     reply = await request(path, payload, mutates);
@@ -180,8 +199,9 @@ async function execute(action, fields = {}, { replayUnconfirmed = true, includeE
     // A daemon restart loses the original deduplication record.
     try {
       const page = await refreshEvents();
-      if (page.cursor.epoch !== epoch) throw error;
-      if (!await loadWorkspace(beginWorkspaceRead(), { recoveryEpoch: epoch })) throw error;
+      if (page.cursor.epoch !== epoch || !connectionReplyIsCurrent(connection, epoch)) throw error;
+      if (!await loadWorkspace(beginWorkspaceRead(), { recoveryEpoch: epoch }) ||
+          !connectionReplyIsCurrent(connection, epoch)) throw error;
     } catch {
       throw error;
     }
@@ -189,7 +209,11 @@ async function execute(action, fields = {}, { replayUnconfirmed = true, includeE
   }
   const value = reply.result.value;
   if (includeEpoch) return { value, epoch: reply.cursor?.epoch };
-  daemonEpoch = reply.cursor.epoch;
+  if (!observeConnectionEpoch(connection, reply.cursor?.epoch)) {
+    const error = new Error("The daemon connection changed. Refresh and try again.");
+    error.unconfirmed = mutates;
+    throw error;
+  }
   return value;
 }
 
@@ -968,14 +992,15 @@ function renderTerminalTabs(workspace) {
 }
 
 function beginWorkspaceRead() {
-  return { sequence: ++workspaceReadSequence, generation: workspaceGeneration };
+  return { sequence: ++workspaceReadSequence, generation: workspaceGeneration, connection: captureConnection() };
 }
-function workspaceReadIsCurrent(read) {
-  return read.generation === workspaceGeneration && read.sequence >= workspacePublishedSequence;
+function workspaceReadIsCurrent(read, epoch) {
+  return read.generation === workspaceGeneration && read.sequence >= workspacePublishedSequence &&
+    connectionReplyIsCurrent(read.connection, epoch);
 }
 async function loadWorkspace(read, { recoveryEpoch, background } = {}) {
   const list = await execute("workspace.list", {}, { includeEpoch: true });
-  if (!workspaceReadIsCurrent(read) || (recoveryEpoch && list.epoch !== recoveryEpoch)) return false;
+  if (!workspaceReadIsCurrent(read, list.epoch) || (recoveryEpoch && list.epoch !== recoveryEpoch)) return false;
   const entries = rpc(list.value, "Workspaces");
   const selected = entries.find(({ id }) => id === workspaceId);
   const next = selected?.id ?? entries[0]?.id ?? null;
@@ -986,13 +1011,14 @@ async function loadWorkspace(read, { recoveryEpoch, background } = {}) {
   workspacePublishedSequence = read.sequence;
   renderWorkspaces(entries, next);
   const state = next && !snapshot ? await execute("workspace.state", { workspace_id: next }, { includeEpoch: true }) : null;
-  if (!workspaceReadIsCurrent(read)) return false;
+  const replyEpoch = state?.epoch ?? list.epoch;
+  if (!workspaceReadIsCurrent(read, replyEpoch)) return false;
   if (recoveryEpoch && (eventCursor?.epoch !== recoveryEpoch || (state && state.epoch !== recoveryEpoch))) return false;
   if (list.epoch && state?.epoch && state.epoch !== list.epoch) {
     throw new Error("The daemon connection changed while reading the workspace. Refresh to try again.");
   }
   const workspace = state ? rpc(state.value, "WorkspaceResolved") : snapshot;
-  daemonEpoch = state?.epoch ?? list.epoch ?? daemonEpoch;
+  observeConnectionEpoch(read.connection, replyEpoch);
   if (workspaceId !== next) {
     workspaceId = next;
     setPane(null);
@@ -1077,8 +1103,12 @@ function renderActivity() {
 
 function refreshEvents() {
   if (eventsFlight) return eventsFlight;
+  const connection = captureConnection();
   const after = eventCursor ? "?epoch=" + eventCursor.epoch + "&after=" + eventCursor.sequence : "";
   eventsFlight = request("/api/v2/events" + after).then((page) => {
+    if (!observeConnectionEpoch(connection, page.cursor?.epoch)) {
+      throw new Error("The daemon connection changed while reading activity.");
+    }
     eventCursor = page.cursor;
     actionEvents = [...(page.gap ? [] : actionEvents), ...page.events].slice(-256);
     renderActivity();
@@ -1093,7 +1123,7 @@ const screen = byId("screen");
 const viewport = byId("terminal-viewport");
 const capture = byId("terminal-capture");
 const terminal = {
-  generation: 0, grid: null, owner: null, history: null, historyOffset: 0, historyRequest: 0,
+  generation: 0, grid: null, owner: null, history: null, historyPage: null, historyOffset: 0, historyRequest: 0,
   matches: [], matchIndex: -1, searchRequest: 0, navigation: 0, paneSelection: 0, revealCursor: false,
 };
 let terminalFlight;
@@ -1153,7 +1183,7 @@ function setPane(id, { automatic = false } = {}) {
   updateInputAvailability();
   if (paneId && workspaceId) storageSet(localStorage, "daedalus.browser.pane." + workspaceId, paneId);
   Object.assign(terminal, {
-    generation: terminal.generation + 1, grid: null, owner: null, history: null, historyOffset: 0,
+    generation: terminal.generation + 1, grid: null, owner: null, history: null, historyPage: null, historyOffset: 0,
     revealCursor: false,
   });
   terminalInput.resetPane();
@@ -1620,7 +1650,7 @@ function updateTerminalMeta() {
   take.disabled = !grid || own;
   take.title = own ? "Controlling size" : "Take control of size";
   take.querySelector(".sr-only").textContent = take.title;
-  before.disabled = !grid || oldestHistoryOffset(grid) <= terminal.historyOffset;
+  before.disabled = !grid || historyLimit(grid) <= terminal.historyOffset;
   back.hidden = !terminal.historyOffset;
   if (focused === take && take.disabled && own) focusTerminalCapture();
   if (focused === before && before.disabled && !back.hidden) back.focus({ preventScroll: true });
@@ -1648,6 +1678,7 @@ function updateTerminalDimensions() {
 function renderLiveOutput(revealCursor = false) {
   terminal.historyOffset = 0;
   terminal.history = null;
+  terminal.historyPage = null;
   terminal.revealCursor = revealCursor;
   updateTerminalMeta();
   drawTerminal();
@@ -1658,7 +1689,10 @@ function followLive(revealCursor = false) {
   renderLiveOutput(revealCursor);
 }
 
-function followLiveForInput() { followLive(terminal.revealCursor || Boolean(terminal.history)); }
+function followLiveForInput() {
+  if (terminal.history || terminal.revealCursor) followLive(true);
+  else terminal.historyRequest++;
+}
 
 function resetHistory() {
   clearFindResults();
@@ -1732,33 +1766,50 @@ function oldestHistoryOffset(grid, scrollback = grid.scrollback_len) {
   return scrollback > 0 ? scrollback + grid.rows - historyPageSize(grid) : 0;
 }
 
-function showHistory(offset, stillNavigating) {
-  const grid = terminal.grid;
-  if (!paneId || !grid || stillNavigating?.() === false) return false;
-  const historyRequest = ++terminal.historyRequest;
-  const isCurrent = () => historyRequest === terminal.historyRequest && stillNavigating?.() !== false;
-  return showOffsetHistory(grid, paneId, offset, isCurrent);
+function historyLimit(grid, count = terminal.historyPage?.count) {
+  const page = terminal.historyPage;
+  return page && page.count === count ? page.oldest_offset : oldestHistoryOffset(grid);
 }
 
-function renderHistory(rows, offset) {
+function scrollHistory(direction, lines) {
+  const grid = terminal.grid;
+  if (!paneId || !grid) return false;
+  const pageSize = historyPageSize(grid);
+  const page = terminal.historyPage;
+  const pageOffset = direction > 0 ? page?.older_offset : page?.newer_offset;
+  const byPage = lines == null || (lines > 1 && lines >= pageSize);
+  let offset = terminal.historyOffset + direction * Math.min(lines ?? pageSize, pageSize);
+  if (pageOffset != null && lines !== 1) {
+    if (byPage) offset = pageOffset;
+    else offset = direction > 0 ? Math.min(offset, pageOffset) : Math.max(offset, pageOffset);
+  }
+  const historyRequest = ++terminal.historyRequest;
+  const isCurrent = () => historyRequest === terminal.historyRequest;
+  // The newer cursor describes a window that was fitted using this count.
+  return showOffsetHistory(grid, paneId, offset, isCurrent, page?.count ?? pageSize);
+}
+
+function renderHistory(rows, offset, page, count) {
   terminal.history = rows;
+  terminal.historyPage = page ? { ...page, count } : null;
   terminal.historyOffset = offset;
   terminal.revealCursor = false;
   updateTerminalMeta();
   drawTerminal();
 }
 
-async function showOffsetHistory(grid, target, offset, isCurrent) {
-  const clamped = Math.max(0, Math.min(oldestHistoryOffset(grid), offset));
+async function showOffsetHistory(grid, target, offset, isCurrent, count = historyPageSize(grid)) {
+  const clamped = Math.max(0, Math.min(historyLimit(grid, count), offset));
   if (!clamped) { renderLiveOutput(); return true; }
   try {
     const result = rpc(await execute("terminal.scrollback", {
-      pane_id: target, offset_from_bottom: clamped, count: historyPageSize(grid),
+      pane_id: target, offset_from_bottom: clamped, count,
     }), "ScrollbackRows");
     if (!isCurrent()) return false;
-    const displayedOffset = Math.min(oldestHistoryOffset(grid, result.total_scrollback), clamped);
+    const displayedOffset = result.page?.offset_from_bottom ??
+      Math.min(oldestHistoryOffset(grid, result.total_scrollback), clamped);
     if (!displayedOffset) renderLiveOutput();
-    else renderHistory(result.rows, displayedOffset);
+    else renderHistory(result.rows, displayedOffset, result.page, count);
     return true;
   } catch (error) {
     if (isCurrent()) announce(error.message, true);
@@ -1833,9 +1884,10 @@ async function showTerminalRow(row, stillNavigating, requireRetained = false) {
       if (!isCurrent() || (reply.epoch && epoch && reply.epoch !== epoch)) return false;
       const result = rpc(reply.value, "ScrollbackAt");
       if (result.pane_id !== target) return false;
-      if (result.history_generation !== grid.history_generation || result.offset_from_bottom == null) return noLongerRetained();
-      if (result.offset_from_bottom > 0) {
-        renderHistory(result.rows, result.offset_from_bottom);
+      const displayedOffset = result.page?.offset_from_bottom ?? result.offset_from_bottom;
+      if (result.history_generation !== grid.history_generation || displayedOffset == null) return noLongerRetained();
+      if (displayedOffset > 0) {
+        renderHistory(result.rows, displayedOffset, result.page, address.count);
         return true;
       }
       if (await refreshLiveRow(row, isCurrent) && isCurrent()) {
@@ -1850,7 +1902,7 @@ async function showTerminalRow(row, stillNavigating, requireRetained = false) {
   }
 }
 
-on("older-output", "click", () => void showHistory(terminal.historyOffset + historyPageSize()));
+on("older-output", "click", () => void scrollHistory(1));
 on("live-output", "click", () => {
   followLive(true);
   capture.focus({ preventScroll: true });
@@ -2070,7 +2122,7 @@ const terminalInput = createTerminalInput({
   currentPane: () => paneId,
   currentGrid: () => terminal.grid,
   historyOffset: () => terminal.historyOffset,
-  execute, announce, pollTerminal, followLiveForInput, showHistory, historyPageSize, metrics,
+  execute, announce, pollTerminal, followLiveForInput, scrollHistory, metrics,
   returnToLive: () => followLive(true),
   openSearch: () => toggleSearch(true),
   focusTerminalCapture, selectedTerminalText, hasTerminalSelection: () => Boolean(terminalSelectionRange()),
@@ -3675,7 +3727,7 @@ function startWorkbench(services) {
 }
 
 export {
-  actionRpc, activeWorkspace, announce, captureTerminalHistoryRequest, captureTerminalNavigation,
+  actionRpc, activeWorkspace, announce, captureConnection, captureTerminalHistoryRequest, captureTerminalNavigation,
   chooseWorkspace, currentTerminalGrid, daemonEpoch, distinctWorkspacePath,
   dialogOrigins, dialogs, errorLabels, eventCursor, execute, focusTerminalCapture, inDialog, invalidateTerminalNavigation, labeledPanes,
   originLabels, paneId, paneRequest, paneSessionName, paneSummary, parseEnvironment, parseWorkbenchJson,

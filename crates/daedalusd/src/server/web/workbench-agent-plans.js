@@ -307,6 +307,8 @@ function renderPlan(view, plan, active) {
   const status = element("p", planStatus[plan.status] + (open && plan.revision ? " · Revision " + plan.revision : ""));
   status.className = "plan-status";
   const heading = element("h3", plan.goal);
+  heading.dataset.focusKey = "goal-heading";
+  if (open) heading.tabIndex = -1;
   card.append(heading, status);
   if (!open && active) {
     const done = plan.tasks.filter(({ status }) => status === "done").length;
@@ -452,8 +454,10 @@ function renderPlanBoard(view) {
   const reviewing = plans?.active?.id === expandedPlan && plans?.active?.status === "awaiting_approval";
   panel.toggleAttribute("data-review", reviewing);
   byId("agent-board").toggleAttribute("data-revision-review", reviewing);
+  const showGoalEntry = planOverview && plans && !plans.active && !planError;
+  const goalSetup = showGoalEntry && !canCreateGoal(view) ? boardSetupStep(view, true) : null;
   stableList(panel, JSON.stringify([plans, planError, planOverview, expandedPlan, expandedTask, showPlanHistory, view.goalHandoff,
-    Boolean(view.state), activeWorkspace?.panes.map(({ id }) => id)]), () => {
+    Boolean(view.state), activeWorkspace?.panes.map(({ id }) => id), goalSetup]), () => {
     if (!plans) return [element("p", planError ? "Goal plans unavailable · " + planError : "Loading goal plan…")];
     const overview = button(planOverview ? "Back" : "Goals",
       () => setPlanOverview(view, !planOverview), null, planOverview ? "chevron-left" : "board");
@@ -500,16 +504,13 @@ function renderPlanBoard(view) {
       empty.className = "plan-meta";
       nodes.push(empty);
     }
-    if (planOverview && !plans.active && !planError) {
-      if (canCreateGoal(view)) {
-        nodes.push(button("New goal", (event) => beginGoalDraft(view, event.currentTarget)));
-      } else {
-        const step = boardSetupStep(view, true);
-        nodes.push(element("p", step.detail), button(step.label, (event) => openBoardSetup(view, event.currentTarget, true)));
-      }
+    if (showGoalEntry) {
+      if (goalSetup) nodes.push(element("p", goalSetup.detail),
+        button(goalSetup.label, (event) => openBoardSetup(view, event.currentTarget, true)));
+      else nodes.push(button("New goal", (event) => beginGoalDraft(view, event.currentTarget)));
     }
     return nodes;
-  }, "button, summary, #board-goal-handoff");
+  }, 'button, summary, [data-focus-key="goal-heading"]');
   const attention = byId("board-attention");
   if (panel.querySelector(".plan-overview[data-expanded]")) {
     if (panel.nextElementSibling !== attention) panel.after(attention);
@@ -647,21 +648,37 @@ function reconcileGoalCreate(view) {
   const operation = view.operation;
   const draft = operation?.goalDraft;
   const planId = draft?.unconfirmedCreate;
-  if (operation?.action !== "agent.plan.apply" || !planId || view.planError || view.plans?.active?.id !== planId) return false;
+  if (operation?.action !== "agent.plan.apply" || !planId || view.planError || !view.plans) return false;
+  const active = view.plans.active?.id === planId;
+  const archived = active ? null : view.plans.history.find(({ id }) => id === planId);
+  if (!active && !archived) return false;
   delete draft.unconfirmedCreate;
-  if (view.requireCheck === "plan") {
-    view.requireCheck = false;
-    boardStatus("Goal submitted.");
-  }
+  if (view.requireCheck === "plan") view.requireCheck = false;
   closeBoardOperation(view, false);
-  showGoalHandoff(view, planId);
+  if (archived) {
+    clearPlanSelection(view);
+    view.planSelection.showPlanHistory = true;
+    view.planSelection.expandedPlan = planId;
+    const status = archived.status === "cancelled" ? "cancelled" : "complete";
+    boardStatus("Goal was submitted and is now " + status + ".");
+    focusGoalHeading(view, planId);
+  } else {
+    boardStatus("Goal submitted.");
+    showGoalHandoff(view, planId);
+  }
   return true;
 }
 
 function showGoalHandoff(view, planId) {
   view.goalHandoff = planId;
+  focusGoalHeading(view, planId);
+}
+
+function focusGoalHeading(view, planId) {
   queueMicrotask(() => {
-    if (isCurrentBoard(view) && view.section === "tasks" && !view.operation) byId("board-goal-handoff")?.focus();
+    if (isCurrentBoard(view) && view.section === "tasks" && !view.operation) {
+      byId("board-plan").querySelector('.plan-overview[data-focus-group="' + CSS.escape(planId) + '"] > h3')?.focus();
+    }
   });
 }
 

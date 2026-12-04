@@ -1,7 +1,7 @@
 use daedalus_proto::types::LinkSpan;
 use daedalus_proto::{
-    Cell, CellFlags, Color, CursorState, GridDelta, GridRow, GridSnapshot, PaneId, SearchMatch,
-    SearchSpan,
+    Cell, CellFlags, Color, CursorState, GridDelta, GridRow, GridSnapshot, HistoryPageBounds,
+    PaneId, SearchMatch, SearchSpan,
 };
 use std::collections::VecDeque;
 use unicode_width::UnicodeWidthChar;
@@ -19,9 +19,51 @@ struct StoredRow {
     cells: Vec<Cell>,
 }
 
+#[derive(Default)]
+struct Scrollback {
+    rows: VecDeque<(StoredRow, usize)>,
+    bytes: usize,
+}
+
+impl Scrollback {
+    fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    fn iter(&self) -> impl DoubleEndedIterator<Item = &StoredRow> + Clone {
+        self.rows.iter().map(|(row, _)| row)
+    }
+
+    fn push(&mut self, row: StoredRow, row_limit: usize, byte_limit: usize) {
+        if row_limit == 0 {
+            return;
+        }
+        let bytes = row.retained_bytes();
+        if bytes > byte_limit {
+            // Retained history must remain a contiguous suffix.
+            self.clear();
+            return;
+        }
+        while self.len() >= row_limit || self.bytes > byte_limit - bytes {
+            let (_, removed_bytes) = self.rows.pop_front().expect("scrollback has an older row");
+            self.bytes -= removed_bytes;
+        }
+        self.rows.push_back((row, bytes));
+        self.bytes += bytes;
+    }
+}
+
 struct SavedScreen {
     rows: Vec<StoredRow>,
-    scrollback: VecDeque<StoredRow>,
+    scrollback: Scrollback,
     next_abs_row: u64,
     scroll_region: Option<(u16, u16)>,
     cursor_col: u16,
@@ -40,7 +82,55 @@ struct SavedCursor {
     flags: CellFlags,
 }
 
+impl SavedCursor {
+    fn resize(&mut self, cols: u16, removed_rows: u16) {
+        let col = self.col + u16::from(self.wrap_pending);
+        self.wrap_pending &= col == cols && self.row >= removed_rows;
+        self.col = col.min(cols - 1);
+        self.row = self.row.saturating_sub(removed_rows);
+    }
+}
+
 impl StoredRow {
+    fn retained_bytes(&self) -> usize {
+        size_of::<(Self, usize)>()
+            + self.cells.capacity() * size_of::<Cell>()
+            + self
+                .cells
+                .iter()
+                .map(|cell| cell.text.capacity())
+                .sum::<usize>()
+            + self.links.capacity() * size_of::<LinkSpan>()
+            + self
+                .links
+                .iter()
+                .map(|link| link.url.capacity())
+                .sum::<usize>()
+    }
+
+    fn conform_width(&mut self, cols: u16) {
+        if self.wrap_column.is_some_and(|column| column > cols) {
+            self.wrap_column = None;
+        }
+        let width = usize::from(cols);
+        self.cells.resize(width, Cell::default());
+        if self.cells.capacity() > width * 2 {
+            self.cells.shrink_to_fit();
+        }
+        let link_end = if let Some(last) = self.cells.last_mut()
+            && last.width == 2
+        {
+            *last = Cell::default();
+            cols - 1
+        } else {
+            cols
+        };
+        self.links.retain_mut(|span| {
+            span.end = span.end.min(link_end);
+            span.start < span.end
+        });
+    }
+
     /// Clear only the halves of wide glyphs that lie outside a replacement range.
     fn clear_overlapping_glyphs(&mut self, start: usize, end: usize, background: Color) {
         if start == end {
@@ -96,7 +186,7 @@ pub struct Grid {
     cols: u16,
     rows: u16,
     scrollback_limit: usize,
-    scrollback: VecDeque<StoredRow>,
+    scrollback: Scrollback,
     viewport: Vec<StoredRow>,
     dirty: Vec<bool>,
     last_emitted_cursor: Option<CursorState>,
@@ -135,7 +225,7 @@ impl Grid {
             cols,
             rows,
             scrollback_limit,
-            scrollback: VecDeque::new(),
+            scrollback: Scrollback::default(),
             viewport,
             dirty: vec![true; rows as usize],
             last_emitted_cursor: None,
@@ -352,11 +442,9 @@ impl Grid {
                 self.viewport[bottom].wrap_column = None;
             }
             let removed = self.viewport.remove(top);
-            if top == 0 && self.saved_main.is_none() && self.scrollback_limit > 0 {
-                if self.scrollback.len() >= self.scrollback_limit {
-                    self.scrollback.pop_front();
-                }
-                self.scrollback.push_back(removed);
+            if top == 0 && self.saved_main.is_none() {
+                self.scrollback
+                    .push(removed, self.scrollback_limit, crate::MAX_SCROLLBACK_BYTES);
             }
             let new_row = StoredRow {
                 links: Vec::new(),
@@ -533,6 +621,10 @@ impl Grid {
         if let Some(mut main) = self.saved_main.take() {
             self.scrollback = main.scrollback;
             self.next_abs_row = main.next_abs_row;
+            let removed_rows = (main.rows.len() as u16).saturating_sub(self.rows);
+            if let Some(saved) = &mut main.saved_cursor {
+                saved.resize(self.cols, removed_rows);
+            }
             self.saved_cursor = main.saved_cursor;
             Self::conform_rows(
                 &mut main.rows,
@@ -546,8 +638,11 @@ impl Grid {
             self.viewport = main.rows;
             let (top, bottom) = main.scroll_region.unwrap_or((0, self.rows - 1));
             self.set_scroll_region(top, bottom);
-            self.cursor_row = main.cursor_row.min(self.rows - 1);
-            self.cursor_col = if main.wrap_pending && main.cursor_col == self.cols {
+            self.cursor_row = main.cursor_row.saturating_sub(removed_rows);
+            self.cursor_col = if main.wrap_pending
+                && main.cursor_col == self.cols
+                && main.cursor_row >= removed_rows
+            {
                 self.cols
             } else {
                 main.cursor_col.min(self.cols - 1)
@@ -560,6 +655,9 @@ impl Grid {
     pub fn resize(&mut self, cols: u16, rows: u16) {
         let cols = cols.max(1);
         let rows = rows.max(1);
+        let removed_rows = self.rows.saturating_sub(rows);
+        let preserve_wrap =
+            self.cursor_col == self.cols && cols == self.cols && self.cursor_row >= removed_rows;
         let push_to_scrollback = self.saved_main.is_none();
         Self::conform_rows(
             &mut self.viewport,
@@ -574,8 +672,13 @@ impl Grid {
         self.rows = rows;
         self.scroll_top = 0;
         self.scroll_bottom = rows - 1;
-        self.cursor_col = self.cursor_col.min(cols - 1);
-        self.cursor_row = self.cursor_row.min(rows - 1);
+        if !preserve_wrap {
+            self.cursor_col = self.cursor_col.min(cols - 1);
+        }
+        self.cursor_row = self.cursor_row.saturating_sub(removed_rows);
+        if let Some(saved) = &mut self.saved_cursor {
+            saved.resize(cols, removed_rows);
+        }
         self.dirty = vec![true; rows as usize];
     }
 
@@ -585,24 +688,23 @@ impl Grid {
         cols: u16,
         rows: u16,
         next_abs_row: &mut u64,
-        scrollback: &mut VecDeque<StoredRow>,
+        scrollback: &mut Scrollback,
         scrollback_limit: usize,
         push_to_scrollback: bool,
     ) {
+        let removed_rows = buf.len().saturating_sub(usize::from(rows));
+        for mut removed in buf.drain(..removed_rows) {
+            if push_to_scrollback && scrollback_limit > 0 {
+                // Narrowing clips the row as before. Keep its original width when
+                // widening so off-screen rows need no newly allocated padding.
+                if removed.cells.len() > usize::from(cols) {
+                    removed.conform_width(cols);
+                }
+                scrollback.push(removed, scrollback_limit, crate::MAX_SCROLLBACK_BYTES);
+            }
+        }
         for row in buf.iter_mut() {
-            if row.wrap_column.is_some_and(|column| column > cols) {
-                row.wrap_column = None;
-            }
-            row.links.retain_mut(|span| {
-                span.end = span.end.min(cols);
-                span.start < span.end
-            });
-            row.cells.resize(cols as usize, Cell::default());
-            if let Some(last) = row.cells.last_mut()
-                && last.width == 2
-            {
-                *last = Cell::default();
-            }
+            row.conform_width(cols);
         }
         while buf.len() < rows as usize {
             buf.push(StoredRow {
@@ -612,15 +714,6 @@ impl Grid {
                 cells: vec![Cell::default(); cols as usize],
             });
             *next_abs_row += 1;
-        }
-        while buf.len() > rows as usize {
-            let removed = buf.remove(0);
-            if push_to_scrollback && scrollback_limit > 0 {
-                if scrollback.len() >= scrollback_limit {
-                    scrollback.pop_front();
-                }
-                scrollback.push_back(removed);
-            }
         }
     }
 
@@ -673,34 +766,41 @@ impl Grid {
         crate::centered_history_offset(index, self.scrollback.len() + self.viewport.len(), count)
     }
 
-    pub fn scrollback_window(&self, offset_from_bottom: usize, count: usize) -> Vec<GridRow> {
-        if count == 0 {
-            return Vec::new();
-        }
-        let total = self.scrollback.len() + self.viewport.len();
-        let oldest_page = self.scrollback.len() + self.viewport.len().saturating_sub(count);
-        let clamped_offset = offset_from_bottom.min(oldest_page);
-        let end = total.saturating_sub(clamped_offset);
-        let start = end.saturating_sub(count);
-        let mut out = Vec::with_capacity(end.saturating_sub(start));
-        for (idx, row) in self
-            .scrollback
-            .iter()
-            .chain(self.viewport.iter())
+    pub(super) fn scrollback_page(
+        &self,
+        offset_from_bottom: usize,
+        count: usize,
+    ) -> (Vec<GridRow>, Option<HistoryPageBounds>) {
+        let history = self.scrollback.len();
+        let row_at = |index: usize| {
+            if index < history {
+                &self.scrollback.rows[index].0
+            } else {
+                &self.viewport[index - history]
+            }
+        };
+        let (range, bounds) = crate::history_page_bounds(
+            history + self.viewport.len(),
+            self.viewport.len(),
+            offset_from_bottom,
+            count,
+            |index| row_at(index).cells.len(),
+        );
+        let rows = range
             .enumerate()
-            .skip(start)
-            .take(end - start)
-        {
-            out.push(GridRow {
-                wraps: row.wrap_column.is_some(),
-                wrap_column: row.wrap_column,
-                links: row.links.clone(),
-                row_index: (idx - start) as u16,
-                abs_row: row.abs_row,
-                cells: row.cells.clone(),
-            });
-        }
-        out
+            .map(|(index, source)| {
+                let row = row_at(source);
+                GridRow {
+                    wraps: row.wrap_column.is_some(),
+                    wrap_column: row.wrap_column,
+                    links: row.links.clone(),
+                    row_index: index as u16,
+                    abs_row: row.abs_row,
+                    cells: row.cells.clone(),
+                }
+            })
+            .collect();
+        (rows, bounds)
     }
 
     pub fn take_dirty_delta(&mut self, pane_id: PaneId, seq: u64) -> Option<GridDelta> {
@@ -970,4 +1070,56 @@ pub fn truncate_utf8_tail(s: String, max_bytes: usize) -> String {
         start += 1;
     }
     s[start..].to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrollback_keeps_the_newest_contiguous_rows_within_its_byte_budget() {
+        let mut history = Scrollback::default();
+        let mut row = Grid::new(4, 1, 0).viewport.pop().unwrap();
+        row.cells[0].text = "a".repeat(12);
+        row.links.push(LinkSpan {
+            start: 0,
+            end: 1,
+            url: "https://example.test/".to_owned(),
+        });
+        let bytes = row.retained_bytes();
+        for id in 0..3 {
+            row.abs_row = id;
+            history.push(row.clone(), 10, bytes * 2);
+        }
+        assert_eq!(
+            history.iter().map(|row| row.abs_row).collect::<Vec<_>>(),
+            [1, 2]
+        );
+        assert!(history.bytes <= bytes * 2);
+
+        history.push(row, 10, bytes - 1);
+        assert!(history.is_empty());
+        assert_eq!(history.bytes, 0);
+    }
+
+    #[test]
+    fn widening_only_expands_retained_viewport_rows() {
+        for alternate in [false, true] {
+            let mut grid = Grid::new(8, 6, 8);
+            grid.viewport[0].cells[0].text = "a".to_owned();
+            if alternate {
+                grid.enter_alt_screen();
+            }
+            grid.resize(48, 2);
+            if alternate {
+                grid.leave_alt_screen();
+            }
+            assert_eq!(grid.viewport.len(), 2);
+            assert!(grid.viewport.iter().all(|row| row.cells.len() == 48));
+            assert_eq!(grid.scrollback.len(), 4);
+            assert!(grid.scrollback.iter().all(|row| row.cells.len() == 8));
+            assert_eq!(grid.scrollback.iter().next().unwrap().cells[0].text, "a");
+            assert_eq!(grid.viewport[0].abs_row, 4);
+        }
+    }
 }

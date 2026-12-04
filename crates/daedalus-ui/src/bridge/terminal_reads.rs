@@ -113,9 +113,12 @@ impl Scope {
                     pane_id: source,
                     total_scrollback,
                     mut rows,
+                    mut page,
                 },
             ) if source == pane_id => {
                 if let Some(count) = slice {
+                    // The widened legacy request describes a different window.
+                    page = None;
                     rows.drain(..skip.min(rows.len()));
                     rows.truncate(count);
                     for (index, row) in rows.iter_mut().enumerate() {
@@ -126,6 +129,7 @@ impl Scope {
                     pane_id,
                     generation,
                     total_scrollback,
+                    page,
                     rows,
                 }
             }
@@ -136,6 +140,7 @@ impl Scope {
                     history_generation,
                     total_scrollback,
                     offset_from_bottom,
+                    page,
                     rows,
                 },
             ) if source == pane_id => UiEvent::ScrollbackAt {
@@ -145,6 +150,7 @@ impl Scope {
                     history_generation,
                     total_scrollback,
                     offset_from_bottom,
+                    page,
                     rows,
                 }),
             },

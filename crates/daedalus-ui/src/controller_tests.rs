@@ -1068,6 +1068,7 @@ fn search_rejects_stale_results_and_routes_input_and_scrollback_to_the_selected_
         pane_id: pane,
         generation,
         total_scrollback: 100,
+        page: None,
         rows: vec![],
     });
     w.app.handle_ui_action(UiAction::SearchPrev);
@@ -4178,6 +4179,81 @@ fn native_workspace_selection_disambiguates_names_restores_focus_and_rejects_sta
 }
 
 #[test]
+fn capped_terminal_history_navigation_uses_the_returned_page_offsets() {
+    use daedalus_proto::HistoryPageBounds;
+
+    let mut w = Workbench::new();
+    let mut ws = workspace("Capped history");
+    let pane = ws.panes[0].id;
+    ws.panes[0].rows = 8;
+    w.app.state.set_workspaces(vec![ws]);
+
+    let request = |w: &Workbench, expected| {
+        let UiCommand::RequestScrollback {
+            pane_id,
+            generation,
+            offset_from_bottom,
+            count,
+            ..
+        } = w.command()
+        else {
+            panic!("expected terminal history request");
+        };
+        assert_eq!((pane_id, offset_from_bottom, count), (pane, expected, 8));
+        generation
+    };
+    let receive = |w: &mut Workbench, generation, offset, older, newer| {
+        w.app.handle_daemon_event(UiEvent::ScrollbackLoaded {
+            pane_id: pane,
+            generation,
+            total_scrollback: 50,
+            page: Some(HistoryPageBounds {
+                offset_from_bottom: offset,
+                oldest_offset: 56,
+                older_offset: older,
+                newer_offset: newer,
+            }),
+            rows: vec![daedalus_proto::GridRow {
+                abs_row: (56 - offset) as u64,
+                row_index: 0,
+                cells: Vec::new(),
+                links: Vec::new(),
+                wraps: false,
+                wrap_column: None,
+            }],
+        });
+    };
+
+    w.app.scroll_pane(pane, 100, Some(8));
+    let oldest = request(&w, 100);
+    receive(&mut w, oldest, 56, 56, 53);
+    assert_eq!(w.app.state.panes[&pane].scroll_offset, 56);
+    w.app.handle_ui_action(UiAction::ScrollPageUp);
+    assert!(
+        w.idle(),
+        "the oldest page does not send another offset request"
+    );
+    w.app.scroll_pane(pane, 1, Some(8));
+    assert!(w.idle(), "the oldest page also stops wheel scrolling");
+
+    w.app.scroll_pane(pane, -1, Some(8));
+    let line = request(&w, 55);
+    receive(&mut w, line, 55, 56, 52);
+    w.app.handle_ui_action(UiAction::ScrollPageDown);
+    let newer = request(&w, 52);
+    receive(&mut w, line, 55, 56, 52);
+    assert_eq!(w.app.state.panes[&pane].requested_scroll_offset, 52);
+    receive(&mut w, newer, 52, 55, 49);
+    assert_eq!(w.app.state.panes[&pane].scroll_offset, 52);
+
+    w.app.handle_ui_action(UiAction::ScrollPageUp);
+    let older = request(&w, 55);
+    w.app.handle_ui_action(UiAction::ScrollToBottom);
+    receive(&mut w, older, 55, 56, 52);
+    assert!(w.app.state.panes[&pane].follows_live());
+}
+
+#[test]
 fn tall_terminal_find_and_scrolling_share_the_bounded_history_page() {
     use daedalus_proto::{GridRow, GridSnapshot, SearchMatch};
 
@@ -4241,6 +4317,7 @@ fn tall_terminal_find_and_scrolling_share_the_bounded_history_page() {
             pane_id,
             generation,
             total_scrollback: 100,
+            page: None,
             rows: (0..256).map(|i| row(i, first + u64::from(i))).collect(),
         });
         let view = &w.app.state.panes[&pane];
@@ -5065,6 +5142,7 @@ fn advertised_history_find_requests_an_anchored_page_and_ignores_retired_replies
         history_generation: 0,
         total_scrollback: 1000,
         offset_from_bottom,
+        page: None,
         rows: vec![GridRow {
             abs_row: 103,
             ..test_grid_row()
@@ -5198,6 +5276,7 @@ fn anchored_find_survives_a_deferred_snapshot_and_refreshes_for_resize() {
                 history_generation: 0,
                 total_scrollback: 100,
                 offset_from_bottom: Some(offset),
+                page: None,
                 rows: vec![row(103)],
             }),
         };

@@ -52,10 +52,10 @@
 #agent-board button {
   --button-fill: var(--header);
 }
-#agent-board button:is(:hover:not(:disabled), .primary, [aria-current="true"]) {
+#agent-board button:is(:hover:not(:disabled), .primary, [aria-current="true"], [data-activity-kind][aria-pressed="true"]) {
   --button-fill: var(--board-active); color: var(--accent);
 }
-#agent-board button:is(.primary, [aria-current="true"]) { --button-stroke: var(--accent); }
+#agent-board button:is(.primary, [aria-current="true"], [data-activity-kind][aria-pressed="true"]) { --button-stroke: var(--accent); }
 #agent-board button[data-board-policy][aria-pressed="true"]:not([aria-current]) {
   --button-stroke: var(--secondary);
   color: var(--secondary);
@@ -620,6 +620,7 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 #board-activity-filters { min-inline-size: 0; padding-inline-end: 48px; }
 #board-activity-participant { min-inline-size: 0; max-inline-size: 100%; }
 #board-activity-filters button[aria-pressed="true"] { border-color: currentColor; font-weight: 600; }
+#board-activity-filters[hidden] { display: none; }
 #board-timeline-list { min-inline-size: 0; margin: 0; padding: 0; list-style: none; }
 #board-timeline-list > li:not(.board-timeline-result) {
   padding-inline: 9px; color: var(--muted); font-size: 12px; line-height: 24px; white-space: pre-wrap;

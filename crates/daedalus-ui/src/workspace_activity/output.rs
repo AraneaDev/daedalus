@@ -174,7 +174,10 @@ impl DaedalusApp {
         if let Ok(page) = &result
             && page.history_generation == anchor.history_generation
             && pane.history_generation() == anchor.history_generation
-            && let Some(offset) = page.offset_from_bottom
+            && let Some(offset) = page
+                .page
+                .map(|bounds| bounds.offset_from_bottom)
+                .or(page.offset_from_bottom)
         {
             if offset == 0 {
                 pane.scrollback_len = page.total_scrollback;
@@ -195,7 +198,7 @@ impl DaedalusApp {
                 }
             } else {
                 let page = result.unwrap();
-                pane.show_anchored_history(page.total_scrollback, offset, page.rows);
+                pane.show_anchored_history(page.total_scrollback, offset, page.rows, page.page);
                 return;
             }
         }

@@ -2,7 +2,7 @@ use super::command;
 use super::runtime::SourceFields;
 use crate::registry::Registry;
 use daedalus_proto::workbench::{NamedSource, WidgetSource, WorkbenchState};
-use daedalus_proto::{PaneId, PaneRole, ProtoError, ServerEvent, WorkspaceId, WorkspaceInfo};
+use daedalus_proto::{ProtoError, WorkspaceId, WorkspaceInfo};
 use std::collections::{HashMap, HashSet, VecDeque, hash_map::Entry as MapEntry};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -519,13 +519,11 @@ pub(crate) fn spawn(
     registry: Arc<Registry>,
     mut shutdown: watch::Receiver<bool>,
 ) -> JoinHandle<()> {
-    let mut events = registry.subscribe_events();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut jobs = JoinSet::new();
         let mut reads = WorkbenchReads::default();
-        let mut runner_completions: HashMap<PaneId, Instant> = HashMap::new();
         loop {
             tokio::select! {
                 _ = shutdown.changed() => break,
@@ -542,24 +540,12 @@ pub(crate) fn spawn(
                         report_join_failure("command_refresh", None, error);
                     }
                 }
-                event = events.recv() => {
-                    let pane_id = match event {
-                        Ok(ServerEvent::CommandFinished { pane_id, .. }) => Some((pane_id, false)),
-                        Ok(ServerEvent::PaneExited { pane_id, .. }) => Some((pane_id, true)),
-                        Ok(ServerEvent::WorkspaceMembershipChanged) => {
-                            reads.retain_registered(&registry.scheduled_widget_workspaces().await);
-                            None
-                        }
-                        _ => None,
-                    };
-                    if let Some((pane_id, exited)) = pane_id
-                        && let Ok(pane) = registry.get_pane(pane_id).await
-                        && pane.role() == PaneRole::Runner
-                    {
-                        runner_completions.retain(|_, finished| finished.elapsed() < Duration::from_millis(250));
-                        if exited && runner_completions.remove(&pane_id).is_some() { continue; }
-                        if !exited { runner_completions.insert(pane_id, Instant::now()); }
-                        reads.request(pane.workspace_id(), ScheduledRefresh::Runner);
+                _ = registry.workspace_membership_changed() => {
+                    reads.retain_registered(&registry.scheduled_widget_workspaces().await);
+                }
+                completed = registry.runner_completions.next() => {
+                    for workspace in completed {
+                        reads.request(workspace, ScheduledRefresh::Runner);
                     }
                 }
             }
