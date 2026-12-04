@@ -3592,7 +3592,8 @@ fn worktree_submission_waits_for_the_daemon_and_preserves_the_branch() {
         matches!(w.command(), UiCommand::CreateWorktreeWorkspace { session: queued, branch, intent, .. }
         if queued == session && branch == "feature/health" && intent == Some(daedalus_proto::actions_v2::BranchIntent::Existing))
     );
-    let created = workspace("Health checkout");
+    let mut created = workspace("Health checkout");
+    created.root_dir = "/repo/feature-health".into();
     let id = created.id;
     w.app.handle_daemon_event(UiEvent::WorktreeSubmission {
         session,
@@ -3600,6 +3601,9 @@ fn worktree_submission_waits_for_the_daemon_and_preserves_the_branch() {
     });
     assert!(!w.app.state.worktree_modal.open);
     assert_eq!(w.app.state.active_workspace_id, Some(id));
+    assert!(
+        matches!(&w.app.state.toast, Some((message, false, _)) if message == "Worktree opened · /repo/feature-health")
+    );
 }
 
 #[test]
@@ -3627,6 +3631,10 @@ fn worktree_fallback_uses_folder_suggestion() {
     ));
     w.app.handle_ui_action(UiAction::WorktreeModalCancel);
     w.app.handle_ui_action(UiAction::ToggleWorktreeModal);
+    assert_eq!(
+        w.app.state.worktree_modal.repository_context().as_deref(),
+        Some("/home/dev")
+    );
     w.app
         .handle_ui_action(UiAction::WorktreeModalSetText("main".into()));
     w.app.handle_ui_action(UiAction::WorktreeCycleFocus(false));
@@ -4834,6 +4842,49 @@ fn close_uses_authoritative_compose_availability_on_open_and_submit() {
     assert!(
         matches!(w.command(), UiCommand::CloseWorkspace { id: target, compose_down: false, .. } if target == id)
     );
+}
+
+#[test]
+fn worktree_intent_and_close_impact() {
+    let mut w = Workbench::new();
+    let mut ws = workspace("Branch checkout");
+    ws.root_dir = "/repo/linked/feature".into();
+    ws.git_branch = Some("feature".into());
+    ws.compose_teardown_available = Some(true);
+    ws.git_status = Some(daedalus_proto::GitWorkspaceStatus {
+        is_worktree: true,
+        dirty: false,
+        ahead: 0,
+        behind: 0,
+    });
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws.clone()]);
+    w.app.open_close_modal_for_workspace(id);
+    w.app.handle_ui_action(UiAction::CloseModalToggleWorktree);
+
+    fn sees(app: &DaedalusApp, label: &str) -> bool {
+        accessibility::workbench_tree(&app.state, 320., 262., 1., &mut Default::default())
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some(label))
+    }
+    assert!(sees(&w.app, "Stop Compose · Remove checkout"));
+    assert!(sees(&w.app, "feature · /repo/linked/feature"));
+    ws.git_status.as_mut().unwrap().dirty = true;
+    ws.compose_teardown_available = Some(false);
+    w.app.state.set_workspaces(vec![ws]);
+    assert!(sees(
+        &w.app,
+        "Compose unchanged · Removal needs confirmation"
+    ));
+    w.app.confirm_close_workspace();
+    assert!(w.idle());
+    w.app.handle_ui_action(UiAction::CloseModalToggleForce);
+    assert!(sees(&w.app, "Compose unchanged · Remove dirty checkout"));
+    w.app.confirm_close_workspace();
+    assert!(matches!(w.command(), UiCommand::CloseWorkspace {
+        id: target, compose_down: false, remove_worktree: true, force_remove_worktree: true,
+    } if target == id));
 }
 
 #[test]

@@ -147,13 +147,14 @@ impl DaedalusApp {
     }
 
     pub(super) fn open_worktree_modal(&mut self) {
-        let repository = self
-            .state
-            .active_workspace()
+        let workspace = self.state.active_workspace();
+        let repository = workspace
             .map(|workspace| workspace.root_dir.clone())
             .unwrap_or_else(|| self.folder_suggestion());
+        let source_branch = workspace.and_then(|workspace| workspace.git_branch.clone());
         self.state.open_worktree_modal();
         self.state.worktree_modal.repository = Some(repository);
+        self.state.worktree_modal.source_branch = source_branch;
         self.discover_worktrees();
         self.request_redraw();
     }

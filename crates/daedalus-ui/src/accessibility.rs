@@ -2093,7 +2093,21 @@ mod tests {
         let mut controls = TerminalControls::default();
         let update = workbench_tree(&state, 400., 300., 1.25, &mut controls);
         let dialog = &update.nodes.iter().find(|(id, _)| *id == CLOSE).unwrap().1;
-        assert_eq!(dialog.children().len(), 5);
+        assert!(update.nodes.iter().any(|(id, node)| {
+            dialog.children().contains(id)
+                && node.label() == Some("Stop Compose · Removal needs confirmation")
+                && node.live() == Some(Live::Polite)
+        }));
+        assert_eq!(
+            update
+                .nodes
+                .iter()
+                .filter(|(id, node)| {
+                    dialog.children().contains(id) && node.supports_action(Action::Click)
+                })
+                .count(),
+            5
+        );
         let mut requests = Vec::new();
         for (label, expected, toggled) in [
             (

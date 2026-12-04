@@ -482,7 +482,7 @@
           </label>
         </fieldset>
         <section id="worktree-picker" aria-labelledby="worktree-picker-heading">
-          <h3 id="worktree-picker-heading">Existing checkouts</h3>
+          <h3 id="worktree-picker-heading">Open existing checkout</h3>
           <p id="worktree-root" class="mono"></p>
           <div id="worktree-list" class="button-list"></div>
         </section>
@@ -503,7 +503,7 @@
     <h2 id="workspace-close-heading" class="dialog-icon" data-icon="close">Close workspace?</h2>
     <form id="workspace-close-form" data-agent-action="workspace.close">
       <div class="dialog-form-fields">
-        <p id="close-workspace-target"><span id="close-workspace-name"></span> <span id="close-workspace-branch" hidden></span></p>
+        <p id="close-workspace-target"><span id="close-workspace-name"></span> <span id="close-workspace-branch" hidden></span><span id="close-workspace-root" class="mono" hidden></span></p>
         <p id="close-workspace-dirty" hidden>Worktree has uncommitted changes</p>
         <fieldset id="workspace-close-options" aria-label="Workspace cleanup">
           <label class="checkbox" id="compose-option"><input type="checkbox" id="compose-down" aria-keyshortcuts="C"> Stop Compose services <kbd aria-hidden="true">C</kbd></label>
@@ -513,6 +513,7 @@
         </fieldset>
       </div>
       <footer class="dialog-form-footer">
+        <p id="workspace-close-impact" data-testid="workspace-close-impact" aria-live="polite"></p>
         <p id="workspace-close-status" role="status" tabindex="-1"></p>
         <div class="dialog-actions">
           <button type="button" autofocus data-close>Cancel</button>

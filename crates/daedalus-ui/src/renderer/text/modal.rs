@@ -8,9 +8,9 @@ use super::{
 use crate::layout::overlays::{
     ChoicePickerLayout, PickerRow, action_palette_choices_layout, choice_picker_layout,
     close_modal_cancel_rect, close_modal_compose_rect, close_modal_confirm_rect,
-    close_modal_dirty_banner_rect, close_modal_force_rect, close_modal_metrics,
-    close_modal_worktree_rect, close_workspace_modal_rect, modal_choice_box, search_case_box,
-    search_close_rect, search_controls, search_query_rect, search_submit_rect,
+    close_modal_dirty_banner_rect, close_modal_force_rect, close_modal_impact_rect,
+    close_modal_metrics, close_modal_worktree_rect, close_workspace_modal_rect, modal_choice_box,
+    search_case_box, search_close_rect, search_controls, search_query_rect, search_submit_rect,
 };
 use crate::layout::{TerminalTool, modal_header_content};
 use crate::renderer::workbench_icons::WorkbenchIcon;
@@ -618,11 +618,12 @@ impl TextRenderer {
             color: theme.text_primary,
             bold: false,
         });
-        if let Some(branch) = &cm.branch {
+        let context = cm.target_context();
+        if !context.is_empty() {
             let branch_top = top + line * s;
             if let Some(item) = self.build_chrome_text_in_family(
                 ChromeLineSpec {
-                    text: branch,
+                    text: &context,
                     left,
                     top: branch_top,
                     max_w: width,
@@ -639,6 +640,19 @@ impl TextRenderer {
                 self.modal_items.push(item);
             }
         }
+
+        let impact = close_modal_impact_rect(modal, dpi);
+        self.push_modal_line(ChromeLineSpec {
+            text: &cm.impact(),
+            left: impact.x,
+            top: impact.y,
+            max_w: impact.width,
+            bounds: impact,
+            font_size_logical: if metrics.compact { 11. } else { 12. } * font_scale,
+            line_height_logical: 16. * font_scale,
+            color: theme.text_muted,
+            bold: false,
+        });
 
         if cm.is_dirty {
             let warn_rect = close_modal_dirty_banner_rect(modal, dpi);

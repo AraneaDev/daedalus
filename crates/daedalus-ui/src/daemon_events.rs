@@ -462,7 +462,17 @@ impl DaedalusApp {
                 let error = result.as_ref().err().cloned();
                 let current = self.state.worktree_modal.finish_submission(session, error);
                 if let Ok(workspace) = result {
+                    let message = current.then(|| {
+                        if workspace.root_dir.as_os_str().is_empty() {
+                            "Worktree opened.".into()
+                        } else {
+                            format!("Worktree opened · {}", workspace.root_dir.display())
+                        }
+                    });
                     self.register_created_workspace(workspace, current);
+                    if let Some(message) = message {
+                        self.show_toast(message, false);
+                    }
                 }
             }
             UiEvent::WorkspaceOnlyResult { session, result } => {

@@ -629,6 +629,7 @@ pub struct WorktreeModalState {
     pub intent: Option<BranchIntent>,
     pub focus: WorktreeControl,
     pub repository: Option<std::path::PathBuf>,
+    pub source_branch: Option<String>,
     show_missing_branch: bool,
     pub submitting: bool,
     submission_error: Option<String>,
@@ -653,6 +654,21 @@ impl WorktreeModalState {
         }
     }
 
+    pub fn repository_context(&self) -> Option<String> {
+        let repository = self
+            .repository
+            .as_ref()
+            .filter(|path| !path.as_os_str().is_empty());
+        match (&self.source_branch, repository) {
+            (Some(branch), Some(path)) => {
+                Some(format!("Current branch {branch} · {}", path.display()))
+            }
+            (Some(branch), None) => Some(format!("Current branch {branch}")),
+            (None, Some(path)) => Some(path.display().to_string()),
+            (None, None) => None,
+        }
+    }
+
     pub fn session(&self) -> u64 {
         self.session
     }
@@ -661,6 +677,7 @@ impl WorktreeModalState {
         self.session += 1;
         self.open = true;
         self.branch_input.clear();
+        self.source_branch = None;
         self.show_missing_branch = false;
         self.intent = None;
         self.focus = WorktreeControl::Branch;
@@ -871,6 +888,7 @@ pub struct CloseWorkspaceModalState {
     pub open: bool,
     pub workspace_id: Option<WorkspaceId>,
     pub workspace_name: String,
+    pub root_dir: std::path::PathBuf,
     pub branch: Option<String>,
     pub is_worktree: bool,
     pub is_dirty: bool,
@@ -882,6 +900,36 @@ pub struct CloseWorkspaceModalState {
 }
 
 impl CloseWorkspaceModalState {
+    pub fn target_context(&self) -> String {
+        let path = self.root_dir.display();
+        match &self.branch {
+            Some(branch) if !self.root_dir.as_os_str().is_empty() => format!("{branch} · {path}"),
+            Some(branch) => branch.clone(),
+            None => path.to_string(),
+        }
+    }
+
+    pub fn impact(&self) -> String {
+        let compose = if self.compose_down {
+            "Stop Compose"
+        } else {
+            "Compose unchanged"
+        };
+        if !self.is_worktree {
+            return compose.into();
+        }
+        let checkout = match (
+            self.remove_worktree,
+            self.is_dirty,
+            self.force_remove_worktree,
+        ) {
+            (false, _, _) => "Keep checkout",
+            (true, false, _) => "Remove checkout",
+            (true, true, false) => "Removal needs confirmation",
+            (true, true, true) => "Remove dirty checkout",
+        };
+        format!("{compose} · {checkout}")
+    }
     pub fn focused_control(&self, connected: bool) -> Option<CloseWorkspaceControl> {
         [self.focus, CloseWorkspaceControl::Cancel]
             .into_iter()
@@ -926,16 +974,19 @@ impl CloseWorkspaceModalState {
     pub(super) fn refresh_workspace(&mut self, workspace: &WorkspaceView) {
         let is_worktree = workspace.git_status.is_some_and(|git| git.is_worktree);
         let is_dirty = workspace.git_status.is_some_and(|git| git.dirty);
-        if is_worktree != self.is_worktree
+        let checkout_changed = workspace.root_dir != self.root_dir;
+        if checkout_changed
+            || is_worktree != self.is_worktree
             || is_dirty != self.is_dirty
             || workspace.git_branch != self.branch
         {
             self.force_remove_worktree = false;
         }
+        self.root_dir.clone_from(&workspace.root_dir);
         self.branch.clone_from(&workspace.git_branch);
         self.is_worktree = is_worktree;
         self.is_dirty = is_dirty;
-        self.remove_worktree &= is_worktree;
+        self.remove_worktree &= is_worktree && !checkout_changed;
         self.update_compose_availability(Self::can_stop_compose(workspace));
     }
 
@@ -947,6 +998,7 @@ impl CloseWorkspaceModalState {
         self.open = true;
         self.workspace_id = Some(ws.id);
         self.workspace_name = ws.name.clone();
+        self.root_dir = ws.root_dir.clone();
         self.branch = ws.git_branch.clone();
         self.is_worktree = ws.git_status.map(|g| g.is_worktree).unwrap_or(false);
         self.is_dirty = ws.git_status.map(|g| g.dirty).unwrap_or(false);

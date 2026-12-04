@@ -2619,6 +2619,8 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
   #workspace-close-options kbd { display: none; }
 }
 #close-workspace-target { line-height: 16px; overflow-wrap: anywhere; }
+#close-workspace-root:not([hidden]) { display: block; color: var(--muted); }
+#workspace-close-impact { color: var(--muted); font-size: 12px; margin-block: var(--space-1); }
 #close-workspace-name { font-size: 14px; }
 #close-workspace-branch { display: block; color: var(--secondary); font: 12px/16px var(--mono); }
 #close-workspace-dirty {

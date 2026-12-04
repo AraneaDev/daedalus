@@ -74,6 +74,21 @@ pub(super) fn append_fields(
             focus = id;
         }
     }
+    let context_id = NodeId(branch.0 + 5);
+    let repository = worktree.repository_context();
+    let context = if state.worktree_discovery_supported {
+        let mut heading = named(Role::Label, "Open existing checkout");
+        if let Some(repository) = repository {
+            heading.set_description(repository);
+        }
+        Some(heading)
+    } else {
+        repository.map(|repository| named(Role::Label, repository))
+    };
+    if let Some(context) = context {
+        node.push_child(context_id);
+        nodes.push((context_id, context));
+    }
     if state.worktree_discovery_supported {
         let connected = state.connection == daedalus_ui::state::ConnectionState::Connected;
         if list.visible.is_empty() {
@@ -105,7 +120,13 @@ pub(super) fn append_fields(
         for index in list.visible.clone() {
             let checkout = &worktree.worktrees[index];
             let id = controls.register_worktree(worktree.session(), &checkout.path);
-            let mut item = named(Role::Button, WorktreeModalState::checkout_label(checkout));
+            let mut item = named(
+                Role::Button,
+                format!(
+                    "Open checkout · {}",
+                    WorktreeModalState::checkout_label(checkout)
+                ),
+            );
             item.set_bounds(bounds(list.row(index)));
             if index == worktree.worktree_index {
                 item.set_keyboard_shortcut("Shift+Enter");
@@ -133,7 +154,12 @@ pub(super) fn append_fields(
     let (cancel_rect, create_rect) = worktree_button_rects(modal, scale);
     for (button_id, name, enabled, rect) in [
         (cancel, "Cancel", true, cancel_rect),
-        (create, "Create", state.can_create_worktree(), create_rect),
+        (
+            create,
+            "Create worktree",
+            state.can_create_worktree(),
+            create_rect,
+        ),
     ] {
         let mut button = named(Role::Button, name);
         button.set_bounds(bounds(rect));

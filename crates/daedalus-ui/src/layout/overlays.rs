@@ -19,9 +19,9 @@ const SEARCH_BAR_LOGICAL_WIDTH: f32 = 340.0;
 const SEARCH_BAR_LOGICAL_HEIGHT: f32 = FIELD_HEIGHT + BUTTON_HEIGHT;
 
 const CLOSE_MODAL_LOGICAL_WIDTH: f32 = 440.0;
-const CLOSE_MODAL_LOGICAL_HEIGHT: f32 = 272.0;
+const CLOSE_MODAL_LOGICAL_HEIGHT: f32 = 292.0;
 // Includes the dirty-worktree warning, three option rows, and the footer.
-const CLOSE_MODAL_COMPACT_MIN_HEIGHT: f32 = 187.0;
+const CLOSE_MODAL_COMPACT_MIN_HEIGHT: f32 = 206.0;
 const CLOSE_MODAL_PAD_LOGICAL: f32 = 16.0;
 const CLOSE_MODAL_ROW_LOGICAL_HEIGHT: f32 = 26.0;
 const CLOSE_MODAL_ROW_LOGICAL_GAP: f32 = 6.0;
@@ -175,6 +175,18 @@ pub(crate) fn close_modal_dirty_banner_rect(modal: Rect, scale_factor: f32) -> R
         metrics.header(modal).bottom() + (if metrics.compact { 25.0 } else { 44.0 }) * s,
         (modal.width - 2.0 * pad).max(0.0),
         (if metrics.compact { 20.0 } else { 24.0 }) * s,
+    )
+}
+
+pub(crate) fn close_modal_impact_rect(modal: Rect, scale_factor: f32) -> Rect {
+    let metrics = close_modal_metrics(modal, scale_factor);
+    let pad = metrics.pad * metrics.scale;
+    let cancel = close_modal_cancel_rect(modal, scale_factor);
+    Rect::new(
+        modal.x + pad,
+        cancel.y - 20. * metrics.scale,
+        (modal.width - 2. * pad).max(0.),
+        18. * metrics.scale,
     )
 }
 
@@ -335,7 +347,9 @@ mod tests {
             assert!(warning.bottom() <= compose.y);
             assert!(compose.bottom() <= worktree.y);
             assert!(worktree.bottom() <= force.y);
-            assert!(force.bottom() <= cancel.y);
+            let impact = close_modal_impact_rect(modal, 1.);
+            assert!(force.bottom() <= impact.y);
+            assert!(impact.bottom() <= cancel.y);
         }
     }
 }

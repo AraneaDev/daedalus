@@ -2581,8 +2581,10 @@ function showWorktrees(event) {
   const view = { repo, workspace: workspaceId, generation: workspaceGeneration };
   worktreeView = view;
   byId("worktree-form").reset();
-  byId("worktree-root").textContent = repo;
-  byId("worktree-root").title = repo;
+  const branch = activeWorkspace.git_branch;
+  const source = branch ? "Current branch " + branch + " · " + repo : repo;
+  byId("worktree-root").textContent = source;
+  byId("worktree-root").title = source;
   byId("worktree-status").textContent = "";
   if (byId("workspace-menu").open) swapDialog("workspace-menu", "worktrees");
   else showDialog("worktrees", event.currentTarget);
@@ -2616,11 +2618,14 @@ async function listWorktrees(view) {
       const control = button(null, (event) => void inDialog("worktrees", "worktree-status", event.currentTarget, async () => {
         if (!isCurrentWorktrees(view)) throw new Error("The workspace changed. Reopen Worktrees to continue.");
         const entries = rpc(await execute("workspace.list"), "Workspaces");
+        if (!isCurrentWorktrees(view)) return;
         const workspace = entries.find(({ root_dir: root }) => root === path) ?? await features.setup.createManual(branch ?? head.slice(0, 8), path);
+        if (!isCurrentWorktrees(view)) return;
         byId("worktrees").close();
         await chooseWorkspace(workspace.id);
       }, "Opening checkout…"), "workspace.create_manual", "chevron-right");
       control.append(element("span", label));
+      control.setAttribute("aria-label", "Open checkout · " + label);
       control.title = label;
       return control;
     });
@@ -2649,7 +2654,8 @@ on("worktree-form", "submit", (event) => {
     const result = await execute("worktree.create", { repo_dir: view.repo, branch, intent, options: features.setup.provisionOptions() });
     byId("worktrees").close();
     await chooseWorkspace(result.workspace_id);
-    features.setup.reportProvision(result, "Worktree opened.");
+    const checkout = activeWorkspace?.id === result.workspace_id && activeWorkspace.root_dir;
+    features.setup.reportProvision(result, checkout ? "Worktree opened · " + checkout : "Worktree opened.");
   }, "Creating worktree…");
 });
 
@@ -2673,6 +2679,10 @@ function renderWorkspaceCloseTarget(workspace) {
   const branchName = workspace.git_branch ?? "";
   if (branch.textContent !== branchName) branch.textContent = branchName;
   branch.hidden = !branchName;
+  const root = byId("close-workspace-root");
+  const path = workspace.root_dir ?? "";
+  if (root.textContent !== path) root.textContent = path;
+  root.hidden = !path;
 }
 function confirmWorkspaceClose(workspace, origin) {
   if (!workspace) return;
@@ -2704,11 +2714,13 @@ function updateWorkspaceCloseReview(detail) {
   renderWorkspaceCloseTarget(detail);
   updateComposeCloseOption(detail);
   const isWorktree = Boolean(detail.git_status?.is_worktree);
+  const checkoutChanged = previous.root_dir !== detail.root_dir;
   byId("remove-worktree-option").hidden = !isWorktree;
-  if (!isWorktree) byId("remove-worktree").checked = false;
-  if (Boolean(previous.git_status?.is_worktree) !== isWorktree ||
+  if (!isWorktree || checkoutChanged) byId("remove-worktree").checked = false;
+  if (checkoutChanged || Boolean(previous.git_status?.is_worktree) !== isWorktree ||
       Boolean(previous.git_status?.dirty) !== Boolean(detail.git_status?.dirty) ||
       previous.git_branch !== detail.git_branch) updateForceOption();
+  else renderWorkspaceCloseImpact();
   if (dialog.contains(focused) && !focused.getClientRects().length) dialog.querySelector("[data-close]").focus();
 }
 document.addEventListener("workbench:workspace", ({ detail }) => {
@@ -2718,11 +2730,26 @@ function updateForceOption() {
   const dirty = Boolean(closingWorkspace?.git_status?.dirty);
   byId("close-workspace-dirty").hidden = !dirty;
   byId("workspace-close-dialog").setAttribute("aria-describedby",
-    dirty ? "close-workspace-target close-workspace-dirty" : "close-workspace-target");
+    "close-workspace-target workspace-close-impact" + (dirty ? " close-workspace-dirty" : ""));
   byId("force-worktree").checked = false;
   byId("force-worktree-option").hidden = !(byId("remove-worktree").checked && dirty);
+  renderWorkspaceCloseImpact();
 }
+function renderWorkspaceCloseImpact() {
+  const impact = [byId("compose-down").checked ? "Stop Compose" : "Compose unchanged"];
+  if (closingWorkspace?.git_status?.is_worktree) {
+    const removing = byId("remove-worktree").checked;
+    const dirty = closingWorkspace.git_status.dirty;
+    impact.push(!removing ? "Keep checkout" : !dirty ? "Remove checkout" :
+      byId("force-worktree").checked ? "Remove dirty checkout" : "Removal needs confirmation");
+  }
+  const summary = byId("workspace-close-impact");
+  const text = impact.join(" · ");
+  if (summary.textContent !== text) summary.textContent = text;
+}
+on("compose-down", "change", renderWorkspaceCloseImpact);
 on("remove-worktree", "change", updateForceOption);
+on("force-worktree", "change", renderWorkspaceCloseImpact);
 on("workspace-close-dialog", "keydown", (event) => {
   if (event.defaultPrevented || event.isComposing || event.repeat || event.ctrlKey || event.altKey ||
       event.metaKey || event.currentTarget.dataset.busy) return;

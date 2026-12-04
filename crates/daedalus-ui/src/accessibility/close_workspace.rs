@@ -1,5 +1,5 @@
 use super::{CLOSE, TerminalControls, bounds, named};
-use accesskit::{Action, ActionRequest, Node, NodeId, Role, Toggled};
+use accesskit::{Action, ActionRequest, Live, Node, NodeId, Role, Toggled};
 use daedalus_ui::input::UiAction;
 use daedalus_ui::layout::overlays::{close_modal_control_rect, close_workspace_modal_rect};
 use daedalus_ui::state::{
@@ -48,6 +48,12 @@ pub(super) fn append_fields(
     let rect = close_workspace_modal_rect(width, height, scale);
     let connected = state.connection == ConnectionState::Connected;
     dialog.set_bounds(bounds(rect));
+    let context = modal.target_context();
+    if !context.is_empty() {
+        let id = NodeId(base.0 + 5);
+        dialog.push_child(id);
+        nodes.push((id, named(Role::Label, context)));
+    }
     for control in Control::ALL {
         let Some(rect) = close_modal_control_rect(control, rect, modal, scale) else {
             continue;
@@ -64,6 +70,11 @@ pub(super) fn append_fields(
         dialog.push_child(id);
         nodes.push((id, node));
     }
+    let impact_id = NodeId(base.0 + 6);
+    let mut impact = named(Role::Status, modal.impact());
+    impact.set_live(Live::Polite);
+    dialog.push_child(impact_id);
+    nodes.push((impact_id, impact));
     modal
         .focused_control(connected)
         .map_or(CLOSE, |control| control_id(control, base))

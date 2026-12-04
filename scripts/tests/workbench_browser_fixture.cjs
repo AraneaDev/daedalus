@@ -4835,7 +4835,7 @@ for (const viewport of [{ width: 320, height: 262 }, { width: 340, height: 380 }
     } }));
     await page.getByRole("button", { name: "New Git worktree" }).click();
     const dialog = page.getByRole("dialog", { name: "New Git Worktree" });
-    await dialog.getByRole("button", { name: /^feature-0/ }).waitFor();
+    await dialog.getByRole("button", { name: /^Open checkout · feature-0/ }).waitFor();
     const screenshot = screenshotPath(`browser-worktree-fit-${viewport.width}.png`);
     if (screenshot) await page.screenshot({ path: screenshot });
     const geometry = await dialog.evaluate((node) => {
@@ -4863,7 +4863,7 @@ for (const viewport of [{ width: 320, height: 262 }, { width: 340, height: 380 }
         buttons.every((button) => button.getBoundingClientRect().height >= 44)));
     }
     const actions = await footer.boundingBox();
-    const last = dialog.getByRole("button", { name: /^feature-6/ });
+    const last = dialog.getByRole("button", { name: /^Open checkout · feature-6/ });
     await last.focus();
     assert(await last.evaluate((control) => {
       const { x, y, width, height } = control.getBoundingClientRect();
@@ -4904,6 +4904,26 @@ test("short worktree dialog shows pending and failed creation beside the actions
   assert.equal(await input.inputValue(), "feature");
 });
 
+test("worktree_intent_and_close_impact opens the exact existing checkout", async (t) => {
+  const { page, calls } = await start(t, { ...userWorkspace, git_branch: "active-topic" });
+  await page.route("**/api/v2/actions/worktree.list", async (route) => route.fulfill({ json: {
+    result: rpc("Worktrees", [
+      { path: "/fixture/a/topic", branch: "topic", head: "abcd", is_primary: false },
+      { path: "/fixture/b/topic", branch: "topic", head: "efgh", is_primary: false },
+    ]), cursor: fixture.cursor,
+  } }));
+  await page.setViewportSize({ width: 320, height: 420 });
+  await page.getByRole("button", { name: "New Git worktree" }).click();
+  const dialog = page.getByRole("dialog", { name: "New Git Worktree" });
+  await dialog.getByText(/Current branch active-topic/).waitFor();
+  const open = dialog.getByRole("region", { name: "Open existing checkout" });
+  await open.getByRole("button", { name: "Open checkout · topic · /fixture/b/topic", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.deepEqual(calls.filter(({ request }) => request.action === "workspace.create_manual")
+    .map(({ request }) => request.root_dir), ["/fixture/b/topic"]);
+  assert(!calls.some(({ request }) => request.action === "worktree.create"));
+});
+
 test("existing checkouts scroll inside the dialog and discovery can be retried", async (t) => {
   const { page, calls } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme: "dark" }),
     { ignoreDefaultArgs: ["--hide-scrollbars"] });
@@ -4940,7 +4960,7 @@ test("existing checkouts scroll inside the dialog and discovery can be retried",
   assert(await list.evaluate((node) => node.scrollHeight > node.clientHeight));
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   if (capture) await page.screenshot({ path: join(capture, "browser-worktree-checkouts.png") });
-  const last = list.getByRole("button", { name: /^feature-6/ });
+  const last = list.getByRole("button", { name: /^Open checkout · feature-6/ });
   await last.focus();
   assert(await list.evaluate((node) => node.scrollTop > 0));
   assert.deepEqual(await footer.boundingBox(), before);
@@ -4978,6 +4998,7 @@ test("worktree retry uses explicit branch intent and dirty removal requires conf
   await dialog.getByRole("radio", { name: "Use an existing branch" }).check();
   await dialog.getByRole("button", { name: "Create worktree" }).click();
   await page.getByRole("heading", { name: "feature" }).waitFor();
+  await page.getByText("Worktree opened · /fixture/project", { exact: true }).waitFor();
   assert.deepEqual(calls.filter(({ request }) => request.action === "worktree.create")
     .map(({ request }) => [request.repo_dir, request.branch, request.intent]),
   [[userWorkspace.root_dir, "feature", "create"], [userWorkspace.root_dir, "feature", "existing"]]);
@@ -5069,6 +5090,12 @@ test("short Close workspace keeps its actions visible while dirty cleanup contro
   const position = await close.boundingBox();
   await remove.locator("..").tap();
   await force.waitFor();
+  const impact = dialog.getByTestId("workspace-close-impact");
+  assert.match(await impact.textContent(), /Removal needs confirmation/);
+  assert(await impact.evaluate((node) => {
+    const bounds = node.getBoundingClientRect();
+    return bounds.top >= 0 && bounds.bottom <= innerHeight;
+  }));
   await assertDialogActionsVisible(dialog, 2);
   assert.deepEqual(await close.boundingBox(), position);
   const screenshot = screenshotPath("browser-close-workspace-short.png");
@@ -5085,7 +5112,7 @@ test("short Close workspace keeps its actions visible while dirty cleanup contro
   assert(!calls.some(({ request }) => request.action === "workspace.close"));
 });
 
-test("workspace close adapts to a newly dirty worktree and keeps coarse controls reachable", async (t) => {
+test("worktree_intent_and_close_impact updates for fresh dirty state and keeps coarse controls reachable", async (t) => {
   const gitStatus = { is_worktree: true, dirty: false, ahead: 0, behind: 0 };
   const workspace = { ...userWorkspace, git_status: gitStatus, git_branch: "feature",
     compose_teardown_available: true };
@@ -5128,10 +5155,13 @@ test("workspace close adapts to a newly dirty worktree and keeps coarse controls
   if (capture) await page.screenshot({ path: join(capture, "browser-close-workspace-touch.png") });
   await remove.check();
   await compose.check();
+  const impact = dialog.getByTestId("workspace-close-impact");
+  assert.equal(await impact.textContent(), "Stop Compose · Remove checkout");
   await compose.focus();
   state.workspace = { ...workspace, compose_teardown_available: false, git_status: { ...gitStatus, dirty: true } };
   await page.evaluate(() => refreshWorkspace(true));
   await dialog.getByText("Worktree has uncommitted changes", { exact: true }).waitFor();
+  assert.equal(await impact.textContent(), "Compose unchanged · Removal needs confirmation");
   await page.waitForFunction((node) => node === document.activeElement, await cancel.elementHandle());
   assert.equal(await compose.isChecked(), false);
   assert.equal(await remove.isChecked(), true);
@@ -5141,6 +5171,7 @@ test("workspace close adapts to a newly dirty worktree and keeps coarse controls
   assert.equal(requests, 0);
   const force = dialog.getByLabel("Confirm removal of a worktree with local changes");
   await force.check();
+  assert.equal(await impact.textContent(), "Compose unchanged · Remove dirty checkout");
   for (const [control, tone] of [[remove, "--warning"], [force, "--danger"]]) {
     assert(await control.evaluate((node, property) => {
       const style = getComputedStyle(node);
