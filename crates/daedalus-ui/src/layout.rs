@@ -324,6 +324,7 @@ pub struct ImageTabLayout {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WorkspaceLayout {
     pub workspace_header: Option<Rect>,
+    pub empty_workspace_header: bool,
     pub agent_board: Option<crate::agent_board::BoardLayout>,
     pub insight_rows: Vec<(PaneRole, Rect)>,
     pub compact_recap: Option<Rect>,
@@ -653,31 +654,34 @@ impl WorkspaceLayout {
     }
 
     pub fn workspace_toolbar(&self, scale: f32) -> Option<WorkspaceToolbar> {
-        let header = self.workspace_header?;
+        let header = self
+            .workspace_header
+            .filter(|_| !self.empty_workspace_header)?;
         let narrow = header.width < 220. * scale;
         let edge = if narrow { 4. } else { 10. } * scale;
         let gap = if narrow { 2. } else { 4. } * scale;
-        let available = (header.width - 2. * edge - 5. * gap) / scale;
-        let board_labeled = available >= 120. + 4. * 22. + 36.;
-        let minimum_utility = if narrow { 18. } else { 22. };
-        let board_width = if board_labeled {
-            120.
-        } else if narrow {
-            18.
+        let available = (header.width - 2. * edge - 6. * gap) / scale;
+        let minimum_utility = if narrow { 16. } else { 22. };
+        let labeled_tabs = [76., 96.];
+        let tabs_labeled =
+            available >= labeled_tabs.iter().sum::<f32>() + 4. * minimum_utility + 14.;
+        let tabs = if tabs_labeled {
+            labeled_tabs
         } else {
-            26.
-        } * scale;
-        let remaining = available - board_width / scale;
+            [if narrow { 18. } else { 26. }; 2]
+        };
+        let tab_width = tabs.iter().sum::<f32>();
+        let remaining = available - tab_width;
         if remaining < 4. * minimum_utility {
             return None;
         }
         let utility_width = ((remaining - 88.) / 4.).clamp(minimum_utility, 32.) * scale;
-        let mut x = header.right() - edge - 4. * utility_width - board_width - 5. * gap;
+        let mut x = header.right() - edge - 4. * utility_width - tab_width * scale - 6. * gap;
         let controls = WorkspaceControl::ALL.map(|control| {
-            let width = if control == WorkspaceControl::AgentBoard {
-                board_width
-            } else {
-                utility_width
+            let width = match control {
+                WorkspaceControl::Terminals => tabs[0] * scale,
+                WorkspaceControl::AgentBoard => tabs[1] * scale,
+                _ => utility_width,
             };
             let rect = button_in(Rect::new(x, header.y, width, header.height), scale);
             x += width
@@ -697,7 +701,7 @@ impl WorkspaceLayout {
         Some(WorkspaceToolbar {
             title,
             controls,
-            board_labeled,
+            tabs_labeled,
         })
     }
 
@@ -713,24 +717,27 @@ impl WorkspaceLayout {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkspaceControl {
+    Terminals,
+    AgentBoard,
     SearchCommands,
     TerminalLayout,
-    AgentBoard,
     Theme,
     Settings,
 }
 
 impl WorkspaceControl {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
+        Self::Terminals,
+        Self::AgentBoard,
         Self::SearchCommands,
         Self::TerminalLayout,
-        Self::AgentBoard,
         Self::Theme,
         Self::Settings,
     ];
 
     pub fn label(self, state: &crate::state::AppState) -> &'static str {
         match self {
+            Self::Terminals => "Terminals",
             Self::SearchCommands => "Search commands",
             Self::TerminalLayout if state.zoomed => "Split terminals",
             Self::TerminalLayout => "Focus terminal",
@@ -742,6 +749,7 @@ impl WorkspaceControl {
 
     pub fn hit_target(self) -> HitTarget {
         match self {
+            Self::Terminals => HitTarget::OpenTerminals,
             Self::SearchCommands => HitTarget::OpenCommands,
             Self::TerminalLayout => HitTarget::ToggleLayout,
             Self::AgentBoard => HitTarget::OpenAgentBoard,
@@ -749,12 +757,24 @@ impl WorkspaceControl {
             Self::Settings => HitTarget::WorkspaceSettings,
         }
     }
+
+    pub fn is_view_tab(self) -> bool {
+        matches!(self, Self::Terminals | Self::AgentBoard)
+    }
+
+    pub fn is_selected_view(self, board_open: bool) -> bool {
+        self == if board_open {
+            Self::AgentBoard
+        } else {
+            Self::Terminals
+        }
+    }
 }
 
 pub struct WorkspaceToolbar {
     pub title: Rect,
-    pub board_labeled: bool,
-    pub controls: [(WorkspaceControl, Rect); 5],
+    pub tabs_labeled: bool,
+    pub controls: [(WorkspaceControl, Rect); WorkspaceControl::ALL.len()],
 }
 
 impl WorkspaceToolbar {
@@ -787,6 +807,7 @@ pub enum HitTarget {
     RunTests,
     OpenWorkspaceActions,
     OpenCommands,
+    OpenTerminals,
     OpenAgentBoard,
     ToggleTheme,
     Widget(PaneRole),
@@ -1277,6 +1298,7 @@ pub fn compute_split_layout(input: &LayoutInput, splits: &PaneSplits) -> Workspa
 
     WorkspaceLayout {
         workspace_header: None,
+        empty_workspace_header: false,
         agent_board: None,
         insight_rows: Vec::new(),
         widget_bar: None,
@@ -1306,6 +1328,18 @@ pub fn compute_split_layout(input: &LayoutInput, splits: &PaneSplits) -> Workspa
         persistence_notice: None,
         panes,
     }
+}
+
+pub fn compute_board_canvas(input: &LayoutInput) -> (WorkspaceLayout, Rect) {
+    let metrics = LayoutMetrics::for_scale(input.scale_factor);
+    let canvas = resolve_workbench_canvas(input, &metrics);
+    let layout = WorkspaceLayout {
+        sidebar: canvas.sidebar,
+        sidebar_toggle: canvas.sidebar_toggle,
+        stacked: canvas.stacked,
+        ..WorkspaceLayout::default()
+    };
+    (layout, canvas.bounds)
 }
 
 /// Hit-tests a physical pixel coordinate `(x, y)` against the current `WorkspaceLayout`.
@@ -1601,7 +1635,7 @@ mod tests {
                 ..WorkspaceLayout::default()
             };
             let toolbar = layout.workspace_toolbar(scale).unwrap();
-            assert_eq!(toolbar.board_labeled, width / scale >= 284.);
+            assert_eq!(toolbar.tabs_labeled, width / scale >= 318.);
             let mut last_edge = toolbar.title.right();
             for (control, rect) in toolbar.controls {
                 assert!(rect.x >= last_edge && rect.right() <= header.right());

@@ -7,7 +7,7 @@ const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { test } = require("node:test");
 const { chromium } = require(process.env.DAEDALUS_PLAYWRIGHT_MODULE || "playwright");
-const { screenshotPath } = require("./docs-screenshot.cjs");
+const { captureScreenshot, screenshotPath } = require("./docs-screenshot.cjs");
 
 const bin = process.env.DAEDALUS_TEST_BIN_DIR || join(__dirname, "..", "..", "target", "debug");
 const toml = 'version = 1\nname = "Disposable café"\n';
@@ -109,7 +109,7 @@ test("browser approval requires activation and handles clipboard, TOML, links an
   if (screenshot) {
     await page.emulateMedia({ colorScheme: "dark" });
     await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
-    await dialog("Read clipboard text").screenshot({ path: screenshot });
+    await captureScreenshot(page, dialog("Read clipboard text"), { path: screenshot });
   }
   await click("Read clipboard text", "Share clipboard once");
   assert.deepEqual(await settled(read), { state: "completed", result: { type: "clipboard_text", text: toml } });

@@ -27,16 +27,16 @@ Each row in **Participants** shows the agent’s role, availability, and assigne
 recipient** in a compact view, or the roster beside the thread at wider widths, to switch
 participants. **Activity** shows the recipient of
 proposed, queued, and cancelled tasks, and includes the short task ID when a participant claims
-work. Open a result to see its details or create a follow-up. In the browser, select another
-workspace from the rail to see its Board, or select **Terminals** to return to its terminal.
-On a phone, tap **Workspaces** to expand the rail while the Board is open.
-On desktop, **Ctrl+Tab** and **Ctrl+Shift+Tab** switch workspaces from the Board, and
-**Back to terminals** returns to the selected workspace’s terminal.
+work. Open a result to see its details or create a follow-up. Select another workspace from the
+rail to see its Board. Use **Workspaces** to expand a collapsed rail. The workspace header gives
+you access to settings and command search while the Board is open. Use the **Terminals**
+and **Agent Board** tabs to switch views in the selected workspace.
+On desktop, **Ctrl+Tab** and **Ctrl+Shift+Tab** also switch workspaces from the Board.
 When you choose **Open terminal** from a task, the terminal shows the participant and task
 beside its session name. Open **Agent Board** again to return to the same task and recipient
 filter after refreshing the Board. If the task is gone, the Board returns to the filtered list.
 
-![Browser Agent Board Inbox showing a participant’s messages on a phone](../screenshots/browser-agent-board-inbox.png)
+![Browser Agent Board Inbox with the participant roster beside the selected thread](../screenshots/browser-agent-board-inbox.png)
 
 ![Browser Agent Board Activity showing task and participant events](../screenshots/browser-agent-board-activity.png)
 

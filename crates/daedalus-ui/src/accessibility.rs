@@ -67,9 +67,6 @@ pub(super) fn action(
     request: &ActionRequest,
     controls: &TerminalControls,
 ) -> Option<UiAction> {
-    if daedalus_ui::agent_board::is_visible(state) && state.active_overlay().is_none() {
-        return None;
-    }
     if request.target_tree == TreeId::ROOT
         && request.action == Action::Click
         && state.active_overlay().is_none()
@@ -109,6 +106,9 @@ pub(super) fn action(
             }
             _ => {}
         }
+    }
+    if daedalus_ui::agent_board::is_visible(state) && state.active_overlay().is_none() {
+        return None;
     }
     if request.target_tree != TreeId::ROOT {
         return None;
@@ -562,7 +562,16 @@ pub(super) fn workbench_tree_with_layout(
     let mut nodes = vec![(STATUS, status)];
     let current_overlay = overlay(state);
     let board_open = daedalus_ui::agent_board::is_visible(state);
-    if state.workspace_list_loaded && current_overlay.is_none() && !board_open {
+    if current_overlay.is_none()
+        && state.active_workspace_id.is_none()
+        && let Some(header) = layout.and_then(|layout| layout.workspace_header)
+    {
+        let mut title = named(Role::Heading, "Daedalus");
+        title.set_bounds(bounds(header));
+        root.push_child(WORKSPACE_TITLE);
+        nodes.push((WORKSPACE_TITLE, title));
+    }
+    if state.workspace_list_loaded && current_overlay.is_none() {
         controls.append_sidebar(
             state,
             &mut root,
@@ -570,7 +579,11 @@ pub(super) fn workbench_tree_with_layout(
             layout.map(|layout| (layout, scale)),
         );
         controls.append_run_tests(state, &mut root, &mut nodes);
-        controls.append_widgets(state, &mut root, &mut nodes, layout);
+        if board_open {
+            controls.retire_widget_cells();
+        } else {
+            controls.append_widgets(state, &mut root, &mut nodes, layout);
+        }
         controls.append_failed_runs(state, &mut root, &mut nodes, layout);
     } else {
         controls.retire_widget_cells();
@@ -590,8 +603,6 @@ pub(super) fn workbench_tree_with_layout(
                     .map(|pane| pane.cols),
             ),
         )
-    } else if board_open {
-        WINDOW
     } else if let Some(ws) = state.active_workspace() {
         root.push_child(WORKSPACE);
         active_workspace::append_active_workspace(state, ws, controls, &mut nodes, layout, scale)
@@ -843,6 +854,13 @@ mod tests {
                     .collect();
                 assert_eq!(found.len(), 1);
                 assert_eq!(found[0].1.bounds(), Some(bounds(rect)));
+                if control.is_view_tab() {
+                    assert_eq!(found[0].1.role(), Role::Tab);
+                    assert_eq!(
+                        found[0].1.is_selected(),
+                        Some(control.is_selected_view(false))
+                    );
+                }
             }
         }
         let click = ActionRequest {

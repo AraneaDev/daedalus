@@ -653,6 +653,9 @@ impl DaedalusApp {
             UiAction::TakeResizeOwnership => self.claim_focused_terminal_size(),
             UiAction::ResizeDivider { divider, change } => self.resize_divider(divider, change),
             UiAction::ToggleZoom => {
+                if daedalus_ui::agent_board::is_visible(&self.state) {
+                    self.activate_agent_board(daedalus_ui::agent_board::Action::Toggle);
+                }
                 self.prepare_active_workbench_layout();
                 self.state.zoomed = !self.state.zoomed;
                 self.sync_divider_layout();
@@ -1187,6 +1190,9 @@ impl DaedalusApp {
         else {
             return;
         };
+        if daedalus_ui::agent_board::is_visible(&self.state) {
+            self.activate_agent_board(daedalus_ui::agent_board::Action::Toggle);
+        }
         self.select_failed_runner(workspace, pane);
         if !self.has_runner_failure(workspace, pane) {
             self.show_toast("There is no recorded failure in this Runner.", false);

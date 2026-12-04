@@ -55,7 +55,7 @@ pub(super) fn append_active_workspace(
                 }
                 WorkspaceControl::Settings => (OPEN_SETTINGS, Some(format!("{primary}+Shift+S"))),
                 WorkspaceControl::Theme => (TOGGLE_THEME, None),
-                WorkspaceControl::AgentBoard => continue,
+                WorkspaceControl::Terminals | WorkspaceControl::AgentBoard => continue,
             };
             let mut button = named(Role::Button, control.label(state));
             if let Some(shortcut) = shortcut {
@@ -98,12 +98,15 @@ pub(super) fn append_active_workspace(
             nodes.push((id, button));
         }
     }
-    controls.append_cargo(
-        state,
-        &mut workspace,
-        nodes,
-        layout.map(|layout| (layout, scale)),
-    );
+    let board_open = daedalus_ui::agent_board::is_visible(state);
+    if !board_open {
+        controls.append_cargo(
+            state,
+            &mut workspace,
+            nodes,
+            layout.map(|layout| (layout, scale)),
+        );
+    }
     if state.connection == ConnectionState::Connected {
         let mut launch = named(Role::Button, "Launch and workspace actions");
         launch.add_action(Action::Click);
@@ -112,6 +115,10 @@ pub(super) fn append_active_workspace(
         }
         workspace.push_child(OPEN_WORKSPACE_ACTIONS);
         nodes.push((OPEN_WORKSPACE_ACTIONS, launch));
+    }
+    if board_open {
+        nodes.push((WORKSPACE, workspace));
+        return OPEN_SETTINGS;
     }
     let mut focus = OPEN_SETTINGS;
     if let Some((id, tab_label)) = controls.append(state, ws, &mut workspace, nodes, layout)

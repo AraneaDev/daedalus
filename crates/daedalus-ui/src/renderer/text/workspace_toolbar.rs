@@ -1,4 +1,4 @@
-use super::{AppState, ChromeLineSpec, TextRenderer, Theme, WorkspaceLayout};
+use super::{AppState, ChromeLineSpec, Rect, TextRenderer, Theme, WorkspaceLayout};
 use crate::layout::WorkspaceControl;
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::theme::{Rgba, ThemeName};
@@ -11,12 +11,20 @@ impl TextRenderer {
         theme: &Theme,
     ) {
         let s = self.scale_factor;
-        let (Some(toolbar), Some(workspace)) =
-            (layout.workspace_toolbar(s), state.active_workspace())
-        else {
+        let Some(header) = layout.workspace_header else {
             return;
         };
-        let title = toolbar.title;
+        let toolbar = layout.workspace_toolbar(s);
+        let workspace = state.active_workspace();
+        let title = toolbar.as_ref().map_or(
+            Rect::new(
+                10. * s,
+                header.y,
+                (header.width - 20. * s).max(0.),
+                header.height,
+            ),
+            |toolbar| toolbar.title,
+        );
         if title.width >= 32. * s {
             self.workspace_glyph(
                 WorkbenchIcon::Mark,
@@ -28,12 +36,10 @@ impl TextRenderer {
         }
         let name_left = title.x + 34. * s;
         let label_width = (title.right() - name_left).max(0.);
-        let subtitle = workspace
-            .git_branch
-            .as_deref()
-            .or(state.remote_host.as_deref());
+        let branch = workspace.and_then(|workspace| workspace.git_branch.as_deref());
+        let subtitle = branch.or(state.remote_host.as_deref());
         let name = ChromeLineSpec {
-            text: &workspace.name,
+            text: workspace.map_or("Daedalus", |workspace| &workspace.name),
             left: name_left,
             top: title.y + (title.height - 19. * s) / 2.,
             max_w: if subtitle.is_some() && label_width > 130. * s {
@@ -64,7 +70,7 @@ impl TextRenderer {
                     left: branch_left,
                     max_w: title.right() - branch_left,
                     font_size_logical: 12.,
-                    color: if workspace.git_branch.is_some() {
+                    color: if branch.is_some() {
                         theme.branch_accent.unwrap_or(theme.text_muted)
                     } else {
                         theme.text_muted
@@ -74,47 +80,47 @@ impl TextRenderer {
             }
         }
 
+        let Some(toolbar) = toolbar else { return };
         for (control, rect) in toolbar.controls {
-            let (icon, labeled) = match control {
-                WorkspaceControl::SearchCommands => (WorkbenchIcon::CommandSearch, false),
-                WorkspaceControl::TerminalLayout if state.zoomed => (WorkbenchIcon::Split, false),
-                WorkspaceControl::TerminalLayout => (WorkbenchIcon::Focus, false),
-                WorkspaceControl::AgentBoard => (WorkbenchIcon::Board, toolbar.board_labeled),
-                WorkspaceControl::Theme
-                    if state.settings.diagnostics.theme.standard_toggle_target()
-                        == ThemeName::DaedalusDark =>
-                {
-                    (WorkbenchIcon::Moon, false)
-                }
-                WorkspaceControl::Theme => (WorkbenchIcon::Sun, false),
-                WorkspaceControl::Settings => (WorkbenchIcon::Settings, false),
-            };
-            let size = 17. * s;
-            let x = if labeled {
-                rect.x + 8. * s
-            } else {
-                rect.x + (rect.width - size) / 2.
-            };
-            let ink = if state.hovered_workspace_control == Some(control) {
+            let ink = if control.is_selected_view(layout.agent_board.is_some())
+                || state.hovered_workspace_control == Some(control)
+            {
                 theme.border_focused
             } else {
                 theme.text_primary
             };
-            self.workspace_glyph(icon, x, rect.y + (rect.height - size) / 2., size, ink);
-            if labeled {
-                let left = x + size + 5. * s;
-                self.push_chrome_line(ChromeLineSpec {
+            if control.is_view_tab() && toolbar.tabs_labeled {
+                self.push_chrome_button(ChromeLineSpec {
                     text: control.label(state),
-                    left,
+                    left: rect.x,
                     top: rect.y + (rect.height - 18. * s) / 2.,
-                    max_w: rect.right() - left,
+                    max_w: rect.width,
                     bounds: rect,
                     font_size_logical: 12.,
                     line_height_logical: 18.,
                     color: ink,
                     bold: false,
                 });
+                continue;
             }
+            let icon = match control {
+                WorkspaceControl::Terminals => WorkbenchIcon::TerminalActions,
+                WorkspaceControl::AgentBoard => WorkbenchIcon::Board,
+                WorkspaceControl::SearchCommands => WorkbenchIcon::CommandSearch,
+                WorkspaceControl::TerminalLayout if state.zoomed => WorkbenchIcon::Split,
+                WorkspaceControl::TerminalLayout => WorkbenchIcon::Focus,
+                WorkspaceControl::Theme
+                    if state.settings.diagnostics.theme.standard_toggle_target()
+                        == ThemeName::DaedalusDark =>
+                {
+                    WorkbenchIcon::Moon
+                }
+                WorkspaceControl::Theme => WorkbenchIcon::Sun,
+                WorkspaceControl::Settings => WorkbenchIcon::Settings,
+            };
+            let size = 17. * s;
+            let x = rect.x + (rect.width - size) / 2.;
+            self.workspace_glyph(icon, x, rect.y + (rect.height - size) / 2., size, ink);
         }
     }
 

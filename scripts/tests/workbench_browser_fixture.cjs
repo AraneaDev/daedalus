@@ -4,7 +4,7 @@ const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { test } = require("node:test");
 const { chromium } = require(process.env.DAEDALUS_PLAYWRIGHT_MODULE || "playwright");
-const { screenshotPath } = require("./docs-screenshot.cjs");
+const { captureScreenshot, screenshotPath } = require("./docs-screenshot.cjs");
 const fixture = require("./fixtures/workbench-actions-v2.json");
 const { board_destination_baseline: boardBaseline } = require("./fixtures/workbench-ux-scenarios.json");
 const { agentBoardReply, emptyAgentBoard } = require("./fixtures/agent-board.cjs");
@@ -1993,7 +1993,7 @@ test("setup review keeps actions visible above a long touch draft", async (t) =>
   await page.getByRole("button", { name: "New workspace", exact: true }).click();
   if (screenshot) {
     await create.waitFor();
-    await page.screenshot({ path: screenshot });
+    await captureScreenshot(page, page, { path: screenshot });
   }
   await create.getByLabel("Directory on daemon host").fill("/fixture/long-review");
   await create.getByLabel("Name (optional)", { exact: true }).fill("Long review");
@@ -2612,13 +2612,13 @@ test("Templates lists the same built-in choices shown in desktop Settings", asyn
   assert(await cargo.evaluate((choice) => choice === document.activeElement));
   await choices.getByRole("button", { name: "Git Worktree", exact: true }).click();
   const screenshot = screenshotPath("browser-widget-templates.png");
-  if (screenshot) await settings.screenshot({ path: screenshot });
+  if (screenshot) await captureScreenshot(page, settings, { path: screenshot });
   const editorImage = screenshotPath("browser-template-editor.png");
   if (editorImage) {
     await library.getByRole("button", { name: "New template", exact: true }).click();
     const draft = page.getByRole("dialog", { name: "New template", exact: true });
     await draft.getByLabel("Widget name").waitFor();
-    await draft.screenshot({ path: editorImage });
+    await captureScreenshot(page, draft, { path: editorImage });
   }
 });
 
@@ -3592,7 +3592,7 @@ test("wide touch devices keep Find and command palette controls comfortable to t
     await page.emulateMedia({ colorScheme: "dark" });
     await results.getByRole("button", { name: "Switch to light theme", exact: true }).waitFor();
     await page.setViewportSize({ width: 900, height: 720 });
-    await page.screenshot({ path: screenshot });
+    await captureScreenshot(page, page, { path: screenshot });
   }
   await page.keyboard.press("Escape");
   const cdp = await page.context().newCDPSession(page);
@@ -3778,7 +3778,7 @@ test("terminal search moves between history and live rows without sending input"
     assert(ratio >= 4.5, `active Find matches in ${scheme} have ${ratio.toFixed(2)}:1 text contrast`);
   }
   const screenshot = screenshotPath("browser-terminal-find.png");
-  if (screenshot) await page.screenshot({ path: screenshot });
+  if (screenshot) await captureScreenshot(page, page, { path: screenshot });
   assert(await position.evaluate((node) =>
     node.scrollWidth <= node.clientWidth && node.getAttribute("aria-hidden") === "true"));
   assert.match(await page.getByRole("status").filter({ hasText: "2 of 2" }).textContent(), /row \d+.*2 of 2/);
@@ -4901,7 +4901,7 @@ for (const viewport of [{ width: 320, height: 262 }, { width: 340, height: 380 }
     const dialog = page.getByRole("dialog", { name: "New Git Worktree" });
     await dialog.getByRole("button", { name: /^Open checkout · feature-0/ }).waitFor();
     const screenshot = screenshotPath(`browser-worktree-fit-${viewport.width}.png`);
-    if (screenshot) await page.screenshot({ path: screenshot });
+    if (screenshot) await captureScreenshot(page, page, { path: screenshot });
     const geometry = await dialog.evaluate((node) => {
       const frame = node.getBoundingClientRect();
       const visible = (selector) => {
@@ -5163,7 +5163,7 @@ test("short Close workspace keeps its actions visible while dirty cleanup contro
   await assertDialogActionsVisible(dialog, 2);
   assert.deepEqual(await close.boundingBox(), position);
   const screenshot = screenshotPath("browser-close-workspace-short.png");
-  if (screenshot) await dialog.screenshot({ path: screenshot });
+  if (screenshot) await captureScreenshot(page, dialog, { path: screenshot });
   await close.tap();
   await dialog.getByRole("status").getByText("Confirm removal of the worktree with local changes before closing.").waitFor();
   assert(!calls.some(({ request }) => request.action === "workspace.close"));
@@ -5510,7 +5510,7 @@ test("runner traces are forwarded to the chosen agent and diagnostics show authe
   assert.equal(closeBounds.height, 29);
   assert.equal((await forward.boundingBox()).height, 29);
   const screenshot = screenshotPath("browser-runner-failure-controls.png");
-  if (screenshot) await failure.screenshot({ path: screenshot });
+  if (screenshot) await captureScreenshot(page, failure, { path: screenshot });
   assert.equal(await failure.getByRole("heading", { name: "Runner failure", exact: true }).getAttribute("data-icon"), "warning");
   assert.equal(await dismiss.getAttribute("data-icon"), "close");
   assert.equal(await failure.getByRole("button", { name: "Forward failure" }).getAttribute("data-icon"), "forward");
@@ -6242,8 +6242,6 @@ test("pinned widgets keep one touch row and open overflow actions in Settings", 
     getComputedStyle(button, "::before").maskImage.includes("/workbench-icons/board.svg")));
   assert(await strip.evaluate((node) => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight));
   assert(!(await strip.getByRole("button", { name: "Review release notes", exact: true }).isVisible()));
-  const screenshot = screenshotPath("browser-phone-widget-footer.png");
-  if (screenshot) await strip.screenshot({ path: screenshot });
 
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   await details.press("Enter");
@@ -6253,7 +6251,7 @@ test("pinned widgets keep one touch row and open overflow actions in Settings", 
   await releaseReport.getByRole("button", { name: "Review release notes", exact: true }).waitFor();
   await page.keyboard.press("Escape");
   await settings.waitFor({ state: "hidden" });
-  assert(await details.evaluate((node) => node === document.activeElement));
+  await details.and(page.locator(":focus")).waitFor();
 
   await more.press("Enter");
   await settings.getByRole("group", { name: "Choose widget" }).getByRole("button", { name: "Check service", exact: true }).press("Enter");
@@ -6263,7 +6261,11 @@ test("pinned widgets keep one touch row and open overflow actions in Settings", 
   assert.deepEqual([request.workspace_id, request.widget, request.action_id], [userWorkspace.id, "check-1", null]);
   await page.keyboard.press("Escape");
   await settings.waitFor({ state: "hidden" });
-  assert(await more.evaluate((node) => node === document.activeElement));
+  await more.and(page.locator(":focus")).waitFor();
+
+  // Capture the desktop layout after the compact focus checks, since resizing replaces the opener.
+  const screenshot = screenshotPath("browser-phone-widget-footer.png");
+  if (screenshot) await captureScreenshot(page, strip, { path: screenshot });
 });
 
 test("fitting composed widget actions stay tappable on a coarse pointer", async (t) => {
@@ -8179,7 +8181,7 @@ test("sharing previews a browser file and requires a reviewed conflict resolutio
   });
   await sharing.getByText("shared.toml", { exact: true }).waitFor();
   const screenshot = screenshotPath("browser-sharing-file.png");
-  if (screenshot) await sharing.screenshot({ path: screenshot });
+  if (screenshot) await captureScreenshot(page, sharing, { path: screenshot });
   await sharing.getByRole("button", { name: "Preview import" }).click();
   await sharing.getByText("A choice is required for each conflict.").waitFor();
   const summary = sharing.getByRole("region", { name: "Proposed setup" });
@@ -8392,12 +8394,20 @@ for (const template of [false, true]) {
 }
 
 async function assertResponsiveBoardFields(page, form, names, fullRows = []) {
-  const readFields = () => Promise.all(names.map((name) =>
-    form.getByLabel(name, { exact: true }).evaluate((field) => ({
+  const settleLayout = () => page.evaluate(() => new Promise((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const fields = await Promise.all(names.map((name) => form.getByLabel(name, { exact: true }).elementHandle()));
+  const fullWidthRows = await Promise.all(fullRows.map((row) => row.elementHandle()));
+  const readLayout = () => form.locator("#board-operation-fields").evaluate((container, { fields, fullWidthRows }) => ({
+    container: container.getBoundingClientRect().toJSON(),
+    fields: fields.map((field) => ({
       label: field.labels[0].getBoundingClientRect().toJSON(),
       value: field.getBoundingClientRect().toJSON(),
-    }))));
-  for (const { label, value } of await readFields()) {
+    })),
+    fullWidthRows: fullWidthRows.map((row) => row.getBoundingClientRect().toJSON()),
+  }), { fields, fullWidthRows });
+  await settleLayout();
+  for (const { label, value } of (await readLayout()).fields) {
     assert.equal(label.x, value.x);
     assert(label.bottom <= value.top, "compact forms stack labels above their fields");
   }
@@ -8405,20 +8415,20 @@ async function assertResponsiveBoardFields(page, form, names, fullRows = []) {
   const original = page.viewportSize();
   await page.setViewportSize({ width: 1100, height: 800 });
   try {
-    const rows = await readFields();
-    for (const { label, value } of rows) {
-      assert.equal(label.x, rows[0].label.x);
-      assert.equal(value.x, rows[0].value.x);
+    await settleLayout();
+    const wide = await readLayout();
+    for (const { label, value } of wide.fields) {
+      assert.equal(label.x, wide.fields[0].label.x);
+      assert.equal(value.x, wide.fields[0].value.x);
       assert(label.right < value.x, "wide forms put the caption to the left of the field");
     }
-    const fields = await form.locator("#board-operation-fields").boundingBox();
-    for (const row of fullRows) {
-      const area = await row.boundingBox();
-      assert.equal(area.x, fields.x);
-      assert.equal(area.width, fields.width);
+    for (const area of wide.fullWidthRows) {
+      assert.equal(area.x, wide.container.x);
+      assert.equal(area.width, wide.container.width);
     }
   } finally {
     await page.setViewportSize(original);
+    await settleLayout();
   }
 }
 
@@ -13557,7 +13567,7 @@ test("Agent Board lists participants and removes them after rejection or cancell
   const screenshot = screenshotPath("browser-agent-board-task-filter.png");
   if (screenshot) {
     await page.emulateMedia({ colorScheme: "dark" });
-    await page.screenshot({ path: screenshot });
+    await captureScreenshot(page, page, { path: screenshot });
     await page.emulateMedia({ colorScheme: null });
   }
   await page.setViewportSize({ width: 320, height: 800 });
@@ -13590,7 +13600,7 @@ test("Agent Board lists participants and removes them after rejection or cancell
     document.getElementById(node.getAttribute("aria-describedby"))?.textContent), reason);
   assert(!calls.some(({ request }) => request.action === "agent.leave"));
   const blockerScreenshot = screenshotPath("browser-agent-participant-blocker.png");
-  if (blockerScreenshot) await board.screenshot({ path: blockerScreenshot });
+  if (blockerScreenshot) await captureScreenshot(page, board, { path: blockerScreenshot });
   const activeGoal = state.plans.active;
   state.plans.active = null;
   await board.getByRole("button", { name: "Refresh board", exact: true }).click();
@@ -13606,7 +13616,7 @@ test("Agent Board lists participants and removes them after rejection or cancell
   const participantsTab = board.getByRole("button", { name: "Participants", exact: true });
   assert(await participantsTab.evaluate((node) => node === document.activeElement));
   const removalScreenshot = screenshotPath("browser-agent-participant-removal-focus.png");
-  if (removalScreenshot) await board.screenshot({ path: removalScreenshot });
+  if (removalScreenshot) await captureScreenshot(page, board, { path: removalScreenshot });
   state.plans.active = null;
   await refreshFromEvents();
   await board.getByText(reason, { exact: true }).first().waitFor({ state: "hidden" });
@@ -14126,7 +14136,7 @@ test("Agent Board goal drafts show the selection while editing in place", async 
   for (let i = 0; i < 6; i++) await goal.press("Shift+ArrowRight");
   assert.deepEqual(await goal.evaluate((node) => [node.selectionStart, node.selectionEnd]), [0, 6]);
   const screenshot = screenshotPath("browser-agent-board-draft-selection.png");
-  if (screenshot) await draft.screenshot({ path: screenshot });
+  if (screenshot) await captureScreenshot(page, draft, { path: screenshot });
   await page.keyboard.insertText("Verify");
   assert.equal(await goal.inputValue(), "Verify the platform build");
 
@@ -14268,7 +14278,7 @@ test("Agent Board keeps Back visible while reading a long task brief", async (t)
   assert(Math.abs(refreshBounds.y - titleBounds.y + (refreshBounds.height - titleBounds.height) / 2) < 1);
   await verifyBriefWrapping();
   const reviewImage = screenshotPath("browser-agent-board-inspector-toolbar.png");
-  if (reviewImage) await details.screenshot({ path: reviewImage });
+  if (reviewImage) await captureScreenshot(page, details, { path: reviewImage });
   await page.setViewportSize({ width: 376, height: 480 });
   assert(await details.getByRole("listitem").filter({ hasText: "tests/report.txt" }).isVisible());
   const back = details.getByRole("button", { name: "Back to Tasks", exact: true });
@@ -14704,7 +14714,7 @@ test("Agent Board Activity uses the shared event labels", async (t) => {
   assert.deepEqual(labels, cases.map(({ label }) => label).reverse());
   await list.getByText("Suite failed", { exact: true }).waitFor();
   const screenshot = screenshotPath("browser-board-activity-labels.png");
-  if (screenshot) await page.screenshot({ path: screenshot });
+  if (screenshot) await captureScreenshot(page, page, { path: screenshot });
 
   await page.setViewportSize({ width: 320, height: 720 });
   const name = "a".repeat(64);
@@ -15008,7 +15018,7 @@ test("Agent Board Inbox shows retry feedback beside the cached thread", async (t
   assert(await refresh.evaluate((node) => node === document.activeElement));
 
   const inboxImage = screenshotPath("browser-inbox.png");
-  if (inboxImage) await page.screenshot({ path: inboxImage });
+  if (inboxImage) await captureScreenshot(page, page, { path: inboxImage });
 
   const formatted = "Review the build output before handing the verification back to the lead.\n\n" +
     "  Run the smoke checks and share the output.\n" + "W".repeat(72);
@@ -15666,7 +15676,7 @@ test("Agent Board Activity retains a blocked result after the original brief exp
   assert(await board.locator("#board-timeline-list").isVisible());
   assert.equal(await outcome.getAttribute("aria-current"), "true");
   const screenshot = screenshotPath("browser-agent-board-result-details.png");
-  if (screenshot) await details.screenshot({ path: screenshot });
+  if (screenshot) await captureScreenshot(page, details, { path: screenshot });
   const followupAction = details.getByRole("button", { name: "Create follow-up", exact: true });
   await followupAction.press("Enter");
   const draft = board.getByRole("region", { name: "Propose task", exact: true });
@@ -16175,7 +16185,7 @@ test("terminal controls spawn and replace panes, load a snapshot and render work
   await terminal.getByLabel("Shell path on daemon host").fill("/bin/sh");
   await terminal.getByLabel("Environment, NAME=value per line").fill("MODE=review");
   const screenshot = screenshotPath("browser-custom-terminal.png");
-  if (screenshot) await terminal.screenshot({ path: screenshot });
+  if (screenshot) await captureScreenshot(page, terminal, { path: screenshot });
   await terminal.getByRole("button", { name: "Start terminal" }).click();
   await page.getByText("Terminal started.").waitFor();
   await output.getByText("Started runner output", { exact: false }).waitFor();
@@ -16183,7 +16193,7 @@ test("terminal controls spawn and replace panes, load a snapshot and render work
   const tools = page.getByRole("button", { name: "Terminal actions" });
   await tools.click();
   const actionsImage = screenshotPath("browser-terminal-actions.png");
-  if (actionsImage) await page.getByRole("dialog", { name: "Terminal actions" }).screenshot({ path: actionsImage });
+  if (actionsImage) await captureScreenshot(page, page.getByRole("dialog", { name: "Terminal actions" }), { path: actionsImage });
   await page.getByRole("button", { name: "Replace agent", exact: true }).click();
   terminal = page.getByRole("dialog", { name: "Replace agent" });
   await terminal.getByLabel("Launch preset").selectOption("claude");
@@ -16397,7 +16407,7 @@ test("tall PNG previews stay inside the active Split pane at desktop and phone w
       `the decoded image must have visible height in the stacked pane at 320×${height}`);
     if (screenshot && height === 420) {
       await preview.scrollIntoViewIfNeeded();
-      await page.screenshot({ path: screenshot });
+      await captureScreenshot(page, page, { path: screenshot });
     }
   }
   assert.equal(await page.locator("dialog[open]").count(), 0);

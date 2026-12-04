@@ -215,10 +215,17 @@ class Workbench:
         return until(f"keyboard focus on {label}", focused)
 
     def control_center(
-        self, label, *, prefix=False, button=True, index=0, description=None
+        self,
+        label,
+        *,
+        prefix=False,
+        button=True,
+        index=0,
+        description=None,
+        within=None,
     ):
         nodes = self.a11y.find_all(
-            self.tree, label, prefix=prefix, description=description
+            within or self.tree, label, prefix=prefix, description=description
         )
         centers = (self.a11y.center(node, button=button) for node in nodes)
         for match, center in enumerate(value for value in centers if value):
@@ -227,7 +234,14 @@ class Workbench:
         return None
 
     def click_control(
-        self, label, *, prefix=False, button=True, index=0, description=None
+        self,
+        label,
+        *,
+        prefix=False,
+        button=True,
+        index=0,
+        description=None,
+        within=None,
     ):
         center = until(
             f"enabled, visible {label}",
@@ -237,6 +251,7 @@ class Workbench:
                 button=button,
                 index=index,
                 description=description,
+                within=within,
             ),
         )
         self.click(*center)
@@ -352,7 +367,8 @@ def capture_setup_review(ui, directory, name, *, capture_scrolled=False):
     try:
         footer = until("compact Setup Review footer", compact_footer)
         assert ui.control_center("Coding agent command", button=False) is None
-        capture_window(ui, directory, name)
+        if directory:
+            capture_window(ui, directory, name)
         ui.click_control("Command details")
         command = until(
             "coding agent command",
@@ -437,7 +453,20 @@ def exercise(binaries, scratch, screen):
                 name = json.loads(manifest.read_text(encoding="utf-8"))["desktop"][
                     "desktop-setup-review.png"
                 ]
-                capture_setup_review(ui, docs_captures, name)
+                original = ui.window.get_geometry()
+                ui.window.configure(x=0, y=0, width=2560, height=1440)
+                ui.screen.sync()
+                try:
+                    capture_window(ui, docs_captures, name)
+                finally:
+                    ui.window.configure(
+                        x=original.x,
+                        y=original.y,
+                        width=original.width,
+                        height=original.height,
+                    )
+                    ui.screen.sync()
+                capture_setup_review(ui, None, name)
             elif desktop_captures:
                 capture_setup_review(
                     ui,
@@ -976,6 +1005,9 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.wait_focus(terminal)
     ui.shortcut("g")
     ui.wait_focus("Back to terminals")
+    ui.wait_control("Workspaces")
+    ui.wait_control("Workspace views")
+    ui.wait_control("Workspace settings")
     ui.wait_control("New goal")
     ui.key("Tab")
     ui.wait_focus("Refresh board")
@@ -1121,7 +1153,18 @@ def exercise_agent_board(ui, cli, desktop_captures):
     replacement = spawn_agent()
     ui.click_control("Participants")
     ui.click_control("Reconnect participant")
-    ui.click_control("Agent", prefix=True)
+    board = until(
+        "Agent Board content",
+        lambda: next(
+            (
+                node
+                for node in ui.a11y.find_all(ui.tree, "Agent Board")
+                if ui.a11y.children(node)
+            ),
+            None,
+        ),
+    )
+    ui.click_control("Agent", prefix=True, within=board)
     ui.click_control("Reconnect participant")
     until(
         "offline participant reconnected to the replacement terminal",
@@ -1222,7 +1265,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.click_control("Activity")
     ui.wait_control("Task cancelled", prefix=True)
 
-    ui.click_control("Back to terminals")
+    ui.activate_button("Terminals")
     ui.wait_focus(terminal)
     ui.shortcut("g")
     ui.wait_control("Task cancelled", prefix=True)

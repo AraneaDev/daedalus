@@ -362,7 +362,7 @@ fn chrome_tooltip(
         let control = state.hovered_workspace_control?;
         let header = layout.workspace_header?;
         let toolbar = layout.workspace_toolbar(scale)?;
-        if control == crate::layout::WorkspaceControl::AgentBoard && toolbar.board_labeled {
+        if control.is_view_tab() && toolbar.tabs_labeled {
             return None;
         }
         (control.label(state), toolbar.rect(control), header, false)

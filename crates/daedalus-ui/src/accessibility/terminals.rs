@@ -677,7 +677,7 @@ impl TerminalControls {
             workspace.push_child(widget);
             nodes.push((widget, button));
         }
-        let mut tabs = named(Role::TabList, "Terminals");
+        let mut tabs = named(Role::TabList, "Terminal sessions");
         if let Some(scroll) = layout.and_then(|layout| layout.terminal_tab_scroll) {
             tabs.set_bounds(bounds(scroll.viewport));
             tabs.set_scroll_x(f64::from(scroll.offset));
