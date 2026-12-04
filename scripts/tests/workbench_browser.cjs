@@ -635,9 +635,13 @@ async function exerciseGoalPlan(page, browser, launchUrl, workspace, shell, page
     await second.getByText("Revision 1 approved.").waitFor();
     const old = plan(["claim", interrupted.id, "browser-worker"]).claim;
     rpc({ action: "terminal.close", pane_id: old.pane });
-    await second.getByRole("heading", { name: "Interrupted (1)", exact: true }).waitFor();
+    const recoveryDecision = attention(second).getByRole("button", { name: "Review recovery", exact: true });
+    await recoveryDecision.waitFor();
+    const write = plan(["status"]).board.active.tasks.find(({ spec }) => spec.id === "build");
+    assert.equal(write.status, "interrupted");
+    assert.equal(write.attempts.at(-1).id, old.attempt_id);
     assert.equal(plan(["claim", interrupted.id, "browser-reviewer"]).claim, null);
-    await attention(second).getByRole("button", { name: "Review recovery", exact: true }).click();
+    await recoveryDecision.click();
     await second.getByRole("button", { name: "Reassign", exact: true }).click();
     const recovery = second.getByRole("region", { name: "Reassign task", exact: true });
     await recovery.getByLabel("New assignee").selectOption("browser-lead");
