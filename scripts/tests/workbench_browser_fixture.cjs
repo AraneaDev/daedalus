@@ -6242,8 +6242,6 @@ test("pinned widgets keep one touch row and open overflow actions in Settings", 
     getComputedStyle(button, "::before").maskImage.includes("/workbench-icons/board.svg")));
   assert(await strip.evaluate((node) => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight));
   assert(!(await strip.getByRole("button", { name: "Review release notes", exact: true }).isVisible()));
-  const screenshot = screenshotPath("browser-phone-widget-footer.png");
-  if (screenshot) await captureScreenshot(page, strip, { path: screenshot });
 
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   await details.press("Enter");
@@ -6253,7 +6251,7 @@ test("pinned widgets keep one touch row and open overflow actions in Settings", 
   await releaseReport.getByRole("button", { name: "Review release notes", exact: true }).waitFor();
   await page.keyboard.press("Escape");
   await settings.waitFor({ state: "hidden" });
-  assert(await details.evaluate((node) => node === document.activeElement));
+  await details.and(page.locator(":focus")).waitFor();
 
   await more.press("Enter");
   await settings.getByRole("group", { name: "Choose widget" }).getByRole("button", { name: "Check service", exact: true }).press("Enter");
@@ -6263,7 +6261,11 @@ test("pinned widgets keep one touch row and open overflow actions in Settings", 
   assert.deepEqual([request.workspace_id, request.widget, request.action_id], [userWorkspace.id, "check-1", null]);
   await page.keyboard.press("Escape");
   await settings.waitFor({ state: "hidden" });
-  assert(await more.evaluate((node) => node === document.activeElement));
+  await more.and(page.locator(":focus")).waitFor();
+
+  // Capture the desktop layout after the compact focus checks, since resizing replaces the opener.
+  const screenshot = screenshotPath("browser-phone-widget-footer.png");
+  if (screenshot) await captureScreenshot(page, strip, { path: screenshot });
 });
 
 test("fitting composed widget actions stay tappable on a coarse pointer", async (t) => {
