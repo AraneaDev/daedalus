@@ -884,14 +884,18 @@ def exercise_workspace_status(ui, cli):
         assert result.returncode == 0, result.stderr
         return marker in result.stdout
 
+    def reveal_status_action(label):
+        # Agent choices and source actions can be below the Settings viewport.
+        def visible():
+            center = ui.control_center(label)
+            if center is None:
+                ui.key("Tab")
+            return center
+
+        return until(f"reach {label} by keyboard", visible)
+
     def click_status_action(label):
-        # The source list and Agent choices can extend below the Settings viewport.
-        for _ in range(32):
-            if ui.control_center(label):
-                break
-            ui.key("Tab")
-            time.sleep(0.05)
-        ui.click_control(label)
+        ui.click(*reveal_status_action(label))
 
     until("published source on the workspace", has_status)
     click_status_action("Clear release ready · desktop.manual")
@@ -914,6 +918,7 @@ def exercise_workspace_status(ui, cli):
     assert published.returncode == 0, published.stderr
     secondary = "secondary:checks passed"
     until("published a second source", lambda: has_status(secondary))
+    reveal_status_action("Clear checks passed · secondary")
     click_status_action("Clear all external statuses")
     ui.wait_control("Status cleared.")
     until(
