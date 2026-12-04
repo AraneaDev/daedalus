@@ -38,7 +38,9 @@ impl DaedalusApp {
         panel.visible = Some(true);
         panel.workspace_picker_return = None;
         panel.focused = Some(Action::Toggle);
-        panel.list_offset = 0.;
+        if panel.terminal_visit.is_none() {
+            panel.list_offset = 0.;
+        }
         panel.refresh_at = None;
         self.request_redraw();
     }
@@ -101,6 +103,7 @@ impl DaedalusApp {
                 return;
             }
             let request = match panel.tab {
+                _ if panel.terminal_visit.is_some() => Request::Board,
                 Tab::Activity => Request::Timeline {
                     after: panel.timeline_cursor,
                 },
@@ -210,6 +213,12 @@ impl DaedalusApp {
         let current_activity = panel.tab == Tab::Activity && timeline;
         panel.pending = Some(ticket);
         panel.active_request = Some(request.clone());
+        if request == Request::Board
+            && panel.visible == Some(true)
+            && let Some(visit) = panel.terminal_visit.as_mut()
+        {
+            visit.refresh = Some(ticket);
+        }
         panel.inbox_receipt = None;
         panel.confirmed = false;
         if agent_board::is_write(&request) {
@@ -527,6 +536,41 @@ impl DaedalusApp {
                     });
                     panel.list_offset = 0.;
                 }
+                if visible
+                    && panel
+                        .terminal_visit
+                        .as_ref()
+                        .is_some_and(|visit| visit.refresh == Some(ticket))
+                    && let Some(visit) = panel.terminal_visit.take()
+                {
+                    panel.list_offset = visit.list_offset;
+                    panel.inspector_offset = visit.inspector_offset;
+                    if let Some(agent_board::Details::Task(task)) = visit.details
+                        && let Some(board) = &panel.snapshot
+                        && let Some(selected) = agent_board::task(board, task)
+                        && (board.proposals.iter().any(|proposal| proposal.id == task)
+                            || panel
+                                .filter
+                                .as_ref()
+                                .is_none_or(|name| selected.to == *name))
+                    {
+                        panel.details = Some(agent_board::Details::Task(task));
+                        panel.attention_return = visit.attention.filter(|target| {
+                            target.opens_task(task)
+                                && board.proposals.iter().any(|proposal| proposal.id == task)
+                        });
+                        panel.reveal_inspected_entry = true;
+                        panel.focused = Some(Action::CloseDetails);
+                    } else if visit.details.is_some() && panel.tab == Tab::Tasks {
+                        panel.focused = Some(if panel.filter.is_some() {
+                            Action::TaskFilter
+                        } else {
+                            Action::Tab(Tab::Tasks)
+                        });
+                    } else {
+                        panel.focused = Some(Action::Tab(panel.tab));
+                    }
+                }
                 panel.sync_attention_focus();
                 if checked {
                     let message = if panel.needs_review {
@@ -655,6 +699,14 @@ impl DaedalusApp {
                 panel.list_offset = 0.;
             }
         }
+        if visible
+            && panel
+                .terminal_visit
+                .as_ref()
+                .is_some_and(|visit| visit.refresh.is_none())
+        {
+            panel.refresh_at = None;
+        }
         let queued_refresh = visible && panel.refresh_queued;
         let next = next
             .filter(|_| !queued_policy || visible && panel.approval_draft.is_some())
@@ -704,6 +756,15 @@ impl DaedalusApp {
 
     pub(super) fn activate_agent_board(&mut self, action: Action) {
         let visible = agent_board::is_visible(&self.state);
+        if let Action::Focus(pane) = &action
+            && (!visible
+                || !self
+                    .state
+                    .active_workspace()
+                    .is_some_and(|workspace| workspace.panes.contains(pane)))
+        {
+            return;
+        }
         let workspace = self.state.active_workspace_id;
         if matches!(action, Action::SetupNext | Action::FocusApprovals) {
             let panel = &self.state.agent_board;
@@ -800,6 +861,16 @@ impl DaedalusApp {
             if !matches!(action, Action::InboxPicker | Action::Inbox(_)) {
                 panel.inbox_picker_open = false;
             }
+            if matches!(
+                action,
+                Action::Tab(_)
+                    | Action::TaskDetails(_)
+                    | Action::Filter(_)
+                    | Action::ResultDetails(_)
+                    | Action::Inbox(_)
+            ) {
+                panel.terminal_visit = None;
+            }
             close_goal_lead_picker_unless(&mut panel.editor, &action);
         }
         match action {
@@ -830,6 +901,7 @@ impl DaedalusApp {
             Action::Toggle if visible => {
                 let restore = panel.return_to.take();
                 panel.visible = Some(false);
+                panel.terminal_visit = None;
                 panel.workspace_picker_return = None;
                 panel.refresh_queued = false;
                 panel.activity_refresh_pending = false;
@@ -1260,6 +1332,31 @@ impl DaedalusApp {
                 }
             }
             Action::Focus(pane) => {
+                let context = panel.snapshot.as_ref().and_then(|board| {
+                    let member = board
+                        .participants
+                        .iter()
+                        .find(|member| member.pane == pane)?;
+                    let task = match panel.details {
+                        Some(agent_board::Details::Task(id)) => {
+                            agent_board::task(board, id).filter(|task| task.to == member.name)
+                        }
+                        _ => None,
+                    };
+                    Some(task.map_or_else(
+                        || member.name.clone(),
+                        |task| format!("{} · {}", member.name, task.goal),
+                    ))
+                });
+                panel.terminal_visit = Some(agent_board::TerminalVisit {
+                    pane,
+                    context,
+                    details: panel.details,
+                    attention: panel.attention_return.clone(),
+                    list_offset: panel.list_offset,
+                    inspector_offset: panel.inspector_offset,
+                    refresh: None,
+                });
                 panel.attention_return = None;
                 panel.focused = None;
                 panel.visible = Some(false);

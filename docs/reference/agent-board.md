@@ -4,7 +4,10 @@ The board is a workspace destination with Tasks, Participants, Inbox, and Activi
 last destination by workspace ID, default to Tasks, and restore terminal focus on exit. On desktop,
 `Ctrl+Shift+G` opens the board and Escape backs out of task details before leaving the board. Use
 task IDs and participant names scoped to the workspace to preserve the selection and focus as
-snapshots change.
+snapshots change. Opening a terminal from the Board retains the current recipient filter and
+task selection for that workspace. A fresh Board read restores the selection and scroll
+position if the task still exists. Keep the terminal’s participant and task context scoped to
+that pane and workspace.
 
 ## Views and actions
 

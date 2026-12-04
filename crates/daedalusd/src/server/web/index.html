@@ -125,6 +125,7 @@
                   <span class="sr-only">Take control of size</span>
                 </button>
               </div>
+              <span id="terminal-board-context" hidden></span>
               <button id="terminal-add-agent" class="terminal-add-agent" type="button" aria-label="Add agent"
                 aria-haspopup="dialog" title="Add agent" data-agent-action="terminal.spawn" hidden><span>Add agent</span></button>
             </header>
@@ -148,7 +149,7 @@
             </div>
             <div id="terminal-viewport" class="terminal-viewport" data-agent-action="terminal.resize">
               <pre id="screen" aria-label="Terminal output" data-agent-action="terminal.snapshot" data-testid="terminal-output"></pre>
-              <textarea id="terminal-capture" aria-label="Interactive terminal" aria-describedby="terminal-help terminal-agent-status"
+              <textarea id="terminal-capture" aria-label="Interactive terminal" aria-describedby="terminal-help terminal-agent-status terminal-board-context"
                 data-agent-action="terminal.send_bytes" rows="1" autocapitalize="off" autocomplete="off"
                 spellcheck="false" wrap="off"></textarea>
             </div>

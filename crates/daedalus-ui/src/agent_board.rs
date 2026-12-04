@@ -108,6 +108,17 @@ pub enum Action {
     AttentionBack,
 }
 
+#[derive(Debug)]
+pub struct TerminalVisit {
+    pub pane: PaneId,
+    pub context: Option<String>,
+    pub details: Option<Details>,
+    pub attention: Option<AttentionTarget>,
+    pub list_offset: f32,
+    pub inspector_offset: f32,
+    pub refresh: Option<Uuid>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Details {
     Task(Uuid),
@@ -210,6 +221,7 @@ pub struct AgentBoard {
     pub workspace: Option<WorkspaceId>,
     pub visible: Option<bool>,
     pub return_to: Option<PaneId>,
+    pub terminal_visit: Option<TerminalVisit>,
     pub workspace_picker_return: Option<f32>,
     pub tab: Tab,
     pub list_offset: f32,
@@ -503,6 +515,20 @@ pub fn agent_panes(state: &AppState) -> impl Iterator<Item = PaneId> + '_ {
             })
         })
     })
+}
+
+pub fn terminal_context(state: &AppState, pane: PaneId) -> Option<String> {
+    let board = &state.agent_board;
+    let visit = board.terminal_visit.as_ref()?;
+    if visit.pane != pane
+        || board.workspace != state.active_workspace_id
+        || !board.scope.is_current()
+        || is_visible(state)
+        || state.panes.get(&pane)?.summary.role != PaneRole::Agent
+    {
+        return None;
+    }
+    visit.context.clone()
 }
 
 pub fn is_visible(state: &AppState) -> bool {
@@ -1894,6 +1920,7 @@ fn details_header(details: Details) -> Vec<Cell> {
 }
 
 fn details_rows(
+    state: &AppState,
     panel: &AgentBoard,
     board: &Board,
     details: Details,
@@ -1971,6 +1998,20 @@ fn details_rows(
                             width,
                             Appearance::Muted,
                         );
+                    }
+                    if let Some(recipient) = board
+                        .participants
+                        .iter()
+                        .find(|member| member.online && member.name == task.to)
+                        && state
+                            .active_workspace()
+                            .is_some_and(|workspace| workspace.panes.contains(&recipient.pane))
+                        && state
+                            .panes
+                            .get(&recipient.pane)
+                            .is_some_and(|pane| pane.summary.role == PaneRole::Agent)
+                    {
+                        rows.push(vec![button("Open terminal", Action::Focus(recipient.pane))]);
                     }
                     if panel.needs_review || panel.pending.is_some() {
                         return rows;

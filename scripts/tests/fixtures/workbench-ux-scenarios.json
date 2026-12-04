@@ -45,5 +45,18 @@
       "primaryOnline": "Open terminal",
       "primaryOffline": "Reconnect"
     }
+  },
+  "workspace_terminal_focus_and_board_return": {
+    "id": "workspace_terminal_focus_and_board_return",
+    "seed": {
+      "workspace": "Release workspace",
+      "session": "Evidence console",
+      "participant": "reviewer",
+      "goal": "Collect release evidence"
+    },
+    "expected": {
+      "terminalAction": "Open terminal",
+      "terminalContext": "reviewer · Collect release evidence"
+    }
   }
 }

@@ -956,14 +956,17 @@ test("utility tooltips leave the narrow workspace view tabs visible and tappable
   const views = page.getByRole("navigation", { name: "Workspace views" });
   const board = views.getByRole("button", { name: "Agent Board", exact: true });
   const terminals = views.getByRole("button", { name: "Terminals", exact: true });
-  for (const width of [320, 420, 520]) {
-    await page.setViewportSize({ width, height: 640 });
+  const openSettingsTooltip = async () => {
     await settings.press("Enter");
     const dialog = page.getByRole("dialog", { name: "Workspace settings" });
     await dialog.waitFor();
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "hidden" });
     await tooltip.waitFor();
+  };
+  for (const width of [320, 420, 520]) {
+    await page.setViewportSize({ width, height: 640 });
+    await openSettingsTooltip();
     const [label, tabs] = await Promise.all([tooltip.boundingBox(), views.boundingBox()]);
     assert(label.y >= tabs.y + tabs.height || label.x >= tabs.x + tabs.width, JSON.stringify({ width, label, tabs }));
     await command.hover();
@@ -976,6 +979,11 @@ test("utility tooltips leave the narrow workspace view tabs visible and tappable
     assert(await tooltip.isHidden());
     await page.mouse.move(0, 0);
     await tooltip.waitFor();
+  }
+  // Complete mouse checks before a touch tap changes Chromium's hover state.
+  for (const width of [320, 420, 520]) {
+    await page.setViewportSize({ width, height: 640 });
+    await openSettingsTooltip();
     await board.tap();
     await page.getByRole("region", { name: "Agent Board", exact: true }).waitFor();
     await terminals.tap();
@@ -4434,6 +4442,8 @@ test("the rail recaps a workspace visit without consuming the Activity dialog hi
   await recap.getByText("First visit", { exact: true }).waitFor();
   await page.getByTestId("workspace-" + second.id).click();
   await page.getByRole("heading", { name: second.name, exact: true }).waitFor();
+  const workspaces = page.getByRole("button", { name: "Workspaces", exact: true });
+  if (await workspaces.getAttribute("aria-expanded") === "false") await workspaces.click();
   await recap.getByText("First visit", { exact: true }).waitFor();
 
   recordFixtureActivity(state, fixture.workspace, { Ports: { bound: 4 } });
@@ -4489,6 +4499,7 @@ test("Activity replays only new entries when each workspace is reopened", async 
     state.workspaces = [userWorkspace, second];
     recordFixtureActivity(state, fixture.workspace, { Ports: { bound: 1 } });
   });
+  await page.setViewportSize({ width: 980, height: 720 });
   const open = page.getByRole("button", { name: "Activity", exact: true });
   const activity = page.getByRole("dialog", { name: "Workspace activity" });
   const close = activity.getByRole("button", { name: "Close", exact: true });
@@ -4534,6 +4545,7 @@ test("a recap reply cannot replace or acknowledge activity from a subsequent vis
   const { page, state } = await start(t, userWorkspace, (_, state) => {
     state.workspaces = [userWorkspace, second];
   });
+  await page.setViewportSize({ width: 980, height: 720 });
   const recap = page.getByRole("region", { name: "Since you left" });
   await recap.getByText("First visit", { exact: true }).waitFor();
   const select = (id) => page.getByTestId("workspace-" + id).click();
@@ -10925,6 +10937,9 @@ test("the rail shows inactive workspace checks and updates them without replacin
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.equal(await secondCard.locator(".workspace-publisher-detail").textContent(), "");
   await secondCard.press("Enter");
+  await page.getByRole("heading", { name: second.name, exact: true }).waitFor();
+  const workspaces = page.getByRole("button", { name: "Workspaces", exact: true });
+  if (await workspaces.getAttribute("aria-expanded") === "false") await workspaces.click();
   await secondCard.getByText("[CI.] Two warnings", { exact: true }).waitFor();
   const description = await secondCard.evaluate((button) => button.getAttribute("aria-describedby")
     .split(" ").map((id) => document.getElementById(id)?.textContent).join(" "));
@@ -15054,6 +15069,7 @@ test("Agent Board scopes late Inbox and mutation replies across participants and
   releaseWrite();
   await writeResponse;
   assert.equal(await board.getByText("Task proposed for approval.", { exact: true }).count(), 0);
+  if (await railToggle.getAttribute("aria-expanded") === "false") await railToggle.click();
   await page.getByTestId("workspace-" + workspace.id).click();
   await board.getByText(/Worker only/).waitFor();
   assert.equal(await recipient.inputValue(), "worker");
@@ -15212,6 +15228,96 @@ test("Agent Board task creation follows orchestrator availability without losing
   await draft.getByRole("button", { name: "Back", exact: true }).click();
   assert.equal(await entry.isVisible(), false);
   assert(await tasks.evaluate((node) => node === document.activeElement));
+});
+
+const boardTerminalVisit = require("./fixtures/workbench-ux-scenarios.json").workspace_terminal_focus_and_board_return;
+test(boardTerminalVisit.id + " restores a checked task and its recipient after visiting a named terminal", async (t) => {
+  const { page, state, calls } = await start(t);
+  const { seed, expected } = boardTerminalVisit;
+  const targetId = "88888888-9999-4444-8111-888888888899";
+  const terminal = { ...userWorkspace.panes[0], id: spawnedPane, workspace_id: targetId, session_name: seed.session };
+  const runner = { ...userWorkspace.panes[1], id: installerPane, workspace_id: targetId };
+  const target = { ...userWorkspace, id: targetId, name: seed.workspace, panes: [terminal, runner] };
+  state.workspaces = [userWorkspace, target];
+  const snapshot = emptyAgentBoard();
+  snapshot.participants = [{ name: seed.participant, pane: terminal.id, online: true }];
+  snapshot.orchestrator = seed.participant;
+  snapshot.tasks = [{ id: replacementPane, from: seed.participant, to: seed.participant,
+    goal: seed.goal, done_when: "Collect the evidence", artifacts: [], claimed: false }];
+  const queued = snapshot.tasks[0];
+  const nearby = (index) => ({ ...queued, id: "00000000-0000-4000-8000-" + (index + 200).toString().padStart(12, "0"),
+    goal: "Earlier evidence check " + index });
+  snapshot.tasks.unshift(...Array.from({ length: 18 }, (_, index) => nearby(index)));
+  state.agentBoards.set(targetId, snapshot);
+
+  await page.setViewportSize({ width: 390, height: 640 });
+  await page.evaluate(() => refreshWorkspace(true));
+  const workspaces = page.getByRole("button", { name: "Workspaces", exact: true });
+  const targetRow = page.getByTestId("workspace-" + targetId);
+  if (await workspaces.getAttribute("aria-expanded") === "false") await workspaces.click();
+  await targetRow.click();
+  await page.getByRole("heading", { name: seed.workspace, exact: true }).waitFor();
+  assert.equal(await workspaces.getAttribute("aria-expanded"), "false");
+  assert(await page.getByTestId("terminal-" + terminal.id).getByText(seed.session, { exact: true }).isVisible());
+  await page.waitForFunction(() => document.getElementById("terminal-capture") === document.activeElement);
+
+  const openBoard = page.getByRole("button", { name: "Agent Board", exact: true });
+  await openBoard.click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const filter = board.getByLabel("Standalone tasks for");
+  await filter.selectOption(seed.participant);
+  const queueEntry = board.getByRole("button", { name: seed.goal, exact: true });
+  await queueEntry.scrollIntoViewIfNeeded();
+  const relativeTop = () => queueEntry.evaluate((node) =>
+    node.getBoundingClientRect().top - node.closest("#board-destinations").getBoundingClientRect().top);
+  const anchor = await relativeTop();
+  await queueEntry.press("Enter");
+  const inspector = board.getByRole("region", { name: "Task details", exact: true });
+  const terminalAction = inspector.getByRole("button", { name: expected.terminalAction, exact: true });
+  await terminalAction.press("Enter");
+  await board.waitFor({ state: "hidden" });
+  const cue = page.getByText(expected.terminalContext, { exact: true });
+  await cue.waitFor();
+  await page.getByRole("button", { name: "Find", exact: true }).click();
+  const search = page.getByLabel("Find terminal text");
+  await search.waitFor();
+  await search.press("Escape");
+  assert(await cue.isVisible());
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole("button", { name: "Split terminals", exact: true }).click();
+  await page.getByRole("separator", { name: "Terminal column width" }).waitFor();
+  assert(await cue.isVisible());
+  await page.getByRole("button", { name: "Focus terminal", exact: true }).click();
+  await page.setViewportSize({ width: 390, height: 640 });
+  const reads = () => calls.filter(({ request }) => request.action === "agent.board" && request.workspace_id === targetId).length;
+  const before = reads();
+  snapshot.tasks.unshift(nearby(42));
+  await openBoard.click();
+  await inspector.getByRole("heading", { name: seed.goal, exact: true }).waitFor();
+  assert(reads() > before);
+  await inspector.getByRole("button", { name: "Back to Tasks", exact: true }).press("Enter");
+  assert.equal(await filter.inputValue(), seed.participant);
+  assert(await queueEntry.evaluate((node) => node === document.activeElement));
+  assert(Math.abs(await relativeTop() - anchor) < 3, "the selected card keeps its viewport position after a preceding insertion");
+
+  await queueEntry.press("Enter");
+  await terminalAction.press("Enter");
+  await board.waitFor({ state: "hidden" });
+  terminal.role = "service";
+  await page.evaluate(() => refreshWorkspace(true));
+  await cue.waitFor({ state: "hidden" });
+  snapshot.tasks = [];
+  await openBoard.click();
+  await inspector.waitFor({ state: "hidden" });
+  await board.getByText("No standalone tasks for " + seed.participant + ".", { exact: true }).waitFor();
+  assert.equal(await filter.inputValue(), seed.participant);
+
+  if (await workspaces.getAttribute("aria-expanded") === "false") await workspaces.click();
+  await page.evaluate(() => localStorage.setItem("daedalus.browser.show-workspaces", "true"));
+  await page.getByTestId("workspace-" + userWorkspace.id).click();
+  await page.getByRole("heading", { name: userWorkspace.name, exact: true }).waitFor();
+  assert.equal(await page.getByText(expected.terminalContext, { exact: true }).count(), 0);
+  assert.equal(await workspaces.getAttribute("aria-expanded"), "true");
 });
 
 test("Agent Board can switch again while a workspace is still loading", async (t) => {
@@ -16335,7 +16441,11 @@ for (const scenario of ["manual refresh and unrelated results", "new definitions
     if (scenario === "a reselected workspace") {
       await page.getByTestId("workspace-" + second.id).click();
       await page.getByRole("heading", { name: second.name, exact: true }).waitFor();
-      await page.getByTestId("workspace-" + fixture.workspace).click();
+      const originalWorkspace = page.getByTestId("workspace-" + fixture.workspace);
+      if (!await originalWorkspace.isVisible()) {
+        await page.getByRole("button", { name: "Workspaces", exact: true }).click();
+      }
+      await originalWorkspace.click();
       await page.getByRole("heading", { name: userWorkspace.name, exact: true }).waitFor();
     }
     await page.getByRole("button", { name: "Workspace settings", exact: true }).click();

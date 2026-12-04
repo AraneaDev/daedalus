@@ -539,7 +539,7 @@ body:has(#agent-board:not([hidden])) .icon-control:has(> #toggle-split) { displa
   .topbar:has(#workspace-views:not([hidden])) .utility-tooltip {
     /* Dock the tooltip beside the view tabs so it cannot cover their targets. */
     inset: calc(100% + var(--space-1)) 0 auto auto; transform: none;
-    max-inline-size: calc(100vw - 228px); padding-inline: var(--space-1);
+    max-inline-size: calc(100vw - 236px); padding-inline: var(--space-1);
   }
   .topbar:has(#workspace-views:not([hidden])) .utility-tooltip::before {
     /* Keep a hover path from any of the four utility buttons in the row above. */
@@ -617,6 +617,15 @@ body:has(dialog[open]) #workbench-notices { visibility: hidden; }
 button:is([data-widget-action-workspace], [data-agent-action="widget.refresh"])[aria-disabled="true"] { opacity: .7; cursor: default; }
 #terminal-area, dialog { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
 #terminal-area { position: relative; display: flex; flex-direction: column; container: terminal-slot / inline-size; }
+#terminal-board-context {
+  min-inline-size: 0; max-inline-size: 32ch; color: var(--muted);
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px;
+}
+@media (max-width: 780px) {
+  .terminal-header:has(#terminal-board-context:not([hidden])) { flex-wrap: wrap; }
+  #terminal-board-context { order: 2; flex: 1 0 100%; max-inline-size: none; }
+  #workspace-recap-entries > :has(button) ~ li ~ li { display: none; }
+}
 .terminal-header, #search-form { border-bottom: 1px solid var(--line); }
 .terminal-header {
   position: relative;

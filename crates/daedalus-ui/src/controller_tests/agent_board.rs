@@ -1589,6 +1589,100 @@ fn board_detail(
     });
 }
 
+#[test]
+fn workspace_terminal_focus_and_board_return_restores_the_task_and_filter_after_a_fresh_snapshot() {
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::agent_board::{self, Details};
+
+    let fixtures: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../scripts/tests/fixtures/workbench-ux-scenarios.json"
+    ))
+    .unwrap();
+    let scenario = &fixtures["workspace_terminal_focus_and_board_return"];
+    let seed = &scenario["seed"];
+    let expected = &scenario["expected"];
+    let mut w = Workbench::new();
+    let mut ws = workspace(seed["workspace"].as_str().unwrap());
+    let other = workspace("Other workspace");
+    let other_id = other.id;
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    let name = seed["participant"].as_str().unwrap();
+    ws.panes[0].session_name = Some(seed["session"].as_str().unwrap().into());
+    let queued = Task {
+        id: uuid::Uuid::new_v4(),
+        from: name.into(),
+        to: name.into(),
+        goal: seed["goal"].as_str().unwrap().into(),
+        done_when: "Collect the evidence".into(),
+        artifacts: vec![],
+        claimed: false,
+    };
+    let snapshot = Board {
+        orchestrator: Some(name.into()),
+        participants: vec![Participant {
+            name: name.into(),
+            pane,
+            online: true,
+        }],
+        tasks: vec![queued.clone()],
+        ..Default::default()
+    };
+    w.app.state.set_workspaces(vec![ws, other]);
+    show_board(&mut w, id, snapshot.clone());
+    w.app
+        .activate_agent_board(Action::Filter(Some(name.into())));
+    w.app.activate_agent_board(Action::TaskDetails(queued.id));
+    let terminal = rendered_board(&w)
+        .items
+        .into_iter()
+        .find(|item| item.label == expected["terminalAction"].as_str().unwrap())
+        .unwrap();
+    w.app.activate_agent_board(terminal.action.unwrap());
+    assert_eq!(w.app.state.focused_pane_id(), Some(pane));
+    assert_eq!(
+        agent_board::terminal_context(&w.app.state, pane).as_deref(),
+        expected["terminalContext"].as_str()
+    );
+    assert!(!agent_board::is_visible(&w.app.state));
+    assert!(
+        w.app
+            .state
+            .terminal_tabs(w.app.state.active_workspace().unwrap())
+            .iter()
+            .any(|(id, label)| *id == pane && label == seed["session"].as_str().unwrap())
+    );
+
+    w.app.open_agent_board();
+    assert!(w.app.state.agent_board.details.is_none());
+    w.app.poll_agent_board(Instant::now());
+    let fresh = board_request(&w, id, Request::Board);
+    board_reply(&mut w, id, fresh, Ok(snapshot.clone()));
+    assert_eq!(w.app.state.agent_board.filter.as_deref(), Some(name));
+    assert_eq!(
+        w.app.state.agent_board.details,
+        Some(Details::Task(queued.id))
+    );
+
+    w.app.activate_agent_board(Action::Focus(pane));
+    w.app.open_agent_board();
+    w.app.poll_agent_board(Instant::now());
+    let fresh = board_request(&w, id, Request::Board);
+    board_reply(
+        &mut w,
+        id,
+        fresh,
+        Ok(Board {
+            tasks: vec![],
+            ..snapshot
+        }),
+    );
+    assert!(w.app.state.agent_board.details.is_none());
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::TaskFilter));
+    w.app.state.select_workspace(other_id);
+    assert!(agent_board::terminal_context(&w.app.state, pane).is_none());
+}
+
 fn rendered_board(w: &Workbench) -> daedalus_ui::agent_board::BoardLayout {
     use daedalus_ui::layout::Rect;
     daedalus_ui::agent_board::layout(&w.app.state, Rect::new(0., 0., 440., 780.), 1.)

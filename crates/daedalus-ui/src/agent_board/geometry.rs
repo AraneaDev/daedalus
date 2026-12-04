@@ -970,6 +970,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                 top += 1;
                 let span = if wide { inspector_span } else { w };
                 let detail_rows = details_rows(
+                    state,
                     panel,
                     snapshot,
                     selection,

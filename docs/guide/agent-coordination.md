@@ -32,6 +32,9 @@ workspace from the rail to see its Board, or select **Terminals** to return to i
 On a phone, tap **Workspaces** to expand the rail while the Board is open.
 On desktop, **Ctrl+Tab** and **Ctrl+Shift+Tab** switch workspaces from the Board, and
 **Back to terminals** returns to the selected workspace’s terminal.
+When you choose **Open terminal** from a task, the terminal shows the participant and task
+beside its session name. Open **Agent Board** again to return to the same task and recipient
+filter after refreshing the Board. If the task is gone, the Board returns to the filtered list.
 
 ![Browser Agent Board Inbox showing a participant’s messages on a phone](../screenshots/browser-agent-board-inbox.png)
 

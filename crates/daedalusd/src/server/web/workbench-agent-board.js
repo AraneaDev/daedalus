@@ -59,6 +59,65 @@ const activeTask = (view, id) => view.state?.tasks.find((task) => task.id === id
 const taskById = (view, id) => proposalById(view, id) ?? activeTask(view, id);
 const emptyEventPage = () => ({ cursor: 0, events: [], gap: false });
 
+let terminalBoardVisit = null;
+
+function isCurrentTerminalVisit(visit) {
+  return visit && visit.workspace === workspaceId && visit.generation === workspaceGeneration;
+}
+
+function renderTerminalBoardContext() {
+  const cue = byId("terminal-board-context");
+  const visit = terminalBoardVisit;
+  const text = isCurrentTerminalVisit(visit) && visit.pane === paneId && paneSummary()?.role === "agent"
+    ? visit.context : "";
+  cue.textContent = text;
+  cue.title = text;
+  cue.hidden = !text;
+}
+
+function boardListAnchor() {
+  const port = byId("board-destinations");
+  const top = port.getBoundingClientRect().top;
+  const entry = [...port.querySelectorAll("[data-focus-group]")].find((item) => {
+    const rect = item.getBoundingClientRect();
+    return rect.height > 0 && rect.bottom > top && rect.top < top + port.clientHeight;
+  });
+  return { key: entry?.dataset.focusGroup, offset: entry ? entry.getBoundingClientRect().top - top : 0,
+    scroll: port.scrollTop };
+}
+
+function restoreBoardListAnchor(anchor) {
+  if (!anchor) return;
+  const port = byId("board-destinations");
+  const entry = [...port.querySelectorAll("[data-focus-group]")].find((item) =>
+    item.dataset.focusGroup === anchor.key && item.getClientRects().length);
+  port.scrollTop = entry
+    ? port.scrollTop + entry.getBoundingClientRect().top - port.getBoundingClientRect().top - anchor.offset
+    : anchor.scroll;
+}
+
+function restoreTerminalBoardVisit(view) {
+  const visit = view.terminalReturn;
+  if (!visit || !isCurrentTerminalVisit(visit)) return;
+  view.terminalReturn = null;
+  restoreBoardListAnchor(visit.anchor);
+  const task = view.section === "tasks" && taskById(view, visit.task);
+  if (task && (proposalById(view, task.id) || !view.filter || view.filter === task.to)) {
+    const origin = proposalById(view, task.id) ? visit.attentionOrigin : null;
+    showTaskDetails(view, task.id, origin);
+    view.detailsAnchor = visit.anchor;
+    byId("board-detail").scrollTop = visit.inspectorScroll;
+    return;
+  }
+  if (visit.task && view.section === "tasks") {
+    const filter = byId("board-task-filter");
+    (filter.parentElement.hidden ? boardDestination(view) : filter).focus({ preventScroll: true });
+  }
+}
+
+document.addEventListener("workbench:pane", renderTerminalBoardContext);
+document.addEventListener("workbench:workspace", renderTerminalBoardContext);
+
 function showWorkbenchView(board) {
   byId("terminals-view").hidden = board;
   byId("agent-board").hidden = !board;
@@ -71,6 +130,8 @@ function showWorkbenchView(board) {
 }
 
 document.addEventListener("workbench:workspace-pending", () => {
+  terminalBoardVisit = null;
+  renderTerminalBoardContext();
   if (!boardView) return;
   byId("agent-board").setAttribute("data-switching-workspace", "");
   boardStatus("Switching workspace…");
@@ -87,11 +148,15 @@ function showAgentBoard(focus = true) {
     if (focus) byId("board-heading").focus();
     return;
   }
+  const terminalReturn = isCurrentTerminalVisit(terminalBoardVisit) ? terminalBoardVisit : null;
+  terminalBoardVisit = null;
+  renderTerminalBoardContext();
   const view = boardView = {
+    terminalReturn,
     workspace: workspaceId, generation: workspaceGeneration, state: null,
     inbox: new Map(), inboxSelection: readBrowserPreference("inbox." + workspaceId, ""),
     timeline: emptyEventPage(), timelineResults: new Map(), activityType: "all", activityParticipant: "",
-    filter: "", details: null, resultDetail: null, operation: null,
+    filter: terminalReturn?.filter ?? "", details: null, resultDetail: null, operation: null,
     plans: null, planError: "", planOverview: false, planSelection: planActions.planSelection(workspaceId),
   };
   if (stopSplitDrag()) drawSplitValues(currentSplitValues());
@@ -114,7 +179,7 @@ function showAgentBoard(focus = true) {
   byId("reload-board").removeAttribute("aria-disabled");
   byId("refresh-participants").removeAttribute("aria-disabled");
   participantsStatus("");
-  for (const id of ["board-task-list", "board-registration", "board-agent-list", "board-claim-controls", "inbox-chooser", "inbox-tasks", "inbox-list", "board-timeline-list"]) {
+  for (const id of ["board-task-list", "board-registration", "board-agent-list", "board-claim-controls", "inbox-chooser", "inbox-tasks", "inbox-list", "board-timeline-list", "board-detail-content", "board-result-content"]) {
     const list = byId(id);
     list.replaceChildren();
     delete list.dataset.signature;
@@ -133,7 +198,7 @@ function showAgentBoard(focus = true) {
   updateBoardPanel();
   planActions.renderPlanBoard(view);
   boardStatus("Loading Agent Board…");
-  const saved = readBrowserPreference("board-section." + workspaceId, "tasks");
+  const saved = terminalReturn?.section ?? readBrowserPreference("board-section." + workspaceId, "tasks");
   const section = saved === "agents" ? "participants" : saved === "timeline" ? "activity" : saved;
   selectBoardSection(view, boardTabs.includes(section) ? section : "tasks", false);
   if (focus) byId("board-heading").focus();
@@ -143,11 +208,24 @@ on("open-board", "click", () => showAgentBoard());
 on("back-to-terminals", "click", () => leaveAgentBoard());
 
 function leaveAgentBoard(pane, restoreFocus = true) {
-  if (!boardView) return;
+  const view = boardView;
+  if (!view) return;
+  if (restoreFocus && pane && isCurrentBoard(view) && paneSummary(pane)) {
+    const participant = boardParticipants(view).find((member) => member.pane === pane)?.name;
+    const task = taskById(view, view.details);
+    terminalBoardVisit = {
+      workspace: view.workspace, generation: view.generation, pane, section: view.section,
+      filter: view.filter, task: view.details, attentionOrigin: view.detailsAttentionOrigin,
+      anchor: view.detailsAnchor ?? boardListAnchor(),
+      inspectorScroll: byId("board-detail").scrollTop,
+      context: [participant, task?.to === participant ? task?.goal : ""].filter(Boolean).join(" · "),
+    };
+  }
   boardView = null;
   showWorkbenchView(false);
   if (!restoreFocus) return;
   if (pane && paneSummary(pane)) setPane(pane);
+  renderTerminalBoardContext();
   if (paneId) focusTerminalCapture();
   else (activeWorkspace ? byId("back-to-terminals") : byId("new-workspace")).focus();
 }
@@ -229,6 +307,7 @@ function readBoard(view) {
     if (isCurrentBoard(view)) {
       view.state = state;
       renderBoard(view);
+      restoreTerminalBoardVisit(view);
     }
   }).finally(() => { view.read = null; });
   return view.read;
@@ -817,6 +896,7 @@ function placeBoardRefresh() {
 function showTaskDetails(view, id, attentionOrigin = null) {
   if (!isCurrentBoard(view) || !taskById(view, id)) return;
   closeBoardOperation(view, false);
+  if (!view.details) view.detailsAnchor = boardListAnchor();
   view.details = id;
   view.detailsAttentionOrigin = attentionOrigin;
   renderAttention(view);
@@ -829,6 +909,8 @@ function closeTaskDetails(view, focus = true) {
   if (!view.details) return;
   const id = view.details;
   const origin = view.detailsAttentionOrigin;
+  const anchor = view.detailsAnchor;
+  view.detailsAnchor = null;
   view.details = null;
   view.detailsAttentionOrigin = null;
   byId("board-detail").hidden = true;
@@ -837,6 +919,7 @@ function closeTaskDetails(view, focus = true) {
     renderAttention(view);
     renderTasks(view);
   }
+  if (focus) restoreBoardListAnchor(anchor);
   if (focus && origin) focusAttention(view, origin);
   else if (focus) {
     const card = [...byId("board-task-list").querySelectorAll("[data-focus-group]")].find((item) => item.dataset.focusGroup === id);
@@ -849,10 +932,12 @@ function renderTaskDetails(view) {
   if (view.operation || !view.details) return;
   const task = taskById(view, view.details);
   const proposed = Boolean(proposalById(view, view.details));
-  const online = Boolean(task && member(view, task.to)?.online);
+  const recipient = task && member(view, task.to);
+  const online = Boolean(recipient?.online);
+  const terminal = online && paneSummary(recipient.pane)?.role === "agent" ? recipient.pane : null;
   const canCancel = Boolean(orchestrator(view)?.online);
   const body = byId("board-detail-content");
-  stableList(body, JSON.stringify([view.details, task, proposed, online, canCancel]), () => {
+  stableList(body, JSON.stringify([view.details, task, proposed, online, canCancel, terminal]), () => {
     if (!task) return [element("p", "This task is no longer active.")];
     const title = element("h2", task.goal);
     title.id = "board-task-heading";
@@ -886,6 +971,10 @@ function renderTaskDetails(view) {
         controls.append(button("Cancel and redispatch", () => openCancelTask(view, task, true), "agent.cancel", "forward"));
       }
     }
+    if (terminal) controls.append(button("Open terminal", () => {
+      const current = member(view, taskById(view, task.id)?.to);
+      if (current?.online && current.pane === terminal && isCurrentBoard(view)) leaveAgentBoard(terminal);
+    }, "terminal.snapshot", "launch"));
     const state = element("p", proposed ? "Needs approval" : task.claimed ? "In progress" : "Queued");
     state.className = "sr-only";
     return [title, state, boardBrief(task, false, true),

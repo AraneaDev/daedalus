@@ -421,15 +421,15 @@ a11y = Accessibility()
 tree = until("accessible showcase window", a11y.window)
 if actions == ["focus"]:
     def focus():
-        for node in a11y.find_all(tree, label):
+        for node in a11y.find_all(tree, label, description=description):
             if a11y.center(node, button=True):
                 return "boolean true" in a11y.call(node, "org.a11y.atspi.Component.GrabFocus")
         return False
 
     until(f"focus {label}", focus)
-    until(f"keyboard focus on {label}", lambda: any(a11y.focused(node) for node in a11y.find_all(tree, label)))
+    until(f"keyboard focus on {label}", lambda: any(a11y.focused(node) for node in a11y.find_all(tree, label, description=description)))
 elif actions == ["focused"]:
-    until(f"keyboard focus on {label}", lambda: any(a11y.focused(node) for node in a11y.find_all(tree, label)))
+    until(f"keyboard focus on {label}", lambda: any(a11y.focused(node) for node in a11y.find_all(tree, label, description=description)))
 elif actions == ["disabled"]:
     def disabled(node):
         reply = a11y.call(node, "org.a11y.atspi.Accessible.GetState")
@@ -572,10 +572,15 @@ xdotool key Escape
 xdotool windowsize --sync "$window" 1560 820
 settings_control "Participants" activate
 settings_control "Tasks · 0"
+settings_control "reviewer · Participant · Online · 1 in progress · 1 awaiting approval"
 capture agent-board-participants 1560x820+0+0
 xdotool windowsize --sync "$window" 480 900
 capture agent-board-participants-compact 480x900+0+0
-settings_control "Leave participant" focus
+settings_control "Open inbox" activate "reviewer"
+settings_control "Inbox recipient"
+settings_control "Inbox for reviewer"
+settings_control "Participants" activate
+settings_control "Leave participant" focus "lead"
 "$bin/daedalus-ctl" agent dispatch lead lead "Check the release notes" \
     --done-when "Notes reviewed" --workspace "$workspace"
 settings_control "Remove participant lead"
@@ -658,6 +663,10 @@ capture agent-board-plans-feedback 1440x900+0+0
 xdotool key Escape
 settings_control "Tasks" activate
 settings_control "Check service restart handling" activate
+settings_control "Open terminal" activate
+settings_control "Task details" hidden
+xdotool key ctrl+shift+g
+settings_control "Goal · Check service restart handling"
 settings_control "Cancel task" activate
 # Settle the background Board read before freezing the cancellation reply.
 settings_control "Refresh board" activate

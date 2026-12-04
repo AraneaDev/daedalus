@@ -215,7 +215,12 @@ function showTerminalSurface() {
   features.board.leaveAgentBoard(null, false);
 }
 
-function chooseWorkspace(id) {
+function chooseWorkspace(id, { fromRail = false } = {}) {
+  const collapseRail = fromRail && compactWorkspace.matches &&
+    storageGet(localStorage, "daedalus.browser.show-workspaces") !== "true";
+  const focusTerminalOnSwitch = collapseRail && workspaceRail.contains(document.activeElement) &&
+    byId("agent-board").hidden;
+  if (collapseRail) setWorkspaceRail(false);
   if (workspaceId !== id) {
     workspaceGeneration++;
     workspaceId = id;
@@ -228,7 +233,15 @@ function chooseWorkspace(id) {
     byId("workspace-services").hidden = true;
     features.coordination.syncWorkspaceRecap(null);
   }
-  return refreshWorkspace();
+  const selectedGeneration = workspaceGeneration;
+  return refreshWorkspace().then((result) => {
+    if (focusTerminalOnSwitch && workspaceId === id && workspaceGeneration === selectedGeneration &&
+        paneId && document.activeElement === railToggle && byId("agent-board").hidden &&
+        !dialogs.some((dialog) => dialog.open)) {
+      focusTerminalCapture();
+    }
+    return result;
+  });
 }
 
 function markCurrent(parent, active) {
@@ -435,7 +448,7 @@ function renderWorkspaceRow(model) {
   const row = element("div");
   row.className = "workspace-row";
   row.dataset.workspaceRow = id;
-  const open = button("", () => chooseWorkspace(id));
+  const open = button("", () => chooseWorkspace(id, { fromRail: true }));
   open.className = "workspace-row-open";
   open.dataset.id = id;
   open.dataset.testid = "workspace-" + id;

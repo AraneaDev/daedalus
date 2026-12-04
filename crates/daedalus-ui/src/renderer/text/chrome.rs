@@ -695,7 +695,11 @@ impl TextRenderer {
         if let Some(rect) = layout.compact_recap
             && let Some(ws) = state.active_workspace()
         {
-            let rows = state.recap_rows(ws);
+            let mut rows = state.recap_rows(ws);
+            if rows.iter().any(|entry| entry.pane.is_some()) {
+                rows.retain(|entry| entry.pane.is_some());
+                rows.truncate(2);
+            }
             let mut lines = vec![recap_heading(&rows).to_owned()];
             lines.extend(rows.iter().map(|row| row.label.clone()));
             if let Some(summary) =
