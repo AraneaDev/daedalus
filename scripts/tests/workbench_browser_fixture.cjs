@@ -15662,6 +15662,7 @@ test("Agent Board Activity retains a blocked result after the original brief exp
 
 test("opening for later preserves host environment and the default terminals can start afterward", async (t) => {
   const { page, calls } = await start(t, null);
+  await page.setViewportSize({ width: 320, height: 720 });
   await page.getByRole("button", { name: "New workspace" }).click();
   const create = page.getByRole("dialog", { name: "New workspace" });
   await create.getByLabel("Name (optional)", { exact: true }).fill("Deferred setup");
@@ -15670,8 +15671,9 @@ test("opening for later preserves host environment and the default terminals can
   await create.getByLabel("Environment on daemon host", { exact: false }).fill("MODE=review\nLABEL=one two");
   await create.getByRole("button", { name: "Open and set up later" }).click();
   await page.getByRole("heading", { name: "Deferred setup" }).waitFor();
-  await page.getByRole("button", { name: "Workspace actions" }).click();
-  await page.getByRole("button", { name: "Start default terminals" }).click();
+  await page.getByRole("button", { name: "Launch and workspace actions", exact: true }).click();
+  const actions = page.getByRole("dialog", { name: "Workspace actions", exact: true });
+  await actions.getByRole("button", { name: "Start default terminals", exact: true }).click();
   await page.getByText("Default terminals ready.").waitFor();
   await page.getByRole("button", { name: "Agent", exact: true }).waitFor();
   assert.deepEqual(calls.find(({ request }) => request.action === "workspace.create").request, {
@@ -16205,15 +16207,18 @@ test("the close command dismisses the selected image without offering to stop it
   await link.press("Enter");
   const preview = page.getByRole("region", { name: "Image preview", exact: true });
   await preview.waitFor();
-  const closeFromPalette = async () => {
+  const closeFromPalette = async (label) => {
     await page.getByRole("button", { name: "Search commands", exact: true }).press("Enter");
     const palette = page.getByRole("dialog", { name: "Command palette" });
     const query = palette.getByRole("searchbox", { name: "Search commands" });
     await query.fill("Close terminal");
-    await palette.getByRole("button", { name: "Close terminal", exact: true }).press("Enter");
+    if (label === "Close image preview") {
+      assert.equal(await palette.getByRole("button", { name: "Close terminal", exact: true }).count(), 0);
+    }
+    await palette.getByRole("button", { name: label, exact: true }).press("Enter");
   };
   const confirmation = page.getByRole("dialog", { name: "Close terminal?" });
-  await closeFromPalette();
+  await closeFromPalette("Close image preview");
   assert(!await confirmation.isVisible());
   await preview.waitFor({ state: "hidden" });
   assert(await link.evaluate((node) => node === document.activeElement));
@@ -16224,7 +16229,7 @@ test("the close command dismisses the selected image without offering to stop it
   await preview.waitFor({ state: "hidden" });
   assert(!await confirmation.isVisible());
   assert(await link.evaluate((node) => node === document.activeElement));
-  await closeFromPalette();
+  await closeFromPalette("Close terminal");
   await confirmation.waitFor();
   assert(!calls.some(({ request }) => request.action === "terminal.close"));
   await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
