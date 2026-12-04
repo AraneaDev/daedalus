@@ -17,7 +17,7 @@ mod settings;
 mod terminals;
 mod workspace_controls;
 mod worktree;
-pub(super) use settings::settings_action;
+pub(super) use settings::{settings_action, settings_scroll_action};
 pub(super) use terminals::TerminalControls;
 
 use accesskit::{
@@ -214,9 +214,10 @@ fn overlay(state: &AppState) -> Option<(NodeId, Node)> {
         let mut dialog = named(Role::Dialog, prompt.title());
         dialog.set_modal();
         dialog.set_description(format!(
-            "{}. {} Control+Enter to approve. Escape to decline.",
+            "{}. {} Control+Enter: {}. Escape to decline.",
             prompt.requester_label(),
-            prompt.target()
+            prompt.target(),
+            prompt.approval_label()
         ));
         return Some((LOCAL_ACTION, dialog));
     }
@@ -227,7 +228,12 @@ fn overlay(state: &AppState) -> Option<(NodeId, Node)> {
             FAILURE_RECIPIENTS,
             choices.title(),
             format!(
-                "Selected {}, {} of {}. Use Up and Down to choose a recipient, Enter to confirm, or Escape to cancel.",
+                "{} Selected {}, {} of {}. Use Up and Down to choose a recipient, Enter to confirm, or Escape to cancel.",
+                if choices.report_revision.is_none() {
+                    daedalus_ui::state::FAILURE_FORWARD_SCOPE
+                } else {
+                    ""
+                },
                 state.failure_recipient_label(choices.agents[choices.selected]),
                 choices.selected + 1,
                 choices.agents.len()
@@ -363,7 +369,12 @@ fn overlay(state: &AppState) -> Option<(NodeId, Node)> {
             detail.push_str(&format!(" {result}."));
         }
         let case = if search.case_sensitive { "on" } else { "off" };
-        detail.push_str(&format!(" Match case {case}. F4 toggles match case. Enter for next match. Shift+Enter for previous match. Escape to close."));
+        let enter_hint = if search.error.is_some() {
+            "Enter to retry search."
+        } else {
+            "Enter for next match."
+        };
+        detail.push_str(&format!(" Match case {case}. F4 toggles match case. {enter_hint} Shift+Enter for previous match. Escape to close."));
         let mut node = named(Role::Search, "Search pane");
         node.set_description(detail);
         return Some((SEARCH, node));
@@ -624,6 +635,8 @@ pub(super) fn agent_board_action(
 ) -> Option<daedalus_ui::agent_board::Action> {
     agent_board::action(state, layout, request)
 }
+
+pub(super) use agent_board::scroll_request as agent_board_scroll_request;
 
 #[cfg(test)]
 mod tests {
@@ -1242,9 +1255,9 @@ mod tests {
             .find(|entry| entry.0 == SEARCH)
             .unwrap()
             .1;
-        let [query, submit, prev, next, case] = group.children() else {
+        let [query, submit, prev, next, case, close] = group.children() else {
             panic!(
-                "expected a query, search button, two navigation buttons and a match-case toggle"
+                "expected a query, search button, two navigation buttons, match-case toggle and close"
             );
         };
         assert_eq!(first.focus, *query);
@@ -1261,6 +1274,14 @@ mod tests {
         assert_eq!(submit_node.bounds(), Some(bounds(submit_rect)));
         assert!(submit_node.is_disabled());
         assert_eq!(super::action(&state, &click(*submit), &controls), None);
+        let close_node = &first.nodes.iter().find(|(id, _)| id == close).unwrap().1;
+        assert_eq!(close_node.label(), Some("Close Find"));
+        assert_eq!(close_node.keyboard_shortcut(), Some("Escape"));
+        assert!(close_node.supports_action(Action::Focus));
+        assert_eq!(
+            super::action(&state, &click(*close), &controls),
+            Some(UiAction::SearchCancel)
+        );
         assert_eq!(query_node.role(), Role::TextInput);
         assert!(query_node.supports_action(Action::SetValue));
         let set_query = ActionRequest {
@@ -1314,6 +1335,33 @@ mod tests {
         assert_eq!(
             super::action(&state, &click(*prev), &controls),
             Some(UiAction::SearchPrev)
+        );
+        assert_eq!(
+            super::action(&state, &click(*next), &controls),
+            Some(UiAction::SearchNext)
+        );
+
+        state.search.as_mut().unwrap().error = Some("Search timed out".into());
+        let failed = render(&state, &mut controls);
+        let retry = &failed
+            .nodes
+            .iter()
+            .find(|entry| entry.0 == *next)
+            .unwrap()
+            .1;
+        assert_eq!(retry.label(), Some("Retry search"));
+        assert!(retry.supports_action(Action::Click));
+        let search_group = &failed
+            .nodes
+            .iter()
+            .find(|entry| entry.0 == SEARCH)
+            .unwrap()
+            .1;
+        assert!(
+            search_group
+                .description()
+                .unwrap()
+                .contains("Enter to retry search.")
         );
         assert_eq!(
             super::action(&state, &click(*next), &controls),
@@ -1790,6 +1838,54 @@ mod tests {
     }
 
     #[test]
+    fn agent_board_workspace_picker_names_the_visible_workspace() {
+        use daedalus_ui::{agent_board, layout::LayoutInput};
+
+        let mut state = agent_workspace();
+        let current = state.active_workspace().unwrap().clone();
+        let mut other = current.clone();
+        other.id = daedalus_proto::WorkspaceId::new();
+        other.name = "Release workspace".into();
+        other.root_dir = "/release".into();
+        other.panes.clear();
+        state.workspaces.push(other);
+        state.active_workspace_id = Some(current.id);
+        state.agent_board.workspace = Some(current.id);
+        state.agent_board.visible = Some(true);
+        let mut layout = daedalus_ui::layout::compute_layout(&LayoutInput {
+            window_w: 1200.,
+            window_h: 800.,
+            scale_factor: 1.,
+            cell_w: 8.,
+            cell_h: 16.,
+            sidebar_override: None,
+            has_top_banner: false,
+            zoomed: true,
+            focused_role: state.focused_role,
+            runner_has_failure: false,
+        });
+        layout.agent_board = Some(agent_board::layout(
+            &state,
+            Rect::new(0., 0., 1200., 800.),
+            1.,
+        ));
+        let tree = workbench_tree_with_layout(
+            &state,
+            1200.,
+            800.,
+            1.,
+            &mut TerminalControls::default(),
+            None,
+            Some(&layout),
+        );
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.role() == Role::Button
+                && node.label() == Some("Project · Switch workspace")
+                && node.supports_action(Action::Expand)
+        }));
+    }
+
+    #[test]
     fn run_tests_button_targets_only_its_current_connected_workspace() {
         let mut state = AppState::new();
         state.connection = ConnectionState::Connected;
@@ -2003,7 +2099,21 @@ mod tests {
         let mut controls = TerminalControls::default();
         let update = workbench_tree(&state, 400., 300., 1.25, &mut controls);
         let dialog = &update.nodes.iter().find(|(id, _)| *id == CLOSE).unwrap().1;
-        assert_eq!(dialog.children().len(), 5);
+        assert!(update.nodes.iter().any(|(id, node)| {
+            dialog.children().contains(id)
+                && node.label() == Some("Stop Compose · Removal needs confirmation")
+                && node.live() == Some(Live::Polite)
+        }));
+        assert_eq!(
+            update
+                .nodes
+                .iter()
+                .filter(|(id, node)| {
+                    dialog.children().contains(id) && node.supports_action(Action::Click)
+                })
+                .count(),
+            5
+        );
         let mut requests = Vec::new();
         for (label, expected, toggled) in [
             (

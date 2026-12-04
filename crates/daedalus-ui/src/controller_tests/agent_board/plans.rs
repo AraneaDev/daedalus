@@ -109,7 +109,56 @@ fn refresh_in_plans_reports_a_failed_plan_read_after_the_board_reply() {
 }
 
 #[test]
-fn send_back_requires_a_note_and_refresh_retires_a_superseded_draft() {
+fn board_revision_review_keeps_decisions_visible_below_task_details() {
+    use daedalus_ui::{agent_board::layout, layout::Rect};
+    let mut w = Workbench::new();
+    let mut plan = managed_plan(
+        PlanStatus::AwaitingApproval,
+        TaskStatus::WaitingOnPrerequisites,
+    );
+    let mut dependent = plan.tasks[0].clone();
+    dependent.spec.id = "review".into();
+    dependent.spec.goal = "Review the patch".into();
+    dependent.spec.assignee = "reviewer".into();
+    dependent.spec.access = TaskAccess::Read;
+    dependent.spec.dependencies = vec!["patch".into()];
+    plan.tasks.push(dependent);
+    let ws = workspace("Revision review");
+    let pane = ws.panes[0].id;
+    let board = agent_plan::Board {
+        active: Some(plan.clone()),
+        participants: vec![
+            participant("builder", pane, false),
+            participant("reviewer", pane, true),
+        ],
+        ..Default::default()
+    };
+    start_managed_board(&mut w, ws, board);
+    open(&mut w, PlanView::Plan(plan.id));
+    assert!(shown(&w, "Revision review"));
+    assert!(shown(&w, "Write · builder · Offline"));
+    assert!(shown(&w, "Depends on Write the patch"));
+    open(&mut w, PlanView::Task(plan.id, "patch".into()));
+    w.app.state.agent_board.list_offset = 1000.;
+    let view = layout(&w.app.state, Rect::new(0., 0., 390., 360.), 1.);
+    let footer = view.editor_footer.expect("visible revision actions");
+    for title in ["Approve revision 2", "Send back"] {
+        let control = view
+            .items
+            .iter()
+            .find(|item| item.label == title)
+            .expect(title);
+        assert!(control.rect.y >= footer.y && control.rect.bottom() <= 360.);
+    }
+    assert!(
+        view.items
+            .iter()
+            .all(|item| item.label != "New goal" && item.label != "Propose task")
+    );
+}
+
+#[test]
+fn send_back_requires_a_note_and_refresh_preserves_it_for_a_new_review() {
     let mut w = Workbench::new();
     let mut plan = managed_plan(
         PlanStatus::AwaitingApproval,
@@ -140,6 +189,7 @@ fn send_back_requires_a_note_and_refresh_retires_a_superseded_draft() {
     click(&mut w, Action::Submit);
     assert!(w.idle());
     assert!(shown(&w, "Enter revision note"));
+    w.app.commit_text("Preserve my feedback".into());
 
     let read = refresh(&mut w, id);
     plan.revision = 3;
@@ -158,7 +208,9 @@ fn send_back_requires_a_note_and_refresh_retires_a_superseded_draft() {
             revision: 3,
         }),
     );
-    w.app.commit_text("Add a test for retries".into());
+    let editor = w.app.state.agent_board.editor.as_mut().unwrap();
+    assert_eq!(editor.value(Field::Note), "Preserve my feedback");
+    editor.set_value(Field::Note, "Add a test for retries".into());
     click(&mut w, Action::Submit);
     assert!(shown(&w, "Saving plan changes"));
     let write = plan_write(
@@ -273,7 +325,7 @@ fn cancellation_preserves_history_and_stopped_writer_requires_explicit_confirmat
     snapshot(&mut w, id, write, board);
     assert!(w.app.state.agent_board.editor.is_none());
     assert!(!shown(&w, "Write task recovery"));
-    assert!(shown(&w, "Register an open Agent terminal"));
+    assert!(shown(&w, "Open an Agent"));
 }
 
 #[test]
@@ -440,7 +492,7 @@ fn reconnect_discards_retired_reads_and_preserves_new_goal_choices() {
             ..Board::default()
         }),
     );
-    assert!(shown(&w, "Workspace plans"));
+    assert!(shown(&w, "Goals"));
     open(&mut w, PlanView::Overview);
     assert!(shown(&w, "No goals yet."));
     assert!(rendered_board(&w).items.iter().any(|item| {
@@ -569,7 +621,7 @@ fn narrow_plan_pages_keep_task_labels_and_navigation_visible() {
     assert!(seen.iter().any(|label| label == "Approve revision 2"));
     assert!(
         seen.iter()
-            .any(|label| label == "Write · builder · Write the patch")
+            .any(|label| label == "Task details · Write the patch")
     );
     open(&mut w, PlanView::Overview);
     open(&mut w, PlanView::Plan(plan_id));
@@ -679,6 +731,106 @@ fn attention_action(w: &Workbench, label: &str) -> Action {
         "expected one attention control for {label}"
     );
     actions.into_iter().next().unwrap()
+}
+
+#[test]
+fn board_decision_queue_keeps_approvals_above_the_standalone_recipient_filter() {
+    let scenarios: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../scripts/tests/fixtures/workbench-ux-scenarios.json"
+    ))
+    .unwrap();
+    let scenario = &scenarios["board_decision_queue"];
+    let seed = &scenario["seed"];
+    let expected = &scenario["expected"];
+    let mut w = Workbench::new();
+    let ws = workspace("Decision queue");
+    let lead = participant(
+        seed["participants"][0].as_str().unwrap(),
+        ws.panes[0].id,
+        true,
+    );
+    let worker = participant(
+        seed["participants"][1].as_str().unwrap(),
+        ws.panes[1].id,
+        true,
+    );
+    let reviewer = participant(
+        seed["participants"][2].as_str().unwrap(),
+        PaneId::new(),
+        true,
+    );
+    let mut plan = managed_plan(
+        PlanStatus::AwaitingApproval,
+        TaskStatus::WaitingOnPrerequisites,
+    );
+    plan.goal = seed["goal"].as_str().unwrap().into();
+    let next = format!("Next · Operator reviews revision {}", plan.revision);
+    start_managed_board(
+        &mut w,
+        ws,
+        agent_plan::Board {
+            active: Some(plan),
+            participants: vec![lead.clone(), worker.clone(), reviewer.clone()],
+            ..Default::default()
+        },
+    );
+    let proposal = Task {
+        id: uuid::Uuid::new_v4(),
+        from: lead.name.clone(),
+        to: worker.name.clone(),
+        goal: seed["proposal"].as_str().unwrap().into(),
+        done_when: "Check for missing steps".into(),
+        artifacts: vec![],
+        claimed: false,
+    };
+    let queued = Task {
+        id: uuid::Uuid::new_v4(),
+        to: reviewer.name.clone(),
+        goal: seed["queued"].as_str().unwrap().into(),
+        ..proposal.clone()
+    };
+    let panel = &mut w.app.state.agent_board;
+    panel.supported = true;
+    panel.snapshot = Some(Board {
+        orchestrator: Some(lead.name.clone()),
+        participants: vec![lead, worker, reviewer],
+        proposals: vec![proposal.clone()],
+        tasks: vec![queued.clone()],
+        ..Default::default()
+    });
+
+    assert_eq!(
+        rendered_board(&w)
+            .items
+            .iter()
+            .filter(|item| item.label == proposal.goal)
+            .count(),
+        1,
+        "each proposal should appear only in the workspace decision queue"
+    );
+    let filter = seed["recipientFilter"].as_str().unwrap();
+    w.app
+        .activate_agent_board(Action::Filter(Some(filter.into())));
+    assert!(shown(
+        &w,
+        &format!(
+            "{} · {filter}",
+            expected["recipientLabel"].as_str().unwrap()
+        )
+    ));
+    for section in ["decisionSection", "standaloneSection", "goalsEntry"] {
+        assert!(shown(&w, expected[section].as_str().unwrap()), "{section}");
+    }
+    assert!(shown(&w, &next));
+    assert!(shown(&w, &queued.goal));
+    attention_action(&w, "Review revision");
+    let review = attention_action(&w, "Review task");
+    click(&mut w, Action::FocusApprovals);
+    assert_eq!(w.app.state.agent_board.focused, Some(review.clone()));
+    click(&mut w, review.clone());
+    assert!(shown(&w, &proposal.done_when));
+    click(&mut w, Action::CloseDetails);
+    assert_eq!(w.app.state.agent_board.focused, Some(review));
 }
 
 #[test]
@@ -1666,6 +1818,7 @@ fn wide_new_goal_keeps_tasks_beside_an_independently_scrollable_draft() {
     assert!(!list.actions.contains(&goal));
     assert!(list.viewport.right() < draft.viewport.x);
     assert!(list.max_offset > 0. && draft.max_offset > 0.);
+    let original_draft_offset = draft.offset;
     let footer = board.editor_footer.expect("fixed goal footer");
     assert!(board.items.iter().any(|item| {
         item.action == Some(Action::Submit) && footer.contains(item.rect.x, item.rect.y)
@@ -1679,7 +1832,7 @@ fn wide_new_goal_keeps_tasks_beside_an_independently_scrollable_draft() {
     let board = layout(&w.app.state, wide, 1.);
     let draft = board.inspector_scroll.as_ref().unwrap();
     assert_eq!(board.list_scroll.as_ref().unwrap().offset, list.max_offset);
-    assert_eq!(draft.offset, 0.);
+    assert_eq!(draft.offset, original_draft_offset);
     assert_eq!(w.app.state.agent_board.focused, Some(goal.clone()));
     w.app.scroll_agent_board(
         crate::agent_coordination::BoardScrollRegion::Inspector,

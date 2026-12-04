@@ -17,6 +17,7 @@ fn id(review: &SetupReview, c: Control) -> NodeId {
         Control::Cancel => 12,
         Control::Check => 13,
         Control::Open => 14,
+        Control::Details => 15,
     };
     let generation = if matches!(c, Control::Tool | Control::Install | Control::Guide) {
         review.tool_revision() & 0xfffff
@@ -35,6 +36,11 @@ pub(super) fn fields(
 ) -> NodeId {
     dialog.set_bounds(bounds(modal));
     let layout = review.layout(modal, dpi);
+    let context_id = NodeId(id(review, Control::Open).0 + 41);
+    let mut context = named(Role::Label, review.context_label());
+    context.set_bounds(bounds(layout.context));
+    dialog.push_child(context_id);
+    nodes.push((context_id, context));
     for &(c, rect) in &layout.controls {
         let node_id = id(review, c);
         let mut node = match c {
@@ -60,11 +66,15 @@ pub(super) fn fields(
                 } else {
                     Toggled::False
                 });
+                n.set_description(review.status(i));
                 n.add_action(Action::Click);
                 n
             }
             _ => {
                 let mut n = named(Role::Button, review.label(c));
+                if c == Control::Details {
+                    n.set_expanded(review.details_expanded);
+                }
                 n.add_action(Action::Click);
                 n
             }
@@ -158,6 +168,38 @@ mod tests {
             },
         );
         let modal = daedalus_ui::setup_review::modal_rect(320., 280., 1.);
+        let disclosure = id(&state.setup_review, Control::Details);
+        let mut closed_dialog = named(Role::Dialog, "Review setup");
+        let mut nodes = Vec::new();
+        fields(
+            &state.setup_review,
+            &mut closed_dialog,
+            &mut nodes,
+            modal,
+            1.,
+        );
+        assert!(
+            nodes
+                .iter()
+                .any(|(id, node)| *id == disclosure && node.is_expanded() == Some(false))
+        );
+        assert!(nodes.iter().any(|(_, node)| {
+            node.label()
+                .is_some_and(|label| label.contains("Daemon host daemon"))
+        }));
+        assert_eq!(
+            setup_action(
+                &mut state,
+                &ActionRequest {
+                    target_tree: TreeId::ROOT,
+                    target_node: disclosure,
+                    action: Action::Click,
+                    data: None,
+                },
+                Some((modal, 1.))
+            ),
+            Some(SetupAction::None)
+        );
         let runner = id(&state.setup_review, Control::Command(2));
         let tree = |state: &AppState| {
             let mut dialog = named(Role::Dialog, "Review setup");
@@ -195,7 +237,7 @@ mod tests {
                 Some(SetupAction::None),
             );
             let (focus, runner_node, open_node) = tree(&state);
-            assert_eq!(open_node.label(), Some("Open workspace"));
+            assert_eq!(open_node.label(), Some("Open and start 1 terminal"));
             assert_eq!(open_node.bounds(), open.bounds());
             assert!(runner_node.bounds().is_some());
             assert_eq!(
@@ -223,6 +265,8 @@ mod tests {
                 dependency_install: None,
             },
         );
+        state.setup_review.activate(Control::Details);
+        state.setup_review.set_focus(Control::Open);
         let mut dialog = named(Role::Dialog, "Review setup");
         let mut nodes = Vec::new();
         let focus = fields(

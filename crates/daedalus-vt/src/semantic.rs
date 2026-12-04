@@ -207,6 +207,7 @@ impl CommandTracker {
                             captured_at_ms,
                             git_branch: None,
                             git_diff_stat: None,
+                            runner_assignment: None,
                         });
                         true
                     } else {

@@ -34,7 +34,7 @@ the focused shell or terminal program needs that key.
 | `Ctrl+.` (Windows) | Send an interrupt to the focused terminal. |
 | `Shift+Arrow` | Send a modified arrow key to the focused terminal. |
 | `Shift` + drag | Select terminal text while the terminal program tracks mouse input. |
-| `Ctrl+Shift+F` | Search the focused pane. Enter advances, Shift+Enter goes back, and Esc closes search. The search bar also has previous and next controls and a match-case toggle (F4). |
+| `Ctrl+Shift+F` | Find text in the focused pane. With the query focused, Enter advances and Shift+Enter goes back. Use Tab to reach the Find controls, F4 to toggle match case, and Esc to close Find. |
 | `Shift+PageUp` / `PageDown` / `End` | Scrollback navigation |
 
 Click **Workspaces** to show or hide the sidebar. In narrow windows, the panes stack
@@ -42,3 +42,6 @@ vertically. Scroll over a long sidebar list or use its page arrows.
 
 Choose **Show image preview** from the workbench command palette to switch to a preview
 that is already open.
+
+While editing a Find query, use Ctrl+C to copy and Ctrl+X to cut the selected text.
+Use Cmd+C and Cmd+X on macOS.

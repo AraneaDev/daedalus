@@ -217,6 +217,29 @@ fn push_reading_viewport(
 }
 
 impl SettingsLayout {
+    fn page_rows(&self) -> usize {
+        self.end_row
+            .saturating_sub(self.first_row)
+            .saturating_sub(1)
+            .max(1)
+    }
+
+    pub fn scroll_fraction_after_pages(&self, pages: isize) -> f32 {
+        let max = self.max_first_row;
+        if max == 0 {
+            return 0.;
+        }
+        let page = self.page_rows() as isize;
+        let row = self
+            .first_row
+            .saturating_add_signed(page.saturating_mul(pages))
+            .min(max);
+        self.scroll_offsets.as_ref().map_or_else(
+            || row as f32 / max as f32,
+            |offsets| offsets[row] / offsets[max],
+        )
+    }
+
     pub fn scrollbar_hit(&self, x: f32, y: f32) -> bool {
         self.scrollbar.is_some_and(|(track, _)| {
             let width = 9. * self.unit;
@@ -262,14 +285,10 @@ impl SettingsDialog {
             if form.advanced { 610. } else { 418. }
         } else if self.is_standalone_output() {
             let rows = self.detail_line_count();
-            let (summary, minimum) = if self.is_runner_output() {
-                (0., 220.)
-            } else {
-                (28., 154.)
-            };
+            let minimum = if self.is_runner_output() { 220. } else { 154. };
             (OUTPUT_HEADER
                 + 20.
-                + summary
+                + 28.
                 + rows as f32 * OUTPUT_ROW
                 + self.output_footer_height(width, dpi))
             .clamp(minimum, MAX_HEIGHT)
@@ -293,7 +312,15 @@ impl SettingsDialog {
             HEADER
         };
         let header_height = crate::layout::modal_header_height(modal, header, dpi);
-        let rows = self.rows();
+        let mut rows = self.rows();
+        if self.is_workspace_page() && !navigation::SettingsNavigation::uses_rail(modal.width / dpi)
+        {
+            let mut workspace_actions = vec![Control::StatusPage];
+            if rows[0].contains(&Control::SharingPage) {
+                workspace_actions.push(Control::SharingPage);
+            }
+            rows.insert(rows.len() - 1, workspace_actions);
+        }
         let (navigation, content) = rows.split_first().expect("settings navigation");
         let navigation = navigation::SettingsNavigation::new(modal.width / dpi, navigation);
         let body_inset = if widget_editor {
@@ -442,6 +469,17 @@ impl SettingsDialog {
             guidance_height * unit,
         );
         let content_top = guidance.bottom() + body_gap * unit;
+        let side_preview_width = if widget_elements && width / unit >= 650. {
+            226. * unit
+        } else {
+            0.
+        };
+        let side_preview_x = content_left + width - side_preview_width;
+        let width = if side_preview_width > 0. {
+            width - side_preview_width - 12. * unit
+        } else {
+            width
+        };
         let preview = show_appearance_preview.then(|| {
             Rect::new(
                 content_left,
@@ -538,6 +576,21 @@ impl SettingsDialog {
                     .collect::<Vec<_>>()
             });
         let content = stacked_rows.as_deref().unwrap_or(content);
+        let show_side_preview = side_preview_width > 0.;
+        let hide_preview_toggle = show_side_preview
+            && self
+                .custom
+                .draft
+                .as_ref()
+                .is_some_and(|draft| !draft.preview_only);
+        let wide_elements = hide_preview_toggle.then(|| {
+            content
+                .iter()
+                .filter(|row| row.as_slice() != [Control::CustomToggleElementPreview])
+                .cloned()
+                .collect::<Vec<_>>()
+        });
+        let content = wide_elements.as_deref().unwrap_or(content);
         let inline_output = self.inline_widget_output().is_some();
         // A row that fits exactly can be a few ulps taller after scaling the viewport.
         let available = (footer_top - top) / unit + 0.001;
@@ -817,7 +870,33 @@ impl SettingsDialog {
         let mut pane_widget_groups: Vec<PaneWidgetGroupLayout> = Vec::new();
         let mut widget_appearance_groups = Vec::new();
         let mut element_cards: Vec<(usize, Rect)> = Vec::new();
+        let side_preview = show_side_preview;
         let mut preview_visible = false;
+        if side_preview {
+            controls.push((
+                Control::CustomPreviewHeading,
+                Rect::new(side_preview_x, top, side_preview_width, 29. * unit),
+            ));
+            if let Some((name, definition, result)) = self.custom.tested_widget_sample() {
+                live_widget_preview =
+                    WidgetFooterPreview::build(name, definition, result, side_preview_width, unit);
+                if let Some(preview) = &mut live_widget_preview {
+                    preview.place(side_preview_x, top + 36. * unit);
+                    controls.push((Control::CustomDetail(0), preview.bounds));
+                    preview_visible = true;
+                }
+            } else {
+                controls.push((
+                    Control::CustomPreviewFreshness,
+                    Rect::new(
+                        side_preview_x,
+                        top + 36. * unit,
+                        side_preview_width,
+                        29. * unit,
+                    ),
+                ));
+            }
+        }
         let mut field_captions = Vec::new();
         let mut report_readings = Vec::new();
         let mut output_readings = Vec::new();
@@ -940,6 +1019,13 @@ impl SettingsDialog {
                 let height = ((offsets[index + 1] - offsets[index] - argument_gap) * unit)
                     .min(footer_top - y);
                 controls.push((*control, Rect::new(content_left, y, row_width, height)));
+            } else if side_preview
+                && matches!(
+                    row,
+                    [Control::CustomPreviewHeading | Control::CustomDetail(0)]
+                )
+            {
+                continue;
             } else if row == [Control::CustomDetail(0)]
                 && let Some(preview) = &mut live_widget_preview
             {
@@ -1092,14 +1178,19 @@ impl SettingsDialog {
         self.layout(modal, 1.).controls.into_iter()
     }
 
-    fn stacked_runner_footer(width: f32, dpi: f32) -> bool {
-        width <= 536. * dpi
+    fn stacked_runner_footer(&self, width: f32, dpi: f32) -> bool {
+        let minimum = if self.runner_assignment.is_some() {
+            606.
+        } else {
+            536.
+        };
+        width <= minimum * dpi
     }
 
     fn output_footer_height(&self, width: f32, dpi: f32) -> f32 {
         if self.is_runner_output() {
             OUTPUT_FOOTER
-                + if Self::stacked_runner_footer(width, dpi) {
+                + if self.stacked_runner_footer(width, dpi) {
                     crate::layout::FIELD_HEIGHT + 8.
                 } else {
                     0.
@@ -1120,12 +1211,7 @@ impl SettingsDialog {
         let width = modal.width - 2. * inset;
         let x = modal.x + inset;
         let title = Rect::new(x, modal.y, width, header_height);
-        let summary_height = if self.output_runner.is_none() || !self.position_label().is_empty() {
-            28.
-        } else {
-            0.
-        };
-        let section = Rect::new(x, title.bottom() + 10. * unit, width, summary_height * unit);
+        let section = Rect::new(x, title.bottom() + 10. * unit, width, 28. * unit);
         let footer_top = modal.bottom() - footer_height * unit;
         let pitch = OUTPUT_ROW * unit;
         let content_width = width - SCROLL_GUTTER * unit;
@@ -1167,10 +1253,22 @@ impl SettingsDialog {
         let runner = self.is_runner_output();
         if runner {
             let first_action = controls.len();
-            let actions_width = width.min(186. * unit);
+            let (actions, actions_width): (&[Control], f32) = if self.runner_assignment.is_some() {
+                (
+                    &[
+                        Control::Cancel,
+                        Control::RerunOutput,
+                        Control::ForwardOutput,
+                    ],
+                    250.,
+                )
+            } else {
+                (&[Control::Cancel, Control::ForwardOutput], 186.)
+            };
+            let actions_width = width.min(actions_width * unit);
             push_row(
                 &mut controls,
-                &[Control::Cancel, Control::ForwardOutput],
+                actions,
                 x + width - actions_width,
                 modal.bottom() - 46. * unit,
                 actions_width,
@@ -1182,7 +1280,7 @@ impl SettingsDialog {
             let close = controls[first_action].1;
             let gap = 8. * unit;
             let height = crate::layout::FIELD_HEIGHT * unit;
-            let (field_x, field_y, field_width) = if Self::stacked_runner_footer(modal.width, dpi) {
+            let (field_x, field_y, field_width) = if self.stacked_runner_footer(modal.width, dpi) {
                 (x, close.y - gap - height, width)
             } else {
                 let field_width = (270. * unit).min((close.x - x - gap).max(0.));
@@ -1307,7 +1405,7 @@ impl SettingsDialog {
         }
         let modal = self.modal_rect(w, h, dpi);
         let layout = self.layout(modal, dpi);
-        let page = (layout.end_row - layout.first_row).saturating_sub(1).max(1);
+        let page = layout.page_rows();
         let first_row = match key {
             ArrowUp => layout.first_row.saturating_sub(1),
             ArrowDown => layout.first_row + 1,
@@ -1346,6 +1444,7 @@ impl SettingsDialog {
         }
         self.first_row = first_row;
         self.revision = self.revision.wrapping_add(1);
+        self.scroll_revisions = self.scroll_revisions.wrapping_add(1);
         let previous_focus = self.focus;
         self.focus = if self.is_standalone_output() {
             Control::Cancel
@@ -1420,6 +1519,7 @@ impl SettingsDialog {
                 label: "Ready".into(),
                 level: StatusLevel::Ok,
                 details: Vec::new(),
+                observed_keys: Default::default(),
                 element_values: Default::default(),
             },
         })
@@ -1467,8 +1567,6 @@ fn push_row(
     let card_actions = element_actions && row[0].element_card_index().is_some();
     let width = if card_actions {
         width.min(374. * unit)
-    } else if matches!(row, [DiagnosticTheme, StatusPage]) {
-        width.min(400. * unit)
     } else {
         width
     };
@@ -1499,8 +1597,10 @@ fn push_row(
     };
     let weights = |control| match control {
         control if Some(control) == fixed_control => 0.,
+        Launch if matches!(row, [Cancel, Save, Launch]) => 1.4,
         ForwardOutput if row.len() == 4 => 1.6,
         ForwardOutput if row.len() == 2 => 1.3,
+        ForwardOutput if row.contains(&RerunOutput) => 1.8,
         CustomBack if row.len() == 3 => 1.2,
         CustomPreview if row.len() == 3 => 1.07,
         CustomSave if row.len() == 3 => 0.93,

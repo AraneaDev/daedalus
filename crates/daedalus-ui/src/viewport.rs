@@ -641,6 +641,7 @@ mod tests {
                 label: "Ready".into(),
                 level: daedalus_proto::StatusLevel::Ok,
                 details: Vec::new(),
+                observed_keys: Default::default(),
                 element_values: Default::default(),
             },
         });
@@ -726,6 +727,7 @@ mod tests {
                 label: "Needs review".into(),
                 level: StatusLevel::Warn,
                 details: Vec::new(),
+                observed_keys: Default::default(),
                 element_values: Default::default(),
             },
         });
@@ -940,6 +942,7 @@ mod tests {
                     label,
                     level: StatusLevel::Warn,
                     details: Vec::new(),
+                    observed_keys: Default::default(),
                     element_values: Default::default(),
                 },
             }];

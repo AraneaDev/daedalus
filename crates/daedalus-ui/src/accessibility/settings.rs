@@ -1,6 +1,7 @@
 use super::{bounds, editable_field, editable_multiline_field, named};
 use accesskit::{
-    Action, ActionData, ActionRequest, Invalid, Live, Node, NodeId, Role, Toggled, TreeId,
+    Action, ActionData, ActionRequest, Invalid, Live, Node, NodeId, Orientation, Role, Toggled,
+    TreeId,
 };
 use daedalus_ui::layout::Rect;
 use daedalus_ui::settings::{Control, ElementCardControl, SettingsAction, SettingsDialog};
@@ -10,11 +11,20 @@ const FIRST_CONTROL: u32 = 16;
 const PANE_WIDGET_GROUP_START: u32 = 4;
 const APPEARANCE_GROUP_START: u32 = 7;
 const APPEARANCE_PREVIEW: u32 = 11;
+const SCROLLBAR: u32 = 12;
 const ELEMENT_CARD_START: u32 = 1 << 31;
 
-fn id(dialog: &SettingsDialog, offset: u32) -> NodeId {
+fn revision_id(revision: u64, offset: u32) -> NodeId {
     // The high nibble identifies Settings, followed by the revision and the local node ID.
-    NodeId((1 << 62) | ((dialog.revision() & 0x0fff_ffff) << 32) | u64::from(offset))
+    NodeId((1 << 62) | ((revision & 0x0fff_ffff) << 32) | u64::from(offset))
+}
+
+fn id(dialog: &SettingsDialog, offset: u32) -> NodeId {
+    revision_id(dialog.revision(), offset)
+}
+
+fn scrollbar_id(dialog: &SettingsDialog) -> NodeId {
+    revision_id(dialog.scrollbar_revision(), SCROLLBAR)
 }
 
 fn control_offset(index: usize) -> u32 {
@@ -67,9 +77,13 @@ pub(super) fn fields(
         dialog.push_child(heading_id);
         nodes.push((heading_id, heading));
     }
-    let guidance = settings.guidance().join(" ");
+    let guidance = settings.assignment_launch_summary().map_or_else(
+        || settings.guidance().join(" "),
+        |summary| format!("Launch targets. {summary}"),
+    );
     if let Some(report) = settings.widget_report() {
         let mut status = named(Role::Status, report.status_text());
+        status.set_description(settings.widget_report_freshness());
         status.set_live(Live::Polite);
         status.set_bounds(bounds(layout.guidance));
         dialog.push_child(guidance_id);
@@ -137,6 +151,30 @@ pub(super) fn fields(
         sample.set_bounds(bounds(preview));
         dialog.push_child(preview_id);
         nodes.push((preview_id, sample));
+    }
+    if let Some((track, _)) = layout.scrollbar {
+        let id = scrollbar_id(settings);
+        let mut scrollbar = named(Role::ScrollBar, "Settings content");
+        let value = layout.scroll_fraction_after_pages(0);
+        let step = (layout.scroll_fraction_after_pages(1) - value)
+            .max(value - layout.scroll_fraction_after_pages(-1));
+        scrollbar.set_bounds(bounds(track));
+        scrollbar.set_orientation(Orientation::Vertical);
+        scrollbar.set_min_numeric_value(0.);
+        scrollbar.set_max_numeric_value(100.);
+        scrollbar.set_numeric_value(100. * f64::from(value));
+        scrollbar.set_numeric_value_step(100. * f64::from(step));
+        for action in [
+            Action::SetValue,
+            Action::Increment,
+            Action::Decrement,
+            Action::ScrollUp,
+            Action::ScrollDown,
+        ] {
+            scrollbar.add_action(action);
+        }
+        dialog.push_child(id);
+        nodes.push((id, scrollbar));
     }
     let mut groups: Vec<_> = layout
         .pane_widget_groups
@@ -214,7 +252,12 @@ pub(super) fn fields(
                     control,
                     Control::ElementCard(_, ElementCardControl::Heading)
                 )
-                || control.status_heading().is_some() =>
+                || control.status_heading().is_some()
+                || control.settings_scope_heading().is_some()
+                || matches!(
+                    control,
+                    Control::CustomSourceHeading | Control::CustomObservedHeading
+                ) =>
             {
                 named(Role::Heading, settings.label(control))
             }
@@ -326,7 +369,6 @@ pub(super) fn fields(
                     Control::Agy => "Add Agy".into(),
                     Control::Claude => "Add Claude".into(),
                     Control::Codex => "Add Codex".into(),
-                    Control::Launch => "Save and launch selected".into(),
                     Control::GoToWidgetElement => "Go to selected element".into(),
                     _ => settings.label(control),
                 };
@@ -335,6 +377,12 @@ pub(super) fn fields(
                     button.set_described_by(vec![guidance_id]);
                 } else if control == Control::CustomKeepEditing {
                     button.set_described_by(vec![error_id]);
+                } else if control == Control::ForwardOutput {
+                    button.set_description(format!(
+                        "{} Recipient: {}.",
+                        daedalus_ui::state::FAILURE_FORWARD_SCOPE,
+                        state.runner_report_recipient_name()
+                    ));
                 }
                 if let Some(expanded) = settings.picker_expanded(control) {
                     button.set_expanded(expanded);
@@ -350,6 +398,8 @@ pub(super) fn fields(
                     || matches!(
                         control,
                         Control::SelectAssignment(_)
+                            | Control::CustomCommandSource
+                            | Control::CustomPublishedSource
                             | Control::SelectWidget(_)
                             | Control::SelectTemplate(_)
                     )
@@ -417,6 +467,34 @@ pub(super) fn fields(
     }
 }
 
+pub(crate) fn settings_scroll_action(
+    state: &mut AppState,
+    request: &ActionRequest,
+    (width, height, scale): (f32, f32, f32),
+) -> bool {
+    if request.target_tree != TreeId::ROOT
+        || state.active_overlay() != Some(ActiveOverlay::Settings)
+        || request.target_node != scrollbar_id(&state.settings)
+    {
+        return false;
+    }
+    let settings = &mut state.settings;
+    let layout = settings.layout(settings.modal_rect(width, height, scale), scale);
+    if layout.scrollbar.is_none() {
+        return false;
+    }
+    let fraction = match (request.action, &request.data) {
+        (Action::SetValue, Some(ActionData::NumericValue(percent))) if percent.is_finite() => {
+            (*percent / 100.).clamp(0., 1.) as f32
+        }
+        (Action::Increment | Action::ScrollDown, _) => layout.scroll_fraction_after_pages(1),
+        (Action::Decrement | Action::ScrollUp, _) => layout.scroll_fraction_after_pages(-1),
+        _ => return false,
+    };
+    settings.scroll_to_fraction(fraction, &layout, scale);
+    true
+}
+
 pub(crate) fn settings_action(
     state: &mut AppState,
     request: &ActionRequest,
@@ -480,6 +558,17 @@ mod tests {
     }
 
     #[test]
+    fn launch_button_announces_its_visible_label_and_guidance() {
+        let mut state = AppState::new();
+        state.settings.begin(Vec::new());
+        let target = control_id(&state.settings, Control::Launch);
+        let tree = crate::accessibility::tree(&state, 1200., 900., 1.);
+        let (_, button) = tree.nodes.iter().find(|(id, _)| *id == target).unwrap();
+        assert_eq!(button.label(), Some("Save & launch"));
+        assert!(!button.described_by().is_empty());
+    }
+
+    #[test]
     fn long_widget_reports_expose_unique_accessibility_nodes() {
         use daedalus_proto::workbench::{
             WidgetInstance, WidgetResult, WorkbenchState, WorkspaceDocument,
@@ -511,6 +600,7 @@ mod tests {
             details: (0..150)
                 .map(|index| (format!("Reading {index}"), "Value".into()))
                 .collect(),
+            observed_keys: Default::default(),
             element_values: Default::default(),
         });
         let Some(Control::CustomDetail(index)) = settings.control_order().nth(124) else {
@@ -518,8 +608,72 @@ mod tests {
         };
         let report_control = control_id(settings, Control::CustomDetail(index));
         let (width, height, dpi) = (600., 480., 1.);
-        settings.scroll_at(-(index as isize), width, height, dpi);
-        let target = control_id(settings, Control::CustomDetail(index));
+        let tree = crate::accessibility::tree(&state, width, height, dpi);
+        let (scrollbar, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::ScrollBar)
+            .expect("long reports need an accessible scrollbar");
+        assert!(node.supports_action(Action::SetValue));
+        assert!(node.supports_action(Action::ScrollDown));
+        assert_eq!(node.numeric_value(), Some(0.));
+        let report_layout = state
+            .settings
+            .layout(state.settings.modal_rect(width, height, dpi), dpi);
+        assert_eq!(
+            node.bounds(),
+            report_layout.scrollbar.map(|(track, _)| bounds(track))
+        );
+        let scroll = |state: &mut AppState, action, data| {
+            settings_scroll_action(
+                state,
+                &ActionRequest {
+                    target_node: *scrollbar,
+                    target_tree: TreeId::ROOT,
+                    action,
+                    data,
+                },
+                (width, height, dpi),
+            )
+        };
+        assert!(scroll(&mut state, Action::ScrollDown, None));
+        let scrolled = crate::accessibility::tree(&state, width, height, dpi);
+        let value = scrolled
+            .nodes
+            .iter()
+            .find(|(id, _)| id == scrollbar)
+            .and_then(|(_, node)| node.numeric_value());
+        assert!(value.is_some_and(|value| value > 0. && value < 100.));
+        assert!(!scroll(
+            &mut state,
+            Action::SetValue,
+            Some(ActionData::NumericValue(f64::NAN))
+        ));
+        assert!(scroll(
+            &mut state,
+            Action::SetValue,
+            Some(ActionData::NumericValue(100.))
+        ));
+        let end = crate::accessibility::tree(&state, width, height, dpi);
+        assert!(
+            end.nodes
+                .iter()
+                .any(|(id, node)| id == scrollbar && node.numeric_value() == Some(100.))
+        );
+        assert!(end.nodes.iter().any(|(_, node)| {
+            node.value()
+                .is_some_and(|value| value.contains("Reading 149"))
+        }));
+        assert!(scroll(&mut state, Action::ScrollUp, None));
+        assert!(scroll(
+            &mut state,
+            Action::SetValue,
+            Some(ActionData::NumericValue(0.))
+        ));
+        state
+            .settings
+            .scroll_at(-(index as isize), width, height, dpi);
+        let target = control_id(&state.settings, Control::CustomDetail(index));
         assert_ne!(target, report_control);
         let tree = crate::accessibility::tree(&state, width, height, dpi);
         assert!(tree.nodes.iter().any(|(id, node)| {
@@ -529,6 +683,8 @@ mod tests {
         for (id, _) in &tree.nodes {
             assert!(ids.insert(*id), "duplicated accessibility node {id:?}");
         }
+        assert!(state.settings.open_widget_report(0));
+        assert!(!scroll(&mut state, Action::ScrollDown, None));
     }
 
     #[test]
@@ -946,7 +1102,11 @@ mod tests {
                 let node_id = control_id(&state.settings, control);
                 let n = &update.nodes.iter().find(|(i, _)| *i == node_id).unwrap().1;
                 assert_eq!(n.bounds(), Some(bounds(r)));
-                assert_eq!(n.is_disabled(), !state.settings.enabled(control));
+                if control.settings_scope_heading().is_some() {
+                    assert_eq!(n.role(), Role::Heading);
+                } else {
+                    assert_eq!(n.is_disabled(), !state.settings.enabled(control));
+                }
                 assert_eq!(
                     n.supports_action(Action::Focus),
                     state.settings.enabled(control)
@@ -1055,6 +1215,7 @@ mod tests {
             label: "Ready".into(),
             level: StatusLevel::Ok,
             details: vec![("Log".into(), "Done".into())],
+            observed_keys: Default::default(),
             element_values: Default::default(),
         });
 

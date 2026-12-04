@@ -1,11 +1,15 @@
 use super::{bounds, editable_field, editable_multiline_field, named};
+use crate::agent_coordination::BoardScrollRegion;
 use accesskit::{
-    Action as AccessAction, ActionData, ActionRequest, HasPopup, Live, Node, NodeId, Role, TreeId,
+    Action as AccessAction, ActionData, ActionRequest, HasPopup, Live, Node, NodeId, Orientation,
+    Role, TreeId,
 };
 use daedalus_proto::{WorkspaceId, agent_bus::Request};
 use daedalus_ui::{
-    agent_board::{self, Action, Appearance, Details, EditorKind, Item, PlanAction},
-    layout::{WorkspaceControl, WorkspaceLayout},
+    agent_board::{
+        self, Action, Appearance, BoardLayout, BoardScroll, Details, EditorKind, Item, PlanAction,
+    },
+    layout::{Rect, WorkspaceControl, WorkspaceLayout},
     state::{AppState, ConnectionState},
 };
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -32,6 +36,63 @@ fn item_id(
         index.hash(&mut hash);
     }
     NodeId(0x5a00_0000_0000_0000 | (hash.finish() & 0x00ff_ffff_ffff_ffff))
+}
+
+fn scrollbars<'a>(
+    state: &AppState,
+    board: &'a BoardLayout,
+) -> impl Iterator<Item = (BoardScrollRegion, NodeId, &'a BoardScroll, Rect)> {
+    let panel = &state.agent_board;
+    let scope = (
+        state.active_workspace_id,
+        board.editor_session,
+        panel.tab,
+        panel.workspace_picker_return.is_some(),
+        &panel.plans.view,
+        panel.details,
+        &panel.filter,
+        &panel.inbox_member,
+    );
+    [
+        (BoardScrollRegion::List, board.list_scroll.as_ref()),
+        (
+            BoardScrollRegion::Inspector,
+            board.inspector_scroll.as_ref(),
+        ),
+    ]
+    .into_iter()
+    .filter_map(move |(region, scroll)| {
+        let scroll = scroll?;
+        let (track, _) = scroll.scrollbar?;
+        let mut hash = DefaultHasher::new();
+        scope.hash(&mut hash);
+        region.hash(&mut hash);
+        let id = NodeId(0x5b00_0000_0000_0000 | (hash.finish() & 0x00ff_ffff_ffff_ffff));
+        Some((region, id, scroll, track))
+    })
+}
+
+pub(crate) fn scroll_request<'a>(
+    state: &AppState,
+    layout: &'a WorkspaceLayout,
+    request: &ActionRequest,
+) -> Option<(BoardScrollRegion, &'a BoardScroll, f32)> {
+    if request.target_tree != TreeId::ROOT {
+        return None;
+    }
+    let (region, _, scroll, _) = scrollbars(state, layout.agent_board.as_ref()?)
+        .find(|(_, id, _, _)| *id == request.target_node)?;
+    let offset = match (request.action, &request.data) {
+        (AccessAction::SetValue, Some(ActionData::NumericValue(value))) if value.is_finite() => {
+            (*value / 100.).clamp(0., 1.) as f32 * scroll.max_offset
+        }
+        (AccessAction::Increment | AccessAction::ScrollDown, _) => {
+            scroll.offset + scroll.page_step()
+        }
+        (AccessAction::Decrement | AccessAction::ScrollUp, _) => scroll.offset - scroll.page_step(),
+        _ => return None,
+    };
+    Some((region, scroll, offset))
 }
 
 pub(super) fn append(
@@ -142,7 +203,7 @@ pub(super) fn append(
                 } else if item.appearance == Appearance::DisabledPicker
                     || matches!(
                         item.action,
-                        Some(Action::Plan(PlanAction::GoalLeadPicker(_)))
+                        Some(Action::Plan(PlanAction::GoalLeadPicker(_)) | Action::InboxPicker)
                     )
                 {
                     Role::ComboBox
@@ -224,6 +285,7 @@ pub(super) fn append(
                         child.set_description("Unsaved selection");
                     }
                 } else if is_outcome
+                    || matches!(action, Action::ActivityType(_))
                     || matches!(
                         action,
                         Action::Plan(
@@ -243,8 +305,7 @@ pub(super) fn append(
                 child.add_action(AccessAction::Focus);
                 match action {
                     Action::WorkspacePicker => {
-                        child.set_label("Switch workspace");
-                        child.set_description(item.label.clone());
+                        child.set_label(format!("{} · Switch workspace", item.label));
                         let expanded = state.agent_board.workspace_picker_return.is_some();
                         child.set_expanded(expanded);
                         child.add_action(if expanded {
@@ -257,6 +318,39 @@ pub(super) fn append(
                         if matches!(state.agent_board.details, Some(Details::Result(_))) =>
                     {
                         child.set_label("Back to Activity");
+                    }
+                    Action::Edit(EditorKind::Dispatch) => {
+                        child.set_description("Send a standalone task to one participant.");
+                    }
+                    Action::ActivityParticipantPicker => {
+                        child.set_label("Activity participant");
+                        child.set_value(
+                            item.label
+                                .strip_prefix("Activity participant · ")
+                                .unwrap_or(&item.label),
+                        );
+                        child.set_has_popup(HasPopup::Listbox);
+                        let expanded = state.agent_board.activity_participant_open;
+                        child.set_expanded(expanded);
+                        child.add_action(if expanded {
+                            AccessAction::Collapse
+                        } else {
+                            AccessAction::Expand
+                        });
+                    }
+                    Action::InboxPicker => {
+                        child.set_label("Inbox recipient");
+                        if let Some(name) = &state.agent_board.inbox_member {
+                            child.set_value(name);
+                        }
+                        child.set_has_popup(HasPopup::Listbox);
+                        let expanded = state.agent_board.inbox_picker_open;
+                        child.set_expanded(expanded);
+                        child.add_action(if expanded {
+                            AccessAction::Collapse
+                        } else {
+                            AccessAction::Expand
+                        });
                     }
                     Action::TaskFilter => {
                         child.set_expanded(state.agent_board.task_filter_open);
@@ -347,6 +441,34 @@ pub(super) fn append(
             node.push_child(EDITOR_FEEDBACK);
             nodes.push((EDITOR_FEEDBACK, feedback));
         }
+        for (region, id, scroll, track) in scrollbars(state, board) {
+            let mut scrollbar = named(
+                Role::ScrollBar,
+                match region {
+                    BoardScrollRegion::List => "Agent Board list",
+                    BoardScrollRegion::Inspector => "Agent Board details",
+                },
+            );
+            scrollbar.set_bounds(bounds(track));
+            scrollbar.set_orientation(Orientation::Vertical);
+            scrollbar.set_min_numeric_value(0.);
+            scrollbar.set_max_numeric_value(100.);
+            scrollbar.set_numeric_value(100. * f64::from(scroll.offset / scroll.max_offset));
+            scrollbar.set_numeric_value_step(
+                100. * f64::from((scroll.page_step() / scroll.max_offset).min(1.)),
+            );
+            for action in [
+                AccessAction::SetValue,
+                AccessAction::Increment,
+                AccessAction::Decrement,
+                AccessAction::ScrollUp,
+                AccessAction::ScrollDown,
+            ] {
+                scrollbar.add_action(action);
+            }
+            node.push_child(id);
+            nodes.push((id, scrollbar));
+        }
         root.push_child(BOARD);
         nodes.push((BOARD, node));
         if focus.is_none() {
@@ -410,6 +532,18 @@ pub(super) fn action(
         ) => (state.agent_board.workspace_picker_return.is_some()
             == (desired == AccessAction::Collapse))
             .then_some(Action::WorkspacePicker),
+        (
+            Some(Action::InboxPicker),
+            desired @ (AccessAction::Expand | AccessAction::Collapse),
+            _,
+        ) => (state.agent_board.inbox_picker_open == (desired == AccessAction::Collapse))
+            .then_some(Action::InboxPicker),
+        (
+            Some(Action::ActivityParticipantPicker),
+            desired @ (AccessAction::Expand | AccessAction::Collapse),
+            _,
+        ) => (state.agent_board.activity_participant_open == (desired == AccessAction::Collapse))
+            .then_some(Action::ActivityParticipantPicker),
         (action, AccessAction::Click | AccessAction::Focus, _) => action.clone(),
         _ => None,
     }

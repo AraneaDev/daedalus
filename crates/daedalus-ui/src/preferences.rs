@@ -18,17 +18,6 @@ impl DaedalusApp {
         }
     }
 
-    pub(super) fn next_theme(&mut self) {
-        let presets = ThemeName::ALL;
-        let index = presets
-            .iter()
-            .position(|theme| *theme == self.ui_config.theme)
-            .unwrap_or(0);
-        self.set_theme_preference(ThemePreference::Preset(
-            presets[(index + 1) % presets.len()],
-        ));
-    }
-
     pub(super) fn toggle_standard_theme(&mut self) {
         self.set_theme_preference(ThemePreference::Preset(
             self.ui_config.theme.standard_toggle_target(),

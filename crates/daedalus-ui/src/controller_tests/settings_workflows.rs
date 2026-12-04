@@ -433,6 +433,135 @@ fn timed_widget(name: &str) -> daedalus_proto::workbench::WidgetInstance {
 }
 
 #[test]
+fn widget_source_preview_and_reorder_keeps_the_selected_input_and_element() {
+    use daedalus_proto::{
+        StatusLevel,
+        workbench::{WidgetElement, WidgetResult, WidgetSource},
+    };
+    let workspace = workspace("Source preview");
+    let id = workspace.id;
+    let mut w = modern_client(workspace);
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        WorkbenchOperation::Read,
+        Ok(ResponsePayload::Workbench(workbench_snapshot(1))),
+    );
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::CustomWidgetsPage);
+    apply_control(&mut w, Control::CustomNew);
+    apply_control(&mut w, Control::CustomElements);
+    let tree =
+        accessibility::workbench_tree(&w.app.state, 1440., 900., 1., &mut Default::default());
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.role() == accesskit::Role::Label
+                && node.value() == Some("No preview yet."))
+    );
+    apply_control(&mut w, Control::CustomEditorDefinition);
+    apply_control(&mut w, Control::CustomCommandSource);
+    w.app
+        .state
+        .settings
+        .set_value(Control::CustomName, "Build health");
+    w.app
+        .state
+        .settings
+        .set_value(Control::CustomExecutable, "fixture-check");
+    w.app
+        .state
+        .settings
+        .set_value(Control::CustomArguments, r#"["one argument"]"#);
+    apply_control(&mut w, Control::CustomPreview);
+    let UiCommand::Workbench {
+        operation, request, ..
+    } = w.command()
+    else {
+        panic!("typed preview request");
+    };
+    let ClientMessage::PreviewWidget { definition, .. } = *request else {
+        panic!("widget preview");
+    };
+    let WidgetSource::Command { command, .. } = &definition.sources[0].source else {
+        panic!("command source");
+    };
+    assert_eq!(command.argv, ["fixture-check", "one argument"]);
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        operation,
+        Ok(ResponsePayload::WidgetResult(WidgetResult {
+            label: "Checks passing".into(),
+            level: StatusLevel::Ok,
+            details: Vec::new(),
+            element_values: Default::default(),
+            observed_keys: [("main".into(), vec!["exit_code".into(), "json.ready".into()])].into(),
+        })),
+    );
+    assert_eq!(
+        w.app.state.settings.label(Control::CustomObservedKey(1)),
+        "Use for bar · main:json.ready"
+    );
+    apply_control(&mut w, Control::CustomObservedKey(1));
+    assert_eq!(
+        w.app.state.settings.value(Control::CustomSummary),
+        Some("main:json.ready")
+    );
+    assert!(w.app.state.settings.custom.preview_stale);
+
+    apply_control(&mut w, Control::CustomPublishedSource);
+    w.app
+        .state
+        .settings
+        .set_value(Control::CustomPublish, "ci.health");
+    apply_control(&mut w, Control::CustomPreview);
+    let UiCommand::Workbench {
+        operation, request, ..
+    } = w.command()
+    else {
+        panic!("typed preview request");
+    };
+    let ClientMessage::PreviewWidget { definition, .. } = *request else {
+        panic!("widget preview");
+    };
+    assert_eq!(
+        definition.sources[0].source,
+        WidgetSource::Published {
+            key: "ci.health".into()
+        }
+    );
+    daemon_workbench_reply(&mut w, id, operation, Err("Preview failed".into()));
+    assert_eq!(
+        w.app.state.settings.value(Control::CustomPublish),
+        Some("ci.health")
+    );
+
+    apply_control(&mut w, Control::CustomElements);
+    apply_control(&mut w, Control::CustomElementAddLabel);
+    apply_control(&mut w, Control::CustomElementAddStatus);
+    apply_control(&mut w, Control::CustomElementEarlier);
+    let widget = w
+        .app
+        .state
+        .settings
+        .custom
+        .draft
+        .as_ref()
+        .unwrap()
+        .build()
+        .unwrap();
+    assert_eq!(
+        widget.definition.unwrap().display.elements[0],
+        WidgetElement::Status
+    );
+    assert_eq!(
+        w.app.state.settings.label(Control::CustomElementPosition),
+        "Status · 1 of 2"
+    );
+}
+
+#[test]
 fn late_widget_test_cannot_populate_the_next_draft() {
     use daedalus_proto::{StatusLevel, workbench::WidgetResult};
 
@@ -458,6 +587,7 @@ fn late_widget_test_cannot_populate_the_next_draft() {
     };
     let result = |label: &str| {
         Ok(ResponsePayload::WidgetResult(WidgetResult {
+            observed_keys: Default::default(),
             element_values: Default::default(),
             label: label.into(),
             level: StatusLevel::Ok,
@@ -999,6 +1129,145 @@ fn unrelated_workbench_save_preserves_the_widget_draft() {
 }
 
 #[test]
+fn sharing_review_scope_keeps_source_destination_and_export_independent() {
+    use daedalus_proto::workbench::{WorkspaceCreationPreview, WorkspaceImportSource};
+
+    let ws = workspace("Sharing scope");
+    let id = ws.id;
+    let mut w = modern_client(ws);
+    let current = workbench_snapshot(5);
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        WorkbenchOperation::Read,
+        Ok(ResponsePayload::Workbench(current.clone())),
+    );
+    w.commands.try_iter().for_each(drop);
+    let navigation: Vec<_> = w.app.state.settings.control_order().collect();
+    let workspace_scope = navigation
+        .iter()
+        .position(|control| *control == Control::WorkspaceScopeHeading);
+    let sharing = navigation
+        .iter()
+        .position(|control| *control == Control::SharingPage);
+    let client_scope = navigation
+        .iter()
+        .position(|control| *control == Control::ClientScopeHeading);
+    assert!(
+        matches!((workspace_scope, sharing, client_scope), (Some(workspace), Some(sharing), Some(client)) if workspace < sharing && sharing < client)
+    );
+    apply_control(&mut w, Control::WorkspacePage);
+    let settings = &w.app.state.settings;
+    let compact = settings.layout(settings.modal_rect(375., 620., 1.), 1.);
+    let rect_for = |target| {
+        compact
+            .controls
+            .iter()
+            .find(|(control, _)| *control == target)
+            .unwrap()
+            .1
+    };
+    let status = rect_for(Control::StatusPage);
+    let sharing = rect_for(Control::SharingPage);
+    assert_eq!(status.y, sharing.y);
+    assert!(status.right() < sharing.x);
+    apply_control(&mut w, Control::SharingPage);
+    assert!(w.app.state.settings.page_selected(Control::SharingPage));
+    assert!(matches!(
+        w.app.state.settings.activate(Control::SharingChooseImport),
+        SettingsAction::PickSharingImport(workspace) if workspace == id
+    ));
+
+    let file_name = if cfg!(target_os = "windows") {
+        "sharing-source.toml"
+    } else {
+        "sharing-source.toml "
+    };
+    let local = w.root.path().join(file_name);
+    let text = "name = 'Incoming'";
+    std::fs::write(&local, text).unwrap();
+    w.app.state.settings.set_sharing_import_file(local);
+    apply_control(&mut w, Control::CustomImport);
+    let UiCommand::Workbench {
+        operation, request, ..
+    } = w.command()
+    else {
+        panic!("expected preview request");
+    };
+    assert!(
+        matches!(request.as_ref(), ClientMessage::PreviewWorkspaceImport {
+        workspace_id, source: WorkspaceImportSource::Text(contents), linked: false,
+    } if *workspace_id == id && contents == text)
+    );
+    let preview = WorkspaceImportPreview {
+        workspace_id: id,
+        revision: 5,
+        current: current.document.clone(),
+        incoming: current.document.clone(),
+        proposed: current.document.clone(),
+        conflicts: Vec::new(),
+        linked: false,
+    };
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        operation,
+        Ok(ResponsePayload::WorkspaceImportPreview(preview)),
+    );
+    let guidance = w.app.state.settings.guidance();
+    assert_eq!(guidance[0], format!("From · {file_name}"));
+    assert_eq!(guidance[1], "To · Sharing scope · /project");
+    assert!(matches!(
+        w.app.state.settings.activate(Control::SharingChooseExport),
+        SettingsAction::PickSharingExport(workspace) if workspace == id
+    ));
+    assert!(w.app.state.settings.enabled(Control::CustomApplyImport));
+    assert!(
+        w.idle(),
+        "opening the export picker does not apply the import"
+    );
+
+    let new_root = w.root.path().join("new-checkout");
+    w.app
+        .state
+        .settings
+        .set_value(Control::CustomRoot, new_root.to_str().unwrap());
+    assert!(!w.app.state.settings.enabled(Control::CustomApplyImport));
+    apply_control(&mut w, Control::CustomRepo);
+    let UiCommand::Workbench {
+        operation, request, ..
+    } = w.command()
+    else {
+        panic!("expected repository creation preview request");
+    };
+    assert!(
+        matches!(request.as_ref(), ClientMessage::PreviewWorkspaceCreation {
+        root_dir, source: WorkspaceImportSource::Repo, linked: true,
+    } if root_dir == &new_root)
+    );
+    let preview = WorkspaceCreationPreview {
+        root_dir: new_root.clone(),
+        incoming: current.document,
+        linked: true,
+    };
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        operation,
+        Ok(ResponsePayload::WorkspaceCreationPreview(preview)),
+    );
+    let guidance = w.app.state.settings.guidance();
+    assert_eq!(guidance[0], "From · Repository configuration");
+    assert!(guidance[1].contains("new-checkout"));
+    w.app
+        .state
+        .settings
+        .set_value(Control::CustomRoot, "/replacement");
+    apply_control(&mut w, Control::CustomApplyImport);
+    assert!(w.idle(), "a changed destination must be reviewed again");
+}
+
+#[test]
 fn sharing_conflicts_take_both_choices_and_export_paths_stay_with_the_request() {
     let ws = workspace("Share");
     let id = ws.id;
@@ -1297,6 +1566,7 @@ fn widget_details_hold_action_output_until_explicit_refresh() {
         Ok(ResponsePayload::Workbench(state)),
     );
     let result = WidgetResult {
+        observed_keys: Default::default(),
         element_values: Default::default(),
         label: "Ready".into(),
         level: StatusLevel::Ok,
@@ -1344,6 +1614,7 @@ fn widget_details_hold_action_output_until_explicit_refresh() {
         if widget == "runner" && action == "terminal")
     );
     let action_output = WidgetResult {
+        observed_keys: Default::default(),
         element_values: Default::default(),
         label: "Detailed output".into(),
         level: StatusLevel::Info,
@@ -1602,6 +1873,7 @@ fn manual_widget_refresh_ignores_results_for_an_older_workbench_snapshot() {
     let snapshot = |label: &str| WidgetSnapshot {
         id: "manual".into(),
         result: WidgetResult {
+            observed_keys: Default::default(),
             element_values: Default::default(),
             label: label.into(),
             level: StatusLevel::Ok,
@@ -1649,6 +1921,7 @@ fn widget_report_refresh_keeps_the_reading_and_reports_failure_before_retry() {
             label: label.into(),
             level: daedalus_proto::StatusLevel::Ok,
             details: vec![],
+            observed_keys: Default::default(),
             element_values: Default::default(),
         },
     };
@@ -2109,6 +2382,7 @@ fn duplicate_widget_test_keeps_the_in_flight_preview() {
         id,
         operation,
         Ok(ResponsePayload::WidgetResult(WidgetResult {
+            observed_keys: Default::default(),
             element_values: Default::default(),
             label: "Ready".into(),
             level: StatusLevel::Ok,
@@ -2208,6 +2482,7 @@ fn widget_preview_shows_the_tested_elements_before_saving() {
         Ok(ResponsePayload::WidgetResult(WidgetResult {
             label: "In progress".into(),
             level: StatusLevel::Warn,
+            observed_keys: Default::default(),
             element_values: [(
                 "build".into(),
                 [
@@ -2328,6 +2603,7 @@ fn busy_widget_preview_rejection_settles_only_its_request() {
         id,
         original,
         Ok(ResponsePayload::WidgetResult(WidgetResult {
+            observed_keys: Default::default(),
             element_values: Default::default(),
             label: "Original".into(),
             level: StatusLevel::Ok,
@@ -2345,6 +2621,7 @@ fn busy_widget_preview_rejection_settles_only_its_request() {
         id,
         operation,
         Ok(ResponsePayload::WidgetResult(WidgetResult {
+            observed_keys: Default::default(),
             element_values: Default::default(),
             label: "Edited".into(),
             level: StatusLevel::Ok,
@@ -3035,7 +3312,7 @@ fn diagnostics_error_stays_in_the_originating_settings_visit() {
 }
 
 #[test]
-fn diagnostics_reject_stale_reports_and_scroll_to_attributed_activity() {
+fn settings_scope_and_diagnostics_reject_stale_reports_and_scroll_to_attributed_activity() {
     use daedalus_proto::actions::ActionOrigin;
     use daedalus_proto::actions_v2::{
         ActionEvent, BoardSummary, EventCursor, EventPage, SessionInspection, WorkspaceInspection,
@@ -3051,6 +3328,63 @@ fn diagnostics_reject_stale_reports_and_scroll_to_attributed_activity() {
     w.app
         .handle_daemon_event(UiEvent::ActionFeedCapability(true));
 
+    use daedalus_ui::theme::{ThemeName, ThemePreference};
+    let controls: Vec<_> = w.app.state.settings.control_order().collect();
+    for (heading, label) in [
+        (Control::WorkspaceScopeHeading, "This workspace"),
+        (Control::ClientScopeHeading, "This client"),
+    ] {
+        assert!(controls.contains(&heading));
+        assert_eq!(w.app.state.settings.label(heading), label);
+    }
+    apply_control(&mut w, Control::PreferencesPage);
+    apply_control(&mut w, Control::PreferenceTheme);
+    apply_control(
+        &mut w,
+        Control::ChoosePreferenceTheme(ThemePreference::Preset(ThemeName::DaedalusLight)),
+    );
+    assert_eq!(w.app.ui_config.theme, ThemeName::DaedalusLight);
+    assert!(w.commands.try_recv().is_err());
+
+    let baseline = workbench_snapshot(4);
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        WorkbenchOperation::Read,
+        Ok(ResponsePayload::Workbench(baseline)),
+    );
+    apply_control(&mut w, Control::WorkspacePage);
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::WorkspaceSplit);
+    apply_control(&mut w, Control::Save);
+    let UiCommand::Workbench {
+        operation,
+        workspace_id,
+        request,
+    } = w.command()
+    else {
+        panic!("expected shared settings write");
+    };
+    let ClientMessage::UpdateWorkbench {
+        revision, document, ..
+    } = *request
+    else {
+        panic!("expected typed workbench revision");
+    };
+    assert_eq!((workspace_id, revision), (id, 4));
+    assert!(document.layout.split_view);
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        operation,
+        Ok(ResponsePayload::Workbench(WorkbenchState {
+            revision: 5,
+            document,
+            repo_baseline: None,
+        })),
+    );
+
+    w.commands.try_iter().for_each(drop);
     apply_control(&mut w, Control::DiagnosticsPage);
     let UiCommand::InspectDiagnostics {
         workspace_id,
@@ -3174,11 +3508,13 @@ fn diagnostics_reject_stale_reports_and_scroll_to_attributed_activity() {
     };
     assert_eq!(
         headings(settings),
-        ["Workspace", "Daemon session", "Recent workspace activity"]
+        ["Daemon session", "Recent workspace activity", "Workspace"]
     );
     let copied = settings.diagnostic_report_text();
-    assert!(copied.starts_with("Workspace\n"));
-    assert!(copied.contains("\n\nDaemon session\n"));
+    assert!(copied.starts_with("Daemon session\n"));
+    assert!(copied.contains("\n\nWorkspace\n"));
+    assert!(copied.contains("Last successful refresh · "));
+    assert!(!copied.contains("Last successful refresh · Unavailable"));
     assert!(copied.contains("\n\nRecent workspace activity\n"));
 
     let UiCommand::ReadActionEvents { token, after: None } =
@@ -3224,7 +3560,19 @@ fn diagnostics_reject_stale_reports_and_scroll_to_attributed_activity() {
 
     assert!(settings.scroll_output_key(&Key::Named(NamedKey::End), width, height, dpi));
     let end = settings.layout(modal, dpi);
-    assert!(end.controls.iter().any(|&(control, _)| control == activity));
+    let mut reached_activity = end.controls.iter().any(|&(control, _)| control == activity);
+    for _ in 0..settings.control_order().count() {
+        if reached_activity {
+            break;
+        }
+        settings.scroll_at(1, width, height, dpi);
+        reached_activity = settings
+            .layout(modal, dpi)
+            .controls
+            .iter()
+            .any(|&(control, _)| control == activity);
+    }
+    assert!(reached_activity);
     assert!(
         end.controls
             .iter()
@@ -3240,14 +3588,6 @@ fn diagnostics_reject_stale_reports_and_scroll_to_attributed_activity() {
         top.controls
             .iter()
             .any(|&(control, _)| control == Control::DiagnosticRefresh)
-    );
-
-    let before = w.app.ui_config.theme;
-    apply_control(&mut w, Control::DiagnosticTheme);
-    assert_ne!(w.app.ui_config.theme, before);
-    assert_eq!(
-        w.app.state.settings.diagnostics.theme,
-        w.app.ui_config.theme
     );
 
     apply_control(&mut w, Control::DiagnosticRefresh);
@@ -3631,6 +3971,12 @@ fn marked_presets_launch_only_after_the_matching_save_succeeds() {
     ] {
         apply_control(&mut w, preset);
         if marked {
+            if preset == Control::Claude {
+                assert_eq!(
+                    w.app.state.settings.label(Control::Launch),
+                    "Save & launch claude"
+                );
+            }
             let mark = w
                 .app
                 .state
@@ -3642,6 +3988,14 @@ fn marked_presets_launch_only_after_the_matching_save_succeeds() {
         }
     }
 
+    assert_eq!(
+        w.app.state.settings.label(Control::Launch),
+        "Save & launch 2 presets"
+    );
+    assert_eq!(
+        w.app.state.settings.assignment_launch_summary().as_deref(),
+        Some("claude · claude  |  agy · agy")
+    );
     let (rejected, _) = send_save(&mut w);
     w.app
         .workspace_settings_saved(id, rejected, Err("Settings conflicted".into()));
@@ -4142,6 +4496,49 @@ fn saving_a_template_preserves_the_loaded_revision_zero_library() {
 }
 
 #[test]
+fn settings_precision_wheel_moves_the_same_number_of_rows_at_each_scale() {
+    use daedalus_ui::settings::DiagnosticSection;
+    use winit::{dpi::PhysicalPosition, event::MouseScrollDelta};
+
+    for scale in [1, 2] {
+        let mut w = modern_client(workspace("Scrollable settings"));
+        let scale_factor = scale as f32;
+        let size = (900 * scale, 420 * scale);
+        let metrics = ViewportMetrics {
+            size: size.into(),
+            scale_factor,
+            cell: (8. * scale_factor, 16. * scale_factor),
+        };
+        let settings = &mut w.app.state.settings;
+        settings.activate(Control::DiagnosticsPage);
+        settings.set_diagnostics([(
+            DiagnosticSection::Workspace,
+            (0..100).map(|row| format!("Reading {row}")).collect(),
+        )]);
+        let scroll = |app: &DaedalusApp| {
+            let settings = &app.state.settings;
+            let modal = settings.modal_rect(size.0 as f32, size.1 as f32, scale_factor);
+            settings.layout(modal, scale_factor).scrollbar.unwrap().1.y
+        };
+        let first = scroll(&w.app);
+        w.app
+            .scroll_at(Some(metrics), MouseScrollDelta::LineDelta(0., -1.));
+        let next = scroll(&w.app);
+        assert!(next > first);
+        w.app
+            .scroll_at(Some(metrics), MouseScrollDelta::LineDelta(0., 1.));
+        assert_eq!(scroll(&w.app), first);
+        for expected in [first, next] {
+            w.app.scroll_at(
+                Some(metrics),
+                MouseScrollDelta::PixelDelta(PhysicalPosition::new(0., -15. * f64::from(scale))),
+            );
+            assert_eq!(scroll(&w.app), expected, "scale {scale}");
+        }
+    }
+}
+
+#[test]
 fn settings_scrollbar_drags_to_the_end_and_clicks_back_to_the_start() {
     use daedalus_ui::settings::DiagnosticSection;
 
@@ -4168,6 +4565,7 @@ fn settings_scrollbar_drags_to_the_end_and_clicks_back_to_the_start() {
                     captured_at_ms: 0,
                     git_branch: None,
                     git_diff_stat: None,
+                    runner_assignment: None,
                 },
             );
         } else {

@@ -416,19 +416,20 @@ import sys
 from workbench import Accessibility, until
 
 label, *actions = sys.argv[1:]
+description = actions.pop() if len(actions) == 2 else None
 a11y = Accessibility()
 tree = until("accessible showcase window", a11y.window)
 if actions == ["focus"]:
     def focus():
-        for node in a11y.find_all(tree, label):
+        for node in a11y.find_all(tree, label, description=description):
             if a11y.center(node, button=True):
                 return "boolean true" in a11y.call(node, "org.a11y.atspi.Component.GrabFocus")
         return False
 
     until(f"focus {label}", focus)
-    until(f"keyboard focus on {label}", lambda: any(a11y.focused(node) for node in a11y.find_all(tree, label)))
+    until(f"keyboard focus on {label}", lambda: any(a11y.focused(node) for node in a11y.find_all(tree, label, description=description)))
 elif actions == ["focused"]:
-    until(f"keyboard focus on {label}", lambda: any(a11y.focused(node) for node in a11y.find_all(tree, label)))
+    until(f"keyboard focus on {label}", lambda: any(a11y.focused(node) for node in a11y.find_all(tree, label, description=description)))
 elif actions == ["disabled"]:
     def disabled(node):
         reply = a11y.call(node, "org.a11y.atspi.Accessible.GetState")
@@ -467,7 +468,7 @@ elif actions in (["scroll"], ["end"]):
     until(f"scroll to {label}", reveal)
 elif actions:
     def activate():
-        for node in a11y.find_all(tree, label):
+        for node in a11y.find_all(tree, label, description=description):
             if a11y.center(node, button=True):
                 return "boolean true" in a11y.call(
                     node, "org.a11y.atspi.Action.DoAction", "int32:0"
@@ -476,7 +477,15 @@ elif actions:
 
     until(f"activate {label}", activate)
 else:
-    until(label, lambda: a11y.find(tree, label))
+    try:
+        until(label, lambda: a11y.find(tree, label))
+    except AssertionError as error:
+        error.add_note("Visible names: " + repr([
+            a11y.property(node, "Name")
+            for node in a11y.find_all(tree, "", prefix=True)
+            if a11y.extents(node)
+        ]))
+        raise
 PY_SETTINGS
 }
 capture_settings() {
@@ -564,17 +573,22 @@ sleep .6
 click 120 225
 capture agent-coordination 1560x820+0+0
 xdotool windowsize --sync "$window" 1440 900
-settings_control "Workspace plans" activate
+settings_control "Goals" activate
 settings_control "No goals yet."
 capture agent-board-plans-empty 1440x900+0+0
 xdotool key Escape
 xdotool windowsize --sync "$window" 1560 820
 settings_control "Participants" activate
-settings_control "Tasks · 2"
+settings_control "Tasks · 0"
+settings_control "reviewer · Participant · Online · 1 in progress · 1 awaiting approval"
 capture agent-board-participants 1560x820+0+0
 xdotool windowsize --sync "$window" 480 900
 capture agent-board-participants-compact 480x900+0+0
-settings_control "Leave participant" focus
+settings_control "Open inbox" activate "reviewer"
+settings_control "Inbox recipient"
+settings_control "Inbox for reviewer"
+settings_control "Participants" activate
+settings_control "Leave participant" focus "lead"
 "$bin/daedalus-ctl" agent dispatch lead lead "Check the release notes" \
     --done-when "Notes reviewed" --workspace "$workspace"
 settings_control "Remove participant lead"
@@ -585,16 +599,16 @@ settings_control "Check for new events"
 capture agent-board-activity 480x900+0+0
 xdotool windowsize --sync "$window" 1560 820
 settings_control "Tasks" activate
-settings_control "Check service restart handling" activate
+settings_control "Review task" activate "Check service restart handling. To reviewer · Awaiting approval"
 settings_control "Approve task" activate
 settings_control "Task approved."
-settings_control "Check service restart handling" focused
+settings_control "Needs you"
 capture agent-board-task-approved 1560x820+0+0
-settings_control "Participant filter · All participants" activate
+settings_control "Standalone tasks for · All participants" activate
 settings_control "reviewer" activate
-settings_control "Participant filter · reviewer" focused
+settings_control "Standalone tasks for · reviewer" focused
 capture agent-board-task-filter 1560x820+0+0
-settings_control "Participant filter · reviewer" activate
+settings_control "Standalone tasks for · reviewer" activate
 settings_control "All participants" activate
 "$bin/daedalus-ctl" agent dispatch lead reviewer "Review deployment notes" \
     --done-when "Check reviewer notes" --workspace "$workspace" >/dev/null
@@ -611,7 +625,7 @@ printf -v long_brief 'Check each deployment note in the release log. %.0s' {1..3
     --done-when "$long_brief" --workspace "$workspace" >/dev/null
 xdotool windowsize --sync "$window" 1560 1020
 settings_control "Refresh board" activate
-settings_control "Review the full release log" activate
+settings_control "Review task" activate "Review the full release log. To reviewer · Awaiting approval"
 settings_control "Task details"
 xdotool windowsize --sync "$window" 564 720
 settings_control "Participants"
@@ -649,7 +663,7 @@ xdotool key Home
 xdotool key --repeat 6 shift+Right
 capture agent-board-draft-selection 1440x900+0+0
 xdotool key Escape
-settings_control "Workspace plans" activate
+settings_control "Goals" activate
 settings_control "No goals yet."
 settings_control "Refresh board" activate
 settings_control "Board refreshed."
@@ -657,6 +671,10 @@ capture agent-board-plans-feedback 1440x900+0+0
 xdotool key Escape
 settings_control "Tasks" activate
 settings_control "Check service restart handling" activate
+settings_control "Open terminal" activate
+settings_control "Task details" hidden
+xdotool key ctrl+shift+g
+settings_control "Goal · Check service restart handling"
 settings_control "Cancel task" activate
 # Settle the background Board read before freezing the cancellation reply.
 settings_control "Refresh board" activate
@@ -686,12 +704,13 @@ xdotool key Escape
 sleep .2
 xdotool key ctrl+shift+s
 # Verify each page through its accessible controls before taking the image.
-settings_control "Save and launch selected"
+settings_control "Save & launch Reviewer"
 capture_settings workspace-settings 840
 settings_control "Close" focus
 capture_settings workspace-settings-close 960 1446
 xdotool windowsize --sync "$window" 1440 900
 settings_control "Unit tests · Runner" activate
+settings_control "Save & launch Unit tests"
 settings_control "Close" focus
 xdotool key Page_Down
 settings_control "Argument 8" scroll
@@ -785,11 +804,12 @@ mkdir -p "$scratch/staging" "$scratch/release"
 release_workspace=$("$bin/daedalus-ctl" workspace create --dir "$scratch/release" "Release workspace")
 xdotool windowsize --sync "$window" 1440 900
 xdotool key ctrl+shift+g
-settings_control "Switch workspace" activate
+settings_control "Orbit · Switch workspace" activate
 settings_control "Release workspace" activate
-settings_control "Switch workspace" focused
+settings_control "Release workspace · Switch workspace" focused
 settings_control "No orchestrator selected"
-settings_control "Go to Participants"
+settings_control "Tasks" activate
+settings_control "Register a terminal"
 settings_control "Propose task" hidden
 capture agent-board-workspace 1440x900+0+0
 release_agent=$("$bin/daedalus-ctl" pane spawn "$release_workspace" --role agent --cols 80 --rows 24 -- sh)

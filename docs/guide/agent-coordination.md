@@ -2,15 +2,16 @@
 
 In the browser, open **Agent Board** next to **Terminals** in the Workbench header. On desktop,
 open it from the toolbar or press **Ctrl+Shift+G** (**Cmd+Shift+G** on macOS) from a terminal.
-If there is no online orchestrator, choose **Go to Participants** to register an available Agent
-terminal or select an online orchestrator. Available Agent terminals appear above the roster.
-Select **Register participant** beside a terminal and enter a name before confirming.
+The Board guides you through the next setup step when the orchestrator is unavailable.
+Use **Open an Agent** to open the agent picker or **Register a terminal** to begin registration
+with an available Agent terminal. **Choose an orchestrator** and **Reconnect a participant**
+take you to the relevant action in **Participants**.
 
-In **Tasks**, review proposals, queued work, and active claims. In **Participants**, select a
-participant’s **Tasks** count to see their proposals and assignments. Choose **All participants**
-to clear the filter.
-Task creation appears while the orchestrator is online. Direct dispatch queues work for the
-recipient to claim.
+In **Tasks**, review proposals and decisions for the whole workspace under **Needs you**. Use
+**Standalone tasks for** or a participant’s **Tasks** count to filter their queued and active
+standalone work. Choose **All participants** to clear the filter. With an online orchestrator,
+**Propose task** sends standalone work for approval and **Dispatch task** queues work for the
+recipient to claim under direct dispatch.
 
 ![Desktop Agent Board showing Needs you and tasks grouped by status](../screenshots/agent-coordination.png)
 
@@ -18,13 +19,22 @@ recipient to claim.
 
 ![Browser Agent Board Participants with approval policy and assignment counts](../screenshots/browser-agent-board-participants.png)
 
-**Inbox** shows messages and assignments per participant. **Activity** shows the recipient of
+Each row in **Participants** shows the agent’s role, availability, and assigned work. Use
+**Open terminal** or **Reconnect** to reach the participant’s terminal. **Tasks** and
+**Open inbox** take you to their work and messages.
+
+**Inbox** opens the selected thread and defaults new messages to its recipient. Use **Inbox
+recipient** in a compact view, or the roster beside the thread at wider widths, to switch
+participants. **Activity** shows the recipient of
 proposed, queued, and cancelled tasks, and includes the short task ID when a participant claims
 work. Open a result to see its details or create a follow-up. In the browser, select another
 workspace from the rail to see its Board, or select **Terminals** to return to its terminal.
 On a phone, tap **Workspaces** to expand the rail while the Board is open.
 On desktop, **Ctrl+Tab** and **Ctrl+Shift+Tab** switch workspaces from the Board, and
 **Back to terminals** returns to the selected workspace’s terminal.
+When you choose **Open terminal** from a task, the terminal shows the participant and task
+beside its session name. Open **Agent Board** again to return to the same task and recipient
+filter after refreshing the Board. If the task is gone, the Board returns to the filtered list.
 
 ![Browser Agent Board Inbox showing a participant’s messages on a phone](../screenshots/browser-agent-board-inbox.png)
 
@@ -115,7 +125,8 @@ when it can take work.
 
 ## Run an approved plan
 
-Open the Agent Board and choose **New goal** from **Tasks**. The draft prefers the saved lead,
+Choose **New goal** from **Tasks** or **Goals**. The Tasks summary shows the active goal’s state,
+completed tasks, and next action. The draft prefers the saved lead,
 or the orchestrator when no lead is saved. If that choice is unavailable, the first online
 participant starts as lead. Other online participants start checked as teammates. Review these
 choices before creating the goal. Roster updates preserve your selections.

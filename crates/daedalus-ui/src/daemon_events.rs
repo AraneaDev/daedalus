@@ -129,6 +129,7 @@ impl DaedalusApp {
         self.action_feed.connection(false);
         self.diagnostic_ticket = None;
         self.diagnostic_report = None;
+        self.diagnostic_refresh = None;
         self.runner_failure_ticket = None;
         self.state.connection = ConnectionState::Reconnecting;
         self.update_diagnostics_rows();
@@ -462,7 +463,17 @@ impl DaedalusApp {
                 let error = result.as_ref().err().cloned();
                 let current = self.state.worktree_modal.finish_submission(session, error);
                 if let Ok(workspace) = result {
+                    let message = current.then(|| {
+                        if workspace.root_dir.as_os_str().is_empty() {
+                            "Worktree opened.".into()
+                        } else {
+                            format!("Worktree opened · {}", workspace.root_dir.display())
+                        }
+                    });
                     self.register_created_workspace(workspace, current);
+                    if let Some(message) = message {
+                        self.show_toast(message, false);
+                    }
                 }
             }
             UiEvent::WorkspaceOnlyResult { session, result } => {
@@ -667,8 +678,11 @@ impl DaedalusApp {
             self.state.focused_divider = None;
             self.reveal_active_workspace();
         }
-        if self.state.settings.open && refresh_status_targets {
-            self.sync_status_targets();
+        if refresh_status_targets {
+            self.state.refresh_command_palette();
+            if self.state.settings.open {
+                self.sync_status_targets();
+            }
         }
         self.pointer.retire_selection_gestures(&self.state);
         self.advance_workspace_activity_anchor();

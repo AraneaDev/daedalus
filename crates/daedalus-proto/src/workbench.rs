@@ -434,6 +434,9 @@ pub struct WidgetResult {
     pub details: Vec<(String, String)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub element_values: BTreeMap<String, BTreeMap<String, String>>,
+    /// Source keys observed during a preview. Runtime snapshots omit this metadata.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub observed_keys: BTreeMap<String, Vec<String>>,
 }
 
 impl WidgetResult {

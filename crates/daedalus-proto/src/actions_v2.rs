@@ -547,6 +547,7 @@ mod tests {
                 label: "Fixture".into(),
                 level: crate::StatusLevel::Info,
                 details: vec![],
+                observed_keys: Default::default(),
                 element_values: Default::default(),
             })
             .into(),
@@ -581,6 +582,7 @@ mod tests {
                 label: "Fixture".into(),
                 level: crate::StatusLevel::Info,
                 details: vec![("Status".into(), "Ready".into())],
+                observed_keys: Default::default(),
                 element_values: Default::default(),
             })
             .into(),

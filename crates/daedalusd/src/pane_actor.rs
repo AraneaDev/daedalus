@@ -827,6 +827,7 @@ impl PaneOutput {
                     .map_or(0, |elapsed| elapsed.as_millis() as u64),
                 git_branch: None,
                 git_diff_stat: None,
+                runner_assignment: None,
             });
             let _ = self.events.send(ServerEvent::CommandFinished {
                 pane_id: self.pane_id,

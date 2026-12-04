@@ -52,6 +52,13 @@ fn setup_review_wheel_does_not_retarget_a_click_in_the_painted_form() {
             .find_map(|(candidate, rect)| (candidate == control).then_some(rect))
             .unwrap()
     };
+    w.app.state.setup_review.activate(Control::Details);
+    w.app.state.setup_review.set_focus(Control::Open);
+    let initial = w.app.state.setup_review.layout(modal, 1.);
+    w.app
+        .state
+        .setup_review
+        .reveal_control(&initial, Control::Command(1));
     let service = bounds(&w, Control::Command(1));
     let tests = bounds(&w, Control::Command(2));
     w.app.pointer.position = (
@@ -210,6 +217,7 @@ fn widget_editor_builds_previews_and_saves_a_daemon_definition() {
     workbench.app.handle_settings_action(duplicate);
     assert!(workbench.commands.try_recv().is_err());
     let result = WidgetResult {
+        observed_keys: Default::default(),
         element_values: Default::default(),
         label: "Ready".into(),
         level: StatusLevel::Ok,
@@ -609,6 +617,59 @@ fn installer_resume_and_finish_preserve_the_current_workspace_and_settings() {
     w.app.activate_workspace(workspace_id);
     assert!(w.app.state.setup_review.open);
     assert!(w.app.state.setup_review.feedback.contains("exited 7"));
+}
+
+#[test]
+fn setup_open_outcomes_use_reviewed_launch_ids() {
+    use daedalus_ui::setup_review::Control;
+
+    for (select_processes, expected) in [
+        (true, vec!["setup-agent", "setup-service"]),
+        (false, vec![]),
+    ] {
+        let mut w = Workbench::new();
+        daemon_capabilities(&mut w, true);
+        w.begin_review();
+        let review = &mut w.app.state.setup_review;
+        review.set_value(1, "serve --dev");
+        review.set_value(2, "unavailable-command");
+        let mut host = inspection();
+        host.available.extend(["codex".into(), "serve".into()]);
+        review.refresh(host);
+        review.activate(Control::Launch(2));
+        assert_eq!(review.activate(Control::Open), SetupAction::None);
+        assert!(review.feedback.contains("unavailable-command"));
+        review.activate(Control::Launch(2));
+        if select_processes {
+            review.activate(Control::Launch(1));
+        } else {
+            review.activate(Control::Launch(0));
+        }
+        let action = review.activate(Control::Open);
+        assert_eq!(action, SetupAction::Open);
+        w.app.handle_setup_action(action);
+        let UiCommand::CreateManualWorkspace { session, .. } = w.command() else {
+            panic!("expected workspace creation");
+        };
+        let ws = workspace("Workbench");
+        let id = ws.id;
+        w.app.handle_daemon_event(UiEvent::ManualWorkspaceCreated {
+            session,
+            workspace: ws,
+        });
+        let UiCommand::ApplySetup {
+            workspace_id,
+            assignments,
+            launch,
+            ..
+        } = w.command()
+        else {
+            panic!("expected reviewed setup to be applied");
+        };
+        assert_eq!(workspace_id, id);
+        assert_eq!(assignments.len(), 3);
+        assert_eq!(launch, expected);
+    }
 }
 
 #[test]
@@ -1040,8 +1101,123 @@ fn search_rejects_stale_results_and_routes_input_and_scrollback_to_the_selected_
 }
 
 #[test]
+fn command_palette_context_and_shortcuts_prioritize_the_current_view_and_confirm_closing() {
+    let mut w = Workbench::new();
+    w.app.state.connection = ConnectionState::Connected;
+    w.app.handle_ui_action(UiAction::ToggleCommandPalette);
+    assert_eq!(
+        w.app.state.action_palette.commands.first().unwrap().label(),
+        "New workspace"
+    );
+    w.app.handle_ui_action(UiAction::ActionPaletteCancel);
+
+    let mut current = workspace("Command contexts");
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![current.clone()]));
+    w.app.handle_ui_action(UiAction::ToggleCommandPalette);
+    assert_eq!(
+        w.app.state.action_palette.commands.first().unwrap().label(),
+        "Search terminal"
+    );
+    let search = w.app.state.action_palette.commands[0];
+    assert_eq!(search.group(), daedalus_ui::state::CommandGroup::Terminal);
+    assert_eq!(search.shortcut(false, false), Some("Ctrl+Shift+F"));
+    assert_eq!(search.shortcut(true, false), Some("Cmd+F"));
+    w.app.handle_ui_action(UiAction::CommandPaletteSetQuery(
+        "find terminal text".into(),
+    ));
+    assert_eq!(w.app.state.action_palette.commands.len(), 1);
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(w.app.state.search.is_some());
+    w.app.handle_ui_action(UiAction::ToggleSearch);
+
+    w.app.handle_ui_action(UiAction::ToggleCommandPalette);
+    w.app
+        .handle_ui_action(UiAction::CommandPaletteSetQuery("close terminal".into()));
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(w.app.state.terminal_close_modal.target.is_some());
+    w.app.handle_ui_action(UiAction::TerminalClose(
+        daedalus_ui::input::TerminalCloseAction::Cancel,
+    ));
+    w.app.handle_ui_action(UiAction::ToggleCommandPalette);
+    w.app
+        .handle_ui_action(UiAction::CommandPaletteSetQuery("close terminal".into()));
+    let layout =
+        daedalus_ui::layout::overlays::action_palette_choices_layout(800., 600., 1., &w.app.state);
+    let Some((heading, daedalus_ui::layout::overlays::PickerRow::Group(group))) =
+        layout.visible_rows().next()
+    else {
+        panic!("expected terminal group before the close command");
+    };
+    assert_eq!(group.label(), "Terminal");
+    let metrics = ViewportMetrics {
+        size: (800, 600).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let click = |app: &mut DaedalusApp, area: daedalus_ui::layout::Rect| {
+        app.handle_cursor_moved(area.x + area.width / 2., area.y + area.height / 2.);
+        app.click_at(metrics);
+    };
+    click(&mut w.app, heading);
+    assert!(w.app.state.action_palette.open);
+    assert!(w.app.state.terminal_close_modal.target.is_none());
+    click(
+        &mut w.app,
+        layout.choice_rect(0).expect("close command visible"),
+    );
+    assert!(w.app.state.terminal_close_modal.target.is_some());
+    w.app.handle_ui_action(UiAction::TerminalClose(
+        daedalus_ui::input::TerminalCloseAction::Cancel,
+    ));
+    assert!(
+        !w.commands
+            .try_iter()
+            .any(|message| matches!(message, UiCommand::ClosePaneFromDialog { .. }))
+    );
+
+    w.app.handle_ui_action(UiAction::ToggleCommandPalette);
+    w.app
+        .handle_ui_action(UiAction::CommandPaletteSetQuery("agent board".into()));
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(daedalus_ui::agent_board::is_visible(&w.app.state));
+    w.app.handle_ui_action(UiAction::ToggleCommandPalette);
+    let commands = &w.app.state.action_palette.commands;
+    assert_eq!(commands[0].label(), "Terminals");
+    assert_eq!(commands[0].shortcut(false, true), Some("Ctrl+Shift+G"));
+    let settings = commands
+        .iter()
+        .find(|command| command.label() == "Workspace settings")
+        .unwrap();
+    assert_eq!(settings.shortcut(false, true), None);
+    assert!(
+        !w.app
+            .state
+            .action_palette
+            .commands
+            .iter()
+            .any(|command| command.label() == "Close terminal")
+    );
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(!daedalus_ui::agent_board::is_visible(&w.app.state));
+
+    w.app.handle_ui_action(UiAction::ToggleCommandPalette);
+    w.app
+        .handle_ui_action(UiAction::CommandPaletteSetQuery("close terminal".into()));
+    w.app.handle_ui_action(UiAction::ActionPaletteDown);
+    assert!(!w.app.state.action_palette.query_focused);
+    current.panes.clear();
+    w.app
+        .handle_daemon_event(UiEvent::WorkspaceMembershipLoaded(vec![current]));
+    assert!(w.app.state.action_palette.open);
+    assert!(w.app.state.action_palette.query_focused);
+    assert!(w.app.state.action_palette.commands.is_empty());
+    assert!(w.app.state.terminal_close_modal.target.is_none());
+}
+
+#[test]
 fn command_palette_query_focus_keeps_selected_commands_and_ime_routing() {
-    use daedalus_ui::layout::overlays::choice_picker_layout;
+    use daedalus_ui::layout::overlays::action_palette_choices_layout;
     use winit::keyboard::{KeyCode, PhysicalKey};
 
     let mut w = Workbench::new();
@@ -1064,8 +1240,7 @@ fn command_palette_query_focus_keeps_selected_commands_and_ime_routing() {
         scale_factor: 1.,
         cell: (8., 16.),
     };
-    let query =
-        choice_picker_layout(320., 460., 1., w.app.state.palette_len(), selected, true).query();
+    let query = action_palette_choices_layout(320., 460., 1., &w.app.state).query();
     w.app
         .handle_cursor_moved(query.x + 5., query.y + query.height * 0.5);
     w.app.click_at(viewport);
@@ -1214,6 +1389,18 @@ fn local_approval_enter_uses_focused_choice_and_new_prompts_start_on_decline() {
     };
     let first = uuid::Uuid::new_v4();
     w.app.handle_daemon_event(prompt(first));
+    let tree = accessibility::workbench_tree(&w.app.state, 720., 480., 1., &mut Default::default());
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.label() == Some("Read clipboard text")
+            && node
+                .description()
+                .is_some_and(|text| text.contains("Requester details unavailable"))
+    }));
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Share clipboard once"))
+    );
     press(&mut w.app, KeyCode::Enter, NamedKey::Enter);
     assert!(
         matches!(w.command(), UiCommand::DecideLocalAction { approval_id, approved: false } if approval_id == first)
@@ -1249,6 +1436,7 @@ fn local_approval_enter_uses_focused_choice_and_new_prompts_start_on_decline() {
 #[test]
 fn palette_presets_worktrees_and_confirmation_send_the_selected_workspace_ids() {
     use daedalus_proto::{CustomAction, WorkspaceManifest};
+    use daedalus_ui::state::AgentPickerChoice;
     let mut w = Workbench::new();
     let mut ws = workspace("Tools");
     let id = ws.id;
@@ -1277,17 +1465,24 @@ fn palette_presets_worktrees_and_confirmation_send_the_selected_workspace_ids() 
         matches!(w.command(), UiCommand::RunWorkspaceAction { workspace_id, action_id}
             if workspace_id == id && action_id == "build")
     );
-    w.app.handle_ui_action(UiAction::ToggleAgentPicker);
-    w.app.handle_ui_action(UiAction::PickerUp);
-    let chosen = w.app.state.picker.selected_preset();
+    let choose_preset = |w: &mut Workbench, preset| {
+        w.app.handle_ui_action(UiAction::ToggleAgentPicker);
+        let picker = &mut w.app.state.picker;
+        picker.selected_index = picker
+            .choices()
+            .iter()
+            .position(|choice| *choice == AgentPickerChoice::Preset(preset))
+            .unwrap();
+    };
+    let chosen = AgentPreset::ALL[0];
+    choose_preset(&mut w, chosen);
     w.app.handle_ui_action(UiAction::PickerAdd);
     assert!(
         matches!(w.command(), UiCommand::AddAgent { workspace_id, preset, .. }
             if workspace_id == id && preset == chosen)
     );
-    w.app.handle_ui_action(UiAction::ToggleAgentPicker);
-    w.app.handle_ui_action(UiAction::PickerDown);
-    let chosen = w.app.state.picker.selected_preset();
+    let chosen = AgentPreset::ALL[1];
+    choose_preset(&mut w, chosen);
     w.app.handle_ui_action(UiAction::PickerConfirm);
     assert!(
         matches!(w.command(), UiCommand::ReplaceAgentPreset { workspace_id, preset, old_pane_id, .. }
@@ -1390,6 +1585,12 @@ fn dormant_workspaces_spawn_once_and_failure_forwarding_revalidates_agent_choice
     assert_eq!(w.app.state.focused_pane_id(), Some(runner));
     w.app.handle_ui_action(UiAction::ToggleZoom);
     w.app.handle_ui_action(UiAction::ForwardFailureToAgent);
+    assert!(w.app.state.failure_recipients.is_some());
+    assert!(
+        w.idle(),
+        "review must precede forwarding to the only eligible Agent"
+    );
+    w.app.handle_ui_action(UiAction::FailureRecipientConfirm);
     assert!(
         matches!(w.command(), UiCommand::ForwardRunnerFailureToAgent { runner_pane_id, agent_pane_id}
             if (runner_pane_id, agent_pane_id) == (runner, agent))
@@ -1710,7 +1911,7 @@ fn pointer_routes_header_sidebar_and_overlay_clicks_using_the_rendered_layout() 
         },
         sidebar_workspace_close_rect,
     };
-    use daedalus_ui::sidebar_content::SidebarRow;
+    use daedalus_ui::{sidebar_content::SidebarRow, state::AgentPickerChoice};
     let metrics = ViewportMetrics {
         size: (1440, 900).into(),
         scale_factor: 1.,
@@ -1779,6 +1980,7 @@ fn pointer_routes_header_sidebar_and_overlay_clicks_using_the_rendered_layout() 
             captured_at_ms: 0,
             git_branch: None,
             git_diff_stat: None,
+            runner_assignment: None,
         }))),
     });
     assert!(w.app.state.settings.open);
@@ -1831,7 +2033,15 @@ fn pointer_routes_header_sidebar_and_overlay_clicks_using_the_rendered_layout() 
         w.app.state.picker.selected_index,
         false,
     );
-    click(&mut w.app, picker.row(0));
+    let index = w
+        .app
+        .state
+        .picker
+        .choices()
+        .iter()
+        .position(|choice| *choice == AgentPickerChoice::Preset(AgentPreset::ALL[0]))
+        .unwrap();
+    click(&mut w.app, picker.row(index));
     assert!(
         matches!(w.command(), UiCommand::AddAgent { workspace_id, preset, .. }
             if workspace_id == second.id && preset == AgentPreset::ALL[0])
@@ -3418,7 +3628,8 @@ fn worktree_submission_waits_for_the_daemon_and_preserves_the_branch() {
         matches!(w.command(), UiCommand::CreateWorktreeWorkspace { session: queued, branch, intent, .. }
         if queued == session && branch == "feature/health" && intent == Some(daedalus_proto::actions_v2::BranchIntent::Existing))
     );
-    let created = workspace("Health checkout");
+    let mut created = workspace("Health checkout");
+    created.root_dir = "/repo/feature-health".into();
     let id = created.id;
     w.app.handle_daemon_event(UiEvent::WorktreeSubmission {
         session,
@@ -3426,6 +3637,9 @@ fn worktree_submission_waits_for_the_daemon_and_preserves_the_branch() {
     });
     assert!(!w.app.state.worktree_modal.open);
     assert_eq!(w.app.state.active_workspace_id, Some(id));
+    assert!(
+        matches!(&w.app.state.toast, Some((message, false, _)) if message == "Worktree opened · /repo/feature-health")
+    );
 }
 
 #[test]
@@ -3453,6 +3667,10 @@ fn worktree_fallback_uses_folder_suggestion() {
     ));
     w.app.handle_ui_action(UiAction::WorktreeModalCancel);
     w.app.handle_ui_action(UiAction::ToggleWorktreeModal);
+    assert_eq!(
+        w.app.state.worktree_modal.repository_context().as_deref(),
+        Some("/home/dev")
+    );
     w.app
         .handle_ui_action(UiAction::WorktreeModalSetText("main".into()));
     w.app.handle_ui_action(UiAction::WorktreeCycleFocus(false));
@@ -4660,6 +4878,49 @@ fn close_uses_authoritative_compose_availability_on_open_and_submit() {
     assert!(
         matches!(w.command(), UiCommand::CloseWorkspace { id: target, compose_down: false, .. } if target == id)
     );
+}
+
+#[test]
+fn worktree_intent_and_close_impact() {
+    let mut w = Workbench::new();
+    let mut ws = workspace("Branch checkout");
+    ws.root_dir = "/repo/linked/feature".into();
+    ws.git_branch = Some("feature".into());
+    ws.compose_teardown_available = Some(true);
+    ws.git_status = Some(daedalus_proto::GitWorkspaceStatus {
+        is_worktree: true,
+        dirty: false,
+        ahead: 0,
+        behind: 0,
+    });
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws.clone()]);
+    w.app.open_close_modal_for_workspace(id);
+    w.app.handle_ui_action(UiAction::CloseModalToggleWorktree);
+
+    fn sees(app: &DaedalusApp, label: &str) -> bool {
+        accessibility::workbench_tree(&app.state, 320., 262., 1., &mut Default::default())
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some(label))
+    }
+    assert!(sees(&w.app, "Stop Compose · Remove checkout"));
+    assert!(sees(&w.app, "feature · /repo/linked/feature"));
+    ws.git_status.as_mut().unwrap().dirty = true;
+    ws.compose_teardown_available = Some(false);
+    w.app.state.set_workspaces(vec![ws]);
+    assert!(sees(
+        &w.app,
+        "Compose unchanged · Removal needs confirmation"
+    ));
+    w.app.confirm_close_workspace();
+    assert!(w.idle());
+    w.app.handle_ui_action(UiAction::CloseModalToggleForce);
+    assert!(sees(&w.app, "Compose unchanged · Remove dirty checkout"));
+    w.app.confirm_close_workspace();
+    assert!(matches!(w.command(), UiCommand::CloseWorkspace {
+        id: target, compose_down: false, remove_worktree: true, force_remove_worktree: true,
+    } if target == id));
 }
 
 #[test]

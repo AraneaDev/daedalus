@@ -48,6 +48,9 @@ pub struct WidgetDraft {
     pub interval: String,
     pub output: CommandOutput,
     pub publish_key: String,
+    pub published_source: bool,
+    pub(crate) show_field_selectors: bool,
+    pub(crate) preview_only: bool,
     pub summary: String,
     pub details: String,
     pub url: String,
@@ -104,6 +107,9 @@ impl WidgetDraft {
             interval: String::new(),
             output: CommandOutput::default(),
             publish_key: String::new(),
+            published_source: false,
+            show_field_selectors: false,
+            preview_only: false,
             summary: String::new(),
             details: String::new(),
             url: String::new(),
@@ -258,11 +264,22 @@ impl WidgetDraft {
             .is_ok_and(|initial| current != &initial)
     }
 
+    pub(crate) fn simple_source(&self) -> bool {
+        matches!(
+            self.definition.sources.as_slice(),
+            [] | [NamedSource {
+                source: WidgetSource::Command { .. } | WidgetSource::Published { .. },
+                ..
+            }]
+        )
+    }
+
     fn load_fields(&mut self) {
         self.executable.clear();
         self.arguments.clear();
         self.interval.clear();
         self.publish_key.clear();
+        self.published_source = false;
         self.output = CommandOutput::default();
         if let Some(source) = self.definition.sources.first() {
             match &source.source {
@@ -281,7 +298,10 @@ impl WidgetDraft {
                         .unwrap_or_default();
                     self.output.clone_from(output);
                 }
-                WidgetSource::Published { key } => self.publish_key.clone_from(key),
+                WidgetSource::Published { key } => {
+                    self.publish_key.clone_from(key);
+                    self.published_source = true;
+                }
                 _ => {}
             }
         }
@@ -389,7 +409,10 @@ impl WidgetDraft {
             .first()
             .map_or("main", |source| source.id.as_str())
             .to_owned();
-        let source = if !self.executable.trim().is_empty() {
+        let source = if self.published_source {
+            let key = self.publish_key.trim();
+            (!key.is_empty()).then(|| WidgetSource::Published { key: key.into() })
+        } else if !self.executable.trim().is_empty() {
             let mut argv = vec![self.executable.trim().to_owned()];
             if !self.arguments.trim().is_empty() {
                 let arguments: Vec<String> = serde_json::from_str(&self.arguments).map_err(
@@ -432,11 +455,13 @@ impl WidgetDraft {
                 },
                 output: self.output.clone(),
             })
-        } else if !self.publish_key.trim().is_empty() {
-            Some(WidgetSource::Published {
-                key: self.publish_key.trim().into(),
-            })
         } else {
+            if !self.arguments.trim().is_empty()
+                || !self.interval.trim().is_empty()
+                || self.output != CommandOutput::default()
+            {
+                return Err("Enter an executable for the command settings.".into());
+            }
             None
         };
         if let Some(source) = source {
@@ -449,6 +474,11 @@ impl WidgetDraft {
             } else {
                 definition.sources.push(named);
             }
+        } else if matches!(
+            definition.sources.first().map(|source| &source.source),
+            Some(WidgetSource::Command { .. } | WidgetSource::Published { .. })
+        ) {
+            definition.sources.remove(0);
         }
         Ok(())
     }

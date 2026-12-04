@@ -13,8 +13,6 @@ use crate::renderer::{
 };
 use crate::settings::argument_line_ranges;
 use daedalus_proto::agent_bus::{Outcome, Request};
-use glyphon::Family;
-use glyphon::cosmic_text::{Cursor, Ellipsize};
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -333,13 +331,9 @@ impl TextRenderer {
             Some(Action::ParticipantTasks(_)) => {
                 self.board_icon_label(spec, Tab::Tasks, theme, false)
             }
-            Some(Action::GoToParticipants) => {
-                self.board_icon_label(spec, Tab::Participants, theme, false)
-            }
+            Some(Action::SetupNext) => self.board_icon_label(spec, Tab::Participants, theme, false),
             Some(Action::Lead(_)) => self.board_editor_label(spec, WorkbenchIcon::Check, true),
-            Some(Action::Plan(PlanAction::Open(PlanView::Overview)))
-                if item.label == "Workspace plans" =>
-            {
+            Some(Action::Plan(PlanAction::Open(PlanView::Overview))) if item.label == "Goals" => {
                 self.board_editor_label(spec, WorkbenchIcon::Board, true);
             }
             Some(Action::Approve(_)) => self.board_editor_label(spec, WorkbenchIcon::Check, false),
@@ -493,7 +487,7 @@ impl TextRenderer {
                                 .as_ref()
                                 .is_some_and(|editor| editor.plan_lead_open),
                         ),
-                        _ => ("Participant filter", state.agent_board.task_filter_open),
+                        _ => ("Standalone tasks for", state.agent_board.task_filter_open),
                     };
                 let trailing =
                     self.board_picker_indicator(rect, padding, expanded, theme.text_muted);
@@ -502,6 +496,15 @@ impl TextRenderer {
                     .split_once(" · ")
                     .unwrap_or((caption, &item.label));
                 self.board_field_text(spec, caption, value, trailing, theme);
+            }
+            Some(Action::InboxPicker) => {
+                let expanded = state.agent_board.inbox_picker_open;
+                let trailing =
+                    self.board_picker_indicator(rect, padding, expanded, theme.text_muted);
+                self.push_chrome_line(ChromeLineSpec {
+                    max_w: (spec.max_w - trailing).max(1.),
+                    ..spec
+                });
             }
             Some(Action::WorkspacePicker) => {
                 let expanded = state.agent_board.workspace_picker_return.is_some();
@@ -683,97 +686,27 @@ impl TextRenderer {
 
     fn board_editable_line(
         &mut self,
-        mut spec: ChromeLineSpec<'_>,
+        spec: ChromeLineSpec<'_>,
         value: &str,
         selection: Option<Range<usize>>,
         line: Range<usize>,
         theme: &Theme,
     ) {
-        let Some(selection) = selection else {
-            if !value.is_empty() {
-                self.push_chrome_line(ChromeLineSpec {
-                    text: value,
-                    ..spec
-                });
-            }
-            return;
-        };
-        let viewport = spec.max_w;
-        let caret_width = self.scale_factor.max(1.);
-        spec.bounds.x = spec.left;
-        spec.bounds.width = viewport;
-        let line_height = spec.line_height_logical * self.scale_factor;
-        let Some(mut item) = self.build_chrome_text_with(
-            spec,
-            false,
-            false,
-            Family::SansSerif,
-            |buffer, attrs, shaping| {
-                buffer.set_ellipsize(Ellipsize::None);
-                buffer.set_size(None, Some(line_height * 1.5));
-                buffer.set_text(value, attrs, shaping, None);
-            },
-        ) else {
-            return;
-        };
-        let offset = line.start;
-        let line_end = offset + value.len();
-        let caret = (offset..=line_end)
-            .contains(&selection.end)
-            .then(|| Cursor::new(0, selection.end - offset));
-        let local = |index: usize| Cursor::new(0, index.clamp(offset, line_end) - offset);
-        let start = local(selection.start.min(selection.end));
-        let end = local(selection.start.max(selection.end));
-        let top = spec.top.max(spec.bounds.y);
-        let height = ((spec.top + line_height).min(spec.bounds.bottom()) - top).max(0.);
-        let run = item.buffer.layout_runs().next();
-        let caret_x = caret.map(|cursor| {
-            run.as_ref()
-                .and_then(|run| run.cursor_position(&cursor))
-                .unwrap_or_default()
-        });
-        let shift = caret_x.map_or(0., |x| (x - (viewport - caret_width).max(0.)).max(0.));
-        let mut highlight = |x: f32, width: f32| {
-            let left = (x - shift).clamp(0., viewport);
-            let right = (x + width - shift).clamp(0., viewport);
-            if right > left {
-                self.board_icon_quads.push(QuadInstance::from_xywh(
-                    spec.left + left,
-                    top,
-                    right - left,
-                    height,
-                    theme.text_muted.with_alpha(0.24),
-                ));
-            }
-        };
-        if start != end
-            && let Some(run) = run.as_ref()
-        {
-            for (x, width) in run.highlight(start, end) {
-                highlight(x, width);
-            }
+        if let Some(selection) = selection {
+            self.push_editable_line(
+                spec,
+                value,
+                selection,
+                line,
+                theme,
+                super::TextLayer::Chrome,
+            );
+        } else if !value.is_empty() {
+            self.push_chrome_line(ChromeLineSpec {
+                text: value,
+                ..spec
+            });
         }
-        if line_end < line.end
-            && selection.start.min(selection.end) < line.end
-            && selection.start.max(selection.end) > line_end
-        {
-            let x = run
-                .as_ref()
-                .and_then(|run| run.cursor_position(&Cursor::new(0, value.len())))
-                .unwrap_or_default();
-            highlight(x, 4. * caret_width);
-        }
-        if let Some(x) = caret_x {
-            self.board_icon_quads.push(QuadInstance::from_xywh(
-                spec.left + (x - shift).max(0.),
-                top,
-                caret_width.min(viewport),
-                height,
-                theme.text_primary,
-            ));
-        }
-        item.left -= shift;
-        self.chrome_items.push(item);
     }
 
     fn board_multiline_field(
@@ -1552,7 +1485,7 @@ mod tests {
         let button = layout
             .items
             .iter()
-            .find(|item| item.action == Some(Action::GoToParticipants))
+            .find(|item| item.action == Some(Action::SetupNext))
             .unwrap();
         renderer.board_label(button, &state, &theme, 320.);
         assert_eq!(
@@ -1560,7 +1493,7 @@ mod tests {
                 .chrome_items
                 .first()
                 .map(|item| item.buffer.lines[0].text()),
-            Some("Go to Participants")
+            Some("Open an Agent")
         );
         assert_eq!(button.rect.height, crate::layout::BUTTON_HEIGHT);
         assert!(guidance.rect.bottom() <= button.rect.y);

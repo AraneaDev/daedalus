@@ -298,11 +298,7 @@ impl SettingsDialog {
     pub(super) fn diagnostic_rows(&self, pages: Vec<Control>) -> Vec<Vec<Control>> {
         use Control::*;
         let panel = &self.diagnostics;
-        let mut rows = vec![
-            pages,
-            vec![DiagnosticRefresh, DiagnosticCopy],
-            vec![DiagnosticTheme, StatusPage],
-        ];
+        let mut rows = vec![pages, vec![DiagnosticRefresh, DiagnosticCopy]];
         let mut sections = panel.sections.iter().copied().enumerate().peekable();
         for index in 0..panel.lines.len() {
             if let Some((section, (start, _))) = sections.peek().copied()
@@ -369,7 +365,6 @@ impl SettingsDialog {
                 .unwrap_or_default(),
             DiagnosticRefresh => "Refresh diagnostics".into(),
             DiagnosticCopy => "Copy diagnostics".into(),
-            DiagnosticTheme => format!("Theme · {}", self.diagnostics.theme),
             StatusPage => "Workspace status".into(),
             StatusBack => "Back".into(),
             StatusExternalHeading | StatusAgentHeading | StatusSourcesHeading => {
@@ -480,7 +475,6 @@ impl SettingsDialog {
         let request = match control {
             DiagnosticRefresh => return SettingsAction::RefreshDiagnostics,
             DiagnosticCopy => return SettingsAction::CopyDiagnostics,
-            DiagnosticTheme => return SettingsAction::NextTheme,
             StatusLevelChoice | StatusAgentPane | AgentStateChoice => {
                 self.toggle_picker(control);
                 return SettingsAction::None;

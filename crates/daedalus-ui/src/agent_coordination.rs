@@ -17,7 +17,7 @@ use winit::keyboard::{Key, NamedKey};
 mod plans;
 mod task_details;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum BoardScrollRegion {
     List,
     Inspector,
@@ -38,7 +38,9 @@ impl DaedalusApp {
         panel.visible = Some(true);
         panel.workspace_picker_return = None;
         panel.focused = Some(Action::Toggle);
-        panel.list_offset = 0.;
+        if panel.terminal_visit.is_none() {
+            panel.list_offset = 0.;
+        }
         panel.refresh_at = None;
         self.request_redraw();
     }
@@ -101,6 +103,7 @@ impl DaedalusApp {
                 return;
             }
             let request = match panel.tab {
+                _ if panel.terminal_visit.is_some() => Request::Board,
                 Tab::Activity => Request::Timeline {
                     after: panel.timeline_cursor,
                 },
@@ -210,6 +213,12 @@ impl DaedalusApp {
         let current_activity = panel.tab == Tab::Activity && timeline;
         panel.pending = Some(ticket);
         panel.active_request = Some(request.clone());
+        if request == Request::Board
+            && panel.visible == Some(true)
+            && let Some(visit) = panel.terminal_visit.as_mut()
+        {
+            visit.refresh = Some(ticket);
+        }
         panel.inbox_receipt = None;
         panel.confirmed = false;
         if agent_board::is_write(&request) {
@@ -424,7 +433,12 @@ impl DaedalusApp {
                     panel.timeline_error = Some("Unexpected Activity response.".into());
                 }
                 let inbox_focus_removed = matches!(&panel.focused, Some(Action::Inbox(name) | Action::RefreshInbox(name))
-                    if !board.participants.iter().any(|member| member.name == *name));
+                    if !board.participants.iter().any(|member| member.name == *name))
+                    || (panel.focused == Some(Action::InboxPicker)
+                        && board.participants.is_empty());
+                if board.participants.is_empty() {
+                    panel.inbox_picker_open = false;
+                }
                 if let Some(editor) = &mut panel.editor
                     && let Err(error) = editor.refresh_policy(&board)
                 {
@@ -447,7 +461,8 @@ impl DaedalusApp {
                     .as_deref()
                     .is_some_and(|name| agent_board::online(&board, name));
                 let missing_action = match panel.focused {
-                    Some(Action::GoToParticipants) => orchestrator_online,
+                    Some(Action::SetupNext) if panel.plans.view.is_none() => orchestrator_online,
+                    Some(Action::FocusApprovals) => board.proposals.is_empty(),
                     Some(Action::Edit(EditorKind::Dispatch)) => !orchestrator_online,
                     _ => false,
                 };
@@ -520,6 +535,41 @@ impl DaedalusApp {
                         _ => Action::Tab(panel.tab),
                     });
                     panel.list_offset = 0.;
+                }
+                if visible
+                    && panel
+                        .terminal_visit
+                        .as_ref()
+                        .is_some_and(|visit| visit.refresh == Some(ticket))
+                    && let Some(visit) = panel.terminal_visit.take()
+                {
+                    panel.list_offset = visit.list_offset;
+                    panel.inspector_offset = visit.inspector_offset;
+                    if let Some(agent_board::Details::Task(task)) = visit.details
+                        && let Some(board) = &panel.snapshot
+                        && let Some(selected) = agent_board::task(board, task)
+                        && (board.proposals.iter().any(|proposal| proposal.id == task)
+                            || panel
+                                .filter
+                                .as_ref()
+                                .is_none_or(|name| selected.to == *name))
+                    {
+                        panel.details = Some(agent_board::Details::Task(task));
+                        panel.attention_return = visit.attention.filter(|target| {
+                            target.opens_task(task)
+                                && board.proposals.iter().any(|proposal| proposal.id == task)
+                        });
+                        panel.reveal_inspected_entry = true;
+                        panel.focused = Some(Action::CloseDetails);
+                    } else if visit.details.is_some() && panel.tab == Tab::Tasks {
+                        panel.focused = Some(if panel.filter.is_some() {
+                            Action::TaskFilter
+                        } else {
+                            Action::Tab(Tab::Tasks)
+                        });
+                    } else {
+                        panel.focused = Some(Action::Tab(panel.tab));
+                    }
                 }
                 panel.sync_attention_focus();
                 if checked {
@@ -649,6 +699,14 @@ impl DaedalusApp {
                 panel.list_offset = 0.;
             }
         }
+        if visible
+            && panel
+                .terminal_visit
+                .as_ref()
+                .is_some_and(|visit| visit.refresh.is_none())
+        {
+            panel.refresh_at = None;
+        }
         let queued_refresh = visible && panel.refresh_queued;
         let next = next
             .filter(|_| !queued_policy || visible && panel.approval_draft.is_some())
@@ -698,7 +756,80 @@ impl DaedalusApp {
 
     pub(super) fn activate_agent_board(&mut self, action: Action) {
         let visible = agent_board::is_visible(&self.state);
+        if let Action::Focus(pane) = &action
+            && (!visible
+                || !self
+                    .state
+                    .active_workspace()
+                    .is_some_and(|workspace| workspace.panes.contains(pane)))
+        {
+            return;
+        }
         let workspace = self.state.active_workspace_id;
+        if matches!(action, Action::SetupNext | Action::FocusApprovals) {
+            let panel = &self.state.agent_board;
+            if !visible || workspace != panel.workspace || panel.workspace_picker_return.is_some() {
+                return;
+            }
+            if action == Action::FocusApprovals {
+                if let Some(Action::Attention(target)) = panel.first_task_approval()
+                    && target.resolve(&self.state).is_some()
+                {
+                    self.focus_agent_board(Action::Attention(target));
+                }
+                return;
+            }
+            let goal = panel.plans.view == Some(agent_board::PlanView::Overview)
+                || (!panel.supported && panel.plans.view.is_none());
+            if panel.editor.is_some()
+                || panel.details.is_some()
+                || if goal {
+                    !panel.plans_supported
+                        || panel.plans.error.is_some()
+                        || panel
+                            .plans
+                            .board
+                            .as_ref()
+                            .is_none_or(|board| board.active.is_some())
+                        || agent_board::plans::can_create(&self.state)
+                } else {
+                    panel.tab == Tab::Participants
+                        || panel.plans.view.is_some()
+                        || panel.snapshot.as_ref().is_none_or(|board| {
+                            board
+                                .orchestrator
+                                .as_deref()
+                                .is_some_and(|name| agent_board::online(board, name))
+                        })
+                }
+            {
+                return;
+            }
+            let step = panel
+                .snapshot
+                .as_ref()
+                .map_or(agent_board::SetupStep::OpenAgent, |snapshot| {
+                    agent_board::setup_step(&self.state, snapshot, goal)
+                });
+            let focus = match step {
+                agent_board::SetupStep::OpenAgent => {
+                    self.open_agent_picker();
+                    return;
+                }
+                agent_board::SetupStep::Register(pane) => Action::Edit(EditorKind::Join(pane)),
+                agent_board::SetupStep::ChooseOrchestrator(name) => Action::Lead(name),
+                agent_board::SetupStep::Reconnect(name) => {
+                    Action::Edit(EditorKind::Reconnect(name))
+                }
+            };
+            self.activate_agent_board(Action::Tab(Tab::Participants));
+            if matches!(focus, Action::Edit(EditorKind::Join(_))) {
+                self.activate_agent_board(focus);
+            } else {
+                self.focus_agent_board(focus);
+            }
+            return;
+        }
         let panel = &mut self.state.agent_board;
         let choosing_workspace =
             matches!(action, Action::WorkspacePicker | Action::ChooseWorkspace(_));
@@ -720,6 +851,25 @@ impl DaedalusApp {
         if !choosing_workspace {
             if !matches!(action, Action::TaskFilter | Action::Filter(_)) {
                 panel.task_filter_open = false;
+            }
+            if !matches!(
+                action,
+                Action::ActivityParticipantPicker | Action::ActivityParticipant(_)
+            ) {
+                panel.activity_participant_open = false;
+            }
+            if !matches!(action, Action::InboxPicker | Action::Inbox(_)) {
+                panel.inbox_picker_open = false;
+            }
+            if matches!(
+                action,
+                Action::Tab(_)
+                    | Action::TaskDetails(_)
+                    | Action::Filter(_)
+                    | Action::ResultDetails(_)
+                    | Action::Inbox(_)
+            ) {
+                panel.terminal_visit = None;
             }
             close_goal_lead_picker_unless(&mut panel.editor, &action);
         }
@@ -751,6 +901,7 @@ impl DaedalusApp {
             Action::Toggle if visible => {
                 let restore = panel.return_to.take();
                 panel.visible = Some(false);
+                panel.terminal_visit = None;
                 panel.workspace_picker_return = None;
                 panel.refresh_queued = false;
                 panel.activity_refresh_pending = false;
@@ -778,12 +929,10 @@ impl DaedalusApp {
                         .editor
                         .as_ref()
                         .is_some_and(|editor| editor.kind == EditorKind::NewGoal) => {}
-            Action::Tab(_) | Action::GoToParticipants | Action::ParticipantTasks(_) => {
+            Action::SetupNext | Action::FocusApprovals => unreachable!(),
+            Action::Tab(_) | Action::ParticipantTasks(_) => {
                 let (tab, focus) = match action {
                     Action::Tab(tab) => (tab, Action::Tab(tab)),
-                    Action::GoToParticipants if visible => {
-                        (Tab::Participants, Action::Tab(Tab::Participants))
-                    }
                     Action::ParticipantTasks(name)
                         if panel.tab == Tab::Participants
                             && panel.snapshot.as_ref().is_some_and(|board| {
@@ -823,6 +972,13 @@ impl DaedalusApp {
                 }
                 self.save_workspace_view(|view| view.board_tab = tab);
             }
+            Action::InboxPicker => {
+                if visible && panel.tab == Tab::Inbox && panel.inbox_member.is_some() {
+                    panel.inbox_picker_open = !panel.inbox_picker_open;
+                    panel.focused = Some(Action::InboxPicker);
+                    panel.list_offset = 0.;
+                }
+            }
             Action::Inbox(name) => {
                 if !panel.snapshot.as_ref().is_some_and(|board| {
                     board.participants.iter().any(|member| member.name == name)
@@ -830,9 +986,13 @@ impl DaedalusApp {
                     return;
                 }
                 panel.attention_return = None;
+                if panel.tab != Tab::Inbox || panel.inbox_picker_open {
+                    panel.list_offset = 0.;
+                }
+                panel.inbox_picker_open = false;
                 panel.tab = Tab::Inbox;
                 panel.focused = Some(Action::RefreshInbox(name.clone()));
-                panel.list_offset = 0.;
+                panel.inspector_offset = 0.;
                 panel.details = None;
                 panel.plans.view = None;
                 panel.inbox_member = Some(name.clone());
@@ -874,6 +1034,34 @@ impl DaedalusApp {
                     && let Some(request) = panel.schedule_inbox_read()
                 {
                     self.request_agent_board(request);
+                }
+            }
+            Action::ActivityType(kind) => {
+                if visible && panel.tab == Tab::Activity {
+                    panel.activity_type = kind;
+                    panel.focused = Some(Action::ActivityType(kind));
+                    panel.list_offset = 0.;
+                }
+            }
+            Action::ActivityParticipantPicker => {
+                if visible && panel.tab == Tab::Activity {
+                    panel.activity_participant_open = !panel.activity_participant_open;
+                    panel.focused = Some(Action::ActivityParticipantPicker);
+                    panel.list_offset = 0.;
+                }
+            }
+            Action::ActivityParticipant(name) => {
+                if visible
+                    && panel.tab == Tab::Activity
+                    && panel.activity_participant_open
+                    && name
+                        .as_deref()
+                        .is_none_or(|name| agent_board::has_activity_participant(panel, name))
+                {
+                    panel.activity_participant_open = false;
+                    panel.activity_participant = name;
+                    panel.focused = Some(Action::ActivityParticipantPicker);
+                    panel.list_offset = 0.;
                 }
             }
             Action::RefreshActivity => {
@@ -1144,6 +1332,31 @@ impl DaedalusApp {
                 }
             }
             Action::Focus(pane) => {
+                let context = panel.snapshot.as_ref().and_then(|board| {
+                    let member = board
+                        .participants
+                        .iter()
+                        .find(|member| member.pane == pane)?;
+                    let task = match panel.details {
+                        Some(agent_board::Details::Task(id)) => {
+                            agent_board::task(board, id).filter(|task| task.to == member.name)
+                        }
+                        _ => None,
+                    };
+                    Some(task.map_or_else(
+                        || member.name.clone(),
+                        |task| format!("{} · {}", member.name, task.goal),
+                    ))
+                });
+                panel.terminal_visit = Some(agent_board::TerminalVisit {
+                    pane,
+                    context,
+                    details: panel.details,
+                    attention: panel.attention_return.clone(),
+                    list_offset: panel.list_offset,
+                    inspector_offset: panel.inspector_offset,
+                    refresh: None,
+                });
                 panel.attention_return = None;
                 panel.focused = None;
                 panel.visible = Some(false);
@@ -1193,6 +1406,10 @@ impl DaedalusApp {
             self.activate_agent_board(
                 if self.state.workspaces.len() > 1 && panel.workspace_picker_return.is_some() {
                     Action::WorkspacePicker
+                } else if panel.activity_participant_open {
+                    Action::ActivityParticipantPicker
+                } else if panel.inbox_picker_open {
+                    Action::InboxPicker
                 } else if panel.task_filter_open {
                     Action::TaskFilter
                 } else if let Some(editor) = panel.editor.as_ref() {
@@ -1336,6 +1553,7 @@ impl DaedalusApp {
         }
         if let Key::Named(direction @ (NamedKey::ArrowUp | NamedKey::ArrowDown)) = key
             && (self.move_task_filter_focus(&current, *direction == NamedKey::ArrowDown)
+                || self.move_inbox_picker_focus(&current, *direction == NamedKey::ArrowDown)
                 || self.move_participant_focus(&current, *direction == NamedKey::ArrowDown)
                 || self.move_goal_lead_focus(&current, *direction == NamedKey::ArrowDown))
         {
@@ -1351,6 +1569,42 @@ impl DaedalusApp {
             }
             _ => {}
         }
+        true
+    }
+
+    fn move_inbox_picker_focus(&mut self, current: &Action, forward: bool) -> bool {
+        let panel = &self.state.agent_board;
+        if !matches!(current, Action::InboxPicker | Action::Inbox(_)) {
+            return false;
+        }
+        if !panel.inbox_picker_open {
+            if forward && *current == Action::InboxPicker {
+                self.activate_agent_board(Action::InboxPicker);
+                return true;
+            }
+            return false;
+        }
+        let Some(board) = &panel.snapshot else {
+            return false;
+        };
+        let choices = std::iter::once(Action::InboxPicker)
+            .chain(
+                board
+                    .participants
+                    .iter()
+                    .map(|member| Action::Inbox(member.name.clone())),
+            )
+            .collect::<Vec<_>>();
+        let current = choices
+            .iter()
+            .position(|choice| choice == current)
+            .unwrap_or_default();
+        let next = if forward {
+            (current + 1).min(choices.len() - 1)
+        } else {
+            current.saturating_sub(1)
+        };
+        self.focus_agent_board(choices[next].clone());
         true
     }
 
@@ -1562,7 +1816,11 @@ impl DaedalusApp {
             board.list_scroll.is_none()
                 || matches!(
                     current,
-                    Action::CloseDetails | Action::CancelEdit | Action::Submit
+                    Action::CloseDetails
+                        | Action::CancelEdit
+                        | Action::Submit
+                        | Action::RefreshInbox(_)
+                        | Action::Edit(EditorKind::Message)
                 )
                 || scroll.actions.contains(current)
         });
@@ -1637,6 +1895,32 @@ impl DaedalusApp {
         self.request_redraw();
     }
 
+    pub(super) fn handle_agent_board_accessibility(
+        &mut self,
+        layout: &daedalus_ui::layout::WorkspaceLayout,
+        request: &accesskit::ActionRequest,
+    ) -> bool {
+        if self.state.active_overlay().is_some() {
+            return false;
+        }
+        if let Some((region, scroll, offset)) =
+            crate::accessibility::agent_board_scroll_request(&self.state, layout, request)
+        {
+            self.scroll_agent_board(region, scroll, offset);
+        } else if let Some(action) =
+            crate::accessibility::agent_board_action(&self.state, layout, request)
+        {
+            if request.action == accesskit::Action::Focus {
+                self.focus_agent_board(action);
+            } else {
+                self.activate_agent_board(action);
+            }
+        } else {
+            return false;
+        }
+        true
+    }
+
     pub(super) fn focus_agent_board(&mut self, action: Action) {
         let board = self
             .compute_current_layout()
@@ -1662,6 +1946,11 @@ impl DaedalusApp {
         }
         if !matches!(action, Action::TaskFilter | Action::Filter(_))
             && std::mem::take(&mut self.state.agent_board.task_filter_open)
+        {
+            self.state.agent_board.list_offset = 0.;
+        }
+        if !matches!(action, Action::InboxPicker | Action::Inbox(_))
+            && std::mem::take(&mut self.state.agent_board.inbox_picker_open)
         {
             self.state.agent_board.list_offset = 0.;
         }

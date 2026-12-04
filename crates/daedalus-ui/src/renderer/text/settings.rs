@@ -16,8 +16,9 @@ fn navigation_icon(control: Control) -> Option<WorkbenchIcon> {
         Control::AssignmentsPage => WorkbenchIcon::Launch,
         Control::WidgetsPage => WorkbenchIcon::Split,
         Control::CustomWidgetsPage | Control::CustomElements => WorkbenchIcon::Board,
+        Control::SharingPage => WorkbenchIcon::Sharing,
         Control::TemplatesPage => WorkbenchIcon::Copy,
-        Control::DiagnosticsPage => WorkbenchIcon::Activity,
+        Control::DiagnosticsPage | Control::StatusPage => WorkbenchIcon::Activity,
         Control::AgentDispatch => WorkbenchIcon::Board,
         Control::CustomEditorDefinition => WorkbenchIcon::Output,
         Control::CustomAppearance => WorkbenchIcon::Sun,
@@ -186,9 +187,11 @@ impl TextRenderer {
             .flatten();
         let report = dialog.widget_report();
         let report_status = report.map(|result| result.status_text());
-        let guidance = report_status
-            .as_deref()
-            .map_or_else(|| dialog.guidance(), |status| [status, ""]);
+        let report_freshness = report.map(|_| dialog.widget_report_freshness());
+        let guidance = report_status.as_deref().map_or_else(
+            || dialog.guidance(),
+            |status| [status, report_freshness.as_deref().unwrap_or_default()],
+        );
         for (index, message) in guidance.into_iter().enumerate() {
             line(
                 self,
@@ -348,6 +351,9 @@ impl TextRenderer {
                 let icon = match c {
                     Control::Cancel => Some(WorkbenchIcon::Close),
                     Control::ForwardOutput => Some(WorkbenchIcon::Forward),
+                    Control::SharingChooseImport => Some(WorkbenchIcon::Folder),
+                    Control::SharingChooseExport => Some(WorkbenchIcon::Save),
+                    Control::RerunOutput => Some(WorkbenchIcon::Refresh),
                     _ => None,
                 };
                 if let Some(icon) = icon {
@@ -664,6 +670,9 @@ impl TextRenderer {
                 Control::ReviewLibraryTemplate if compact_template_action => "Review file".into(),
                 Control::ExportLibraryTemplate if compact_template_action => "Export TOML".into(),
                 Control::RemoveLibraryTemplate if compact_template_action => "Remove".into(),
+                Control::Launch if r.width < 150. * scale && dialog.is_assignments_page() => {
+                    dialog.assignment_launch_button(true)
+                }
                 _ => dialog.label(c),
             };
             if widget_editor && r.width < 150. * scale {
@@ -954,6 +963,7 @@ impl TextRenderer {
                 Control::Save | Control::CustomSave | Control::CustomSaveTemplate => {
                     Some(WorkbenchIcon::Save)
                 }
+                Control::Launch if dialog.is_assignments_page() => None,
                 Control::Launch | Control::LaunchCustomTerminal => Some(WorkbenchIcon::Launch),
                 Control::Prev
                 | Control::CustomBack
@@ -987,8 +997,6 @@ impl TextRenderer {
                     navigation_icons.push((icon, r, color));
                     continue;
                 }
-                Control::DiagnosticTheme => Some(WorkbenchIcon::Sun),
-                Control::StatusPage => Some(WorkbenchIcon::Activity),
                 Control::CustomApplyDefinition | Control::CustomApplyImport => {
                     Some(WorkbenchIcon::Check)
                 }
@@ -1047,7 +1055,12 @@ impl TextRenderer {
         let hint = if let Some(prompt) = dialog.widget_exit_prompt() {
             prompt
         } else if dialog.is_standalone_output() {
-            dialog.error.as_deref().or(forwarding).unwrap_or_default()
+            dialog
+                .error
+                .as_deref()
+                .or(forwarding)
+                .or(runner_output.then_some(crate::state::FAILURE_FORWARD_SCOPE))
+                .unwrap_or_default()
         } else if dialog.status_feedback().is_some()
             || dialog.preset_launch_feedback().is_some()
             || dialog.widget_recovery_hint().is_some()
@@ -1064,7 +1077,10 @@ impl TextRenderer {
         } else {
             dialog.hint()
         };
-        if !hint.is_empty() {
+        let launch_summary = dialog.assignment_launch_summary();
+        let show_launch_summary = launch_summary.is_some()
+            && (hint.is_empty() || hint == "All text selected · Type to replace");
+        if !hint.is_empty() && !show_launch_summary {
             let color = if dialog.widget_exit_prompt().is_some() {
                 theme.text_muted
             } else if dialog.error.is_some()
@@ -1120,6 +1136,24 @@ impl TextRenderer {
                     false,
                 );
             }
+        }
+        if show_launch_summary && let Some(summary) = launch_summary {
+            let rect = layout.hint;
+            self.push_modal_wrapped_text(
+                ChromeLineSpec {
+                    text: &summary,
+                    left: rect.x + 8. * scale,
+                    top: rect.y,
+                    max_w: (rect.width - 16. * scale).max(1.),
+                    bounds: rect,
+                    font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL * scale / dpi,
+                    line_height_logical: 14. * scale / dpi,
+                    color: theme.text_muted,
+                    bold: false,
+                },
+                glyphon::Family::SansSerif,
+                0,
+            );
         }
         for reading in &layout.report_readings {
             let control = reading.control;

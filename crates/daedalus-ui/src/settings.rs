@@ -64,9 +64,11 @@ pub enum SettingsAction {
     OpenAgents,
     RefreshDiagnostics,
     CopyDiagnostics,
+    PickSharingImport(WorkspaceId),
+    PickSharingExport(WorkspaceId),
     ChooseRunnerRecipient(WorkspaceId, PaneId),
     ForwardRunnerFailure(WorkspaceId, PaneId),
-    NextTheme,
+    RerunRunnerFailure(WorkspaceId, PaneId),
     SetPreferenceTheme(ThemePreference),
     SetPreferenceAgent(AgentPreset),
     SetPreferenceFont(f32),
@@ -99,6 +101,8 @@ pub enum Control {
     WorkspaceSplitWidth,
     WorkspaceLoadCurrent,
     PreferencesPage,
+    ClientScopeHeading,
+    WorkspaceScopeHeading,
     PreferenceTheme,
     ChoosePreferenceTheme(ThemePreference),
     PreferenceAgent,
@@ -109,6 +113,7 @@ pub enum Control {
     AssignmentsPage,
     WidgetsPage,
     CustomWidgetsPage,
+    SharingPage,
     TemplatesPage,
     SelectTemplate(usize),
     UseTemplate,
@@ -122,7 +127,6 @@ pub enum Control {
     DiagnosticsPage,
     DiagnosticRefresh,
     DiagnosticCopy,
-    DiagnosticTheme,
     DiagnosticHeading(usize),
     DiagnosticLine(usize),
     StatusPage,
@@ -163,6 +167,18 @@ pub enum Control {
     ChooseWidgetTemplate(Option<usize>),
     LoadWidgetTemplate,
     CustomName,
+    CustomSourceHeading,
+    CustomSourceInAdvanced,
+    CustomToggleFieldSelectors,
+    CustomToggleElementPreview,
+    CustomCommandSource,
+    CustomPublishedSource,
+    CustomObservedHeading,
+    CustomObservedKey(usize),
+    CustomObservedDetailKey(usize),
+    CustomMissingPreviewFields,
+    CustomPreviewFreshness,
+    CustomManage,
     CustomExecutable,
     CustomArguments,
     CustomInterval,
@@ -220,6 +236,7 @@ pub enum Control {
     CustomDetail(usize),
     RunnerRecipient,
     ForwardOutput,
+    RerunOutput,
     CustomViewAction(usize),
     CustomRefresh,
     CustomAdvanced,
@@ -234,6 +251,8 @@ pub enum Control {
     CustomPath,
     CustomRoot,
     CustomImport,
+    SharingChooseImport,
+    SharingChooseExport,
     CustomExport,
     CustomImportTemplate,
     CustomExportTemplate,
@@ -298,10 +317,20 @@ impl Control {
                 | AssignmentsPage
                 | WidgetsPage
                 | CustomWidgetsPage
+                | SharingPage
                 | TemplatesPage
                 | AgentDispatch
                 | DiagnosticsPage
+                | StatusPage
         ) || self.is_widget_editor_navigation()
+    }
+
+    pub fn settings_scope_heading(self) -> Option<&'static str> {
+        match self {
+            ClientScopeHeading => Some("This client"),
+            WorkspaceScopeHeading => Some("This workspace"),
+            _ => None,
+        }
     }
 
     pub fn is_widget_editor_navigation(self) -> bool {
@@ -318,6 +347,7 @@ impl Control {
                 | CustomApplyImport
                 | CustomApplyDefinition
                 | ForwardOutput
+                | RerunOutput
                 | ApplyPreferenceFont
                 | LaunchCustomTerminal
         )
@@ -425,7 +455,11 @@ struct WidgetExitConfirmation {
 pub struct SettingsDialog {
     pub open: bool,
     standalone_output: Option<&'static str>,
+    sharing_workspace_label: String,
+    sharing_import_file: Option<std::path::PathBuf>,
     output_runner: Option<PaneId>,
+    runner_heading: Option<String>,
+    pub(crate) runner_assignment: Option<Assignment>,
     pub(crate) runner_recipient: Option<PaneId>,
     pub output_opener: Option<crate::state::OutputOpener>,
     pub error: Option<String>,
@@ -465,6 +499,7 @@ pub struct SettingsDialog {
     pub(crate) navigation_focus_visible: bool,
     pub invalid_field: Option<Control>,
     revision: u64,
+    scroll_revisions: u64,
     first_row: usize,
     editor_scroll_line: Option<(Control, usize)>,
     select_all: bool,
@@ -573,7 +608,11 @@ impl SettingsDialog {
             }
             let mut actions = vec![Cancel];
             if self.output_runner.is_some() {
-                actions.extend([RunnerRecipient, ForwardOutput]);
+                actions.push(RunnerRecipient);
+                if self.runner_assignment.is_some() {
+                    actions.push(RerunOutput);
+                }
+                actions.push(ForwardOutput);
             }
             rows.push(actions);
             return rows;
@@ -589,7 +628,7 @@ impl SettingsDialog {
         if self.local_preferences_only {
             return self.preference_rows(vec![PreferencesPage]);
         }
-        let mut pages = Vec::new();
+        let mut pages = vec![WorkspaceScopeHeading];
         if self.custom_supported {
             pages.push(WorkspacePage);
         }
@@ -597,11 +636,16 @@ impl SettingsDialog {
         if self.custom_supported {
             pages.push(CustomWidgetsPage);
         }
-        pages.extend([DiagnosticsPage, PreferencesPage]);
         if self.custom_supported {
-            pages.push(TemplatesPage);
+            pages.extend([TemplatesPage, SharingPage]);
         }
-        pages.push(AgentDispatch);
+        pages.extend([
+            StatusPage,
+            AgentDispatch,
+            ClientScopeHeading,
+            PreferencesPage,
+            DiagnosticsPage,
+        ]);
         match self.page {
             Page::TerminalLaunch => unreachable!("terminal launch rows are handled by the form"),
             Page::Preferences => self.preference_rows(pages),
@@ -633,6 +677,20 @@ impl SettingsDialog {
 
     pub(crate) fn is_workspace_page(&self) -> bool {
         self.page == Page::Workspace
+    }
+
+    pub fn sharing_active(&self) -> bool {
+        self.open && self.is_custom_page() && self.custom.sharing
+    }
+
+    pub fn set_sharing_workspace_label(&mut self, label: String) {
+        self.sharing_workspace_label = label;
+    }
+
+    pub fn set_sharing_import_file(&mut self, path: std::path::PathBuf) {
+        self.set_value(CustomPath, &path.to_string_lossy());
+        self.sharing_import_file = Some(path);
+        self.set_focus(CustomImport);
     }
 
     pub fn is_assignments_page(&self) -> bool {
@@ -698,9 +756,15 @@ impl SettingsDialog {
                 | StatusSourcesEmpty
                 | PresetLaunchFailure(_)
                 | CustomPreviewHeading
+                | CustomSourceHeading
+                | CustomSourceInAdvanced
+                | CustomObservedHeading
+                | CustomMissingPreviewFields
+                | CustomPreviewFreshness
                 | CustomElementPosition
                 | TemplateLibraryEmpty
         ) || control.status_heading().is_some()
+            || control.settings_scope_heading().is_some()
             || self.is_import_review_text(control)
             || self.is_widget_report_text(control)
             || (matches!(control, CustomDetail(_))
@@ -729,10 +793,22 @@ impl SettingsDialog {
     }
 
     pub fn control_order(&self) -> impl Iterator<Item = Control> + use<> {
+        let rows = self.rows();
+        let preview = [
+            CustomPreviewHeading,
+            CustomPreviewFreshness,
+            CustomDetail(0),
+        ]
+        .map(|control| {
+            (self.widget_editor_page() == Some(CustomElements)
+                && !rows.iter().flatten().any(|candidate| *candidate == control))
+            .then_some(control)
+        });
         self.has_header_close()
             .then_some(CloseSettings)
             .into_iter()
-            .chain(self.rows().into_iter().flatten())
+            .chain(rows.into_iter().flatten())
+            .chain(preview.into_iter().flatten())
     }
 
     pub(crate) fn has_header_close(&self) -> bool {
@@ -781,11 +857,17 @@ impl SettingsDialog {
         if let Some(label) = self.preference_label(c) {
             return label;
         }
+        if c == SharingPage {
+            return "Sharing".into();
+        }
         if c == RunnerRecipient {
             return "Send to agent".into();
         }
         if c == ForwardOutput {
             return "Forward failure".into();
+        }
+        if c == RerunOutput {
+            return "Rerun".into();
         }
         if self.is_standalone_output() && c == Cancel {
             return "Close".into();
@@ -806,6 +888,9 @@ impl SettingsDialog {
             return label;
         }
         match c {
+            ClientScopeHeading | WorkspaceScopeHeading => {
+                c.settings_scope_heading().unwrap_or_default().into()
+            }
             WorkspacePage => "Workspace".into(),
             WorkspaceName | WorkspaceSplitWidth => format!(
                 "{}   {}",
@@ -938,7 +1023,9 @@ impl SettingsDialog {
     }
 
     pub fn heading(&self) -> String {
-        if self.is_terminal_launch() || self.output_runner.is_some() {
+        if let Some(heading) = &self.runner_heading {
+            heading.clone()
+        } else if self.is_terminal_launch() {
             String::new()
         } else if self.is_standalone_output() {
             self.custom
@@ -1052,6 +1139,10 @@ impl SettingsDialog {
         Some((self.widget_workspace?, self.output_runner?))
     }
 
+    pub fn runner_assignment(&self) -> Option<&Assignment> {
+        self.runner_assignment.as_ref()
+    }
+
     pub fn select_runner_recipient(
         &mut self,
         workspace: WorkspaceId,
@@ -1098,7 +1189,15 @@ impl SettingsDialog {
         trace: daedalus_proto::FailureTrace,
     ) {
         let runner = trace.pane_id;
+        let check = trace
+            .runner_assignment
+            .as_ref()
+            .map(|assignment| assignment.name.as_str())
+            .or(trace.command.as_deref())
+            .unwrap_or("Runner command");
+        let heading = format!("{check} · Exit {}", trace.exit_code);
         let mut details = vec![("Exit status".into(), trace.exit_code.to_string())];
+        details.push(("Output".into(), trace.output));
         if let Some(command) = trace.command {
             details.push(("Command".into(), command));
         }
@@ -1111,7 +1210,6 @@ impl SettingsDialog {
         if let Some(branch) = trace.git_branch {
             details.push(("Branch".into(), branch));
         }
-        details.push(("Output".into(), trace.output));
         if let Some(diff) = trace.git_diff_stat {
             details.push(("Git diff".into(), diff));
         }
@@ -1122,6 +1220,7 @@ impl SettingsDialog {
         self.custom.showing_details = true;
         self.custom.action_output = true;
         self.custom.preview = Some(daedalus_proto::workbench::WidgetResult {
+            observed_keys: Default::default(),
             element_values: Default::default(),
             label: "Runner failure".into(),
             level: daedalus_proto::StatusLevel::Error,
@@ -1129,10 +1228,12 @@ impl SettingsDialog {
         });
         self.standalone_output = Some("Runner failure");
         self.output_runner = Some(runner);
+        self.runner_heading = Some(heading);
+        self.runner_assignment = trace.runner_assignment;
         self.focus = Cancel;
     }
 
-    pub fn guidance(&self) -> [&'static str; 2] {
+    pub fn guidance(&self) -> [&str; 2] {
         if self.is_standalone_output() {
             return if self.custom.action_output {
                 ["Scroll with arrow or page keys.", ""]
@@ -1174,10 +1275,17 @@ impl SettingsDialog {
                 "Workspace status appears in navigation.",
                 "Agent status updates the selected Agent terminal.",
             ],
-            Page::CustomWidgets if self.custom.sharing => [
-                "Import or export this workspace.",
-                "Review changes before applying.",
-            ],
+            Page::CustomWidgets if self.custom.sharing => {
+                self.custom.import_review_scope().map_or_else(
+                    || {
+                        [
+                            "Review imports before applying.",
+                            self.sharing_workspace_label.as_str(),
+                        ]
+                    },
+                    |[source, destination]| [source.as_str(), destination.as_str()],
+                )
+            }
             Page::CustomWidgets if self.custom.showing_details => [
                 "See the latest result and actions.",
                 "Refresh checks the widget sources.",
@@ -1212,6 +1320,9 @@ impl SettingsDialog {
             return self.has_header_close();
         }
         if self.is_standalone_output() {
+            if c == RerunOutput {
+                return self.runner_assignment.is_some();
+            }
             if matches!(c, RunnerRecipient | ForwardOutput) {
                 return self.output_runner.is_some();
             }
@@ -1219,8 +1330,12 @@ impl SettingsDialog {
                 return false;
             }
         }
+        if c.settings_scope_heading().is_some() {
+            return false;
+        }
         if c.is_settings_navigation() {
-            return (!matches!(c, WorkspacePage | TemplatesPage) || self.custom_supported)
+            return (!matches!(c, WorkspacePage | TemplatesPage | SharingPage)
+                || self.custom_supported)
                 && (!self.local_preferences_only || c == PreferencesPage)
                 && c.is_widget_editor_navigation() == self.widget_editor_page().is_some();
         }
@@ -1313,6 +1428,11 @@ impl SettingsDialog {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    pub fn scrollbar_revision(&self) -> u64 {
+        // Scrolling can replace visible control nodes without replacing the scrollbar.
+        self.revision.wrapping_sub(self.scroll_revisions)
     }
 
     pub fn reconcile_controls(&mut self, previous: &[Control]) {
@@ -1485,12 +1605,33 @@ impl SettingsDialog {
         if c.is_widget_editor_navigation() {
             return self.select_widget_editor_page(c);
         }
+        if self.custom.sharing && c.is_settings_navigation() && c != SharingPage {
+            self.custom.sharing = false;
+            self.custom.clear_import_review();
+        }
         match c {
             WorkspacePage => self.page = Page::Workspace,
             PreferencesPage => self.page = Page::Preferences,
             AssignmentsPage => self.page = Page::Assignments,
             WidgetsPage => self.page = Page::PaneWidgets,
             CustomWidgetsPage => self.page = Page::CustomWidgets,
+            SharingPage => {
+                self.page = Page::CustomWidgets;
+                self.custom.close_details();
+                self.custom.sharing = true;
+                self.custom.clear_import_review();
+                self.focus = CustomPath;
+                self.first_row = 0;
+            }
+            SharingChooseImport | SharingChooseExport if self.sharing_active() => {
+                if let Some(workspace) = self.widget_workspace {
+                    return if c == SharingChooseImport {
+                        SettingsAction::PickSharingImport(workspace)
+                    } else {
+                        SettingsAction::PickSharingExport(workspace)
+                    };
+                }
+            }
             TemplatesPage => {
                 self.page = Page::Templates;
                 if self.template_library_should_reload() {
@@ -1517,6 +1658,14 @@ impl SettingsDialog {
                 return match self.runner_output_source() {
                     Some((workspace, runner)) => {
                         SettingsAction::ChooseRunnerRecipient(workspace, runner)
+                    }
+                    None => SettingsAction::None,
+                };
+            }
+            RerunOutput => {
+                return match self.runner_output_source() {
+                    Some((workspace, runner)) => {
+                        SettingsAction::RerunRunnerFailure(workspace, runner)
                     }
                     None => SettingsAction::None,
                 };
@@ -1567,9 +1716,11 @@ impl SettingsDialog {
             Page::Workspace => WorkspacePage,
             Page::Assignments => AssignmentsPage,
             Page::PaneWidgets => WidgetsPage,
+            Page::CustomWidgets if self.custom.sharing => SharingPage,
             Page::CustomWidgets => CustomWidgetsPage,
             Page::Templates => TemplatesPage,
-            Page::Diagnostics | Page::Status => DiagnosticsPage,
+            Page::Diagnostics => DiagnosticsPage,
+            Page::Status => StatusPage,
         }
     }
 
@@ -1953,18 +2104,19 @@ mod tests {
                 bounds(CustomExecutable).height,
                 crate::layout::FIELD_HEIGHT * layout.unit
             );
-            for (left, right) in [
-                (CustomExecutable, CustomPublish),
-                (CustomInterval, CustomOutput),
-            ] {
-                let (left, right) = (bounds(left), bounds(right));
-                if width < 500. {
-                    assert_eq!(left.x, right.x);
-                    assert!(left.bottom() <= right.y);
-                } else {
-                    assert_eq!(left.y, right.y);
-                    assert!(left.right() <= right.x);
-                }
+            assert!(
+                !layout
+                    .controls
+                    .iter()
+                    .any(|(control, _)| *control == CustomPublish)
+            );
+            let (left, right) = (bounds(CustomInterval), bounds(CustomOutput));
+            if width < 500. {
+                assert_eq!(left.x, right.x);
+                assert!(left.bottom() <= right.y);
+            } else {
+                assert_eq!(left.y, right.y);
+                assert!(left.right() <= right.x);
             }
         }
         for (index, &page) in pages.iter().enumerate() {
@@ -2363,32 +2515,26 @@ mod tests {
                 .find(|(control, _)| *control == CloseSettings)
                 .copied()
                 .unwrap();
-            let navigation = nav(&original);
             let unit = original.unit;
-            let first = navigation[0].1;
             if let Some(rail) = original.rail {
+                let scoped = |scope| {
+                    original
+                        .controls
+                        .iter()
+                        .find(|(control, _)| *control == scope)
+                        .unwrap()
+                        .1
+                };
+                let workspace = scoped(WorkspaceScopeHeading);
+                let client = scoped(ClientScopeHeading);
+                assert!(workspace.y < client.y);
+                assert!(workspace.bottom() <= scoped(WorkspacePage).y);
+                assert!(scoped(StatusPage).bottom() <= client.y);
+                assert!(client.bottom() <= scoped(PreferencesPage).y);
                 assert!((rail.x - original.modal.x - 13. * unit).abs() < 0.001);
                 assert!((rail.y - original.title.bottom() - 13. * unit).abs() < 0.001);
-                assert!((first.x - rail.x - 9. * unit).abs() < 0.001);
-                assert!((first.y - rail.y - 9. * unit).abs() < 0.001);
-                for (index, (control, rect)) in navigation.iter().enumerate() {
-                    let extra = if *control == AgentDispatch { 8. } else { 0. };
-                    let expected_y = first.y + (index as f32 * 35. + extra) * unit;
-                    assert!((rect.y - expected_y).abs() < 0.001);
-                }
-            } else {
-                let columns = match w / dpi {
-                    320. => 2,
-                    470. => 3,
-                    584. | 640. => 4,
-                    743. => 5,
-                    _ => unreachable!(),
-                };
-                for (index, (_, rect)) in navigation.iter().enumerate() {
-                    assert!(
-                        (rect.y - first.y - (index / columns) as f32 * 37. * unit).abs() < 0.001
-                    );
-                }
+                assert!((workspace.x - rail.x - 9. * unit).abs() < 0.001);
+                assert!((workspace.y - rail.y - 9. * unit).abs() < 0.001);
             }
             for tab in [WidgetsPage, CustomWidgetsPage] {
                 let (_, bounds) = nav(&original)
@@ -2416,7 +2562,9 @@ mod tests {
                             && (rect.height - crate::layout::BUTTON_HEIGHT * dpi).abs() < 0.001
                             && (rect.width - rect.height).abs() < 0.001
                             && (layout.modal.right() - rect.right() - 13. * dpi).abs() <= 1.
-                    } else if control.is_settings_navigation() {
+                    } else if control.is_settings_navigation()
+                        || control.settings_scope_heading().is_some()
+                    {
                         rect.right() <= layout.section.x || rect.bottom() <= layout.section.y
                     } else {
                         rect.y >= layout.guidance.bottom()
@@ -2496,6 +2644,7 @@ mod tests {
                 captured_at_ms: 0,
                 git_branch: None,
                 git_diff_stat: None,
+                runner_assignment: None,
             },
         );
         let modal = dialog.modal_rect(width, height, dpi);
@@ -2586,6 +2735,7 @@ mod tests {
             details: (1..=15)
                 .map(|row| (format!("Reading {row}"), "Value".into()))
                 .collect(),
+            observed_keys: Default::default(),
             element_values: Default::default(),
         });
         let modal = dialog.modal_rect(width, height, dpi);

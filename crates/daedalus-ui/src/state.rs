@@ -20,11 +20,11 @@ mod widgets;
 pub use activity::WorkspaceActivityRow;
 pub use dialogs::{
     ActionPaletteState, AgentPickerChoice, AgentReplacement, CloseTerminalModalState,
-    CloseWorkspaceControl, CloseWorkspaceModalState, GlobalCommand, PickerState, SessionAction,
-    TerminalMenuAction, WorkspaceLaunchAction, WorktreeControl, WorktreeModalState,
+    CloseWorkspaceControl, CloseWorkspaceModalState, CommandGroup, GlobalCommand, PickerState,
+    SessionAction, TerminalMenuAction, WorkspaceLaunchAction, WorktreeControl, WorktreeModalState,
 };
 pub use pane::PaneViewState;
-pub use search::SearchState;
+pub use search::{SearchControl, SearchState};
 pub use widgets::WidgetActionOrigin;
 
 #[derive(Clone, Debug)]
@@ -44,6 +44,7 @@ pub enum OutputOpener {
 /// Ordered workspace membership. Pane metadata lives in AppState::panes.
 pub type WorkspaceView = daedalus_proto::types::Workspace<PaneId>;
 pub const WIDGET_ACTION_PROGRESS: &str = "Running widget action…";
+pub const FAILURE_FORWARD_SCOPE: &str = "Sends command, output and Git context.";
 
 /// Put the exit status first so it stays visible when a terminal title is clipped.
 pub fn terminal_title(label: String, status: PaneStatus) -> String {
@@ -722,22 +723,25 @@ impl AppState {
 
         let workspace = self.active_workspace().is_some();
         let connected = self.connection == ConnectionState::Connected;
-        let terminal = self.focused_pane_id().is_some();
+        let board = crate::agent_board::is_visible(self);
+        let terminal = !board && self.focused_pane_id().is_some();
+        let image_selected = self.image_preview_selected();
         let query = self.action_palette.query.trim().to_lowercase();
-        [
+        let mut commands: Vec<_> = [
+            (Terminals, board),
             (NewWorkspace, true),
-            (NewWorktree, connected && workspace),
             (WorkspaceSettings, true),
+            (AgentBoard, workspace && !board),
+            (NewWorktree, connected && workspace),
             (WorkspaceActions, connected && workspace),
             (
                 WorkspaceActivity,
                 connected && workspace && self.workspace_activity_supported,
             ),
             (WorkspaceSessions, connected && workspace),
-            (AddTerminal, connected && workspace),
+            (RunTests, self.active_test_workspace().is_some()),
             (NextWorkspace, self.workspaces.len() > 1),
             (PreviousWorkspace, self.workspaces.len() > 1),
-            (ToggleWorkspaceSidebar, true),
             (
                 SidebarPanel(crate::sidebar_content::SidebarPanel::Details),
                 workspace,
@@ -746,24 +750,54 @@ impl AppState {
                 SidebarPanel(crate::sidebar_content::SidebarPanel::RecentActions),
                 workspace,
             ),
-            (ToggleTerminalLayout, workspace),
-            (SwitchTheme(self.settings.diagnostics.theme), true),
-            (ResizeTerminalSplits, workspace && !self.zoomed),
+            (SearchTerminal, connected && terminal),
+            (AddTerminal, connected && workspace),
+            (ToggleTerminalLayout, workspace && !board),
+            (ResizeTerminalSplits, workspace && !board && !self.zoomed),
             (
                 TakeTerminalResizeOwnership,
                 connected && terminal && self.terminal_resize_ownership,
             ),
-            (SearchTerminal, connected && terminal),
-            (ShowImagePreview, self.image_preview_tab().is_some()),
-            (CloseTerminal, connected && terminal),
-            (RunTests, self.active_test_workspace().is_some()),
+            (
+                ShowImagePreview,
+                !board && self.image_preview_tab().is_some(),
+            ),
+            (CloseTerminal, connected && terminal && !image_selected),
+            (CloseImagePreview, terminal && image_selected),
             (ForwardControlK, connected && terminal),
+            (SwitchTheme(self.settings.diagnostics.theme), true),
+            (ToggleWorkspaceSidebar, true),
         ]
         .into_iter()
-        .filter_map(|(command, enabled)| {
-            (enabled && command.label().to_lowercase().contains(&query)).then_some(command)
-        })
-        .collect()
+        .filter_map(|(command, enabled)| (enabled && command.matches(&query)).then_some(command))
+        .collect();
+        commands.sort_by_key(|command| match command.group() {
+            CommandGroup::Terminal => u8::from(!terminal),
+            CommandGroup::Workspace => u8::from(terminal),
+            CommandGroup::App => 2,
+        });
+        commands
+    }
+
+    pub fn refresh_command_palette(&mut self) {
+        if !self.action_palette.open || !self.action_palette.global {
+            return;
+        }
+        let context = (self.active_workspace_id, self.focused_pane_id());
+        let commands = self.global_palette_commands();
+        let palette = &mut self.action_palette;
+        let selected = palette.commands.get(palette.selected_index);
+        let pane_changed = context.1 != palette.context.1;
+        let selection = selected
+            .filter(|command| !pane_changed || command.group() != CommandGroup::Terminal)
+            .filter(|_| context.0 == palette.context.0)
+            .and_then(|selected| commands.iter().position(|command| command == selected));
+        palette.context = context;
+        palette.commands = commands;
+        palette.selected_index = selection.unwrap_or_default();
+        if selection.is_none() {
+            palette.query_focused = true;
+        }
     }
 
     pub fn terminal_tool_enabled(&self, tool: crate::layout::TerminalTool) -> bool {
@@ -947,6 +981,22 @@ impl AppState {
 
     pub fn closing_terminal_label(&self) -> Option<String> {
         let target = self.terminal_close_modal.target?;
+        self.terminal_label(target)
+    }
+
+    pub fn terminal_replacement_impact(&self, pane: PaneId) -> Option<String> {
+        let name = self.terminal_label(pane)?;
+        let terminal = self.panes.get(&pane)?;
+        Some(
+            if matches!(terminal.summary.status, PaneStatus::Exited { .. }) {
+                format!("{name} has already exited.")
+            } else {
+                format!("Replacing stops {name}’s process.")
+            },
+        )
+    }
+
+    pub fn terminal_label(&self, target: PaneId) -> Option<String> {
         self.terminal_tabs(self.active_workspace()?)
             .into_iter()
             .find_map(|(id, name)| (id == target).then_some(name))
@@ -1148,7 +1198,20 @@ impl AppState {
                 let first = agents.next()?;
                 agents.next().is_none().then_some(first.id)
             });
+        let rerun_available = trace.runner_assignment.as_ref().is_some_and(|assignment| {
+            assignment.role == PaneRole::Runner
+                && self.active_workspace().is_some_and(|current| {
+                    current.id == workspace
+                        && current
+                            .setup
+                            .as_ref()
+                            .is_some_and(|saved| saved.contains(assignment))
+                })
+        });
         self.settings.open_runner_failure(workspace, trace);
+        if !rerun_available {
+            self.settings.runner_assignment = None;
+        }
         self.settings.runner_recipient = default;
     }
 

@@ -520,9 +520,23 @@ pub struct GpuRenderer {
     quad_pipeline: QuadPipeline,
     text_renderer: TextRenderer,
     presented_recap: PresentedRecap,
+    find_query_presented: bool,
 }
 
 impl GpuRenderer {
+    pub fn find_query_index_at(
+        &self,
+        field: Rect,
+        search: &crate::state::SearchState,
+        x: f32,
+    ) -> Option<usize> {
+        if self.find_query_presented {
+            self.text_renderer.find_query_index_at(field, search, x)
+        } else {
+            None
+        }
+    }
+
     pub fn new(
         window: Arc<Window>,
         theme: Theme,
@@ -623,6 +637,7 @@ impl GpuRenderer {
             quad_pipeline,
             text_renderer,
             presented_recap: PresentedRecap::default(),
+            find_query_presented: false,
         })
     }
 
@@ -696,6 +711,7 @@ impl GpuRenderer {
             cell_size,
             cards.as_ref(),
         );
+        self.find_query_presented = false;
         self.text_renderer.prepare_with_sidebar(
             &self.device,
             &self.queue,
@@ -716,6 +732,7 @@ impl GpuRenderer {
             quads.splice(at..at, board_icons.iter().copied());
             base_quad_count += board_icons.len() as u32;
         }
+        quads.extend_from_slice(&self.text_renderer.modal_text_quads);
         let total_quad_count = quads.len() as u32;
         self.quad_pipeline
             .prepare(&self.device, &self.queue, screen_w, screen_h, &quads);
@@ -796,6 +813,7 @@ impl GpuRenderer {
 
         self.queue.submit(std::iter::once(encoder.finish()));
         self.queue.present(frame);
+        self.find_query_presented = true;
         self.text_renderer
             .publish_recap(&mut self.presented_recap, state);
         self.text_renderer.trim_atlas();
@@ -1151,12 +1169,19 @@ pub(crate) mod tests {
         let theme = Theme::dark();
         let (width, height) = (1000., 700.);
         state.picker.toggle();
+        state.picker.offer_focused_replacement(
+            state.focused_pane_id().unwrap(),
+            state.terminal_navigation(),
+            "Reviewer".into(),
+        );
+        let selected = state.picker.choice_count() - 1;
+        state.picker.selected_index = selected;
         let picker = crate::layout::overlays::choice_picker_layout(
             width,
             height,
             1.,
-            crate::state::AgentPreset::ALL.len(),
-            0,
+            state.picker.choice_count(),
+            selected,
             false,
         );
         let (quads, overlay_start) =
@@ -1170,6 +1195,11 @@ pub(crate) mod tests {
                     1.,
                 ]
                 && quad.color == theme.border_unfocused.to_array()
+        }));
+        let row = picker.choice_rect(selected).unwrap();
+        assert!(quads[overlay_start as usize..].iter().any(|quad| {
+            quad.rect == [row.x, row.y, row.width, row.height]
+                && quad.color == super::selection_background(&theme).to_array()
         }));
     }
 
@@ -1320,6 +1350,9 @@ pub(crate) mod tests {
         let theme = Theme::from_preset(crate::theme::ThemeName::SolarizedLight);
 
         let pane = state.panes.get_mut(&pane_id).unwrap();
+        for cell in &mut pane.viewport_rows[0].cells {
+            cell.bg = Color::Default;
+        }
         let mut second_row = pane.viewport_rows[0].clone();
         second_row.abs_row = 93;
         second_row.row_index = 1;
@@ -1364,8 +1397,8 @@ pub(crate) mod tests {
             collect_quads(&state, &layout, &theme, 1200.0, 800.0, 1.0, (8.0, 19.0));
 
         // Base quads contain active + inactive match highlights plus pane background in light theme
-        let active_fill = theme.status_busy.with_alpha(0.55).to_array();
-        let inactive_fill = theme.status_busy.with_alpha(0.24).to_array();
+        let active_fill = theme.terminal_match_fill(true).to_array();
+        let inactive_fill = theme.terminal_match_fill(false).to_array();
         let vp = layout.pane(PaneRole::Agent).unwrap().viewport;
         let fills: Vec<_> = quads[..base_count as usize]
             .iter()
@@ -1380,6 +1413,13 @@ pub(crate) mod tests {
                 ([vp.x, vp.y + 19.0, 16.0, 19.0], active_fill),
             ]
         );
+        assert!(quads[..base_count as usize].iter().any(|quad| {
+            quad.color == theme.status_busy.to_array()
+                && quad.rect[0] == vp.x + 16.
+                && quad.rect[1] > vp.y + 16.
+                && quad.rect[1] < vp.y + 19.
+                && quad.rect[2] == 8.
+        }));
         assert!(
             quads[..base_count as usize]
                 .iter()
@@ -1409,6 +1449,9 @@ pub(crate) mod tests {
         let (mut state, layout) = make_state_with_agent_row();
         let pane_id = state.pane_id_for_role(PaneRole::Agent).unwrap();
         let pane = state.panes.get_mut(&pane_id).unwrap();
+        for cell in &mut pane.viewport_rows[0].cells {
+            cell.bg = Color::Default;
+        }
         let mut continuation = pane.viewport_rows[0].clone();
         continuation.abs_row = 4;
         continuation.row_index = 1;
@@ -1432,9 +1475,10 @@ pub(crate) mod tests {
         state.search = Some(search);
         let theme = Theme::dark();
         let (quads, base) = collect_quads(&state, &layout, &theme, 1200., 800., 1., (8., 19.));
+        let active_fill = theme.terminal_match_fill(true).to_array();
         let fills: Vec<_> = quads[..base as usize]
             .iter()
-            .filter(|quad| quad.color == theme.status_busy.with_alpha(0.55).to_array())
+            .filter(|quad| quad.color == active_fill)
             .map(|quad| quad.rect)
             .collect();
         let vp = layout.pane(PaneRole::Agent).unwrap().viewport;
@@ -1442,6 +1486,19 @@ pub(crate) mod tests {
             fills,
             [[vp.x + 16., vp.y, 16., 19.], [vp.x, vp.y + 19., 16., 19.]]
         );
+
+        state.panes.get_mut(&pane_id).unwrap().viewport_rows[1].cells[0].bg =
+            Color::Rgb(100, 100, 100);
+        let (quads, base) = collect_quads(&state, &layout, &theme, 1200., 800., 1., (8., 19.));
+        let fills: Vec<_> = quads[..base as usize]
+            .iter()
+            .filter(|quad| quad.color == active_fill)
+            .map(|quad| quad.rect)
+            .collect();
+        assert_eq!(fills, [[vp.x + 16., vp.y, 16., 19.]]);
+        assert!(quads[..base as usize].iter().any(|quad| {
+            quad.color == theme.status_busy.to_array() && quad.rect[0..3] == [vp.x, vp.y + 19., 16.]
+        }));
     }
 
     #[test]
@@ -1799,11 +1856,55 @@ pub(crate) mod tests {
     }
 
     fn has_focus_underline(quads: &[QuadInstance], rect: Rect, theme: &Theme) -> bool {
+        let inset = 8_f32.min(rect.width * 0.25);
         quads.iter().any(|quad| {
-            quad.rect == [rect.x + 8., rect.bottom() - 1., rect.width - 16., 1.]
+            quad.rect
+                == [
+                    rect.x + inset,
+                    rect.bottom() - 1.,
+                    rect.width - 2. * inset,
+                    1.,
+                ]
                 && quad.style[1] == 0.
                 && quad.color == theme.text_muted.to_array()
         })
+    }
+
+    #[test]
+    fn narrow_find_paints_focus_on_its_close_button_with_the_workspaces_open() {
+        use crate::layout::overlays::{search_close_rect, search_query_rect};
+        use crate::state::SearchControl;
+
+        let (mut state, _) = make_state_with_agent_row();
+        state.toggle_search(state.focused_pane_id().unwrap());
+        state.search.as_mut().unwrap().cycle_control(true);
+        assert_eq!(
+            state.search.as_ref().unwrap().focused_control(),
+            SearchControl::Close
+        );
+        let layout = compute_layout(&LayoutInput {
+            window_w: 320.,
+            window_h: 500.,
+            scale_factor: 1.,
+            cell_w: 8.,
+            cell_h: 19.,
+            sidebar_override: Some(true),
+            has_top_banner: false,
+            zoomed: true,
+            focused_role: state.focused_role,
+            runner_has_failure: false,
+        });
+        let bar = layout.terminal_search_bar(&state, 1.).unwrap();
+        let close = search_close_rect(bar);
+        assert!(close.width >= 24. && close.height >= 24.);
+        let theme = Theme::dark();
+        let (quads, base) = collect_quads(&state, &layout, &theme, 320., 500., 1., (8., 19.));
+        assert!(has_focus_underline(&quads[base as usize..], close, &theme));
+        assert!(!has_focus_underline(
+            &quads[base as usize..],
+            search_query_rect(bar),
+            &theme
+        ));
     }
 
     #[test]
@@ -1882,6 +1983,9 @@ pub(crate) mod tests {
         );
         state
             .setup_review
+            .activate(crate::setup_review::Control::Details);
+        state
+            .setup_review
             .set_focus(crate::setup_review::Control::Command(1));
         use crate::layout::overlays::modal_choice_box;
         use crate::setup_review::Control as ReviewControl;
@@ -1896,6 +2000,7 @@ pub(crate) mod tests {
                     !matches!(control, ReviewControl::Launch(_))
                         && (*control != ReviewControl::Tool || review.enabled(*control))
                 })
+                .filter(|&(control, rect)| form.visible_control(control, rect) == Some(rect))
                 .map(|(control, rect)| (control == review.focus, rect, theme.border_unfocused))
                 .collect(),
         );
@@ -1946,7 +2051,9 @@ pub(crate) mod tests {
                 .settings
                 .controls(settings_rect)
                 .filter(|(c, _)| {
-                    !c.is_settings_navigation() && !matches!(c, CloseSettings | LaunchAfterSaving)
+                    !c.is_settings_navigation()
+                        && c.settings_scope_heading().is_none()
+                        && !matches!(c, CloseSettings | LaunchAfterSaving)
                 })
                 .map(|(c, r)| {
                     let idle = if c.primary() && state.settings.enabled(c) {

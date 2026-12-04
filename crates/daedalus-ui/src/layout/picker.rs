@@ -2,7 +2,7 @@ use super::{
     BUTTON_HEIGHT, FIELD_HEIGHT, MODAL_HEADER_HEIGHT, Rect, modal_header_action,
     overlays::sanitize_scale,
 };
-use crate::state::AgentPreset;
+use crate::state::{AgentPreset, AppState, CommandGroup};
 
 const PICKER_MODAL_LOGICAL_WIDTH: f32 = 380.0;
 const PICKER_HINT_HEADER_HEIGHT: f32 = MODAL_HEADER_HEIGHT + 18.;
@@ -12,6 +12,12 @@ const PICKER_PAD_LOGICAL: f32 = 12.0;
 const COMMAND_TITLE_HEIGHT: f32 = 32.;
 const PICKER_SEARCH_HEADER_HEIGHT: f32 = COMMAND_TITLE_HEIGHT + FIELD_HEIGHT + 4.;
 
+#[derive(Clone, Copy)]
+pub enum PickerRow {
+    Choice(usize),
+    Group(CommandGroup),
+}
+
 /// Layout shared by painting, pointer hit testing and accessibility for choice dialogs.
 pub struct ChoicePickerLayout {
     pub modal: Rect,
@@ -20,11 +26,29 @@ pub struct ChoicePickerLayout {
     header: f32,
     device_scale: f32,
     has_query: bool,
+    command_rows: Vec<PickerRow>,
 }
 
 impl ChoicePickerLayout {
     pub fn row(&self, index: usize) -> Rect {
         picker_row(self.modal, index, self.unit, self.header)
+    }
+
+    pub fn visible_rows(&self) -> impl Iterator<Item = (Rect, PickerRow)> + '_ {
+        self.visible.clone().enumerate().map(|(row, index)| {
+            let item = self
+                .command_rows
+                .get(index)
+                .copied()
+                .unwrap_or(PickerRow::Choice(index));
+            (self.row(row), item)
+        })
+    }
+
+    pub fn choice_rect(&self, index: usize) -> Option<Rect> {
+        self.visible_rows().find_map(|(rect, row)| {
+            matches!(row, PickerRow::Choice(choice) if choice == index).then_some(rect)
+        })
     }
 
     pub(crate) fn title(&self) -> Rect {
@@ -99,7 +123,44 @@ pub fn choice_picker_layout(
         header,
         device_scale: scale,
         has_query,
+        command_rows: Vec::new(),
     }
+}
+
+pub fn action_palette_choices_layout(
+    width: f32,
+    height: f32,
+    scale: f32,
+    state: &AppState,
+) -> ChoicePickerLayout {
+    let palette = &state.action_palette;
+    if !palette.global {
+        return choice_picker_layout(
+            width,
+            height,
+            scale,
+            state.palette_len(),
+            palette.selected_index,
+            false,
+        );
+    }
+    let mut rows = Vec::new();
+    let mut last_group = None;
+    let mut selected_row = 0;
+    for (index, command) in palette.commands.iter().enumerate() {
+        let group = command.group();
+        if last_group != Some(group) {
+            rows.push(PickerRow::Group(group));
+            last_group = Some(group);
+        }
+        if index == palette.selected_index {
+            selected_row = rows.len();
+        }
+        rows.push(PickerRow::Choice(index));
+    }
+    let mut layout = choice_picker_layout(width, height, scale, rows.len(), selected_row, true);
+    layout.command_rows = rows;
+    layout
 }
 
 pub fn picker_modal_rect(width: f32, height: f32, scale: f32) -> Rect {

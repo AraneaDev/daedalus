@@ -143,29 +143,35 @@ impl TextRenderer {
             ));
         }
 
+        let panel = list.panel;
         if state.worktree_discovery_supported {
-            let panel = list.panel;
             self.push_modal_line(label_line(
-                "Existing checkouts",
+                "Open existing checkout",
                 panel.x + 8. * s,
                 panel.y + 4. * s,
                 (panel.width - 16. * s).max(0.),
                 theme.text_primary,
             ));
-            if let Some(repo) = &worktree.repository {
-                let path = repo.to_string_lossy();
-                self.push_modal_line(ChromeLineSpec {
-                    text: &path,
-                    left: panel.x + 8. * s,
-                    top: panel.y + 20. * s,
-                    max_w: (panel.width - 16. * s).max(0.),
-                    bounds: panel,
-                    font_size_logical: 12. * font_scale,
-                    line_height_logical: 15. * font_scale,
-                    color: theme.text_muted,
-                    bold: false,
-                });
-            }
+        }
+        if let Some(context) = worktree.repository_context() {
+            self.push_modal_line(ChromeLineSpec {
+                text: &context,
+                left: panel.x + 8. * s,
+                top: panel.y
+                    + if state.worktree_discovery_supported {
+                        20. * s
+                    } else {
+                        4. * s
+                    },
+                max_w: (panel.width - 16. * s).max(0.),
+                bounds: panel,
+                font_size_logical: 12. * font_scale,
+                line_height_logical: 15. * font_scale,
+                color: theme.text_muted,
+                bold: false,
+            });
+        }
+        if state.worktree_discovery_supported {
             if list.visible.is_empty() {
                 let row = list.row(0);
                 if worktree.discovery_error.is_some() {

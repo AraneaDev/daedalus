@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::state::{ActiveOverlay, CloseWorkspaceControl};
+use crate::state::{ActiveOverlay, CloseWorkspaceControl, SearchControl};
 use daedalus_proto::{PaneRole, TerminalModes, WorkspaceId};
 
 mod modal_keys;
@@ -17,6 +17,19 @@ pub enum SearchMove {
     Right,
     Home,
     End,
+}
+
+impl SearchControl {
+    pub fn activation(self) -> Option<UiAction> {
+        match self {
+            Self::Query => None,
+            Self::Submit => Some(UiAction::SearchSubmit),
+            Self::Previous => Some(UiAction::SearchPrev),
+            Self::Next => Some(UiAction::SearchNext),
+            Self::MatchCase => Some(UiAction::SearchToggleCase),
+            Self::Close => Some(UiAction::SearchCancel),
+        }
+    }
 }
 
 /// High-level UI action produced by translating a `winit` keyboard event.
@@ -37,6 +50,7 @@ pub enum UiAction {
     ToggleAgentPicker,
     ToggleActionPalette,
     ToggleCommandPalette,
+    ToggleAgentBoard,
     CommandPaletteText(String),
     CommandPaletteBackspace,
     CommandPaletteSetQuery(String),
@@ -118,10 +132,15 @@ pub enum UiAction {
     SearchText(String),
     SearchSetQuery(String),
     PasteSearchQuery,
+    CopySearchQuery,
+    CutSearchQuery,
     SearchBackspace,
     SearchDelete,
     SearchMove(SearchMove, bool),
     SearchSelectAll,
+    SearchFocusControl(SearchControl),
+    SearchCycleControl(bool),
+    SearchActivateControl,
     SearchNext,
     SearchSubmit,
     SearchPrev,
@@ -184,6 +203,8 @@ impl KeyRepeatGuard {
                 | UiAction::NewWorkspace
                 | UiAction::CopySelection
                 | UiAction::PasteSearchQuery
+                | UiAction::CopySearchQuery
+                | UiAction::CutSearchQuery
                 | UiAction::PasteClipboard
                 | UiAction::RunTests
                 | UiAction::OpenNextFailedRun
@@ -212,6 +233,7 @@ impl KeyRepeatGuard {
                 | UiAction::CloseModalActivate
                 | UiAction::CloseModalCancel
                 | UiAction::SearchCancel
+                | UiAction::SearchActivateControl
         );
         if one_shot {
             self.consumed.insert(key);
@@ -1406,7 +1428,7 @@ mod tests {
             t_linux_mode(&char_key("F"), Some("F"), cs, false, false, false, true),
             UiAction::ToggleSearch
         );
-        // Ctrl+other is swallowed rather than typed
+        // The query owns the clipboard shortcut while Find is open.
         assert_eq!(
             t_linux_mode(
                 &char_key("c"),
@@ -1417,7 +1439,7 @@ mod tests {
                 false,
                 true
             ),
-            UiAction::Ignore
+            UiAction::CopySearchQuery
         );
     }
 

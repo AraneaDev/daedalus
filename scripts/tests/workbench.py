@@ -138,12 +138,19 @@ class Accessibility:
             actions = self.call(node, "org.a11y.atspi.Action.GetActions")
             if 'string "click"' not in actions:
                 return None
+        bounds = self.extents(node)
+        if bounds:
+            x, y, width, height = bounds
+            return x + width // 2, y + height // 2
+        return None
+
+    def extents(self, node):
         reply = self.call(node, "org.a11y.atspi.Component.GetExtents", "uint32:0")
         bounds = [int(value) for value in re.findall(r"int32 (-?\d+)", reply)]
         if len(bounds) == 4:
             x, y, width, height = bounds
             if width > 0 and height > 0:
-                return x + width // 2, y + height // 2
+                return x, y, width, height
         return None
 
 
@@ -329,7 +336,7 @@ def capture_setup_review(ui, directory, name, *, capture_scrolled=False):
     ui.window.configure(x=0, y=0, width=320, height=420)
     ui.screen.sync()
 
-    labels = ("Back", "Cancel", "Check executables", "Open workspace")
+    labels = ("Back", "Cancel", "Check executables", "Open and start 1 terminal")
 
     def compact_footer():
         centers = [ui.control_center(label) for label in labels]
@@ -344,9 +351,13 @@ def capture_setup_review(ui, directory, name, *, capture_scrolled=False):
 
     try:
         footer = until("compact Setup Review footer", compact_footer)
-        command = ui.control_center("Coding agent command", button=False)
-        assert command is not None, "the compact draft starts at the coding agent"
+        assert ui.control_center("Coding agent command", button=False) is None
         capture_window(ui, directory, name)
+        ui.click_control("Command details")
+        command = until(
+            "coding agent command",
+            lambda: ui.control_center("Coding agent command", button=False),
+        )
         xtest.fake_input(ui.screen, X.MotionNotify, x=160, y=180)
         for event in (X.ButtonPress, X.ButtonRelease):
             xtest.fake_input(ui.screen, event, 5)
@@ -358,6 +369,7 @@ def capture_setup_review(ui, directory, name, *, capture_scrolled=False):
         assert compact_footer() == footer, "scrolling the draft moved its footer"
         if capture_scrolled:
             capture_window(ui, directory, "desktop-setup-review-scrolled.png")
+        ui.click_control("Command details")
     finally:
         ui.window.configure(
             x=original.x, y=original.y, width=original.width, height=original.height
@@ -441,7 +453,7 @@ def exercise(binaries, scratch, screen):
             ui.click_control("Install project dependencies", prefix=True)
             until("project dependencies", lambda: (project / "node_modules").is_dir())
             ui.wait_absent("Install project dependencies", prefix=True)
-            ui.click_control("Open workspace")
+            ui.click_control("Open and start 1 terminal")
             until("agent launched", lambda: (project / "agent-started").exists())
             assert not (project / "server-started").exists()
             assert not (project / "test-runs").exists()
@@ -743,9 +755,48 @@ def exercise_keyboard(ui):
         return node and ui.a11y.center(node, button=True)
 
     until("an enabled terminal search match", previous_match)
-    ui.key("Escape")
+    query_x, query_y, _, query_height = ui.a11y.extents(query)
+    ui.click(query_x + 4, query_y + query_height // 2)
+    ui.type_text("x")
+    until(
+        "clicking the start of Find moves the insertion point",
+        lambda: (
+            '"xparitymarker"'
+            in ui.a11y.call(query, "org.a11y.atspi.Text.GetText", "int32:0", "int32:-1")
+        ),
+    )
+    original = ui.window.get_geometry()
+    ui.window.configure(x=0, y=0, width=320, height=500)
+    ui.screen.sync()
+    ui.key("Shift_L", "Tab")
+    close_find = ui.wait_focus("Close Find")
+
+    def compact_close_bounds():
+        bounds = ui.a11y.extents(close_find)
+        return bounds if bounds and bounds[0] + bounds[2] <= 320 else None
+
+    close_x, close_y, close_width, close_height = until(
+        "Close Find inside the narrow window", compact_close_bounds
+    )
+    assert close_width >= 24 and close_height >= 24
+    ui.click_control("Search query", button=False)
+    ui.wait_focus("Search query")
+    ui.key("Shift_L", "Tab")
+    ui.wait_focus("Close Find")
+    ui.click(close_x + close_width // 2, close_y + close_height // 2)
     ui.wait_absent("Search pane")
     ui.wait_focus(terminal)
+    ui.shortcut("f")
+    ui.wait_focus("Search query")
+    ui.key("Shift_L", "Tab")
+    ui.wait_focus("Close Find")
+    ui.key("Return")
+    ui.wait_absent("Search pane")
+    ui.wait_focus(terminal)
+    ui.window.configure(
+        x=original.x, y=original.y, width=original.width, height=original.height
+    )
+    ui.screen.sync()
 
     if ui.find("Split terminals"):
         ui.shortcut("z")
@@ -786,14 +837,12 @@ def exercise_workspace_status(ui, cli):
     ui.shortcut("s")
     ui.click_control("Diagnostics")
     ui.click_control("Refresh diagnostics")
-    ui.wait_control("Workbench revision · ", prefix=True)
-    ui.wait_control("Agent board · 0 participants, 0 proposals, 0 tasks")
     status_center = until(
         "Workspace status at the top of Diagnostics",
         lambda: ui.control_center("Workspace status"),
     )
 
-    def reveal_session(label, *, prefix=False):
+    def reveal_diagnostic(label, *, prefix=False):
         def visible():
             node = ui.find(label, prefix=prefix)
             if node is None:
@@ -802,11 +851,13 @@ def exercise_workspace_status(ui, cli):
 
         return until(f"scroll to {label}", visible)
 
-    reveal_session("Daemon session")
-    reveal_session("Session origin · Daemon RPC")
-    session = reveal_session("Session ID · ", prefix=True)
+    reveal_diagnostic("Daemon session")
+    reveal_diagnostic("Session origin · Daemon RPC")
+    session = reveal_diagnostic("Session ID · ", prefix=True)
     identity = ui.a11y.property(session, "Name")
     assert re.fullmatch(r"Session ID · [0-9a-f-]{36}", identity), identity
+    reveal_diagnostic("Workbench revision · ", prefix=True)
+    reveal_diagnostic("Agent board · 0 participants, 0 proposals, 0 tasks")
     ui.key("Home")
     # XSync confirms key delivery. Wait for the accessibility bounds to catch up.
     until(
@@ -833,14 +884,18 @@ def exercise_workspace_status(ui, cli):
         assert result.returncode == 0, result.stderr
         return marker in result.stdout
 
+    def reveal_status_action(label):
+        # Agent choices and source actions can be below the Settings viewport.
+        def visible():
+            center = ui.control_center(label)
+            if center is None:
+                ui.key("Tab")
+            return center
+
+        return until(f"reach {label} by keyboard", visible)
+
     def click_status_action(label):
-        # The source list and Agent choices can extend below the Settings viewport.
-        for _ in range(32):
-            if ui.control_center(label):
-                break
-            ui.key("Tab")
-            time.sleep(0.05)
-        ui.click_control(label)
+        ui.click(*reveal_status_action(label))
 
     until("published source on the workspace", has_status)
     click_status_action("Clear release ready · desktop.manual")
@@ -863,6 +918,7 @@ def exercise_workspace_status(ui, cli):
     assert published.returncode == 0, published.stderr
     secondary = "secondary:checks passed"
     until("published a second source", lambda: has_status(secondary))
+    reveal_status_action("Clear checks passed · secondary")
     click_status_action("Clear all external statuses")
     ui.wait_control("Status cleared.")
     until(
@@ -887,7 +943,18 @@ def exercise_workspace_status(ui, cli):
     until("daemon agent status in the terminal accessibility tree", agent_thinking)
 
 
+def board_destination_baseline(ui, scenario):
+    for destination in scenario["expected"]["destinations"]:
+        ui.activate_button(destination)
+        ui.wait_focus(destination)
+
+
 def exercise_agent_board(ui, cli, desktop_captures):
+    scenario = json.loads(
+        (Path(__file__).parent / "fixtures" / "workbench-ux-scenarios.json").read_text(
+            encoding="utf-8"
+        )
+    )["board_destination_baseline"]
     listing = cli("workspace", "list", "--json")
     assert listing.returncode == 0, listing.stderr
     workspace = json.loads(listing.stdout)[0]["id"]
@@ -915,17 +982,18 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.key("Tab")
     ui.wait_focus("New goal")
     ui.key("Tab")
-    ui.wait_focus("Go to Participants")
+    ui.wait_focus("Register a terminal")
     ui.key("Return")
-    ui.wait_focus("Participants")
+    ui.wait_focus("Participant name")
 
     def edit(label, value):
         ui.click_control(label, button=False)
         ui.key("Control_L", "a")
         ui.type_text(value)
 
-    for name in ("lead", "worker"):
-        ui.click_control("Register participant")
+    for index, name in enumerate(scenario["seed"]["participants"]):
+        if index:
+            ui.click_control("Register participant")
         edit("Participant name", "x" + name)
         ui.key("Home")
         ui.key("Delete")
@@ -945,6 +1013,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
     worker = next(
         member for member in agent("board")["participants"] if member["name"] != lead
     )
+    board_destination_baseline(ui, scenario)
     ui.click_control("Tasks")
 
     def dispatch(action, goal):
@@ -1008,7 +1077,10 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.wait_focus("Review task", description=review_description)
     ui.wait_control("Back to terminals")
     for task in (second, first):
-        ui.click_control(task["goal"])
+        ui.click_control(
+            "Review task",
+            description=f"{task['goal']}. To {task['to']} · Awaiting approval",
+        )
         ui.wait_control("Done when · checks pass")
         ui.wait_control("Artifacts · report, notes")
         ui.click_control("Approve task")
@@ -1067,8 +1139,11 @@ def exercise_agent_board(ui, cli, desktop_captures):
     claim(first)
     report(first, "checks blocked", "Blocked")
     ui.click_control("Activity")
+    ui.click_control("Results")
+    ui.click_control("Activity participant")
+    ui.click_control(worker["name"])
     ui.wait_control("checks blocked")
-    ui.click_control(f"Blocked · {worker['name']}")
+    ui.click_control(f"Blocked · {worker['name']} · review workspace checks")
     ui.wait_control("Back to Activity")
     if desktop_captures:
         capture_window(ui, desktop_captures, "desktop-agent-board-result-details.png")
@@ -1096,10 +1171,14 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.click_control("Tasks")
 
     rejected = dispatch("Propose task", "review rejected work")
-    ui.click_control(rejected["goal"])
+    ui.click_control(
+        "Review task",
+        description=f"{rejected['goal']}. To {rejected['to']} · Awaiting approval",
+    )
     ui.click_control("Reject task")
     until("proposal removed after rejection", lambda: not agent("board")["proposals"])
     ui.click_control("Activity")
+    ui.click_control("All")
     ui.wait_control("Proposal rejected", prefix=True)
     ui.click_control("Participants")
     ui.click_control("Direct dispatch")
@@ -1176,7 +1255,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.wait_control("Open lead terminal")
     ui.wait_control("Copy lead brief")
     ui.key("Escape")
-    ui.wait_control("Workspace plans")
+    ui.wait_control("Goals")
     ui.key("Escape")
     ui.wait_control("Tasks")
 
@@ -1186,23 +1265,39 @@ def exercise_agent_board(ui, cli, desktop_captures):
             json.dumps(
                 [
                     {
+                        "id": "prepare",
+                        "assignee": lead,
+                        "goal": "Collect rollout evidence",
+                        "done_when": "Record the checks",
+                        "dependencies": [],
+                        "access": "read",
+                        "expected_outputs": ["Checks"],
+                    },
+                    {
                         "id": "review",
                         "assignee": "reviewer",
                         "goal": "Inspect rollout checks",
                         "done_when": "Record the verdict",
-                        "dependencies": [],
-                        "access": "read",
+                        "dependencies": ["prepare"],
+                        "access": "write",
                         "expected_outputs": ["Verdict"],
-                    }
+                    },
                 ]
             ),
             encoding="utf-8",
         )
         agent("plan", "propose", goal["id"], "0", lead, "--file", proposal)
+    original = ui.window.get_geometry()
+    ui.window.configure(width=620, height=800)
+    ui.screen.sync()
     ui.click_control(
         "Review revision",
         description="review the workspace rollout. Revision 1 awaits approval.",
     )
+    ui.wait_control("Write · reviewer · Online")
+    ui.wait_control("Depends on Collect rollout evidence")
+    if desktop_captures:
+        capture_window(ui, desktop_captures, "desktop-agent-board-compact-revision.png")
     ui.click_control("Approve revision 1")
     approval = until(
         "approved the reviewed revision",
@@ -1210,10 +1305,32 @@ def exercise_agent_board(ui, cli, desktop_captures):
     )
     assert approval["revision"] == 1
     ui.wait_focus("Back")
+    visit_label = "Teammate · reviewer · Open pane"
+    visit_action = ui.wait_control(visit_label)
+    visit_name = ui.a11y.property(visit_action, "Description")
+    visit_terminal = f"{visit_name}, Agent pane in orbit"
+    ui.click_control(visit_label)
+    ui.wait_focus(visit_terminal)
+    ui.shortcut("g")
+    ui.wait_control("Teammate · reviewer · Open pane")
     ui.key("Escape")
-    ui.wait_focus("Tasks")
+    ui.wait_control("Open goal")
     ui.key("Escape")
-    ui.wait_focus(terminal)
+    ui.wait_focus("Goals")
+    ui.click_control("Inbox")
+    ui.click_control("Inbox recipient")
+    ui.click_control("reviewer", description="reviewer")
+    ui.wait_control("Inbox for reviewer")
+    ui.click_control("Send a message")
+    ui.click_control(f"From · {lead}")
+    ui.click_control("reviewer")
+    edit("Message", "the approved revision is ready")
+    ui.click_control("Send message")
+    ui.wait_control("the approved revision is ready")
+    ui.key("Escape")
+    ui.window.configure(width=original.width, height=original.height)
+    ui.screen.sync()
+    ui.wait_focus(visit_terminal)
 
 
 def exercise_auto_spawn(binaries, scratch, screen):

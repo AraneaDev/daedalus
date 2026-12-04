@@ -27,6 +27,19 @@ impl TextRenderer {
             .filter(|_| pane_rect.terminal_footer.is_none())
             .and_then(|pane| split_pane_details(state, layout, pane_rect, pane))
             .unwrap_or_else(|| pane_title(state, pane_rect, pane_state, split_names));
+        let title = match pane_state
+            .filter(|_| is_focused)
+            .and_then(|pane| crate::agent_board::terminal_context(state, pane.summary.id))
+        {
+            Some(context) if title.is_empty() => context,
+            Some(context)
+                if (state.zoomed || pane_rect.has_split_tabs) && !layout.named_tabs.is_empty() =>
+            {
+                format!("{context} · {title}")
+            }
+            Some(context) => format!("{title} · {context}"),
+            None => title,
+        };
         let preview_selected = is_focused && state.image_preview_selected();
         let agent_status = (!preview_selected)
             .then(|| pane_agent_status(state, pane_rect, pane_state, theme, s))

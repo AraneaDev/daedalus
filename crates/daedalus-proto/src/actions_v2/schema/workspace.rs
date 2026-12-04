@@ -186,6 +186,8 @@ record!(FailureTrace {
     captured_at_ms: u64,
     git_branch: Option<String>,
     git_diff_stat: Option<String>,
+} optional {
+    runner_assignment: Option<crate::project::Assignment>,
 });
 
 record!(RunnerInsight {

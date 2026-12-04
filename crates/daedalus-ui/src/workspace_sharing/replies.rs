@@ -168,6 +168,10 @@ impl DaedalusApp {
                     &preview.incoming,
                 );
                 let editor = &mut self.state.settings.custom;
+                editor.set_import_review_destination(format!(
+                    "New workspace · {}",
+                    preview.root_dir.display()
+                ));
                 editor.show_import_review(result);
                 editor.creation = Some(preview);
             }

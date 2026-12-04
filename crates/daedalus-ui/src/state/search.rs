@@ -1,6 +1,29 @@
 use super::line_cursor::LineCursor;
 use daedalus_proto::{PaneId, SearchMatch};
 use std::sync::atomic::{AtomicU64, Ordering};
+use unicode_segmentation::GraphemeCursor;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum SearchControl {
+    #[default]
+    Query,
+    Submit,
+    Previous,
+    Next,
+    MatchCase,
+    Close,
+}
+
+impl SearchControl {
+    pub const ORDER: [Self; 6] = [
+        Self::Query,
+        Self::Submit,
+        Self::Previous,
+        Self::Next,
+        Self::MatchCase,
+        Self::Close,
+    ];
+}
 
 /// State of the per-pane scrollback search overlay (`Ctrl+Shift+F`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,6 +39,7 @@ pub struct SearchState {
     results_received: bool,
     pub error: Option<String>,
     cursor: LineCursor,
+    focused_control: SearchControl,
 }
 
 static NEXT_SEARCH_GENERATION: AtomicU64 = AtomicU64::new(1);
@@ -39,6 +63,7 @@ impl SearchState {
             results_received: false,
             error: None,
             cursor: LineCursor::default(),
+            focused_control: SearchControl::Query,
         }
     }
 
@@ -52,6 +77,7 @@ impl SearchState {
         self.current_index = 0;
         self.results_received = false;
         self.error = None;
+        self.focused_control = self.focused_control();
     }
 
     pub fn resubmit(&mut self) -> bool {
@@ -122,6 +148,45 @@ impl SearchState {
         self.cursor.cursor(&self.query)
     }
 
+    pub fn control_enabled(&self, control: SearchControl) -> bool {
+        match control {
+            SearchControl::Query | SearchControl::MatchCase | SearchControl::Close => true,
+            SearchControl::Submit => !self.query.is_empty(),
+            SearchControl::Previous => !self.matches.is_empty(),
+            SearchControl::Next => !self.matches.is_empty() || self.error.is_some(),
+        }
+    }
+
+    pub fn focused_control(&self) -> SearchControl {
+        if self.control_enabled(self.focused_control) {
+            self.focused_control
+        } else {
+            SearchControl::Query
+        }
+    }
+
+    pub fn focus_control(&mut self, control: SearchControl) {
+        if self.control_enabled(control) {
+            self.focused_control = control;
+        }
+    }
+
+    pub fn cycle_control(&mut self, backwards: bool) {
+        let order = SearchControl::ORDER;
+        let index = order
+            .iter()
+            .position(|&control| control == self.focused_control())
+            .unwrap_or_default();
+        let step = if backwards { order.len() - 1 } else { 1 };
+        for distance in 1..=order.len() {
+            let control = order[(index + distance * step) % order.len()];
+            if self.control_enabled(control) {
+                self.focused_control = control;
+                break;
+            }
+        }
+    }
+
     pub fn selection(&self) -> std::ops::Range<usize> {
         self.cursor.selection(&self.query)
     }
@@ -132,6 +197,16 @@ impl SearchState {
 
     pub fn move_cursor(&mut self, movement: crate::input::SearchMove, select: bool) {
         self.cursor.move_cursor(&self.query, movement, select);
+    }
+
+    pub fn place_cursor(&mut self, index: usize, extend: bool) {
+        if self.query.is_char_boundary(index)
+            && GraphemeCursor::new(index, self.query.len(), true).is_boundary(&self.query, 0)
+                == Ok(true)
+        {
+            self.cursor.move_to(index, extend);
+            self.focus_control(SearchControl::Query);
+        }
     }
 
     pub fn push_text(&mut self, text: &str) {
@@ -163,6 +238,7 @@ impl SearchState {
         self.results_received = true;
         self.error = None;
         self.current_index = 0;
+        self.focused_control = self.focused_control();
     }
 
     /// Applies search results only if `generation` matches the current query generation
@@ -258,6 +334,32 @@ impl SearchState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn find_keyboard_focus_skips_disabled_buttons_and_recovers_when_results_clear() {
+        let mut search = SearchState::new(PaneId::new());
+        for expected in [
+            SearchControl::MatchCase,
+            SearchControl::Close,
+            SearchControl::Query,
+        ] {
+            search.cycle_control(false);
+            assert_eq!(search.focused_control(), expected);
+        }
+        search.set_query("a".into());
+        let found = SearchMatch {
+            continuations: Vec::new(),
+            abs_row: 2,
+            start_col: 0,
+            end_col: 1,
+        };
+        search.set_results(8, vec![found.clone()]);
+        search.focus_control(SearchControl::Previous);
+        search.resubmit();
+        assert_eq!(search.focused_control(), SearchControl::Query);
+        search.set_results(8, vec![found]);
+        assert_eq!(search.focused_control(), SearchControl::Query);
+    }
 
     #[test]
     fn editing_replaces_a_whole_selected_grapheme_and_discards_stale_results() {

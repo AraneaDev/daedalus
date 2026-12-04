@@ -2,7 +2,7 @@ use super::DaedalusApp;
 use daedalus_proto::PaneId;
 use daedalus_ui::bridge::{AnchoredScrollback, UiCommand};
 use daedalus_ui::input::{UiAction, filter_modal_text};
-use daedalus_ui::state::{ConnectionState, SearchState};
+use daedalus_ui::state::{ConnectionState, SearchControl, SearchState};
 
 pub(super) struct FindAnchor {
     pane_id: PaneId,
@@ -238,6 +238,21 @@ impl DaedalusApp {
                     self.handle_ui_action(UiAction::SearchText(text));
                 }
             }
+            UiAction::CopySearchQuery | UiAction::CutSearchQuery => {
+                let Some(text) = self.state.search.as_ref().and_then(|search| {
+                    let selection = search.selection();
+                    (!selection.is_empty()).then(|| search.query[selection].to_owned())
+                }) else {
+                    return;
+                };
+                match self.write_clipboard_text(text) {
+                    Ok(()) if action == UiAction::CutSearchQuery => {
+                        self.handle_search_action(UiAction::SearchDelete);
+                    }
+                    Ok(()) => self.show_toast("Copied selection to clipboard", false),
+                    Err(error) => self.show_toast(error, true),
+                }
+            }
             UiAction::SearchSetQuery(query) => {
                 if let Some(search) = self.state.search.as_mut()
                     && search.set_query(query)
@@ -248,6 +263,7 @@ impl DaedalusApp {
             }
             UiAction::SearchText(text) => {
                 if let Some(ref mut search) = self.state.search {
+                    search.focus_control(SearchControl::Query);
                     search.push_text(&text);
                     self.run_pane_search();
                     self.request_redraw();
@@ -255,14 +271,38 @@ impl DaedalusApp {
             }
             UiAction::SearchSelectAll => {
                 if let Some(search) = self.state.search.as_mut() {
+                    search.focus_control(SearchControl::Query);
                     search.select_all();
                     self.request_redraw();
                 }
             }
             UiAction::SearchMove(movement, select) => {
                 if let Some(search) = self.state.search.as_mut() {
+                    search.focus_control(SearchControl::Query);
                     search.move_cursor(movement, select);
                     self.request_redraw();
+                }
+            }
+            UiAction::SearchFocusControl(control) => {
+                if let Some(search) = self.state.search.as_mut() {
+                    search.focus_control(control);
+                    self.request_redraw();
+                }
+            }
+            UiAction::SearchCycleControl(backwards) => {
+                if let Some(search) = self.state.search.as_mut() {
+                    search.cycle_control(backwards);
+                    self.request_redraw();
+                }
+            }
+            UiAction::SearchActivateControl => {
+                if let Some(action) = self
+                    .state
+                    .search
+                    .as_ref()
+                    .and_then(|search| search.focused_control().activation())
+                {
+                    self.handle_search_action(action);
                 }
             }
             UiAction::SearchDelete => {

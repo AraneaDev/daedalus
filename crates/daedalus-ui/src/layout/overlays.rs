@@ -1,5 +1,5 @@
 use super::{BUTTON_HEIGHT, FIELD_HEIGHT, MODAL_HEADER_HEIGHT, PaneRect, Rect, button_in};
-use crate::state::{CloseWorkspaceControl, CloseWorkspaceModalState};
+use crate::state::{CloseWorkspaceControl, CloseWorkspaceModalState, SearchControl};
 
 mod worktree;
 
@@ -10,17 +10,18 @@ pub use worktree::{
 pub(crate) use worktree::{worktree_content_scale, worktree_header, worktree_submission_status};
 
 pub use super::picker::{
-    ChoicePickerLayout, action_palette_layout, choice_picker_layout, picker_item_rect,
-    picker_modal_rect, picker_row_stride, preset_picker_layout,
+    ChoicePickerLayout, PickerRow, action_palette_choices_layout, action_palette_layout,
+    choice_picker_layout, picker_item_rect, picker_modal_rect, picker_row_stride,
+    preset_picker_layout,
 };
 
 const SEARCH_BAR_LOGICAL_WIDTH: f32 = 340.0;
 const SEARCH_BAR_LOGICAL_HEIGHT: f32 = FIELD_HEIGHT + BUTTON_HEIGHT;
 
 const CLOSE_MODAL_LOGICAL_WIDTH: f32 = 440.0;
-const CLOSE_MODAL_LOGICAL_HEIGHT: f32 = 272.0;
+const CLOSE_MODAL_LOGICAL_HEIGHT: f32 = 292.0;
 // Includes the dirty-worktree warning, three option rows, and the footer.
-const CLOSE_MODAL_COMPACT_MIN_HEIGHT: f32 = 187.0;
+const CLOSE_MODAL_COMPACT_MIN_HEIGHT: f32 = 206.0;
 const CLOSE_MODAL_PAD_LOGICAL: f32 = 16.0;
 const CLOSE_MODAL_ROW_LOGICAL_HEIGHT: f32 = 26.0;
 const CLOSE_MODAL_ROW_LOGICAL_GAP: f32 = 6.0;
@@ -57,9 +58,17 @@ pub fn search_query_rect(bar: Rect) -> Rect {
 }
 
 pub fn search_submit_rect(bar: Rect) -> Rect {
+    search_header_button(bar, search_close_rect(bar).x, 0.25)
+}
+
+pub fn search_close_rect(bar: Rect) -> Rect {
+    search_header_button(bar, bar.right(), 0.38)
+}
+
+fn search_header_button(bar: Rect, right: f32, width_fraction: f32) -> Rect {
     let unit = bar.height / SEARCH_BAR_LOGICAL_HEIGHT;
-    let width = (BUTTON_HEIGHT * unit).min(bar.width * 0.25);
-    let slot = Rect::new(bar.right() - width, bar.y, width, search_query_height(bar));
+    let width = (BUTTON_HEIGHT * unit).min(bar.width * width_fraction);
+    let slot = Rect::new(right - width, bar.y, width, search_query_height(bar));
     button_in(slot, unit)
 }
 
@@ -74,6 +83,18 @@ pub fn search_controls(bar: Rect) -> [Rect; 3] {
         Rect::new(bar.x + first, y, second, h),
         Rect::new(bar.x + first + second, y, bar.width - first - second, h),
     ]
+}
+
+pub fn search_control_rect(bar: Rect, control: SearchControl) -> Rect {
+    let [previous, next, case] = search_controls(bar);
+    match control {
+        SearchControl::Query => search_query_rect(bar),
+        SearchControl::Submit => search_submit_rect(bar),
+        SearchControl::Previous => previous,
+        SearchControl::Next => next,
+        SearchControl::MatchCase => case,
+        SearchControl::Close => search_close_rect(bar),
+    }
 }
 
 pub(crate) fn search_case_box(case: Rect, scale: f32) -> Rect {
@@ -154,6 +175,18 @@ pub(crate) fn close_modal_dirty_banner_rect(modal: Rect, scale_factor: f32) -> R
         metrics.header(modal).bottom() + (if metrics.compact { 25.0 } else { 44.0 }) * s,
         (modal.width - 2.0 * pad).max(0.0),
         (if metrics.compact { 20.0 } else { 24.0 }) * s,
+    )
+}
+
+pub(crate) fn close_modal_impact_rect(modal: Rect, scale_factor: f32) -> Rect {
+    let metrics = close_modal_metrics(modal, scale_factor);
+    let pad = metrics.pad * metrics.scale;
+    let cancel = close_modal_cancel_rect(modal, scale_factor);
+    Rect::new(
+        modal.x + pad,
+        cancel.y - 20. * metrics.scale,
+        (modal.width - 2. * pad).max(0.),
+        18. * metrics.scale,
     )
 }
 
@@ -314,7 +347,9 @@ mod tests {
             assert!(warning.bottom() <= compose.y);
             assert!(compose.bottom() <= worktree.y);
             assert!(worktree.bottom() <= force.y);
-            assert!(force.bottom() <= cancel.y);
+            let impact = close_modal_impact_rect(modal, 1.);
+            assert!(force.bottom() <= impact.y);
+            assert!(impact.bottom() <= cancel.y);
         }
     }
 }

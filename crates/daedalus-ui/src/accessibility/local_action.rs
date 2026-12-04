@@ -18,7 +18,11 @@ pub(super) fn append(
     let base = controls.register_local_prompt(prompt.approval_id);
     let (modal, rects) = local_action_rects(viewport.0, viewport.1, viewport.2);
     dialog.set_bounds(bounds(modal));
-    for (offset, (rect, label)) in rects.into_iter().zip(["Decline", "Approve"]).enumerate() {
+    for (offset, (rect, label)) in rects
+        .into_iter()
+        .zip(["Decline", prompt.approval_label()])
+        .enumerate()
+    {
         let id = NodeId(base.0 + offset as u64);
         let mut button = named(Role::Button, label);
         button.set_bounds(bounds(rect));

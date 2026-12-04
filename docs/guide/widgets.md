@@ -65,10 +65,14 @@ Open **Settings → Custom widgets → New widget** to start from a blank widget
 editable template. Select a template and choose **Load template** to copy its definition
 into the draft. To unlink the current template and keep your draft, select **No template**
 and choose **Load template**. The built-in templates include Git Worktree, Cargo Test,
-Cargo Check, Clippy, Dev Server, Docker Compose, and Custom Status. Use **Preview widget**
-to check the result, then pin the widget to the bottom bar or leave it in Settings.
+Cargo Check, Clippy, Dev Server, Docker Compose, and Custom Status. In **Source type**,
+choose **Command** to configure an executable and arguments, or **Published status** to
+read a status key. Use **Preview widget** to check the result before saving. When the daemon
+reports output keys, choose a key for the bar or details. Open **Advanced field selectors**
+to enter a key manually, including when a daemon has no key list.
 In **Custom widgets**, scroll through the saved widgets or use **Tab** to move between them.
-Select a widget to see **Edit widget**, **Duplicate**, and **Pin to bar** or **Unpin** together.
+The widget report shows the reading, when the client last read it, and its actions.
+Open **Manage** for editing, duplication, pinning, ordering, template creation, and removal.
 Use **Move earlier** or **Move later** to change its position in the list and, when pinned, on
 the bottom bar. **Remove widget** removes it from the workspace.
 
@@ -98,8 +102,9 @@ Choose the click action separately. **Save as template** saves the style, source
 actions together for reuse.
 
 In **Elements**, choose an entry under **Go to element** and press **Go** to jump to it.
-Definitions with multiple elements open as one scrollable list. Use **Show selected element**
-for a focused view, or **Show all elements** to return to the list.
+Use **Show selected element** for a focused view, or **Show all elements** to browse the
+list. At narrower widths, use **Show preview** to inspect the result and **Show elements**
+to return to the selected element.
 Use **Element type** to change an entry in place. Switching between **Counter** and
 **Progress** keeps its source, field, and label. For a button, choose an **Action** by
 name or enter its **Action ID**.

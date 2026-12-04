@@ -144,6 +144,82 @@ impl From<Assignment> for Draft {
 }
 
 impl SettingsDialog {
+    fn launch_drafts(&self) -> impl Iterator<Item = &Draft> {
+        let marked = self
+            .assignments
+            .drafts
+            .iter()
+            .any(|draft| draft.launch_after_saving);
+        self.assignments
+            .drafts
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, draft)| {
+                let selected = if marked {
+                    draft.launch_after_saving
+                } else {
+                    index == self.assignments.selected
+                };
+                selected.then_some(draft)
+            })
+    }
+
+    pub fn assignment_launch_button(&self, compact: bool) -> String {
+        let verb = if compact { "Launch" } else { "Save & launch" };
+        let mut targets = self.launch_drafts();
+        let Some(first) = targets.next() else {
+            return verb.into();
+        };
+        let count = targets.count() + 1;
+        if count == 1 {
+            let name = first.name.trim();
+            format!(
+                "{verb} {}",
+                if name.is_empty() {
+                    "Untitled preset"
+                } else {
+                    name
+                }
+            )
+        } else {
+            format!("{verb} {count} presets")
+        }
+    }
+
+    pub fn assignment_launch_summary(&self) -> Option<String> {
+        if !self.is_assignments_page() || self.assignments.is_empty() {
+            return None;
+        }
+        let entries = self
+            .launch_drafts()
+            .map(|draft| {
+                let name = draft.name.trim();
+                let name = if name.is_empty() {
+                    "Untitled preset"
+                } else {
+                    name
+                };
+                let argv = std::iter::once(&draft.executable)
+                    .chain(&draft.args)
+                    .map(|arg| {
+                        if !arg.is_empty()
+                            && arg
+                                .chars()
+                                .all(|c| c.is_ascii_alphanumeric() || "_./:@=+-".contains(c))
+                        {
+                            arg.clone()
+                        } else {
+                            format!("{arg:?}")
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                format!("{name} · {argv}")
+            })
+            .collect::<Vec<_>>();
+        Some(entries.join("  |  "))
+    }
+
     pub(super) fn assignment_rows(&self, pages: Vec<Control>) -> Vec<Vec<Control>> {
         let mut rows = vec![pages, vec![Add, Agy, Claude, Codex]];
         if self.assignments.is_empty() {
@@ -223,7 +299,7 @@ impl SettingsDialog {
             Agy => "+ Agy".into(),
             Claude => "+ Claude".into(),
             Codex => "+ Codex".into(),
-            Launch => "Save & launch".into(),
+            Launch => self.assignment_launch_button(false),
             _ => return None,
         })
     }
@@ -422,20 +498,7 @@ impl SettingsDialog {
                     values.push(assignment);
                 }
                 return if c == Launch {
-                    let mut launch: Vec<_> = self
-                        .assignments
-                        .drafts
-                        .iter()
-                        .filter(|draft| draft.launch_after_saving)
-                        .map(|draft| draft.id.clone())
-                        .collect();
-                    if launch.is_empty() {
-                        launch.push(
-                            self.assignments.drafts[self.assignments.selected]
-                                .id
-                                .clone(),
-                        );
-                    }
+                    let launch = self.launch_drafts().map(|draft| draft.id.clone()).collect();
                     SettingsAction::Launch(values, launch)
                 } else {
                     SettingsAction::Save(values)

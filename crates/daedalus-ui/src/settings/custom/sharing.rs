@@ -2,15 +2,16 @@ use super::{Control, SettingsDialog};
 use Control::*;
 use daedalus_proto::workbench::{ConflictChoice, WidgetTemplate, WorkspaceImportSource};
 use daedalus_proto::{ClientMessage, WorkspaceId};
+use std::path::Path;
 
 impl SettingsDialog {
     pub(super) fn sharing_rows(&self, pages: Vec<Control>) -> Vec<Vec<Control>> {
         let mut rows = vec![
             pages,
-            vec![CustomPath],
+            vec![CustomPath, SharingChooseImport],
             vec![CustomRoot],
-            vec![CustomImport, CustomExport],
-            vec![CustomRepo],
+            vec![CustomImport, CustomRepo],
+            vec![SharingChooseExport],
             vec![CustomImportTemplate, CustomExportTemplate],
         ];
         if self.custom.import.is_some() || self.custom.creation.is_some() {
@@ -27,7 +28,8 @@ impl SettingsDialog {
     pub(super) fn sharing_label(&self, control: Control) -> Option<String> {
         Some(match control {
             CustomImport => "Preview workspace import".into(),
-            CustomExport => "Export workspace".into(),
+            SharingChooseImport => "Choose TOML file".into(),
+            SharingChooseExport | CustomExport => "Export workspace TOML".into(),
             CustomImportTemplate => "Import widget template".into(),
             CustomExportTemplate => "Export selected template".into(),
             CustomRepo => "Preview shared repo file".into(),
@@ -57,18 +59,40 @@ impl SettingsDialog {
         match control {
             CustomImport | CustomRepo => {
                 editor.clear_import_review();
-                let source = if control == CustomRepo {
-                    WorkspaceImportSource::Repo
+                let (source, source_label) = if control == CustomRepo {
+                    (
+                        WorkspaceImportSource::Repo,
+                        "Repository configuration".into(),
+                    )
                 } else {
-                    WorkspaceImportSource::Text(read_file(&editor.path)?)
+                    let path = self
+                        .sharing_import_file
+                        .as_deref()
+                        .map_or_else(|| file_path(&editor.path).map(Path::new), Ok)?;
+                    let name = path
+                        .file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy();
+                    (
+                        WorkspaceImportSource::Text(read_file(path)?),
+                        name.into_owned(),
+                    )
                 };
-                if !editor.new_root.trim().is_empty() {
+                let root = editor.new_root.trim().to_owned();
+                if !root.is_empty() {
+                    editor.set_import_review_scope(source_label, format!("New workspace · {root}"));
                     return Ok(Some(ClientMessage::PreviewWorkspaceCreation {
-                        root_dir: editor.new_root.trim().into(),
+                        root_dir: root.into(),
                         source,
                         linked: control == CustomRepo,
                     }));
                 }
+                let destination = if self.sharing_workspace_label.is_empty() {
+                    "Current workspace"
+                } else {
+                    self.sharing_workspace_label.as_str()
+                };
+                editor.set_import_review_scope(source_label, destination.into());
                 return Ok(Some(ClientMessage::PreviewWorkspaceImport {
                     workspace_id: id,
                     source,
@@ -81,7 +105,7 @@ impl SettingsDialog {
             }
             CustomImportTemplate => {
                 return Ok(Some(ClientMessage::DecodeWidgetTemplate {
-                    text: read_file(&editor.path)?,
+                    text: read_file(Path::new(file_path(&editor.path)?))?,
                 }));
             }
             CustomExportTemplate => {
@@ -106,6 +130,7 @@ impl SettingsDialog {
             }
             CustomResolve | CustomResolveIncoming => {
                 if let Some(preview) = &editor.import
+                    && preview.workspace_id == id
                     && let Some(conflict) = preview.conflicts.first()
                 {
                     editor.resolutions.insert(
@@ -132,6 +157,9 @@ impl SettingsDialog {
                     }));
                 }
                 let preview = editor.import.as_ref().ok_or("Preview the import first")?;
+                if preview.workspace_id != id {
+                    return Err("The workspace changed. Preview the import again.".into());
+                }
                 return Ok(Some(ClientMessage::ApplyWorkspaceImport {
                     workspace_id: id,
                     revision: preview.revision,
@@ -160,7 +188,8 @@ impl SettingsDialog {
             && !self.custom.is_reviewing_import()
             && (self.custom.creation.is_some()
                 || self.custom.import.as_ref().is_some_and(|preview| {
-                    preview.conflicts.is_empty()
+                    self.widget_workspace == Some(preview.workspace_id)
+                        && preview.conflicts.is_empty()
                         && self
                             .custom
                             .state
@@ -179,7 +208,6 @@ fn file_path(path: &str) -> Result<&str, String> {
     }
 }
 
-fn read_file(path: &str) -> Result<String, String> {
-    crate::local_document::read_text(std::path::Path::new(file_path(path)?), None)
-        .map_err(|error| error.to_string())
+fn read_file(path: &Path) -> Result<String, String> {
+    crate::local_document::read_text(path, None).map_err(|error| error.to_string())
 }

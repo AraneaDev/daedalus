@@ -103,6 +103,7 @@ pub fn evaluate_widget(
         level,
         details,
         element_values,
+        observed_keys: BTreeMap::new(),
     }
 }
 

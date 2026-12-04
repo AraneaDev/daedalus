@@ -173,24 +173,24 @@ exec "$NATIVE_ZENITY" "$@" --filename "$NATIVE_OPEN_FILE"
 
                 return until("local action to settle", check)
 
-            def review(title, receipt, approved=True):
+            def review(title, receipt, decision):
                 node = ui.wait_control(title)
                 description = ui.a11y.property(node, "Description")
                 assert "Automation (authenticated)" in description
                 assert status(receipt)["state"] == "pending"
-                ui.click_control("Approve" if approved else "Decline")
+                ui.click_control(decision)
                 return description
 
             text = 'version = 1\nname = "Disposable café"\n'
             declined = submit("clipboard.write_text", text=text)
-            review("Write clipboard text", declined, approved=False)
+            review("Write clipboard text", declined, "Decline")
             assert settled(declined) == {"state": "declined"}
 
             write = submit("clipboard.write_text", text=text)
-            review("Write clipboard text", write)
+            review("Write clipboard text", write, "Replace clipboard once")
             assert settled(write) == {"state": "completed", "result": {"type": "done"}}
             read = submit("clipboard.read_text")
-            description = review("Read clipboard text", read)
+            description = review("Read clipboard text", read, "Share clipboard once")
             assert "returned to the requester" in description
             assert settled(read) == {
                 "state": "completed",
@@ -200,13 +200,13 @@ exec "$NATIVE_ZENITY" "$@" --filename "$NATIVE_OPEN_FILE"
             save = submit(
                 "file.pick_save", kind="workspace", basename=saved.name, text=text
             )
-            review("Save Workspace TOML", save)
+            review("Save Workspace TOML", save, "Save TOML once")
             choose(ui, "Workspace TOML", saved)
             assert settled(save) == {"state": "completed", "result": {"type": "done"}}
             assert saved.read_text() == text
 
             opened = submit("file.pick_open", kind="workspace")
-            description = review("Open Workspace TOML", opened)
+            description = review("Open Workspace TOML", opened, "Choose TOML file")
             assert "returned to the requester" in description
             close_picker(ui, picker(ui, "Workspace TOML"), "Return")
             assert settled(opened) == {
@@ -219,14 +219,14 @@ exec "$NATIVE_ZENITY" "$@" --filename "$NATIVE_OPEN_FILE"
             }
 
             cancelled = submit("file.pick_open", kind="widget_template")
-            review("Open Widget-template TOML", cancelled)
+            review("Open Widget-template TOML", cancelled, "Choose TOML file")
             close_picker(ui, picker(ui, "Widget-template TOML"), "Escape")
             assert settled(cancelled) == {"state": "cancelled"}
 
             editor_file = project / "editor file.txt"
             editor_file.write_text("Disposal fixture")
             editor = submit("app.open_editor", path=str(editor_file), line=3, column=4)
-            description = review("Open in editor", editor)
+            description = review("Open in editor", editor, "Open editor once")
             assert (
                 str(editor_file) in description
                 and "Line 3" in description
@@ -242,7 +242,7 @@ exec "$NATIVE_ZENITY" "$@" --filename "$NATIVE_OPEN_FILE"
             capture.unlink()
             url = "https://example.test/client-local"
             launch = submit("app.open_url", url=url)
-            assert url in review("Open link", launch)
+            assert url in review("Open link", launch, "Open link once")
             assert settled(launch) == {"state": "completed", "result": {"type": "done"}}
             until(
                 "link invocation", lambda: capture.is_file() and capture.stat().st_size

@@ -2,23 +2,34 @@ use super::TextRenderer;
 use super::{
     AppState, CHROME_FONT_SIZE_LOGICAL, CHROME_LINE_HEIGHT_LOGICAL, CHROME_SUB_FONT_SIZE_LOGICAL,
     CHROME_SUB_LINE_HEIGHT_LOGICAL, ChromeLineSpec, MODAL_TITLE_FONT_SIZE_LOGICAL,
-    MODAL_TITLE_LINE_HEIGHT_LOGICAL, Rect, Theme, WorkspaceLayout, label_with_trailing_detail,
-    truncate_left_with_ellipsis,
+    MODAL_TITLE_LINE_HEIGHT_LOGICAL, Rect, TextLayer, Theme, WorkspaceLayout,
+    label_with_trailing_detail, truncate_left_with_ellipsis,
 };
 use crate::layout::overlays::{
-    ChoicePickerLayout, choice_picker_layout, close_modal_cancel_rect, close_modal_compose_rect,
-    close_modal_confirm_rect, close_modal_dirty_banner_rect, close_modal_force_rect,
+    ChoicePickerLayout, PickerRow, action_palette_choices_layout, choice_picker_layout,
+    close_modal_cancel_rect, close_modal_compose_rect, close_modal_confirm_rect,
+    close_modal_dirty_banner_rect, close_modal_force_rect, close_modal_impact_rect,
     close_modal_metrics, close_modal_worktree_rect, close_workspace_modal_rect, modal_choice_box,
-    search_case_box, search_controls, search_query_rect, search_submit_rect,
+    search_case_box, search_close_rect, search_controls, search_query_rect, search_submit_rect,
 };
 use crate::layout::{TerminalTool, modal_header_content};
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::state::{
-    FailureRecipients, GlobalCommand, SearchState, SessionAction, TerminalMenuAction,
-    WorkspaceLaunchAction,
+    FailureRecipients, GlobalCommand, SearchControl, SearchState, SessionAction,
+    TerminalMenuAction, WorkspaceLaunchAction,
 };
 use crate::theme;
+use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
+
+pub(super) struct FindQueryHit {
+    item: usize,
+    field: Rect,
+    generation: u64,
+    cursor: usize,
+    prefix_len: usize,
+    source: Range<usize>,
+}
 
 enum PickerKind {
     Preset,
@@ -112,7 +123,10 @@ impl PickerKind {
             Self::SavedRunners => ("Saved runners", "↑↓ choose · Enter starts · Esc"),
             Self::WorkspaceActions => ("Workspace actions", "↑↓ choose · Enter opens · Esc"),
             Self::WorkspaceActivity => ("Workspace activity", "↑↓ scroll · Enter opens · Esc"),
-            Self::Recipient => ("Send failure to agent", "↑↓ choose · Enter sends · Esc"),
+            Self::Recipient => (
+                "Send failure to agent",
+                "Command, output, Git · Enter sends",
+            ),
             Self::ReportRecipient => (
                 "Choose failure recipient",
                 "↑↓ choose · Enter selects · Esc",
@@ -217,6 +231,7 @@ impl TextRenderer {
         theme: &Theme,
         kind: PickerKind,
         trailing_width: f32,
+        reviewed_impact: Option<&str>,
     ) {
         let (title, hint) = kind.labels(layout.unit < self.scale_factor);
         self.push_dialog_title(
@@ -226,7 +241,12 @@ impl TextRenderer {
             theme.text_primary,
             trailing_width,
         );
-        self.push_modal_line(picker_hint(hint, layout, self.scale_factor, theme));
+        self.push_modal_line(picker_hint(
+            reviewed_impact.unwrap_or(hint),
+            layout,
+            self.scale_factor,
+            theme,
+        ));
     }
 
     pub(super) fn build_failure_recipient_items(
@@ -251,7 +271,7 @@ impl TextRenderer {
         } else {
             PickerKind::Recipient
         };
-        self.build_picker_header(&layout, theme, kind, 0.);
+        self.build_picker_header(&layout, theme, kind, 0., None);
         let s = layout.unit;
         let font_scale = s / self.scale_factor;
         for (row, index) in layout.visible.clone().enumerate() {
@@ -297,12 +317,19 @@ impl TextRenderer {
         let actions = &state.action_palette.manifest_actions;
         let global = palette && state.action_palette.global;
         let commands = &state.action_palette.commands;
-        let (count, selected) = if palette {
-            (state.palette_len(), state.action_palette.selected_index)
+        let on_board = global && crate::agent_board::is_visible(state);
+        let layout = if palette {
+            action_palette_choices_layout(screen_w, screen_h, s, state)
         } else {
-            (state.picker.choice_count(), state.picker.selected_index)
+            choice_picker_layout(
+                screen_w,
+                screen_h,
+                s,
+                state.picker.choice_count(),
+                state.picker.selected_index,
+                false,
+            )
         };
-        let layout = choice_picker_layout(screen_w, screen_h, s, count, selected, global);
         let kind = if global {
             PickerKind::Global
         } else if state.action_palette.is_replace_agent_picker() {
@@ -370,7 +397,19 @@ impl TextRenderer {
                 bold: false,
             });
         } else {
-            self.build_picker_header(&layout, theme, kind, layout.close().width);
+            let impact = sessions.and_then(|rows| match rows.first()? {
+                SessionAction::ReplaceAgent { pane, .. } => {
+                    state.terminal_replacement_impact(*pane)
+                }
+                _ => None,
+            });
+            self.build_picker_header(
+                &layout,
+                theme,
+                kind,
+                layout.close().width,
+                impact.as_deref(),
+            );
         }
         self.modal_icon(
             WorkbenchIcon::Close,
@@ -399,8 +438,26 @@ impl TextRenderer {
                 bold: false,
             });
         }
-        for (row, idx) in layout.visible.clone().enumerate() {
-            let item_rect = layout.row(row);
+        for (item_rect, row) in layout.visible_rows() {
+            let idx = match row {
+                PickerRow::Choice(index) => index,
+                PickerRow::Group(group) => {
+                    self.push_modal_line(ChromeLineSpec {
+                        text: group.label(),
+                        left: item_rect.x + 10. * s,
+                        top: item_rect.y
+                            + (item_rect.height - CHROME_SUB_LINE_HEIGHT_LOGICAL * s) * 0.5,
+                        max_w: (item_rect.width - 20. * s).max(0.),
+                        bounds: item_rect,
+                        color: theme.text_muted,
+                        font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL * font_scale,
+                        line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL * font_scale,
+                        bold: false,
+                    });
+                    continue;
+                }
+            };
+            let command = global.then(|| commands[idx]);
             let (selected, label) = if global {
                 (
                     idx == state.action_palette.selected_index,
@@ -419,10 +476,15 @@ impl TextRenderer {
                     format!("{} · {:?} {}", action.label, action.target, shortcut),
                 )
             } else {
-                (
-                    idx == state.picker.selected_index,
-                    state.picker.option_label(idx),
-                )
+                let label = match state.picker.choices().get(idx) {
+                    Some(crate::state::AgentPickerChoice::ReplaceFocused { name, .. })
+                        if item_rect.width < 345. * s =>
+                    {
+                        format!("Replace · {name}")
+                    }
+                    _ => state.picker.option_label(idx),
+                };
+                (idx == state.picker.selected_index, label)
             };
             let session_action = sessions.and_then(|rows| rows.get(idx));
             let terminal_action = match session_action {
@@ -431,6 +493,8 @@ impl TextRenderer {
             };
             let icon = if global {
                 match commands[idx] {
+                    GlobalCommand::AgentBoard => Some(WorkbenchIcon::Board),
+                    GlobalCommand::Terminals => Some(WorkbenchIcon::TerminalActions),
                     GlobalCommand::NewWorkspace => Some(WorkbenchIcon::Folder),
                     GlobalCommand::NewWorktree => Some(WorkbenchIcon::Branch),
                     GlobalCommand::AddTerminal => Some(WorkbenchIcon::Add),
@@ -449,7 +513,8 @@ impl TextRenderer {
                     GlobalCommand::ForwardControlK => Some(WorkbenchIcon::Forward),
                     GlobalCommand::SearchTerminal => Some(WorkbenchIcon::Search),
                     GlobalCommand::ShowImagePreview => Some(WorkbenchIcon::Image),
-                    GlobalCommand::CloseTerminal => Some(WorkbenchIcon::Close),
+                    GlobalCommand::CloseTerminal => Some(WorkbenchIcon::Warning),
+                    GlobalCommand::CloseImagePreview => Some(WorkbenchIcon::Close),
                     GlobalCommand::SwitchTheme(crate::theme::ThemeName::DaedalusDark) => {
                         Some(WorkbenchIcon::Moon)
                     }
@@ -476,7 +541,9 @@ impl TextRenderer {
                     WorkbenchIcon::Add
                 }))
             };
-            let ink = if terminal_action == Some(TerminalMenuAction::Close) {
+            let destructive = terminal_action == Some(TerminalMenuAction::Close)
+                || command.is_some_and(|command| command.confirmation_description().is_some());
+            let ink = if destructive {
                 theme.status_err
             } else if selected {
                 theme.text_primary
@@ -494,7 +561,7 @@ impl TextRenderer {
                     icon,
                     area,
                     14.0 * s,
-                    if terminal_action.is_some() {
+                    if terminal_action.is_some() || destructive {
                         ink
                     } else {
                         theme.text_muted
@@ -502,11 +569,33 @@ impl TextRenderer {
                 );
             }
             let inset = if icon.is_some() { 30.0 } else { 10.0 } * s;
+            let shortcut = command
+                .and_then(|command| command.shortcut(cfg!(target_os = "macos"), on_board))
+                .filter(|_| item_rect.width >= 220. * s);
+            let mut label_width = item_rect.width - inset - 10. * s;
+            if let Some(shortcut) = shortcut {
+                let shortcut_width =
+                    shortcut.len() as f32 * CHROME_SUB_FONT_SIZE_LOGICAL * 0.65 * s;
+                let shortcut_left = item_rect.right() - 10. * s - shortcut_width;
+                self.push_modal_line(ChromeLineSpec {
+                    text: shortcut,
+                    left: shortcut_left,
+                    top: item_rect.y
+                        + (item_rect.height - CHROME_SUB_LINE_HEIGHT_LOGICAL * s) * 0.5,
+                    max_w: shortcut_width,
+                    bounds: item_rect,
+                    color: theme.text_muted,
+                    font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL * font_scale,
+                    line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL * font_scale,
+                    bold: false,
+                });
+                label_width -= shortcut_width + 8. * s;
+            }
             self.push_modal_line(ChromeLineSpec {
                 text: &label,
                 left: item_rect.x + inset,
                 top: item_rect.y + (item_rect.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
-                max_w: (item_rect.width - inset - 10.0 * s).max(1.0),
+                max_w: label_width.max(1.),
                 bounds: item_rect,
                 font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
                 line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
@@ -555,11 +644,12 @@ impl TextRenderer {
             color: theme.text_primary,
             bold: false,
         });
-        if let Some(branch) = &cm.branch {
+        let context = cm.target_context();
+        if !context.is_empty() {
             let branch_top = top + line * s;
             if let Some(item) = self.build_chrome_text_in_family(
                 ChromeLineSpec {
-                    text: branch,
+                    text: &context,
                     left,
                     top: branch_top,
                     max_w: width,
@@ -576,6 +666,19 @@ impl TextRenderer {
                 self.modal_items.push(item);
             }
         }
+
+        let impact = close_modal_impact_rect(modal, dpi);
+        self.push_modal_line(ChromeLineSpec {
+            text: &cm.impact(),
+            left: impact.x,
+            top: impact.y,
+            max_w: impact.width,
+            bounds: impact,
+            font_size_logical: if metrics.compact { 11. } else { 12. } * font_scale,
+            line_height_logical: 16. * font_scale,
+            color: theme.text_muted,
+            bold: false,
+        });
 
         if cm.is_dirty {
             let warn_rect = close_modal_dirty_banner_rect(modal, dpi);
@@ -962,7 +1065,7 @@ impl TextRenderer {
             theme.text_primary,
         );
         self.modal_icon_button(
-            "Approve",
+            prompt.approval_label(),
             approve,
             WorkbenchIcon::Check,
             s,
@@ -1010,6 +1113,12 @@ impl TextRenderer {
             14. * s,
             submit_color,
         );
+        self.modal_icon(
+            WorkbenchIcon::Close,
+            search_close_rect(bar),
+            14. * s,
+            theme.text_primary,
+        );
         if search.error.is_some() {
             self.modal_icon_button("Retry", next, WorkbenchIcon::Refresh, s, theme.text_primary);
         }
@@ -1039,29 +1148,66 @@ impl TextRenderer {
         let gap = if counter.is_empty() { 0.0 } else { pad };
         let query_max_w = (content_width - counter_w - gap).max(0.0);
         let approx_char_w = (CHROME_FONT_SIZE_LOGICAL * s * 0.62).max(1.0);
-        let prefix = "Search: ";
-        let max_query_chars = ((query_max_w / approx_char_w).floor() as usize)
-            .saturating_sub(prefix.chars().count() + 1)
-            .max(3);
-        let (before, after) = search.query.split_at(search.cursor());
-        let after_length = after.graphemes(true).count().min(max_query_chars / 2);
-        let before =
-            truncate_left_with_ellipsis(before, max_query_chars.saturating_sub(after_length));
-        let after = after.graphemes(true).take(after_length).collect::<String>();
-        let query_line = format!("{prefix}{before}|{after}");
+        let (prefix, query_color) = if bar.width >= 260. * s {
+            ("Search: ", theme.text_primary)
+        } else if search.query.is_empty() {
+            ("Find ", theme.text_muted)
+        } else {
+            ("", theme.text_primary)
+        };
+        let capacity = ((query_max_w / approx_char_w).ceil() as usize).max(3) * 2;
+        let cursor = search.cursor();
+        // Shape only the text around the caret, with room for proportional glyph widths.
+        let start = search.query[..cursor]
+            .grapheme_indices(true)
+            .rev()
+            .nth(capacity)
+            .map_or(0, |(start, _)| start);
+        let end = search.query[cursor..]
+            .grapheme_indices(true)
+            .nth(capacity)
+            .map_or(search.query.len(), |(end, _)| cursor + end);
+        let query_line = format!("{prefix}{}", &search.query[start..end]);
+        let selection = search.selection();
+        let anchor = if selection.start == cursor {
+            selection.end
+        } else {
+            selection.start
+        };
+        let local = |index: usize| prefix.len() + index.clamp(start, end) - start;
 
         let query_bounds = Rect::new(bar.x + pad, bar.y, query_max_w, bar.height);
-        self.push_modal_line(ChromeLineSpec {
-            text: &query_line,
-            left: bar.x + pad,
-            top: bar.y + (bar.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
-            max_w: query_max_w,
-            bounds: query_bounds,
-            font_size_logical: CHROME_FONT_SIZE_LOGICAL,
-            line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
-            color: theme.text_primary,
-            bold: false,
-        });
+        let item = self.modal_items.len();
+        self.push_editable_line(
+            ChromeLineSpec {
+                text: &query_line,
+                left: bar.x + pad,
+                top: bar.y + (bar.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
+                max_w: query_max_w,
+                bounds: query_bounds,
+                font_size_logical: CHROME_FONT_SIZE_LOGICAL,
+                line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
+                color: query_color,
+                bold: false,
+            },
+            &query_line,
+            local(anchor)..local(cursor),
+            0..query_line.len(),
+            theme,
+            TextLayer::Modal {
+                caret_visible: search.focused_control() == SearchControl::Query,
+            },
+        );
+        if self.modal_items.len() > item {
+            self.find_query_hit = Some(FindQueryHit {
+                item,
+                field: bar,
+                generation: search.generation,
+                cursor,
+                prefix_len: prefix.len(),
+                source: start..end,
+            });
+        }
 
         if counter.is_empty() {
             return;
@@ -1079,6 +1225,31 @@ impl TextRenderer {
             color: theme.text_muted,
             bold: false,
         });
+    }
+
+    pub(in crate::renderer) fn find_query_index_at(
+        &self,
+        field: Rect,
+        search: &SearchState,
+        x: f32,
+    ) -> Option<usize> {
+        let hit = self.find_query_hit.as_ref().filter(|hit| {
+            hit.field == field
+                && hit.generation == search.generation
+                && hit.cursor == search.cursor()
+        })?;
+        let item = &self.modal_items[hit.item];
+        let x = x.clamp(item.bounds.left as f32, item.bounds.right as f32) - item.left;
+        let cursor = item
+            .buffer
+            .hit(x, item.buffer.metrics().line_height * 0.5)?;
+        Some(
+            hit.source.start
+                + cursor
+                    .index
+                    .saturating_sub(hit.prefix_len)
+                    .min(hit.source.len()),
+        )
     }
 }
 

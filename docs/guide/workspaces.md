@@ -43,20 +43,21 @@ to choose one and press Enter to start it.
 
 ## Workspace settings and preferences
 
-Open **Workspace settings → Workspace** to rename the workspace, set its preferred terminal
-layout, or adjust the Agent column width. Choose **Save** to share those settings through the
-daemon. The **Focus terminal** and **Split terminals** toolbar controls switch layouts while
+Under **Workspace settings → This workspace**, open **Workspace** to rename the workspace,
+set its preferred terminal layout, or adjust the Agent column width. Choose **Save** to share
+those settings through the daemon. Open **Workspace status** in the same group to publish status.
+The **Focus terminal** and **Split terminals** toolbar controls switch layouts while
 you work. Split view keeps Agent, Service, and Runner in separate slots. Each pane footer
 shows how many columns and rows fit in the visible pane at the current font size.
 
-Open **Preferences** to change the theme, terminal font size, or default agent for new
-workspaces on this client. Use **Open workspace details by default** and
+Under **This client**, open **Preferences** to change the theme, terminal font size, or
+default agent for new workspaces on this client. Use **Open workspace details by default** and
 **Open recent actions by default** to choose which sections start expanded in the rail.
 
 ![Desktop Preferences for theme, default agent, font size and sidebar sections](../screenshots/workspace-preferences.png)
 
-Open **Diagnostics** in Workspace settings to inspect the daemon, the current session,
-and recent workspace activity.
+Open **Diagnostics** under **This client** for daemon health, the last successful refresh,
+and recent workspace actions with their actors. **Copy diagnostics** copies the current report.
 
 ![Desktop Diagnostics with session origin, daemon version, and recent activity](../screenshots/desktop-diagnostics.png)
 

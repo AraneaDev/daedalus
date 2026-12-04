@@ -33,11 +33,15 @@ const isCurrentBoard = (view) => view === boardView && view.workspace === worksp
   view.generation === workspaceGeneration;
 const agentRead = (view, action, fields = {}) =>
   actionRpc(action, { workspace_id: view.workspace, ...fields }, "AgentBus");
-function boardStatus(message, failed = false) {
+function boardStatus(message, failed = false, source = "") {
   const notice = byId("board-status");
+  notice.dataset.source = source;
   notice.toggleAttribute("data-error", failed);
   notice.setAttribute("aria-live", failed ? "assertive" : "polite");
   if (notice.textContent !== message) notice.textContent = message;
+}
+function clearBoardStatus(source) {
+  if (byId("board-status").dataset.source === source) boardStatus("");
 }
 const boardParticipants = (view) => view.state?.participants ?? [];
 const onlineMembers = (view) => boardParticipants(view).filter(({ online }) => online);
@@ -55,6 +59,65 @@ const activeTask = (view, id) => view.state?.tasks.find((task) => task.id === id
 const taskById = (view, id) => proposalById(view, id) ?? activeTask(view, id);
 const emptyEventPage = () => ({ cursor: 0, events: [], gap: false });
 
+let terminalBoardVisit = null;
+
+function isCurrentTerminalVisit(visit) {
+  return visit && visit.workspace === workspaceId && visit.generation === workspaceGeneration;
+}
+
+function renderTerminalBoardContext() {
+  const cue = byId("terminal-board-context");
+  const visit = terminalBoardVisit;
+  const text = isCurrentTerminalVisit(visit) && visit.pane === paneId && paneSummary()?.role === "agent"
+    ? visit.context : "";
+  cue.textContent = text;
+  cue.title = text;
+  cue.hidden = !text;
+}
+
+function boardListAnchor() {
+  const port = byId("board-destinations");
+  const top = port.getBoundingClientRect().top;
+  const entry = [...port.querySelectorAll("[data-focus-group]")].find((item) => {
+    const rect = item.getBoundingClientRect();
+    return rect.height > 0 && rect.bottom > top && rect.top < top + port.clientHeight;
+  });
+  return { key: entry?.dataset.focusGroup, offset: entry ? entry.getBoundingClientRect().top - top : 0,
+    scroll: port.scrollTop };
+}
+
+function restoreBoardListAnchor(anchor) {
+  if (!anchor) return;
+  const port = byId("board-destinations");
+  const entry = [...port.querySelectorAll("[data-focus-group]")].find((item) =>
+    item.dataset.focusGroup === anchor.key && item.getClientRects().length);
+  port.scrollTop = entry
+    ? port.scrollTop + entry.getBoundingClientRect().top - port.getBoundingClientRect().top - anchor.offset
+    : anchor.scroll;
+}
+
+function restoreTerminalBoardVisit(view) {
+  const visit = view.terminalReturn;
+  if (!visit || !isCurrentTerminalVisit(visit)) return;
+  view.terminalReturn = null;
+  restoreBoardListAnchor(visit.anchor);
+  const task = view.section === "tasks" && taskById(view, visit.task);
+  if (task && (proposalById(view, task.id) || !view.filter || view.filter === task.to)) {
+    const origin = proposalById(view, task.id) ? visit.attentionOrigin : null;
+    showTaskDetails(view, task.id, origin);
+    view.detailsAnchor = visit.anchor;
+    byId("board-detail").scrollTop = visit.inspectorScroll;
+    return;
+  }
+  if (visit.task && view.section === "tasks") {
+    const filter = byId("board-task-filter");
+    (filter.parentElement.hidden ? boardDestination(view) : filter).focus({ preventScroll: true });
+  }
+}
+
+document.addEventListener("workbench:pane", renderTerminalBoardContext);
+document.addEventListener("workbench:workspace", renderTerminalBoardContext);
+
 function showWorkbenchView(board) {
   byId("terminals-view").hidden = board;
   byId("agent-board").hidden = !board;
@@ -67,6 +130,8 @@ function showWorkbenchView(board) {
 }
 
 document.addEventListener("workbench:workspace-pending", () => {
+  terminalBoardVisit = null;
+  renderTerminalBoardContext();
   if (!boardView) return;
   byId("agent-board").setAttribute("data-switching-workspace", "");
   boardStatus("Switching workspace…");
@@ -83,10 +148,15 @@ function showAgentBoard(focus = true) {
     if (focus) byId("board-heading").focus();
     return;
   }
+  const terminalReturn = isCurrentTerminalVisit(terminalBoardVisit) ? terminalBoardVisit : null;
+  terminalBoardVisit = null;
+  renderTerminalBoardContext();
   const view = boardView = {
+    terminalReturn,
     workspace: workspaceId, generation: workspaceGeneration, state: null,
     inbox: new Map(), inboxSelection: readBrowserPreference("inbox." + workspaceId, ""),
-    timeline: emptyEventPage(), timelineResults: new Map(), filter: "", details: null, resultDetail: null, operation: null,
+    timeline: emptyEventPage(), timelineResults: new Map(), activityType: "all", activityParticipant: "",
+    filter: terminalReturn?.filter ?? "", details: null, resultDetail: null, operation: null,
     plans: null, planError: "", planOverview: false, planSelection: planActions.planSelection(workspaceId),
   };
   if (stopSplitDrag()) drawSplitValues(currentSplitValues());
@@ -97,6 +167,9 @@ function showAgentBoard(focus = true) {
   byId("board-lead").textContent = "";
   byId("board-approval").textContent = "";
   byId("board-guidance").hidden = true;
+  byId("board-standalone-heading").hidden = true;
+  byId("inbox-recipient-control").hidden = true;
+  byId("board-approval-summary").hidden = true;
   renderDispatchEntry(view);
   for (const id of ["send-agent-message", "refresh-inbox"]) byId(id).disabled = true;
   byId("send-agent-message").hidden = true;
@@ -106,7 +179,7 @@ function showAgentBoard(focus = true) {
   byId("reload-board").removeAttribute("aria-disabled");
   byId("refresh-participants").removeAttribute("aria-disabled");
   participantsStatus("");
-  for (const id of ["board-task-list", "board-registration", "board-agent-list", "board-claim-controls", "inbox-chooser", "inbox-tasks", "inbox-list", "board-timeline-list"]) {
+  for (const id of ["board-task-list", "board-registration", "board-agent-list", "board-claim-controls", "inbox-chooser", "inbox-tasks", "inbox-list", "board-timeline-list", "board-detail-content", "board-result-content"]) {
     const list = byId(id);
     list.replaceChildren();
     delete list.dataset.signature;
@@ -121,11 +194,11 @@ function showAgentBoard(focus = true) {
   byId("board-result-detail").hidden = true;
   byId("board-operation").hidden = true;
   byId("board-operation-fields").replaceChildren();
-  byId("agent-board").removeAttribute("aria-busy");
+  byId("board-operation-submit").removeAttribute("aria-disabled");
   updateBoardPanel();
   planActions.renderPlanBoard(view);
   boardStatus("Loading Agent Board…");
-  const saved = readBrowserPreference("board-section." + workspaceId, "tasks");
+  const saved = terminalReturn?.section ?? readBrowserPreference("board-section." + workspaceId, "tasks");
   const section = saved === "agents" ? "participants" : saved === "timeline" ? "activity" : saved;
   selectBoardSection(view, boardTabs.includes(section) ? section : "tasks", false);
   if (focus) byId("board-heading").focus();
@@ -135,11 +208,24 @@ on("open-board", "click", () => showAgentBoard());
 on("back-to-terminals", "click", () => leaveAgentBoard());
 
 function leaveAgentBoard(pane, restoreFocus = true) {
-  if (!boardView) return;
+  const view = boardView;
+  if (!view) return;
+  if (restoreFocus && pane && isCurrentBoard(view) && paneSummary(pane)) {
+    const participant = boardParticipants(view).find((member) => member.pane === pane)?.name;
+    const task = taskById(view, view.details);
+    terminalBoardVisit = {
+      workspace: view.workspace, generation: view.generation, pane, section: view.section,
+      filter: view.filter, task: view.details, attentionOrigin: view.detailsAttentionOrigin,
+      anchor: view.detailsAnchor ?? boardListAnchor(),
+      inspectorScroll: byId("board-detail").scrollTop,
+      context: [participant, task?.to === participant ? task?.goal : ""].filter(Boolean).join(" · "),
+    };
+  }
   boardView = null;
   showWorkbenchView(false);
   if (!restoreFocus) return;
   if (pane && paneSummary(pane)) setPane(pane);
+  renderTerminalBoardContext();
   if (paneId) focusTerminalCapture();
   else (activeWorkspace ? byId("back-to-terminals") : byId("new-workspace")).focus();
 }
@@ -185,15 +271,34 @@ on("agent-board", "keydown", (event) => {
   const fallback = destinations.clientHeight ? destinations
     : byId("board-content").querySelector(":is(#board-detail, #board-result-detail):not([hidden])");
   const viewport = target.closest("#board-operation") ? byId("board-operation-fields")
-    : target.closest("#board-detail, #board-result-detail") ?? fallback;
+    : target.closest("#board-detail, #board-result-detail, #inbox-chooser") ?? fallback;
   if (!viewport?.clientHeight || viewport.scrollHeight <= viewport.clientHeight) return;
   event.preventDefault();
   scrollViewportWithKey(viewport, key);
 });
-on("board-setup", "click", () => {
-  selectBoardSection(boardView, "participants");
-  boardDestination(boardView).focus();
+on("board-setup", "click", (event) => {
+  const view = boardView;
+  if (!view?.state || orchestrator(view)?.online) return;
+  openBoardSetup(view, event.currentTarget);
 });
+
+function openBoardSetup(view, opener, goal = false) {
+  if (!isCurrentBoard(view)) return;
+  const step = boardSetupStep(view, goal);
+  if (step.kind === "open") {
+    document.dispatchEvent(new CustomEvent("workbench:board-open-agent", { detail: opener }));
+    return;
+  }
+  selectBoardSection(view, "participants");
+  if (step.kind === "register") {
+    openRegistration(view, step.pane);
+  } else {
+    const target = byId("board-agent-list").querySelector(step.kind === "choose"
+      ? 'button[data-agent-action="agent.select_orchestrator"]'
+      : 'button[data-agent-action="agent.join"]');
+    (target ?? boardDestination(view)).focus();
+  }
+}
 
 function readBoard(view) {
   if (view.read) return view.read;
@@ -202,6 +307,7 @@ function readBoard(view) {
     if (isCurrentBoard(view)) {
       view.state = state;
       renderBoard(view);
+      restoreTerminalBoardVisit(view);
     }
   }).finally(() => { view.read = null; });
   return view.read;
@@ -210,12 +316,23 @@ function readBoard(view) {
 async function refreshBoard(view, explicit = false, fromButton = false) {
   if (!view || !isCurrentBoard(view) || view.writing) return;
   const checking = view.requireCheck;
+  const refreshingTasks = fromButton && view.section === "tasks";
   const planRefresh = planActions.readPlanBoard(view).then(() => true, () => false);
   try {
     await readBoard(view);
-    if (explicit && (checking === "plan" || (fromButton && view.planOverview)) && !await planRefresh) {
-      if (fromButton && isCurrentBoard(view)) boardStatus("Could not refresh goal plans. Try Refresh board again.", true);
-      return;
+    if (!isCurrentBoard(view) || view.writing) return;
+    clearBoardStatus("board-read");
+    if (explicit && (checking === "plan" || refreshingTasks)) {
+      const plansUpdated = await planRefresh;
+      if (!isCurrentBoard(view) || view.writing) return;
+      if (!plansUpdated && checking === "plan") {
+        if (fromButton) boardStatus("Could not refresh goal plans. Try Refresh board again.", true);
+        return;
+      }
+      if (!plansUpdated && !checking && view.section === "tasks") {
+        boardStatus("Tasks refreshed. Could not refresh goal plans.", true, "plan-read");
+        return;
+      }
     }
     if (!isCurrentBoard(view) || view.writing) return;
     if (view.section === "activity") {
@@ -224,7 +341,7 @@ async function refreshBoard(view, explicit = false, fromButton = false) {
         const updated = await timeline;
         if (!isCurrentBoard(view) || view.writing) return;
         if (!updated && view.section === "activity") {
-          boardStatus("Could not refresh activity.", true);
+          boardStatus("Could not refresh activity.", true, "timeline-read");
           return;
         }
       }
@@ -241,7 +358,7 @@ async function refreshBoard(view, explicit = false, fromButton = false) {
     if (view.section === "inbox") void readInbox(view);
   } catch (error) {
     if (isCurrentBoard(view) && !view.writing && (fromButton || !view.requireCheck)) {
-      boardStatus(fromButton ? "Could not refresh board. " + error.message : error.message, true);
+      boardStatus(fromButton ? "Could not refresh board. " + error.message : error.message, true, "board-read");
     }
   }
 }
@@ -282,11 +399,12 @@ function readAgentList(view, explicit = false) {
     } else {
       renderParticipantCards(view, roster);
     }
+    clearBoardStatus("participants-read");
     return true;
   }).catch((error) => {
     if (current()) {
       if (view.refreshingParticipants) participantsStatus("Could not refresh participants. " + error.message, true);
-      else boardStatus(error.message, true);
+      else boardStatus(error.message, true, "participants-read");
     }
     return false;
   }).finally(() => { view.rosterRead = null; });
@@ -311,10 +429,13 @@ on("refresh-participants", "click", async () => {
 
 async function writeBoard(view, action, fields, success, operation = null) {
   if (!isCurrentBoard(view) || view.writing) return;
+  const operationStatus = byId("board-operation-status");
   const status = (message, failed = false) => {
     if (!isCurrentBoard(view)) return;
-    if (operation && view.operation === operation) byId("board-operation-status").textContent = message;
-    else boardStatus(message, failed);
+    if (operation && view.operation === operation) {
+      operationStatus.toggleAttribute("data-error", failed);
+      operationStatus.textContent = message;
+    } else boardStatus(message, failed);
   };
   if (view.requireCheck) {
     setBoardDraftControls(true);
@@ -326,11 +447,16 @@ async function writeBoard(view, action, fields, success, operation = null) {
   const { section, details, resultDetail, operation: startingOperation } = view;
   const sameSelection = () => view.section === section && view.details === details &&
     view.resultDetail === resultDetail && view.operation === startingOperation;
+  const submit = byId("board-operation-submit");
+  const showBoardProgress = action === "agent.cancel" || !operation;
+  const progress = action === "agent.cancel" ? "Canceling task…" :
+    showBoardProgress ? "Applying change…" : "Submitting…";
   view.writing = true;
-  byId("agent-board").setAttribute("aria-busy", "true");
-  const progress = action === "agent.cancel" ? "Canceling task…" : "";
-  status("");
-  if (progress) boardStatus(progress);
+  submit.setAttribute("aria-disabled", "true");
+  if (showBoardProgress) {
+    if (operation) status("");
+    boardStatus(progress);
+  } else status(progress);
   let dispatched = false;
   let confirmed = false;
   let checkedDispatchRejected = false;
@@ -410,9 +536,10 @@ async function writeBoard(view, action, fields, success, operation = null) {
   } finally {
     view.writing = false;
     if (isCurrentBoard(view)) {
-      if (progress && byId("board-status").textContent === progress) boardStatus("");
+      if (showBoardProgress && byId("board-status").textContent === progress) boardStatus("");
+      if (!showBoardProgress && view.operation === operation && operationStatus.textContent === progress) status("");
       if (view.requireCheck) setBoardDraftControls(true);
-      byId("agent-board").removeAttribute("aria-busy");
+      submit.removeAttribute("aria-disabled");
     }
   }
 }
@@ -426,6 +553,22 @@ function managedClaimBlocker(view, name) {
   return view.state.managed_busy?.includes(name) ? name + " has a managed task to finish or recover." : "";
 }
 
+function boardSetupStep(view, goal = false) {
+  if (!goal && onlineMembers(view).length) return {
+    kind: "choose", label: "Choose an orchestrator", detail: "Select an online orchestrator in Participants.",
+  };
+  const pane = availableAgentPanes(view)[0];
+  if (pane) return {
+    kind: "register", pane: pane.id, label: "Register a terminal", detail: "Register an open Agent terminal in Participants.",
+  };
+  if (view.state?.participants.length) return {
+    kind: "reconnect", label: "Reconnect a participant", detail: "Reconnect a participant or open an Agent terminal.",
+  };
+  return {
+    kind: "open", label: "Open an Agent", detail: "Open an Agent terminal, then register it in Participants.",
+  };
+}
+
 function renderBoardSetup(view) {
   const guidance = byId("board-guidance");
   const hadFocus = guidance.contains(document.activeElement);
@@ -434,11 +577,9 @@ function renderBoardSetup(view) {
     if (hadFocus) boardDestination(view).focus({ preventScroll: true });
     return;
   }
-  byId("board-guidance-text").textContent = onlineMembers(view).length
-    ? "Select an online orchestrator in Participants."
-    : availableAgentPanes(view).length ? "Register an open Agent terminal in Participants."
-    : view.state.participants.length ? "Reconnect a participant or open an Agent terminal."
-    : "Open an Agent terminal, then register it in Participants.";
+  const step = boardSetupStep(view);
+  byId("board-guidance-text").textContent = step.detail;
+  byId("board-setup").textContent = step.label;
 }
 
 function renderDispatchEntry(view) {
@@ -446,6 +587,7 @@ function renderDispatchEntry(view) {
   const hadFocus = document.activeElement === entry;
   const drafting = view.operation?.action === "agent.dispatch";
   entry.textContent = dispatchLabel(view.state?.mode);
+  entry.title = "Send a standalone task to one participant.";
   entry.hidden = drafting || !orchestrator(view)?.online;
   entry.disabled = entry.hidden;
   if (hadFocus && entry.hidden && !drafting) boardDestination(view)?.focus({ preventScroll: true });
@@ -462,11 +604,8 @@ function renderBoard(view) {
   renderBoardSetup(view);
 
   const filter = byId("board-task-filter");
-  const hadFilterFocus = document.activeElement === filter;
-  filter.parentElement.hidden = state.participants.length === 0;
   fillSelect(filter, [["", "All participants"], ...participantOptions(state.participants)], view.filter);
   view.filter = filter.value;
-  if (hadFilterFocus && filter.parentElement.hidden) boardDestination(view).focus({ preventScroll: true });
   renderAttention(view);
   renderTasks(view);
   renderMembers(view);
@@ -518,7 +657,7 @@ function attentionItems(view) {
     const count = assignments.get(name);
     if (!online && count) {
       add("reconnect", [name], name, "Offline · " + count + " active assignment" + (count === 1 ? "" : "s"),
-        "Reconnect participant", { participant: name });
+        "Reconnect", { participant: name });
     }
   }
 
@@ -557,9 +696,10 @@ function renderAttention(view) {
   const origin = list.contains(active) ? attentionOrigin(list, active) : null;
   const items = attentionItems(view);
   byId("board-attention").hidden = !items.length;
-  stableList(list, JSON.stringify(items), () => items.map((item, index) => {
+  stableList(list, JSON.stringify([items, view.details]), () => items.map((item, index) => {
     const row = element("article");
     row.dataset.focusGroup = item.key;
+    row.dataset.attentionKind = item.kind;
     const title = element("h3", item.label);
     title.id = "board-attention-label-" + index;
     const reason = element("p", item.reason);
@@ -567,7 +707,9 @@ function renderAttention(view) {
     reason.id = "board-attention-reason-" + index;
     const action = button(item.action, (event) => openAttention(view, item.key, attentionOrigin(list, event.currentTarget)));
     action.dataset.focusKey = "attention";
+    if (item.kind === "reconnect") action.setAttribute("aria-label", item.action + " · " + item.participant);
     action.setAttribute("aria-describedby", title.id + " " + reason.id);
+    if (item.kind === "task" && view.details === item.taskId) action.setAttribute("aria-current", "true");
     action.disabled = Boolean(item.disabled);
     row.append(title, reason, action);
     return row;
@@ -600,45 +742,60 @@ function openAttention(view, key, origin) {
 function renderTasks(view) {
   const { proposals, tasks } = view.state;
   const assigned = ({ to }) => !view.filter || to === view.filter;
+  const heading = byId("board-standalone-heading");
+  heading.hidden = !view.filter && !tasks.length && !proposals.length && !orchestrator(view)?.online;
+  const filter = byId("board-task-filter");
+  const hadFilterFocus = document.activeElement === filter;
+  filter.parentElement.hidden = heading.hidden || !view.state.participants.length;
+  if (hadFilterFocus && filter.parentElement.hidden) boardDestination(view).focus({ preventScroll: true });
+  const approvals = byId("board-approval-summary");
+  if (!proposals.length && document.activeElement === approvals) boardDestination(view).focus({ preventScroll: true });
+  approvals.hidden = !proposals.length;
+  approvals.textContent = "Needs approval · " + proposals.length;
   const groups = [
-    ["Needs approval", "No tasks awaiting approval", proposals.filter(assigned)],
     ["Queued", "No queued tasks", tasks.filter((task) => !task.claimed && assigned(task))],
     ["In progress", "No tasks in progress", tasks.filter((task) => task.claimed && assigned(task))],
   ];
-  stableList(byId("board-task-list"), JSON.stringify([groups, view.details]), () => groups.map(([label, empty, items]) => {
-    const group = element("section");
-    group.className = "board-task-group";
-    group.setAttribute("aria-label", label);
-    const heading = element("h3", label);
-    const count = element("span", " · " + items.length);
-    count.className = "board-count";
-    heading.append(count);
-    group.append(heading);
-    if (!items.length) {
-      const notice = element("p", empty);
-      notice.className = "board-task-empty";
-      group.append(notice);
+  stableList(byId("board-task-list"), JSON.stringify([groups, view.details, heading.hidden]), () => {
+    if (heading.hidden) return [];
+    if (groups.every(([, , items]) => !items.length)) {
+      return [element("p", view.filter ? "No standalone tasks for " + view.filter + "." : "No standalone tasks yet.")];
     }
-    for (const task of items) {
-      const card = element("article");
-      card.className = "board-task-card";
-      card.dataset.focusGroup = task.id;
-      const inspect = button(task.goal, () => showTaskDetails(view, task.id));
-      inspect.setAttribute("aria-label", task.goal);
-      inspect.setAttribute("aria-controls", "board-detail");
-      if (view.details === task.id) inspect.setAttribute("aria-current", "true");
-      const goal = element("span", task.goal);
-      goal.className = "board-task-goal";
-      const participant = element("span", "To " + task.to);
-      participant.id = "task-recipient-" + task.id;
-      participant.className = "board-task-recipient";
-      inspect.setAttribute("aria-describedby", participant.id);
-      inspect.replaceChildren(goal, participant);
-      card.append(inspect);
-      group.append(card);
-    }
-    return group;
-  }), "button", view.state.participants.length ? byId("board-task-filter") : boardDestination(view));
+    return groups.map(([label, empty, items]) => {
+      const group = element("section");
+      group.className = "board-task-group";
+      group.setAttribute("aria-label", label);
+      const heading = element("h3", label);
+      const count = element("span", " · " + items.length);
+      count.className = "board-count";
+      heading.append(count);
+      group.append(heading);
+      if (!items.length) {
+        const notice = element("p", empty);
+        notice.className = "board-task-empty";
+        group.append(notice);
+      }
+      for (const task of items) {
+        const card = element("article");
+        card.className = "board-task-card";
+        card.dataset.focusGroup = task.id;
+        const inspect = button(task.goal, () => showTaskDetails(view, task.id));
+        inspect.setAttribute("aria-label", task.goal);
+        inspect.setAttribute("aria-controls", "board-detail");
+        if (view.details === task.id) inspect.setAttribute("aria-current", "true");
+        const goal = element("span", task.goal);
+        goal.className = "board-task-goal";
+        const participant = element("span", "To " + task.to);
+        participant.id = "task-recipient-" + task.id;
+        participant.className = "board-task-recipient";
+        inspect.setAttribute("aria-describedby", participant.id);
+        inspect.replaceChildren(goal, participant);
+        card.append(inspect);
+        group.append(card);
+      }
+      return group;
+    });
+  }, "button", filter.parentElement.hidden ? boardDestination(view) : filter);
   const claims = onlineMembers(view).map(({ name }) => name).filter((name) =>
     (!view.filter || view.filter === name) && hasStandaloneWorkToClaim(view, name))
     .map((name) => [name, managedClaimBlocker(view, name)]);
@@ -656,6 +813,11 @@ function renderTasks(view) {
     }, ({ task }) => task ? "Claimed " + task.goal + "." : "No standalone task is ready to claim for " + name + "."), "agent.claim");
   }));
 }
+on("board-approval-summary", "click", () => {
+  const list = byId("board-attention-list");
+  const first = list.querySelector('[data-attention-kind="task"] button');
+  if (first) first.focus();
+});
 
 function boardBrief(task, includeGoal = false, inspector = false) {
   const brief = element("dl");
@@ -734,8 +896,10 @@ function placeBoardRefresh() {
 function showTaskDetails(view, id, attentionOrigin = null) {
   if (!isCurrentBoard(view) || !taskById(view, id)) return;
   closeBoardOperation(view, false);
+  if (!view.details) view.detailsAnchor = boardListAnchor();
   view.details = id;
   view.detailsAttentionOrigin = attentionOrigin;
+  renderAttention(view);
   renderTasks(view);
   renderTaskDetails(view);
   byId("board-detail").scrollTop = 0;
@@ -745,11 +909,17 @@ function closeTaskDetails(view, focus = true) {
   if (!view.details) return;
   const id = view.details;
   const origin = view.detailsAttentionOrigin;
+  const anchor = view.detailsAnchor;
+  view.detailsAnchor = null;
   view.details = null;
   view.detailsAttentionOrigin = null;
   byId("board-detail").hidden = true;
   updateBoardPanel();
-  if (view.state) renderTasks(view);
+  if (view.state) {
+    renderAttention(view);
+    renderTasks(view);
+  }
+  if (focus) restoreBoardListAnchor(anchor);
   if (focus && origin) focusAttention(view, origin);
   else if (focus) {
     const card = [...byId("board-task-list").querySelectorAll("[data-focus-group]")].find((item) => item.dataset.focusGroup === id);
@@ -762,10 +932,12 @@ function renderTaskDetails(view) {
   if (view.operation || !view.details) return;
   const task = taskById(view, view.details);
   const proposed = Boolean(proposalById(view, view.details));
-  const online = Boolean(task && member(view, task.to)?.online);
+  const recipient = task && member(view, task.to);
+  const online = Boolean(recipient?.online);
+  const terminal = online && paneSummary(recipient.pane)?.role === "agent" ? recipient.pane : null;
   const canCancel = Boolean(orchestrator(view)?.online);
   const body = byId("board-detail-content");
-  stableList(body, JSON.stringify([view.details, task, proposed, online, canCancel]), () => {
+  stableList(body, JSON.stringify([view.details, task, proposed, online, canCancel, terminal]), () => {
     if (!task) return [element("p", "This task is no longer active.")];
     const title = element("h2", task.goal);
     title.id = "board-task-heading";
@@ -799,6 +971,10 @@ function renderTaskDetails(view) {
         controls.append(button("Cancel and redispatch", () => openCancelTask(view, task, true), "agent.cancel", "forward"));
       }
     }
+    if (terminal) controls.append(button("Open terminal", () => {
+      const current = member(view, taskById(view, task.id)?.to);
+      if (current?.online && current.pane === terminal && isCurrentBoard(view)) leaveAgentBoard(terminal);
+    }, "terminal.snapshot", "launch"));
     const state = element("p", proposed ? "Needs approval" : task.claimed ? "In progress" : "Queued");
     state.className = "sr-only";
     return [title, state, boardBrief(task, false, true),
@@ -809,7 +985,7 @@ function renderTaskDetails(view) {
 }
 
 function availableAgentPanes(view, workspace = activeWorkspace) {
-  const bound = new Set(boardParticipants(view).map(({ pane }) => pane));
+  const bound = new Set((view.state?.participants ?? view.plans?.participants ?? []).map(({ pane }) => pane));
   return eligibleAgentPanes(workspace).filter(({ id }) => !bound.has(id));
 }
 function registrationOptions(view, workspace = activeWorkspace) {
@@ -846,14 +1022,29 @@ function renderParticipantCards(view, { participants, orchestrator }) {
       card.className = "board-participant";
       card.dataset.focusGroup = name;
       const heading = element("header");
-      heading.append(element("h3", name), element("p", (online ? "Online" : "Offline") +
-        (orchestrator === name ? " · Orchestrator" : "")));
+      const assigned = view.state?.tasks.filter(({ to }) => to === name) ?? [];
+      const queued = assigned.filter(({ claimed }) => !claimed).length;
+      const active = assigned.length - queued;
+      const proposed = view.state?.proposals.filter(({ to }) => to === name).length ?? 0;
+      const workload = [
+        queued && queued + " queued",
+        active && active + " in progress",
+        proposed && proposed + " awaiting approval",
+      ].filter(Boolean).join(" · ") || "No assigned tasks";
+      const summary = [orchestrator === name ? "Orchestrator" : "Participant", online ? "Online" : "Offline"];
+      if (view.state) summary.push(workload);
+      heading.append(element("h3", name), element("p", summary.join(" · ")));
       card.append(heading);
       if (!view.state) return card;
       const controls = element("div");
       controls.className = "controls";
-      const assignments = [...view.state.proposals, ...view.state.tasks].filter(({ to }) => to === name).length;
-      const tasks = button("Tasks · " + assignments, () => {
+      const primary = online
+        ? button("Open terminal", () => leaveAgentBoard(pane), "terminal.snapshot", "launch")
+        : button("Reconnect", () => openReconnect(view, entry), "agent.join", "refresh");
+      primary.classList.add("primary");
+      primary.setAttribute("aria-label", (online ? "Open terminal" : "Reconnect participant") + " · " + name);
+      controls.append(primary);
+      const tasks = button("Tasks · " + assigned.length, () => {
         if (!isCurrentBoard(view) || view.section !== "participants" || !member(view, name)) return;
         selectBoardSection(view, "tasks");
         planActions.collapsePlanSelection(view);
@@ -862,27 +1053,18 @@ function renderParticipantCards(view, { participants, orchestrator }) {
         renderTasks(view);
         filter.focus();
       }, null, "tasks");
-      tasks.setAttribute("aria-label", "View tasks for " + name + ", " + assignments +
-        (assignments === 1 ? " assignment" : " assignments"));
+      tasks.setAttribute("aria-label", tasks.textContent + " for " + name);
       tasks.dataset.focusKey = "participant-tasks";
-      controls.append(inboxOpener(view, name, true), tasks);
-      if (online) {
-        if (orchestrator !== name) {
-          const lead = button("Set orchestrator", () =>
-            void writeBoard(view, "agent.select_orchestrator", () => {
-              requireBoard(member(view, name)?.online, "This participant is offline.");
-              return { name };
-            }, () => "Orchestrator selected."), "agent.select_orchestrator", "check");
-          lead.setAttribute("aria-label", "Make " + name + " orchestrator");
-          controls.append(lead);
-        }
-        const terminal = button("Open terminal", () => leaveAgentBoard(pane), "terminal.snapshot", "launch");
-        terminal.setAttribute("aria-label", "Focus " + name + " terminal");
-        controls.append(terminal);
-      } else {
-        const reconnect = button("Reconnect", () => openReconnect(view, entry), "agent.join", "refresh");
-        reconnect.setAttribute("aria-label", "Reconnect participant · " + name);
-        controls.append(reconnect);
+      controls.append(tasks, inboxOpener(view, name, true));
+      if (online && orchestrator !== name) {
+        const lead = button("Set orchestrator", () =>
+          void writeBoard(view, "agent.select_orchestrator", () => {
+            requireBoard(member(view, name)?.online, "This participant is offline.");
+            return { name };
+          }, () => "Orchestrator selected."), "agent.select_orchestrator", "check");
+        lead.classList.add("participant-admin");
+        lead.setAttribute("aria-label", lead.textContent + " · " + name);
+        controls.append(lead);
       }
       const leave = button("Remove", () => void writeBoard(view, "agent.leave", () => {
         requireBoard(member(view, name), "This participant is no longer registered.");
@@ -890,6 +1072,7 @@ function renderParticipantCards(view, { participants, orchestrator }) {
         requireBoard(!blocker, blocker);
         return { name };
       }, () => "Participant removed."), "agent.leave", "close");
+      leave.classList.add("participant-admin");
       leave.setAttribute("aria-label", "Remove participant " + name);
       const blocker = participantRemovalBlocker(view, name);
       leave.disabled = Boolean(blocker);
@@ -916,8 +1099,9 @@ function renderMembers(view) {
   compose.hidden = compose.disabled;
   const previousInbox = view.inboxSelection;
   const chooser = byId("inbox-chooser");
+  const picker = byId("inbox-recipient");
   const focusedChoice = chooser.contains(document.activeElement);
-  const focusedThread = byId("inbox-thread").contains(document.activeElement);
+  const focusedThread = byId("inbox-thread").contains(document.activeElement) || document.activeElement === picker;
   if (!member(view, previousInbox)) {
     const preference = "inbox." + view.workspace;
     if (previousInbox && readBrowserPreference(preference, "") === previousInbox) {
@@ -932,7 +1116,8 @@ function renderMembers(view) {
     if (previousInbox !== view.inboxSelection) void readInbox(view);
     if ((focusedCompose && compose.hidden) || (focusedChoice && document.activeElement === chooser) ||
         (focusedThread && !view.inboxSelection)) {
-      (chooser.querySelector('[aria-current="true"]') ?? boardDestination(view)).focus();
+      const currentChoice = picker.getClientRects().length ? picker : chooser.querySelector('[aria-current="true"]');
+      (currentChoice ?? boardDestination(view)).focus();
     }
   }
 }
@@ -1086,7 +1271,9 @@ function openBoardOperation(view, title, label, action, build, submit, success, 
   setBoardOperationIcon(back, behavior.registration ? "close" : "chevron-left");
   confirm.disabled = false;
   confirm.dataset.agentAction = action;
-  byId("board-operation-status").textContent = "";
+  const status = byId("board-operation-status");
+  status.removeAttribute("data-error");
+  status.textContent = "";
   byId("board-detail").hidden = true;
   byId("board-result-detail").hidden = true;
   operation.hidden = false;
@@ -1339,7 +1526,7 @@ function inboxOpener(view, name, fromParticipants = false) {
   return open;
 }
 
-function openInbox(view, name, fromParticipants) {
+function openInbox(view, name, fromParticipants, focusThread = true) {
   if (!isCurrentBoard(view) || !member(view, name)) return;
   if (view.inboxSelection !== name) {
     view.inboxSelection = name;
@@ -1349,12 +1536,20 @@ function openInbox(view, name, fromParticipants) {
   if (fromParticipants) selectBoardSection(view, "inbox", false);
   renderInboxChooser(view);
   void readInbox(view);
-  byId("inbox-thread-heading").focus({ preventScroll: true });
-  byId("inbox-status").scrollIntoView({ block: "nearest" });
+  if (focusThread) byId("inbox-thread-heading").focus({ preventScroll: true });
+  byId("inbox-thread").scrollIntoView({ block: "nearest" });
 }
+on("inbox-recipient", "change", (event) => {
+  const view = boardView;
+  if (view?.section === "inbox") openInbox(view, event.currentTarget.value, false, false);
+});
 
 function renderInboxChooser(view) {
-  const names = boardParticipants(view).map(({ name }) => name);
+  const participants = boardParticipants(view);
+  const names = participants.map(({ name }) => name);
+  const picker = byId("inbox-recipient");
+  picker.parentElement.hidden = !names.length;
+  fillSelect(picker, participants.map(({ name, online }) => [name, name + (online ? "" : " · Offline")]), view.inboxSelection);
   const list = byId("inbox-chooser");
   stableList(list, JSON.stringify(names), () => names.map((name) => {
     const row = element("li");
@@ -1498,6 +1693,39 @@ function renderResultDetails(view) {
   updateBoardPanel();
 }
 
+function timelineParticipants(event) {
+  switch (event.kind) {
+    case "task_proposed":
+    case "task_dispatched": return [event.task.from, event.task.to];
+    case "task_cancelled": return [event.by, event.to];
+    case "message": return [event.from, event.to];
+    default: return [event.name ?? event.to];
+  }
+}
+
+function activityTaskLabel(task, brief) {
+  return brief?.goal || "Task " + task;
+}
+
+function renderActivityParticipant(view, events) {
+  const names = new Set(boardParticipants(view).map(({ name }) => name));
+  for (const event of events) {
+    for (const name of timelineParticipants(event)) if (name) names.add(name);
+  }
+  if (!names.has(view.activityParticipant)) view.activityParticipant = "";
+  const filter = byId("board-activity-participant");
+  const values = [["", "Everyone"], ...[...names].sort().map((name) => [name, name])];
+  stableList(filter, JSON.stringify(values), () => values.map(([value, name]) => {
+    const option = element("option", name);
+    option.value = value;
+    return option;
+  }));
+  filter.value = view.activityParticipant;
+  for (const button of byId("board-activity-filters").querySelectorAll("[data-activity-type]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.activityType === view.activityType));
+  }
+}
+
 function renderTimeline(view) {
   const unique = new Map(view.timeline.events.map((event) => [event.sequence, event]));
   for (const event of view.state?.recent ?? []) unique.set(event.sequence, event);
@@ -1508,14 +1736,23 @@ function renderTimeline(view) {
   }
   view.timelineResults = new Map(events.filter(({ kind }) => kind === "task_finished")
     .map((event) => [event.sequence, { event, brief: briefs.get(event.task) }]));
+  renderActivityParticipant(view, events);
+  const eventKind = { results: "task_finished", messages: "message" }[view.activityType];
+  const visible = events.filter((event) => (!eventKind || event.kind === eventKind) &&
+    (!view.activityParticipant || timelineParticipants(event).includes(view.activityParticipant))).reverse();
   const list = byId("board-timeline-list");
-  stableList(list, JSON.stringify(events), () => events.slice().reverse().map((event) => {
+  const entries = visible.map((event) => [event, briefs.get(event.task)?.goal]);
+  stableList(list, JSON.stringify(entries), () => visible.map((event) => {
+    const brief = briefs.get(event.task);
+    if (event.kind === "task_claimed") {
+      return element("li", "Task claimed · " + event.name + " · " + activityTaskLabel(event.task, brief));
+    }
     if (event.kind !== "task_finished") return element("li", describeAgentEvent(event));
     const item = element("li");
     item.className = "board-timeline-result";
     item.dataset.focusGroup = event.sequence;
     const open = button(null, () => openResultDetails(view, event.sequence), null, "chevron-right");
-    open.append(element("span", resultLabel(event)));
+    open.append(element("span", resultLabel(event) + " · " + activityTaskLabel(event.task, brief)));
     open.dataset.resultSequence = event.sequence;
     const preview = element("p", event.result.split(/\r?\n/, 1)[0]);
     preview.className = "board-meta";
@@ -1527,7 +1764,8 @@ function renderTimeline(view) {
   renderResultDetails(view);
   const status = view.timelineRead ? "Loading activity…" : view.timelineError ||
     (view.timeline.gap ? "Earlier events have expired. Showing retained activity." :
-      !events.length && view.timelineLoaded ? "The Agent Board has no recorded activity." : "");
+      !events.length && view.timelineLoaded ? "The Agent Board has no recorded activity." :
+      !visible.length && events.length ? "No events match these filters." : "");
   const notice = byId("timeline-status");
   notice.toggleAttribute("data-error", Boolean(!view.timelineRead && view.timelineError));
   if (notice.textContent !== status) notice.textContent = status;
@@ -1539,6 +1777,7 @@ function readTimeline(view) {
     if (updated) {
       view.timelineLoaded = true;
       view.timelineError = "";
+      if (isCurrentBoard(view)) clearBoardStatus("timeline-read");
     }
     return updated;
   }, (error) => {
@@ -1562,6 +1801,17 @@ async function fetchTimeline(view) {
     if (page.cursor >= latest || page.cursor <= previous) return true;
   }
 }
+on("board-activity-filters", "click", (event) => {
+  const button = event.target.closest("[data-activity-type]");
+  if (!button || !isCurrentBoard(boardView)) return;
+  boardView.activityType = button.dataset.activityType;
+  renderTimeline(boardView);
+});
+on("board-activity-participant", "change", (event) => {
+  if (!isCurrentBoard(boardView)) return;
+  boardView.activityParticipant = event.target.value;
+  renderTimeline(boardView);
+});
 on("refresh-timeline", "click", () => void readTimeline(boardView));
 
 document.addEventListener("keydown", (event) => {
@@ -1598,9 +1848,9 @@ document.addEventListener("workbench:workspace", () => {
 });
 
 export {
-  availableAgentPanes, boardDestination, boardStatus, captureBoardVisit, currentBoardView, closeBoardOperation,
+  availableAgentPanes, boardDestination, boardSetupStep, boardStatus, captureBoardVisit, clearBoardStatus, currentBoardView, closeBoardOperation,
   closeResultDetails, closeTaskDetails, focusAttention, isCurrentBoard, leaveAgentBoard,
-  openBoardOperation, readNonEmpty, registrationFields, renderAttention, renderMembers, requireBoard,
+  openBoardOperation, openBoardSetup, readNonEmpty, registrationFields, renderAttention, renderMembers, requireBoard,
   requiredSelect, requiredText, showAgentBoard, startAgentBoard, updateBoardOperationOptions, updateBoardPanel,
   updateRequiredOptions, writeBoard,
 };

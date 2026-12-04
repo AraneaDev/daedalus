@@ -33,7 +33,7 @@ use daedalus_ui::layout::overlays::picker_row_stride;
 use daedalus_ui::layout::{HitTarget, hit_test};
 use daedalus_ui::recap::RecapEntry;
 use daedalus_ui::renderer::GpuRenderer;
-use daedalus_ui::state::{ActiveOverlay, AgentPreset, AppState, ConnectionState};
+use daedalus_ui::state::{ActiveOverlay, AgentPreset, AppState, ConnectionState, SearchControl};
 use tracing_subscriber::EnvFilter;
 use viewport::ViewportMetrics;
 use winit::event::MouseScrollDelta;
@@ -180,6 +180,7 @@ struct DaedalusApp {
     diagnostic_ticket: Option<(WorkspaceId, uuid::Uuid)>,
     runner_failure_ticket: Option<dialog_actions::RunnerFailureReview>,
     diagnostic_report: Option<(WorkspaceId, daedalus_ui::bridge::DiagnosticReport)>,
+    diagnostic_refresh: Option<(WorkspaceId, std::time::SystemTime)>,
     focused: bool,
     occluded: bool,
     proxy: Option<EventLoopProxy<AppEvent>>,
@@ -283,6 +284,7 @@ impl DaedalusApp {
             diagnostic_ticket: None,
             runner_failure_ticket: None,
             diagnostic_report: None,
+            diagnostic_refresh: None,
             focused: false,
             occluded: false,
             config,
@@ -528,12 +530,8 @@ impl DaedalusApp {
     }
 
     fn offer_failure_recipients(&mut self, choices: daedalus_ui::state::FailureRecipients) {
-        if choices.agents.len() == 1 {
-            self.send_failure_to_recipient(choices);
-        } else {
-            self.state.failure_recipients = Some(choices);
-            self.request_redraw();
-        }
+        self.state.failure_recipients = Some(choices);
+        self.request_redraw();
     }
 
     fn send_failure_to_recipient(&mut self, choices: daedalus_ui::state::FailureRecipients) {
@@ -677,6 +675,9 @@ impl DaedalusApp {
             UiAction::RunTests => self.run_saved_tests(),
             UiAction::OpenWorkspaceActions => self.open_workspace_actions(),
             UiAction::OpenTerminalLaunch => self.open_terminal_form(),
+            UiAction::ToggleAgentBoard => {
+                self.activate_agent_board(daedalus_ui::agent_board::Action::Toggle)
+            }
             UiAction::OpenWorkspaceActivity => {
                 if let Some(workspace) = self.state.active_workspace_id {
                     self.open_workspace_activity(workspace);
@@ -781,12 +782,17 @@ impl DaedalusApp {
             | UiAction::CloseModalCancel => self.handle_dialog_action(action),
             UiAction::ToggleSearch
             | UiAction::PasteSearchQuery
+            | UiAction::CopySearchQuery
+            | UiAction::CutSearchQuery
             | UiAction::SearchSetQuery(_)
             | UiAction::SearchText(_)
             | UiAction::SearchBackspace
             | UiAction::SearchDelete
             | UiAction::SearchMove(..)
             | UiAction::SearchSelectAll
+            | UiAction::SearchFocusControl(_)
+            | UiAction::SearchCycleControl(_)
+            | UiAction::SearchActivateControl
             | UiAction::SearchToggleCase
             | UiAction::SearchNext
             | UiAction::SearchSubmit
@@ -913,7 +919,25 @@ impl DaedalusApp {
         } else {
             None
         };
-        let action = terminal_shortcut.unwrap_or_else(|| {
+        let activate_find_control = overlay == Some(ActiveOverlay::Search)
+            && self
+                .state
+                .search
+                .as_ref()
+                .is_some_and(|search| search.focused_control() != SearchControl::Query)
+            && self.modifiers.difference(ModifiersState::SHIFT).is_empty()
+            && (matches!(
+                logical_key,
+                winit::keyboard::Key::Named(
+                    winit::keyboard::NamedKey::Enter | winit::keyboard::NamedKey::Space
+                )
+            ) || matches!(logical_key, winit::keyboard::Key::Character(text) if text == " "));
+        let shortcut = if activate_find_control {
+            Some(UiAction::SearchActivateControl)
+        } else {
+            terminal_shortcut
+        };
+        let action = shortcut.unwrap_or_else(|| {
             let modes = self
                 .state
                 .focused_pane_id()
@@ -1334,7 +1358,9 @@ impl DaedalusApp {
                 }
             }
             ActiveOverlay::Settings => {
-                let steps = self.wheel_scroll.steps(ScrollTarget::Settings, delta, 30.);
+                let steps = self
+                    .wheel_scroll
+                    .steps(ScrollTarget::Settings, delta, 30. * scale);
                 if steps != 0
                     && let Some(metrics) = metrics
                 {

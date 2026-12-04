@@ -2,13 +2,16 @@ use super::{DaedalusApp, ViewportMetrics};
 use daedalus_ui::input::{TerminalCloseAction, UiAction};
 use daedalus_ui::layout::Rect;
 use daedalus_ui::layout::overlays::{
-    ChoicePickerLayout, WorktreeListLayout, choice_picker_layout, close_modal_cancel_rect,
-    close_modal_compose_rect, close_modal_confirm_rect, close_modal_force_rect,
-    close_modal_worktree_rect, close_workspace_modal_rect, search_controls, search_submit_rect,
-    worktree_branch_intents, worktree_button_rects, worktree_input_rect,
+    ChoicePickerLayout, PickerRow, WorktreeListLayout, action_palette_choices_layout,
+    choice_picker_layout, close_modal_cancel_rect, close_modal_compose_rect,
+    close_modal_confirm_rect, close_modal_force_rect, close_modal_worktree_rect,
+    close_workspace_modal_rect, search_control_rect, worktree_branch_intents,
+    worktree_button_rects, worktree_input_rect,
 };
 use daedalus_ui::settings::SettingsAction;
-use daedalus_ui::state::{ActiveOverlay, AppState, ConnectionState, WorktreeModalState};
+use daedalus_ui::state::{
+    ActiveOverlay, AppState, ConnectionState, SearchControl, WorktreeModalState,
+};
 use daedalus_ui::workspace_form::WorkspaceFormAction;
 
 enum OverlayClick {
@@ -29,11 +32,10 @@ fn handle_overlay_click(
     scale: f32,
 ) -> Option<OverlayClick> {
     let clicked_item = |layout: &ChoicePickerLayout| {
-        layout
-            .visible
-            .clone()
-            .enumerate()
-            .find_map(|(row, index)| layout.row(row).contains(x, y).then_some(index))
+        layout.visible_rows().find_map(|(rect, row)| match row {
+            PickerRow::Choice(index) if rect.contains(x, y) => Some(index),
+            _ => None,
+        })
     };
     let overlay = state.active_overlay();
     let effect = if overlay == Some(ActiveOverlay::LocalAction) {
@@ -77,14 +79,7 @@ fn handle_overlay_click(
                 .click_with_widget_pending(x, y, width, height, scale, pending),
         )
     } else if overlay == Some(ActiveOverlay::ActionPalette) {
-        let layout = choice_picker_layout(
-            width,
-            height,
-            scale,
-            state.palette_len(),
-            state.action_palette.selected_index,
-            state.action_palette.global,
-        );
+        let layout = action_palette_choices_layout(width, height, scale, state);
         if layout.close().contains(x, y) {
             OverlayClick::Action(UiAction::ActionPaletteCancel)
         } else if !layout.modal.contains(x, y) {
@@ -183,19 +178,10 @@ pub(super) fn search_click(bar: Rect, x: f32, y: f32) -> Option<UiAction> {
     if !bar.contains(x, y) {
         return None;
     }
-    if search_submit_rect(bar).contains(x, y) {
-        return Some(UiAction::SearchSubmit);
-    }
-    let actions = [
-        UiAction::SearchPrev,
-        UiAction::SearchNext,
-        UiAction::SearchToggleCase,
-    ];
-    search_controls(bar)
+    SearchControl::ORDER
         .into_iter()
-        .zip(actions)
-        .find(|(rect, _)| rect.contains(x, y))
-        .map(|(_, action)| action)
+        .find(|&control| search_control_rect(bar, control).contains(x, y))
+        .and_then(SearchControl::activation)
         .or(Some(UiAction::Ignore))
 }
 
@@ -285,7 +271,8 @@ mod tests {
         let bar = Rect::new(20.0, 40.0, 340.0, 63.0);
         assert_eq!(search_click(bar, 10.0, 60.0), None);
         assert_eq!(search_click(bar, 180.0, 54.0), Some(UiAction::Ignore));
-        assert_eq!(search_click(bar, 340.0, 56.0), Some(UiAction::SearchSubmit));
+        assert_eq!(search_click(bar, 320.0, 56.0), Some(UiAction::SearchSubmit));
+        assert_eq!(search_click(bar, 340.0, 56.0), Some(UiAction::SearchCancel));
 
         assert_eq!(search_click(bar, 48.0, 84.0), Some(UiAction::SearchPrev));
         assert_eq!(search_click(bar, 150.0, 84.0), Some(UiAction::SearchNext));

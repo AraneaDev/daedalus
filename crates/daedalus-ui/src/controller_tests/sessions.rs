@@ -1090,10 +1090,10 @@ fn add_agent_can_open_an_unsaved_custom_launch() {
     let ws = workspace("Custom agent");
     w.app.state.set_workspaces(vec![ws]);
     w.app.handle_ui_action(UiAction::ToggleAgentPicker);
-    for _ in w.app.state.picker.selected_index..AgentPreset::ALL.len() {
-        w.app.handle_ui_action(UiAction::PickerDown);
-    }
-    assert_eq!(w.app.state.picker.selected_index, AgentPreset::ALL.len());
+    let picker = &mut w.app.state.picker;
+    picker.selected_index = (0..picker.choice_count())
+        .find(|&index| picker.is_custom_choice(index))
+        .unwrap();
     w.app.handle_ui_action(UiAction::PickerAdd);
     assert!(w.app.state.settings.open);
     assert_eq!(w.app.state.settings.dialog_title(), "Add agent");
@@ -1112,9 +1112,10 @@ fn custom_agent_keeps_arguments_and_reveals_invalid_environment_on_a_short_form(
     let workspace_id = ws.id;
     w.app.state.set_workspaces(vec![ws]);
     w.app.handle_ui_action(UiAction::ToggleAgentPicker);
-    for _ in w.app.state.picker.selected_index..AgentPreset::ALL.len() {
-        w.app.handle_ui_action(UiAction::PickerDown);
-    }
+    let picker = &mut w.app.state.picker;
+    picker.selected_index = (0..picker.choice_count())
+        .find(|&index| picker.is_custom_choice(index))
+        .unwrap();
     w.app.handle_ui_action(UiAction::PickerAdd);
 
     let settings = &mut w.app.state.settings;
@@ -1537,6 +1538,52 @@ fn workspace_launch_opens_add_terminal_for_the_focused_role() {
         w.app.state.pane_id_for_role(PaneRole::Service),
         Some(service_id)
     );
+}
+
+#[test]
+fn launch_named_targets_rejects_a_changed_focused_terminal() {
+    let mut w = Workbench::new();
+    let mut ws = workspace("Named agents");
+    let workspace_id = ws.id;
+    let first = ws.panes[0].id;
+    ws.panes[0].session_name = Some("Review agent".into());
+    let mut other = ws.panes[0].clone();
+    other.id = PaneId::new();
+    other.session_name = Some("Second agent".into());
+    let second = other.id;
+    ws.panes.push(other);
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Agent, first);
+
+    let review = |w: &mut Workbench, label: &str| {
+        w.app.handle_ui_action(UiAction::ToggleAgentPicker);
+        let picker = &mut w.app.state.picker;
+        picker.selected_index = (0..picker.choice_count())
+            .find(|&index| picker.option_label(index) == label)
+            .unwrap();
+        w.app.handle_ui_action(UiAction::PickerAdd);
+        assert!(w.app.state.action_palette.is_replace_agent_picker());
+    };
+    review(&mut w, "Replace focused terminal · Review agent");
+    let tree =
+        crate::accessibility::workbench_tree(&w.app.state, 720., 480., 1., &mut Default::default());
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.description() == Some("Replacing stops Review agent’s process."))
+    );
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Agent, second);
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(w.idle());
+    review(&mut w, "Replace focused terminal · Second agent");
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(matches!(w.command(), UiCommand::ReplaceAgentPreset {
+        workspace_id: workspace, old_pane_id: Some(old_pane), ..
+    } if workspace == workspace_id && old_pane == second));
 }
 
 #[test]
@@ -2038,6 +2085,7 @@ fn forwarding_a_reviewed_runner_failure_keeps_its_source_and_chosen_agent() {
             captured_at_ms: 7,
             git_branch: None,
             git_diff_stat: None,
+            runner_assignment: None,
         },
     );
     let action = w
@@ -2099,6 +2147,71 @@ fn forwarding_a_reviewed_runner_failure_keeps_its_source_and_chosen_agent() {
 }
 
 #[test]
+fn runner_failure_and_local_consent_only_reruns_the_recorded_saved_assignment() {
+    use daedalus_proto::{Assignment, FailureTrace};
+    use daedalus_ui::{bridge::AssignmentLaunch, settings::Control};
+
+    let mut w = Workbench::new();
+    daemon_capabilities(&mut w, true);
+    let mut current = workspace("Runner provenance");
+    let id = current.id;
+    let runner = current.panes[2].id;
+    let agent = current.panes[0].id;
+    current.panes[2].has_failure_trace = true;
+    current.panes[2].last_exit_code = Some(9);
+    let known = Assignment {
+        id: "release-gate".into(),
+        name: "Release gate check".into(),
+        role: PaneRole::Runner,
+        argv: vec!["run-check".into(), "--release".into()],
+    };
+    let sibling = Assignment {
+        id: "sibling-check".into(),
+        argv: vec!["run-check".into(), "--fast".into()],
+        ..known.clone()
+    };
+    current.setup = Some(vec![sibling, known.clone()]);
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![current]));
+    let trace = FailureTrace {
+        pane_id: runner,
+        command: Some("run-check --release".into()),
+        exit_code: 9,
+        cwd: None,
+        output: "Expected marker absent".into(),
+        captured_at_ms: 0,
+        git_branch: Some("main".into()),
+        git_diff_stat: None,
+        runner_assignment: None,
+    };
+    w.app.state.open_runner_report(id, trace.clone());
+    assert!(!w.app.state.settings.enabled(Control::RerunOutput));
+    let mut reviewed = trace;
+    reviewed.runner_assignment = Some(known.clone());
+    w.app.state.open_runner_report(id, reviewed.clone());
+    assert!(w.app.state.settings.enabled(Control::RerunOutput));
+    assert_eq!(
+        w.app.state.settings.heading(),
+        "Release gate check · Exit 9"
+    );
+    let action = w.app.state.settings.activate(Control::RerunOutput);
+    w.app.handle_settings_action(action);
+    assert!(matches!(w.command(),
+        UiCommand::LaunchAssignment { workspace_id, assignment, launch: AssignmentLaunch::ReviewedRunner, .. }
+            if workspace_id == id && assignment == known
+    ));
+
+    w.app.state.open_runner_report(id, reviewed);
+    assert_eq!(w.app.state.runner_report_recipient(), Ok(Some(agent)));
+    w.app
+        .handle_daemon_event(UiEvent::PaneClosed { pane_id: agent });
+    let action = w.app.state.settings.activate(Control::ForwardOutput);
+    w.app.handle_settings_action(action);
+    assert!(w.app.state.settings.open);
+    assert!(w.idle());
+}
+
+#[test]
 fn runner_failure_output_does_not_interrupt_a_newer_terminal_navigation() {
     use daedalus_proto::FailureTrace;
     use daedalus_ui::state::SessionAction;
@@ -2152,6 +2265,7 @@ fn runner_failure_output_does_not_interrupt_a_newer_terminal_navigation() {
             captured_at_ms: 7,
             git_branch: None,
             git_diff_stat: None,
+            runner_assignment: None,
         };
         w.app.handle_daemon_event(UiEvent::RunnerFailureTrace {
             pane_id,

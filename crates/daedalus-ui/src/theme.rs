@@ -458,6 +458,11 @@ impl Theme {
     ) -> (Rgba, Option<Rgba>) {
         resolve_cell_colors_with_theme(self, fg, bg, flags)
     }
+
+    pub(crate) fn terminal_match_fill(&self, active: bool) -> Rgba {
+        self.status_busy
+            .with_alpha(if active { 0.12 } else { 0.06 })
+    }
 }
 
 impl Default for Theme {
@@ -501,6 +506,22 @@ fn resolve_color(color: Color, default: Rgba, ansi_16: &[Rgba; 16]) -> Rgba {
     }
 }
 
+fn relative_luminance(color: Rgba) -> f32 {
+    let linear = |channel: f32| {
+        if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let [r, g, b, _] = color.0;
+    0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+}
+
+fn luminance_contrast(a: f32, b: f32) -> f32 {
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
 fn resolve_cell_colors_with_theme(
     theme: &Theme,
     fg: Color,
@@ -508,21 +529,31 @@ fn resolve_cell_colors_with_theme(
     flags: CellFlags,
 ) -> (Rgba, Option<Rgba>) {
     let terminal_fg = theme.terminal_fg.unwrap_or(theme.text_primary);
-    let (mut resolved_fg, resolved_bg) = if flags.contains(CellFlags::INVERSE) {
-        let swapped_fg = resolve_color(bg, theme.bg_pane, &theme.ansi_16);
-        let swapped_bg = resolve_color(fg, terminal_fg, &theme.ansi_16);
-        (swapped_fg, Some(swapped_bg))
+    let inverse = flags.contains(CellFlags::INVERSE);
+    let (ink, paper, default_ink, default_paper) = if inverse {
+        (bg, fg, theme.bg_pane, terminal_fg)
     } else {
-        let fg_rgba = resolve_color(fg, terminal_fg, &theme.ansi_16);
-        let bg_rgba = match bg {
-            Color::Default => None,
-            other => Some(resolve_color(other, theme.bg_pane, &theme.ansi_16)),
-        };
-        (fg_rgba, bg_rgba)
+        (fg, bg, terminal_fg, theme.bg_pane)
     };
+    let mut resolved_fg = resolve_color(ink, default_ink, &theme.ansi_16);
+    let resolved_bg = (inverse || paper != Color::Default)
+        .then(|| resolve_color(paper, default_paper, &theme.ansi_16));
 
     if flags.contains(CellFlags::DIM) {
         resolved_fg = resolved_fg.scale_luminance(DIM_FACTOR);
+    } else if ink == Color::Default
+        && paper != Color::Default
+        && let Some(explicit_bg) = resolved_bg
+    {
+        let background = relative_luminance(explicit_bg);
+        if luminance_contrast(relative_luminance(resolved_fg), background) < 4.5 {
+            resolved_fg =
+                if luminance_contrast(0.0, background) > luminance_contrast(1.0, background) {
+                    Rgba::from_rgb_u8(0, 0, 0)
+                } else {
+                    Rgba::from_rgb_u8(255, 255, 255)
+                };
+        }
     }
 
     (resolved_fg, resolved_bg)
@@ -537,6 +568,7 @@ fn resolve_cell_colors_with_theme(
 /// - `CellFlags::INVERSE` swaps foreground and background (resolving default fg/bg to
 ///   `TEXT_PRIMARY` and `BG_PANE` respectively).
 /// - `CellFlags::DIM` scales foreground luminance to 60% (`DIM_FACTOR`).
+/// - Theme-default foreground on an explicit background uses contrasting ink when needed.
 pub fn resolve_cell_colors(fg: Color, bg: Color, flags: CellFlags) -> (Rgba, Option<Rgba>) {
     resolve_cell_colors_with_theme(&DAEDALUS_DARK_THEME, fg, bg, flags)
 }
@@ -626,6 +658,49 @@ mod tests {
     }
 
     #[test]
+    fn terminal_default_ink_stays_readable_on_explicit_backgrounds() {
+        let dark_color = Color::Rgb(39, 51, 68);
+        let dark_bg = Rgba::from_rgb_u8(39, 51, 68);
+        let (fg, bg) =
+            Theme::dark().resolve_cell_colors(Color::Default, dark_color, CellFlags::empty());
+        assert_eq!((fg, bg), (TEXT_PRIMARY, Some(dark_bg)));
+
+        let light = Theme::from_preset(ThemeName::DaedalusLight);
+        let (fg, bg) = light.resolve_cell_colors(Color::Default, dark_color, CellFlags::empty());
+        assert!(contrast_ratio(fg, dark_bg) >= 4.5);
+        assert_eq!(bg, Some(dark_bg));
+
+        let (fg, bg) =
+            light.resolve_cell_colors(Color::Indexed(231), Color::Default, CellFlags::INVERSE);
+        let white = Rgba::from_rgb_u8(255, 255, 255);
+        assert!(contrast_ratio(fg, white) >= 4.5);
+        assert_eq!(bg, Some(white));
+
+        let (fg, bg) = light.resolve_cell_colors(dark_color, dark_color, CellFlags::empty());
+        assert_eq!((fg, bg), (dark_bg, Some(dark_bg)));
+    }
+
+    #[test]
+    fn terminal_match_tints_keep_default_ink_readable_in_all_themes() {
+        for name in ThemeName::ALL {
+            let theme = Theme::from_preset(name);
+            let foreground = relative_luminance(theme.terminal_fg.unwrap_or(theme.text_primary));
+            let background = relative_luminance(theme.bg_pane);
+            for active in [false, true] {
+                let tint = theme.terminal_match_fill(active);
+                let alpha = tint.0[3];
+                // The sRGB surface blends the quad's linearized color with the pane background.
+                let blended = relative_luminance(tint) * alpha + background * (1.0 - alpha);
+                let contrast = luminance_contrast(foreground, blended);
+                assert!(
+                    contrast >= 4.5,
+                    "{name} match (active: {active}) has {contrast:.2}:1 contrast"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn resolve_dim_scales_foreground_luminance_to_60_percent() {
         let base = Rgba::from_rgb_u8(200, 100, 50);
         let (fg, bg) =
@@ -684,25 +759,8 @@ mod tests {
         assert_eq!(ThemeName::from_name(""), None);
     }
 
-    fn srgb_to_linear(c: f32) -> f32 {
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    }
-
-    fn relative_luminance(c: Rgba) -> f32 {
-        0.2126 * srgb_to_linear(c.0[0])
-            + 0.7152 * srgb_to_linear(c.0[1])
-            + 0.0722 * srgb_to_linear(c.0[2])
-    }
-
     fn contrast_ratio(a: Rgba, b: Rgba) -> f32 {
-        let la = relative_luminance(a);
-        let lb = relative_luminance(b);
-        let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
-        (hi + 0.05) / (lo + 0.05)
+        luminance_contrast(relative_luminance(a), relative_luminance(b))
     }
 
     fn assert_valid_rgba(c: Rgba) {

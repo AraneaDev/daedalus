@@ -5,6 +5,7 @@ use daedalus_proto::workbench::WidgetResult;
 pub(super) struct ImportReview {
     pub(super) token: Option<uuid::Uuid>,
     lines: Vec<String>,
+    scope: Option<[String; 2]>,
 }
 
 impl WidgetEditor {
@@ -24,6 +25,21 @@ impl WidgetEditor {
 
     pub(crate) fn is_reviewing_import(&self) -> bool {
         self.import_review.token.is_some()
+    }
+
+    pub(crate) fn set_import_review_scope(&mut self, source: String, destination: String) {
+        self.import_review.scope =
+            Some([format!("From · {source}"), format!("To · {destination}")]);
+    }
+
+    pub fn set_import_review_destination(&mut self, destination: String) {
+        if let Some(scope) = &mut self.import_review.scope {
+            scope[1] = format!("To · {destination}");
+        }
+    }
+
+    pub(crate) fn import_review_scope(&self) -> Option<&[String; 2]> {
+        self.import_review.scope.as_ref()
     }
 
     pub(crate) fn import_lines(&self) -> &[String] {
@@ -53,6 +69,7 @@ impl WidgetEditor {
         self.creation = None;
         self.import_review.token = None;
         self.import_review.lines.clear();
+        self.import_review.scope = None;
         self.resolutions.clear();
         self.clear_preview();
     }

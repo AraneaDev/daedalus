@@ -36,6 +36,20 @@ impl DaedalusApp {
                 Err(error) => self.show_toast(error, true),
             }
         }
+        if let Some(pane) = self.state.focused_pane_id()
+            && self
+                .state
+                .panes
+                .get(&pane)
+                .is_some_and(|terminal| terminal.summary.role == PaneRole::Agent)
+            && let Some(name) = self.state.terminal_label(pane)
+        {
+            self.state.picker.offer_focused_replacement(
+                pane,
+                self.state.terminal_navigation(),
+                name,
+            );
+        }
         self.request_redraw();
     }
 
@@ -147,13 +161,14 @@ impl DaedalusApp {
     }
 
     pub(super) fn open_worktree_modal(&mut self) {
-        let repository = self
-            .state
-            .active_workspace()
+        let workspace = self.state.active_workspace();
+        let repository = workspace
             .map(|workspace| workspace.root_dir.clone())
             .unwrap_or_else(|| self.folder_suggestion());
+        let source_branch = workspace.and_then(|workspace| workspace.git_branch.clone());
         self.state.open_worktree_modal();
         self.state.worktree_modal.repository = Some(repository);
+        self.state.worktree_modal.source_branch = source_branch;
         self.discover_worktrees();
         self.request_redraw();
     }
@@ -337,6 +352,17 @@ impl DaedalusApp {
             return;
         }
         match choice {
+            Some(AgentPickerChoice::ReplaceFocused {
+                pane, navigation, ..
+            }) => {
+                if !self.agent_replacement_target_is_current(workspace_id, pane, navigation)
+                    || self.state.focused_pane_id() != Some(pane)
+                {
+                    self.show_toast("The agent terminal changed. Reopen Add agent.", true);
+                    return;
+                }
+                self.open_agent_replacement(pane, navigation);
+            }
             Some(AgentPickerChoice::Preset(preset)) if add => {
                 let (cols, rows) = self.terminal_pane_size(PaneRole::Agent);
                 let navigation = self.state.advance_terminal_navigation();

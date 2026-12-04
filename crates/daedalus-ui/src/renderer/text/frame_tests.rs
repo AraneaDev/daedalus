@@ -108,7 +108,6 @@ fn diagnostics_render_compact_actions_and_name_the_focused_action() {
     for (control, icon) in [
         (Control::DiagnosticRefresh, WorkbenchIcon::Refresh),
         (Control::DiagnosticCopy, WorkbenchIcon::Copy),
-        (Control::DiagnosticTheme, WorkbenchIcon::Sun),
     ] {
         let rect = layout
             .controls
@@ -313,7 +312,8 @@ fn desktop_modal_titles_share_the_left_inset_and_center_of_the_header() {
     frame.state.action_palette.open();
     frame.state.action_palette.global = true;
     frame.state.action_palette.commands = frame.state.global_palette_commands();
-    let picker = choice_picker_layout(width, height, 1., frame.state.palette_len(), 0, true);
+    let picker =
+        crate::layout::overlays::action_palette_choices_layout(width, height, 1., &frame.state);
     assert_title(
         &mut frame,
         "Command palette",
@@ -325,8 +325,38 @@ fn desktop_modal_titles_share_the_left_inset_and_center_of_the_header() {
 }
 
 #[test]
+fn command_palette_paints_group_shortcut_and_destructive_icon_inside_their_rows() {
+    use crate::layout::overlays::action_palette_choices_layout;
+    use crate::renderer::workbench_icons::WorkbenchIcon;
+    use crate::state::GlobalCommand;
+
+    let mut frame = Frame::new();
+    frame.state.action_palette.open();
+    frame.state.action_palette.global = true;
+    frame
+        .state
+        .action_palette
+        .set_query("close terminal".into());
+    frame.state.action_palette.commands = frame.state.global_palette_commands();
+    let (width, height) = (400., 510.);
+    let labels = frame.labels(width, height);
+    let hint = GlobalCommand::CloseTerminal
+        .shortcut(cfg!(target_os = "macos"), false)
+        .unwrap();
+    let index_of = |label| labels.iter().position(|text| text == label).unwrap();
+    assert!(index_of("Terminal") < index_of("Close terminal"));
+    let layout = action_palette_choices_layout(width, height, 1., &frame.state);
+    let row = layout.choice_rect(0).expect("visible close row");
+    let hint_item = &frame.renderer.modal_items[index_of(hint)];
+    assert!(row.contains(hint_item.left, hint_item.top));
+    assert!(frame.renderer.modal_glyphs.iter().any(|icon| {
+        icon.id == WorkbenchIcon::Warning as u16 && row.contains(icon.left, icon.top)
+    }));
+}
+
+#[test]
 fn short_picker_titles_keep_the_standard_icon_gap_and_align_with_close() {
-    use crate::layout::overlays::choice_picker_layout;
+    use crate::layout::overlays::action_palette_choices_layout;
     use crate::renderer::workbench_icons::WorkbenchIcon;
 
     let mut frame = Frame::new();
@@ -337,7 +367,7 @@ fn short_picker_titles_keep_the_standard_icon_gap_and_align_with_close() {
     frame.state.action_palette.open();
     frame.state.action_palette.global = true;
     frame.state.action_palette.commands = frame.state.global_palette_commands();
-    let picker = choice_picker_layout(width, height, dpi, frame.state.palette_len(), 0, true);
+    let picker = action_palette_choices_layout(width, height, dpi, &frame.state);
     assert!(picker.unit < dpi);
 
     frame.labels(width, height);
@@ -455,7 +485,7 @@ fn compact_settings_and_setup_keep_title_and_icons_at_browser_header_metrics() {
         .renderer
         .modal_items
         .iter()
-        .find(|item| item.buffer.lines[0].text().starts_with("Demo ·"))
+        .find(|item| item.buffer.lines[0].text().starts_with("Daemon host local"))
         .expect("visible setup context");
     assert!(context.top >= modal.y + 38.);
 }
@@ -629,8 +659,7 @@ fn compact_widget_definition_draws_the_bar_field_and_its_syntax_example() {
         });
 
     let labels = frame.labels(320., 640.);
-    assert!(labels.iter().any(|label| label == "Bar fields"));
-    assert!(labels.iter().any(|label| label == "source:field"));
+    assert!(!labels.iter().any(|label| label == "Bar fields"));
     let template_status = "No templates available";
     let status = frame
         .renderer
@@ -650,6 +679,14 @@ fn compact_widget_definition_draws_the_bar_field_and_its_syntax_example() {
     let run = caption.buffer.layout_runs().next().unwrap();
     assert_eq!(run.glyphs.last().unwrap().end, "Template".len());
     assert!(caption.left + run.line_w < status.left);
+    frame
+        .state
+        .settings
+        .activate(Control::CustomToggleFieldSelectors);
+    frame.state.settings.set_focus(Control::CustomSummary);
+    let labels = frame.labels(320., 640.);
+    assert!(labels.iter().any(|label| label == "Bar fields"));
+    assert!(labels.iter().any(|label| label == "source:field"));
     let settings = &mut frame.state.settings;
     let layout = settings.layout(settings.modal_rect(320., 640., 1.), 1.);
     let bar = layout
@@ -765,7 +802,16 @@ fn compact_widget_elements_keeps_the_selected_element_and_its_actions_in_view() 
     assert!(add_button.width >= 2. * add.width);
     assert_eq!(earlier.y, remove.y);
     assert!(remove.bottom() <= layout.hint.y);
-    assert!(layout.scrollbar.is_none());
+    frame
+        .state
+        .settings
+        .set_focus(Control::CustomToggleElementPreview);
+    assert!(
+        frame
+            .labels(320., 640.)
+            .iter()
+            .any(|label| label == "Show preview")
+    );
 }
 
 #[test]
@@ -1245,7 +1291,7 @@ fn search_frame_displays_query_case_and_received_empty_result() {
     search.set_results(32, vec![]);
     frame.state.search = Some(search);
     let labels = frame.labels(1200., 800.);
-    for expected in ["Search: compile|", "No matches", "Match case (F4)"] {
+    for expected in ["Search: compile", "No matches", "Match case (F4)"] {
         assert!(labels.contains(&expected.to_owned()), "{labels:?}");
     }
     assert_eq!(
@@ -1259,8 +1305,128 @@ fn search_frame_displays_query_case_and_received_empty_result() {
             crate::renderer::workbench_icons::WorkbenchIcon::ChevronUp as u16,
             crate::renderer::workbench_icons::WorkbenchIcon::ChevronDown as u16,
             crate::renderer::workbench_icons::WorkbenchIcon::Search as u16,
+            // Find now exposes a permanent pointer dismissal in the bar.
+            crate::renderer::workbench_icons::WorkbenchIcon::Close as u16,
             crate::renderer::workbench_icons::WorkbenchIcon::Check as u16,
         ]
+    );
+}
+
+#[test]
+fn compact_find_reserves_the_query_width_for_typed_text() {
+    for (width, prompt, typed) in [
+        (320., "Find ", "xparitymarker"),
+        (1200., "Search: ", "Search: xparitymarker"),
+    ] {
+        let mut frame = Frame::new();
+        frame.layout = crate::layout::compute_layout(&crate::layout::LayoutInput {
+            window_w: width,
+            window_h: 500.,
+            scale_factor: 1.,
+            cell_w: 8.,
+            cell_h: 19.,
+            sidebar_override: Some(false),
+            has_top_banner: false,
+            zoomed: true,
+            focused_role: frame.state.focused_role,
+            runner_has_failure: false,
+        });
+        frame
+            .state
+            .toggle_search(frame.state.focused_pane_id().unwrap());
+        let empty_labels = frame.labels(width, 500.);
+        assert!(
+            empty_labels.contains(&prompt.to_owned()),
+            "{width}px, expected {prompt:?}, got {empty_labels:?}"
+        );
+        let search = frame.state.search.as_mut().unwrap();
+        search.set_query("xparitymarker".into());
+        search.set_results(0, vec![]);
+        let labels = frame.labels(width, 500.);
+        assert!(labels.contains(&typed.to_owned()), "{labels:?}");
+        let query = frame
+            .renderer
+            .modal_items
+            .iter()
+            .find(|item| item.buffer.lines[0].text() == typed)
+            .unwrap();
+        let visible_width = (query.bounds.right - query.bounds.left) as f32;
+        let text_width = query.buffer.layout_runs().next().unwrap().line_w;
+        assert!(
+            text_width <= visible_width,
+            "{width}px, query needs {text_width}px but has {visible_width}px"
+        );
+    }
+}
+
+#[test]
+fn find_query_keeps_its_text_when_the_user_extends_a_selection() {
+    let mut frame = Frame::new();
+    let mut search = SearchState::new(frame.state.focused_pane_id().unwrap());
+    search.push_text("find界");
+    search.move_cursor(crate::input::SearchMove::Left, true);
+    frame.state.search = Some(search);
+
+    let labels = frame.labels(1200., 800.);
+    assert!(labels.contains(&"Search: find界".to_owned()), "{labels:?}");
+    let theme = Theme::dark();
+    let highlight = |frame: &Frame| {
+        frame.renderer.modal_text_quads.iter().find_map(|quad| {
+            (quad.color == theme.text_muted.with_alpha(0.24).to_array()).then_some(quad.rect)
+        })
+    };
+    let partial = highlight(&frame).expect("Find paints the selected grapheme");
+    frame.state.search.as_mut().unwrap().select_all();
+    frame.labels(1200., 800.);
+    let full = highlight(&frame).expect("Find paints the selected query");
+    assert!(full[0] < partial[0]);
+    assert!((full[0] + full[2] - partial[0] - partial[2]).abs() < 0.1);
+
+    frame.state.search.as_mut().unwrap().place_cursor(0, false);
+    frame.labels(1200., 800.);
+    assert!(highlight(&frame).is_none());
+}
+
+#[test]
+fn find_pointer_maps_the_shaped_text_to_query_offsets() {
+    let mut frame = Frame::new();
+    let mut search = SearchState::new(frame.state.focused_pane_id().unwrap());
+    search.set_query("a界b".into());
+    frame.state.search = Some(search);
+    frame.labels(1200., 800.);
+
+    let bar = frame.layout.terminal_search_bar(&frame.state, 1.).unwrap();
+    let field = crate::layout::overlays::search_query_rect(bar);
+    let item = frame
+        .renderer
+        .modal_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text() == "Search: a界b")
+        .unwrap();
+    let run = item.buffer.layout_runs().next().unwrap();
+    let before_wide = run
+        .cursor_position(&Cursor::new(0, "Search: a".len()))
+        .unwrap();
+    let after_wide = run
+        .cursor_position(&Cursor::new(0, "Search: a界".len()))
+        .unwrap();
+    let search = frame.state.search.as_mut().unwrap();
+    for (x, expected) in [
+        (field.x + 4., 0),
+        (item.left + before_wide, 1),
+        (item.left + after_wide, 4),
+    ] {
+        assert_eq!(
+            frame.renderer.find_query_index_at(field, search, x),
+            Some(expected)
+        );
+    }
+    search.set_query("different".into());
+    assert_eq!(
+        frame
+            .renderer
+            .find_query_index_at(field, search, field.x + 4.),
+        None
     );
 }
 
@@ -1280,6 +1446,7 @@ fn runner_dialog_scrolls_through_a_single_long_output_line() {
             captured_at_ms: 7,
             git_branch: None,
             git_diff_stat: None,
+            runner_assignment: None,
         },
     );
     let (width, height) = (420., 360.);
@@ -1330,6 +1497,7 @@ fn runner_output_groups_metadata_and_output_in_compact_rows() {
             captured_at_ms: 7,
             git_branch: Some("work".into()),
             git_diff_stat: Some("src/lib.rs | 2 +".into()),
+            runner_assignment: None,
         },
     );
     let labels = frame.labels(1200., 800.);
@@ -1337,8 +1505,9 @@ fn runner_output_groups_metadata_and_output_in_compact_rows() {
     assert!(labels.iter().any(|label| label == "Send to agent"));
     assert!(!labels.iter().any(|label| label == "Close"));
     let index = |name| labels.iter().position(|label| label == name).unwrap();
-    assert!(index("Branch") < index("Output"));
+    assert!(index("test · Exit 9") < index("Output"));
     assert!(index("Output") < index("Expected marker"));
+    assert!(index("Actual marker") < index("Branch"));
     assert!(index("Actual marker") < index("Git diff"));
     assert!(index("Git diff") < index("src/lib.rs | 2 +"));
     let icons: Vec<_> = frame
@@ -1375,7 +1544,7 @@ fn runner_output_groups_metadata_and_output_in_compact_rows() {
     let body = layout
         .controls
         .iter()
-        .find(|(control, _)| *control == Control::CustomDetail(5))
+        .find(|(control, _)| *control == Control::CustomDetail(2))
         .unwrap()
         .1;
     assert_eq!(body.height, 22.);
@@ -1417,7 +1586,7 @@ fn runner_output_groups_metadata_and_output_in_compact_rows() {
             && quad.color == theme.text_primary.to_array()
     }));
     for (control, rect) in &layout.controls {
-        if matches!(control, Control::CustomDetail(0..=3)) {
+        if matches!(control, Control::CustomDetail(0 | 4..=6)) {
             assert!(!overlay.iter().any(|quad| {
                 quad.rect[0] == rect.x + 11.
                     && quad.rect[1] + quad.rect[3] == rect.bottom()
@@ -1448,6 +1617,7 @@ fn widget_output_uses_a_header_close_and_monospace_wells() {
         },
         0,
         WidgetResult {
+            observed_keys: Default::default(),
             element_values: Default::default(),
             label: "Applied".into(),
             level: daedalus_proto::StatusLevel::Ok,
@@ -1539,8 +1709,6 @@ fn widget_output_uses_a_header_close_and_monospace_wells() {
 
 #[test]
 fn compact_launch_presets_fit_guidance_and_the_launch_button() {
-    use crate::renderer::workbench_icons::WorkbenchIcon;
-
     let mut frame = Frame::new();
     frame.state.settings.begin(vec![]);
     let empty = frame.labels(320., 480.);
@@ -1555,7 +1723,8 @@ fn compact_launch_presets_fit_guidance_and_the_launch_button() {
     for label in [
         "Save & launch starts marked presets,",
         "or the open preset if none are marked.",
-        "Save & launch",
+        "Launch claude",
+        "claude · claude",
     ] {
         let item = frame
             .renderer
@@ -1565,15 +1734,19 @@ fn compact_launch_presets_fit_guidance_and_the_launch_button() {
             .unwrap_or_else(|| panic!("missing {label}"));
         let run = item.buffer.layout_runs().next().unwrap();
         assert_eq!(run.glyphs.last().unwrap().end, label.len(), "{label}");
-        if label == "Save & launch" {
-            assert!(frame.renderer.modal_glyphs.iter().any(|glyph| {
-                glyph.id == WorkbenchIcon::Launch as u16
-                    && glyph.left >= item.bounds.left as f32
-                    && glyph.left + glyph.width < item.left
-                    && glyph.top >= item.bounds.top as f32
-            }));
-        }
     }
+
+    frame.state.settings.set_value(Control::Name, "Reviewer");
+    frame.labels(816., 560.);
+    let label = "Save & launch Reviewer";
+    let action = frame
+        .renderer
+        .modal_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text() == label)
+        .expect("visible named launch action");
+    let run = action.buffer.layout_runs().next().unwrap();
+    assert_eq!(run.glyphs.last().unwrap().end, label.len());
 }
 
 #[test]
@@ -2049,6 +2222,7 @@ fn widget_editor_aligns_full_width_field_values() {
         repo_baseline: None,
     });
     settings.custom.create();
+    settings.activate(Control::CustomToggleFieldSelectors);
     settings.set_value(Control::CustomName, "Git worktree");
     settings.set_value(Control::CustomSummary, "main:branch");
     settings.set_value(Control::CustomDetails, "main:changes");
@@ -2102,6 +2276,7 @@ fn widget_report_uses_flat_readings_and_wraps_long_values() {
         label: "Needs review".into(),
         level: StatusLevel::Warn,
         details: vec![("Config check".into(), value.into())],
+        observed_keys: Default::default(),
         element_values: Default::default(),
     });
     settings.set_focus(Control::CloseSettings);
@@ -2192,6 +2367,7 @@ fn compact_widget_report_scrolls_through_every_wrapped_line_of_one_reading() {
         label: "Needs review".into(),
         level: StatusLevel::Warn,
         details: vec![("Config check".into(), value.clone())],
+        observed_keys: Default::default(),
         element_values: Default::default(),
     });
 
@@ -2227,7 +2403,8 @@ fn compact_widget_report_scrolls_through_every_wrapped_line_of_one_reading() {
         frame.labels(width, height);
     };
 
-    frame.labels(width, height);
+    let labels = frame.labels(width, height);
+    assert!(labels.iter().any(|label| label.starts_with("Last read · ")));
     let start = visible_glyphs(&frame);
     assert!(start.iter().any(|range| range.start == 0));
     assert!(!start.iter().any(|range| range.end == value.len()));
@@ -2288,6 +2465,7 @@ fn import_review_styles_content_as_readable_summary() {
         label: "Orbit".into(),
         level: StatusLevel::Ok,
         details: vec![("Coding agent".into(), "codex".into())],
+        observed_keys: Default::default(),
         element_values: Default::default(),
     });
 
@@ -2797,6 +2975,7 @@ fn custom_widget_chrome_renders_reports_icons_overflow_and_action_details() {
                     label: label.into(),
                     level,
                     details: vec![],
+                    observed_keys: Default::default(),
                     element_values: Default::default(),
                 },
             });
@@ -2827,6 +3006,7 @@ fn custom_widget_chrome_renders_reports_icons_overflow_and_action_details() {
         label: "Runner diagnostics".into(),
         level: StatusLevel::Error,
         details: vec![("Failure".into(), "compile error\ncheck the log".into())],
+        observed_keys: Default::default(),
         element_values: Default::default(),
     });
     frame.state.settings.focus = Control::CustomRefresh;
@@ -2986,6 +3166,7 @@ fn styled_footer_renders_a_button_and_a_labeled_led() {
             label: "Ready".into(),
             level: StatusLevel::Ok,
             details: Vec::new(),
+            observed_keys: Default::default(),
             element_values: Default::default(),
         },
     });
@@ -3101,6 +3282,7 @@ fn composed_footer_paints_ordered_text_and_a_progress_fill() {
             label: "Checks pending".into(),
             level: StatusLevel::Warn,
             details: Vec::new(),
+            observed_keys: Default::default(),
             element_values: [(
                 "build".into(),
                 [
@@ -3283,6 +3465,7 @@ fn collapsed_composed_footer_keeps_its_implicit_status() {
             label: "Needs review".into(),
             level: StatusLevel::Error,
             details: vec![],
+            observed_keys: Default::default(),
             element_values: Default::default(),
         },
     });
@@ -3482,6 +3665,7 @@ fn widget_appearance_styles_footer_controls_and_preserves_status_meaning() {
                 label: "Checks pending".into(),
                 level: StatusLevel::Warn,
                 details: Vec::new(),
+                observed_keys: Default::default(),
                 element_values: [("build".into(), [("passed".into(), "1".into())].into())].into(),
             },
         },
@@ -3491,6 +3675,7 @@ fn widget_appearance_styles_footer_controls_and_preserves_status_meaning() {
                 label: "Serving".into(),
                 level: StatusLevel::Ok,
                 details: Vec::new(),
+                observed_keys: Default::default(),
                 element_values: Default::default(),
             },
         },

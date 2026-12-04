@@ -91,11 +91,24 @@ impl AttentionTarget {
 }
 
 impl AgentBoard {
+    pub fn first_task_approval(&self) -> Option<Action> {
+        let board = self.snapshot.as_ref()?;
+        let target = AttentionTarget {
+            workspace: self.workspace?,
+            kind: Target::Task(board.proposals.first()?.id),
+        };
+        Some(Action::Attention(target))
+    }
+
     pub fn sync_attention_focus(&mut self) {
         if let Some(Action::Attention(target)) = &self.focused
             && target.current_action(self).is_none()
         {
-            self.focused = Some(Action::Tab(Tab::Tasks));
+            self.focused = match target.kind {
+                Target::Task(_) => self.first_task_approval(),
+                _ => None,
+            }
+            .or(Some(Action::Tab(Tab::Tasks)));
             self.list_offset = 0.;
         }
     }

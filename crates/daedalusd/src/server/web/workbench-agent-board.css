@@ -47,11 +47,10 @@
 #agent-board #board-heading { font-size: 22px; font-weight: 600; }
 #agent-board button, #agent-board select { font-weight: 400; }
 #agent-board select {
-  padding: 3px 28px 3px 8px; border-color: var(--line);
+  padding: 3px 28px 3px 8px;
 }
 #agent-board button {
   --button-fill: var(--header);
-  --button-stroke: var(--line);
 }
 #agent-board button:is(:hover:not(:disabled), .primary, [aria-current="true"]) {
   --button-fill: var(--board-active); color: var(--accent);
@@ -60,6 +59,14 @@
 #agent-board button[data-board-policy][aria-pressed="true"]:not([aria-current]) {
   --button-stroke: var(--secondary);
   color: var(--secondary);
+}
+@media (forced-colors: active) and (not (pointer: coarse)) {
+  #agent-board button:is([aria-current="true"], [aria-pressed="true"], .plan-task-row > [aria-expanded="true"]) {
+    border-inline-start: 3px solid Highlight;
+  }
+  #agent-board button[data-board-policy][aria-pressed="true"]:not([aria-current]) {
+    border-inline-start-style: dashed;
+  }
 }
 @media (pointer: coarse) {
   :is(#agent-board, #settings, #widget-editor, #create-workspace, #setup-review, .dialog-actions) button:where(:not(.board-task-card > button, .approve-action, [data-agent-action="agent.approve"], dialog > header > button, .workspace-composer-field > .file-field)) {
@@ -76,6 +83,13 @@
 }
 @media (pointer: coarse) and (forced-colors: active) {
   :is(#agent-board, #settings, #widget-editor, #create-workspace, #setup-review, .dialog-actions) button:is([aria-current="true"], [aria-pressed="true"])::after { border-inline-start-color: Highlight; }
+  #agent-board .board-task-card > button[aria-current="true"] { border-inline-start: 3px solid Highlight; }
+  #agent-board button:is([aria-current="true"], [aria-pressed="true"], .plan-task-row > [aria-expanded="true"])::after {
+    border-inline-start: 3px solid Highlight;
+  }
+  #agent-board button[data-board-policy][aria-pressed="true"]:not([aria-current])::after {
+    border-inline-start-style: dashed;
+  }
   :is(#agent-board, #settings, #widget-editor, #create-workspace, #setup-review, .dialog-actions) button:focus-visible::after { border-block-end-color: Highlight; }
 }
 .board-header, #board-destinations > section { display: grid; gap: var(--space-2); }
@@ -171,9 +185,16 @@
   padding: var(--space-2) var(--space-3); border-inline-start: 3px solid var(--accent); background: var(--panel);
   margin-block-end: var(--space-3);
 }
-#board-status[data-error]:not(:empty) { color: var(--danger); border-inline-start-color: var(--danger); }
+:is(#board-status, #board-operation-status)[data-error]:not(:empty) {
+  color: var(--danger); border-inline-start-color: var(--danger);
+}
+#board-operation-submit[aria-disabled="true"] { opacity: .7; cursor: default; }
 :is(#inbox-status, #timeline-status, #participants-status)[data-error] { color: var(--danger); }
 #board-content { display: grid; align-items: start; gap: 24px; min-inline-size: 0; }
+#board-content[data-panel="inspector"] {
+  /* Let the workbench scroll when the Board header would otherwise collapse the inspector. */
+  min-block-size: min(8rem, 72dvh);
+}
 #board-destinations { min-width: 0; }
 #board-start-agent { justify-self: start; }
 .board-task-filter { position: relative; width: min(316px, 100%); }
@@ -208,8 +229,8 @@
 #board-attention-list article > button { grid-column: 2; grid-row: 1 / span 2; }
 #board-attention-list article > p { font-size: 12px; }
 #agent-board .plan-overview { padding: 8px; background: var(--board-panel); }
-.board-task-overview:has(.plan-overview[data-expanded]) ~ :is(.board-task-filter, #board-task-list) { display: none; }
-.board-task-overview:has(> #board-plan[data-overview]) ~ :is(.board-task-filter, #board-claim-controls, #board-task-list),
+.board-task-overview:has(.plan-overview[data-expanded]) ~ :is(#board-standalone-heading, #board-approval-summary, .board-task-filter, #board-claim-controls, #board-task-list) { display: none; }
+.board-task-overview:has(> #board-plan[data-overview]) ~ :is(#board-standalone-heading, #board-approval-summary, .board-task-filter, #board-claim-controls, #board-task-list),
 .board-task-overview:has(> #board-plan[data-overview]) > #board-attention { display: none; }
 #board-plan[data-overview] > :is(h2, p) { padding-inline: 9px; }
 #board-plan-overview { justify-content: center; }
@@ -236,6 +257,24 @@
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: var(--space-2);
   margin-bottom: var(--space-2); padding-bottom: var(--space-1); border-bottom: 1px solid var(--line);
 }
+
+#agent-board[data-revision-review] #board-task-actions,
+#agent-board[data-revision-review] #board-attention { display: none; }
+#agent-board[data-revision-review] #board-plan { grid-column: 1 / -1; }
+#agent-board[data-revision-review]:not(:has(#board-operation:not([hidden]))) {
+  flex: 1 1 0; min-block-size: 0;
+}
+#agent-board[data-revision-review] #board-content:not([data-panel]) {
+  flex: 1 1 0; min-block-size: 0; grid-template-rows: minmax(0, 1fr); align-items: stretch;
+}
+#agent-board[data-revision-review] #board-content:not([data-panel]) > #board-destinations {
+  max-block-size: none; min-block-size: 0; scroll-padding-block-end: 60px;
+}
+.plan-revision-review, .plan-revision-review .plan-task-row { display: grid; min-width: 0; gap: var(--space-2); }
+.plan-review-actions {
+  position: sticky; inset-block-end: 0; z-index: 1; background: var(--well);
+  padding-block: var(--space-2); border-block-start: 1px solid var(--line);
+}
 .plan-task-row { min-width: 0; }
 #agent-board .plan-task-row > button {
   width: 100%; text-align: start; font-weight: 400;
@@ -248,6 +287,8 @@
   background: var(--board-panel);
 }
 #agent-board .plan-team :is(li, button) { width: 100%; }
+#board-standalone-heading { margin: 0; }
+#board-approval-summary { justify-self: start; align-self: start; }
 #board-task-list { display: grid; gap: var(--space-2); }
 .board-task-group {
   display: grid; align-content: start; gap: var(--space-2);
@@ -263,7 +304,7 @@
 #agent-board .board-task-card > button {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; justify-items: start; gap: var(--space-1);
   width: 100%; text-align: start; padding: var(--space-2);
-  background: var(--header); border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--header); border: 1px solid var(--button-stroke); border-radius: var(--radius);
 }
 #agent-board .board-task-card > button::before {
   grid-column: 2; grid-row: 1 / span 2; align-self: center; margin-inline-end: 0;
@@ -355,7 +396,6 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   color: var(--text);
 }
 #board-operation-fields { --checkbox-size: 14px; display: grid; gap: var(--space-2); }
-#agent-board #board-operation-fields > select { border-color: var(--control-line); }
 #board-operation-fields > label { color: var(--muted); }
 #board-operation[data-goal-draft] #board-operation-header {
   display: grid; grid-template-columns: minmax(0, 1fr) min(88px, 50%);
@@ -436,7 +476,7 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   body:has(#agent-board:not([hidden])) { height: 100dvh; overflow: hidden; }
   main:has(#agent-board:not([hidden])) { overflow: auto; }
   #agent-board:has(> #board-content[data-panel="inspector"]) { flex: 1 0 0; min-block-size: min(100%, 16rem); }
-  #board-content[data-panel="inspector"] { flex: 1 1 0; min-block-size: 0; }
+  #board-content[data-panel="inspector"] { flex: 1 1 0; }
   #board-content[data-panel="inspector"] > :is(#board-detail, #board-result-detail) { max-block-size: none; }
 }
 @media (min-width: 781px) {
@@ -462,6 +502,37 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 }
 .board-policy, #board-agent-list, .board-participant, #inbox-chooser, #board-registration {
   display: grid; gap: var(--space-1);
+}
+.board-policy {
+  width: fit-content; max-width: 100%; padding-block: var(--space-1);
+  border-radius: var(--radius); box-shadow: inset 0 0 0 1px var(--line); background: var(--board-panel);
+}
+#board-inbox-thread-pane, #inbox-recipient-control { min-width: 0; }
+#board-inbox-toolbar {
+  position: sticky; inset-block-start: 0; z-index: 1; background: var(--well);
+  display: flex; align-items: start; gap: var(--space-1);
+}
+#board-inbox-toolbar:has(> :not([hidden])) { padding-block-end: var(--space-1); }
+#inbox-recipient-control { flex: 1 1 184px; }
+#agent-board #inbox-recipient { inline-size: 100%; min-block-size: 34px; }
+#inbox-chooser { display: none; }
+#inbox-thread { scroll-margin-block-start: 48px; }
+@container workbench (min-width: 860px) {
+  #board-inbox:not([hidden]) {
+    display: grid; grid-template-columns: minmax(180px, 30%) minmax(0, 1fr);
+    gap: var(--space-3); align-items: start;
+  }
+  #board-inbox-thread-pane { grid-column: 2; grid-row: 1; }
+  #board-inbox:has(> #inbox-chooser:empty) > #board-inbox-thread-pane { grid-column: 1 / -1; }
+  #inbox-chooser:not(:empty) {
+    display: grid; grid-column: 1; grid-row: 1; overflow: auto;
+    position: sticky; inset-block-start: 0; max-block-size: min(65vh, 32rem);
+    border-inline-end: 1px solid var(--line); padding-inline-end: var(--space-2);
+  }
+  #inbox-recipient-control { display: none; }
+}
+@media (pointer: coarse) {
+  #agent-board #inbox-recipient { min-block-size: 44px; }
 }
 .board-policy h2, .board-participant header, .board-thread-heading h2 { padding-inline: 9px; }
 #board-policy-draft { margin: 0; padding-inline: 9px; color: var(--muted); font-size: 12px; }
@@ -491,6 +562,9 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 .board-participant .controls button {
   flex: 0 1 148px; min-inline-size: 0; justify-content: center; padding-inline: var(--space-1);
 }
+#agent-board .board-participant .participant-admin {
+  color: var(--muted);
+}
 #board-registration, #inbox-chooser, #inbox-list, #inbox-tasks { margin: 0; padding: 0; list-style: none; }
 #board-registration li > span, #inbox-chooser li > span, #inbox-list li, #inbox-tasks li, #inbox-status {
   padding-inline: 9px; overflow-wrap: anywhere;
@@ -516,7 +590,7 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 }
 .board-outcome label > span {
   flex: 1; justify-content: center; min-height: 29px; padding: 3px 8px;
-  border: 1px solid var(--line); border-radius: 4px; background: var(--header);
+  border: 1px solid var(--control-line); border-radius: 4px; background: var(--header);
 }
 .board-outcome input:checked + span { border-color: var(--accent); background: var(--board-active); color: var(--accent); }
 .board-outcome input:focus-visible + span { box-shadow: var(--focus-underline); }
@@ -539,6 +613,13 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 .board-brief > dd { margin-inline-start: 0; white-space: pre-wrap; }
 .board-brief ul { margin-block: 0; padding-inline-start: var(--space-6); }
 .board-result { white-space: pre-wrap; }
+#board-activity { grid-template-columns: minmax(0, 1fr); }
+#board-activity-filters, #board-activity-filters > [role="group"] {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
+}
+#board-activity-filters { min-inline-size: 0; padding-inline-end: 48px; }
+#board-activity-participant { min-inline-size: 0; max-inline-size: 100%; }
+#board-activity-filters button[aria-pressed="true"] { border-color: currentColor; font-weight: 600; }
 #board-timeline-list { min-inline-size: 0; margin: 0; padding: 0; list-style: none; }
 #board-timeline-list > li:not(.board-timeline-result) {
   padding-inline: 9px; color: var(--muted); font-size: 12px; line-height: 24px; white-space: pre-wrap;
@@ -560,7 +641,7 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   #board-content:not([data-panel]) #board-tasks {
     display: flex; flex-direction: column; min-block-size: 100%;
   }
-  #board-content:not([data-panel]) #board-task-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  #board-content:not([data-panel]) #board-task-list:has(> section) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #board-content:not([data-panel]) #board-task-list:not(:empty) { flex: 1 0 auto; }
   #board-content:not([data-panel]) .board-task-group { min-block-size: 120px; }
   #board-content:not([data-panel]) .board-task-overview:has(#board-attention:not([hidden]) + #board-plan:not(:empty)) {

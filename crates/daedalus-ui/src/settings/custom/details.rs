@@ -11,6 +11,16 @@ use std::borrow::Cow;
 impl SettingsDialog {
     pub(super) fn detail_rows(&self, pages: Vec<Control>) -> Vec<Vec<Control>> {
         let mut rows = vec![pages];
+        if self.is_widget_report()
+            && self
+                .custom
+                .preview
+                .as_ref()
+                .is_some_and(|result| result.details.is_empty())
+            && self.composed_detail_count() == 0
+        {
+            rows.push(vec![CustomPreviewHeading]);
+        }
         if self.inline_widget_output().is_none() {
             self.append_detail_rows(&mut rows);
         }
@@ -29,7 +39,14 @@ impl SettingsDialog {
                 .map(|row| row.iter().copied().map(CustomViewAction).collect()),
         );
         if self.is_widget_report() {
-            rows.push(vec![CustomEdit]);
+            rows.push(vec![CustomManage]);
+            if self.custom.manage_report {
+                rows.extend([
+                    vec![CustomEdit, CustomPin],
+                    vec![CustomMove, CustomMoveLater],
+                    vec![CustomSaveTemplate, CustomRemove],
+                ]);
+            }
             rows.push(vec![CustomRefresh, CustomBack, Cancel]);
         } else {
             rows.push(vec![CustomRefresh, CustomEdit]);
@@ -324,8 +341,29 @@ impl SettingsDialog {
         self.update_widget_detail_result(result);
     }
 
+    pub fn widget_report_freshness(&self) -> String {
+        let read = self
+            .custom
+            .report_read_at
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or_else(
+                || "Unavailable".into(),
+                |duration| {
+                    let seconds = duration.as_secs() % 86_400;
+                    format!(
+                        "{:02}:{:02}:{:02} UTC",
+                        seconds / 3600,
+                        seconds / 60 % 60,
+                        seconds % 60
+                    )
+                },
+            );
+        format!("Last read · {read}")
+    }
+
     pub fn update_widget_detail_result(&mut self, result: WidgetResult) {
         self.custom.preview = Some(result);
+        self.custom.report_read_at = Some(std::time::SystemTime::now());
     }
 
     pub(in crate::settings) fn detail_line_count(&self) -> usize {

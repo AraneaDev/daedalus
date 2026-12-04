@@ -705,6 +705,13 @@ impl TerminalControls {
             {
                 tab.set_description(insight);
             }
+            if selected && let Some(context) = daedalus_ui::agent_board::terminal_context(state, id)
+            {
+                let description = tab
+                    .description()
+                    .map_or_else(|| context.clone(), |text| format!("{text}. {context}"));
+                tab.set_description(description);
+            }
             if let Some(pane) = state.panes.get(&id)
                 && pane.summary.role != PaneRole::Agent
                 && let Some(status) = match pane.summary.status {

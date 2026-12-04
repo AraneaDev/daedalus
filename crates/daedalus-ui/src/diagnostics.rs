@@ -43,7 +43,10 @@ impl DaedalusApp {
             return;
         }
         match result {
-            Ok(report) => self.diagnostic_report = Some((workspace, report)),
+            Ok(report) => {
+                self.diagnostic_report = Some((workspace, report));
+                self.diagnostic_refresh = Some((workspace, std::time::SystemTime::now()));
+            }
             Err(message) => self.state.settings.error = Some(message),
         }
         self.update_diagnostics_rows();
@@ -139,11 +142,37 @@ impl DaedalusApp {
             ));
         }
         let mut session_lines = vec![format!("Connection · {:?}", self.state.connection)];
+        let last = self
+            .diagnostic_refresh
+            .filter(|(workspace, _)| *workspace == id)
+            .and_then(|(_, time)| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or_else(
+                || "Unavailable".into(),
+                |duration| {
+                    let seconds = duration.as_secs() % 86_400;
+                    format!(
+                        "{:02}:{:02}:{:02} UTC",
+                        seconds / 3600,
+                        seconds / 60 % 60,
+                        seconds % 60
+                    )
+                },
+            );
+        session_lines.push(format!("Last successful refresh · {last}"));
         if let Some(warning) = self.state.persistence_warning() {
             session_lines.push(warning.into());
         }
         if let Some(report) = report {
             if let Some(session) = &report.session {
+                use daedalus_proto::PersistenceHealth;
+                if self.state.persistence_warning().is_none() {
+                    session_lines.push(match session.persistence_health {
+                        Some(PersistenceHealth::Durable) => "Workspace changes are saved.",
+                        Some(PersistenceHealth::NotConfigured) => "Workspace persistence is not configured.",
+                        Some(PersistenceHealth::TemporarySnapshotRejected) => "Workspace changes are temporary. Repair the rejected snapshot and restart the daemon.",
+                        None => "Workspace persistence health is unavailable.",
+                    }.into());
+                }
                 session_lines.push(format!("Session origin · {}", origin_label(session.origin)));
                 session_lines.push(format!("Session ID · {}", session.session_id));
             }
@@ -168,9 +197,9 @@ impl DaedalusApp {
             activity_lines.push("No workbench activity has been recorded.".into());
         }
         self.state.settings.set_diagnostics([
-            (DiagnosticSection::Workspace, workspace_lines),
             (DiagnosticSection::DaemonSession, session_lines),
             (activity_section, activity_lines),
+            (DiagnosticSection::Workspace, workspace_lines),
         ]);
     }
 

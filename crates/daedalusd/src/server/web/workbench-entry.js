@@ -11,6 +11,7 @@ import { startWorkbench } from "./workbench.js";
 startSplitLayout({ cachedSettingsState: settings.cachedSettingsState, recordSettings: settings.recordSettings });
 settings.startSettings({
   clearSharingReview: coordination.clearSharingReview,
+  showSharing: coordination.showSharing,
   resetStatusEditor: coordination.resetStatusEditor,
   showAgentBoard,
 });

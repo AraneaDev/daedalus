@@ -173,21 +173,25 @@ function showLocalPrompt(prompt) {
   const kind = request.kind === "workspace" ? "Workspace TOML" : "Widget-template TOML";
   const writeBytes = () => new TextEncoder().encode(request.text).length;
   const presentation = {
-    "clipboard.read_text": () => ["Read clipboard text", "Clipboard text will be returned to the requester."],
-    "clipboard.write_text": () => ["Write clipboard text", "Replace the clipboard with " + writeBytes() + " bytes of text."],
-    "file.pick_open": () => ["Open " + kind, "The selected filename and file text will be returned to the requester."],
-    "file.pick_save": () => ["Save " + kind, request.basename + " · " + writeBytes() + " bytes"],
-    "app.open_url": () => ["Open link", request.url],
+    "clipboard.read_text": () => ["Read clipboard text", "Clipboard text will be returned to the requester.", "Share clipboard once"],
+    "clipboard.write_text": () => ["Write clipboard text", "Replace the clipboard with " + writeBytes() + " bytes of text.", "Replace clipboard once"],
+    "file.pick_open": () => ["Open " + kind, "The selected filename and file text will be returned to the requester.", "Choose TOML file"],
+    "file.pick_save": () => ["Save " + kind, request.basename + " · " + writeBytes() + " bytes", "Save TOML once"],
+    "app.open_url": () => ["Open link", request.url, "Open link once"],
   };
   if (!Object.hasOwn(presentation, request.action)) return;
   clearLocalPrompt();
   localPrompt = { ...prompt, expiresAt: performance.now() + prompt.expires_in_ms };
-  const [title, target] = presentation[request.action]();
+  const [title, target, approve] = presentation[request.action]();
   byId("client-local-title").textContent = title;
-  byId("client-local-requester").textContent = prompt.requester === "http"
-    ? "Requested through the authenticated workbench"
-    : "Requested by " + (originLabels[prompt.requester] ?? "a daemon caller");
+  let requester = "Requester details unavailable";
+  if (prompt.requester === "http") requester = "Requested through the authenticated workbench";
+  else if (["human_authenticated", "automation_authenticated"].includes(prompt.requester)) {
+    requester = "Requested by " + originLabels[prompt.requester];
+  }
+  byId("client-local-requester").textContent = requester;
   byId("client-local-target").textContent = target;
+  byId("client-local-approve").textContent = approve;
   showDialog("client-local-approval");
 }
 

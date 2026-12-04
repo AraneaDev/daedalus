@@ -394,6 +394,9 @@ pub struct FailureTrace {
     pub git_branch: Option<String>,
     #[serde(default)]
     pub git_diff_stat: Option<String>,
+    /// The immutable saved assignment used for this Runner. Older daemons omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_assignment: Option<crate::project::Assignment>,
 }
 
 impl FailureTrace {

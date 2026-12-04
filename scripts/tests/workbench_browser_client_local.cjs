@@ -80,7 +80,7 @@ test("browser approval requires activation and handles clipboard, TOML, links an
   const status = (receipt) => action({ action: "client.request.status", receipt }).then(value);
   const settled = (receipt) => until(() => status(receipt), ({ state }) => !["pending", "running"].includes(state));
   const dialog = (name) => page.getByRole("dialog", { name });
-  const click = (name, button = "Approve") => dialog(name).getByRole("button", { name: button }).click();
+  const click = (name, button) => dialog(name).getByRole("button", { name: button, exact: true }).click();
 
   // Keep the real browser APIs in the call path and capture activation at the boundary.
   await page.evaluate(() => {
@@ -101,7 +101,7 @@ test("browser approval requires activation and handles clipboard, TOML, links an
   assert.deepEqual(await page.evaluate(() => window.clipboardActivation), []);
 
   const write = await submit({ action: "clipboard.write_text", text: toml });
-  await click("Write clipboard text");
+  await click("Write clipboard text", "Replace clipboard once");
   assert.deepEqual(await settled(write), { state: "completed", result: { type: "done" } });
   const read = await submit({ action: "clipboard.read_text" });
   await dialog("Read clipboard text").getByText("Clipboard text will be returned to the requester.").waitFor();
@@ -111,7 +111,7 @@ test("browser approval requires activation and handles clipboard, TOML, links an
     await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
     await dialog("Read clipboard text").screenshot({ path: screenshot });
   }
-  await click("Read clipboard text");
+  await click("Read clipboard text", "Share clipboard once");
   assert.deepEqual(await settled(read), { state: "completed", result: { type: "clipboard_text", text: toml } });
   assert.deepEqual(await page.evaluate(() => window.clipboardActivation), [["writeText", true], ["readText", true]]);
 
@@ -122,32 +122,32 @@ test("browser approval requires activation and handles clipboard, TOML, links an
   });
   assert.equal(await page.evaluate(async () => (await navigator.permissions.query({ name: "clipboard-read" })).state), "denied");
   const denied = await submit({ action: "clipboard.read_text" });
-  await click("Read clipboard text");
+  await click("Read clipboard text", "Share clipboard once");
   assert.deepEqual(await settled(denied), { state: "failed", result: "permission_denied" });
   assert.deepEqual(await page.evaluate(() => window.clipboardActivation), [["writeText", true], ["readText", true], ["readText", true]]);
 
   const open = await submit({ action: "file.pick_open", kind: "workspace" });
   await dialog("Open Workspace TOML").getByText(/selected filename and file text will be returned/).waitFor();
-  const [picker] = await Promise.all([page.waitForEvent("filechooser"), click("Open Workspace TOML")]);
+  const [picker] = await Promise.all([page.waitForEvent("filechooser"), click("Open Workspace TOML", "Choose TOML file")]);
   await picker.setFiles({ name: "disposable.toml", mimeType: "application/toml", buffer: Buffer.from(toml) });
   assert.deepEqual(await settled(open), {
     state: "completed", result: { type: "selected_file", basename: "disposable.toml", text: toml },
   });
 
   const invalid = await submit({ action: "file.pick_open", kind: "widget_template" });
-  const [invalidPicker] = await Promise.all([page.waitForEvent("filechooser"), click("Open Widget-template TOML")]);
+  const [invalidPicker] = await Promise.all([page.waitForEvent("filechooser"), click("Open Widget-template TOML", "Choose TOML file")]);
   await invalidPicker.setFiles({ name: "disposable.toml", mimeType: "application/toml", buffer: Buffer.from([255]) });
   assert.deepEqual(await settled(invalid), { state: "failed", result: "invalid_text" });
 
   const cancel = await submit({ action: "file.pick_open", kind: "widget_template" });
-  const [cancelPicker] = await Promise.all([page.waitForEvent("filechooser"), click("Open Widget-template TOML")]);
+  const [cancelPicker] = await Promise.all([page.waitForEvent("filechooser"), click("Open Widget-template TOML", "Choose TOML file")]);
   // Playwright intercepts native choosers. Deliver the browser's cancel event to that input.
   await cancelPicker.element().dispatchEvent("cancel");
   assert.deepEqual(await settled(cancel), { state: "cancelled" });
 
   await page.evaluate(() => Object.defineProperty(window, "showSaveFilePicker", { value: undefined }));
   const save = await submit({ action: "file.pick_save", kind: "widget_template", basename: "disposable-save.toml", text: toml });
-  const [download] = await Promise.all([page.waitForEvent("download"), click("Save Widget-template TOML")]);
+  const [download] = await Promise.all([page.waitForEvent("download"), click("Save Widget-template TOML", "Save TOML once")]);
   assert.equal(download.suggestedFilename(), "disposable-save.toml");
   assert.equal(await readFile(await download.path(), "utf8"), toml);
   assert.deepEqual(await settled(save), { state: "completed", result: { type: "download_started" } });
@@ -155,7 +155,7 @@ test("browser approval requires activation and handles clipboard, TOML, links an
   const link = launch.origin + "/?test=approved-link";
   const openUrl = await submit({ action: "app.open_url", url: link });
   await dialog("Open link").getByText(link, { exact: true }).waitFor();
-  const [popup] = await Promise.all([page.waitForEvent("popup"), click("Open link")]);
+  const [popup] = await Promise.all([page.waitForEvent("popup"), click("Open link", "Open link once")]);
   await popup.waitForURL(link);
   assert.equal(await popup.evaluate(() => window.opener), null);
   await popup.close();

@@ -788,6 +788,7 @@ fn widget_details_keep_every_action_in_one_scrollable_list() {
         label: "Ready".into(),
         level: StatusLevel::Ok,
         details: vec![("Log".into(), "Done".into())],
+        observed_keys: Default::default(),
         element_values: [("checks".into(), [("passed".into(), "7".into())].into())].into(),
     });
     let controls: Vec<_> = dialog.control_order().collect();
@@ -921,6 +922,7 @@ fn widget_details_remain_visible_when_cached_results_shrink() {
                 .collect::<Vec<_>>()
                 .join("\n"),
         )],
+        observed_keys: Default::default(),
         element_values: Default::default(),
     };
     dialog.update_widget_detail_result(result(17));

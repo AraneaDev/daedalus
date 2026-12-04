@@ -65,7 +65,7 @@ fn agent_board_approves_the_visible_proposal_and_ignores_retired_replies() {
     let task_card = board
         .items
         .iter()
-        .find(|item| item.action == Some(Action::TaskDetails(task.id)))
+        .find(|item| matches!(&item.action, Some(Action::Attention(target)) if target.opens_task(task.id)))
         .unwrap();
     workbench
         .app
@@ -709,7 +709,7 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
                 online: false,
             },
         ],
-        proposals: [
+        tasks: [
             ("builder", "Review the changes"),
             ("lead", "Review the plan"),
         ]
@@ -1152,7 +1152,7 @@ fn desktop_roster_refresh_works_without_a_board_snapshot() {
     assert_eq!(board.focused, Some(refresh));
     assert!(shown(&w, "Participants refreshed."));
     assert!(shown(&w, "Board unavailable"));
-    assert!(shown(&w, "lead · Online · Orchestrator"));
+    assert!(shown(&w, "lead · Orchestrator · Online"));
     assert!(!shown(&w, "Direct dispatch"));
     assert!(!shown(&w, "Open inbox"));
     assert!(w.idle(), "the roster read must not start another fetch");
@@ -1589,6 +1589,100 @@ fn board_detail(
     });
 }
 
+#[test]
+fn workspace_terminal_focus_and_board_return_restores_the_task_and_filter_after_a_fresh_snapshot() {
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::agent_board::{self, Details};
+
+    let fixtures: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../scripts/tests/fixtures/workbench-ux-scenarios.json"
+    ))
+    .unwrap();
+    let scenario = &fixtures["workspace_terminal_focus_and_board_return"];
+    let seed = &scenario["seed"];
+    let expected = &scenario["expected"];
+    let mut w = Workbench::new();
+    let mut ws = workspace(seed["workspace"].as_str().unwrap());
+    let other = workspace("Other workspace");
+    let other_id = other.id;
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    let name = seed["participant"].as_str().unwrap();
+    ws.panes[0].session_name = Some(seed["session"].as_str().unwrap().into());
+    let queued = Task {
+        id: uuid::Uuid::new_v4(),
+        from: name.into(),
+        to: name.into(),
+        goal: seed["goal"].as_str().unwrap().into(),
+        done_when: "Collect the evidence".into(),
+        artifacts: vec![],
+        claimed: false,
+    };
+    let snapshot = Board {
+        orchestrator: Some(name.into()),
+        participants: vec![Participant {
+            name: name.into(),
+            pane,
+            online: true,
+        }],
+        tasks: vec![queued.clone()],
+        ..Default::default()
+    };
+    w.app.state.set_workspaces(vec![ws, other]);
+    show_board(&mut w, id, snapshot.clone());
+    w.app
+        .activate_agent_board(Action::Filter(Some(name.into())));
+    w.app.activate_agent_board(Action::TaskDetails(queued.id));
+    let terminal = rendered_board(&w)
+        .items
+        .into_iter()
+        .find(|item| item.label == expected["terminalAction"].as_str().unwrap())
+        .unwrap();
+    w.app.activate_agent_board(terminal.action.unwrap());
+    assert_eq!(w.app.state.focused_pane_id(), Some(pane));
+    assert_eq!(
+        agent_board::terminal_context(&w.app.state, pane).as_deref(),
+        expected["terminalContext"].as_str()
+    );
+    assert!(!agent_board::is_visible(&w.app.state));
+    assert!(
+        w.app
+            .state
+            .terminal_tabs(w.app.state.active_workspace().unwrap())
+            .iter()
+            .any(|(id, label)| *id == pane && label == seed["session"].as_str().unwrap())
+    );
+
+    w.app.open_agent_board();
+    assert!(w.app.state.agent_board.details.is_none());
+    w.app.poll_agent_board(Instant::now());
+    let fresh = board_request(&w, id, Request::Board);
+    board_reply(&mut w, id, fresh, Ok(snapshot.clone()));
+    assert_eq!(w.app.state.agent_board.filter.as_deref(), Some(name));
+    assert_eq!(
+        w.app.state.agent_board.details,
+        Some(Details::Task(queued.id))
+    );
+
+    w.app.activate_agent_board(Action::Focus(pane));
+    w.app.open_agent_board();
+    w.app.poll_agent_board(Instant::now());
+    let fresh = board_request(&w, id, Request::Board);
+    board_reply(
+        &mut w,
+        id,
+        fresh,
+        Ok(Board {
+            tasks: vec![],
+            ..snapshot
+        }),
+    );
+    assert!(w.app.state.agent_board.details.is_none());
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::TaskFilter));
+    w.app.state.select_workspace(other_id);
+    assert!(agent_board::terminal_context(&w.app.state, pane).is_none());
+}
+
 fn rendered_board(w: &Workbench) -> daedalus_ui::agent_board::BoardLayout {
     use daedalus_ui::layout::Rect;
     daedalus_ui::agent_board::layout(&w.app.state, Rect::new(0., 0., 440., 780.), 1.)
@@ -1603,7 +1697,7 @@ fn show_board(w: &mut Workbench, id: WorkspaceId, snapshot: Board) {
 }
 
 #[test]
-fn empty_agent_board_guides_the_operator_to_participants() {
+fn empty_agent_board_opens_registration_for_the_available_terminal() {
     use daedalus_ui::agent_board::Tab;
 
     let mut w = Workbench::new();
@@ -1623,19 +1717,24 @@ fn empty_agent_board_guides_the_operator_to_participants() {
     let setup = rendered
         .items
         .into_iter()
-        .find(|item| item.label == "Go to Participants")
+        .find(|item| item.label == "Register a terminal")
         .unwrap();
     w.app.activate_agent_board(setup.action.unwrap());
     assert_eq!(w.app.state.agent_board.tab, Tab::Participants);
-    assert_eq!(
-        w.app.state.agent_board.focused,
-        Some(Action::Tab(Tab::Participants))
+    assert!(
+        w.app
+            .state
+            .agent_board
+            .editor
+            .as_ref()
+            .is_some_and(|editor| editor.kind == daedalus_ui::agent_board::EditorKind::Join(pane))
     );
+    w.app.activate_agent_board(Action::CancelEdit);
     assert!(
         !rendered_board(&w)
             .items
             .iter()
-            .any(|item| item.label == "Go to Participants")
+            .any(|item| item.label == "Register a terminal")
     );
     let compact = daedalus_ui::agent_board::layout(
         &w.app.state,
@@ -1667,7 +1766,7 @@ fn empty_agent_board_guides_the_operator_to_participants() {
     );
 
     w.app.activate_agent_board(Action::Tab(Tab::Tasks));
-    w.app.focus_agent_board(Action::GoToParticipants);
+    w.app.focus_agent_board(Action::SetupNext);
     w.app
         .poll_agent_board(w.app.agent_board_deadline().unwrap());
     let ticket = board_request(&w, id, Request::Board);
@@ -2249,7 +2348,7 @@ fn activity_polling_resumes_from_its_cursor_and_replaces_truncated_history() {
 }
 
 #[test]
-fn opening_a_member_inbox_reveals_its_thread_below_a_long_roster() {
+fn compact_inbox_keeps_the_thread_and_recipient_picker_reachable() {
     use daedalus_proto::agent_bus::Participant;
     use daedalus_ui::{agent_board::layout, layout::Rect};
 
@@ -2279,9 +2378,30 @@ fn opening_a_member_inbox_reveals_its_thread_below_a_long_roster() {
         Some(Action::RefreshInbox(member.clone()))
     );
     let board = layout(&w.app.state, Rect::new(0., 0., 320., 720.), 1.);
-    let scroll = board.list_scroll.as_ref().unwrap();
-    assert!(scroll.offset > 0.);
-    assert!(scroll.actions.contains(&Action::Inbox(member)));
+    let layout = |w: &Workbench| layout(&w.app.state, Rect::new(0., 0., 320., 720.), 1.);
+    assert!(
+        board
+            .items
+            .iter()
+            .any(|item| item.action == Some(Action::InboxPicker))
+    );
+    assert!(
+        !board
+            .items
+            .iter()
+            .any(|item| matches!(item.action, Some(Action::Inbox(_))))
+    );
+    w.app.activate_agent_board(Action::InboxPicker);
+    let picker = layout(&w);
+    assert!(
+        picker
+            .list_scroll
+            .as_ref()
+            .unwrap()
+            .actions
+            .contains(&Action::Inbox(member))
+    );
+    w.app.activate_agent_board(Action::InboxPicker);
     for label in ["Inbox for member-2", "Refresh inbox", "Loading inbox…"] {
         let item = board.items.iter().find(|item| item.label == label).unwrap();
         assert_eq!(item.rect, item.visible_rect(), "{label} is clipped");
@@ -2428,37 +2548,148 @@ fn failed_inbox_stops_loading_and_can_be_retried() {
 }
 
 #[test]
-fn changing_inbox_member_or_workspace_rejects_delayed_messages() {
+fn board_participants_and_inbox_rejects_delayed_messages_across_threads_and_workspaces() {
+    let fixtures: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../scripts/tests/fixtures/workbench-ux-scenarios.json"
+    ))
+    .unwrap();
+    let scenario = &fixtures["board_participants_and_inbox"];
+    let seed = &scenario["seed"];
+    let expected = &scenario["expected"];
+    let lead = seed["orchestrator"].as_str().unwrap();
+    let builder = seed["onlineAssignee"].as_str().unwrap();
+    let reviewer_name = seed["offlineAssignee"].as_str().unwrap();
     use daedalus_proto::agent_bus::{Event, EventKind, EventPage, Reply};
     use daedalus_ui::agent_board::Tab;
 
     let mut w = Workbench::new();
     let mut ws = workspace("First board");
-    let other = workspace("Second board");
+    let other = workspace(seed["secondWorkspace"].as_str().unwrap());
     let (id, other_id) = (ws.id, other.id);
     let mut reviewer = ws.panes[0].clone();
     reviewer.id = PaneId::new();
-    let participants = [("builder", ws.panes[0].id), ("reviewer", reviewer.id)]
-        .into_iter()
-        .map(|(name, pane)| daedalus_proto::agent_bus::Participant {
-            name: name.into(),
-            pane,
+    let mut participants = vec![
+        daedalus_proto::agent_bus::Participant {
+            name: lead.into(),
+            pane: ws.panes[0].id,
             online: true,
-        })
-        .collect();
+        },
+        daedalus_proto::agent_bus::Participant {
+            name: builder.into(),
+            pane: reviewer.id,
+            online: true,
+        },
+    ];
+    for index in 1..=seed["rosterSize"].as_u64().unwrap() - 3 {
+        let mut pane = ws.panes[0].clone();
+        pane.id = PaneId::new();
+        participants.push(daedalus_proto::agent_bus::Participant {
+            name: format!("member-{index}"),
+            pane: pane.id,
+            online: true,
+        });
+        ws.panes.push(pane);
+    }
+    participants.push(daedalus_proto::agent_bus::Participant {
+        name: reviewer_name.into(),
+        pane: PaneId::new(),
+        online: false,
+    });
     ws.panes.push(reviewer);
     w.app.state.set_workspaces(vec![ws, other]);
     let snapshot = Board {
+        orchestrator: Some(lead.into()),
         participants,
+        tasks: [
+            (reviewer_name, "queuedGoal", false),
+            (builder, "runningGoal", true),
+        ]
+        .map(|(to, goal, claimed)| Task {
+            id: uuid::Uuid::new_v4(),
+            from: lead.into(),
+            to: to.into(),
+            goal: seed[goal].as_str().unwrap().into(),
+            done_when: "Check the output".into(),
+            artifacts: vec![],
+            claimed,
+        })
+        .to_vec(),
         ..Board::default()
     };
     show_board(&mut w, id, snapshot.clone());
-    w.app.activate_agent_board(Action::Inbox("builder".into()));
+    w.app.activate_agent_board(Action::Tab(Tab::Participants));
+    w.app.activate_agent_board(Action::Request(Request::List));
+    let roster = board_request(&w, id, Request::List);
+    board_detail(
+        &mut w,
+        id,
+        roster,
+        Reply::Members {
+            orchestrator: snapshot.orchestrator.clone(),
+            participants: snapshot.participants.clone(),
+        },
+    );
+    let visual = rendered_board(&w);
+    let primary = visual
+        .items
+        .iter()
+        .find(|item| item.label == expected["primaryOnline"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(
+        primary.appearance,
+        daedalus_ui::agent_board::Appearance::Primary
+    );
+    assert!(
+        visual
+            .items
+            .iter()
+            .any(|item| item.label == format!("{builder} · Participant · Online · 1 in progress"))
+    );
+    w.app.activate_agent_board(Action::Inbox(lead.into()));
+    let visual = rendered_board(&w);
+    assert!(visual.items.iter().any(|item| {
+        item.label
+            .starts_with(expected["recipientLabel"].as_str().unwrap())
+    }));
+    assert!(
+        visual
+            .items
+            .iter()
+            .any(|item| item.label == "Send a message")
+    );
+    assert!(
+        visual
+            .items
+            .iter()
+            .any(|item| item.label == format!("Inbox for {lead}"))
+    );
+    let wide = daedalus_ui::agent_board::layout(
+        &w.app.state,
+        daedalus_ui::layout::Rect::new(0., 0., 1160., 880.),
+        1.,
+    );
+    let roster = wide
+        .items
+        .iter()
+        .find(|item| item.action == Some(Action::Inbox(lead.into())))
+        .unwrap();
+    let thread = wide
+        .items
+        .iter()
+        .find(|item| item.label == format!("Inbox for {lead}"))
+        .unwrap();
+    assert!(roster.rect.right() < thread.rect.x);
+    assert!(
+        !wide
+            .items
+            .iter()
+            .any(|item| item.action == Some(Action::InboxPicker))
+    );
     let first = board_request(
         &w,
         id,
         Request::Inbox {
-            name: "builder".into(),
+            name: lead.into(),
             after: 0,
         },
     );
@@ -2470,23 +2701,31 @@ fn changing_inbox_member_or_workspace_rejects_delayed_messages() {
                 kind: EventKind::Message {
                     from: "lead".into(),
                     to: name.into(),
-                    text: format!("For {name}"),
+                    text: seed[if name == lead {
+                        "firstMessage"
+                    } else {
+                        "selectedMessage"
+                    }]
+                    .as_str()
+                    .unwrap()
+                    .into(),
                 },
             }],
             cursor,
             gap,
         },
     };
-    w.app.activate_agent_board(Action::Inbox("reviewer".into()));
+    w.app
+        .activate_agent_board(Action::Inbox(reviewer_name.into()));
     assert!(w.idle());
-    board_detail(&mut w, id, first, message("builder", 15, true));
+    board_detail(&mut w, id, first, message(lead, 15, true));
     assert!(w.app.state.agent_board.inboxes.is_empty());
     board_reply(&mut w, id, first, Ok(snapshot.clone()));
     let reviewer = board_request(
         &w,
         id,
         Request::Inbox {
-            name: "reviewer".into(),
+            name: reviewer_name.into(),
             after: 0,
         },
     );
@@ -2498,7 +2737,7 @@ fn changing_inbox_member_or_workspace_rejects_delayed_messages() {
     assert_eq!(inbox.cursor, 17);
     assert!(inbox.gap);
     assert!(
-        matches!(&inbox.events[0].kind, EventKind::Message { to, text, .. } if to == "reviewer" && text == "For reviewer")
+        matches!(&inbox.events[0].kind, EventKind::Message { to, text, .. } if to == "reviewer" && text == seed["selectedMessage"].as_str().unwrap())
     );
 
     w.app
@@ -2507,7 +2746,7 @@ fn changing_inbox_member_or_workspace_rejects_delayed_messages() {
         &w,
         id,
         Request::Inbox {
-            name: "reviewer".into(),
+            name: reviewer_name.into(),
             after: 17,
         },
     );
@@ -3186,7 +3425,7 @@ fn agent_board_keeps_a_scrolled_task_visible_through_inspection_and_cancel_revie
     let mut w = Workbench::new();
     let ws = workspace("Long task list");
     let id = ws.id;
-    let proposals: Vec<_> = (1..=30)
+    let tasks: Vec<_> = (1..=30)
         .map(|index| Task {
             id: uuid::Uuid::new_v4(),
             from: "lead".into(),
@@ -3197,13 +3436,13 @@ fn agent_board_keeps_a_scrolled_task_visible_through_inspection_and_cancel_revie
             claimed: false,
         })
         .collect();
-    let target = proposals.last().unwrap().id;
+    let target = tasks.last().unwrap().id;
     w.app.state.set_workspaces(vec![ws]);
     show_board(
         &mut w,
         id,
         Board {
-            proposals,
+            tasks,
             orchestrator: Some("lead".into()),
             ..Default::default()
         },
@@ -3276,7 +3515,8 @@ fn agent_board_keeps_the_selected_task_beside_its_inspector_on_wide_windows() {
             ..Default::default()
         },
     );
-    w.app.activate_agent_board(Action::TaskDetails(proposal.id));
+    let review = w.app.state.agent_board.first_task_approval().unwrap();
+    w.app.activate_agent_board(review.clone());
 
     let board = layout(&w.app.state, Rect::new(0., 0., 1800., 760.), 1.);
     let by_action = |action| {
@@ -3288,7 +3528,7 @@ fn agent_board_keeps_the_selected_task_beside_its_inspector_on_wide_windows() {
             .rect
     };
     let back = by_action(Action::Toggle);
-    let task = by_action(Action::TaskDetails(proposal.id));
+    let task = by_action(review.clone());
     let approve = by_action(Action::Approve(proposal.id));
     assert!(back.width <= 160., "the back action should fit its label");
     assert!(
@@ -3311,7 +3551,7 @@ fn agent_board_keeps_the_selected_task_beside_its_inspector_on_wide_windows() {
         !narrow
             .items
             .iter()
-            .any(|item| item.action == Some(Action::TaskDetails(proposal.id)))
+            .any(|item| item.action == Some(review.clone()))
     );
 }
 
@@ -3458,6 +3698,129 @@ fn compact_task_inspector_keeps_board_controls_and_can_switch_sections() {
             .items
             .iter()
             .any(|item| matches!(item.action, Some(Action::Mode(_))))
+    );
+}
+
+#[test]
+fn agent_board_accessibility_has_distinct_scrollbars_for_the_list_and_inspector() {
+    use accesskit::{Action as AccessAction, ActionData, ActionRequest, Role, TreeId};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Board scrolling");
+    let id = ws.id;
+    let proposals: Vec<_> = (0..30)
+        .map(|index| Task {
+            id: uuid::Uuid::new_v4(),
+            from: "lead".into(),
+            to: "reviewer".into(),
+            goal: format!("Check report {index}"),
+            done_when: "Check each deployment note in the release log. ".repeat(35),
+            artifacts: vec!["tests/report.txt".into()],
+            claimed: false,
+        })
+        .collect();
+    let first = proposals[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            proposals,
+            ..Default::default()
+        },
+    );
+    let metrics = ViewportMetrics {
+        size: (1200, 360).into(),
+        scale_factor: 1.,
+        cell: (8., 18.),
+    };
+    w.app.activate_agent_board(Action::TaskDetails(first));
+    let tree = |app: &mut DaedalusApp, layout: &daedalus_ui::layout::WorkspaceLayout| {
+        accessibility::workbench_tree_with_layout(
+            &app.state,
+            1200.,
+            360.,
+            1.,
+            &mut app.terminal_controls,
+            None,
+            Some(layout),
+        )
+    };
+    let layout = w.app.layout_for(metrics);
+    let initial = tree(&mut w.app, &layout);
+    let scroll = |label| {
+        let (id, node) = initial
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::ScrollBar && node.label() == Some(label))
+            .unwrap_or_else(|| panic!("missing scrollbar for {label}"));
+        assert!(node.supports_action(AccessAction::SetValue));
+        assert_eq!(node.numeric_value(), Some(0.));
+        assert_eq!(node.max_numeric_value(), Some(100.));
+        ActionRequest {
+            action: AccessAction::SetValue,
+            data: Some(ActionData::NumericValue(100.)),
+            target_tree: TreeId::ROOT,
+            target_node: *id,
+        }
+    };
+    let list_request = scroll("Agent Board list");
+    let details_request = scroll("Agent Board details");
+    let contains = |tree: &accesskit::TreeUpdate, label| {
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some(label))
+    };
+    assert!(!contains(&initial, "Check report 29"));
+    assert!(!contains(&initial, "Approve task"));
+    assert!(
+        w.app
+            .handle_agent_board_accessibility(&layout, &details_request)
+    );
+    let layout = w.app.layout_for(metrics);
+    let details_end = tree(&mut w.app, &layout);
+    assert!(contains(&details_end, "Approve task"));
+    assert!(!contains(&details_end, "Check report 29"));
+    assert!(
+        w.app
+            .handle_agent_board_accessibility(&layout, &list_request)
+    );
+    let layout = w.app.layout_for(metrics);
+    let list_end = tree(&mut w.app, &layout);
+    assert!(contains(&list_end, "Check report 29"));
+    assert!(contains(&list_end, "Approve task"));
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::CloseDetails));
+    let task_node = list_end
+        .nodes
+        .iter()
+        .find(|(_, node)| {
+            node.label() == Some("Review task")
+                && node.description() == Some("Check report 29. To reviewer · Awaiting approval")
+        })
+        .unwrap()
+        .0;
+    let focus_request = ActionRequest {
+        action: AccessAction::Focus,
+        data: None,
+        target_tree: TreeId::ROOT,
+        target_node: task_node,
+    };
+    assert!(
+        w.app
+            .handle_agent_board_accessibility(&layout, &focus_request)
+    );
+    let layout = w.app.layout_for(metrics);
+    let list_start = ActionRequest {
+        data: Some(ActionData::NumericValue(0.)),
+        ..list_request
+    };
+    assert!(w.app.handle_agent_board_accessibility(&layout, &list_start));
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::Toggle));
+    w.app.activate_agent_board(Action::CloseDetails);
+    let layout = w.app.layout_for(metrics);
+    assert!(
+        !w.app
+            .handle_agent_board_accessibility(&layout, &details_request)
     );
 }
 
@@ -3630,7 +3993,7 @@ fn task_rows_expose_descriptions_for_identical_goals() {
         &mut w,
         id,
         Board {
-            proposals: proposals.to_vec(),
+            tasks: proposals.to_vec(),
             ..Default::default()
         },
     );
@@ -3698,6 +4061,15 @@ fn task_filter_keeps_the_roster_collapsed_and_supports_keyboard_selection() {
         .collect();
     let board = Board {
         participants,
+        tasks: vec![Task {
+            id: uuid::Uuid::new_v4(),
+            from: names[0].clone(),
+            to: names.last().unwrap().clone(),
+            goal: "Collect the build output".into(),
+            done_when: "Output is recorded".into(),
+            artifacts: vec![],
+            claimed: false,
+        }],
         ..Default::default()
     };
     w.app.state.set_workspaces(vec![ws]);
@@ -3713,7 +4085,7 @@ fn task_filter_keeps_the_roster_collapsed_and_supports_keyboard_selection() {
         .iter()
         .find(|item| item.action == Some(Action::TaskFilter))
         .unwrap();
-    assert_eq!(filter.label, "Participant filter · All participants");
+    assert_eq!(filter.label, "Standalone tasks for · All participants");
     assert_eq!(filter.rect.height, 34.);
     assert_eq!(filter.rect.width, 316.);
     assert!(
@@ -3735,7 +4107,7 @@ fn task_filter_keeps_the_roster_collapsed_and_supports_keyboard_selection() {
     );
     assert!(tree.nodes.iter().any(|(id, node)| {
         *id == tree.focus
-            && node.label() == Some("Participant filter · All participants")
+            && node.label() == Some("Standalone tasks for · All participants")
             && node.is_expanded() == Some(true)
     }));
     for _ in 0..=names.len() {
@@ -3836,14 +4208,23 @@ fn task_inspector_returns_focus_and_announces_successful_approval() {
             ..Default::default()
         },
     );
-    w.app.activate_agent_board(Action::TaskDetails(proposal.id));
+    let review = layout(&w.app.state, Rect::new(0., 0., 440., 560.), 1.)
+        .list_scroll
+        .unwrap()
+        .actions
+        .into_iter()
+        .find(
+            |action| matches!(action, Action::Attention(target) if target.opens_task(proposal.id)),
+        )
+        .unwrap();
+    w.app.activate_agent_board(review.clone());
     w.app.activate_agent_board(Action::CloseDetails);
-    let focus = Some(Action::TaskDetails(proposal.id));
+    let focus = Some(review.clone());
     assert_eq!(w.app.state.agent_board.focused, focus);
     let compact = layout(&w.app.state, Rect::new(0., 0., 440., 560.), 1.);
     assert!(compact.items.iter().any(|item| item.action == focus));
 
-    w.app.activate_agent_board(Action::TaskDetails(proposal.id));
+    w.app.activate_agent_board(review);
     w.app.activate_agent_board(Action::Approve(proposal.id));
     let ticket = board_request(&w, id, Request::Approve { task: proposal.id });
     proposals.pop();
@@ -3858,7 +4239,10 @@ fn task_inspector_returns_focus_and_announces_successful_approval() {
         }),
     );
     assert!(w.app.state.agent_board.details.is_none());
-    assert_eq!(w.app.state.agent_board.focused, focus);
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        w.app.state.agent_board.first_task_approval()
+    );
     let layout = w.app.layout_for(ViewportMetrics {
         size: winit::dpi::PhysicalSize::new(440, 560),
         scale_factor: 1.,
@@ -3880,11 +4264,11 @@ fn task_inspector_returns_focus_and_announces_successful_approval() {
                 && node.live() == Some(Live::Polite)
                 && node.label() == Some("Task approved."))
     );
-    assert!(
-        tree.nodes
-            .iter()
-            .any(|(id, node)| { *id == tree.focus && node.label() == Some("Review readiness") })
-    );
+    assert!(tree.nodes.iter().any(|(id, node)| {
+        *id == tree.focus
+            && node.label() == Some("Review task")
+            && node.description() == Some("Earlier proposal 0. To builder · Awaiting approval")
+    }));
 
     w.app.activate_agent_board(Action::TaskDetails(proposal.id));
     w.app.activate_agent_board(Action::CheckBoard);
@@ -4286,7 +4670,7 @@ fn agent_board_list_scrolls_and_keyboard_focus_reveals_offscreen_tasks() {
         .actions
         .iter()
         .rev()
-        .find(|action| matches!(action, Action::TaskDetails(_)))
+        .find(|action| matches!(action, Action::Attention(_)))
         .unwrap()
         .clone();
     assert!(
@@ -4762,10 +5146,10 @@ fn participant_actions_wrap_without_stretching_or_squeezing_buttons() {
     assert!(tab_rects.iter().all(|rect| rect.y == participants.y));
     assert!(tab_rects.windows(2).all(|pair| pair[0].right() < pair[1].x));
     let actions = [
-        Action::Inbox("builder".into()),
-        Action::ParticipantTasks("builder".into()),
-        Action::Lead("builder".into()),
         Action::Focus(pane),
+        Action::ParticipantTasks("builder".into()),
+        Action::Inbox("builder".into()),
+        Action::Lead("builder".into()),
         Action::Request(Request::Leave {
             name: "builder".into(),
         }),
@@ -4852,8 +5236,10 @@ fn narrow_participant_roster_leaves_room_for_the_name_and_presence() {
     });
     let items = &layout.agent_board.as_ref().unwrap().items;
     let heading = |label: &str| items.iter().find(|item| item.label == label).unwrap();
-    let lead = heading("lead · Online · Orchestrator");
-    let reviewer = heading(&format!("{name} · Offline"));
+    let lead = heading("lead · Orchestrator · Online · No assigned tasks");
+    let reviewer = heading(&format!(
+        "{name} · Participant · Offline · No assigned tasks"
+    ));
     assert!(
         reviewer.rect.height > lead.rect.height,
         "long names need another line"
