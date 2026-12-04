@@ -331,13 +331,9 @@ impl TextRenderer {
             Some(Action::ParticipantTasks(_)) => {
                 self.board_icon_label(spec, Tab::Tasks, theme, false)
             }
-            Some(Action::GoToParticipants) => {
-                self.board_icon_label(spec, Tab::Participants, theme, false)
-            }
+            Some(Action::SetupNext) => self.board_icon_label(spec, Tab::Participants, theme, false),
             Some(Action::Lead(_)) => self.board_editor_label(spec, WorkbenchIcon::Check, true),
-            Some(Action::Plan(PlanAction::Open(PlanView::Overview)))
-                if item.label == "Workspace plans" =>
-            {
+            Some(Action::Plan(PlanAction::Open(PlanView::Overview))) if item.label == "Goals" => {
                 self.board_editor_label(spec, WorkbenchIcon::Board, true);
             }
             Some(Action::Approve(_)) => self.board_editor_label(spec, WorkbenchIcon::Check, false),
@@ -491,7 +487,7 @@ impl TextRenderer {
                                 .as_ref()
                                 .is_some_and(|editor| editor.plan_lead_open),
                         ),
-                        _ => ("Participant filter", state.agent_board.task_filter_open),
+                        _ => ("Standalone tasks for", state.agent_board.task_filter_open),
                     };
                 let trailing =
                     self.board_picker_indicator(rect, padding, expanded, theme.text_muted);
@@ -1480,7 +1476,7 @@ mod tests {
         let button = layout
             .items
             .iter()
-            .find(|item| item.action == Some(Action::GoToParticipants))
+            .find(|item| item.action == Some(Action::SetupNext))
             .unwrap();
         renderer.board_label(button, &state, &theme, 320.);
         assert_eq!(
@@ -1488,7 +1484,7 @@ mod tests {
                 .chrome_items
                 .first()
                 .map(|item| item.buffer.lines[0].text()),
-            Some("Go to Participants")
+            Some("Open an Agent")
         );
         assert_eq!(button.rect.height, crate::layout::BUTTON_HEIGHT);
         assert!(guidance.rect.bottom() <= button.rect.y);

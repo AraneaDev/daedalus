@@ -423,6 +423,9 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
   const artifact = "reports/browser.txt";
   const compose = board.getByRole("region", { name: "Propose task" });
   const details = board.getByRole("region", { name: "Task details" });
+  const taskReview = (goal) => board.getByRole("region", { name: "Needs you", exact: true })
+    .getByRole("article").filter({ has: page.getByRole("heading", { name: goal, exact: true }) })
+    .getByRole("button", { name: "Review task", exact: true });
   for (const goal of ["Check browser parity", "Check terminal output"]) {
     await control("Propose task").click();
     await compose.getByLabel("Recipient").selectOption("browser-worker");
@@ -430,24 +433,22 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
     await compose.getByLabel("Done when").fill(completion);
     await compose.getByLabel(/Artifact references/).fill(artifact);
     await control("Propose task", compose).click();
-    await control(goal).waitFor();
+    await taskReview(goal).waitFor();
   }
   const proposed = await readBoard();
   assert.equal(proposed.mode, "require_approval");
   assert.equal(proposed.proposals.length, 2);
   assert.equal(proposed.tasks.length, 0);
   await control("Participants").click();
-  const participantTasks = control("Tasks · 2 for browser-worker");
+  const participantTasks = control("Tasks · 0 for browser-worker");
   const participantsImage = screenshotPath("browser-agent-board-participants.png");
   if (participantsImage) {
     await participantTasks.waitFor();
     await board.screenshot({ path: participantsImage });
   }
   await participantTasks.click();
-  assert.equal(await board.getByLabel("Participant filter").inputValue(), "browser-worker");
-  const review = board.getByRole("region", { name: "Needs you", exact: true })
-    .getByRole("article").filter({ has: page.getByRole("heading", { name: "Check terminal output", exact: true }) })
-    .getByRole("button", { name: "Review task", exact: true });
+  assert.equal(await board.getByLabel("Standalone tasks for").inputValue(), "browser-worker");
+  const review = taskReview("Check terminal output");
   await review.click();
   await details.getByText("Check terminal output", { exact: true }).waitFor();
   await details.getByText(completion, { exact: true }).waitFor();
@@ -463,7 +464,7 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
 
   await page.setViewportSize({ width: 1440, height: 900 });
   for (const goal of ["Check terminal output", "Check browser parity"]) {
-    await control(goal).click();
+    await taskReview(goal).click();
     await details.getByText(completion, { exact: true }).waitFor();
     await details.getByText(artifact, { exact: true }).waitFor();
     await control("Approve task", details).click();
@@ -626,7 +627,7 @@ async function exerciseGoalPlan(page, browser, launchUrl, workspace, shell, page
     await waitForGoalHandoff(second, nextGoal);
     const interrupted = plan(["status"]).board.active;
     plan(["propose", interrupted.id, "0", "browser-lead"], tasks);
-    await second.getByRole("button", { name: "Review revision 1" }).click();
+    await attention(second).getByRole("button", { name: "Review revision", exact: true }).click();
     await second.getByRole("button", { name: "Approve revision 1" }).click();
     await second.getByText("Revision 1 approved.").waitFor();
     const old = plan(["claim", interrupted.id, "browser-worker"]).claim;

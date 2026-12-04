@@ -215,12 +215,14 @@
                 </section>
                 <section id="board-plan" class="plan-board" aria-label="Goal plan" data-agent-action="agent.plan.get"></section>
               </div>
+              <h3 id="board-standalone-heading" hidden>Standalone tasks</h3>
+              <button id="board-approval-summary" type="button" aria-controls="board-attention" hidden></button>
               <div class="board-task-filter" hidden>
-                <label for="board-task-filter">Participant filter</label>
+                <label for="board-task-filter">Standalone tasks for</label>
                 <select id="board-task-filter"><option value="">All participants</option></select>
               </div>
               <div id="board-claim-controls" class="controls"></div>
-              <div id="board-task-list"></div>
+              <div id="board-task-list" role="region" aria-labelledby="board-standalone-heading"></div>
             </section>
             <section id="board-participants" aria-label="Participants" hidden>
               <div id="board-policy" class="board-policy" role="group" aria-labelledby="board-policy-heading" hidden>

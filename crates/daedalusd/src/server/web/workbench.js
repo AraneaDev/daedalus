@@ -2815,6 +2815,11 @@ on("add-terminal", "click", () => openPaneForm());
 for (const id of ["terminal-add-agent", "board-start-agent"]) {
   on(id, "click", (event) => openPaneForm(false, null, null, { agentOnly: true, opener: event.currentTarget }));
 }
+document.addEventListener("workbench:board-open-agent", ({ detail: opener }) => {
+  if (opener instanceof HTMLButtonElement && opener.closest("#agent-board") && opener.getClientRects().length) {
+    openPaneForm(false, null, null, { agentOnly: true, opener });
+  }
+});
 on("replace-agent", "click", () => openPaneForm(true, terminalMenuIsCurrent() ? menuPane : null));
 on("pane-preset", "change", updatePaneForm);
 function launchCommand(preset, reviewed) {

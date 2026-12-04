@@ -102,6 +102,8 @@ function showAgentBoard(focus = true) {
   byId("board-lead").textContent = "";
   byId("board-approval").textContent = "";
   byId("board-guidance").hidden = true;
+  byId("board-standalone-heading").hidden = true;
+  byId("board-approval-summary").hidden = true;
   renderDispatchEntry(view);
   for (const id of ["send-agent-message", "refresh-inbox"]) byId(id).disabled = true;
   byId("send-agent-message").hidden = true;
@@ -195,10 +197,29 @@ on("agent-board", "keydown", (event) => {
   event.preventDefault();
   scrollViewportWithKey(viewport, key);
 });
-on("board-setup", "click", () => {
-  selectBoardSection(boardView, "participants");
-  boardDestination(boardView).focus();
+on("board-setup", "click", (event) => {
+  const view = boardView;
+  if (!view?.state || orchestrator(view)?.online) return;
+  openBoardSetup(view, event.currentTarget);
 });
+
+function openBoardSetup(view, opener, goal = false) {
+  if (!isCurrentBoard(view)) return;
+  const step = boardSetupStep(view, goal);
+  if (step.kind === "open") {
+    document.dispatchEvent(new CustomEvent("workbench:board-open-agent", { detail: opener }));
+    return;
+  }
+  selectBoardSection(view, "participants");
+  if (step.kind === "register") {
+    openRegistration(view, step.pane);
+  } else {
+    const target = byId("board-agent-list").querySelector(step.kind === "choose"
+      ? 'button[data-agent-action="agent.select_orchestrator"]'
+      : 'button[data-agent-action="agent.join"]');
+    (target ?? boardDestination(view)).focus();
+  }
+}
 
 function readBoard(view) {
   if (view.read) return view.read;
@@ -452,6 +473,22 @@ function managedClaimBlocker(view, name) {
   return view.state.managed_busy?.includes(name) ? name + " has a managed task to finish or recover." : "";
 }
 
+function boardSetupStep(view, goal = false) {
+  if (!goal && onlineMembers(view).length) return {
+    kind: "choose", label: "Choose an orchestrator", detail: "Select an online orchestrator in Participants.",
+  };
+  const pane = availableAgentPanes(view)[0];
+  if (pane) return {
+    kind: "register", pane: pane.id, label: "Register a terminal", detail: "Register an open Agent terminal in Participants.",
+  };
+  if (view.state?.participants.length) return {
+    kind: "reconnect", label: "Reconnect a participant", detail: "Reconnect a participant or open an Agent terminal.",
+  };
+  return {
+    kind: "open", label: "Open an Agent", detail: "Open an Agent terminal, then register it in Participants.",
+  };
+}
+
 function renderBoardSetup(view) {
   const guidance = byId("board-guidance");
   const hadFocus = guidance.contains(document.activeElement);
@@ -460,11 +497,9 @@ function renderBoardSetup(view) {
     if (hadFocus) boardDestination(view).focus({ preventScroll: true });
     return;
   }
-  byId("board-guidance-text").textContent = onlineMembers(view).length
-    ? "Select an online orchestrator in Participants."
-    : availableAgentPanes(view).length ? "Register an open Agent terminal in Participants."
-    : view.state.participants.length ? "Reconnect a participant or open an Agent terminal."
-    : "Open an Agent terminal, then register it in Participants.";
+  const step = boardSetupStep(view);
+  byId("board-guidance-text").textContent = step.detail;
+  byId("board-setup").textContent = step.label;
 }
 
 function renderDispatchEntry(view) {
@@ -472,6 +507,7 @@ function renderDispatchEntry(view) {
   const hadFocus = document.activeElement === entry;
   const drafting = view.operation?.action === "agent.dispatch";
   entry.textContent = dispatchLabel(view.state?.mode);
+  entry.title = "Send a standalone task to one participant.";
   entry.hidden = drafting || !orchestrator(view)?.online;
   entry.disabled = entry.hidden;
   if (hadFocus && entry.hidden && !drafting) boardDestination(view)?.focus({ preventScroll: true });
@@ -488,11 +524,8 @@ function renderBoard(view) {
   renderBoardSetup(view);
 
   const filter = byId("board-task-filter");
-  const hadFilterFocus = document.activeElement === filter;
-  filter.parentElement.hidden = state.participants.length === 0;
   fillSelect(filter, [["", "All participants"], ...participantOptions(state.participants)], view.filter);
   view.filter = filter.value;
-  if (hadFilterFocus && filter.parentElement.hidden) boardDestination(view).focus({ preventScroll: true });
   renderAttention(view);
   renderTasks(view);
   renderMembers(view);
@@ -583,9 +616,10 @@ function renderAttention(view) {
   const origin = list.contains(active) ? attentionOrigin(list, active) : null;
   const items = attentionItems(view);
   byId("board-attention").hidden = !items.length;
-  stableList(list, JSON.stringify(items), () => items.map((item, index) => {
+  stableList(list, JSON.stringify([items, view.details]), () => items.map((item, index) => {
     const row = element("article");
     row.dataset.focusGroup = item.key;
+    row.dataset.attentionKind = item.kind;
     const title = element("h3", item.label);
     title.id = "board-attention-label-" + index;
     const reason = element("p", item.reason);
@@ -595,6 +629,7 @@ function renderAttention(view) {
     action.dataset.focusKey = "attention";
     if (item.kind === "reconnect") action.setAttribute("aria-label", item.action + " · " + item.participant);
     action.setAttribute("aria-describedby", title.id + " " + reason.id);
+    if (item.kind === "task" && view.details === item.taskId) action.setAttribute("aria-current", "true");
     action.disabled = Boolean(item.disabled);
     row.append(title, reason, action);
     return row;
@@ -627,45 +662,60 @@ function openAttention(view, key, origin) {
 function renderTasks(view) {
   const { proposals, tasks } = view.state;
   const assigned = ({ to }) => !view.filter || to === view.filter;
+  const heading = byId("board-standalone-heading");
+  heading.hidden = !view.filter && !tasks.length && !proposals.length && !orchestrator(view)?.online;
+  const filter = byId("board-task-filter");
+  const hadFilterFocus = document.activeElement === filter;
+  filter.parentElement.hidden = heading.hidden || !view.state.participants.length;
+  if (hadFilterFocus && filter.parentElement.hidden) boardDestination(view).focus({ preventScroll: true });
+  const approvals = byId("board-approval-summary");
+  if (!proposals.length && document.activeElement === approvals) boardDestination(view).focus({ preventScroll: true });
+  approvals.hidden = !proposals.length;
+  approvals.textContent = "Needs approval · " + proposals.length;
   const groups = [
-    ["Needs approval", "No tasks awaiting approval", proposals.filter(assigned)],
     ["Queued", "No queued tasks", tasks.filter((task) => !task.claimed && assigned(task))],
     ["In progress", "No tasks in progress", tasks.filter((task) => task.claimed && assigned(task))],
   ];
-  stableList(byId("board-task-list"), JSON.stringify([groups, view.details]), () => groups.map(([label, empty, items]) => {
-    const group = element("section");
-    group.className = "board-task-group";
-    group.setAttribute("aria-label", label);
-    const heading = element("h3", label);
-    const count = element("span", " · " + items.length);
-    count.className = "board-count";
-    heading.append(count);
-    group.append(heading);
-    if (!items.length) {
-      const notice = element("p", empty);
-      notice.className = "board-task-empty";
-      group.append(notice);
+  stableList(byId("board-task-list"), JSON.stringify([groups, view.details, heading.hidden]), () => {
+    if (heading.hidden) return [];
+    if (groups.every(([, , items]) => !items.length)) {
+      return [element("p", view.filter ? "No standalone tasks for " + view.filter + "." : "No standalone tasks yet.")];
     }
-    for (const task of items) {
-      const card = element("article");
-      card.className = "board-task-card";
-      card.dataset.focusGroup = task.id;
-      const inspect = button(task.goal, () => showTaskDetails(view, task.id));
-      inspect.setAttribute("aria-label", task.goal);
-      inspect.setAttribute("aria-controls", "board-detail");
-      if (view.details === task.id) inspect.setAttribute("aria-current", "true");
-      const goal = element("span", task.goal);
-      goal.className = "board-task-goal";
-      const participant = element("span", "To " + task.to);
-      participant.id = "task-recipient-" + task.id;
-      participant.className = "board-task-recipient";
-      inspect.setAttribute("aria-describedby", participant.id);
-      inspect.replaceChildren(goal, participant);
-      card.append(inspect);
-      group.append(card);
-    }
-    return group;
-  }), "button", view.state.participants.length ? byId("board-task-filter") : boardDestination(view));
+    return groups.map(([label, empty, items]) => {
+      const group = element("section");
+      group.className = "board-task-group";
+      group.setAttribute("aria-label", label);
+      const heading = element("h3", label);
+      const count = element("span", " · " + items.length);
+      count.className = "board-count";
+      heading.append(count);
+      group.append(heading);
+      if (!items.length) {
+        const notice = element("p", empty);
+        notice.className = "board-task-empty";
+        group.append(notice);
+      }
+      for (const task of items) {
+        const card = element("article");
+        card.className = "board-task-card";
+        card.dataset.focusGroup = task.id;
+        const inspect = button(task.goal, () => showTaskDetails(view, task.id));
+        inspect.setAttribute("aria-label", task.goal);
+        inspect.setAttribute("aria-controls", "board-detail");
+        if (view.details === task.id) inspect.setAttribute("aria-current", "true");
+        const goal = element("span", task.goal);
+        goal.className = "board-task-goal";
+        const participant = element("span", "To " + task.to);
+        participant.id = "task-recipient-" + task.id;
+        participant.className = "board-task-recipient";
+        inspect.setAttribute("aria-describedby", participant.id);
+        inspect.replaceChildren(goal, participant);
+        card.append(inspect);
+        group.append(card);
+      }
+      return group;
+    });
+  }, "button", filter.parentElement.hidden ? boardDestination(view) : filter);
   const claims = onlineMembers(view).map(({ name }) => name).filter((name) =>
     (!view.filter || view.filter === name) && hasStandaloneWorkToClaim(view, name))
     .map((name) => [name, managedClaimBlocker(view, name)]);
@@ -683,6 +733,11 @@ function renderTasks(view) {
     }, ({ task }) => task ? "Claimed " + task.goal + "." : "No standalone task is ready to claim for " + name + "."), "agent.claim");
   }));
 }
+on("board-approval-summary", "click", () => {
+  const list = byId("board-attention-list");
+  const first = list.querySelector('[data-attention-kind="task"] button');
+  if (first) first.focus();
+});
 
 function boardBrief(task, includeGoal = false, inspector = false) {
   const brief = element("dl");
@@ -763,6 +818,7 @@ function showTaskDetails(view, id, attentionOrigin = null) {
   closeBoardOperation(view, false);
   view.details = id;
   view.detailsAttentionOrigin = attentionOrigin;
+  renderAttention(view);
   renderTasks(view);
   renderTaskDetails(view);
   byId("board-detail").scrollTop = 0;
@@ -776,7 +832,10 @@ function closeTaskDetails(view, focus = true) {
   view.detailsAttentionOrigin = null;
   byId("board-detail").hidden = true;
   updateBoardPanel();
-  if (view.state) renderTasks(view);
+  if (view.state) {
+    renderAttention(view);
+    renderTasks(view);
+  }
   if (focus && origin) focusAttention(view, origin);
   else if (focus) {
     const card = [...byId("board-task-list").querySelectorAll("[data-focus-group]")].find((item) => item.dataset.focusGroup === id);
@@ -836,7 +895,7 @@ function renderTaskDetails(view) {
 }
 
 function availableAgentPanes(view, workspace = activeWorkspace) {
-  const bound = new Set(boardParticipants(view).map(({ pane }) => pane));
+  const bound = new Set((view.state?.participants ?? view.plans?.participants ?? []).map(({ pane }) => pane));
   return eligibleAgentPanes(workspace).filter(({ id }) => !bound.has(id));
 }
 function registrationOptions(view, workspace = activeWorkspace) {
@@ -879,7 +938,7 @@ function renderParticipantCards(view, { participants, orchestrator }) {
       if (!view.state) return card;
       const controls = element("div");
       controls.className = "controls";
-      const assignments = [...view.state.proposals, ...view.state.tasks].filter(({ to }) => to === name).length;
+      const assignments = view.state.tasks.filter(({ to }) => to === name).length;
       const tasks = button("Tasks · " + assignments, () => {
         if (!isCurrentBoard(view) || view.section !== "participants" || !member(view, name)) return;
         selectBoardSection(view, "tasks");
@@ -1681,9 +1740,9 @@ document.addEventListener("workbench:workspace", () => {
 });
 
 export {
-  availableAgentPanes, boardDestination, boardStatus, captureBoardVisit, clearBoardStatus, currentBoardView, closeBoardOperation,
+  availableAgentPanes, boardDestination, boardSetupStep, boardStatus, captureBoardVisit, clearBoardStatus, currentBoardView, closeBoardOperation,
   closeResultDetails, closeTaskDetails, focusAttention, isCurrentBoard, leaveAgentBoard,
-  openBoardOperation, readNonEmpty, registrationFields, renderAttention, renderMembers, requireBoard,
+  openBoardOperation, openBoardSetup, readNonEmpty, registrationFields, renderAttention, renderMembers, requireBoard,
   requiredSelect, requiredText, showAgentBoard, startAgentBoard, updateBoardOperationOptions, updateBoardPanel,
   updateRequiredOptions, writeBoard,
 };

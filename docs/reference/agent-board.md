@@ -8,23 +8,24 @@ snapshots change.
 
 ## Views and actions
 
-- The header shows the named orchestrator, their online status, and the current approval policy. The
-  primary action says **Propose task** for `require_approval` and **Dispatch task** for
-  `auto_start`. Direct dispatch queues work for the recipient to claim. Prompt the operator to
-  register an eligible, open, unbound Agent terminal and select an online orchestrator when setup is
-  incomplete.
-- Tasks uses `agent.board` proposals for Needs approval, unclaimed tasks for Queued, and claimed
-  tasks for In progress. A participant filter uses the recipient name. Details show goal, completion
-  condition, artifacts, sender and recipient before presenting approve, reject, cancel, or report
-  actions. Wide views display details alongside tasks. Narrow views provide an in-board Back
-  control. In Participants, **Tasks** shows each participant’s standalone assignment count.
-  Open it to apply their filter and focus the participant filter control in Tasks.
-- **Needs you** appears at the top of Tasks when there is an outstanding decision or recovery.
-  It links to standalone proposals, the exact managed revision awaiting approval, blocked or
-  interrupted managed attempts, offline participants with pending or claimed standalone work, and
-  retained write holds. Group standalone work by offline participant and show one recovery entry
-  when a managed write attempt already accounts for a hold. Back restores focus to the originating
-  control if it remains available, or to another available Tasks control if it has disappeared.
+- The header shows the orchestrator and approval policy. **Propose task** under required approval
+  and **Dispatch task** under direct dispatch each send standalone work to one participant.
+  When the workspace lacks an online orchestrator, the Board shows the next setup action.
+  **Open an Agent** opens the agent picker, **Register a terminal** opens registration with an
+  eligible terminal selected, **Choose an orchestrator** leads to the online roster, and
+  **Reconnect a participant** focuses the offline participant’s reconnect action.
+- **Needs you** shows one review action for each workspace decision. It includes standalone
+  proposals, the exact managed revision awaiting approval, blocked or interrupted managed attempts,
+  offline participants with queued or active standalone assignments, and retained write holds.
+  Group standalone assignments by offline participant and use a single recovery entry for a
+  managed attempt and its associated write hold. The approval count links to the first proposal.
+  Back returns focus to the originating review or the next available decision.
+- **Standalone tasks** groups unclaimed tasks under **Queued** and claimed tasks under
+  **In progress**. **Standalone tasks for** filters those lists by recipient and leaves
+  **Needs you** workspace-wide. Participants’ **Tasks** counts show queued and active assignments.
+  Opening a count applies the recipient filter and focuses it. Task details show the goal,
+  completion condition, artifacts, and participants before presenting actions. The details
+  open beside the task list at wide widths and provide an in-board Back control at narrow widths.
 - Offer one **Claim next** per online recipient who has queued work and no active claim. A managed
   attempt can also hold the recipient. Use the daemon's board snapshot to explain that they must
   finish or recover the managed task before claiming standalone work. Call `agent.claim` with the
@@ -49,13 +50,14 @@ snapshots change.
   participant. Ignore late replies from an older selection or workspace. Switching back should
   preserve the current selection and recover current messages without leaking another participant's
   inbox.
-- Managed goals use `agent.plan.get` and `agent.plan.apply`. The Tasks destination keeps plan
-  review, history, and task recovery accessible alongside standalone work. Plans require approval
-  of the reviewed revision under either standalone dispatch policy. If a plan refresh fails,
+- Managed goals use `agent.plan.get` and `agent.plan.apply`. Tasks shows the active goal state,
+  completion count, and next actor. **Goals** opens the active goal and history. Plans require
+  approval of the reviewed revision under either standalone dispatch policy. If a plan refresh fails,
   both clients show a warning and keep the last successful plan snapshot, including its
   **Needs you** entries and current review. A successful refresh updates those entries.
-- **New goal** sits beside the standalone action in Tasks. **Add existing terminal** registers an
-  open, unbound Agent terminal with `agent.join`. Confirmed registration persists independently of
+- **New goal** is available in Tasks and Goals whenever there is no active goal and an online
+  participant or eligible Agent terminal is available. The managed lead is selected in the draft.
+  **Add existing terminal** registers an open, unbound Agent terminal with `agent.join`. Confirmed registration persists independently of
   the goal. Restore the same draft and let the operator select the new participant's role. Keep
   the draft through roster changes, competing goals, and recoverable submission errors. A
   confirmed goal offers **Open lead terminal** and **Copy lead brief** with its workspace ID,

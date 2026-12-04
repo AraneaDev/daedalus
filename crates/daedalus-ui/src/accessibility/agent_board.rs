@@ -319,6 +319,9 @@ pub(super) fn append(
                     {
                         child.set_label("Back to Activity");
                     }
+                    Action::Edit(EditorKind::Dispatch) => {
+                        child.set_description("Send a standalone task to one participant.");
+                    }
                     Action::ActivityParticipantPicker => {
                         child.set_label("Activity participant");
                         child.set_value(

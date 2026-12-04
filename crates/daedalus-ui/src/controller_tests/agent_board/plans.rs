@@ -273,7 +273,7 @@ fn cancellation_preserves_history_and_stopped_writer_requires_explicit_confirmat
     snapshot(&mut w, id, write, board);
     assert!(w.app.state.agent_board.editor.is_none());
     assert!(!shown(&w, "Write task recovery"));
-    assert!(shown(&w, "Register an open Agent terminal"));
+    assert!(shown(&w, "Open an Agent"));
 }
 
 #[test]
@@ -440,7 +440,7 @@ fn reconnect_discards_retired_reads_and_preserves_new_goal_choices() {
             ..Board::default()
         }),
     );
-    assert!(shown(&w, "Workspace plans"));
+    assert!(shown(&w, "Goals"));
     open(&mut w, PlanView::Overview);
     assert!(shown(&w, "No goals yet."));
     assert!(rendered_board(&w).items.iter().any(|item| {
@@ -679,6 +679,106 @@ fn attention_action(w: &Workbench, label: &str) -> Action {
         "expected one attention control for {label}"
     );
     actions.into_iter().next().unwrap()
+}
+
+#[test]
+fn board_decision_queue_keeps_approvals_above_the_standalone_recipient_filter() {
+    let scenarios: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../scripts/tests/fixtures/workbench-ux-scenarios.json"
+    ))
+    .unwrap();
+    let scenario = &scenarios["board_decision_queue"];
+    let seed = &scenario["seed"];
+    let expected = &scenario["expected"];
+    let mut w = Workbench::new();
+    let ws = workspace("Decision queue");
+    let lead = participant(
+        seed["participants"][0].as_str().unwrap(),
+        ws.panes[0].id,
+        true,
+    );
+    let worker = participant(
+        seed["participants"][1].as_str().unwrap(),
+        ws.panes[1].id,
+        true,
+    );
+    let reviewer = participant(
+        seed["participants"][2].as_str().unwrap(),
+        PaneId::new(),
+        true,
+    );
+    let mut plan = managed_plan(
+        PlanStatus::AwaitingApproval,
+        TaskStatus::WaitingOnPrerequisites,
+    );
+    plan.goal = seed["goal"].as_str().unwrap().into();
+    let next = format!("Next · Operator reviews revision {}", plan.revision);
+    start_managed_board(
+        &mut w,
+        ws,
+        agent_plan::Board {
+            active: Some(plan),
+            participants: vec![lead.clone(), worker.clone(), reviewer.clone()],
+            ..Default::default()
+        },
+    );
+    let proposal = Task {
+        id: uuid::Uuid::new_v4(),
+        from: lead.name.clone(),
+        to: worker.name.clone(),
+        goal: seed["proposal"].as_str().unwrap().into(),
+        done_when: "Check for missing steps".into(),
+        artifacts: vec![],
+        claimed: false,
+    };
+    let queued = Task {
+        id: uuid::Uuid::new_v4(),
+        to: reviewer.name.clone(),
+        goal: seed["queued"].as_str().unwrap().into(),
+        ..proposal.clone()
+    };
+    let panel = &mut w.app.state.agent_board;
+    panel.supported = true;
+    panel.snapshot = Some(Board {
+        orchestrator: Some(lead.name.clone()),
+        participants: vec![lead, worker, reviewer],
+        proposals: vec![proposal.clone()],
+        tasks: vec![queued.clone()],
+        ..Default::default()
+    });
+
+    assert_eq!(
+        rendered_board(&w)
+            .items
+            .iter()
+            .filter(|item| item.label == proposal.goal)
+            .count(),
+        1,
+        "each proposal should appear only in the workspace decision queue"
+    );
+    let filter = seed["recipientFilter"].as_str().unwrap();
+    w.app
+        .activate_agent_board(Action::Filter(Some(filter.into())));
+    assert!(shown(
+        &w,
+        &format!(
+            "{} · {filter}",
+            expected["recipientLabel"].as_str().unwrap()
+        )
+    ));
+    for section in ["decisionSection", "standaloneSection", "goalsEntry"] {
+        assert!(shown(&w, expected[section].as_str().unwrap()), "{section}");
+    }
+    assert!(shown(&w, &next));
+    assert!(shown(&w, &queued.goal));
+    attention_action(&w, "Review revision");
+    let review = attention_action(&w, "Review task");
+    click(&mut w, Action::FocusApprovals);
+    assert_eq!(w.app.state.agent_board.focused, Some(review.clone()));
+    click(&mut w, review.clone());
+    assert!(shown(&w, &proposal.done_when));
+    click(&mut w, Action::CloseDetails);
+    assert_eq!(w.app.state.agent_board.focused, Some(review));
 }
 
 #[test]
