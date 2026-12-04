@@ -29,8 +29,9 @@ Open **Import / export** under **Custom widgets** to preview a local file or the
 repository configuration before applying it. The workspace rail's **Sharing** button opens
 the same view.
 When a preview reports conflicts, choose which values to keep and review the result before saving.
-Open **Agent Board** from the toolbar or **Workspace settings** to manage participants,
-approvals, inboxes, and task results. Dispatch requires approval by default.
+Switch between **Terminals** and **Agent Board** in the Workbench header. The workspace
+rail stays available in both views. The Board manages participants, approvals, inboxes,
+and task results. Dispatch requires approval by default.
 On a phone, pinned widgets share one row. Open **More widgets** for the full readings and actions
 in [Custom widgets](widgets.md#create-custom-widgets).
 Expand **Workspace details** or **Recent actions** in the rail for the active workspace.

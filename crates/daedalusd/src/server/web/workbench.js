@@ -211,12 +211,17 @@ function paneSummary(id = paneId) {
   return activeWorkspace?.panes.find((pane) => pane.id === id);
 }
 
+function showTerminalSurface() {
+  features.board.leaveAgentBoard(null, false);
+}
+
 function chooseWorkspace(id) {
   if (workspaceId !== id) {
     workspaceGeneration++;
     workspaceId = id;
     activeWorkspace = null;
     activeWorkspaceEpoch = null;
+    document.dispatchEvent(new Event("workbench:workspace-pending"));
     setPane(null);
     updateUrl();
     byId("activity").hidden = true;
@@ -775,6 +780,8 @@ on("terminals", "keydown", (event) => cycleNavigation(event, "terminals", curren
 const railToggle = byId("toggle-workspaces");
 const workspaceRail = byId("workspace-rail");
 const workspaceLayout = workspaceRail.closest(".layout");
+const compactWorkspace = matchMedia("(max-width: 780px)");
+let railBeforeCompactBoard;
 function setWorkspaceRail(visible) {
   const returnFocus = !visible && (workspaceRail.contains(document.activeElement) ||
     document.activeElement === byId("workspace-actions"));
@@ -784,10 +791,23 @@ function setWorkspaceRail(visible) {
   if (returnFocus) railToggle.focus();
 }
 setWorkspaceRail(storageGet(localStorage, "daedalus.browser.show-workspaces") !== "false");
+function updateRailForBoard() {
+  if (compactWorkspace.matches && !byId("agent-board").hidden) {
+    if (railBeforeCompactBoard === undefined) {
+      railBeforeCompactBoard = !workspaceRail.hidden;
+      setWorkspaceRail(false);
+    }
+  } else if (railBeforeCompactBoard !== undefined) {
+    setWorkspaceRail(railBeforeCompactBoard);
+    railBeforeCompactBoard = undefined;
+  }
+}
+compactWorkspace.addEventListener("change", updateRailForBoard);
+document.addEventListener("workbench:view", updateRailForBoard);
 on("toggle-workspaces", "click", () => {
   const visible = workspaceRail.hidden;
   setWorkspaceRail(visible);
-  storageSet(localStorage, "daedalus.browser.show-workspaces", String(visible));
+  if (railBeforeCompactBoard === undefined) storageSet(localStorage, "daedalus.browser.show-workspaces", String(visible));
 });
 
 function paneSessionName(pane) {
@@ -888,7 +908,7 @@ function renderWorkspace(workspace) {
   branch.textContent = workspace?.git_branch ?? "";
   branch.title = branch.textContent;
   branch.hidden = !workspace?.git_branch;
-  for (const id of ["workspace-actions", "add-terminal", "workspace-details", "open-board", "open-activity"]) byId(id).hidden = !workspace;
+  for (const id of ["workspace-actions", "add-terminal", "workspace-details", "workspace-views", "open-activity"]) byId(id).hidden = !workspace;
   const hasRepo = Boolean(workspace?.project?.repository);
   byId("open-worktrees").disabled = !hasRepo;
   byId("quick-worktrees").hidden = !hasRepo;
@@ -984,7 +1004,10 @@ function refreshWorkspace(force = false, { background = false } = {}) {
   const promise = loadWorkspace(read, { background }).catch((error) => {
     if (workspaceReadIsCurrent(read) && error.code !== "workspace_not_found") {
       updateConnectionNotice("workspace-connection-status", error.message);
-      if (!activeWorkspace) renderWorkspaceEmptyState("unavailable");
+      if (!activeWorkspace) {
+        renderWorkspaceEmptyState("unavailable");
+        document.dispatchEvent(new Event("workbench:workspace-unavailable"));
+      }
     }
   }).finally(() => {
     if (stateFlight?.promise !== promise) return;
@@ -2731,9 +2754,9 @@ function updatePaneForm() {
   byId("pane-role").disabled = paneRequest?.replace || paneRequest?.agentOnly || Boolean(saved);
 }
 on("add-terminal", "click", () => openPaneForm());
-on("terminal-add-agent", "click", (event) => {
-  openPaneForm(false, null, null, { agentOnly: true, opener: event.currentTarget });
-});
+for (const id of ["terminal-add-agent", "board-start-agent"]) {
+  on(id, "click", (event) => openPaneForm(false, null, null, { agentOnly: true, opener: event.currentTarget }));
+}
 on("replace-agent", "click", () => openPaneForm(true, terminalMenuIsCurrent() ? menuPane : null));
 on("pane-preset", "change", updatePaneForm);
 function launchCommand(preset, reviewed) {
@@ -3003,10 +3026,12 @@ async function inspectWorkspaceFailure(workspace, runner, from) {
       announce("This Runner failure is no longer available.", true);
       return;
     }
+    showTerminalSurface();
     setPane(runner);
     await showFailure(from);
     return;
   }
+  showTerminalSurface();
   const refresh = chooseWorkspace(workspace);
   const generation = workspaceGeneration;
   const { paneSelection } = terminal;
@@ -3306,6 +3331,7 @@ const commandIcons = {
 };
 function renderCommands() {
   const query = commandQuery.value.trim().toLowerCase();
+  const terminalView = !byId("terminals-view").hidden;
   const entries = [
     ["New workspace", features.setup.askWorkspace, true, "workspace.create_manual"],
     ["Refresh workspace", refreshAll, true, "workspace.state"],
@@ -3314,22 +3340,23 @@ function renderCommands() {
     ["Workspace settings", () => byId("open-settings").click(), true, "settings.get"],
     ["Sharing", () => byId("open-sharing").click(), true, "sharing.repo_status"],
     ["Agent Board", () => byId("open-board").click(), Boolean(activeWorkspace), "agent.board"],
+    ["Terminals", () => byId("back-to-terminals").click(), !terminalView, null],
     ["Activity", () => byId("open-activity").click(), Boolean(activeWorkspace), "workspace.activity"],
     ["Workspace actions", () => byId("workspace-actions").click(), Boolean(activeWorkspace), null, "", "launch"],
     ["Launch or stop sessions", () => openWorkspaceSessions(workspaceMenuScope()), Boolean(activeWorkspace), null, "", "split"],
     ["Run saved tests", runSavedTests, currentSavedRunners().length > 0, "setup.launch_runner", "run tests saved runners"],
     ["Project actions", () => openProjectActions(workspaceMenuScope()), Boolean(activeWorkspace?.manifest?.actions?.length), null, "", "launch"],
     ["Add terminal", () => openPaneForm(), Boolean(activeWorkspace), "terminal.spawn"],
-    ["Focus terminal", focusTerminalCapture, Boolean(paneId), "terminal.send_bytes"],
-    ["Search terminal", () => toggleSearch(true), Boolean(paneId), "terminal.search", "find terminal text"],
+    ["Focus terminal", focusTerminalCapture, terminalView && Boolean(paneId), "terminal.send_bytes"],
+    ["Search terminal", () => toggleSearch(true), terminalView && Boolean(paneId), "terminal.search", "find terminal text"],
     ["Show image preview", () => {
       selectTerminalTab(imageTabId);
       byId("terminals").querySelector('[aria-current="true"]')?.focus({ preventScroll: true });
-    }, imageTab != null, null, "", "image"],
-    ["Terminal actions", showTerminalMenu, Boolean(paneId), null, "", "terminal-actions"],
-    ["Close terminal", closeSelectedTerminal, Boolean(paneId),
+    }, terminalView && imageTab != null, null, "", "image"],
+    ["Terminal actions", showTerminalMenu, terminalView && Boolean(paneId), null, "", "terminal-actions"],
+    ["Close terminal", closeSelectedTerminal, terminalView && Boolean(paneId),
       imageTabSelected ? null : "terminal.close", "", "close"],
-    ["Inspect runner failure", showFailure, paneSummary()?.role === "runner", "terminal.failure_trace"],
+    ["Inspect runner failure", showFailure, terminalView && paneSummary()?.role === "runner", "terminal.failure_trace"],
   ];
   const matches = entries.filter(([label, , available, , keywords = ""]) =>
     available && `${label} ${keywords}`.toLowerCase().includes(query));
@@ -3413,7 +3440,7 @@ export {
   originLabels, paneId, paneRequest, paneSessionName, paneSummary, parseEnvironment, parseWorkbenchJson,
   reconcileTerminalRows, refreshDiagnostics, refreshWorkspace, request, revealTerminalTab, roleLabels, rpc,
   safeTerminalLink, scheduleResize, screen, sessionId, setPane, setTheme, setUtilityAction, showDialog,
-  showTerminalRow, startWorkbench, stringifyWorkbenchJson, swapDialog, terminalGridSize,
+  showTerminalRow, showTerminalSurface, startWorkbench, stringifyWorkbenchJson, swapDialog, terminalGridSize,
   terminalSize, terminalTabCloseFocus, terminalViewportSize, token, viewport, workspaceGeneration,
   workspaceId,
 };
