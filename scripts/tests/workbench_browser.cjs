@@ -415,7 +415,7 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
     await control("Register participant", registration).click();
     await board.getByRole("heading", { name, exact: true }).waitFor();
   }
-  await control("Make browser-lead orchestrator").click();
+  await control("Set orchestrator · browser-lead").click();
   await board.getByText("Orchestrator selected.").waitFor();
   await control("Tasks").click();
 
@@ -437,7 +437,7 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
   assert.equal(proposed.proposals.length, 2);
   assert.equal(proposed.tasks.length, 0);
   await control("Participants").click();
-  const participantTasks = control("View tasks for browser-worker, 2 assignments");
+  const participantTasks = control("Tasks · 2 for browser-worker");
   const participantsImage = screenshotPath("browser-agent-board-participants.png");
   if (participantsImage) {
     await participantTasks.waitFor();
@@ -576,7 +576,7 @@ async function exerciseGoalPlan(page, browser, launchUrl, workspace, shell, page
   await attention(board).getByRole("button", { name: "Review revision", exact: true }).click();
   const reviewToggle = board.getByRole("button", { name: "Hide plan details", exact: true });
   assert(await reviewToggle.evaluate((button) => button === document.activeElement));
-  await board.getByRole("button", { name: "Task details · Build patch", exact: true }).click();
+  await board.getByRole("button", { name: "Write · browser-worker · Build patch", exact: true }).click();
   await board.getByText("Commit and test summary", { exact: true }).waitFor();
   await board.getByRole("button", { name: "Approve revision 1" }).click();
   await board.getByText("Revision 1 approved.").waitFor();
@@ -607,14 +607,18 @@ async function exerciseGoalPlan(page, browser, launchUrl, workspace, shell, page
     ] };
     plan(["report", pending.id, "build", build.attempt_id, "browser-worker", "completed"], evidence);
     await second.getByRole("button", { name: "Claim next · browser-worker", exact: true }).waitFor();
-    await second.getByRole("button", { name: "Task details · Review patch" }).click();
+    await second.getByRole("button", { name: "Read-only · browser-reviewer · Review patch" }).click();
     await second.getByText(commit, { exact: true }).waitFor();
     const review = plan(["claim", pending.id, "browser-reviewer"]).claim;
     assert.deepEqual(review.prerequisites, [{ task_id: "build", result: evidence }]);
     plan(["report", pending.id, "review", review.attempt_id, "browser-reviewer", "completed"],
       { summary: "Approved the exact commit", artifacts: [] });
     await second.getByRole("button", { name: "Plan history" }).click();
-    await second.getByRole("button", { name: "Plan details · Build and review the workspace patch" }).waitFor();
+    const expandedHistory = second.getByRole("button", {
+      name: "Hide plan details · Build and review the workspace patch", exact: true,
+    });
+    await expandedHistory.waitFor();
+    assert.equal(await expandedHistory.getAttribute("aria-expanded"), "true");
     await second.getByText("Approved the exact commit", { exact: true }).waitFor();
 
     const nextGoal = await fillGoalDraft(second, "Recover an interrupted patch");

@@ -17,7 +17,7 @@ use winit::keyboard::{Key, NamedKey};
 mod plans;
 mod task_details;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum BoardScrollRegion {
     List,
     Inspector,
@@ -1635,6 +1635,32 @@ impl DaedalusApp {
             });
         }
         self.request_redraw();
+    }
+
+    pub(super) fn handle_agent_board_accessibility(
+        &mut self,
+        layout: &daedalus_ui::layout::WorkspaceLayout,
+        request: &accesskit::ActionRequest,
+    ) -> bool {
+        if self.state.active_overlay().is_some() {
+            return false;
+        }
+        if let Some((region, scroll, offset)) =
+            crate::accessibility::agent_board_scroll_request(&self.state, layout, request)
+        {
+            self.scroll_agent_board(region, scroll, offset);
+        } else if let Some(action) =
+            crate::accessibility::agent_board_action(&self.state, layout, request)
+        {
+            if request.action == accesskit::Action::Focus {
+                self.focus_agent_board(action);
+            } else {
+                self.activate_agent_board(action);
+            }
+        } else {
+            return false;
+        }
+        true
     }
 
     pub(super) fn focus_agent_board(&mut self, action: Action) {

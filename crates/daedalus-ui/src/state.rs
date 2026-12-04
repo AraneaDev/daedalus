@@ -24,7 +24,7 @@ pub use dialogs::{
     TerminalMenuAction, WorkspaceLaunchAction, WorktreeControl, WorktreeModalState,
 };
 pub use pane::PaneViewState;
-pub use search::SearchState;
+pub use search::{SearchControl, SearchState};
 pub use widgets::WidgetActionOrigin;
 
 #[derive(Clone, Debug)]

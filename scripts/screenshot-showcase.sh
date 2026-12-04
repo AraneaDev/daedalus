@@ -686,7 +686,7 @@ xdotool key Escape
 sleep .2
 xdotool key ctrl+shift+s
 # Verify each page through its accessible controls before taking the image.
-settings_control "Save and launch selected"
+settings_control "Save & launch"
 capture_settings workspace-settings 840
 settings_control "Close" focus
 capture_settings workspace-settings-close 960 1446
@@ -785,9 +785,9 @@ mkdir -p "$scratch/staging" "$scratch/release"
 release_workspace=$("$bin/daedalus-ctl" workspace create --dir "$scratch/release" "Release workspace")
 xdotool windowsize --sync "$window" 1440 900
 xdotool key ctrl+shift+g
-settings_control "Switch workspace" activate
+settings_control "Orbit · Switch workspace" activate
 settings_control "Release workspace" activate
-settings_control "Switch workspace" focused
+settings_control "Release workspace · Switch workspace" focused
 settings_control "No orchestrator selected"
 settings_control "Go to Participants"
 settings_control "Propose task" hidden

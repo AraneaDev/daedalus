@@ -1245,7 +1245,7 @@ fn search_frame_displays_query_case_and_received_empty_result() {
     search.set_results(32, vec![]);
     frame.state.search = Some(search);
     let labels = frame.labels(1200., 800.);
-    for expected in ["Search: compile|", "No matches", "Match case (F4)"] {
+    for expected in ["Search: compile", "No matches", "Match case (F4)"] {
         assert!(labels.contains(&expected.to_owned()), "{labels:?}");
     }
     assert_eq!(
@@ -1259,8 +1259,128 @@ fn search_frame_displays_query_case_and_received_empty_result() {
             crate::renderer::workbench_icons::WorkbenchIcon::ChevronUp as u16,
             crate::renderer::workbench_icons::WorkbenchIcon::ChevronDown as u16,
             crate::renderer::workbench_icons::WorkbenchIcon::Search as u16,
+            // Find now exposes a permanent pointer dismissal in the bar.
+            crate::renderer::workbench_icons::WorkbenchIcon::Close as u16,
             crate::renderer::workbench_icons::WorkbenchIcon::Check as u16,
         ]
+    );
+}
+
+#[test]
+fn compact_find_reserves_the_query_width_for_typed_text() {
+    for (width, prompt, typed) in [
+        (320., "Find ", "xparitymarker"),
+        (1200., "Search: ", "Search: xparitymarker"),
+    ] {
+        let mut frame = Frame::new();
+        frame.layout = crate::layout::compute_layout(&crate::layout::LayoutInput {
+            window_w: width,
+            window_h: 500.,
+            scale_factor: 1.,
+            cell_w: 8.,
+            cell_h: 19.,
+            sidebar_override: Some(false),
+            has_top_banner: false,
+            zoomed: true,
+            focused_role: frame.state.focused_role,
+            runner_has_failure: false,
+        });
+        frame
+            .state
+            .toggle_search(frame.state.focused_pane_id().unwrap());
+        let empty_labels = frame.labels(width, 500.);
+        assert!(
+            empty_labels.contains(&prompt.to_owned()),
+            "{width}px, expected {prompt:?}, got {empty_labels:?}"
+        );
+        let search = frame.state.search.as_mut().unwrap();
+        search.set_query("xparitymarker".into());
+        search.set_results(0, vec![]);
+        let labels = frame.labels(width, 500.);
+        assert!(labels.contains(&typed.to_owned()), "{labels:?}");
+        let query = frame
+            .renderer
+            .modal_items
+            .iter()
+            .find(|item| item.buffer.lines[0].text() == typed)
+            .unwrap();
+        let visible_width = (query.bounds.right - query.bounds.left) as f32;
+        let text_width = query.buffer.layout_runs().next().unwrap().line_w;
+        assert!(
+            text_width <= visible_width,
+            "{width}px, query needs {text_width}px but has {visible_width}px"
+        );
+    }
+}
+
+#[test]
+fn find_query_keeps_its_text_when_the_user_extends_a_selection() {
+    let mut frame = Frame::new();
+    let mut search = SearchState::new(frame.state.focused_pane_id().unwrap());
+    search.push_text("find界");
+    search.move_cursor(crate::input::SearchMove::Left, true);
+    frame.state.search = Some(search);
+
+    let labels = frame.labels(1200., 800.);
+    assert!(labels.contains(&"Search: find界".to_owned()), "{labels:?}");
+    let theme = Theme::dark();
+    let highlight = |frame: &Frame| {
+        frame.renderer.modal_text_quads.iter().find_map(|quad| {
+            (quad.color == theme.text_muted.with_alpha(0.24).to_array()).then_some(quad.rect)
+        })
+    };
+    let partial = highlight(&frame).expect("Find paints the selected grapheme");
+    frame.state.search.as_mut().unwrap().select_all();
+    frame.labels(1200., 800.);
+    let full = highlight(&frame).expect("Find paints the selected query");
+    assert!(full[0] < partial[0]);
+    assert!((full[0] + full[2] - partial[0] - partial[2]).abs() < 0.1);
+
+    frame.state.search.as_mut().unwrap().place_cursor(0, false);
+    frame.labels(1200., 800.);
+    assert!(highlight(&frame).is_none());
+}
+
+#[test]
+fn find_pointer_maps_the_shaped_text_to_query_offsets() {
+    let mut frame = Frame::new();
+    let mut search = SearchState::new(frame.state.focused_pane_id().unwrap());
+    search.set_query("a界b".into());
+    frame.state.search = Some(search);
+    frame.labels(1200., 800.);
+
+    let bar = frame.layout.terminal_search_bar(&frame.state, 1.).unwrap();
+    let field = crate::layout::overlays::search_query_rect(bar);
+    let item = frame
+        .renderer
+        .modal_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text() == "Search: a界b")
+        .unwrap();
+    let run = item.buffer.layout_runs().next().unwrap();
+    let before_wide = run
+        .cursor_position(&Cursor::new(0, "Search: a".len()))
+        .unwrap();
+    let after_wide = run
+        .cursor_position(&Cursor::new(0, "Search: a界".len()))
+        .unwrap();
+    let search = frame.state.search.as_mut().unwrap();
+    for (x, expected) in [
+        (field.x + 4., 0),
+        (item.left + before_wide, 1),
+        (item.left + after_wide, 4),
+    ] {
+        assert_eq!(
+            frame.renderer.find_query_index_at(field, search, x),
+            Some(expected)
+        );
+    }
+    search.set_query("different".into());
+    assert_eq!(
+        frame
+            .renderer
+            .find_query_index_at(field, search, field.x + 4.),
+        None
     );
 }
 

@@ -1,5 +1,5 @@
 import {
-  availableAgentPanes, boardDestination, boardStatus, closeBoardOperation, closeResultDetails, currentBoardView,
+  availableAgentPanes, boardDestination, boardStatus, clearBoardStatus, closeBoardOperation, closeResultDetails, currentBoardView,
   closeTaskDetails, focusAttention, isCurrentBoard, leaveAgentBoard, openBoardOperation, readNonEmpty,
   registrationFields, renderAttention, renderMembers, requireBoard, requiredSelect, requiredText,
   updateBoardOperationOptions, updateBoardPanel, updateRequiredOptions, writeBoard,
@@ -34,6 +34,7 @@ function readPlanBoard(view) {
       if (!isCurrentBoard(view)) return;
       view.plans = board;
       view.planError = "";
+      clearBoardStatus("plan-read");
       reconcileGoalCreate(view);
       renderPlanBoard(view);
       if (view.state && view.section === "participants") renderMembers(view);
@@ -45,14 +46,6 @@ function readPlanBoard(view) {
       throw error;
     }).finally(() => { view.planRead = null; });
   return view.planRead;
-}
-
-function planTerminalButton(view, agent) {
-  const jump = button("Focus " + agent.name + " terminal", () => {
-    if (isCurrentBoard(view) && paneSummary(agent.pane)) leaveAgentBoard(agent.pane);
-  }, "terminal.snapshot");
-  jump.disabled = !agent.online || !paneSummary(agent.pane);
-  return jump;
 }
 
 function planText(label, value) {
@@ -70,9 +63,10 @@ function planTerminalRows(view, plan) {
     row.dataset.focusGroup = "plan-person-" + name;
     const role = name === plan.lead ? "Lead" : "Teammate";
     if (agent?.online) {
-      const open = planTerminalButton(view, agent);
-      open.setAttribute("aria-label", open.textContent);
-      open.textContent = role + " · " + name + " · Open pane";
+      const open = button(role + " · " + name + " · Open pane", () => {
+        if (isCurrentBoard(view) && paneSummary(agent.pane)) leaveAgentBoard(agent.pane);
+      }, "terminal.snapshot");
+      open.disabled = !paneSummary(agent.pane);
       row.append(open);
     } else row.append(element("span", role + " · " + name + " · Offline"));
     people.append(row);
@@ -246,7 +240,6 @@ function planTaskCard(view, plan, task, active) {
     renderPlanBoard(view);
   });
   toggle.dataset.focusKey = "task-details";
-  toggle.setAttribute("aria-label", "Task details · " + task.spec.goal);
   toggle.setAttribute("aria-expanded", String(open));
   card.append(toggle);
   if (open) {
@@ -323,7 +316,7 @@ function renderPlan(view, plan, active) {
   });
   expand.setAttribute("aria-expanded", String(open));
   expand.dataset.focusKey = "plan-details";
-  if (!active) expand.setAttribute("aria-label", "Plan details · " + plan.goal);
+  if (!active) expand.setAttribute("aria-label", expand.textContent + " · " + plan.goal);
   if (open) {
     const bar = element("header");
     bar.className = "plan-detail-bar";

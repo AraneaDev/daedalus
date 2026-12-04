@@ -2,23 +2,33 @@ use super::TextRenderer;
 use super::{
     AppState, CHROME_FONT_SIZE_LOGICAL, CHROME_LINE_HEIGHT_LOGICAL, CHROME_SUB_FONT_SIZE_LOGICAL,
     CHROME_SUB_LINE_HEIGHT_LOGICAL, ChromeLineSpec, MODAL_TITLE_FONT_SIZE_LOGICAL,
-    MODAL_TITLE_LINE_HEIGHT_LOGICAL, Rect, Theme, WorkspaceLayout, label_with_trailing_detail,
-    truncate_left_with_ellipsis,
+    MODAL_TITLE_LINE_HEIGHT_LOGICAL, Rect, TextLayer, Theme, WorkspaceLayout,
+    label_with_trailing_detail, truncate_left_with_ellipsis,
 };
 use crate::layout::overlays::{
     ChoicePickerLayout, choice_picker_layout, close_modal_cancel_rect, close_modal_compose_rect,
     close_modal_confirm_rect, close_modal_dirty_banner_rect, close_modal_force_rect,
     close_modal_metrics, close_modal_worktree_rect, close_workspace_modal_rect, modal_choice_box,
-    search_case_box, search_controls, search_query_rect, search_submit_rect,
+    search_case_box, search_close_rect, search_controls, search_query_rect, search_submit_rect,
 };
 use crate::layout::{TerminalTool, modal_header_content};
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::state::{
-    FailureRecipients, GlobalCommand, SearchState, SessionAction, TerminalMenuAction,
-    WorkspaceLaunchAction,
+    FailureRecipients, GlobalCommand, SearchControl, SearchState, SessionAction,
+    TerminalMenuAction, WorkspaceLaunchAction,
 };
 use crate::theme;
+use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
+
+pub(super) struct FindQueryHit {
+    item: usize,
+    field: Rect,
+    generation: u64,
+    cursor: usize,
+    prefix_len: usize,
+    source: Range<usize>,
+}
 
 enum PickerKind {
     Preset,
@@ -1010,6 +1020,12 @@ impl TextRenderer {
             14. * s,
             submit_color,
         );
+        self.modal_icon(
+            WorkbenchIcon::Close,
+            search_close_rect(bar),
+            14. * s,
+            theme.text_primary,
+        );
         if search.error.is_some() {
             self.modal_icon_button("Retry", next, WorkbenchIcon::Refresh, s, theme.text_primary);
         }
@@ -1039,29 +1055,66 @@ impl TextRenderer {
         let gap = if counter.is_empty() { 0.0 } else { pad };
         let query_max_w = (content_width - counter_w - gap).max(0.0);
         let approx_char_w = (CHROME_FONT_SIZE_LOGICAL * s * 0.62).max(1.0);
-        let prefix = "Search: ";
-        let max_query_chars = ((query_max_w / approx_char_w).floor() as usize)
-            .saturating_sub(prefix.chars().count() + 1)
-            .max(3);
-        let (before, after) = search.query.split_at(search.cursor());
-        let after_length = after.graphemes(true).count().min(max_query_chars / 2);
-        let before =
-            truncate_left_with_ellipsis(before, max_query_chars.saturating_sub(after_length));
-        let after = after.graphemes(true).take(after_length).collect::<String>();
-        let query_line = format!("{prefix}{before}|{after}");
+        let (prefix, query_color) = if bar.width >= 260. * s {
+            ("Search: ", theme.text_primary)
+        } else if search.query.is_empty() {
+            ("Find ", theme.text_muted)
+        } else {
+            ("", theme.text_primary)
+        };
+        let capacity = ((query_max_w / approx_char_w).ceil() as usize).max(3) * 2;
+        let cursor = search.cursor();
+        // Shape only the text around the caret, with room for proportional glyph widths.
+        let start = search.query[..cursor]
+            .grapheme_indices(true)
+            .rev()
+            .nth(capacity)
+            .map_or(0, |(start, _)| start);
+        let end = search.query[cursor..]
+            .grapheme_indices(true)
+            .nth(capacity)
+            .map_or(search.query.len(), |(end, _)| cursor + end);
+        let query_line = format!("{prefix}{}", &search.query[start..end]);
+        let selection = search.selection();
+        let anchor = if selection.start == cursor {
+            selection.end
+        } else {
+            selection.start
+        };
+        let local = |index: usize| prefix.len() + index.clamp(start, end) - start;
 
         let query_bounds = Rect::new(bar.x + pad, bar.y, query_max_w, bar.height);
-        self.push_modal_line(ChromeLineSpec {
-            text: &query_line,
-            left: bar.x + pad,
-            top: bar.y + (bar.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
-            max_w: query_max_w,
-            bounds: query_bounds,
-            font_size_logical: CHROME_FONT_SIZE_LOGICAL,
-            line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
-            color: theme.text_primary,
-            bold: false,
-        });
+        let item = self.modal_items.len();
+        self.push_editable_line(
+            ChromeLineSpec {
+                text: &query_line,
+                left: bar.x + pad,
+                top: bar.y + (bar.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
+                max_w: query_max_w,
+                bounds: query_bounds,
+                font_size_logical: CHROME_FONT_SIZE_LOGICAL,
+                line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
+                color: query_color,
+                bold: false,
+            },
+            &query_line,
+            local(anchor)..local(cursor),
+            0..query_line.len(),
+            theme,
+            TextLayer::Modal {
+                caret_visible: search.focused_control() == SearchControl::Query,
+            },
+        );
+        if self.modal_items.len() > item {
+            self.find_query_hit = Some(FindQueryHit {
+                item,
+                field: bar,
+                generation: search.generation,
+                cursor,
+                prefix_len: prefix.len(),
+                source: start..end,
+            });
+        }
 
         if counter.is_empty() {
             return;
@@ -1079,6 +1132,31 @@ impl TextRenderer {
             color: theme.text_muted,
             bold: false,
         });
+    }
+
+    pub(in crate::renderer) fn find_query_index_at(
+        &self,
+        field: Rect,
+        search: &SearchState,
+        x: f32,
+    ) -> Option<usize> {
+        let hit = self.find_query_hit.as_ref().filter(|hit| {
+            hit.field == field
+                && hit.generation == search.generation
+                && hit.cursor == search.cursor()
+        })?;
+        let item = &self.modal_items[hit.item];
+        let x = x.clamp(item.bounds.left as f32, item.bounds.right as f32) - item.left;
+        let cursor = item
+            .buffer
+            .hit(x, item.buffer.metrics().line_height * 0.5)?;
+        Some(
+            hit.source.start
+                + cursor
+                    .index
+                    .saturating_sub(hit.prefix_len)
+                    .min(hit.source.len()),
+        )
     }
 }
 

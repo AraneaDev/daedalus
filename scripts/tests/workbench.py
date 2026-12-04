@@ -138,12 +138,19 @@ class Accessibility:
             actions = self.call(node, "org.a11y.atspi.Action.GetActions")
             if 'string "click"' not in actions:
                 return None
+        bounds = self.extents(node)
+        if bounds:
+            x, y, width, height = bounds
+            return x + width // 2, y + height // 2
+        return None
+
+    def extents(self, node):
         reply = self.call(node, "org.a11y.atspi.Component.GetExtents", "uint32:0")
         bounds = [int(value) for value in re.findall(r"int32 (-?\d+)", reply)]
         if len(bounds) == 4:
             x, y, width, height = bounds
             if width > 0 and height > 0:
-                return x + width // 2, y + height // 2
+                return x, y, width, height
         return None
 
 
@@ -743,9 +750,48 @@ def exercise_keyboard(ui):
         return node and ui.a11y.center(node, button=True)
 
     until("an enabled terminal search match", previous_match)
-    ui.key("Escape")
+    query_x, query_y, _, query_height = ui.a11y.extents(query)
+    ui.click(query_x + 4, query_y + query_height // 2)
+    ui.type_text("x")
+    until(
+        "clicking the start of Find moves the insertion point",
+        lambda: (
+            '"xparitymarker"'
+            in ui.a11y.call(query, "org.a11y.atspi.Text.GetText", "int32:0", "int32:-1")
+        ),
+    )
+    original = ui.window.get_geometry()
+    ui.window.configure(x=0, y=0, width=320, height=500)
+    ui.screen.sync()
+    ui.key("Shift_L", "Tab")
+    close_find = ui.wait_focus("Close Find")
+
+    def compact_close_bounds():
+        bounds = ui.a11y.extents(close_find)
+        return bounds if bounds and bounds[0] + bounds[2] <= 320 else None
+
+    close_x, close_y, close_width, close_height = until(
+        "Close Find inside the narrow window", compact_close_bounds
+    )
+    assert close_width >= 24 and close_height >= 24
+    ui.click_control("Search query", button=False)
+    ui.wait_focus("Search query")
+    ui.key("Shift_L", "Tab")
+    ui.wait_focus("Close Find")
+    ui.click(close_x + close_width // 2, close_y + close_height // 2)
     ui.wait_absent("Search pane")
     ui.wait_focus(terminal)
+    ui.shortcut("f")
+    ui.wait_focus("Search query")
+    ui.key("Shift_L", "Tab")
+    ui.wait_focus("Close Find")
+    ui.key("Return")
+    ui.wait_absent("Search pane")
+    ui.wait_focus(terminal)
+    ui.window.configure(
+        x=original.x, y=original.y, width=original.width, height=original.height
+    )
+    ui.screen.sync()
 
     if ui.find("Split terminals"):
         ui.shortcut("z")

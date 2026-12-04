@@ -47,11 +47,10 @@
 #agent-board #board-heading { font-size: 22px; font-weight: 600; }
 #agent-board button, #agent-board select { font-weight: 400; }
 #agent-board select {
-  padding: 3px 28px 3px 8px; border-color: var(--line);
+  padding: 3px 28px 3px 8px;
 }
 #agent-board button {
   --button-fill: var(--header);
-  --button-stroke: var(--line);
 }
 #agent-board button:is(:hover:not(:disabled), .primary, [aria-current="true"]) {
   --button-fill: var(--board-active); color: var(--accent);
@@ -60,6 +59,14 @@
 #agent-board button[data-board-policy][aria-pressed="true"]:not([aria-current]) {
   --button-stroke: var(--secondary);
   color: var(--secondary);
+}
+@media (forced-colors: active) and (not (pointer: coarse)) {
+  #agent-board button:is([aria-current="true"], [aria-pressed="true"], .plan-task-row > [aria-expanded="true"]) {
+    border-inline-start: 3px solid Highlight;
+  }
+  #agent-board button[data-board-policy][aria-pressed="true"]:not([aria-current]) {
+    border-inline-start-style: dashed;
+  }
 }
 @media (pointer: coarse) {
   :is(#agent-board, #settings, #widget-editor, #create-workspace, #setup-review, .dialog-actions) button:where(:not(.board-task-card > button, .approve-action, [data-agent-action="agent.approve"], dialog > header > button, .workspace-composer-field > .file-field)) {
@@ -76,6 +83,13 @@
 }
 @media (pointer: coarse) and (forced-colors: active) {
   :is(#agent-board, #settings, #widget-editor, #create-workspace, #setup-review, .dialog-actions) button:is([aria-current="true"], [aria-pressed="true"])::after { border-inline-start-color: Highlight; }
+  #agent-board .board-task-card > button[aria-current="true"] { border-inline-start: 3px solid Highlight; }
+  #agent-board button:is([aria-current="true"], [aria-pressed="true"], .plan-task-row > [aria-expanded="true"])::after {
+    border-inline-start: 3px solid Highlight;
+  }
+  #agent-board button[data-board-policy][aria-pressed="true"]:not([aria-current])::after {
+    border-inline-start-style: dashed;
+  }
   :is(#agent-board, #settings, #widget-editor, #create-workspace, #setup-review, .dialog-actions) button:focus-visible::after { border-block-end-color: Highlight; }
 }
 .board-header, #board-destinations > section { display: grid; gap: var(--space-2); }
@@ -171,9 +185,16 @@
   padding: var(--space-2) var(--space-3); border-inline-start: 3px solid var(--accent); background: var(--panel);
   margin-block-end: var(--space-3);
 }
-#board-status[data-error]:not(:empty) { color: var(--danger); border-inline-start-color: var(--danger); }
+:is(#board-status, #board-operation-status)[data-error]:not(:empty) {
+  color: var(--danger); border-inline-start-color: var(--danger);
+}
+#board-operation-submit[aria-disabled="true"] { opacity: .7; cursor: default; }
 :is(#inbox-status, #timeline-status, #participants-status)[data-error] { color: var(--danger); }
 #board-content { display: grid; align-items: start; gap: 24px; min-inline-size: 0; }
+#board-content[data-panel="inspector"] {
+  /* Let the workbench scroll when the Board header would otherwise collapse the inspector. */
+  min-block-size: min(8rem, 72dvh);
+}
 #board-destinations { min-width: 0; }
 #board-start-agent { justify-self: start; }
 .board-task-filter { position: relative; width: min(316px, 100%); }
@@ -263,7 +284,7 @@
 #agent-board .board-task-card > button {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; justify-items: start; gap: var(--space-1);
   width: 100%; text-align: start; padding: var(--space-2);
-  background: var(--header); border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--header); border: 1px solid var(--button-stroke); border-radius: var(--radius);
 }
 #agent-board .board-task-card > button::before {
   grid-column: 2; grid-row: 1 / span 2; align-self: center; margin-inline-end: 0;
@@ -355,7 +376,6 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   color: var(--text);
 }
 #board-operation-fields { --checkbox-size: 14px; display: grid; gap: var(--space-2); }
-#agent-board #board-operation-fields > select { border-color: var(--control-line); }
 #board-operation-fields > label { color: var(--muted); }
 #board-operation[data-goal-draft] #board-operation-header {
   display: grid; grid-template-columns: minmax(0, 1fr) min(88px, 50%);
@@ -436,7 +456,7 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   body:has(#agent-board:not([hidden])) { height: 100dvh; overflow: hidden; }
   main:has(#agent-board:not([hidden])) { overflow: auto; }
   #agent-board:has(> #board-content[data-panel="inspector"]) { flex: 1 0 0; min-block-size: min(100%, 16rem); }
-  #board-content[data-panel="inspector"] { flex: 1 1 0; min-block-size: 0; }
+  #board-content[data-panel="inspector"] { flex: 1 1 0; }
   #board-content[data-panel="inspector"] > :is(#board-detail, #board-result-detail) { max-block-size: none; }
 }
 @media (min-width: 781px) {
@@ -516,7 +536,7 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 }
 .board-outcome label > span {
   flex: 1; justify-content: center; min-height: 29px; padding: 3px 8px;
-  border: 1px solid var(--line); border-radius: 4px; background: var(--header);
+  border: 1px solid var(--control-line); border-radius: 4px; background: var(--header);
 }
 .board-outcome input:checked + span { border-color: var(--accent); background: var(--board-active); color: var(--accent); }
 .board-outcome input:focus-visible + span { box-shadow: var(--focus-underline); }

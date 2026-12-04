@@ -33,11 +33,15 @@ const isCurrentBoard = (view) => view === boardView && view.workspace === worksp
   view.generation === workspaceGeneration;
 const agentRead = (view, action, fields = {}) =>
   actionRpc(action, { workspace_id: view.workspace, ...fields }, "AgentBus");
-function boardStatus(message, failed = false) {
+function boardStatus(message, failed = false, source = "") {
   const notice = byId("board-status");
+  notice.dataset.source = source;
   notice.toggleAttribute("data-error", failed);
   notice.setAttribute("aria-live", failed ? "assertive" : "polite");
   if (notice.textContent !== message) notice.textContent = message;
+}
+function clearBoardStatus(source) {
+  if (byId("board-status").dataset.source === source) boardStatus("");
 }
 const boardParticipants = (view) => view.state?.participants ?? [];
 const onlineMembers = (view) => boardParticipants(view).filter(({ online }) => online);
@@ -121,7 +125,7 @@ function showAgentBoard(focus = true) {
   byId("board-result-detail").hidden = true;
   byId("board-operation").hidden = true;
   byId("board-operation-fields").replaceChildren();
-  byId("agent-board").removeAttribute("aria-busy");
+  byId("board-operation-submit").removeAttribute("aria-disabled");
   updateBoardPanel();
   planActions.renderPlanBoard(view);
   boardStatus("Loading Agent Board…");
@@ -210,12 +214,23 @@ function readBoard(view) {
 async function refreshBoard(view, explicit = false, fromButton = false) {
   if (!view || !isCurrentBoard(view) || view.writing) return;
   const checking = view.requireCheck;
+  const refreshingTasks = fromButton && view.section === "tasks";
   const planRefresh = planActions.readPlanBoard(view).then(() => true, () => false);
   try {
     await readBoard(view);
-    if (explicit && (checking === "plan" || (fromButton && view.planOverview)) && !await planRefresh) {
-      if (fromButton && isCurrentBoard(view)) boardStatus("Could not refresh goal plans. Try Refresh board again.", true);
-      return;
+    if (!isCurrentBoard(view) || view.writing) return;
+    clearBoardStatus("board-read");
+    if (explicit && (checking === "plan" || refreshingTasks)) {
+      const plansUpdated = await planRefresh;
+      if (!isCurrentBoard(view) || view.writing) return;
+      if (!plansUpdated && checking === "plan") {
+        if (fromButton) boardStatus("Could not refresh goal plans. Try Refresh board again.", true);
+        return;
+      }
+      if (!plansUpdated && !checking && view.section === "tasks") {
+        boardStatus("Tasks refreshed. Could not refresh goal plans.", true, "plan-read");
+        return;
+      }
     }
     if (!isCurrentBoard(view) || view.writing) return;
     if (view.section === "activity") {
@@ -224,7 +239,7 @@ async function refreshBoard(view, explicit = false, fromButton = false) {
         const updated = await timeline;
         if (!isCurrentBoard(view) || view.writing) return;
         if (!updated && view.section === "activity") {
-          boardStatus("Could not refresh activity.", true);
+          boardStatus("Could not refresh activity.", true, "timeline-read");
           return;
         }
       }
@@ -241,7 +256,7 @@ async function refreshBoard(view, explicit = false, fromButton = false) {
     if (view.section === "inbox") void readInbox(view);
   } catch (error) {
     if (isCurrentBoard(view) && !view.writing && (fromButton || !view.requireCheck)) {
-      boardStatus(fromButton ? "Could not refresh board. " + error.message : error.message, true);
+      boardStatus(fromButton ? "Could not refresh board. " + error.message : error.message, true, "board-read");
     }
   }
 }
@@ -282,11 +297,12 @@ function readAgentList(view, explicit = false) {
     } else {
       renderParticipantCards(view, roster);
     }
+    clearBoardStatus("participants-read");
     return true;
   }).catch((error) => {
     if (current()) {
       if (view.refreshingParticipants) participantsStatus("Could not refresh participants. " + error.message, true);
-      else boardStatus(error.message, true);
+      else boardStatus(error.message, true, "participants-read");
     }
     return false;
   }).finally(() => { view.rosterRead = null; });
@@ -311,10 +327,13 @@ on("refresh-participants", "click", async () => {
 
 async function writeBoard(view, action, fields, success, operation = null) {
   if (!isCurrentBoard(view) || view.writing) return;
+  const operationStatus = byId("board-operation-status");
   const status = (message, failed = false) => {
     if (!isCurrentBoard(view)) return;
-    if (operation && view.operation === operation) byId("board-operation-status").textContent = message;
-    else boardStatus(message, failed);
+    if (operation && view.operation === operation) {
+      operationStatus.toggleAttribute("data-error", failed);
+      operationStatus.textContent = message;
+    } else boardStatus(message, failed);
   };
   if (view.requireCheck) {
     setBoardDraftControls(true);
@@ -326,11 +345,16 @@ async function writeBoard(view, action, fields, success, operation = null) {
   const { section, details, resultDetail, operation: startingOperation } = view;
   const sameSelection = () => view.section === section && view.details === details &&
     view.resultDetail === resultDetail && view.operation === startingOperation;
+  const submit = byId("board-operation-submit");
+  const showBoardProgress = action === "agent.cancel" || !operation;
+  const progress = action === "agent.cancel" ? "Canceling task…" :
+    showBoardProgress ? "Applying change…" : "Submitting…";
   view.writing = true;
-  byId("agent-board").setAttribute("aria-busy", "true");
-  const progress = action === "agent.cancel" ? "Canceling task…" : "";
-  status("");
-  if (progress) boardStatus(progress);
+  submit.setAttribute("aria-disabled", "true");
+  if (showBoardProgress) {
+    if (operation) status("");
+    boardStatus(progress);
+  } else status(progress);
   let dispatched = false;
   let confirmed = false;
   let checkedDispatchRejected = false;
@@ -410,9 +434,10 @@ async function writeBoard(view, action, fields, success, operation = null) {
   } finally {
     view.writing = false;
     if (isCurrentBoard(view)) {
-      if (progress && byId("board-status").textContent === progress) boardStatus("");
+      if (showBoardProgress && byId("board-status").textContent === progress) boardStatus("");
+      if (!showBoardProgress && view.operation === operation && operationStatus.textContent === progress) status("");
       if (view.requireCheck) setBoardDraftControls(true);
-      byId("agent-board").removeAttribute("aria-busy");
+      submit.removeAttribute("aria-disabled");
     }
   }
 }
@@ -518,7 +543,7 @@ function attentionItems(view) {
     const count = assignments.get(name);
     if (!online && count) {
       add("reconnect", [name], name, "Offline · " + count + " active assignment" + (count === 1 ? "" : "s"),
-        "Reconnect participant", { participant: name });
+        "Reconnect", { participant: name });
     }
   }
 
@@ -567,6 +592,7 @@ function renderAttention(view) {
     reason.id = "board-attention-reason-" + index;
     const action = button(item.action, (event) => openAttention(view, item.key, attentionOrigin(list, event.currentTarget)));
     action.dataset.focusKey = "attention";
+    if (item.kind === "reconnect") action.setAttribute("aria-label", item.action + " · " + item.participant);
     action.setAttribute("aria-describedby", title.id + " " + reason.id);
     action.disabled = Boolean(item.disabled);
     row.append(title, reason, action);
@@ -862,8 +888,7 @@ function renderParticipantCards(view, { participants, orchestrator }) {
         renderTasks(view);
         filter.focus();
       }, null, "tasks");
-      tasks.setAttribute("aria-label", "View tasks for " + name + ", " + assignments +
-        (assignments === 1 ? " assignment" : " assignments"));
+      tasks.setAttribute("aria-label", tasks.textContent + " for " + name);
       tasks.dataset.focusKey = "participant-tasks";
       controls.append(inboxOpener(view, name, true), tasks);
       if (online) {
@@ -873,11 +898,11 @@ function renderParticipantCards(view, { participants, orchestrator }) {
               requireBoard(member(view, name)?.online, "This participant is offline.");
               return { name };
             }, () => "Orchestrator selected."), "agent.select_orchestrator", "check");
-          lead.setAttribute("aria-label", "Make " + name + " orchestrator");
+          lead.setAttribute("aria-label", lead.textContent + " · " + name);
           controls.append(lead);
         }
         const terminal = button("Open terminal", () => leaveAgentBoard(pane), "terminal.snapshot", "launch");
-        terminal.setAttribute("aria-label", "Focus " + name + " terminal");
+        terminal.setAttribute("aria-label", terminal.textContent + " · " + name);
         controls.append(terminal);
       } else {
         const reconnect = button("Reconnect", () => openReconnect(view, entry), "agent.join", "refresh");
@@ -1086,7 +1111,9 @@ function openBoardOperation(view, title, label, action, build, submit, success, 
   setBoardOperationIcon(back, behavior.registration ? "close" : "chevron-left");
   confirm.disabled = false;
   confirm.dataset.agentAction = action;
-  byId("board-operation-status").textContent = "";
+  const status = byId("board-operation-status");
+  status.removeAttribute("data-error");
+  status.textContent = "";
   byId("board-detail").hidden = true;
   byId("board-result-detail").hidden = true;
   operation.hidden = false;
@@ -1539,6 +1566,7 @@ function readTimeline(view) {
     if (updated) {
       view.timelineLoaded = true;
       view.timelineError = "";
+      if (isCurrentBoard(view)) clearBoardStatus("timeline-read");
     }
     return updated;
   }, (error) => {
@@ -1598,7 +1626,7 @@ document.addEventListener("workbench:workspace", () => {
 });
 
 export {
-  availableAgentPanes, boardDestination, boardStatus, captureBoardVisit, currentBoardView, closeBoardOperation,
+  availableAgentPanes, boardDestination, boardStatus, captureBoardVisit, clearBoardStatus, currentBoardView, closeBoardOperation,
   closeResultDetails, closeTaskDetails, focusAttention, isCurrentBoard, leaveAgentBoard,
   openBoardOperation, readNonEmpty, registrationFields, renderAttention, renderMembers, requireBoard,
   requiredSelect, requiredText, showAgentBoard, startAgentBoard, updateBoardOperationOptions, updateBoardPanel,

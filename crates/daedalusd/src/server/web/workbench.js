@@ -496,7 +496,7 @@ function renderWorkspaceRow(model) {
     result.dataset.result = failed ? "failed" : "passed";
     if (failed) {
       result.dataset.rowAction = "failure";
-      result.setAttribute("aria-label", "Inspect runner failure in " + label);
+      result.setAttribute("aria-label", result.textContent + " · Inspect runner failure in " + label);
     } else {
       result.id = "workspace-result-" + id;
       description.push(result.id);
@@ -1196,18 +1196,60 @@ const ansiThemePresets = {
     "#002b36", "#cb4b16", "#586e75", "#657b83", "#839496", "#6c71c4", "#93a1a1", "#fdf6e3",
   ],
 };
-function terminalColor(color, fallback) {
-  if (!color || color === "Default") return fallback;
-  if (color.Rgb) return "rgb(" + color.Rgb.join(" ") + ")";
+function terminalRgb(color) {
+  if (color.Rgb) return color.Rgb;
   const index = color.Indexed;
-  if (index < 16) return "var(--ansi-" + index + ")";
   if (index < 232) {
     const value = index - 16;
     const channel = (component) => component === 0 ? 0 : 55 + 40 * component;
-    return "rgb(" + [Math.floor(value / 36), Math.floor(value / 6) % 6, value % 6].map(channel).join(" ") + ")";
+    return [Math.floor(value / 36), Math.floor(value / 6) % 6, value % 6].map(channel);
   }
   const gray = 8 + (index - 232) * 10;
-  return "rgb(" + [gray, gray, gray].join(" ") + ")";
+  return [gray, gray, gray];
+}
+
+function terminalColor(color, fallback) {
+  if (!color || color === "Default") return fallback;
+  if (color.Indexed < 16) return "var(--ansi-" + color.Indexed + ")";
+  return "rgb(" + terminalRgb(color).join(" ") + ")";
+}
+
+function terminalLuminance([red, green, blue]) {
+  const linear = (channel) => {
+    const value = channel / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue);
+}
+
+function terminalHexLuminance(color) {
+  return terminalLuminance([1, 3, 5].map((start) => parseInt(color.slice(start, start + 2), 16)));
+}
+
+const terminalContrast = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+const terminalInkTokens = ["terminal-text", "well", "accent"];
+const adaptiveTerminalRuns = new WeakMap();
+let terminalThemeLuminance;
+
+function applyAdaptiveTerminalInk(part, { token, background }) {
+  const bg = background.Indexed < 16
+    ? terminalThemeLuminance.ansi[background.Indexed]
+    : terminalLuminance(terminalRgb(background));
+  const readableInk = terminalContrast(terminalThemeLuminance.ink[token], bg) >= 4.5;
+  const fallback = terminalContrast(0, bg) > terminalContrast(1, bg) ? "#000" : "#fff";
+  part.style.setProperty("--terminal-run-ink", readableInk ? "var(--" + token + ")" : fallback);
+}
+
+function refreshAdaptiveTerminalInk(root, colors) {
+  const css = getComputedStyle(root);
+  terminalThemeLuminance = {
+    ansi: colors.map(terminalHexLuminance),
+    ink: Object.fromEntries(terminalInkTokens.map((token) =>
+      [token, terminalHexLuminance(css.getPropertyValue("--" + token).trim())])),
+  };
+  for (const part of screen.querySelectorAll("[data-adaptive-ink]")) {
+    applyAdaptiveTerminalInk(part, adaptiveTerminalRuns.get(part));
+  }
 }
 
 function safeTerminalLink(url) {
@@ -1342,7 +1384,8 @@ function rowNode(row, cursor, highlights = [], printedLinks = []) {
     const flags = new Set(typeof cell.flags === "string" ? cell.flags.split(" | ") : []);
     let fg = terminalColor(cell.fg, "var(--terminal-text)");
     let bg = terminalColor(cell.bg, "var(--well)");
-    if (flags.has("INVERSE")) [fg, bg] = [bg, fg];
+    const inverse = flags.has("INVERSE");
+    if (inverse) [fg, bg] = [bg, fg];
     const includesCell = ({ start, end }) => start <= col && col < end;
     const explicitLink = explicitLinks.find(includesCell);
     const printedLink = explicitLink ? undefined : printedLinks.find(includesCell);
@@ -1360,7 +1403,10 @@ function rowNode(row, cursor, highlights = [], printedLinks = []) {
     if (previous?.key === key && cell.width === 1) {
       previous.text += cell.text || " ";
     } else {
-      runs.push({ key, col, fg, bg, flags, url, imagePath, printedLink, isCursor, highlighted, width: cell.width, text: cell.text || " " });
+      runs.push({
+        key, col, fg, bg, flags, url, imagePath, printedLink, isCursor, highlighted,
+        background: inverse ? cell.fg : cell.bg, width: cell.width, text: cell.text || " ",
+      });
     }
   }
   for (const run of runs) {
@@ -1389,8 +1435,20 @@ function rowNode(row, cursor, highlights = [], printedLinks = []) {
     if (run.isCursor) part.classList.add("terminal-cursor");
     if (run.highlighted) part.classList.add("terminal-match");
     if (run.highlighted === 2) part.classList.add("terminal-match-active");
-    if (run.fg !== "var(--terminal-text)") part.style.color = run.fg;
-    if (run.bg !== "var(--well)") part.style.backgroundColor = run.bg;
+    const defaultInk = run.fg === "var(--terminal-text)" || run.fg === "var(--well)";
+    if (defaultInk && run.background && run.background !== "Default" && !run.flags.has("DIM")) {
+      const token = run.fg === "var(--well)" ? "well" : href ? "accent" : "terminal-text";
+      const ink = { token, background: run.background };
+      part.dataset.adaptiveInk = "";
+      adaptiveTerminalRuns.set(part, ink);
+      applyAdaptiveTerminalInk(part, ink);
+    } else if (run.fg !== "var(--terminal-text)") {
+      part.style.color = run.fg;
+    }
+    if (run.bg !== "var(--well)") {
+      part.classList.add("terminal-colored-background");
+      part.style.backgroundColor = run.bg;
+    }
     if (run.flags.has("BOLD")) part.style.fontWeight = "bold";
     if (run.flags.has("ITALIC")) part.style.fontStyle = "italic";
     const decoration = [run.flags.has("UNDERLINE") || href ? "underline" : "", run.flags.has("STRIKETHROUGH") ? "line-through" : ""].filter(Boolean);
@@ -3280,6 +3338,7 @@ function setTheme(theme) {
   else setUtilityAction(byId("theme"), "sun", "Switch to light theme");
   const colors = preset ? ansiThemePresets[theme] : (light ? ansiLight : ansiDark);
   colors.forEach((color, index) => root.style.setProperty("--ansi-" + index, color));
+  refreshAdaptiveTerminalInk(root, colors);
   storageSet(localStorage, "daedalus.theme", theme);
 }
 setTheme(storageGet(localStorage, "daedalus.theme") || "system");
