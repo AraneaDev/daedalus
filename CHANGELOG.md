@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.37](https://github.com/AraneaDev/daedalus/compare/v0.0.36...v0.0.37) (2026-12-04)
+
+
+### Features
+
+* **web:** integrate the Agent Board into the Workbench ([#103](https://github.com/AraneaDev/daedalus/issues/103)) ([fe54ec9](https://github.com/AraneaDev/daedalus/commit/fe54ec97ef9e6b8d420134bf5afd259980f67fa2))
+
 ## [0.0.36](https://github.com/AraneaDev/daedalus/compare/v0.0.35...v0.0.36) (2026-12-03)
 
 
