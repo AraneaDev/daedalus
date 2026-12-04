@@ -801,6 +801,7 @@ settings_control "Close" activate
 mkdir -p "$scratch/staging" "$scratch/release"
 "$bin/daedalus-ctl" workspace create --dir "$scratch/staging" "Staging workspace" >/dev/null
 release_workspace=$("$bin/daedalus-ctl" workspace create --dir "$scratch/release" "Release workspace")
+release_agent=$("$bin/daedalus-ctl" pane spawn "$release_workspace" --role agent --cols 80 --rows 24 -- sh)
 xdotool windowsize --sync "$window" 1440 900
 xdotool key ctrl+shift+g
 settings_control "Orbit · Switch workspace" activate
@@ -811,7 +812,6 @@ settings_control "Tasks" activate
 settings_control "Register a terminal"
 settings_control "Propose task" hidden
 capture agent-board-workspace 1440x900+0+0
-release_agent=$("$bin/daedalus-ctl" pane spawn "$release_workspace" --role agent --cols 80 --rows 24 -- sh)
 "$bin/daedalus-ctl" agent join lead "$release_agent" --workspace "$release_workspace"
 "$bin/daedalus-ctl" agent orchestrator lead --workspace "$release_workspace"
 settings_control "Refresh board" activate

@@ -445,6 +445,7 @@ fn button_details_show_cached_status_and_the_primary_action_beyond_the_first_fou
     definition.actions.push(action);
     w.app.state.workbench = Some((id, state));
     w.app.state.widget_results.push(WidgetSnapshot {
+        workbench_revision: None,
         id: "widget-0".into(),
         result: WidgetResult {
             observed_keys: Default::default(),
@@ -953,6 +954,7 @@ fn footer_details_open_a_report_without_invoking_the_primary_action() {
         element_values: Default::default(),
     };
     w.app.state.widget_results = vec![WidgetSnapshot {
+        workbench_revision: None,
         id: "widget-0".into(),
         result: result.clone(),
     }];
@@ -1219,6 +1221,7 @@ fn delayed_widget_output_keeps_the_current_details_view() {
     };
     w.app.state.widget_results = [0, 1]
         .map(|index| WidgetSnapshot {
+            workbench_revision: None,
             id: format!("widget-{index}"),
             result: refresh.clone(),
         })
@@ -1354,6 +1357,7 @@ fn footer_overflow_opens_the_custom_list_and_details_actions_restore_terminal_fo
         .handle_daemon_event(UiEvent::WorkbenchCapability(true));
     w.app.state.workbench = Some((id, widgets(&[false, true, true, true, true])));
     w.app.state.widget_results = vec![WidgetSnapshot {
+        workbench_revision: None,
         id: "widget-1".into(),
         result: WidgetResult {
             observed_keys: Default::default(),

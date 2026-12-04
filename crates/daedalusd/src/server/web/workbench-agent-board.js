@@ -8,7 +8,7 @@ import {
   selectOptions, stableList, textInput, valueOf,
 } from "./workbench-ui.js";
 import {
-  actionRpc, activeWorkspace, dialogs, execute, focusTerminalCapture,
+  actionRpc, activeWorkspace, captureConnection, dialogs, execute, focusTerminalCapture,
   invalidateTerminalNavigation, paneId, paneSummary, request, rpc, setPane, workspaceGeneration, workspaceId,
 } from "./workbench.js";
 
@@ -187,6 +187,7 @@ function showAgentBoard(focus = true) {
   renderApprovalPolicy(view);
   byId("inbox-thread").hidden = true;
   byId("inbox-status").textContent = "";
+  byId("board-activity-filters").hidden = true;
   byId("timeline-status").textContent = "";
   byId("board-task-filter").parentElement.hidden = true;
   fillSelect(byId("board-task-filter"), [["", "All participants"]], "");
@@ -350,7 +351,7 @@ async function refreshBoard(view, explicit = false, fromButton = false) {
       if (checking && view.requireCheck === checking) {
         boardStatus("Board refreshed. Check the current assignments before taking another action.");
         view.requireCheck = false;
-      } else if (!view.requireCheck) {
+      } else if (!checking && !view.requireCheck) {
         boardStatus(fromButton ? "Board refreshed." : "");
       }
     }
@@ -444,6 +445,9 @@ async function writeBoard(view, action, fields, success, operation = null) {
   }
   const planAction = action === "agent.plan.apply";
   const readCurrent = () => planAction ? planActions.readPlanBoard(view) : readBoard(view);
+  const connection = captureConnection();
+  const requireCurrentConnection = () => requireBoard(captureConnection() === connection,
+    "The daemon connection changed. Review the current board and submit again.");
   const { section, details, resultDetail, operation: startingOperation } = view;
   const sameSelection = () => view.section === section && view.details === details &&
     view.resultDetail === resultDetail && view.operation === startingOperation;
@@ -468,9 +472,11 @@ async function writeBoard(view, action, fields, success, operation = null) {
     if (!isCurrentBoard(view)) return;
     await readCurrent();
     if (!isCurrentBoard(view) || (operation && view.operation !== operation)) return;
+    requireCurrentConnection();
     const values = await fields(checkedDispatch);
     // A preflight can confirm the requested state without a write.
     if (values === null || !isCurrentBoard(view) || (operation && view.operation !== operation)) return;
+    requireCurrentConnection();
     let reply;
     try {
       dispatched = true;
@@ -606,11 +612,9 @@ function renderBoard(view) {
   const filter = byId("board-task-filter");
   fillSelect(filter, [["", "All participants"], ...participantOptions(state.participants)], view.filter);
   view.filter = filter.value;
-  renderAttention(view);
+  planActions.renderPlanBoard(view);
   renderTasks(view);
   renderMembers(view);
-  planActions.renderGoalEntry(view);
-  updateBoardOperationOptions(view);
   renderTaskDetails(view);
 }
 on("board-task-filter", "change", () => {
@@ -1708,11 +1712,12 @@ function activityTaskLabel(task, brief) {
 }
 
 function renderActivityParticipant(view, events) {
-  const names = new Set(boardParticipants(view).map(({ name }) => name));
+  const names = new Set([...boardParticipants(view).map(({ name }) => name), view.activityParticipant]);
   for (const event of events) {
     for (const name of timelineParticipants(event)) if (name) names.add(name);
   }
-  if (!names.has(view.activityParticipant)) view.activityParticipant = "";
+  names.delete("");
+  byId("board-activity-filters").hidden = false;
   const filter = byId("board-activity-participant");
   const values = [["", "Everyone"], ...[...names].sort().map((name) => [name, name])];
   stableList(filter, JSON.stringify(values), () => values.map(([value, name]) => {
@@ -1753,6 +1758,7 @@ function renderTimeline(view) {
     item.dataset.focusGroup = event.sequence;
     const open = button(null, () => openResultDetails(view, event.sequence), null, "chevron-right");
     open.append(element("span", resultLabel(event) + " · " + activityTaskLabel(event.task, brief)));
+    open.dataset.focusKey = "result";
     open.dataset.resultSequence = event.sequence;
     const preview = element("p", event.result.split(/\r?\n/, 1)[0]);
     preview.className = "board-meta";
@@ -1770,6 +1776,7 @@ function renderTimeline(view) {
   notice.toggleAttribute("data-error", Boolean(!view.timelineRead && view.timelineError));
   if (notice.textContent !== status) notice.textContent = status;
 }
+
 function readTimeline(view) {
   if (!isCurrentBoard(view) || !view.state) return Promise.resolve(false);
   if (view.timelineRead) return view.timelineRead;
@@ -1805,11 +1812,13 @@ on("board-activity-filters", "click", (event) => {
   const button = event.target.closest("[data-activity-type]");
   if (!button || !isCurrentBoard(boardView)) return;
   boardView.activityType = button.dataset.activityType;
+  closeResultDetails(boardView, false);
   renderTimeline(boardView);
 });
 on("board-activity-participant", "change", (event) => {
   if (!isCurrentBoard(boardView)) return;
   boardView.activityParticipant = event.target.value;
+  closeResultDetails(boardView, false);
   renderTimeline(boardView);
 });
 on("refresh-timeline", "click", () => void readTimeline(boardView));
@@ -1841,6 +1850,7 @@ document.addEventListener("workbench:workspace", () => {
   if (!activeWorkspace) return leaveAgentBoard(null, false);
   if (!isCurrentBoard(view)) return showAgentBoard(false);
   if (view.state) {
+    renderBoardSetup(view);
     renderMembers(view);
     planActions.renderPlanBoard(view);
   }

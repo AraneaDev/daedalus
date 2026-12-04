@@ -28,6 +28,9 @@ jq -cn --arg root_dir "$PWD" \
   | socat - UNIX-CONNECT:"${XDG_RUNTIME_DIR}/daedalus/events.sock"
 ```
 
+For a direct TCP connection, pass an absolute path on the daemon host to commands that select
+a workspace by directory. Commands that accept a workspace ID can use it without a local path.
+
 ## Typed workbench actions
 
 Use `daedalus-ctl rpc list --version 2` to see the action catalog and its JSON schemas.

@@ -94,15 +94,17 @@ fn apply_workspace_change_to_snapshot(
 }
 
 impl Registry {
-    pub(crate) fn persistence_health(&self) -> daedalus_proto::PersistenceHealth {
+    pub(crate) fn persistence_health(&self) -> Option<daedalus_proto::PersistenceHealth> {
         use daedalus_proto::PersistenceHealth;
-        if self.state_store.is_none() {
-            return PersistenceHealth::NotConfigured;
-        }
+        let Some(store) = &self.state_store else {
+            return Some(PersistenceHealth::NotConfigured);
+        };
         if self.snapshot_rejected.load(Ordering::Acquire) {
-            PersistenceHealth::TemporarySnapshotRejected
+            Some(PersistenceHealth::TemporarySnapshotRejected)
         } else {
-            PersistenceHealth::Durable
+            store
+                .durability_confirmed()
+                .then_some(PersistenceHealth::Durable)
         }
     }
 

@@ -1,4 +1,4 @@
-"""Regression tests for release PR check verification."""
+"""Regression tests for release PR checks and asset publication."""
 
 import json
 import os
@@ -82,3 +82,143 @@ esac""",
         )
         self.assertEqual(result.returncode, 1)
         self.assertIn("Approve workflows to run", result.stdout)
+
+
+class ReleasePublicationTests(unittest.TestCase):
+    tag = "v0.0.34"
+    tag_object = "a" * 40
+    version = tag.removeprefix("v")
+    release_id = "77"
+    packages = (
+        f"daedalus-{tag}-x86_64-unknown-linux-gnu.tar.gz",
+        f"daedalus-{tag}-aarch64-apple-darwin.tar.gz",
+        f"daedalus-{tag}-x86_64-pc-windows-msvc.zip",
+        f"daedalus-{version}-amd64.deb",
+        f"daedalus-{version}-1-x86_64.pkg.tar.zst",
+        f"daedalus-{version}-arm64.pkg",
+        f"daedalus-{version}-x86_64.pkg",
+        f"daedalus-{version}-x64.msi",
+    )
+
+    def run_release(self, *args, draft=True, omitted=None, unusable=None, moved=False):
+        assets = [
+            {"name": file, "size": 1, "state": "uploaded"}
+            for package in self.packages
+            for file in (package, package + ".sha256")
+            if file != omitted
+        ]
+        if unusable:
+            file, properties = unusable
+            next(asset for asset in assets if asset["name"] == file).update(properties)
+        with TemporaryDirectory() as directory:
+            tools = Path(directory)
+            gh = tools / "gh"
+            gh.write_text(
+                """#!/bin/sh
+printf '%s\n' "$*" >> "$CALLS"
+case "$*" in
+    'release view v0.0.34 --json databaseId,isDraft,isPrerelease,tagName')
+        printf '%s\n' "$DRAFT" ;;
+    'api repos/{owner}/{repo}/git/ref/tags/v0.0.34')
+        printf '%s\n' "$REF" ;;
+    'api repos/{owner}/{repo}/releases/77')
+        printf '%s\n' "$RELEASE" ;;
+    'api --method PATCH repos/{owner}/{repo}/releases/77 '*)
+        [ "$5 $6 $7 $8" = '-F draft=false -f make_latest=legacy' ] || exit 3
+        printf '%s\n' "$PUBLISHED" ;;
+    *) exit 2 ;;
+esac
+"""
+            )
+            gh.chmod(0o755)
+            calls = tools / "calls"
+            output = tools / "output"
+            calls.touch()
+            output.touch()
+            release = {
+                "id": int(self.release_id),
+                "draft": draft,
+                "prerelease": False,
+                "tag_name": self.tag,
+                "assets": assets,
+                "html_url": f"https://example.test/releases/{self.tag}",
+            }
+            result = subprocess.run(
+                [Path(__file__).with_name("release-pr.sh"), *args],
+                env={
+                    **os.environ,
+                    "PATH": f"{tools}:{os.environ['PATH']}",
+                    "CALLS": str(calls),
+                    "GITHUB_OUTPUT": str(output),
+                    "DRAFT": json.dumps(
+                        {
+                            "databaseId": int(self.release_id),
+                            "isDraft": draft,
+                            "isPrerelease": False,
+                            "tagName": self.tag,
+                        }
+                    ),
+                    "REF": json.dumps(
+                        {
+                            "ref": f"refs/tags/{self.tag}",
+                            "object": {
+                                "type": "commit",
+                                "sha": "b" * 40 if moved else self.tag_object,
+                            },
+                        }
+                    ),
+                    "RELEASE": json.dumps(release),
+                    "PUBLISHED": json.dumps({**release, "draft": False}),
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            return result, calls.read_text(), output.read_text()
+
+    def test_prepares_only_an_existing_draft_tag(self):
+        result, calls, output = self.run_release("prepare-release", self.tag)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("/git/ref/tags/", calls)
+        self.assertEqual(
+            output,
+            f"tag={self.tag}\nid={self.release_id}\ntag_object={self.tag_object}\n",
+        )
+        result, calls, output = self.run_release(
+            "prepare-release", self.tag, draft=False
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Expected a stable draft release", result.stderr)
+        self.assertNotIn("/git/ref/tags/", calls)
+        self.assertFalse(output)
+        result, calls, output = self.run_release("prepare-release", "master")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Expected a release tag", result.stderr)
+        self.assertFalse(calls)
+        self.assertFalse(output)
+
+    def test_publishes_only_after_all_uploaded_packages_and_checksums(self):
+        args = ("publish-release", self.tag, self.release_id, self.tag_object)
+        result, calls, _ = self.run_release(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("PATCH", calls)
+        for missing in (
+            {"omitted": self.packages[0]},
+            {"unusable": (self.packages[-1] + ".sha256", {"size": 0})},
+            {"unusable": (self.packages[-2], {"state": "starter"})},
+        ):
+            with self.subTest(missing=missing):
+                result, calls, _ = self.run_release(*args, **missing)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Missing or unusable release assets", result.stderr)
+                self.assertNotIn("PATCH", calls)
+
+    def test_rejects_a_moved_tag_and_accepts_a_successful_publish_retry(self):
+        args = ("publish-release", self.tag, self.release_id, self.tag_object)
+        result, calls, _ = self.run_release(*args, moved=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Release tag moved", result.stderr)
+        self.assertNotIn("PATCH", calls)
+        result, calls, _ = self.run_release(*args, draft=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("PATCH", calls)

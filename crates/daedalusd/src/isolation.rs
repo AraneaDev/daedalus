@@ -4,6 +4,7 @@ mod ports;
 
 pub(crate) use compose::find_compose_file;
 pub use compose::run_compose_down;
+pub(crate) use compose::run_compose_down_with_env;
 pub(crate) use compose::sanitize_compose_project;
 use compose::{ParsedPortEntry, parse_compose_ports, render_compose_override};
 use daedalus_proto::WorkspaceId;
@@ -134,7 +135,13 @@ pub(crate) fn plan_workspace_isolation(
     extra_ports: &[u16],
     override_path: PathBuf,
 ) -> io::Result<(IsolationPlan, Option<PreparedComposeOverride>)> {
-    let env_scan = scan_env_file(root_dir)?;
+    let mut env_scan = scan_env_file(root_dir)?;
+    env_scan
+        .port_vars
+        .retain(|(key, _)| !caller_env.contains_key(key));
+    env_scan
+        .url_vars
+        .retain(|(key, _, _)| !caller_env.contains_key(key));
     let mut env_lookup = env_scan.all_vars.clone();
     for (k, v) in caller_env {
         env_lookup.insert(k.clone(), v.clone());
@@ -380,6 +387,42 @@ LOCAL_NO_PORT_URL=http://localhost/health
         assert_eq!(plan.remapped_ports.get(&3400), Some(&3500));
         assert_eq!(plan.remapped_ports.get(&5732), Some(&5832));
         assert_eq!(plan.remapped_ports.get(&6479), Some(&6579));
+    }
+
+    #[test]
+    fn limits_repository_dotenv_and_compose_bytes_during_isolation_setup() {
+        let padding = " ".repeat(2 * 1024 * 1024);
+        for (filename, prefix) in [
+            (".env", "#"),
+            (".env.example", "#"),
+            ("compose.yaml", "services: {}\n#"),
+        ] {
+            let dir = tempdir().unwrap();
+            std::fs::write(dir.path().join(filename), format!("{prefix}{padding}")).unwrap();
+            let error =
+                prepare_workspace_isolation("fixture", dir.path(), 0, &HashMap::new()).unwrap_err();
+            assert!(error.to_string().contains("2 MiB"), "{filename}: {error}");
+        }
+    }
+
+    #[test]
+    fn caller_environment_excludes_shadowed_dotenv_ports_from_offset_selection() {
+        let dir = tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(".env"),
+            "PORT=65535\nCACHE_URL=http://localhost:65535/cache\n",
+        )
+        .unwrap();
+        let caller_env = HashMap::from([
+            ("PORT".into(), "3000".into()),
+            ("CACHE_URL".into(), "https://example.com/cache".into()),
+        ]);
+
+        let plan = prepare_workspace_isolation("override", dir.path(), 1, &caller_env).unwrap();
+
+        assert_eq!(plan.port_offset, 100);
+        assert!(plan.remapped_ports.is_empty());
+        assert_eq!(plan.injected_env, caller_env);
     }
 
     #[test]

@@ -20,25 +20,22 @@ pub(super) fn scan_env_file(root_dir: &Path) -> io::Result<EnvScanResult> {
         return Ok(EnvScanResult::default());
     };
 
-    let contents = std::fs::read_to_string(target)?;
-    let mut scan = EnvScanResult::default();
-
-    for line in contents.lines() {
-        let Some((key, value)) = parse_dotenv_line(line) else {
-            continue;
-        };
-        scan.all_vars.insert(key.clone(), value.clone());
-
+    let contents = crate::file_read::read_repo_config(&target)?;
+    let mut scan = EnvScanResult {
+        all_vars: contents.lines().filter_map(parse_dotenv_line).collect(),
+        ..EnvScanResult::default()
+    };
+    for (key, value) in &scan.all_vars {
         if key == "PORT" || key.ends_with("_PORT") {
             if let Ok(port) = value.parse::<u16>()
                 && port > 0
             {
-                scan.port_vars.push((key, port));
+                scan.port_vars.push((key.clone(), port));
             }
         } else if key.ends_with("_URL")
-            && let Some(port) = extract_localhost_url_port(&value)
+            && let Some(port) = extract_localhost_url_port(value)
         {
-            scan.url_vars.push((key, value, port));
+            scan.url_vars.push((key.clone(), value.clone(), port));
         }
     }
 
@@ -59,32 +56,34 @@ fn parse_dotenv_line(raw: &str) -> Option<(String, String)> {
         return None;
     }
 
-    let val = raw_val.trim();
-    let parsed_val = if let Some(quoted) = strip_matching_quotes(val) {
-        quoted.to_string()
-    } else {
-        strip_inline_comment(val).trim().to_string()
-    };
+    let parsed_val = strip_matching_quotes(raw_val.trim())
+        .unwrap_or_else(|| strip_inline_comment(raw_val).trim())
+        .to_string();
 
     Some((key.to_string(), parsed_val))
 }
 
 fn strip_matching_quotes(val: &str) -> Option<&str> {
-    if val.len() >= 2
-        && ((val.starts_with('"') && val.ends_with('"'))
-            || (val.starts_with('\'') && val.ends_with('\'')))
-    {
-        Some(&val[1..val.len() - 1])
-    } else {
-        None
+    let quote = val.chars().next().filter(|ch| matches!(ch, '\'' | '"'))?;
+    let content = &val[1..];
+    let mut escaped = false;
+    for (index, ch) in content.char_indices() {
+        if !escaped && ch == quote {
+            let tail = &content[index + 1..];
+            return (tail.is_empty()
+                || tail.starts_with(char::is_whitespace) && tail.trim_start().starts_with('#'))
+            .then_some(&content[..index]);
+        }
+        escaped = !escaped && ch == '\\';
     }
+    None
 }
 
 fn strip_inline_comment(val: &str) -> &str {
-    match val.find(" #") {
-        Some(idx) => &val[..idx],
-        None => val,
-    }
+    let comment_start = val.char_indices().find_map(|(index, ch)| {
+        (ch == '#' && val[..index].ends_with(char::is_whitespace)).then_some(index)
+    });
+    &val[..comment_start.unwrap_or(val.len())]
 }
 
 /// Finds the byte range `(start..end)` of the port in a URL whose host is `localhost` or `127.0.0.1`.
@@ -125,4 +124,41 @@ pub(super) fn rewrite_localhost_url_port(url: &str, offset: u16) -> Option<Strin
     out.push_str(&new_port.to_string());
     out.push_str(&url[end..]);
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audit_dotenv_remaps_only_the_final_value_of_each_key() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join(".env"),
+            "PORT=3000\nPORT=\nAPI_PORT=4000\nAPI_PORT=5000\nDATABASE_URL=http://localhost:3000/db\nDATABASE_URL=https://example.com/db\n",
+        )
+        .unwrap();
+
+        let scan = scan_env_file(directory.path()).unwrap();
+
+        assert_eq!(scan.all_vars["PORT"], "");
+        assert_eq!(scan.port_vars, [("API_PORT".into(), 5000)]);
+        assert!(scan.url_vars.is_empty());
+    }
+
+    #[test]
+    fn audit_dotenv_preserves_quoted_values_before_inline_comments() {
+        for (line, value) in [
+            ("PORT=\"8123\" # assigned port", "8123"),
+            ("PORT='8123'\t# assigned port", "8123"),
+            (
+                "PORT=\"contains # literally\" # outside",
+                "contains # literally",
+            ),
+            ("PORT=8123\t# unquoted", "8123"),
+            ("PORT=8123#literal", "8123#literal"),
+        ] {
+            assert_eq!(parse_dotenv_line(line), Some(("PORT".into(), value.into())));
+        }
+    }
 }

@@ -14,6 +14,9 @@ on:
       tag:
         type: string
         required: true
+      tag_object:
+        type: string
+        required: true
 
 jobs:
   installer:
@@ -32,17 +35,21 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.tag || github.sha }}
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Read package version
+      - name: Read package version and verify the tag
         shell: bash
         env:
           RELEASE_TAG: ${{ inputs.tag }}
+          TAG_OBJECT: ${{ inputs.tag_object }}
         run: |
           version=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')
-          if [[ -n "$RELEASE_TAG" && "$RELEASE_TAG" != "v$version" ]]; then exit 1; fi
+          if [[ -n "$RELEASE_TAG" ]]; then
+            test "$RELEASE_TAG" = "v$version"
+            test "$(git rev-parse --verify "refs/tags/$RELEASE_TAG")" = "$TAG_OBJECT"
+          fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
@@ -178,7 +185,7 @@ jobs:
             dist/*.pkg
             dist/*.msi
             dist/*.sha256
-      - name: Publish verified installer and checksum
+      - name: Upload verified installer and checksum to the draft
         if: inputs.tag != ''
         shell: bash
         env:

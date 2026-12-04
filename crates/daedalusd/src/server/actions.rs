@@ -148,7 +148,7 @@ async fn execute_domain(
                 ActionValue::Session(SessionInspection {
                     session_id,
                     origin,
-                    persistence_health: Some(registry.persistence_health()),
+                    persistence_health: registry.persistence_health(),
                 }),
                 None,
                 false,

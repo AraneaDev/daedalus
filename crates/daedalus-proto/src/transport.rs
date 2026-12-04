@@ -222,6 +222,7 @@ enum IpcListenerInner {
     Unix {
         path: PathBuf,
         listener: tokio::net::UnixListener,
+        identity: UnixSocketIdentity,
     },
     #[cfg(windows)]
     NamedPipe {
@@ -233,6 +234,50 @@ enum IpcListenerInner {
         listener: tokio::net::TcpListener,
         local_addr: std::net::SocketAddr,
     },
+}
+
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct UnixSocketIdentity {
+    device: u64,
+    inode: u64,
+}
+
+#[cfg(unix)]
+impl UnixSocketIdentity {
+    fn at(path: &Path) -> std::io::Result<Option<Self>> {
+        use std::io::{Error, ErrorKind};
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+
+        match std::fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.file_type().is_socket() => Ok(Some(Self {
+                device: metadata.dev(),
+                inode: metadata.ino(),
+            })),
+            Ok(_) => Err(Error::new(
+                ErrorKind::AddrInUse,
+                format!("The IPC endpoint {} is not a Unix socket", path.display()),
+            )),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn remove(self, path: &Path) -> std::io::Result<()> {
+        use std::io::{Error, ErrorKind};
+
+        match Self::at(path)? {
+            None => Ok(()),
+            Some(current) if current == self => match std::fs::remove_file(path) {
+                Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+                result => result,
+            },
+            Some(_) => Err(Error::new(
+                ErrorKind::AddrInUse,
+                format!("The IPC endpoint {} changed during cleanup", path.display()),
+            )),
+        }
+    }
 }
 
 /// Cross-platform IPC listener accepting Unix sockets, Windows named pipes, or TCP.
@@ -265,30 +310,38 @@ impl IpcListener {
 
     #[cfg(unix)]
     async fn bind_local(path: PathBuf) -> std::io::Result<IpcListenerInner> {
-        use std::os::unix::fs::PermissionsExt;
+        use std::io::{Error, ErrorKind};
+        use std::os::unix::fs::DirBuilderExt;
 
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            let created = !parent.exists();
-            std::fs::create_dir_all(parent)?;
-            if created {
-                std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
-            }
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .recursive(true)
+                .create(parent)?;
         }
-        if path.exists() {
+        if let Some(identity) = UnixSocketIdentity::at(&path)? {
             match tokio::net::UnixStream::connect(&path).await {
                 Ok(_) => {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::AddrInUse,
+                    return Err(Error::new(
+                        ErrorKind::AddrInUse,
                         format!("daedalusd is already running on {}", path.display()),
                     ));
                 }
-                Err(_) => {
-                    let _ = std::fs::remove_file(&path);
+                Err(error) if error.kind() == ErrorKind::ConnectionRefused => {
+                    identity.remove(&path)?
                 }
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
             }
         }
         let listener = tokio::net::UnixListener::bind(&path)?;
-        Ok(IpcListenerInner::Unix { path, listener })
+        let identity = UnixSocketIdentity::at(&path)?
+            .ok_or_else(|| Error::new(ErrorKind::NotFound, "Bound IPC socket disappeared"))?;
+        Ok(IpcListenerInner::Unix {
+            path,
+            listener,
+            identity,
+        })
     }
 
     #[cfg(windows)]
@@ -378,8 +431,8 @@ impl IpcListener {
     /// Removes any local socket artifact created on disk (Unix domain sockets only).
     pub fn cleanup(&self) {
         #[cfg(unix)]
-        if let IpcListenerInner::Unix { path, .. } = &self.inner {
-            let _ = std::fs::remove_file(path);
+        if let IpcListenerInner::Unix { path, identity, .. } = &self.inner {
+            let _ = identity.remove(path);
         }
     }
 }
@@ -494,5 +547,66 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let endpoint = dir.path().join("daedalusd.sock");
         assert_frame_round_trip(&endpoint).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_bind_preserves_regular_files_and_symlinks() {
+        use std::io::ErrorKind;
+        use std::os::unix::fs::symlink;
+
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("state.json");
+        let link = dir.path().join("daedalusd.sock");
+        std::fs::write(&file, "existing state").unwrap();
+        symlink(&file, &link).unwrap();
+        for endpoint in [&file, &link] {
+            let error = IpcListener::bind(endpoint).await.unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::AddrInUse);
+            assert_eq!(std::fs::read_to_string(endpoint).unwrap(), "existing state");
+        }
+        std::fs::remove_file(&file).unwrap();
+        let error = IpcListener::bind(&link).await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::AddrInUse);
+        assert_eq!(std::fs::read_link(&link).unwrap(), file);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_bind_reuses_a_stale_socket_but_preserves_a_running_listener() {
+        use std::io::ErrorKind;
+
+        let dir = TempDir::new().unwrap();
+        let endpoint = dir.path().join("daedalusd.sock");
+        drop(std::os::unix::net::UnixListener::bind(&endpoint).unwrap());
+        let listener = IpcListener::bind(&endpoint).await.unwrap();
+        let error = IpcListener::bind(&endpoint).await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::AddrInUse);
+        assert!(is_endpoint_alive(&endpoint).await);
+        listener.cleanup();
+        assert!(!endpoint.exists());
+        listener.cleanup();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_cleanup_preserves_a_replaced_socket_or_file() {
+        let dir = TempDir::new().unwrap();
+        let endpoint = dir.path().join("daedalusd.sock");
+        let moved = dir.path().join("moved.sock");
+        let original = IpcListener::bind(&endpoint).await.unwrap();
+        std::fs::rename(&endpoint, &moved).unwrap();
+        let replacement = IpcListener::bind(&endpoint).await.unwrap();
+
+        original.cleanup();
+        assert!(is_endpoint_alive(&endpoint).await);
+        replacement.cleanup();
+
+        std::fs::write(&endpoint, "replacement file").unwrap();
+        original.cleanup();
+        assert_eq!(
+            std::fs::read_to_string(endpoint).unwrap(),
+            "replacement file"
+        );
     }
 }

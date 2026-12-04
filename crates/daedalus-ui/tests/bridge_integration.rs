@@ -1373,11 +1373,12 @@ read step
                 pane_id,
                 generation,
                 total_scrollback,
+                page,
                 rows,
             } = events.recv().await.unwrap()
                 && pane_id == id
             {
-                pane.apply_scrollback(generation, total_scrollback, rows);
+                pane.apply_scrollback(generation, total_scrollback, rows, page);
                 break;
             }
         }
@@ -2657,7 +2658,7 @@ async fn held_terminal_reads_leave_input_and_primary_connection_available() {
                     }
                 }
             } else {
-                reply(&mut background, read.id, Ok(ResponsePayload::ScrollbackRows { pane_id, total_scrollback: 2, rows: vec![] })).await;
+                reply(&mut background, read.id, Ok(ResponsePayload::ScrollbackRows { pane_id, total_scrollback: 2, rows: vec![], page: None })).await;
                 loop {
                     if let UiEvent::ScrollbackLoaded { pane_id: pane, generation: 9, .. } = events.recv().await.unwrap() {
                         assert_eq!(pane, pane_id);

@@ -2526,6 +2526,7 @@ function beginWidgetResultRead(workspace, state, target = null) {
 function adoptWidgetResults(read, snapshots, replace) {
   const { cache, revision, ids, order } = read;
   if (cache !== currentWidgetResultCache() || cachedSettingsState(cache.workspace)?.revision !== revision) return false;
+  if (snapshots.some(({ workbench_revision: origin }) => origin != null && origin !== revision)) return false;
   const incoming = new Map(snapshots.map(({ id, result }) => [id, result]));
   for (const id of ids) {
     const forced = cache.manual === read && read.target === id;

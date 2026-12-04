@@ -74,10 +74,9 @@ void dd_ghostty_free(DdTerminal *t) {
     free(t);
 }
 
-DdTerminal *dd_ghostty_new(uint16_t cols, uint16_t rows, size_t lines, void *user) {
+DdTerminal *dd_ghostty_new(uint16_t cols, uint16_t rows, size_t lines, size_t bytes, void *user) {
     DdTerminal *t = calloc(1, sizeof(*t));
     if (!t) return NULL;
-    size_t bytes = lines ? SIZE_MAX : 0;
     if (ghostty_terminal_new(NULL, &t->vt, cols, rows) != GHOSTTY_SUCCESS ||
         ghostty_terminal_set(t->vt, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, &lines) != GHOSTTY_SUCCESS ||
         ghostty_terminal_set(t->vt, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &bytes) != GHOSTTY_SUCCESS ||

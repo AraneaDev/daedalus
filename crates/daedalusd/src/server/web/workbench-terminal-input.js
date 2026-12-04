@@ -1,6 +1,6 @@
 export function createTerminalInput({
   screen, viewport, capture, currentPane, currentGrid, historyOffset,
-  execute, announce, pollTerminal, followLiveForInput, showHistory, historyPageSize, metrics, returnToLive,
+  execute, announce, pollTerminal, followLiveForInput, scrollHistory, metrics, returnToLive,
   openSearch, focusTerminalCapture, selectedTerminalText, hasTerminalSelection, writeClipboard,
 }) {
   const encoder = new TextEncoder();
@@ -162,7 +162,7 @@ export function createTerminalInput({
     }
     if (event.shiftKey && ["PageUp", "PageDown"].includes(event.key)) {
       event.preventDefault();
-      void showHistory(historyOffset() + (event.key === "PageUp" ? 1 : -1) * historyPageSize());
+      void scrollHistory(event.key === "PageUp" ? 1 : -1);
       return;
     }
     if (capture.readOnly) return;
@@ -265,8 +265,9 @@ export function createTerminalInput({
         (event.deltaY > 0 && viewport.scrollTop < viewport.scrollHeight - viewport.clientHeight)) return;
     if (!historyOffset() && event.deltaY > 0) return;
     event.preventDefault();
-    const magnitude = event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? Math.ceil(Math.abs(event.deltaY) / metrics().line) : Math.abs(event.deltaY);
-    void showHistory(historyOffset() + Math.min(historyPageSize(), Math.max(1, magnitude)) * -Math.sign(event.deltaY));
+    const unitsPerLine = event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? metrics().line : 1;
+    const lines = Math.max(1, Math.ceil(Math.abs(event.deltaY) / unitsPerLine));
+    void scrollHistory(-Math.sign(event.deltaY), lines);
   }, { passive: false });
 
   async function copyText(text) {

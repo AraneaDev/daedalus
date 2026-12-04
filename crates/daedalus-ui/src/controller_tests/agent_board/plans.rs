@@ -1362,6 +1362,8 @@ fn lost_create_reply_recovers_only_the_current_submitted_goal() {
         if close_draft {
             click(&mut w, Action::CancelEdit);
             assert!(w.app.state.agent_board.editor.is_none());
+            let ticket = refresh_goal_plan(&mut w, id);
+            snapshot(&mut w, id, ticket, board.clone());
             click_label(&mut w, "New goal");
             w.app.commit_text("A replacement draft".into());
         } else {
@@ -1400,6 +1402,35 @@ fn lost_create_reply_recovers_only_the_current_submitted_goal() {
             assert!(shown(&w, "Copy lead brief"));
         }
     }
+}
+
+#[test]
+fn lost_create_reply_opens_the_matching_archived_goal_without_a_lead_handoff() {
+    let mut w = Workbench::new();
+    let ws = workspace("Archived goal response");
+    let mut board = agent_plan::Board {
+        participants: vec![participant("lead", ws.panes[0].id, true)],
+        ..Default::default()
+    };
+    let id = start_managed_board(&mut w, ws, board.clone());
+    let (session, _) = lose_goal_create_reply(&mut w, id);
+    let mut archived = managed_plan(PlanStatus::Completed, TaskStatus::Done);
+    archived.id = session;
+    archived.goal = "Recover the submitted goal".into();
+    board.history = vec![archived];
+    board.active = Some(managed_plan(PlanStatus::WaitingForPlan, TaskStatus::Ready));
+
+    let ticket = refresh_goal_plan(&mut w, id);
+    snapshot(&mut w, id, ticket, board);
+
+    let panel = &w.app.state.agent_board;
+    assert!(panel.editor.is_none());
+    assert_eq!(panel.plans.view, Some(PlanView::Plan(session)));
+    assert!(panel.plans.error.is_none());
+    assert!(shown(&w, "Recover the submitted goal"));
+    assert!(!shown(&w, "Open lead terminal"));
+    assert!(!shown(&w, "Copy lead brief"));
+    assert!(w.idle());
 }
 
 #[test]

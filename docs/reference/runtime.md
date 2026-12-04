@@ -18,6 +18,10 @@ clients. The installed Windows smoke exercises the authenticated transport and w
 reconnection. A direct TCP token authenticates connections. Use SSH when the transport
 itself must be protected on an untrusted network.
 
+Direct TCP authentication has a ten-second deadline. The daemon accepts up to 32 concurrent
+connections on a direct TCP RPC endpoint or 64 on a local IPC endpoint. The separate local
+status hook accepts up to 32 producer connections.
+
 ## Managed Unix runtime directory
 
 The daemon creates its managed socket and shell-assets directory with mode `0700` on Unix.
@@ -40,6 +44,22 @@ health so older clients and daemons can continue connecting.
 
 Daemon and CLI integration tests check the original bytes and success semantics. UI tests
 check the warning and its removal on a healthy reconnect.
+
+Each running daemon needs its own state directory. The directory holds the workspace snapshot,
+Workbench files, and agent plans. Changing only the snapshot filename still uses the same
+directory. A second daemon reports that the directory is already in use. Choose a state file path
+distinct from generated shell assets and, on Unix, the IPC sockets.
+
+On Unix, the daemon syncs newly written state and the directory entries that point to it. If a
+directory sync fails after a file replacement, the running daemon keeps the committed state and
+logs that recovery after a host crash is uncertain.
+
+## Terminal frame size
+
+Terminal snapshots, incremental updates, and history pages stay within the IPC frame limit.
+On unusually dense output, a frame can omit hyperlink metadata or trailing text attached to
+individual cells. Terminal search and failure capture use the stored contents. History requests
+return the actual page offsets so navigation reaches the oldest retained rows after a resize.
 
 ## Managed workbench cache
 

@@ -6,13 +6,33 @@ pub mod semantic;
 mod terminal_modes;
 
 use daedalus_proto::{
-    CursorState, GridDelta, GridRow, GridSnapshot, PaneId, SearchMatch, TerminalModes,
+    CursorState, GridDelta, GridRow, GridSnapshot, HistoryPageBounds, PaneId, SearchMatch,
+    TerminalModes, types::MAX_TERMINAL_GRID_CELLS,
 };
+use std::ops::Range;
 use std::path::PathBuf;
 
 pub use builtin::BuiltinVt;
 pub use builtin::grid::{MAX_SEARCH_MATCHES, MAX_TRACE_BYTES};
 pub use semantic::{CommandTracker, TrackedOutcome};
+
+const MAX_SCROLLBACK_BYTES: usize = 128 * 1024 * 1024;
+
+fn advance_parser<P: vte::Perform, const OSC_BYTES: usize>(
+    parser: &mut vte::Parser<OSC_BYTES>,
+    performer: &mut P,
+    bytes: &[u8],
+) {
+    if bytes.is_ascii() && !bytes.is_empty() {
+        parser.advance(performer, bytes);
+    } else {
+        // vte 0.15 can skip the text after a UTF-8 scalar split across reads
+        // when the next call also ends inside a following scalar.
+        for byte in bytes {
+            parser.advance(performer, std::slice::from_ref(byte));
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct VtConfig {
@@ -77,6 +97,13 @@ pub trait VtEngine: Send {
     /// Returns up to `count` rows ending at the requested offset, clamped so
     /// a page smaller than the viewport can still reach the oldest history.
     fn scrollback_window(&self, offset_from_bottom: usize, count: usize) -> Vec<GridRow>;
+    fn scrollback_page(
+        &self,
+        offset_from_bottom: usize,
+        count: usize,
+    ) -> (Vec<GridRow>, Option<HistoryPageBounds>) {
+        (self.scrollback_window(offset_from_bottom, count), None)
+    }
     /// Finds the physical page containing a retained absolute row.
     fn history_offset_at(&self, abs_row: u64, count: usize) -> Option<usize>;
     fn search(&self, query: &str, case_sensitive: bool) -> Vec<SearchMatch>;
@@ -94,6 +121,58 @@ pub trait VtEngine: Send {
     fn cursor(&self) -> CursorState;
     fn current_abs_row(&self) -> u64;
     fn backend_name(&self) -> &'static str;
+}
+
+fn fit_history_rows(
+    rows: impl Iterator<Item = usize>,
+    row_width: &impl Fn(usize) -> usize,
+    limit: usize,
+) -> usize {
+    let mut budget = MAX_TERMINAL_GRID_CELLS;
+    rows.take(limit)
+        .take_while(|&row| {
+            if let Some(remaining) = budget.checked_sub(row_width(row)) {
+                budget = remaining;
+                true
+            } else {
+                false
+            }
+        })
+        .count()
+}
+
+fn history_page_bounds(
+    total: usize,
+    viewport_rows: usize,
+    offset: usize,
+    count: usize,
+    row_width: impl Fn(usize) -> usize,
+) -> (Range<usize>, Option<HistoryPageBounds>) {
+    if count == 0 || total == 0 {
+        return (0..0, None);
+    }
+    let oldest_count = fit_history_rows(0..total, &row_width, count.min(viewport_rows));
+    let oldest_offset = total - oldest_count;
+    let offset_from_bottom = offset.min(oldest_offset);
+    let end = total - offset_from_bottom;
+    let actual_count = fit_history_rows((0..end).rev(), &row_width, count);
+    let start = end - actual_count;
+    let newer_count = fit_history_rows(end..total, &row_width, count);
+    let newer_offset = offset_from_bottom - newer_count;
+    // Offset zero shows the live viewport, which can be shorter than a history
+    // request made before a resize. Stop before it if rows would be skipped.
+    let newer_offset = if newer_offset == 0 && offset_from_bottom > viewport_rows {
+        viewport_rows
+    } else {
+        newer_offset
+    };
+    let page = HistoryPageBounds {
+        offset_from_bottom,
+        oldest_offset,
+        older_offset: (total - start).min(oldest_offset),
+        newer_offset,
+    };
+    (start..end, Some(page))
 }
 
 fn centered_history_offset(index: usize, total: usize, count: usize) -> Option<usize> {
@@ -119,6 +198,55 @@ pub fn create_vt_engine(config: VtConfig) -> Box<dyn VtEngine> {
 mod tests {
     use super::*;
     use daedalus_proto::{CellFlags, Color};
+
+    #[test]
+    fn capped_history_pages_reach_the_oldest_row_without_gaps() {
+        let total = 300;
+        let visible = 120;
+        let widths = |row| if row < 180 { 4096 } else { 320 };
+        let mut offset = 0;
+        let mut pages = Vec::new();
+        loop {
+            let (page, bounds) = history_page_bounds(total, visible, offset, visible, widths);
+            let bounds = bounds.unwrap();
+            assert!(!page.is_empty());
+            if let Some(newer) = pages.last() {
+                assert!(
+                    page.end >= *newer,
+                    "a page omitted history before row {newer}"
+                );
+            }
+            pages.push(page.start);
+            if bounds.older_offset == offset {
+                assert_eq!(page.start, 0);
+                assert_eq!(offset, bounds.oldest_offset);
+                break;
+            }
+            offset = bounds.older_offset;
+        }
+        loop {
+            let (page, bounds) = history_page_bounds(total, visible, offset, visible, widths);
+            let bounds = bounds.unwrap();
+            if offset == 0 {
+                assert_eq!(page.end, total);
+                break;
+            }
+            let (newer, _) =
+                history_page_bounds(total, visible, bounds.newer_offset, visible, widths);
+            assert!(newer.start <= page.end && newer.end > page.end);
+            offset = bounds.newer_offset;
+        }
+    }
+
+    #[test]
+    fn a_newer_page_stops_before_a_shrunken_live_viewport() {
+        let (_, before_live) = history_page_bounds(16, 4, 6, 8, |_| 80);
+        let before_live = before_live.unwrap();
+        assert_eq!(before_live.newer_offset, 4);
+        let (page, after_resize) = history_page_bounds(16, 4, before_live.newer_offset, 8, |_| 80);
+        assert_eq!(page.end, 12);
+        assert_eq!(after_resize.unwrap().newer_offset, 0);
+    }
 
     #[test]
     fn hyperlink_limits_and_resize_do_not_leave_stale_targets() {

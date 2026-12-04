@@ -61,8 +61,92 @@ verify_checks() {
     return 1
 }
 
-case "$1" in
+validate_release_tag() {
+    if [[ ! "$1" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+        echo "Expected a release tag in the form vMAJOR.MINOR.PATCH." >&2
+        return 1
+    fi
+}
+
+release_tag_object() {
+    local tag=$1
+    gh api "repos/{owner}/{repo}/git/ref/tags/$tag" |
+        jq -er --arg ref "refs/tags/$tag" '
+            select(.ref == $ref and (.object.type == "commit" or .object.type == "tag"))
+            | .object.sha
+            | select(test("^[a-f0-9]{40}$"))
+        '
+}
+
+prepare_release() {
+    local tag=$1 release id tag_object
+    validate_release_tag "$tag"
+    release=$(gh release view "$tag" --json databaseId,isDraft,isPrerelease,tagName)
+    if ! id=$(jq -er --arg tag "$tag" '
+        select(.tagName == $tag and .isDraft == true and .isPrerelease == false)
+        | .databaseId
+        | select(type == "number" and . > 0)
+    ' <<< "$release"); then
+        printf 'Expected a stable draft release for %s.\n' "$tag" >&2
+        return 1
+    fi
+    if ! tag_object=$(release_tag_object "$tag"); then
+        printf 'Missing or invalid Git reference refs/tags/%s.\n' "$tag" >&2
+        return 1
+    fi
+    printf 'tag=%s\nid=%s\ntag_object=%s\n' "$tag" "$id" "$tag_object" >> "$GITHUB_OUTPUT"
+}
+
+publish_release() {
+    local tag=$1 id=$2 expected_tag_object=$3 version tag_object api release expected missing
+    validate_release_tag "$tag"
+    if [[ ! "$id" =~ ^[1-9][0-9]*$ ]]; then
+        echo "Expected a numeric release ID." >&2
+        return 1
+    fi
+    if ! tag_object=$(release_tag_object "$tag") || [[ "$tag_object" != "$expected_tag_object" ]]; then
+        printf 'Release tag moved or is unavailable: %s.\n' "$tag" >&2
+        return 1
+    fi
+    api="repos/{owner}/{repo}/releases/$id"
+    release=$(gh api "$api")
+    if ! jq -e --arg tag "$tag" '
+        .tag_name == $tag and .prerelease == false and (.draft | type) == "boolean"
+    ' <<< "$release" >/dev/null; then
+        printf 'Release %s does not match %s.\n' "$id" "$tag" >&2
+        return 1
+    fi
+    version=${tag#v}
+    local packages=(
+        "daedalus-$tag-x86_64-unknown-linux-gnu.tar.gz"
+        "daedalus-$tag-aarch64-apple-darwin.tar.gz"
+        "daedalus-$tag-x86_64-pc-windows-msvc.zip"
+        "daedalus-$version-amd64.deb"
+        "daedalus-$version-1-x86_64.pkg.tar.zst"
+        "daedalus-$version-arm64.pkg"
+        "daedalus-$version-x86_64.pkg"
+        "daedalus-$version-x64.msi"
+    )
+    expected=$(printf '%s\n' "${packages[@]}" | jq -Rsc 'split("\n")[:-1] | map(., . + ".sha256")')
+    missing=$(jq -r --argjson expected "$expected" '
+        [.assets[] | select(.state == "uploaded" and (.size | type) == "number" and .size > 0) | .name]
+        | ($expected - .)[]
+    ' <<< "$release")
+    if [[ -n "$missing" ]]; then
+        printf 'Missing or unusable release assets for %s:\n%s\n' "$tag" "$missing" >&2
+        return 1
+    fi
+    if jq -e '.draft' <<< "$release" >/dev/null; then
+        # A recovered older release must not replace a newer release as latest.
+        release=$(gh api --method PATCH "$api" -F draft=false -f make_latest=legacy)
+    fi
+    jq -er --arg tag "$tag" 'select(.tag_name == $tag and .draft == false) | .html_url' <<< "$release"
+}
+
+case "${1:-}" in
     sync) sync_lockfile "$2" ;;
     verify) verify_checks "$2" "$3" "$4" ;;
-    *) echo "Usage: $0 sync BRANCH | verify PR BRANCH HEAD" >&2; exit 2 ;;
+    prepare-release) prepare_release "$2" ;;
+    publish-release) publish_release "$2" "$3" "$4" ;;
+    *) echo "Usage: $0 sync BRANCH | verify PR BRANCH HEAD | prepare-release TAG | publish-release TAG ID TAG_OBJECT" >&2; exit 2 ;;
 esac

@@ -578,12 +578,9 @@ impl WidgetEditor {
             let next = next_widget.and_then(|widget| snapshot.document.widget_definition(widget));
             let definition_changed = previous != next;
             let widget_changed = Some(selected) != next_widget || definition_changed;
-            let clear_action_output = self.action_output && widget_changed;
             if widget_changed {
                 self.clear_report_refresh();
                 self.detail_session = Some(uuid::Uuid::new_v4());
-            }
-            if clear_action_output {
                 self.action_output = false;
                 self.preview = None;
             }

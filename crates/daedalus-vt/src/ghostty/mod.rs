@@ -4,7 +4,9 @@ use crate::{
     MAX_TRACE_BYTES, SemanticEvent, VtConfig, VtEngine,
     builtin::grid::{search_rows, truncate_utf8_tail},
 };
-use daedalus_proto::{CursorState, GridDelta, GridRow, GridSnapshot, PaneId, SearchMatch};
+use daedalus_proto::{
+    CursorState, GridDelta, GridRow, GridSnapshot, HistoryPageBounds, PaneId, SearchMatch,
+};
 use native::{Info, Terminal};
 
 pub struct GhosttyVt {
@@ -200,13 +202,27 @@ impl VtEngine for GhosttyVt {
     }
 
     fn scrollback_window(&self, offset_from_bottom: usize, count: usize) -> Vec<GridRow> {
-        let oldest_page = self.scrollback_len() + usize::from(self.info.rows).saturating_sub(count);
-        let end = self.total() - offset_from_bottom.min(oldest_page);
-        let start = end.saturating_sub(count).max(self.first_visible_history());
-        (start..end)
+        self.scrollback_page(offset_from_bottom, count).0
+    }
+
+    fn scrollback_page(
+        &self,
+        offset_from_bottom: usize,
+        count: usize,
+    ) -> (Vec<GridRow>, Option<HistoryPageBounds>) {
+        let first = self.first_visible_history();
+        let (range, bounds) = crate::history_page_bounds(
+            self.total() - first,
+            usize::from(self.info.rows),
+            offset_from_bottom,
+            count,
+            |_| usize::from(self.info.cols),
+        );
+        let rows = range
             .enumerate()
-            .map(|(index, y)| self.row(y, index))
-            .collect()
+            .map(|(index, y)| self.row(first + y, index))
+            .collect();
+        (rows, bounds)
     }
 
     fn history_offset_at(&self, abs_row: u64, count: usize) -> Option<usize> {

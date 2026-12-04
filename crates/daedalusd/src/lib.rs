@@ -1,6 +1,8 @@
 mod agent_bus;
 pub mod agent_detector;
+mod event_broadcast;
 pub mod external_hook;
+mod file_read;
 pub mod isolation;
 mod journal;
 pub mod manifest;
@@ -14,6 +16,7 @@ pub mod server;
 mod setup;
 pub mod shell_integration;
 pub mod supervisor;
+mod terminal_wire;
 pub mod workbench;
 pub mod worktree;
 

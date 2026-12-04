@@ -1,16 +1,91 @@
 use daedalus_proto::remote::{SshTarget, SshTunnel};
-use daedalus_proto::transport::IpcStream;
+use daedalus_proto::transport::{IpcEndpoint, IpcStream, parse_endpoint};
 use daedalus_proto::{
     ClientMessage, Request, ResponsePayload, ServerEvent, ServerMessage, read_frame, write_frame,
 };
 use std::collections::VecDeque;
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 
 pub type ClientError = Box<dyn std::error::Error>;
 const MAX_EVENTS_BEFORE_SUBSCRIBE_REPLY: usize = 16;
 
+#[derive(Clone, Copy)]
+enum ConnectionKind {
+    Local,
+    Ssh,
+    Tcp,
+}
+
+impl ConnectionKind {
+    fn for_socket(socket: &Path) -> Self {
+        if socket
+            .to_str()
+            .is_some_and(|path| path.starts_with("ssh://"))
+        {
+            Self::Ssh
+        } else if matches!(parse_endpoint(socket), IpcEndpoint::Tcp(_)) {
+            Self::Tcp
+        } else {
+            Self::Local
+        }
+    }
+
+    fn resolve_directory(self, dir: Option<PathBuf>) -> io::Result<PathBuf> {
+        match self {
+            Self::Ssh => Ok(dir.unwrap_or_else(|| PathBuf::from("."))),
+            // A loopback TCP endpoint can lead to another filesystem (WSL or a tunnel).
+            Self::Tcp => dir
+                .filter(|path| absolute_daemon_directory(path))
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "A TCP connection needs an absolute directory on the daemon host or a target ID.",
+                    )
+                }),
+            Self::Local => match dir {
+                Some(dir) if dir.has_root() => Ok(dir),
+                Some(dir) => {
+                    let joined = std::env::current_dir()?.join(dir);
+                    Ok(daedalus_proto::strip_windows_verbatim_prefix(
+                        std::fs::canonicalize(&joined).unwrap_or(joined),
+                    ))
+                }
+                None => std::env::current_dir(),
+            },
+        }
+    }
+}
+
+fn absolute_daemon_directory(path: &Path) -> bool {
+    // Determine the syntax of the supplied path without consulting the local filesystem.
+    if path.is_absolute() {
+        return true;
+    }
+    let path = path.as_os_str().as_encoded_bytes();
+    let separator = |byte| matches!(byte, b'/' | b'\\');
+    let drive_rooted = |path: &[u8]| matches!(path, [drive, b':', root, ..] if drive.is_ascii_alphabetic() && separator(*root));
+    let unc_rooted = |path: &[u8]| {
+        let mut parts = path.split(|&byte| separator(byte));
+        matches!((parts.next(), parts.next()), (Some(server), Some(share)) if !server.is_empty() && !share.is_empty())
+    };
+
+    if let Some(path) = path.strip_prefix(br"\\?\") {
+        return drive_rooted(path)
+            || (path
+                .get(..4)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(br"UNC\"))
+                && unc_rooted(&path[4..]));
+    }
+    !path.starts_with(br"\\.\")
+        && (path.starts_with(b"/")
+            || drive_rooted(path)
+            || path.strip_prefix(br"\\").is_some_and(unc_rooted))
+}
+
 pub struct DaemonClient {
     stream: IpcStream,
+    connection_kind: ConnectionKind,
     next_id: u64,
     pending_events: VecDeque<ServerEvent>,
     _tunnel: Option<SshTunnel>,
@@ -26,9 +101,9 @@ impl DaemonClient {
         socket: &Path,
         auth_token: Option<&str>,
     ) -> Result<Self, ClientError> {
-        let socket_str = socket.to_string_lossy();
-        let (stream, tunnel) = if socket_str.starts_with("ssh://") {
-            let target = SshTarget::parse(&socket_str)?;
+        let connection_kind = ConnectionKind::for_socket(socket);
+        let (stream, tunnel) = if matches!(connection_kind, ConnectionKind::Ssh) {
+            let target = SshTarget::parse(&socket.to_string_lossy())?;
             let tunnel = SshTunnel::start(target).await?;
             let stream = IpcStream::connect(tunnel.local_endpoint()).await?;
             (stream, Some(tunnel))
@@ -38,6 +113,7 @@ impl DaemonClient {
 
         let mut client = Self {
             stream,
+            connection_kind,
             next_id: 1,
             pending_events: VecDeque::new(),
             _tunnel: tunnel,
@@ -56,6 +132,22 @@ impl DaemonClient {
         }
 
         Ok(client)
+    }
+
+    pub(crate) fn resolve_directory(&self, dir: Option<PathBuf>) -> io::Result<PathBuf> {
+        self.connection_kind.resolve_directory(dir)
+    }
+
+    pub(crate) fn resolve_target_directory(
+        &self,
+        has_direct_id: bool,
+        dir: Option<PathBuf>,
+    ) -> io::Result<Option<PathBuf>> {
+        if has_direct_id {
+            Ok(None)
+        } else {
+            self.resolve_directory(dir).map(Some)
+        }
     }
 
     pub async fn request(
@@ -114,6 +206,71 @@ impl DaemonClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_directory_resolution_keeps_the_client_working_directory() {
+        let connection = ConnectionKind::for_socket(Path::new("daemon.sock"));
+        let cwd = std::env::current_dir().unwrap();
+        let canonical = daedalus_proto::strip_windows_verbatim_prefix(cwd.canonicalize().unwrap());
+        assert_eq!(connection.resolve_directory(None).unwrap(), cwd);
+        assert_eq!(
+            connection.resolve_directory(Some(".".into())).unwrap(),
+            canonical
+        );
+        let rooted = PathBuf::from("/home/developer/project");
+        assert_eq!(
+            connection.resolve_directory(Some(rooted.clone())).unwrap(),
+            rooted
+        );
+    }
+
+    #[test]
+    fn ssh_directory_resolution_uses_the_daemon_working_directory() {
+        let connection = ConnectionKind::for_socket(Path::new("ssh://devbox/run/daemon.sock"));
+        assert_eq!(connection.resolve_directory(None).unwrap(), Path::new("."));
+        for dir in [
+            "relative/../project",
+            "/home/developer/project",
+            r"C:\dev\project",
+        ] {
+            assert_eq!(
+                connection.resolve_directory(Some(dir.into())).unwrap(),
+                Path::new(dir)
+            );
+        }
+    }
+
+    #[test]
+    fn tcp_directory_resolution_requires_a_fully_qualified_daemon_path() {
+        let connection = ConnectionKind::for_socket(Path::new("tcp://localhost:7777"));
+        for dir in [
+            "/home/developer/project",
+            r"C:\dev\project",
+            "C:/dev/project",
+            r"\\server\share\project",
+            r"\\?\C:\dev\project",
+            r"\\?\UNC\server\share\project",
+        ] {
+            assert_eq!(
+                connection.resolve_directory(Some(dir.into())).unwrap(),
+                Path::new(dir)
+            );
+        }
+        for dir in [
+            None,
+            Some("relative"),
+            Some(r"C:relative"),
+            Some(r"\drive-relative"),
+        ] {
+            assert_eq!(
+                connection
+                    .resolve_directory(dir.map(PathBuf::from))
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+    }
     use daedalus_proto::{PaneId, transport::IpcListener};
 
     async fn connection() -> (DaemonClient, IpcStream) {

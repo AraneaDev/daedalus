@@ -231,6 +231,7 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
     const data = call.request;
     let result;
     if (data.action.startsWith("agent.") && !data.action.startsWith("agent.plan.")) {
+      const cursor = state.daemonCursor ?? fixture.cursor;
       const fail = (message) => send({ error: { code: "invalid_request", message } }, 400);
       const failure = await state.agentBeforeRequest?.(data);
       if (failure) {
@@ -270,7 +271,7 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
         response.destroy();
         return;
       }
-      send({ result, cursor: fixture.cursor });
+      send({ result, cursor });
       return;
     }
     switch (data.action) {
@@ -565,9 +566,9 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
       case "terminal.updates": {
         const value = { ...fixture.terminal.result.value, resize_owner: state.owner };
         if (state.tallTerminal) {
-          const { rows, scrollback } = state.tallTerminal;
-          if (data.after == null) value.snapshot = {
-            ...snapshot, pane_id: data.pane_id, rows, scrollback_len: scrollback,
+          const { rows, scrollback, resizeSeq = snapshot.seq } = state.tallTerminal;
+          if (data.after == null || data.after < resizeSeq) value.snapshot = {
+            ...snapshot, seq: resizeSeq, pane_id: data.pane_id, rows, scrollback_len: scrollback,
             cursor: { ...snapshot.cursor, row: state.tallTerminal.cursorRow ?? snapshot.cursor.row },
             rows_data: numberedRows(scrollback, scrollback + rows),
           };
@@ -620,6 +621,27 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
         ] });
         break;
       case "terminal.scrollback":
+        if (state.historyPageWindow) {
+          if (!Number.isInteger(data.offset_from_bottom)) {
+            send({ error: { code: "invalid_request", message: "Scrollback offset must be an integer." } }, 400);
+            return;
+          }
+          const { rows, scrollback, maxRows } = state.historyPageWindow;
+          const count = Math.min(data.count, maxRows);
+          const total = scrollback + rows;
+          const oldest = total - count;
+          const offset = Math.min(data.offset_from_bottom, oldest);
+          const end = total - offset;
+          result = rpc("ScrollbackRows", {
+            pane_id: data.pane_id, total_scrollback: scrollback,
+            rows: numberedRows(end - count, end),
+            page: {
+              offset_from_bottom: offset, oldest_offset: oldest,
+              older_offset: Math.min(oldest, offset + count), newer_offset: Math.max(0, offset - count),
+            },
+          });
+          break;
+        }
         if (state.anchoredHistory) {
           result = rpc("ScrollbackRows", { pane_id: data.pane_id, total_scrollback: 114,
             rows: numberedRows(92, 96) });
@@ -639,7 +661,7 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
         });
         break;
       case "terminal.scrollback_at": {
-        const { target, missing, live, movesToHistory } = state.anchoredHistory;
+        const { target, missing, live, movesToHistory, page } = state.anchoredHistory;
         const found = data.abs_row === target && data.history_generation === 0 && !missing;
         if (found && live) {
           state.tallTerminal.liveTarget = movesToHistory ? target + 1 : target;
@@ -647,7 +669,9 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
         }
         result = rpc("ScrollbackAt", { pane_id: data.pane_id, history_generation: 0, total_scrollback: 114,
           offset_from_bottom: found ? live ? 0 : 3 : null,
-          rows: found ? [row("Row 112", 0, 112), row("Row 113", 1, 113), row("Needle", 2, target), row("Row 114", 3, 114)] : [],
+          rows: !found ? [] : page ? [row("Needle", 0, target), row("Row 114", 1, 114)] :
+            [row("Row 112", 0, 112), row("Row 113", 1, 113), row("Needle", 2, target), row("Row 114", 3, 114)],
+          page: found ? page : undefined,
         });
         break;
       }
@@ -701,7 +725,7 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await configurePage?.(page, state);
-  await page.goto("http://127.0.0.1:" + server.address().port + "/#" + token);
+  await page.goto("http://127.0.0.1:" + server.address().port + "/#" + token, { timeout: 10000 });
   return { page, calls, state, errors };
 }
 
@@ -3205,6 +3229,32 @@ test("an exited terminal keeps keyboard Find, Copy, and history review without P
   assert(!calls.some(({ request }) => ["terminal.input", "terminal.send_bytes", "terminal.paste"].includes(request.action)));
 });
 
+test("typing in the live terminal invalidates pending scrollback", async (t) => {
+  const { page, calls } = await start(t);
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("Initial text", { exact: true }).waitFor();
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  let awaiting = false;
+  await page.route("**/api/v2/actions/terminal.scrollback", async (route) => {
+    const response = await route.fetch();
+    awaiting = true;
+    await held;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  const input = page.getByRole("textbox", { name: "Interactive terminal" });
+  await input.press("Shift+PageUp");
+  await poll(() => awaiting);
+  await input.press("a");
+  await poll(() => calls.some(({ request }) => request.action === "terminal.input" && request.text === "a"));
+  const scrolled = page.waitForResponse((response) => response.url().endsWith("/terminal.scrollback"));
+  release();
+  await afterBrowserReply(page, await scrolled);
+  assert(await output.getByText("Initial text", { exact: true }).isVisible());
+  assert.equal(await output.getByText("Earlier row", { exact: true }).count(), 0);
+});
+
 test("a passive browser applies daemon terminal updates and sends ordered PTY input", async (t) => {
   const { page, calls, state, errors } = await start(t);
   const screen = page.getByTestId("terminal-output");
@@ -4195,6 +4245,103 @@ test("browser history pages and scrolls without gaps in a tall terminal", async 
   await output.getByText("Row 239", { exact: true }).waitFor({ state: "attached" });
 });
 
+test("browser follows short scrollback pages after a terminal resize", async (t) => {
+  const { page, state, calls } = await start(t, userWorkspace, (_, state) => {
+    state.tallTerminal = { rows: 8, scrollback: 12 };
+  });
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("Row 19", { exact: true }).waitFor();
+  // The daemon has resized, but the client has yet to receive that terminal update.
+  state.historyPageWindow = { rows: 4, scrollback: 16, maxRows: 3 };
+  const older = page.getByRole("button", { name: "Older output" });
+  const input = page.getByRole("textbox", { name: "Interactive terminal" });
+  const viewport = page.locator("#terminal-viewport");
+  const wheelOlder = async (deltaY) => {
+    await viewport.evaluate((node) => { node.scrollTop = 0; });
+    await viewport.dispatchEvent("wheel", { deltaY, deltaMode: 0, cancelable: true });
+  };
+  const reads = () => calls.filter(({ request }) => request.action === "terminal.scrollback")
+    .map(({ request }) => request);
+  const expectPage = async (offset, start) => {
+    await page.locator("#terminal-history").getByText("[SCROLL -" + offset + "]", { exact: true }).waitFor();
+    assert.deepEqual(await output.locator(".terminal-row").allTextContents(),
+      [start, start + 1, start + 2].map((row) => "Row " + row));
+  };
+  await older.click();
+  await expectPage(8, 9);
+  state.tallTerminal = { rows: 4, scrollback: 16, resizeSeq: snapshot.seq + 1 };
+  await page.waitForFunction(() => terminal.grid?.rows === 4);
+  await input.press("Shift+PageUp");
+  await expectPage(11, 6);
+  await wheelOlder(-8000);
+  await expectPage(14, 3);
+  await input.press("Shift+PageUp");
+  await expectPage(17, 0);
+  assert(await older.isDisabled());
+  await input.press("Shift+PageDown");
+  await expectPage(14, 3);
+  await wheelOlder(-1);
+  await expectPage(15, 2);
+  for (const [offset, start] of [[12, 5], [9, 8], [6, 11], [3, 14]]) {
+    await input.press("Shift+PageDown");
+    await expectPage(offset, start);
+  }
+  await input.press("Shift+PageDown");
+  await page.locator("#terminal-history").waitFor({ state: "hidden" });
+  await output.getByText("Row 19", { exact: true }).waitFor();
+  assert.deepEqual(reads().map(({ offset_from_bottom }) => offset_from_bottom), [8, 11, 14, 17, 14, 15, 12, 9, 6, 3]);
+  assert(reads().every(({ count }) => count === 8));
+});
+
+test("browser history displays the offset clamped by the daemon", async (t) => {
+  const { page, state } = await start(t, userWorkspace, (_, state) => {
+    state.tallTerminal = { rows: 8, scrollback: 12 };
+  });
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("Row 19", { exact: true }).waitFor();
+  state.historyPageWindow = { rows: 4, scrollback: 4, maxRows: 3 };
+  const older = page.getByRole("button", { name: "Older output" });
+  await older.click();
+  await output.getByText("Row 0", { exact: true }).waitFor();
+  assert.deepEqual(await output.locator(".terminal-row").allTextContents(), ["Row 0", "Row 1", "Row 2"]);
+  assert.equal(await page.locator("#terminal-history").textContent(), "[SCROLL -5]");
+  assert(await older.isDisabled());
+});
+
+test("browser wheel gestures stop at adjacent short scrollback pages", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.tallTerminal = { rows: 120, scrollback: 300 };
+    state.historyPageWindow = { ...state.tallTerminal, maxRows: 64 };
+  });
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("Row 300", { exact: true }).waitFor({ state: "attached" });
+  const viewport = page.locator("#terminal-viewport");
+  const wheel = async (deltaY) => {
+    await viewport.evaluate((node, older) => { node.scrollTop = older ? 0 : node.scrollHeight; }, deltaY < 0);
+    await viewport.dispatchEvent("wheel", { deltaY, deltaMode: 1, cancelable: true });
+  };
+  const expectPage = async (offset, start, end) => {
+    await page.locator("#terminal-history").getByText("[SCROLL -" + offset + "]", { exact: true }).waitFor();
+    const rows = output.locator(".terminal-row");
+    assert.equal(await rows.first().textContent(), "Row " + start);
+    assert.equal(await rows.last().textContent(), "Row " + end);
+  };
+  await page.getByRole("button", { name: "Older output" }).click();
+  await expectPage(120, 236, 299);
+  await wheel(-70);
+  await expectPage(184, 172, 235);
+  await wheel(70);
+  await expectPage(120, 236, 299);
+  await wheel(-1);
+  await expectPage(121, 235, 298);
+  await wheel(-1.25);
+  const offsets = () => calls.filter(({ request }) => request.action === "terminal.scrollback")
+    .map(({ request }) => request.offset_from_bottom);
+  await poll(() => offsets().length === 5);
+  assert.deepEqual(offsets(), [120, 184, 120, 121, 123]);
+  await expectPage(123, 233, 296);
+});
+
 for (const transition of ["Live output", "terminal input", "Shift+End"]) {
   test(`${transition} reveals the cursor when returning from a tall terminal's history`, async (t) => {
     const { page, calls } = await start(t, userWorkspace, (_, state) => {
@@ -4310,6 +4457,26 @@ for (const action of ["Find", "Activity", "missing Activity row"]) {
     }
   });
 }
+
+test("browser adopts page cursors from an anchored history response", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.tallTerminal = { rows: 4, scrollback: 114, match: 103 };
+    state.anchoredHistory = {
+      target: 103,
+      page: { offset_from_bottom: 3, oldest_offset: 116, older_offset: 5, newer_offset: 1 },
+    };
+    state.historyPageWindow = { rows: 4, scrollback: 114, maxRows: 2 };
+  });
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("Row 117", { exact: true }).waitFor();
+  assert(await page.evaluate(() => showTerminalRow(103)));
+  await output.getByText("Needle", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Older output" }).click();
+  await output.getByText("Row 112", { exact: true }).waitFor();
+  const history = calls.find(({ request }) => request.action === "terminal.scrollback");
+  assert.equal(history.request.offset_from_bottom, 5);
+  assert.equal(await page.locator("#terminal-history").textContent(), "[SCROLL -5]");
+});
 
 test("an anchored row reported as live waits for a fresh terminal viewport", async (t) => {
   let release;
@@ -9299,7 +9466,7 @@ test("Agent Board retains a goal draft when its roster or active goal changes", 
   assert.equal(planIds[0], planIds[1]);
 });
 
-for (const scenario of ["matching goal", "competing goal", "replaced draft", "registration before loss", "registration after loss"]) {
+for (const scenario of ["matching goal", "closed goal", "competing goal", "replaced draft", "registration before loss", "registration after loss"]) {
   test(`Agent Board refreshes a goal after a lost Create reply with a ${scenario}`, async (t) => {
     const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
     const { page, state, calls } = await start(t, workspace);
@@ -9348,9 +9515,13 @@ for (const scenario of ["matching goal", "competing goal", "replaced draft", "re
       await newGoal.click();
       await goal.fill("Keep this replacement draft");
     }
-    state.plans.active = scenario === "competing goal"
-      ? { ...committedGoal, id: "10300000-0000-4000-8000-000000000020", goal: "A different goal" }
-      : committedGoal;
+    if (scenario === "closed goal") {
+      state.plans.history = [{ ...committedGoal, status: "cancelled", cancellation_reason: "Work already handled" }];
+    } else {
+      state.plans.active = scenario === "competing goal"
+        ? { ...committedGoal, id: "10300000-0000-4000-8000-000000000020", goal: "A different goal" }
+        : committedGoal;
+    }
     if (scenario === "registration before loss") await refreshAttentionFixture(page);
     else await board.getByRole("button", { name: "Refresh board", exact: true }).click();
 
@@ -9360,7 +9531,14 @@ for (const scenario of ["matching goal", "competing goal", "replaced draft", "re
       assert.equal(await brief.count(), 0);
       await registration.getByRole("button", { name: "Back", exact: true }).click();
     }
-    if (scenario === "matching goal" || nested) {
+    if (scenario === "closed goal") {
+      await draft.waitFor({ state: "hidden" });
+      await board.getByText("Goal was submitted and is now cancelled.", { exact: true }).waitFor();
+      const historicalGoal = board.getByRole("region", { name: "Goal details", exact: true });
+      await historicalGoal.getByText("Reason · Work already handled", { exact: true }).waitFor();
+      assert.equal(await page.evaluate(() => document.activeElement.textContent), committedGoal.goal);
+      assert.equal(await brief.count(), 0);
+    } else if (scenario === "matching goal" || nested) {
       await draft.waitFor({ state: "hidden", timeout: 3000 });
       await brief.waitFor();
       assert(await board.getByRole("button", { name: "Open lead terminal", exact: true }).isVisible());
@@ -9377,6 +9555,26 @@ for (const scenario of ["matching goal", "competing goal", "replaced draft", "re
     assert.equal(creates().length, 1);
   });
 }
+
+test("Agent Board Goals updates setup when an unbound Agent terminal exits", async (t) => {
+  const { page, state } = await start(t);
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Goals", exact: true }).click();
+  const plans = board.getByRole("region", { name: "Goal plan", exact: true });
+  const newGoal = plans.getByRole("button", { name: "New goal", exact: true });
+  await newGoal.waitFor();
+  state.workspace = {
+    ...state.workspace,
+    panes: state.workspace.panes.map((pane) => pane.id === fixture.pane
+      ? { ...pane, status: { exited: { code: 0 } } } : pane),
+  };
+  await page.evaluate(() => refreshWorkspace(true));
+  await newGoal.waitFor({ state: "hidden" });
+  await plans.getByRole("button", { name: "Open an Agent", exact: true }).click();
+  await page.locator("#pane-dialog").waitFor();
+  assert.equal(await page.locator("#pane-role").inputValue(), "agent");
+});
 
 test("Agent Board keeps standalone coordination available when the daemon lacks goal plans", async (t) => {
   const { page, calls, state } = await start(t);
@@ -14522,6 +14720,76 @@ test("Agent Board manual refresh preserves focus and coalesces repeated activati
   await board.getByText("Board refreshed.", { exact: true }).waitFor();
 });
 
+test("Agent Board does not submit a policy change checked against a retired daemon", async (t) => {
+  const { page, state, calls } = await start(t, userWorkspace, suppressBackgroundWorkspacePoll);
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Participants", exact: true }).click();
+  const participants = board.getByRole("region", { name: "Participants", exact: true });
+  await participants.getByRole("button", { name: "Direct dispatch", exact: true }).click();
+  await page.waitForFunction(() => window.boardView?.rosterRead == null);
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  let awaiting = false;
+  state.agentAfterRequest = ({ action }) => {
+    if (action !== "agent.board" || awaiting) return;
+    awaiting = true;
+    return held;
+  };
+  const save = participants.getByRole("button", { name: "Save approval mode", exact: true });
+  await save.click();
+  await poll(() => awaiting);
+  const nextEpoch = "77777777-7777-4777-8777-777777777777";
+  state.daemonCursor = { ...fixture.cursor, epoch: nextEpoch };
+  await page.evaluate(() => refreshEvents());
+  await page.waitForFunction((epoch) => daemonEpoch === epoch, nextEpoch);
+  release();
+  await page.waitForFunction(() => !window.boardView.writing);
+  assert(!calls.some(({ request }) => request.action === "agent.set_approval_mode"));
+  await board.getByText(/The daemon connection changed/).waitFor();
+  await participants.getByText("Unsaved: Direct dispatch", { exact: true }).waitFor();
+  await save.click();
+  await board.getByText("Approval mode updated.", { exact: true }).waitFor();
+  assert.equal(calls.filter(({ request }) => request.action === "agent.set_approval_mode").length, 1);
+});
+
+test("Agent Board rechecks registration when the daemon changes during terminal preflight", async (t) => {
+  const { page, state, calls } = await start(t, userWorkspace, suppressBackgroundWorkspacePoll);
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Participants", exact: true }).click();
+  await board.locator(`#board-registration button[data-focus-key="${fixture.pane}"]`).click();
+  const editor = board.getByRole("region", { name: "Register participant", exact: true });
+  const name = editor.getByLabel("Participant name", { exact: true });
+  await name.fill("reviewer");
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  let awaiting = false;
+  state.beforeWorkspaceState = () => {
+    if (awaiting) return;
+    awaiting = true;
+    return held;
+  };
+  const submit = editor.getByRole("button", { name: "Register participant", exact: true });
+  await submit.click();
+  await poll(() => awaiting);
+  const nextEpoch = "77777777-7777-4777-8777-777777777777";
+  state.daemonCursor = { ...fixture.cursor, epoch: nextEpoch };
+  await page.evaluate(() => refreshEvents());
+  await page.waitForFunction((epoch) => daemonEpoch === epoch, nextEpoch);
+  // The pending terminal read returns the current daemon's reply. The earlier
+  // Agent Board read still describes a different daemon.
+  release();
+  await editor.getByText(/The daemon connection changed/).waitFor();
+  assert.equal(await name.inputValue(), "reviewer");
+  assert(!calls.some(({ request }) => request.action === "agent.join"));
+  await submit.click();
+  await board.getByText("Participant registered.", { exact: true }).waitFor();
+  assert.equal(calls.filter(({ request }) => request.action === "agent.join").length, 1);
+});
+
 test("Agent Board refreshes Participants independently when the board read fails", async (t) => {
   const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
   const { page, state, calls } = await start(t, workspace, undefined, { deviceScaleFactor: 1.5 });
@@ -14767,6 +15035,46 @@ test("board_activity_filters keeps retained results and resolves captured task t
   await participant.selectOption("");
   await category.getByRole("button", { name: "All", exact: true }).press("Enter");
   assert.equal(await list.getByRole("listitem").count(), cases.length + 1);
+});
+
+test("Agent Board filters paged Activity without losing the result brief", async (t) => {
+  const cases = require("./fixtures/agent-board-activity.json");
+  const proposal = cases.find(({ event }) => event.kind === "task_proposed").event;
+  const completion = cases.find(({ event }) => event.kind === "task_finished").event;
+  const { page, state, calls } = await start(t, userWorkspace, suppressBackgroundWorkspacePoll);
+  state.board.recent = [
+    { ...proposal, sequence: 1 },
+    ...Array.from({ length: 64 }, (_, index) => ({
+      sequence: index + 2, kind: "message", from: "lead", to: "reviewer", text: "Message " + (index + 1),
+    })),
+    { ...completion, sequence: 66 },
+  ];
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Activity", exact: true }).click();
+  const activity = board.getByRole("region", { name: "Activity", exact: true });
+  const category = activity.getByRole("group", { name: "Activity type" });
+  const participant = activity.getByRole("combobox", { name: "Activity participant" });
+  const messages = category.getByRole("button", { name: "Messages", exact: true });
+  const list = activity.locator("#board-timeline-list");
+  await messages.press("Enter");
+  assert.equal(await messages.getAttribute("aria-pressed"), "true");
+  for (const name of ["lead", "reviewer"]) {
+    await participant.selectOption(name);
+    await list.getByText("lead → reviewer · Message 1", { exact: true }).waitFor();
+    assert.equal(await list.getByRole("listitem").count(), 64);
+  }
+  await category.getByRole("button", { name: "Results", exact: true }).press("Enter");
+  const result = list.getByRole("button", { name: /Blocked.*Check release notes/ });
+  await result.press("Enter");
+  const details = board.getByRole("region", { name: "Result details", exact: true });
+  await details.getByText("Notes reviewed", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  assert(await result.evaluate((node) => node === document.activeElement));
+  assert.deepEqual(calls.filter(({ request }) => request.action === "agent.timeline")
+    .map(({ request }) => request.after), [0, 64]);
+  await participant.selectOption("lead");
+  await activity.getByText("No events match these filters.", { exact: true }).waitFor();
 });
 
 test("Agent Board Activity distinguishes loading, failure, and an empty result", async (t) => {
@@ -16598,7 +16906,8 @@ for (const scenario of ["manual refresh and unrelated results", "new definitions
         await route.fulfill({ response, headers: { "x-fixture-read": String(sequence) }, json: body });
       });
     });
-    await poll(() => reads === 1 && calls.some(({ request }) => request.action === "widget.results"));
+    // The first reply stays held even when startup is slow enough for later reads.
+    await poll(() => reads >= 1 && calls.some(({ request }) => request.action === "widget.results"));
     if (scenario === "a reselected workspace") {
       await page.getByTestId("workspace-" + second.id).click();
       await page.getByRole("heading", { name: second.name, exact: true }).waitFor();

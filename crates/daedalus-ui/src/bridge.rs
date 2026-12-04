@@ -26,9 +26,9 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use daedalus_proto::{
-    AgentState, ClientMessage, ContainerHealth, GitWorkspaceStatus, GridRow, GridSnapshot, PaneId,
-    PaneSummary, PortMapping, ProtoError, ResponsePayload, SearchMatch, ServerEvent, WorkspaceId,
-    WorkspaceInfo, WorkspaceManifest,
+    AgentState, ClientMessage, ContainerHealth, GitWorkspaceStatus, GridRow, GridSnapshot,
+    HistoryPageBounds, PaneId, PaneSummary, PortMapping, ProtoError, ResponsePayload, SearchMatch,
+    ServerEvent, WorkspaceId, WorkspaceInfo, WorkspaceManifest,
 };
 use launch::{
     connect_endpoint, daemon_startup_error, should_auto_spawn_daemon, spawn_daemon_detached,
@@ -114,6 +114,10 @@ pub enum WorkbenchOperation {
         save_draft: Option<uuid::Uuid>,
     },
     WidgetPreview(uuid::Uuid),
+    WidgetRead {
+        revision: u64,
+        navigation: u64,
+    },
     WidgetRefresh {
         revision: u64,
         token: uuid::Uuid,
@@ -446,6 +450,7 @@ pub struct AnchoredScrollback {
     pub history_generation: u64,
     pub total_scrollback: usize,
     pub offset_from_bottom: Option<usize>,
+    pub page: Option<HistoryPageBounds>,
     pub rows: Vec<GridRow>,
 }
 
@@ -632,6 +637,7 @@ pub enum UiEvent {
         pane_id: PaneId,
         generation: u64,
         total_scrollback: usize,
+        page: Option<HistoryPageBounds>,
         rows: Vec<GridRow>,
     },
     ScrollbackFailed {

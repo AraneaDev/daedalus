@@ -67,16 +67,15 @@ that pane and workspace.
 - Managed goals use `agent.plan.get` and `agent.plan.apply`. Tasks shows the active goal state,
   completion count, and next actor. **Goals** opens the active goal and history. Plans require
   approval of the reviewed revision under either standalone dispatch policy. If a plan refresh
-  fails,
-  both clients show a warning and keep the last successful plan snapshot, including its
+  fails, both clients show a warning and keep the last successful plan snapshot, including its
   **Needs you** entries and current review. A successful refresh updates those entries.
 - **New goal** is available in Tasks and Goals whenever there is no active goal and an online
   participant or eligible Agent terminal is available. The managed lead is selected in the draft.
   **Add existing terminal** registers an open, unbound Agent terminal with `agent.join`. Confirmed
-  registration persists independently of
-  the goal. Restore the same draft and let the operator select the new participant's role. Keep
-  the draft through roster changes, competing goals, and recoverable submission errors. A
-  confirmed goal offers **Open lead terminal** and **Copy lead brief** with its workspace ID,
+  registration persists independently of the goal. Restore the draft and let the operator select
+  the new participant's role. Keep the draft through roster changes, competing goals, and
+  recoverable submission errors. A confirmed active goal offers **Open lead terminal** and
+  **Copy lead brief** with its workspace ID,
   plan ID, and workspace-scoped `agent plan status` command.
 
 ## Refresh and writes
@@ -103,8 +102,9 @@ uncertainty and let the operator check the latest state before retrying. Apply a
 reply only while its workspace, selection, or form still matches.
 
 If a goal was saved and its Create reply was lost, a fresh plan read can confirm the submitted
-goal ID for the still-open draft in the same workspace. Show the lead handoff without submitting
-Create again. Keep the draft open if the read returns a different goal.
+goal ID in the active goal or recent history in the same workspace. Open the confirmed goal
+without submitting Create again. Show the lead handoff for an active goal. Keep the draft open if
+the read has no matching goal.
 
 ## Shared scenarios
 

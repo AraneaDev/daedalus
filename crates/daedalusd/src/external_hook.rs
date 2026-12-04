@@ -13,6 +13,7 @@ use tokio::task::JoinSet;
 use tracing::{debug, error, info, warn};
 
 const MAX_LINE_BYTES: usize = 65_536;
+const MAX_HOOK_CONNECTIONS: usize = 32;
 
 fn default_info_level() -> StatusLevel {
     StatusLevel::Info
@@ -70,6 +71,11 @@ impl ExternalHookServer {
         self.listener.local_endpoint()
     }
 
+    #[cfg(unix)]
+    pub(crate) fn cleanup(&self) {
+        self.listener.cleanup();
+    }
+
     /// Serves incoming NDJSON status connections until `shutdown` resolves, then cleans up.
     pub async fn serve(mut self, shutdown: impl Future<Output = ()>) -> std::io::Result<()> {
         tokio::pin!(shutdown);
@@ -78,7 +84,13 @@ impl ExternalHookServer {
 
         loop {
             tokio::select! {
-                accept_res = self.listener.accept() => {
+                biased;
+                _ = &mut shutdown => {
+                    debug!(socket = %self.listener.local_endpoint().display(), "shutting down external status hook");
+                    break;
+                }
+                Some(_) = connections.join_next(), if !connections.is_empty() => {}
+                accept_res = self.listener.accept(), if connections.len() < MAX_HOOK_CONNECTIONS => {
                     match accept_res {
                         Ok(stream) => {
                             let reg = Arc::clone(&self.registry);
@@ -89,11 +101,6 @@ impl ExternalHookServer {
                             error!(error = %e, "external hook accept failed");
                         }
                     }
-                    while connections.try_join_next().is_some() {}
-                }
-                _ = &mut shutdown => {
-                    debug!(socket = %self.listener.local_endpoint().display(), "shutting down external status hook");
-                    break;
                 }
             }
         }
@@ -313,9 +320,9 @@ mod tests {
         let reg = test_registry(dir.path());
         let sock = dir.path().join("nested").join("events.sock");
 
-        // Stale file (not listening) should be removed and rebound
+        // A stale socket (no longer listening) can be removed and rebound.
         std::fs::create_dir_all(sock.parent().unwrap()).unwrap();
-        std::fs::write(&sock, b"stale").unwrap();
+        drop(std::os::unix::net::UnixListener::bind(&sock).unwrap());
 
         let hook = ExternalHookServer::bind(sock.clone(), Arc::clone(&reg))
             .await

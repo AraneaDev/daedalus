@@ -51,6 +51,7 @@ struct WorkspaceRecord {
     compose_project_name: Option<String>,
     external_compose_project: Option<String>,
     compose_project_override: Option<String>,
+    compose_environment: ComposeEnvironment,
     pending_compose_override: Option<isolation::PreparedComposeOverride>,
     git_branch: Option<String>,
     git_status: Option<GitWorkspaceStatus>,
@@ -68,6 +69,12 @@ struct WorkspaceRecord {
     external_statuses: Vec<ExternalStatus>,
     manifest: Option<WorkspaceManifest>,
     project: daedalus_proto::ProjectInfo,
+}
+
+enum ComposeEnvironment {
+    Reconstructible,
+    WithCallerOverrides,
+    MissingCallerOverrides,
 }
 
 impl WorkspaceRecord {
@@ -135,6 +142,10 @@ impl WorkspaceRecord {
             agent_preset: self.manifest.as_ref().and_then(|m| m.agent_preset.clone()),
             compose_project_name: self.compose_project_identity.clone(),
             compose_project_override: self.compose_project_override.clone(),
+            compose_requires_caller_environment: !matches!(
+                self.compose_environment,
+                ComposeEnvironment::Reconstructible
+            ),
         }
     }
 
@@ -157,6 +168,14 @@ impl WorkspaceRecord {
                 "Compose project {project:?} is reserved for external or shared use. Close without Compose teardown."
             )));
         }
+        if matches!(
+            self.compose_environment,
+            ComposeEnvironment::MissingCallerOverrides
+        ) {
+            return Err(ProtoError::InvalidRequest(
+                "The original launch environment for this Compose project is unavailable after restart. Tear it down from the original environment, then close without Compose teardown.".into(),
+            ));
+        }
         Ok(self.compose_project_name.clone())
     }
 }
@@ -168,15 +187,40 @@ struct WorkspaceCloseOptions {
     persist: bool,
 }
 
+type ComposeDown = fn(&Path, &str, &HashMap<String, String>) -> Result<(), String>;
+
 struct WorkspaceCleanupCommands {
-    compose_down: fn(&Path, &str) -> Result<(), String>,
+    compose_down: ComposeDown,
     remove_worktree: fn(&Path, bool) -> Result<(), WorktreeError>,
+}
+
+struct CheckoutUser {
+    name: String,
+    root_dir: PathBuf,
+    canonical_root_dir: Option<PathBuf>,
+    registered_checkout_root: Option<PathBuf>,
+}
+
+impl CheckoutUser {
+    fn uses(&self, checkout: &Path) -> bool {
+        self.canonical_root_dir
+            .as_deref()
+            .into_iter()
+            .chain(self.registered_checkout_root.as_deref())
+            .any(|root| root.starts_with(checkout))
+            || self.root_dir.is_absolute()
+                && canonicalize(&self.root_dir).is_ok_and(|root| root.starts_with(checkout))
+    }
+}
+
+fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(path).map(daedalus_proto::strip_windows_verbatim_prefix)
 }
 
 impl Default for WorkspaceCleanupCommands {
     fn default() -> Self {
         Self {
-            compose_down: isolation::run_compose_down,
+            compose_down: isolation::run_compose_down_with_env,
             remove_worktree: worktree::remove_worktree,
         }
     }
@@ -192,6 +236,7 @@ struct PreparedWorkspaceComponents {
     project: daedalus_proto::ProjectInfo,
     external_compose_project: Option<String>,
     compose_project_override: Option<String>,
+    caller_overrides_manifest: bool,
 }
 
 fn prepare_workspace_components(
@@ -202,7 +247,12 @@ fn prepare_workspace_components(
     caller_env: HashMap<String, String>,
     reserved_ports: &HashSet<u16>,
 ) -> std::io::Result<PreparedWorkspaceComponents> {
-    let loaded_manifest = manifest::load_project_manifest(root_dir);
+    // Generated Compose paths must stay with this checkout if its alias moves.
+    let canonical_root_dir = std::fs::canonicalize(root_dir)
+        .ok()
+        .map(daedalus_proto::strip_windows_verbatim_prefix);
+    let checkout = canonical_root_dir.as_deref().unwrap_or(root_dir);
+    let loaded_manifest = manifest::load_project_manifest(checkout);
     let extra_ports = loaded_manifest
         .as_ref()
         .map(|m| m.extra_ports.as_slice())
@@ -211,29 +261,29 @@ fn prepare_workspace_components(
         .as_ref()
         .map(|m| m.env.clone())
         .unwrap_or_default();
+    let caller_overrides_manifest = caller_env
+        .iter()
+        .any(|(key, value)| merged_env.get(key) != Some(value));
     let compose_project_override = caller_env.get(isolation::COMPOSE_PROJECT_NAME_ENV).cloned();
     merged_env.extend(caller_env);
     let external_compose_project = merged_env.get(isolation::COMPOSE_PROJECT_NAME_ENV).cloned();
 
     let (plan, compose_override) = isolation::plan_workspace_isolation(
         compose_project,
-        root_dir,
+        checkout,
         slot_index,
         &merged_env,
         reserved_ports,
         extra_ports,
-        isolation::workspace_compose_override_path(root_dir, id),
+        isolation::workspace_compose_override_path(checkout, id),
     )?;
-    let (git_status, git_branch) = match worktree::git_workspace_status_and_branch(root_dir) {
+    let (git_status, git_branch) = match worktree::git_workspace_status_and_branch(checkout) {
         Some((status, branch)) => (Some(status), branch),
-        None => (None, worktree::current_branch(root_dir)),
+        None => (None, worktree::current_branch(checkout)),
     };
-    let canonical_root_dir = std::fs::canonicalize(root_dir)
-        .ok()
-        .map(daedalus_proto::strip_windows_verbatim_prefix);
     let project = daedalus_proto::ProjectInfo {
-        repository: worktree::primary_checkout(root_dir),
-        tools: manifest::detect_tools(root_dir, compose_override.is_some()),
+        repository: worktree::primary_checkout(checkout),
+        tools: manifest::detect_tools(checkout, compose_override.is_some()),
     };
     Ok(PreparedWorkspaceComponents {
         project,
@@ -245,6 +295,7 @@ fn prepare_workspace_components(
         manifest: loaded_manifest.map(|m| m.workspace_manifest),
         external_compose_project,
         compose_project_override,
+        caller_overrides_manifest,
     })
 }
 
@@ -264,6 +315,16 @@ fn build_workspace_record(
             .clone()
             .or(saved_compose_project)
     };
+    let compose_environment = if entry.compose_requires_caller_environment {
+        ComposeEnvironment::MissingCallerOverrides
+    } else if prepared.caller_overrides_manifest
+        && prepared.external_compose_project.is_none()
+        && prepared.plan.compose_project_name.is_some()
+    {
+        ComposeEnvironment::WithCallerOverrides
+    } else {
+        ComposeEnvironment::Reconstructible
+    };
     WorkspaceRecord {
         id: entry.id,
         name: entry.name.clone(),
@@ -278,6 +339,7 @@ fn build_workspace_record(
         compose_project_name: prepared.plan.compose_project_name,
         external_compose_project: prepared.external_compose_project,
         compose_project_override: prepared.compose_project_override,
+        compose_environment,
         pending_compose_override: prepared.compose_override,
         git_branch: prepared.git_branch,
         git_status: prepared.git_status,
@@ -309,10 +371,11 @@ pub struct Registry {
     pub(crate) client_local: client_local::ClientLocal,
     supervisor: Supervisor,
     shell_integration: ShellIntegration,
-    event_tx: broadcast::Sender<ServerEvent>,
+    event_tx: crate::event_broadcast::EventPublisher,
     state_store: Option<StateStore>,
     agent_bus: crate::agent_bus::Store,
     pub(crate) workbench_store: WorkbenchStore,
+    pub(crate) runner_completions: Arc<crate::pane_actor::RunnerCompletions>,
     persist_lock: Arc<Mutex<persistence::PersistenceWriteState>>,
     snapshot_rejected: Arc<AtomicBool>,
     deferred_workspaces: Arc<RwLock<Vec<PersistedWorkspace>>>,
@@ -351,10 +414,11 @@ impl Registry {
             client_local: Default::default(),
             supervisor,
             shell_integration,
-            event_tx,
+            event_tx: crate::event_broadcast::EventPublisher::new(event_tx),
             state_store,
             agent_bus,
             workbench_store: WorkbenchStore::new(workbench_directory),
+            runner_completions: Default::default(),
             persist_lock: Arc::new(Mutex::new(persistence::PersistenceWriteState::Unchecked)),
             snapshot_rejected: Default::default(),
             deferred_workspaces: Default::default(),
@@ -583,6 +647,7 @@ impl Registry {
             agent_preset: None,
             compose_project_name: None,
             compose_project_override: None,
+            compose_requires_caller_environment: false,
         });
         entry.slot_index = slot_index;
         Self::prepare_registered_workspace(
@@ -745,27 +810,31 @@ impl Registry {
 
         // Git hooks can run while other workspace requests proceed. Serialize registration
         // and rollback from here, and check whether a request already claimed this checkout.
-        let create_guard = self.create_lock.lock().await;
+        let create_guard = self.create_lock.clone().lock_owned().await;
         let mut info = match self
             .register_workspace(name, path.clone(), env, false)
             .await
         {
             Ok(info) => info,
             Err(error) => {
-                let already_registered = self
-                    .workspaces
-                    .read()
-                    .await
-                    .values()
-                    .any(|record| record.canonical_root_dir == wt.canonical_target);
-                let cleanup_error = if already_registered {
-                    "another workspace is using the checkout".into()
-                } else {
-                    match tokio::task::spawn_blocking(move || wt.rollback()).await {
-                        Ok(Ok(())) => return Err(error),
-                        Ok(Err(reason)) => reason,
-                        Err(task_error) => task_error.to_string(),
+                let users = self.checkout_users(None).await;
+                let cleanup = tokio::task::spawn_blocking(move || {
+                    // The blocking rollback can outlive its requester.
+                    let _create_guard = create_guard;
+                    if let Some(workspace) =
+                        users.iter().find(|user| user.uses(&wt.canonical_target))
+                    {
+                        return Err(format!(
+                            "workspace {:?} is using the checkout",
+                            workspace.name
+                        ));
                     }
+                    wt.rollback()
+                });
+                let cleanup_error = match cleanup.await {
+                    Ok(Ok(())) => return Err(error),
+                    Ok(Err(reason)) => reason,
+                    Err(task_error) => task_error.to_string(),
                 };
                 return Err(ProtoError::IoError(format!(
                     "{error}. Worktree cleanup at {} failed: {cleanup_error}. Inspect the checkout and branch with git worktree list before retrying.",
@@ -850,8 +919,39 @@ impl Registry {
         Ok(lifecycle.lock_owned().await)
     }
 
+    pub(crate) async fn workspace_membership_changed(&self) {
+        self.event_tx.membership_changed().await;
+    }
+
     fn notify_membership(&self) {
         let _ = self.event_tx.send(ServerEvent::WorkspaceMembershipChanged);
+    }
+
+    /// The caller holds the creation lock until cleanup finishes.
+    async fn checkout_users(&self, excluding: Option<WorkspaceId>) -> Vec<CheckoutUser> {
+        let workspaces = self.workspaces.read().await;
+        let deferred = self.deferred_workspaces.read().await;
+        workspaces
+            .values()
+            .filter(|record| Some(record.id) != excluding)
+            .map(|record| CheckoutUser {
+                name: record.name.clone(),
+                root_dir: record.root_dir.clone(),
+                canonical_root_dir: Some(record.canonical_root_dir.clone()),
+                registered_checkout_root: record.registered_checkout_root.clone(),
+            })
+            .chain(
+                deferred
+                    .iter()
+                    .filter(|record| Some(record.id) != excluding)
+                    .map(|record| CheckoutUser {
+                        name: record.name.clone(),
+                        root_dir: record.root_dir.clone(),
+                        canonical_root_dir: None,
+                        registered_checkout_root: record.registered_checkout_root.clone(),
+                    }),
+            )
+            .collect()
     }
 
     pub async fn close_workspace(
@@ -922,6 +1022,7 @@ impl Registry {
             let project = if compose_down {
                 let reserved = self.retired_compose_projects.read().await;
                 ws.compose_teardown_project(&reserved)?
+                    .map(|project| (project, ws.injected_env.clone()))
             } else {
                 None
             };
@@ -974,8 +1075,8 @@ impl Registry {
                 // Hold both guards if the blocking operation outlives its caller.
                 let mut cleaned = false;
                 let result = (|| {
-                    if let Some(project) = project {
-                        (commands.compose_down)(&cleanup_root, &project).map_err(|error| {
+                    if let Some((project, environment)) = project {
+                        (commands.compose_down)(&cleanup_root, &project, &environment).map_err(|error| {
                             ProtoError::IoError(format!(
                                 "panes stopped; workspace retained for retry after Compose teardown failed: {error}"
                             ))
@@ -1068,27 +1169,12 @@ impl Registry {
                 "Workspace has no recorded checkout target. {advice} Reopen the workspace to register its current directory."
             )));
         };
-        let siblings: Vec<_> = if force_worktree_removal.is_some() {
-            self.workspaces
-                .read()
-                .await
-                .values()
-                .filter(|record| record.id != id)
-                .map(|record| {
-                    (
-                        record.root_dir.clone(),
-                        record.canonical_root_dir.clone(),
-                        record.name.clone(),
-                    )
-                })
-                .collect()
+        let siblings = if force_worktree_removal.is_some() {
+            self.checkout_users(Some(id)).await
         } else {
             Vec::new()
         };
         tokio::task::spawn_blocking(move || {
-            let canonicalize = |path: &Path| {
-                std::fs::canonicalize(path).map(daedalus_proto::strip_windows_verbatim_prefix)
-            };
             let target = canonicalize(&root_dir).map_err(|error| {
                 if force_worktree_removal.is_some() {
                     map_worktree_error(WorktreeError::NotAWorktree(root_dir))
@@ -1104,12 +1190,10 @@ impl Registry {
                 )));
             }
             if let Some(force) = force_worktree_removal {
-                if let Some((_, _, name)) = siblings.iter().find(|(root, canonical, _)| {
-                    canonical.starts_with(&target)
-                        || canonicalize(root).is_ok_and(|path| path.starts_with(&target))
-                }) {
+                if let Some(sibling) = siblings.iter().find(|sibling| sibling.uses(&target)) {
                     return Err(ProtoError::InvalidRequest(format!(
-                        "Workspace {name:?} also uses this checkout. Close without removing the worktree."
+                        "Workspace {:?} also uses this checkout. Close without removing the worktree.",
+                        sibling.name
                     )));
                 }
                 worktree::validate_worktree_removal(&target, force).map_err(map_worktree_error)?;
@@ -1794,7 +1878,11 @@ mod tests {
     async fn compose_only_cleanup_rejects_a_retargeted_alias_before_draining() {
         use std::os::unix::fs::symlink;
 
-        fn record_compose(path: &Path, project: &str) -> Result<(), String> {
+        fn record_compose(
+            path: &Path,
+            project: &str,
+            _environment: &HashMap<String, String>,
+        ) -> Result<(), String> {
             std::fs::write(
                 path.parent().unwrap().join("compose-record"),
                 format!("{} {project}", path.display()),
@@ -2176,8 +2264,17 @@ mod tests {
             .unwrap();
         assert!(checkout.is_dir());
 
+        let subproject = checkout.join("subproject");
+        #[cfg(unix)]
+        let nested_root = {
+            let alias = dir.path().join("nested-alias");
+            std::os::unix::fs::symlink(&subproject, &alias).unwrap();
+            alias
+        };
+        #[cfg(not(unix))]
+        let nested_root = subproject;
         let descendant = registry
-            .create_workspace("nested".into(), checkout.join("subproject"), HashMap::new())
+            .create_workspace("nested".into(), nested_root.clone(), HashMap::new())
             .await
             .unwrap();
         let adjacent_root = dir.path().join("shared-adjacent");
@@ -2192,10 +2289,47 @@ mod tests {
             .unwrap_err();
         assert!(matches!(error, ProtoError::InvalidRequest(message) if message.contains("nested")));
         assert!(checkout.join("subproject/project.txt").is_file());
+        #[cfg(unix)]
+        let mut deferred = registry.workspaces.read().await[&descendant.id].to_persisted();
         registry
             .close_workspace(descendant.id, false, false, false)
             .await
             .unwrap();
+        #[cfg(unix)]
+        {
+            // An unavailable alias was deferred. Its current spelling now
+            // resolves elsewhere, but its original checkout is still recorded.
+            std::fs::remove_file(&nested_root).unwrap();
+            std::os::unix::fs::symlink(&adjacent_root, &nested_root).unwrap();
+            deferred.awaiting_checkout_target = true;
+            registry.deferred_workspaces.write().await.push(deferred);
+            let mut committed = false;
+            let error = registry
+                .close_workspace_internal(
+                    sibling.id,
+                    WorkspaceCloseOptions {
+                        compose_down: false,
+                        remove_worktree: true,
+                        force_remove_worktree: false,
+                        persist: true,
+                    },
+                    WorkspaceCleanupCommands {
+                        remove_worktree: |_, _| {
+                            panic!("the deferred workspace still uses this checkout")
+                        },
+                        ..WorkspaceCleanupCommands::default()
+                    },
+                    &mut committed,
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, ProtoError::InvalidRequest(message) if message.contains("nested"))
+            );
+            assert!(!committed);
+            assert!(checkout.join("subproject/project.txt").is_file());
+            registry.deferred_workspaces.write().await.clear();
+        }
         registry
             .close_workspace(sibling.id, false, true, false)
             .await
@@ -2225,7 +2359,7 @@ mod tests {
             );
         };
         let commit = |message| {
-            git(&["add", ".env"]);
+            git(&["add", ".env", "subproject/project.txt"]);
             git(&[
                 "-c",
                 "user.name=Fixture",
@@ -2237,6 +2371,8 @@ mod tests {
             ]);
         };
         git(&["init", "-b", "main"]);
+        std::fs::create_dir(repo.join("subproject")).unwrap();
+        std::fs::write(repo.join("subproject/project.txt"), "tracked").unwrap();
         std::fs::write(repo.join(".env"), "PORT=65500\n").unwrap();
         commit("overflowing port");
         git(&["branch", "existing"]);
@@ -2266,6 +2402,33 @@ mod tests {
         git(&["show-ref", "--verify", "refs/heads/existing"]);
         assert_eq!(worktree::discover_worktrees(&repo).unwrap().len(), 1);
         assert_eq!(registry.list_workspaces().await.len(), 1);
+
+        let checkout = worktrees.join("repo").join("claimed");
+        let descendant = checkout.join("subproject");
+        let create_guard = registry.create_lock.lock().await;
+        let create = registry.create_worktree_workspace(
+            repo.clone(),
+            "claimed".into(),
+            true,
+            HashMap::new(),
+        );
+        tokio::pin!(create);
+        tokio::select! {
+            result = &mut create => panic!("creation finished while registration was locked: {result:?}"),
+            result = tokio::time::timeout(Duration::from_secs(10), async {
+                while !descendant.join("project.txt").is_file() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }) => result.expect("Git did not create the tracked subproject"),
+        }
+        registry
+            .register_workspace("nested".into(), descendant.clone(), HashMap::new(), true)
+            .await
+            .unwrap();
+        drop(create_guard);
+        let error = create.await.unwrap_err();
+        assert!(descendant.join("project.txt").is_file());
+        assert!(error.to_string().contains("using the checkout"), "{error}");
 
         std::fs::write(repo.join(".env"), "# no port reservation\n").unwrap();
         commit("remove invalid port");
@@ -3650,6 +3813,97 @@ SHARED_KEY = "from_manifest"
     }
 
     #[tokio::test]
+    async fn compose_teardown_requires_available_workspace_environment_after_restore() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let state_path = root.join("state.json");
+        let open_registry = || {
+            Registry::new_with_state_store(
+                test_supervisor(),
+                ShellIntegration::prepare(root).unwrap(),
+                broadcast::channel(8).0,
+                Some(StateStore::new(state_path.clone())),
+            )
+        };
+        std::fs::write(root.join("compose.yaml"), "services: {}\n").unwrap();
+        std::fs::write(
+            root.join(".daedalus.toml"),
+            "[env]\nCOMPOSE_PROFILES = 'manifest-profile'\n",
+        )
+        .unwrap();
+        let environment =
+            |profile: &str| HashMap::from([("COMPOSE_PROFILES".into(), profile.into())]);
+        let registry = open_registry();
+        let transient = registry
+            .create_workspace(
+                "transient".into(),
+                root.into(),
+                environment("transient-profile"),
+            )
+            .await
+            .unwrap();
+        let reproducible = registry
+            .create_workspace(
+                "reproducible".into(),
+                root.into(),
+                environment("manifest-profile"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(transient.compose_teardown_available, Some(true));
+        assert_eq!(reproducible.compose_teardown_available, Some(true));
+        assert!(
+            !std::fs::read_to_string(&state_path)
+                .unwrap()
+                .contains("transient-profile")
+        );
+        drop(registry);
+
+        let registry = open_registry();
+        assert_eq!(registry.restore_persisted_workspaces().await.unwrap(), 2);
+        assert_eq!(
+            registry
+                .workspace_state(reproducible.id)
+                .await
+                .unwrap()
+                .compose_teardown_available,
+            Some(true)
+        );
+        assert_eq!(
+            registry
+                .workspace_state(transient.id)
+                .await
+                .unwrap()
+                .compose_teardown_available,
+            Some(false)
+        );
+        let mut committed = false;
+        let error = registry
+            .close_workspace_internal(
+                transient.id,
+                WorkspaceCloseOptions {
+                    compose_down: true,
+                    remove_worktree: false,
+                    force_remove_worktree: false,
+                    persist: true,
+                },
+                WorkspaceCleanupCommands {
+                    compose_down: |_, _, _| panic!("the launch environment is unavailable"),
+                    ..WorkspaceCleanupCommands::default()
+                },
+                &mut committed,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("original launch environment"),
+            "{error}"
+        );
+        assert!(!committed);
+        assert!(registry.workspace_state(transient.id).await.is_ok());
+    }
+
+    #[tokio::test]
     async fn same_checkout_compose_overrides_are_independent_across_restore() {
         let dir = TempDir::new().unwrap();
         let root = dir.path();
@@ -3668,7 +3922,10 @@ SHARED_KEY = "from_manifest"
             let files = &workspace.injected_env["COMPOSE_FILE"];
             let sep = if cfg!(windows) { ';' } else { ':' };
             let (compose, override_file) = files.rsplit_once(sep).unwrap();
-            assert_eq!(Path::new(compose), base);
+            assert_eq!(
+                Path::new(compose).canonicalize().unwrap(),
+                base.canonicalize().unwrap()
+            );
             PathBuf::from(override_file)
         };
         let registry = open_registry();
@@ -3804,7 +4061,11 @@ SHARED_KEY = "from_manifest"
 
     #[tokio::test]
     async fn close_retry_does_not_repeat_successful_compose_teardown() {
-        fn record_compose_down(checkout: &Path, project: &str) -> Result<(), String> {
+        fn record_compose_down(
+            checkout: &Path,
+            project: &str,
+            _environment: &HashMap<String, String>,
+        ) -> Result<(), String> {
             let marker = checkout.parent().unwrap().join("compose-done");
             std::fs::OpenOptions::new()
                 .create_new(true)
@@ -4049,7 +4310,7 @@ SHARED_KEY = "from_manifest"
                         persist: true,
                     },
                     WorkspaceCleanupCommands {
-                        compose_down: |_, _| Ok(()),
+                        compose_down: |_, _, _| Ok(()),
                         ..WorkspaceCleanupCommands::default()
                     },
                     &mut committed,
@@ -4144,7 +4405,7 @@ SHARED_KEY = "from_manifest"
             drop(gate);
             assert_eq!(
                 health.expect("health should not wait for the writer gate"),
-                expected
+                Some(expected)
             );
             if expected == PersistenceHealth::TemporarySnapshotRejected {
                 assert_eq!(std::fs::read(&path).unwrap(), broken);
@@ -4333,6 +4594,7 @@ SHARED_KEY = "from_manifest"
             agent_preset: None,
             compose_project_name: None,
             compose_project_override: None,
+            compose_requires_caller_environment: false,
         };
         let mut state = crate::persistence::PersistedState::default();
         state.workspaces.push(unresolved.clone());

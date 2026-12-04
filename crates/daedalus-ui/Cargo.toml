@@ -18,6 +18,7 @@ glyphon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 shell-words = "1"
+tempfile.workspace = true
 tokio.workspace = true
 toml.workspace = true
 tracing.workspace = true
@@ -35,7 +36,6 @@ zbus = "5.19"
 [dev-dependencies]
 wgpu = { workspace = true, features = ["noop"] }
 daedalusd = { path = "../daedalusd" }
-tempfile.workspace = true
 
 [lints]
 workspace = true

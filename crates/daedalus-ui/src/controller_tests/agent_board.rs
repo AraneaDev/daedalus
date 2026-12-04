@@ -4156,10 +4156,11 @@ fn task_filter_keeps_the_roster_collapsed_and_supports_keyboard_selection() {
         .collect::<Vec<_>>();
     let participants = names
         .iter()
-        .map(|name| Participant {
+        .enumerate()
+        .map(|(index, name)| Participant {
             name: name.clone(),
             pane: PaneId::new(),
-            online: false,
+            online: index == 0,
         })
         .collect();
     let board = Board {
@@ -4277,6 +4278,51 @@ fn task_filter_keeps_the_roster_collapsed_and_supports_keyboard_selection() {
 }
 
 #[test]
+fn keyboard_focus_recovers_when_the_last_approval_disappears() {
+    use daedalus_ui::agent_board::Tab;
+    use winit::keyboard::{Key, NamedKey};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Approval count focus");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            proposals: vec![Task {
+                id: uuid::Uuid::new_v4(),
+                from: "lead".into(),
+                to: "reviewer".into(),
+                goal: "Review readiness".into(),
+                done_when: "Checks pass".into(),
+                artifacts: vec![],
+                claimed: false,
+            }],
+            ..Default::default()
+        },
+    );
+    assert!(
+        rendered_board(&w)
+            .items
+            .iter()
+            .any(|item| { item.action == Some(Action::FocusApprovals) })
+    );
+    w.app.focus_agent_board(Action::FocusApprovals);
+    w.app.activate_agent_board(Action::CheckBoard);
+    let ticket = board_request(&w, id, Request::Board);
+    board_reply(&mut w, id, ticket, Ok(Board::default()));
+
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::Tab(Tab::Tasks))
+    );
+    w.app
+        .agent_board_key(&Key::Named(NamedKey::Enter), None, false);
+    assert!(daedalus_ui::agent_board::is_visible(&w.app.state));
+}
+
+#[test]
 fn task_inspector_returns_focus_and_announces_successful_approval() {
     use accesskit::{Live, Role};
     use daedalus_ui::agent_board::{Tab, layout};
@@ -4322,10 +4368,14 @@ fn task_inspector_returns_focus_and_announces_successful_approval() {
         .unwrap();
     w.app.activate_agent_board(review.clone());
     w.app.activate_agent_board(Action::CloseDetails);
-    let focus = Some(review.clone());
-    assert_eq!(w.app.state.agent_board.focused, focus);
+    assert_eq!(w.app.state.agent_board.focused.as_ref(), Some(&review));
     let compact = layout(&w.app.state, Rect::new(0., 0., 440., 560.), 1.);
-    assert!(compact.items.iter().any(|item| item.action == focus));
+    assert!(
+        compact
+            .items
+            .iter()
+            .any(|item| item.action.as_ref() == Some(&review))
+    );
 
     w.app.activate_agent_board(review);
     w.app.activate_agent_board(Action::Approve(proposal.id));
