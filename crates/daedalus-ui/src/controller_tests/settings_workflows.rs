@@ -456,7 +456,8 @@ fn widget_source_preview_and_reorder_keeps_the_selected_input_and_element() {
     assert!(
         tree.nodes
             .iter()
-            .any(|(_, node)| node.label() == Some("No preview yet."))
+            .any(|(_, node)| node.role() == accesskit::Role::Label
+                && node.value() == Some("No preview yet."))
     );
     apply_control(&mut w, Control::CustomEditorDefinition);
     apply_control(&mut w, Control::CustomCommandSource);
