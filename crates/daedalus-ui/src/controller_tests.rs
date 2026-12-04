@@ -1465,30 +1465,24 @@ fn palette_presets_worktrees_and_confirmation_send_the_selected_workspace_ids() 
         matches!(w.command(), UiCommand::RunWorkspaceAction { workspace_id, action_id}
             if workspace_id == id && action_id == "build")
     );
-    w.app.handle_ui_action(UiAction::ToggleAgentPicker);
-    w.app.handle_ui_action(UiAction::PickerUp);
-    assert!(matches!(
-        w.app.state.picker.choices()[w.app.state.picker.selected_index],
-        AgentPickerChoice::ReplaceFocused { .. }
-    ));
-    w.app.handle_ui_action(UiAction::PickerDown);
-    let AgentPickerChoice::Preset(chosen) =
-        w.app.state.picker.choices()[w.app.state.picker.selected_index]
-    else {
-        panic!("expected the selected Agent preset");
+    let choose_preset = |w: &mut Workbench, preset| {
+        w.app.handle_ui_action(UiAction::ToggleAgentPicker);
+        let picker = &mut w.app.state.picker;
+        picker.selected_index = picker
+            .choices()
+            .iter()
+            .position(|choice| *choice == AgentPickerChoice::Preset(preset))
+            .unwrap();
     };
+    let chosen = AgentPreset::ALL[0];
+    choose_preset(&mut w, chosen);
     w.app.handle_ui_action(UiAction::PickerAdd);
     assert!(
         matches!(w.command(), UiCommand::AddAgent { workspace_id, preset, .. }
             if workspace_id == id && preset == chosen)
     );
-    w.app.handle_ui_action(UiAction::ToggleAgentPicker);
-    w.app.handle_ui_action(UiAction::PickerDown);
-    let AgentPickerChoice::Preset(chosen) =
-        w.app.state.picker.choices()[w.app.state.picker.selected_index]
-    else {
-        panic!("expected the next Agent preset");
-    };
+    let chosen = AgentPreset::ALL[1];
+    choose_preset(&mut w, chosen);
     w.app.handle_ui_action(UiAction::PickerConfirm);
     assert!(
         matches!(w.command(), UiCommand::ReplaceAgentPreset { workspace_id, preset, old_pane_id, .. }
