@@ -15,11 +15,13 @@ use daedalus_ui::{
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 const BOARD: NodeId = NodeId(28);
-const TOGGLE: NodeId = NodeId(29);
+const BOARD_TAB: NodeId = NodeId(29);
 const EDITOR_FEEDBACK: NodeId = NodeId(32);
 const OUTCOME_GROUP: NodeId = NodeId(33);
 const GOAL_LEAD_OPTIONS: NodeId = NodeId(34);
 const BOARD_FEEDBACK: NodeId = NodeId(35);
+const WORKSPACE_TABS: NodeId = NodeId(36);
+const TERMINALS_TAB: NodeId = NodeId(37);
 
 fn item_id(
     workspace: WorkspaceId,
@@ -104,18 +106,28 @@ pub(super) fn append(
 ) -> Option<NodeId> {
     let workspace = state.active_workspace_id?;
     if let Some(toolbar) = layout.workspace_toolbar(scale) {
-        let control = WorkspaceControl::AgentBoard;
-        let mut button = named(Role::Button, control.label(state));
-        button.add_action(AccessAction::Click);
-        button.set_toggled(layout.agent_board.is_some().into());
-        button.set_bounds(bounds(toolbar.rect(control)));
-        button.set_keyboard_shortcut(if cfg!(target_os = "macos") {
-            "Cmd+Shift+G"
-        } else {
-            "Ctrl+Shift+G"
-        });
-        root.push_child(TOGGLE);
-        nodes.push((TOGGLE, button));
+        let mut tabs = named(Role::TabList, "Workspace views");
+        tabs.set_orientation(Orientation::Horizontal);
+        for (control, id) in [
+            (WorkspaceControl::Terminals, TERMINALS_TAB),
+            (WorkspaceControl::AgentBoard, BOARD_TAB),
+        ] {
+            let mut tab = named(Role::Tab, control.label(state));
+            tab.add_action(AccessAction::Click);
+            tab.set_selected(control.is_selected_view(layout.agent_board.is_some()));
+            tab.set_bounds(bounds(toolbar.rect(control)));
+            if control == WorkspaceControl::AgentBoard {
+                tab.set_keyboard_shortcut(if cfg!(target_os = "macos") {
+                    "Cmd+Shift+G"
+                } else {
+                    "Ctrl+Shift+G"
+                });
+            }
+            tabs.push_child(id);
+            nodes.push((id, tab));
+        }
+        root.push_child(WORKSPACE_TABS);
+        nodes.push((WORKSPACE_TABS, tabs));
     }
     let mut focus = None;
     if let Some(board) = &layout.agent_board {
@@ -492,8 +504,14 @@ pub(super) fn action(
     if request.target_tree != TreeId::ROOT {
         return None;
     }
+    let destination = if layout.agent_board.is_some() {
+        TERMINALS_TAB
+    } else {
+        BOARD_TAB
+    };
     if layout.workspace_header.is_some()
-        && request.target_node == TOGGLE
+        && state.active_workspace_id.is_some()
+        && request.target_node == destination
         && request.action == AccessAction::Click
     {
         return Some(Action::Toggle);

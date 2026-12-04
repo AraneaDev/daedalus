@@ -168,7 +168,8 @@ pub(super) fn collect_prepared_quads(
         pane::collect_pane_quads(&mut quads, pane_rect, state, theme, s, border_w, cell_size);
     }
 
-    if let Some(pane) = layout.pane(state.focused_role)
+    if state.active_workspace_id.is_some()
+        && let Some(pane) = layout.pane(state.focused_role)
         && (state.zoomed || pane.has_split_tabs)
     {
         let selected = if state.image_preview_selected() {
@@ -352,17 +353,16 @@ pub(super) fn collect_prepared_quads(
         ));
         if let Some(toolbar) = layout.workspace_toolbar(s) {
             for (control, rect) in toolbar.controls {
-                if control == crate::layout::WorkspaceControl::AgentBoard
-                    && layout.agent_board.is_some()
-                {
+                if control.is_selected_view(layout.agent_board.is_some()) {
                     push_control(
                         &mut quads,
                         rect,
                         theme.border_focused.with_alpha(0.10),
-                        theme.border_focused.with_alpha(0.45),
+                        theme.border_focused.with_alpha(0.30),
                         border_w,
                         5. * s,
                     );
+                    push_focus_underline(&mut quads, rect, s, theme.border_focused);
                 } else if state.hovered_workspace_control == Some(control) {
                     quads.push(
                         QuadInstance::new(rect, theme.border_focused.with_alpha(0.055)).rounded(

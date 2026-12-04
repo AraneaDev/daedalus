@@ -130,12 +130,7 @@ impl DaedalusApp {
             && size.height as f32 >= footer_height * 5.;
         let width = size.width as f32;
         let full_height = size.height as f32;
-        let header =
-            if self.state.active_workspace_id.is_some() && full_height >= 160. * scale_factor {
-                40. * scale_factor
-            } else {
-                0.
-            };
+        let header = (40. * scale_factor).min(full_height / 3.);
         let footer = if show_footer { footer_height } else { 0. };
         let notice_bounds = Rect::new(
             0.,
@@ -193,6 +188,7 @@ impl DaedalusApp {
         layout.persistence_notice = notice;
         if header > 0. {
             layout.workspace_header = Some(Rect::new(0., 0., width, header));
+            layout.empty_workspace_header = self.state.active_workspace_id.is_none();
         }
         if content_top > 0. {
             let shift = |rect: &mut Rect| rect.y += content_top;

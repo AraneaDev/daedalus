@@ -29,8 +29,8 @@ participants. **Activity** shows the recipient of
 proposed, queued, and cancelled tasks, and includes the short task ID when a participant claims
 work. Open a result to see its details or create a follow-up. Select another workspace from the
 rail to see its Board. Use **Workspaces** to expand a collapsed rail. The workspace header gives
-you access to settings and command search while the Board is open. Use **Terminals** in the
-browser or **Back to terminals** on desktop to return to the selected workspace’s terminal.
+you access to settings and command search while the Board is open. Use the **Terminals**
+and **Agent Board** tabs to switch views in the selected workspace.
 On desktop, **Ctrl+Tab** and **Ctrl+Shift+Tab** also switch workspaces from the Board.
 When you choose **Open terminal** from a task, the terminal shows the participant and task
 beside its session name. Open **Agent Board** again to return to the same task and recipient

@@ -530,7 +530,13 @@ impl DaedalusApp {
                 self.handle_ui_action(UiAction::OpenWorkspaceActions)
             }
             HitTarget::OpenCommands => self.handle_ui_action(UiAction::ToggleCommandPalette),
-            HitTarget::OpenAgentBoard => self.activate_agent_board(Action::Toggle),
+            HitTarget::OpenTerminals if layout.agent_board.is_some() => {
+                self.activate_agent_board(Action::Toggle);
+            }
+            HitTarget::OpenAgentBoard if layout.agent_board.is_none() => {
+                self.activate_agent_board(Action::Toggle);
+            }
+            HitTarget::OpenTerminals | HitTarget::OpenAgentBoard => {}
             HitTarget::ToggleTheme => self.handle_ui_action(UiAction::ToggleStandardTheme),
             HitTarget::CustomWidget(index) => self.activate_widget(index),
             HitTarget::WidgetDetails(widget) => self.open_widget_details(Some(widget)),

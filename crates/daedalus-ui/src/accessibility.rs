@@ -562,6 +562,15 @@ pub(super) fn workbench_tree_with_layout(
     let mut nodes = vec![(STATUS, status)];
     let current_overlay = overlay(state);
     let board_open = daedalus_ui::agent_board::is_visible(state);
+    if current_overlay.is_none()
+        && state.active_workspace_id.is_none()
+        && let Some(header) = layout.and_then(|layout| layout.workspace_header)
+    {
+        let mut title = named(Role::Heading, "Daedalus");
+        title.set_bounds(bounds(header));
+        root.push_child(WORKSPACE_TITLE);
+        nodes.push((WORKSPACE_TITLE, title));
+    }
     if state.workspace_list_loaded && current_overlay.is_none() {
         controls.append_sidebar(
             state,
@@ -845,6 +854,13 @@ mod tests {
                     .collect();
                 assert_eq!(found.len(), 1);
                 assert_eq!(found[0].1.bounds(), Some(bounds(rect)));
+                if control.is_view_tab() {
+                    assert_eq!(found[0].1.role(), Role::Tab);
+                    assert_eq!(
+                        found[0].1.is_selected(),
+                        Some(control.is_selected_view(false))
+                    );
+                }
             }
         }
         let click = ActionRequest {

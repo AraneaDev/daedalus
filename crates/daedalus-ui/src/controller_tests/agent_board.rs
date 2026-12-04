@@ -1836,6 +1836,53 @@ fn task_creation_returns_focus_to_the_board_when_the_orchestrator_goes_offline()
 }
 
 #[test]
+fn workspace_views_are_two_persistent_tabs() {
+    let mut w = Workbench::new();
+    let metrics = ViewportMetrics {
+        size: (2560, 1440).into(),
+        scale_factor: 1.5,
+        cell: (12., 24.),
+    };
+    let empty = w.app.layout_for(metrics);
+    assert!(empty.workspace_header.is_some(), "empty Workbench header");
+    assert!(empty.sidebar.is_some(), "empty Workbench sidebar");
+
+    let ws = workspace("Testing workspace tabs");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.state.select_workspace(id);
+    w.app.state.agent_board.supported = true;
+    for (name, board_open) in [
+        ("Agent Board", true),
+        ("Agent Board", true),
+        ("Terminals", false),
+        ("Terminals", false),
+    ] {
+        let layout = w.app.layout_for(metrics);
+        let toolbar = layout.workspace_toolbar(metrics.scale_factor).unwrap();
+        let (_, tab) = toolbar
+            .controls
+            .into_iter()
+            .find(|(control, _)| control.label(&w.app.state) == name)
+            .expect(name);
+        w.app.pointer.position = (tab.x + tab.width / 2., tab.y + tab.height / 2.);
+        w.app.click_at(metrics);
+        assert_eq!(
+            daedalus_ui::agent_board::is_visible(&w.app.state),
+            board_open
+        );
+    }
+
+    w.app.open_agent_board();
+    let short = w.app.layout_for(ViewportMetrics {
+        size: (2560, 210).into(),
+        ..metrics
+    });
+    assert!(short.workspace_header.is_some(), "short Workbench header");
+    assert!(short.sidebar.is_some(), "short Workbench sidebar");
+}
+
+#[test]
 fn desktop_agent_board_keeps_the_workbench_header_and_workspace_rail() {
     use daedalus_ui::{layout::WorkspaceControl, sidebar_content::SidebarRow};
 

@@ -1006,6 +1006,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.shortcut("g")
     ui.wait_focus("Back to terminals")
     ui.wait_control("Workspaces")
+    ui.wait_control("Workspace views")
     ui.wait_control("Workspace settings")
     ui.wait_control("New goal")
     ui.key("Tab")
@@ -1264,7 +1265,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.click_control("Activity")
     ui.wait_control("Task cancelled", prefix=True)
 
-    ui.click_control("Back to terminals")
+    ui.activate_button("Terminals")
     ui.wait_focus(terminal)
     ui.shortcut("g")
     ui.wait_control("Task cancelled", prefix=True)

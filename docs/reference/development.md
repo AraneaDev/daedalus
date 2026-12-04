@@ -86,6 +86,10 @@ coordination behaviors and fixture scenarios.
 
 ### Comparing Workbench clients
 
+Put full workspace views in the shared **Workspace views** tabs and keep the header and
+workspace rail available when switching. Use modal dialogs for transient workflows. Terminal
+sessions and image previews use tabs within **Terminals**.
+
 Use the same workspace state and scenario ID in browser and desktop tests. Shared scenario
 fixtures live in `scripts/tests/fixtures/workbench-ux-scenarios.json`. Compare action labels and
 order, focus return, status and recovery, and the typed action each control requests. Capture each
@@ -94,8 +98,9 @@ client in both themes and compare the amount of space given to decisions, detail
 The Agent Board switches to a side-by-side inspector at 860 logical pixels of available
 Workbench width. Measure the main container content box in the browser and the Board bounds in
 the native client. The browser has 8 px of main padding on each side and a 240 px rail when it is
-expanded. The native Board takes the full window width. For a 980 px wide comparison, use
-approximately 1236 CSS px with the browser rail open and 980 logical px on desktop. For the compact
+expanded. The native Board also uses the area next to the 240 logical px workspace rail when it
+is expanded. For a 980 px wide comparison with both rails open, use approximately 1236 CSS px
+in the browser and 1220 logical px on desktop. For the compact
 390 CSS px browser capture with the rail above the Board, compare about 374 logical px on desktop.
 Measure the actual content width before recording captures, especially when zoom or scrollbars
 affect the layout.

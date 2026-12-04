@@ -55,7 +55,7 @@ pub(super) fn append_active_workspace(
                 }
                 WorkspaceControl::Settings => (OPEN_SETTINGS, Some(format!("{primary}+Shift+S"))),
                 WorkspaceControl::Theme => (TOGGLE_THEME, None),
-                WorkspaceControl::AgentBoard => continue,
+                WorkspaceControl::Terminals | WorkspaceControl::AgentBoard => continue,
             };
             let mut button = named(Role::Button, control.label(state));
             if let Some(shortcut) = shortcut {
