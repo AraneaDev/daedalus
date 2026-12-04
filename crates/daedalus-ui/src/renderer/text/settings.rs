@@ -963,7 +963,7 @@ impl TextRenderer {
                 Control::Save | Control::CustomSave | Control::CustomSaveTemplate => {
                     Some(WorkbenchIcon::Save)
                 }
-                Control::Launch if r.width < 150. * scale && dialog.is_assignments_page() => None,
+                Control::Launch if dialog.is_assignments_page() => None,
                 Control::Launch | Control::LaunchCustomTerminal => Some(WorkbenchIcon::Launch),
                 Control::Prev
                 | Control::CustomBack

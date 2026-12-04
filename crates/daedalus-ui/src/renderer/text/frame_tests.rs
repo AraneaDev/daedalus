@@ -1735,6 +1735,18 @@ fn compact_launch_presets_fit_guidance_and_the_launch_button() {
         let run = item.buffer.layout_runs().next().unwrap();
         assert_eq!(run.glyphs.last().unwrap().end, label.len(), "{label}");
     }
+
+    frame.state.settings.set_value(Control::Name, "Reviewer");
+    frame.labels(816., 560.);
+    let label = "Save & launch Reviewer";
+    let action = frame
+        .renderer
+        .modal_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text() == label)
+        .expect("visible named launch action");
+    let run = action.buffer.layout_runs().next().unwrap();
+    assert_eq!(run.glyphs.last().unwrap().end, label.len());
 }
 
 #[test]

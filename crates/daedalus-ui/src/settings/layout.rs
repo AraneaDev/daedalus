@@ -1597,6 +1597,7 @@ fn push_row(
     };
     let weights = |control| match control {
         control if Some(control) == fixed_control => 0.,
+        Launch if matches!(row, [Cancel, Save, Launch]) => 1.4,
         ForwardOutput if row.len() == 4 => 1.6,
         ForwardOutput if row.len() == 2 => 1.3,
         ForwardOutput if row.contains(&RerunOutput) => 1.8,
