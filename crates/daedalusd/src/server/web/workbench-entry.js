@@ -1,4 +1,4 @@
-import { captureBoardVisit, showAgentBoard, startAgentBoard } from "./workbench-agent-board.js";
+import { captureBoardVisit, leaveAgentBoard, showAgentBoard, startAgentBoard } from "./workbench-agent-board.js";
 import * as plans from "./workbench-agent-plans.js";
 import * as clipboard from "./workbench-client-local.js";
 import * as coordination from "./workbench-coordination.js";
@@ -16,4 +16,4 @@ settings.startSettings({
 });
 startAgentBoard(plans);
 clipboard.startLocalClient();
-startWorkbench({ board: { captureBoardVisit }, clipboard, coordination, settings, setup });
+startWorkbench({ board: { captureBoardVisit, leaveAgentBoard }, clipboard, coordination, settings, setup });

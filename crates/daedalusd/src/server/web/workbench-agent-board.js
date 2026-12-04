@@ -8,7 +8,7 @@ import {
   selectOptions, stableList, textInput, valueOf,
 } from "./workbench-ui.js";
 import {
-  actionRpc, activeWorkspace, chooseWorkspace, dialogs, execute, focusTerminalCapture,
+  actionRpc, activeWorkspace, dialogs, execute, focusTerminalCapture,
   invalidateTerminalNavigation, paneId, paneSummary, request, rpc, setPane, workspaceGeneration, workspaceId,
 } from "./workbench.js";
 
@@ -55,25 +55,25 @@ const activeTask = (view, id) => view.state?.tasks.find((task) => task.id === id
 const taskById = (view, id) => proposalById(view, id) ?? activeTask(view, id);
 const emptyEventPage = () => ({ cursor: 0, events: [], gap: false });
 
-function renderBoardWorkspace() {
-  const selector = byId("board-workspace-select");
-  const choices = [...byId("workspaces").querySelectorAll("button[data-id]")]
-    .map((control) => [control.dataset.id, control.firstChild?.textContent ?? control.textContent]);
-  selector.hidden = choices.length < 2;
-  fillSelect(selector, choices, workspaceId);
+function showWorkbenchView(board) {
+  byId("terminals-view").hidden = board;
+  byId("agent-board").hidden = !board;
+  for (const [id, current] of [["open-board", board], ["back-to-terminals", !board]]) {
+    const control = byId(id);
+    if (current) control.setAttribute("aria-current", "page");
+    else control.removeAttribute("aria-current");
+  }
+  document.dispatchEvent(new Event("workbench:view"));
 }
 
-on("board-workspace-select", "change", async (event) => {
-  const view = boardView;
-  const id = event.currentTarget.value;
-  if (!view || !id || id === workspaceId) return;
+document.addEventListener("workbench:workspace-pending", () => {
+  if (!boardView) return;
   byId("agent-board").setAttribute("data-switching-workspace", "");
   boardStatus("Switching workspace…");
-  const selection = chooseWorkspace(id);
-  const generation = workspaceGeneration;
-  await selection;
-  if (view === boardView && generation === workspaceGeneration && !activeWorkspace) {
-    boardStatus("Could not load the workspace. Select another workspace or use Back to terminals to retry.", true);
+});
+document.addEventListener("workbench:workspace-unavailable", () => {
+  if (boardView && !isCurrentBoard(boardView)) {
+    boardStatus("Could not load the workspace. Select a workspace or refresh from the workspace rail.", true);
   }
 });
 
@@ -84,19 +84,16 @@ function showAgentBoard(focus = true) {
     return;
   }
   const view = boardView = {
-    workspace: workspaceId, generation: workspaceGeneration, pane: paneId, state: null,
+    workspace: workspaceId, generation: workspaceGeneration, state: null,
     inbox: new Map(), inboxSelection: readBrowserPreference("inbox." + workspaceId, ""),
     timeline: emptyEventPage(), timelineResults: new Map(), filter: "", details: null, resultDetail: null, operation: null,
     plans: null, planError: "", planOverview: false, planSelection: planActions.planSelection(workspaceId),
   };
   if (stopSplitDrag()) drawSplitValues(currentSplitValues());
-  byId("terminals-view").hidden = true;
-  byId("agent-board").hidden = false;
+  showWorkbenchView(true);
   byId("agent-board").removeAttribute("data-switching-workspace");
   invalidateTerminalNavigation();
   syncWidgetActionProgress();
-  byId("board-workspace").textContent = activeWorkspace.name;
-  renderBoardWorkspace();
   byId("board-lead").textContent = "";
   byId("board-approval").textContent = "";
   byId("board-guidance").hidden = true;
@@ -105,6 +102,7 @@ function showAgentBoard(focus = true) {
   byId("send-agent-message").hidden = true;
   byId("board-registration").hidden = true;
   byId("board-registration-empty").hidden = true;
+  byId("board-start-agent").hidden = true;
   byId("reload-board").removeAttribute("aria-disabled");
   byId("refresh-participants").removeAttribute("aria-disabled");
   participantsStatus("");
@@ -136,15 +134,14 @@ function showAgentBoard(focus = true) {
 on("open-board", "click", () => showAgentBoard());
 on("back-to-terminals", "click", () => leaveAgentBoard());
 
-function leaveAgentBoard(pane = boardView?.pane, restoreFocus = true) {
+function leaveAgentBoard(pane, restoreFocus = true) {
   if (!boardView) return;
   boardView = null;
-  byId("agent-board").hidden = true;
-  byId("terminals-view").hidden = false;
+  showWorkbenchView(false);
   if (!restoreFocus) return;
   if (pane && paneSummary(pane)) setPane(pane);
   if (paneId) focusTerminalCapture();
-  else (activeWorkspace ? byId("open-board") : byId("new-workspace")).focus();
+  else (activeWorkspace ? byId("back-to-terminals") : byId("new-workspace")).focus();
 }
 
 function boardDestination(view) {
@@ -604,11 +601,11 @@ function renderTasks(view) {
   const { proposals, tasks } = view.state;
   const assigned = ({ to }) => !view.filter || to === view.filter;
   const groups = [
-    ["Needs approval", proposals.filter(assigned)],
-    ["Queued", tasks.filter((task) => !task.claimed && assigned(task))],
-    ["In progress", tasks.filter((task) => task.claimed && assigned(task))],
+    ["Needs approval", "No tasks awaiting approval", proposals.filter(assigned)],
+    ["Queued", "No queued tasks", tasks.filter((task) => !task.claimed && assigned(task))],
+    ["In progress", "No tasks in progress", tasks.filter((task) => task.claimed && assigned(task))],
   ];
-  stableList(byId("board-task-list"), JSON.stringify([groups, view.details]), () => groups.map(([label, items]) => {
+  stableList(byId("board-task-list"), JSON.stringify([groups, view.details]), () => groups.map(([label, empty, items]) => {
     const group = element("section");
     group.className = "board-task-group";
     group.setAttribute("aria-label", label);
@@ -617,6 +614,11 @@ function renderTasks(view) {
     count.className = "board-count";
     heading.append(count);
     group.append(heading);
+    if (!items.length) {
+      const notice = element("p", empty);
+      notice.className = "board-task-empty";
+      group.append(notice);
+    }
     for (const task of items) {
       const card = element("article");
       card.className = "board-task-card";
@@ -717,15 +719,11 @@ wideBoardHeader.addEventListener("change", placeBoardRefresh);
 function placeBoardRefresh() {
   const refresh = byId("reload-board");
   const heading = byId("board-heading");
-  const back = byId("back-to-terminals");
   const actions = byId("board-header-actions");
   const focused = document.activeElement === refresh;
-  if (wideBoardHeader.matches) {
+  if (wideBoardHeader.matches || byId("agent-board").hasAttribute("data-plan-overview")) {
     if (heading.nextElementSibling === refresh) return;
     heading.after(refresh);
-  } else if (byId("agent-board").hasAttribute("data-plan-overview")) {
-    if (refresh.nextElementSibling === back) return;
-    back.before(refresh);
   } else {
     if (refresh.parentElement === actions) return;
     actions.prepend(refresh);
@@ -833,6 +831,7 @@ function renderRegistrationEntries(view, workspace) {
   list.hidden = entries.length === 0;
   const empty = byId("board-registration-empty");
   empty.hidden = view.state.participants.length > 0;
+  byId("board-start-agent").hidden = empty.hidden || entries.length > 0;
   if (!empty.hidden) empty.textContent = entries.length
     ? "No participants are registered." : "Start an Agent terminal to register a participant.";
 }
@@ -1568,7 +1567,7 @@ on("refresh-timeline", "click", () => void readTimeline(boardView));
 document.addEventListener("keydown", (event) => {
   const view = boardView;
   if (event.key !== "Escape" || event.isComposing || event.keyCode === 229 ||
-      !view || dialogs.some((dialog) => dialog.open)) return;
+      !view || !event.target.closest?.("#agent-board") || dialogs.some((dialog) => dialog.open)) return;
   event.preventDefault();
   if (!isCurrentBoard(view)) leaveAgentBoard();
   else if (view.operation) backBoardOperation(view);
@@ -1591,7 +1590,6 @@ document.addEventListener("workbench:workspace", () => {
   if (!view) return;
   if (!activeWorkspace) return leaveAgentBoard(null, false);
   if (!isCurrentBoard(view)) return showAgentBoard(false);
-  renderBoardWorkspace();
   if (view.state) {
     renderMembers(view);
     planActions.renderPlanBoard(view);

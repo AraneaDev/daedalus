@@ -1,10 +1,10 @@
 # Agent coordination
 
-Open **Agent Board** from the toolbar or **Workspace settings** in either client. On desktop,
-**Ctrl+Shift+G** (**Cmd+Shift+G** on macOS) also opens it from a terminal. If there is no online
-orchestrator, choose **Go to Participants** to register an available Agent terminal or select an
-online orchestrator. Available Agent terminals appear above the roster. Select **Register
-participant** beside a terminal and enter a name before confirming.
+In the browser, open **Agent Board** next to **Terminals** in the Workbench header. On desktop,
+open it from the toolbar or press **Ctrl+Shift+G** (**Cmd+Shift+G** on macOS) from a terminal.
+If there is no online orchestrator, choose **Go to Participants** to register an available Agent
+terminal or select an online orchestrator. Available Agent terminals appear above the roster.
+Select **Register participant** beside a terminal and enter a name before confirming.
 
 In **Tasks**, review proposals, queued work, and active claims. In **Participants**, select a
 participant’s **Tasks** count to see their proposals and assignments. Choose **All participants**
@@ -20,10 +20,11 @@ recipient to claim.
 
 **Inbox** shows messages and assignments per participant. **Activity** shows the recipient of
 proposed, queued, and cancelled tasks, and includes the short task ID when a participant claims
-work. Open a result to see its details or create a follow-up. When multiple workspaces are open,
-select the workspace name in the Board header to switch while keeping the Board open. On desktop,
-**Ctrl+Tab** and **Ctrl+Shift+Tab** also switch workspaces from the Board. Use **Back to terminals**
-to return to the selected workspace’s terminal.
+work. Open a result to see its details or create a follow-up. In the browser, select another
+workspace from the rail to see its Board, or select **Terminals** to return to its terminal.
+On a phone, tap **Workspaces** to expand the rail while the Board is open.
+On desktop, **Ctrl+Tab** and **Ctrl+Shift+Tab** switch workspaces from the Board, and
+**Back to terminals** returns to the selected workspace’s terminal.
 
 ![Browser Agent Board Inbox showing a participant’s messages on a phone](../screenshots/browser-agent-board-inbox.png)
 
