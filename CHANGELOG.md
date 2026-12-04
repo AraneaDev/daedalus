@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.40](https://github.com/AraneaDev/daedalus/compare/v0.0.39...v0.0.40) (2026-12-04)
+
+
+### Bug Fixes
+
+* remediate comprehensive audit findings ([#109](https://github.com/AraneaDev/daedalus/issues/109)) ([abd6b23](https://github.com/AraneaDev/daedalus/commit/abd6b232de1a5d8ff3755543625de5614af8e0e1))
+
 ## [0.0.39](https://github.com/AraneaDev/daedalus/compare/v0.0.38...v0.0.39) (2026-12-04)
 
 
