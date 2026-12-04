@@ -138,6 +138,7 @@ function showSettingsDraft(section) {
   byId("settings-shared").hidden = !visible;
   settingsActions.hidden = !visible;
   byId("settings-save-launch").hidden = section !== "launch";
+  renderSettingsLaunchTargets();
   const notice = byId("settings-notice");
   if (visible && notice.parentElement !== settingsActions) settingsActions.prepend(notice);
   if (!visible && notice.parentElement === settingsActions) byId("settings-content").before(notice);
@@ -437,6 +438,33 @@ function syncSettingsLaunchControls() {
   if (!busy || conflict) byId("settings-save").disabled = !browserSettings.baseline || conflict;
   byId("settings-preset-create").disabled = unavailable;
   byId("settings-save-launch").disabled = unavailable || conflict || !browserSettings.assignmentId;
+  renderSettingsLaunchTargets();
+}
+
+function settingsLaunchTargetFields() {
+  const fields = [...byId("assignment-settings").children];
+  const marked = fields.filter(({ inputs }) => inputs.launch.checked);
+  return marked.length ? marked : [selectedSettingsAssignment()].filter(Boolean);
+}
+
+function renderSettingsLaunchTargets() {
+  const summary = byId("settings-launch-targets");
+  const primary = byId("settings-save-launch");
+  const targets = settingsLaunchTargetFields();
+  const names = targets.map(({ inputs }) => inputs.name.value.trim() || "Untitled preset");
+  summary.hidden = primary.hidden || !targets.length;
+  summary.replaceChildren(...targets.map(({ inputs }, index) => {
+    const argv = [inputs.readExecutable(), ...inputs.args.read()]
+      .map((arg) => /^[\w./:@=+-]+$/.test(arg) ? arg : JSON.stringify(arg)).join(" ");
+    const row = element("li", names[index] + " · ");
+    row.append(element("code", argv));
+    return row;
+  }));
+  const suffix = names.length > 1 ? names.length + " presets" : names[0];
+  const label = suffix ? "Save & launch " + suffix : "Save & launch";
+  primary.setAttribute("aria-label", label);
+  primary.querySelector(".dialog-action-full").textContent = label;
+  primary.querySelector(".dialog-action-compact").textContent = suffix ? "Launch " + suffix : "Launch";
 }
 
 function addSettingsAssignment(assignment = {}) {
@@ -464,6 +492,7 @@ function addSettingsAssignment(assignment = {}) {
     picker.textContent = heading.textContent + " · " + roleLabels[role.value];
   };
   name.addEventListener("input", refreshPickerLabel);
+  name.addEventListener("input", renderSettingsLaunchTargets);
   role.addEventListener("change", refreshPickerLabel);
   refreshPickerLabel();
   const executable = textInput();
@@ -477,6 +506,7 @@ function addSettingsAssignment(assignment = {}) {
   };
   reflectExecutablePreset();
   executable.addEventListener("input", reflectExecutablePreset);
+  executable.addEventListener("input", renderSettingsLaunchTargets);
   preset.addEventListener("change", () => {
     if (preset.value) {
       executableValue.set(preset.value);
@@ -485,11 +515,14 @@ function addSettingsAssignment(assignment = {}) {
       executable.select();
       reflectExecutablePreset();
     }
+    renderSettingsLaunchTargets();
   });
   presetEditorField(field, "Executable preset", identity + "-preset", preset);
-  const args = assignmentArguments(field, identity, () => "Argument ", assignment.argv?.slice(1), { compact: true });
+  const args = assignmentArguments(field, identity, () => "Argument ", assignment.argv?.slice(1),
+    { compact: true, onChange: renderSettingsLaunchTargets });
   const launch = element("input");
   launch.type = "checkbox";
+  launch.addEventListener("change", renderSettingsLaunchTargets);
   const label = element("label");
   label.className = "checkbox";
   label.append(launch, document.createTextNode(" Launch after saving"));
@@ -646,14 +679,12 @@ function buildSettingsDraft() {
       [paneWidgets.service, paneWidgets.runner].some((role) => Object.values(role).some((item) => item != null))) {
     document.pane_widgets = paneWidgets;
   }
-  const launch = [];
   document.assignments = [...byId("assignment-settings").children].map((field) => {
-    const { name, role, readExecutable, args, launch: selected } = field.inputs;
+    const { name, role, readExecutable, args } = field.inputs;
     const id = field.dataset.id;
-    if (selected.checked) launch.push(id);
     return { id, name: name.value.trim(), role: role.value, argv: [readExecutable(), ...args.read()] };
   });
-  return { document, launch };
+  return document;
 }
 
 function offerCurrentSettings(state) {
@@ -696,13 +727,10 @@ on("shared-settings-form", "submit", (event) => {
     syncSettingsLaunchControls();
     const target = currentSettingsWorkspace();
     const submitted = fieldValues();
-    const { document: draft, launch } = buildSettingsDraft();
+    const draft = buildSettingsDraft();
     const baseline = browserSettings.baseline;
     const assignments = draft.assignments;
-    let starting = [];
-    if (event.submitter === byId("settings-save-launch")) {
-      starting = launch.length ? launch : [browserSettings.assignmentId].filter(Boolean);
-    }
+    const starting = event.submitter === byId("settings-save-launch") ? settingsLaunchTargetFields().map(({ dataset }) => dataset.id) : [];
     const savedAssignments = baseline.document.assignments ?? [];
     draft.assignments = savedAssignments;
     const setupChanged = assignments.length !== savedAssignments.length || assignments.some((assignment, index) => {

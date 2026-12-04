@@ -981,6 +981,22 @@ impl AppState {
 
     pub fn closing_terminal_label(&self) -> Option<String> {
         let target = self.terminal_close_modal.target?;
+        self.terminal_label(target)
+    }
+
+    pub fn terminal_replacement_impact(&self, pane: PaneId) -> Option<String> {
+        let name = self.terminal_label(pane)?;
+        let terminal = self.panes.get(&pane)?;
+        Some(
+            if matches!(terminal.summary.status, PaneStatus::Exited { .. }) {
+                format!("{name} has already exited.")
+            } else {
+                format!("Replacing stops {name}’s process.")
+            },
+        )
+    }
+
+    pub fn terminal_label(&self, target: PaneId) -> Option<String> {
         self.terminal_tabs(self.active_workspace()?)
             .into_iter()
             .find_map(|(id, name)| (id == target).then_some(name))

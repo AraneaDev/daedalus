@@ -687,12 +687,13 @@ xdotool key Escape
 sleep .2
 xdotool key ctrl+shift+s
 # Verify each page through its accessible controls before taking the image.
-settings_control "Save & launch"
+settings_control "Save & launch Reviewer"
 capture_settings workspace-settings 840
 settings_control "Close" focus
 capture_settings workspace-settings-close 960 1446
 xdotool windowsize --sync "$window" 1440 900
 settings_control "Unit tests · Runner" activate
+settings_control "Save & launch Unit tests"
 settings_control "Close" focus
 xdotool key Page_Down
 settings_control "Argument 8" scroll

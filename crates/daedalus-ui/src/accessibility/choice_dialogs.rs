@@ -71,6 +71,12 @@ impl ChoiceControls {
         let is_picker = id == PICKER;
         let global = !is_picker && state.action_palette.global;
         let commands = &state.action_palette.commands;
+        if let Some(SessionAction::ReplaceAgent { pane, .. }) =
+            sessions.and_then(|rows| rows.first())
+            && let Some(impact) = state.terminal_replacement_impact(*pane)
+        {
+            dialog.set_description(impact);
+        }
         let on_board = global && daedalus_ui::agent_board::is_visible(state);
         if self.scope != scope {
             self.query = None;
@@ -221,6 +227,11 @@ impl ChoiceControls {
                 _ => Role::Button,
             };
             let mut node = named(role, label);
+            if let Choice::Agent(AgentPickerChoice::ReplaceFocused { pane, .. }) = choice
+                && let Some(impact) = state.terminal_replacement_impact(*pane)
+            {
+                node.set_description(impact);
+            }
             if role == Role::Button && !enabled {
                 node.set_disabled();
             }

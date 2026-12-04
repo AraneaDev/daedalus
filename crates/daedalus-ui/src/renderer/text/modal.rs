@@ -231,6 +231,7 @@ impl TextRenderer {
         theme: &Theme,
         kind: PickerKind,
         trailing_width: f32,
+        reviewed_impact: Option<&str>,
     ) {
         let (title, hint) = kind.labels(layout.unit < self.scale_factor);
         self.push_dialog_title(
@@ -240,7 +241,12 @@ impl TextRenderer {
             theme.text_primary,
             trailing_width,
         );
-        self.push_modal_line(picker_hint(hint, layout, self.scale_factor, theme));
+        self.push_modal_line(picker_hint(
+            reviewed_impact.unwrap_or(hint),
+            layout,
+            self.scale_factor,
+            theme,
+        ));
     }
 
     pub(super) fn build_failure_recipient_items(
@@ -265,7 +271,7 @@ impl TextRenderer {
         } else {
             PickerKind::Recipient
         };
-        self.build_picker_header(&layout, theme, kind, 0.);
+        self.build_picker_header(&layout, theme, kind, 0., None);
         let s = layout.unit;
         let font_scale = s / self.scale_factor;
         for (row, index) in layout.visible.clone().enumerate() {
@@ -391,7 +397,19 @@ impl TextRenderer {
                 bold: false,
             });
         } else {
-            self.build_picker_header(&layout, theme, kind, layout.close().width);
+            let impact = sessions.and_then(|rows| match rows.first()? {
+                SessionAction::ReplaceAgent { pane, .. } => {
+                    state.terminal_replacement_impact(*pane)
+                }
+                _ => None,
+            });
+            self.build_picker_header(
+                &layout,
+                theme,
+                kind,
+                layout.close().width,
+                impact.as_deref(),
+            );
         }
         self.modal_icon(
             WorkbenchIcon::Close,
@@ -458,10 +476,15 @@ impl TextRenderer {
                     format!("{} · {:?} {}", action.label, action.target, shortcut),
                 )
             } else {
-                (
-                    idx == state.picker.selected_index,
-                    state.picker.option_label(idx),
-                )
+                let label = match state.picker.choices().get(idx) {
+                    Some(crate::state::AgentPickerChoice::ReplaceFocused { name, .. })
+                        if item_rect.width < 345. * s =>
+                    {
+                        format!("Replace · {name}")
+                    }
+                    _ => state.picker.option_label(idx),
+                };
+                (idx == state.picker.selected_index, label)
             };
             let session_action = sessions.and_then(|rows| rows.get(idx));
             let terminal_action = match session_action {

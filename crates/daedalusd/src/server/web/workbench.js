@@ -2806,9 +2806,24 @@ function openPaneForm(replace = false, reviewedPane = null, from, { agentOnly = 
     return;
   }
   const assignments = new Map();
-  paneRequest = { workspace: activeWorkspace.id, generation: workspaceGeneration, oldPane: oldPane?.id, replace, agentOnly, assignments };
+  const focused = agentOnly && !replace && paneSummary()?.role === "agent" ? paneSummary() : null;
+  paneRequest = { workspace: activeWorkspace.id, generation: workspaceGeneration, oldPane: oldPane?.id,
+    replacementTarget: focused?.id, selection: terminal.paneSelection, replace, agentOnly, assignments };
   byId("pane-dialog-heading").textContent = replace ? "Replace agent" : agentOnly ? "Add agent" : "Add terminal";
   byId("pane-form").reset();
+  byId("pane-role").closest(".workspace-composer-field").hidden = replace || agentOnly;
+  const reviewed = oldPane ?? focused;
+  const name = reviewed && (labeledPanes(activeWorkspace.panes).find(([pane]) => pane.id === reviewed.id)?.[1] ?? "Agent");
+  const dialog = byId("pane-dialog");
+  byId("pane-replacement-review").hidden = !reviewed;
+  const action = byId("replace-focused-terminal");
+  action.hidden = !focused;
+  if (focused) action.textContent = "Replace focused terminal · " + name;
+  byId("pane-replacement-impact").textContent = reviewed ? typeof reviewed.status === "string"
+    ? "Replacing stops " + name + "’s process." : name + " has already exited." : "";
+  if (reviewed) dialog.setAttribute("aria-describedby", "pane-replacement-impact");
+  else dialog.removeAttribute("aria-describedby");
+  byId("start-terminal").textContent = replace ? "Replace terminal" : "Start terminal";
   byId("pane-advanced").hidden = replace;
   byId("pane-form").dataset.agentAction = replace ? "terminal.replace_agent" : "terminal.spawn";
   byId("pane-status").textContent = "";
@@ -2829,7 +2844,8 @@ function openPaneForm(replace = false, reviewedPane = null, from, { agentOnly = 
   } else if (!replace && paneSummary()) byId("pane-role").value = paneSummary().role;
   if (replace && ["shell", "codex", "claude", "agy"].includes(oldPane?.launch_preset)) presets.value = oldPane.launch_preset;
   updatePaneForm();
-  if (replace) swapDialog("terminal-menu", "pane-dialog");
+  if (replace && dialog.open) presets.focus();
+  else if (replace) swapDialog("terminal-menu", "pane-dialog");
   else if (from) swapDialog(from, "pane-dialog");
   else showDialog("pane-dialog", opener);
 }
@@ -2851,6 +2867,15 @@ document.addEventListener("workbench:board-open-agent", ({ detail: opener }) => 
   }
 });
 on("replace-agent", "click", () => openPaneForm(true, terminalMenuIsCurrent() ? menuPane : null));
+on("replace-focused-terminal", "click", () => {
+  const previous = paneRequest;
+  if (!previous?.replacementTarget || previous.selection !== terminal.paneSelection ||
+      previous.replacementTarget !== paneId || previous.workspace !== workspaceId || previous.generation !== workspaceGeneration) {
+    byId("pane-status").textContent = "The terminal selection changed. Reopen the dialog to continue.";
+    return;
+  }
+  openPaneForm(true, previous.replacementTarget);
+});
 on("pane-preset", "change", updatePaneForm);
 function launchCommand(preset, reviewed) {
   if (preset === "shell") return null;
@@ -2882,7 +2907,8 @@ on("pane-form", "submit", (event) => {
   event.preventDefault();
   const saved = paneRequest;
   void inDialog("pane-dialog", "pane-status", event.submitter, async () => {
-    if (!saved || saved.workspace !== workspaceId || saved.generation !== workspaceGeneration || (saved.replace && saved.oldPane !== paneId)) {
+    if (!saved || saved.workspace !== workspaceId || saved.generation !== workspaceGeneration ||
+        (saved.replace && (saved.oldPane !== paneId || saved.selection !== terminal.paneSelection || paneSummary(saved.oldPane)?.role !== "agent"))) {
       throw new Error("The terminal selection changed. Reopen the dialog to continue.");
     }
     const preset = byId("pane-preset").value;

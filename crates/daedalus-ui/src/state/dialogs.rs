@@ -488,6 +488,11 @@ pub enum AgentPickerChoice {
     Preset(AgentPreset),
     Custom,
     Saved(Assignment),
+    ReplaceFocused {
+        pane: PaneId,
+        navigation: u64,
+        name: String,
+    },
 }
 
 impl AgentPickerChoice {
@@ -496,6 +501,7 @@ impl AgentPickerChoice {
             Self::Preset(preset) => preset.label().into(),
             Self::Custom => "Custom command".into(),
             Self::Saved(assignment) => format!("{} · Saved", assignment.name),
+            Self::ReplaceFocused { name, .. } => format!("Replace focused terminal · {name}"),
         }
     }
 }
@@ -559,6 +565,18 @@ impl PickerState {
             self.choices
                 .extend(assignments.into_iter().map(AgentPickerChoice::Saved));
         }
+    }
+
+    pub fn offer_focused_replacement(&mut self, pane: PaneId, navigation: u64, name: String) {
+        self.choices.insert(
+            0,
+            AgentPickerChoice::ReplaceFocused {
+                pane,
+                navigation,
+                name,
+            },
+        );
+        self.selected_index += 1;
     }
 
     pub fn toggle(&mut self) {

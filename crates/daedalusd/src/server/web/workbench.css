@@ -1291,9 +1291,12 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
     display: grid; grid-template-columns: auto auto minmax(0, 1fr);
   }
   #settings-actions:has(#settings-save-launch:not([hidden])) > #settings-notice { grid-column: 1 / -1; }
+  #settings-actions > #settings-launch-targets { grid-column: 1 / -1; }
   #settings-actions:has(#settings-save-launch:not([hidden])) > button {
     justify-content: center; padding-inline: var(--space-1); gap: var(--space-1); white-space: nowrap;
   }
+  #settings-save-launch { min-width: 0; }
+  #settings-save-launch::before { display: none; }
   .workspace-status-form :is(.status-agent-field, .workspace-composer-field:has(#status-agent-state)) {
     grid-template-columns: minmax(0, 1fr); gap: 0; min-height: 44px; padding-block-start: var(--space-1);
   }
@@ -1413,6 +1416,12 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
   flex: 1 0 100%; padding: 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere;
 }
 #settings-actions > #settings-notice > #load-settings-current { margin-block-start: var(--space-1); }
+#settings-launch-targets {
+  flex: 1 0 100%; list-style: none; margin: 0; padding: 0; max-block-size: 4em;
+  overflow: auto; overflow-wrap: anywhere; color: var(--muted); font-size: 12px;
+}
+#settings-save-launch > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#pane-replacement-review > button { max-width: 100%; white-space: normal; }
 #settings-actions button { flex: 0 1 auto; }
 @media (min-width: 781px) and (pointer: fine) {
   #settings-actions:has(#settings-save-launch:not([hidden])) { column-gap: 7px; }

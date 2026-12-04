@@ -1540,6 +1540,52 @@ fn workspace_launch_opens_add_terminal_for_the_focused_role() {
 }
 
 #[test]
+fn launch_named_targets_rejects_a_changed_focused_terminal() {
+    let mut w = Workbench::new();
+    let mut ws = workspace("Named agents");
+    let workspace_id = ws.id;
+    let first = ws.panes[0].id;
+    ws.panes[0].session_name = Some("Review agent".into());
+    let mut other = ws.panes[0].clone();
+    other.id = PaneId::new();
+    other.session_name = Some("Second agent".into());
+    let second = other.id;
+    ws.panes.push(other);
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Agent, first);
+
+    let review = |w: &mut Workbench, label: &str| {
+        w.app.handle_ui_action(UiAction::ToggleAgentPicker);
+        let picker = &mut w.app.state.picker;
+        picker.selected_index = (0..picker.choice_count())
+            .find(|&index| picker.option_label(index) == label)
+            .unwrap();
+        w.app.handle_ui_action(UiAction::PickerAdd);
+        assert!(w.app.state.action_palette.is_replace_agent_picker());
+    };
+    review(&mut w, "Replace focused terminal · Review agent");
+    let tree =
+        crate::accessibility::workbench_tree(&w.app.state, 720., 480., 1., &mut Default::default());
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.description() == Some("Replacing stops Review agent’s process."))
+    );
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Agent, second);
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(w.idle());
+    review(&mut w, "Replace focused terminal · Second agent");
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(matches!(w.command(), UiCommand::ReplaceAgentPreset {
+        workspace_id: workspace, old_pane_id: Some(old_pane), ..
+    } if workspace == workspace_id && old_pane == second));
+}
+
+#[test]
 fn agent_picker_adds_or_replaces_only_the_reviewed_saved_agent() {
     use accesskit::{Action, ActionRequest, TreeId};
 

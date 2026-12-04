@@ -1693,8 +1693,6 @@ fn widget_output_uses_a_header_close_and_monospace_wells() {
 
 #[test]
 fn compact_launch_presets_fit_guidance_and_the_launch_button() {
-    use crate::renderer::workbench_icons::WorkbenchIcon;
-
     let mut frame = Frame::new();
     frame.state.settings.begin(vec![]);
     let empty = frame.labels(320., 480.);
@@ -1709,7 +1707,8 @@ fn compact_launch_presets_fit_guidance_and_the_launch_button() {
     for label in [
         "Save & launch starts marked presets,",
         "or the open preset if none are marked.",
-        "Save & launch",
+        "Launch claude",
+        "claude · claude",
     ] {
         let item = frame
             .renderer
@@ -1719,14 +1718,6 @@ fn compact_launch_presets_fit_guidance_and_the_launch_button() {
             .unwrap_or_else(|| panic!("missing {label}"));
         let run = item.buffer.layout_runs().next().unwrap();
         assert_eq!(run.glyphs.last().unwrap().end, label.len(), "{label}");
-        if label == "Save & launch" {
-            assert!(frame.renderer.modal_glyphs.iter().any(|glyph| {
-                glyph.id == WorkbenchIcon::Launch as u16
-                    && glyph.left >= item.bounds.left as f32
-                    && glyph.left + glyph.width < item.left
-                    && glyph.top >= item.bounds.top as f32
-            }));
-        }
     }
 }
 

@@ -529,6 +529,10 @@
     <h2 id="pane-dialog-heading" class="dialog-icon" data-icon="launch">Add terminal</h2>
     <form id="pane-form" data-agent-action="terminal.spawn">
       <div class="dialog-form-fields">
+        <div id="pane-replacement-review" hidden>
+          <button type="button" class="dialog-icon" data-icon="refresh" id="replace-focused-terminal" aria-describedby="pane-replacement-impact">Replace focused terminal</button>
+          <p id="pane-replacement-impact" class="pane-widget-guidance"></p>
+        </div>
         <div class="workspace-composer-field">
           <label for="pane-role">Role</label>
           <select id="pane-role"><option value="agent">Agent</option><option value="service">Service</option><option value="runner">Runner</option></select>
@@ -878,9 +882,12 @@
       </section>
     </div>
     <footer id="settings-actions" class="dialog-actions" hidden>
+      <ul id="settings-launch-targets" aria-label="Launch targets" data-testid="settings-launch-targets" hidden></ul>
       <button type="button" data-close>Cancel</button>
       <button type="submit" form="shared-settings-form" class="dialog-icon primary" id="settings-save" aria-label="Save shared settings" aria-keyshortcuts="Control+S Meta+S" data-icon="save">Save</button>
-      <button type="submit" form="shared-settings-form" id="settings-save-launch" data-agent-action="setup.launch_reviewed" aria-describedby="settings-launch-hint" hidden class="dialog-icon" data-icon="launch">Save &amp; launch</button>
+      <button type="submit" form="shared-settings-form" id="settings-save-launch" data-agent-action="setup.launch_reviewed" aria-describedby="settings-launch-hint settings-launch-targets" hidden class="dialog-icon" data-icon="launch">
+        <span class="dialog-action-full">Save &amp; launch</span><span class="dialog-action-compact">Launch</span>
+      </button>
     </footer>
     <footer id="diagnostics-footer" class="dialog-actions" hidden>
       <p id="status-editor-feedback" role="status" hidden></p>

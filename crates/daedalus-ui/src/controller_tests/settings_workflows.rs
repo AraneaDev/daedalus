@@ -3631,6 +3631,12 @@ fn marked_presets_launch_only_after_the_matching_save_succeeds() {
     ] {
         apply_control(&mut w, preset);
         if marked {
+            if preset == Control::Claude {
+                assert_eq!(
+                    w.app.state.settings.label(Control::Launch),
+                    "Save & launch claude"
+                );
+            }
             let mark = w
                 .app
                 .state
@@ -3642,6 +3648,14 @@ fn marked_presets_launch_only_after_the_matching_save_succeeds() {
         }
     }
 
+    assert_eq!(
+        w.app.state.settings.label(Control::Launch),
+        "Save & launch 2 presets"
+    );
+    assert_eq!(
+        w.app.state.settings.assignment_launch_summary().as_deref(),
+        Some("claude · claude  |  agy · agy")
+    );
     let (rejected, _) = send_save(&mut w);
     w.app
         .workspace_settings_saved(id, rejected, Err("Settings conflicted".into()));

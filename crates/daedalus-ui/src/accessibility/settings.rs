@@ -77,7 +77,10 @@ pub(super) fn fields(
         dialog.push_child(heading_id);
         nodes.push((heading_id, heading));
     }
-    let guidance = settings.guidance().join(" ");
+    let guidance = settings.assignment_launch_summary().map_or_else(
+        || settings.guidance().join(" "),
+        |summary| format!("Launch targets. {summary}"),
+    );
     if let Some(report) = settings.widget_report() {
         let mut status = named(Role::Status, report.status_text());
         status.set_live(Live::Polite);

@@ -9932,8 +9932,13 @@ for (const mode of ["open preset", "marked presets", "save only"]) {
     } else if (mode === "save only") {
       await settings.getByRole("textbox", { name: "Assignment name" }).fill("Updated checks");
     }
+    if (mode !== "save only") {
+      const summary = settings.getByTestId("settings-launch-targets");
+      assert.match(await summary.textContent(), /Checks.*cargo test/);
+      if (mode === "marked presets") assert.match(await summary.textContent(), /Review Agent.*cat/);
+    }
     await settings.getByRole("button", {
-      name: mode === "save only" ? "Save shared settings" : "Save & launch", exact: true,
+      name: mode === "save only" ? "Save shared settings" : mode === "open preset" ? "Save & launch Checks" : "Save & launch 2 presets", exact: true,
     }).click();
     await poll(() => calls.some(({ request }) => request.action === "setup.save_and_launch"));
     const writes = calls.filter(({ request }) => request.action === "setup.save_and_launch");
@@ -10042,7 +10047,7 @@ test("Launch presets retry only the failed preset on a phone", async (t) => {
     await settings.getByRole("button", { name, exact: true }).click();
     await settings.getByRole("checkbox", { name: "Launch after saving" }).check();
   }
-  await settings.getByRole("button", { name: "Save & launch", exact: true }).click();
+  await settings.getByRole("button", { name: "Save & launch 2 presets", exact: true }).click();
   await settings.getByText("Shared settings saved. Some terminals failed to start.").waitFor();
   await settings.getByText(/Runner · Spawn failed/i).waitFor();
   const retry = settings.getByRole("button", { name: "Retry failed launches", exact: true });
@@ -10174,7 +10179,7 @@ test("Launch presets keep a newer selection when a partial launch finishes", asy
   const runner = settings.getByRole("button", { name: "Checks · Runner", exact: true });
   const review = settings.getByRole("button", { name: "Review · Agent", exact: true });
   await runner.click();
-  const launch = settings.getByRole("button", { name: "Save & launch", exact: true });
+  const launch = settings.locator("#settings-save-launch");
   await launch.click();
   await poll(() => state.launches === 2);
   await review.press("Enter");
@@ -10389,7 +10394,7 @@ test("Launch presets update the heading position and preserve focus as presets a
   await assertPosition("No assignments");
   const emptyHint = settings.getByText("Add a command or agent preset.", { exact: true });
   assert(await emptyHint.isVisible());
-  const launch = settings.getByRole("button", { name: "Save & launch", exact: true });
+  const launch = settings.locator("#settings-save-launch");
   const addCommand = settings.getByRole("button", { name: "Add command", exact: true });
   const remove = settings.getByRole("button", { name: "Remove assignment", exact: true });
   assert(await launch.isDisabled());
@@ -10398,7 +10403,7 @@ test("Launch presets update the heading position and preserve focus as presets a
   await assertPosition("1 of 1");
   assert(await launch.isEnabled());
   assert(!await emptyHint.isVisible());
-  assert.equal(await launch.getAttribute("aria-describedby"), "settings-launch-hint");
+  assert.equal(await launch.getAttribute("aria-describedby"), "settings-launch-hint settings-launch-targets");
   assert.equal((await settings.locator("#settings-launch-hint").innerText()).replace(/\s+/g, " "),
     "Save & launch starts marked presets, or the open preset if none are marked.");
   await settings.getByRole("button", { name: "Add Claude", exact: true }).click();
@@ -10547,7 +10552,7 @@ test("Launch presets scroll by default and can use a compact list on a phone", a
   assert(await showAll.evaluate((button) => button === document.activeElement));
   assert(await settings.evaluate((dialog) => dialog.scrollWidth === dialog.clientWidth));
   const footer = settings.locator("#settings-actions");
-  await footer.getByRole("button", { name: "Save & launch", exact: true }).waitFor();
+  await footer.locator("#settings-save-launch").waitFor();
   await settings.evaluate((dialog) => { dialog.scrollTop = 0; });
   assert(await footer.evaluate((node) => {
     const bounds = node.getBoundingClientRect();
@@ -10555,12 +10560,12 @@ test("Launch presets scroll by default and can use a compact list on a phone", a
   }));
   const actionRows = await footer.getByRole("button").evaluateAll((buttons) => buttons.map((button) => {
     const text = document.createRange();
-    text.selectNodeContents(button);
+    text.selectNodeContents([...button.children].find((child) => child.getClientRects().length) ?? button);
     const { top, height } = button.getBoundingClientRect();
     return { top, height, lines: text.getClientRects().length, fits: button.scrollWidth <= button.clientWidth + 1 };
   }));
   assert.equal(new Set(actionRows.map(({ top }) => top)).size, 1);
-  assert(actionRows.every(({ height, lines, fits }) => height === 29 && lines === 1 && fits));
+  assert(actionRows.every(({ height, lines, fits }) => height === 29 && lines === 1 && fits), JSON.stringify(actionRows));
   const argument = settings.getByRole("textbox", { name: "Argument 1", exact: true });
   await argument.scrollIntoViewIfNeeded();
   await argument.focus();
@@ -15766,6 +15771,33 @@ test("workspace tools use compact modal chrome and keep touch controls reachable
   assert(await journal.evaluate((node) => node.scrollWidth <= node.clientWidth));
 });
 
+test("launch_named_targets reviews a named focused terminal before replacement", async (t) => {
+  const { page, calls } = await start(t, {
+    ...userWorkspace,
+    panes: userWorkspace.panes.map((pane, index) => ({
+      ...pane, role: "agent", session_name: index ? "Second agent" : "Review agent",
+    })),
+  });
+  await page.getByRole("button", { name: "Add agent", exact: true }).click();
+  const add = page.getByRole("dialog", { name: "Add agent", exact: true });
+  await add.getByText("Replacing stops Review agent’s process.", { exact: true }).waitFor();
+  await add.getByRole("button", { name: "Replace focused terminal · Review agent", exact: true }).click();
+  const replacement = page.getByRole("dialog", { name: "Replace agent", exact: true });
+  const confirm = replacement.getByRole("button", { name: "Replace terminal", exact: true });
+  await page.evaluate((pane) => setPane(pane), secondPane);
+  await confirm.click();
+  await replacement.getByText("The terminal selection changed. Reopen the dialog to continue.", { exact: true }).waitFor();
+  assert(!calls.some(({ request }) => request.action === "terminal.replace_agent"));
+  await replacement.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.getByRole("button", { name: "Add agent", exact: true }).click();
+  await add.getByRole("button", { name: "Replace focused terminal · Second agent", exact: true }).click();
+  await replacement.getByLabel("Launch preset").selectOption("claude");
+  await confirm.click();
+  await page.getByText("Agent replaced.", { exact: true }).waitFor();
+  assert.deepEqual(calls.filter(({ request }) => request.action === "terminal.replace_agent")
+    .map(({ request }) => [request.old_pane_id, request.command]), [[secondPane, ["claude"]]]);
+});
+
 test("Add agent follows the Agent header and launches only an Agent", async (t) => {
   const [agent, runner] = userWorkspace.panes;
   const workspace = { ...userWorkspace, setup: [
@@ -15846,7 +15878,7 @@ test("terminal controls spawn and replace panes, load a snapshot and render work
   await page.getByRole("button", { name: "Replace agent", exact: true }).click();
   terminal = page.getByRole("dialog", { name: "Replace agent" });
   await terminal.getByLabel("Launch preset").selectOption("claude");
-  await terminal.getByRole("button", { name: "Start terminal" }).click();
+  await terminal.getByRole("button", { name: "Replace terminal" }).click();
   await page.getByText("Agent replaced.").waitFor();
   await output.getByText("Replacement output", { exact: false }).waitFor();
   await page.getByRole("button", { name: "Find", exact: true }).click();
@@ -16117,7 +16149,7 @@ for (const replace of [false, true]) {
         await page.getByRole("button", { name: "Replace agent", exact: true }).click();
       } else await page.getByRole("button", { name: "Add terminal", exact: true }).click();
       const dialog = page.getByRole("dialog", { name: replace ? "Replace agent" : "Add terminal" });
-      await dialog.getByRole("button", { name: "Start terminal" }).click();
+      await dialog.getByRole("button", { name: replace ? "Replace terminal" : "Start terminal" }).click();
       await dialog.waitFor({ state: "hidden" });
       await poll(() => pending);
       const runner = page.getByTestId("terminal-" + secondPane);
@@ -16180,7 +16212,7 @@ test("terminal dialogs reject changed saved choices until the assignment is revi
     await dialog.getByLabel("Launch preset").selectOption({ label: "Reviewed agent · Saved" });
     const updated = { ...original, name: "Changed terminal", role: "service", argv: ["node", "serve"] };
     await publish(updated);
-    await dialog.getByRole("button", { name: "Start terminal" }).click();
+    await dialog.getByRole("button", { name: replace ? "Replace terminal" : "Start terminal" }).click();
     await dialog.getByText("This saved assignment changed. Reopen the terminal dialog.").waitFor();
     assert.deepEqual(writes(action), []);
     await dialog.getByRole("button", { name: "Cancel" }).click();
@@ -16189,7 +16221,7 @@ test("terminal dialogs reject changed saved choices until the assignment is revi
     await publish(reviewed);
     dialog = await reopen(replace);
     await dialog.getByLabel("Launch preset").selectOption({ label: "Changed terminal · Saved" });
-    await dialog.getByRole("button", { name: "Start terminal" }).click();
+    await dialog.getByRole("button", { name: replace ? "Replace terminal" : "Start terminal" }).click();
     await dialog.waitFor({ state: "hidden" });
     if (replace) assert.deepEqual(writes(action).map(({ command }) => command), [reviewed.argv]);
     else {
