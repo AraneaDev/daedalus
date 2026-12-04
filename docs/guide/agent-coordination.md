@@ -19,7 +19,13 @@ recipient to claim under direct dispatch.
 
 ![Browser Agent Board Participants with approval policy and assignment counts](../screenshots/browser-agent-board-participants.png)
 
-**Inbox** shows messages and assignments per participant. **Activity** shows the recipient of
+Each row in **Participants** shows the agent’s role, availability, and assigned work. Use
+**Open terminal** or **Reconnect** to reach the participant’s terminal. **Tasks** and
+**Open inbox** take you to their work and messages.
+
+**Inbox** opens the selected thread and defaults new messages to its recipient. Use **Inbox
+recipient** in a compact view, or the roster beside the thread at wider widths, to switch
+participants. **Activity** shows the recipient of
 proposed, queued, and cancelled tasks, and includes the short task ID when a participant claims
 work. Open a result to see its details or create a follow-up. In the browser, select another
 workspace from the rail to see its Board, or select **Terminals** to return to its terminal.

@@ -85,6 +85,7 @@ pub enum Action {
     SelectParticipant(Field, Uuid, String),
     Submit,
     CancelEdit,
+    InboxPicker,
     Inbox(String),
     RefreshInbox(String),
     RefreshActivity,
@@ -226,6 +227,7 @@ pub struct AgentBoard {
     pub notice: Option<(String, bool)>,
     pub editor: Option<Editor>,
     pub suspended_goal: Option<Editor>,
+    pub inbox_picker_open: bool,
     pub inbox_member: Option<String>,
     pub inbox_load_pending: bool,
     pub inbox_receipt: Option<InboxReceipt>,
@@ -892,15 +894,21 @@ fn participant_heading(
     member: &Participant,
     orchestrator: Option<&str>,
     separated: bool,
+    workload: Option<&str>,
 ) -> Vec<Cell> {
     let presence = if member.online { "Online" } else { "Offline" };
     let role = if orchestrator == Some(member.name.as_str()) {
-        " · Orchestrator"
+        "Orchestrator"
     } else {
-        ""
+        "Participant"
     };
+    let mut heading = format!("{} · {role} · {presence}", member.name);
+    if let Some(workload) = workload {
+        heading.push_str(" · ");
+        heading.push_str(workload);
+    }
     vec![label(
-        format!("{} · {presence}{role}", member.name),
+        heading,
         Appearance::ParticipantHeading {
             name_len: member.name.len(),
             separated,
@@ -954,35 +962,65 @@ fn participants_rows(state: &AppState, board: &Board, columns: usize) -> Rows {
         rows.push(vec![label(notice, Appearance::Muted)]);
     }
     for (index, member) in board.participants.iter().enumerate() {
+        let queued = board
+            .tasks
+            .iter()
+            .filter(|task| task.to == member.name && !task.claimed)
+            .count();
+        let working = board
+            .tasks
+            .iter()
+            .filter(|task| task.to == member.name && task.claimed)
+            .count();
+        let proposed = board
+            .proposals
+            .iter()
+            .filter(|task| task.to == member.name)
+            .count();
+        let mut workload = [
+            (queued, "queued"),
+            (working, "in progress"),
+            (proposed, "awaiting approval"),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count != 0)
+        .map(|(count, state)| format!("{count} {state}"))
+        .collect::<Vec<_>>()
+        .join(" · ");
+        if workload.is_empty() {
+            workload = "No assigned tasks".into();
+        }
         rows.push(participant_heading(
             member,
             board.orchestrator.as_deref(),
             index > 0,
+            Some(&workload),
         ));
-        let assignments = board
-            .tasks
-            .iter()
-            .filter(|task| task.to == member.name)
-            .count();
-        let mut actions = vec![
-            button("Open inbox", Action::Inbox(member.name.clone())),
-            button(
-                format!("Tasks · {assignments}"),
-                Action::ParticipantTasks(member.name.clone()),
-            ),
-        ];
-        if member.online {
-            if board.orchestrator.as_ref() != Some(&member.name) {
-                actions.push(button(
-                    "Set orchestrator",
-                    Action::Lead(member.name.clone()),
-                ));
-            }
-            actions.push(button("Open terminal", Action::Focus(member.pane)));
+        let primary = if member.online {
+            control(
+                "Open terminal",
+                Action::Focus(member.pane),
+                Appearance::Primary,
+            )
         } else {
-            actions.push(button(
+            control(
                 "Reconnect participant",
                 Action::Edit(EditorKind::Reconnect(member.name.clone())),
+                Appearance::Primary,
+            )
+        };
+        let mut actions = vec![
+            primary,
+            button(
+                format!("Tasks · {}", queued + working),
+                Action::ParticipantTasks(member.name.clone()),
+            ),
+            button("Open inbox", Action::Inbox(member.name.clone())),
+        ];
+        if member.online && board.orchestrator.as_ref() != Some(&member.name) {
+            actions.push(button(
+                "Set orchestrator",
+                Action::Lead(member.name.clone()),
             ));
         }
         let removal_blocker = state.agent_board.participant_removal_blocker(&member.name);
@@ -1500,6 +1538,51 @@ fn inbox_label_wrap_keeps_all_source_characters() {
     }
 }
 
+fn inbox_openers(panel: &AgentBoard, board: &Board, compact: bool) -> Rows {
+    board
+        .participants
+        .iter()
+        .map(|member| {
+            let selected = panel.inbox_member.as_ref() == Some(&member.name);
+            let appearance = if selected {
+                Appearance::Selected
+            } else {
+                Appearance::Button
+            };
+            let offline = if member.online { "" } else { " · Offline" };
+            if compact {
+                vec![control(
+                    format!("{}{offline}", member.name),
+                    Action::Inbox(member.name.clone()),
+                    appearance,
+                )]
+            } else {
+                vec![
+                    label(format!("{}{offline}", member.name), Appearance::Section),
+                    control("Open inbox", Action::Inbox(member.name.clone()), appearance),
+                ]
+            }
+        })
+        .collect()
+}
+
+fn inbox_header(panel: &AgentBoard) -> Vec<Cell> {
+    panel.inbox_member.as_ref().map_or_else(Vec::new, |name| {
+        vec![
+            label(format!("Inbox for {name}"), Appearance::Section),
+            button("Refresh inbox", Action::RefreshInbox(name.clone())),
+        ]
+    })
+}
+
+fn inbox_compose(board: &Board) -> Option<Cell> {
+    board
+        .participants
+        .iter()
+        .any(|member| member.online)
+        .then(|| button("Send a message", Action::Edit(EditorKind::Message)))
+}
+
 fn inbox_rows(panel: &AgentBoard, board: &Board, span: f32, scale: f32) -> Rows {
     if board.participants.is_empty() {
         return vec![vec![label(
@@ -1508,32 +1591,7 @@ fn inbox_rows(panel: &AgentBoard, board: &Board, span: f32, scale: f32) -> Rows 
         )]];
     }
     let mut rows = Vec::new();
-    if board.participants.iter().any(|member| member.online) {
-        rows.push(vec![button(
-            "Send a message",
-            Action::Edit(EditorKind::Message),
-        )]);
-    }
-    for member in &board.participants {
-        let selected = panel.inbox_member.as_ref() == Some(&member.name);
-        rows.push(vec![
-            label(&member.name, Appearance::Section),
-            control(
-                "Open inbox",
-                Action::Inbox(member.name.clone()),
-                if selected {
-                    Appearance::Selected
-                } else {
-                    Appearance::Button
-                },
-            ),
-        ]);
-    }
     if let Some(name) = &panel.inbox_member {
-        rows.push(vec![
-            label(format!("Inbox for {name}"), Appearance::Section),
-            button("Refresh inbox", Action::RefreshInbox(name.clone())),
-        ]);
         let inbox = panel.inboxes.get(name);
         let loading = panel.inbox_load_pending || panel.reading_inbox(name);
         if loading {

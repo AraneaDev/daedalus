@@ -26,5 +26,24 @@
       "recipientLabel": "Standalone tasks for",
       "goalsEntry": "Goals"
     }
+  },
+  "board_participants_and_inbox": {
+    "id": "board_participants_and_inbox",
+    "seed": {
+      "rosterSize": 25,
+      "orchestrator": "lead",
+      "onlineAssignee": "builder",
+      "offlineAssignee": "reviewer",
+      "secondWorkspace": "Other project",
+      "queuedGoal": "Collect release evidence",
+      "runningGoal": "Review release notes",
+      "firstMessage": "For the lead only",
+      "selectedMessage": "For the reviewer only"
+    },
+    "expected": {
+      "recipientLabel": "Inbox recipient",
+      "primaryOnline": "Open terminal",
+      "primaryOffline": "Reconnect"
+    }
   }
 }

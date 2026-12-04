@@ -203,7 +203,7 @@ pub(super) fn append(
                 } else if item.appearance == Appearance::DisabledPicker
                     || matches!(
                         item.action,
-                        Some(Action::Plan(PlanAction::GoalLeadPicker(_)))
+                        Some(Action::Plan(PlanAction::GoalLeadPicker(_)) | Action::InboxPicker)
                     )
                 {
                     Role::ComboBox
@@ -331,6 +331,20 @@ pub(super) fn append(
                         );
                         child.set_has_popup(HasPopup::Listbox);
                         let expanded = state.agent_board.activity_participant_open;
+                        child.set_expanded(expanded);
+                        child.add_action(if expanded {
+                            AccessAction::Collapse
+                        } else {
+                            AccessAction::Expand
+                        });
+                    }
+                    Action::InboxPicker => {
+                        child.set_label("Inbox recipient");
+                        if let Some(name) = &state.agent_board.inbox_member {
+                            child.set_value(name);
+                        }
+                        child.set_has_popup(HasPopup::Listbox);
+                        let expanded = state.agent_board.inbox_picker_open;
                         child.set_expanded(expanded);
                         child.add_action(if expanded {
                             AccessAction::Collapse
@@ -518,6 +532,12 @@ pub(super) fn action(
         ) => (state.agent_board.workspace_picker_return.is_some()
             == (desired == AccessAction::Collapse))
             .then_some(Action::WorkspacePicker),
+        (
+            Some(Action::InboxPicker),
+            desired @ (AccessAction::Expand | AccessAction::Collapse),
+            _,
+        ) => (state.agent_board.inbox_picker_open == (desired == AccessAction::Collapse))
+            .then_some(Action::InboxPicker),
         (
             Some(Action::ActivityParticipantPicker),
             desired @ (AccessAction::Expand | AccessAction::Collapse),

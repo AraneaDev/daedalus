@@ -103,6 +103,7 @@ function showAgentBoard(focus = true) {
   byId("board-approval").textContent = "";
   byId("board-guidance").hidden = true;
   byId("board-standalone-heading").hidden = true;
+  byId("inbox-recipient-control").hidden = true;
   byId("board-approval-summary").hidden = true;
   renderDispatchEntry(view);
   for (const id of ["send-agent-message", "refresh-inbox"]) byId(id).disabled = true;
@@ -192,7 +193,7 @@ on("agent-board", "keydown", (event) => {
   const fallback = destinations.clientHeight ? destinations
     : byId("board-content").querySelector(":is(#board-detail, #board-result-detail):not([hidden])");
   const viewport = target.closest("#board-operation") ? byId("board-operation-fields")
-    : target.closest("#board-detail, #board-result-detail") ?? fallback;
+    : target.closest("#board-detail, #board-result-detail, #inbox-chooser") ?? fallback;
   if (!viewport?.clientHeight || viewport.scrollHeight <= viewport.clientHeight) return;
   event.preventDefault();
   scrollViewportWithKey(viewport, key);
@@ -932,14 +933,29 @@ function renderParticipantCards(view, { participants, orchestrator }) {
       card.className = "board-participant";
       card.dataset.focusGroup = name;
       const heading = element("header");
-      heading.append(element("h3", name), element("p", (online ? "Online" : "Offline") +
-        (orchestrator === name ? " · Orchestrator" : "")));
+      const assigned = view.state?.tasks.filter(({ to }) => to === name) ?? [];
+      const queued = assigned.filter(({ claimed }) => !claimed).length;
+      const active = assigned.length - queued;
+      const proposed = view.state?.proposals.filter(({ to }) => to === name).length ?? 0;
+      const workload = [
+        queued && queued + " queued",
+        active && active + " in progress",
+        proposed && proposed + " awaiting approval",
+      ].filter(Boolean).join(" · ") || "No assigned tasks";
+      const summary = [orchestrator === name ? "Orchestrator" : "Participant", online ? "Online" : "Offline"];
+      if (view.state) summary.push(workload);
+      heading.append(element("h3", name), element("p", summary.join(" · ")));
       card.append(heading);
       if (!view.state) return card;
       const controls = element("div");
       controls.className = "controls";
-      const assignments = view.state.tasks.filter(({ to }) => to === name).length;
-      const tasks = button("Tasks · " + assignments, () => {
+      const primary = online
+        ? button("Open terminal", () => leaveAgentBoard(pane), "terminal.snapshot", "launch")
+        : button("Reconnect", () => openReconnect(view, entry), "agent.join", "refresh");
+      primary.classList.add("primary");
+      primary.setAttribute("aria-label", (online ? "Open terminal" : "Reconnect participant") + " · " + name);
+      controls.append(primary);
+      const tasks = button("Tasks · " + assigned.length, () => {
         if (!isCurrentBoard(view) || view.section !== "participants" || !member(view, name)) return;
         selectBoardSection(view, "tasks");
         planActions.collapsePlanSelection(view);
@@ -950,24 +966,16 @@ function renderParticipantCards(view, { participants, orchestrator }) {
       }, null, "tasks");
       tasks.setAttribute("aria-label", tasks.textContent + " for " + name);
       tasks.dataset.focusKey = "participant-tasks";
-      controls.append(inboxOpener(view, name, true), tasks);
-      if (online) {
-        if (orchestrator !== name) {
-          const lead = button("Set orchestrator", () =>
-            void writeBoard(view, "agent.select_orchestrator", () => {
-              requireBoard(member(view, name)?.online, "This participant is offline.");
-              return { name };
-            }, () => "Orchestrator selected."), "agent.select_orchestrator", "check");
-          lead.setAttribute("aria-label", lead.textContent + " · " + name);
-          controls.append(lead);
-        }
-        const terminal = button("Open terminal", () => leaveAgentBoard(pane), "terminal.snapshot", "launch");
-        terminal.setAttribute("aria-label", terminal.textContent + " · " + name);
-        controls.append(terminal);
-      } else {
-        const reconnect = button("Reconnect", () => openReconnect(view, entry), "agent.join", "refresh");
-        reconnect.setAttribute("aria-label", "Reconnect participant · " + name);
-        controls.append(reconnect);
+      controls.append(tasks, inboxOpener(view, name, true));
+      if (online && orchestrator !== name) {
+        const lead = button("Set orchestrator", () =>
+          void writeBoard(view, "agent.select_orchestrator", () => {
+            requireBoard(member(view, name)?.online, "This participant is offline.");
+            return { name };
+          }, () => "Orchestrator selected."), "agent.select_orchestrator", "check");
+        lead.classList.add("participant-admin");
+        lead.setAttribute("aria-label", lead.textContent + " · " + name);
+        controls.append(lead);
       }
       const leave = button("Remove", () => void writeBoard(view, "agent.leave", () => {
         requireBoard(member(view, name), "This participant is no longer registered.");
@@ -975,6 +983,7 @@ function renderParticipantCards(view, { participants, orchestrator }) {
         requireBoard(!blocker, blocker);
         return { name };
       }, () => "Participant removed."), "agent.leave", "close");
+      leave.classList.add("participant-admin");
       leave.setAttribute("aria-label", "Remove participant " + name);
       const blocker = participantRemovalBlocker(view, name);
       leave.disabled = Boolean(blocker);
@@ -1001,8 +1010,9 @@ function renderMembers(view) {
   compose.hidden = compose.disabled;
   const previousInbox = view.inboxSelection;
   const chooser = byId("inbox-chooser");
+  const picker = byId("inbox-recipient");
   const focusedChoice = chooser.contains(document.activeElement);
-  const focusedThread = byId("inbox-thread").contains(document.activeElement);
+  const focusedThread = byId("inbox-thread").contains(document.activeElement) || document.activeElement === picker;
   if (!member(view, previousInbox)) {
     const preference = "inbox." + view.workspace;
     if (previousInbox && readBrowserPreference(preference, "") === previousInbox) {
@@ -1017,7 +1027,8 @@ function renderMembers(view) {
     if (previousInbox !== view.inboxSelection) void readInbox(view);
     if ((focusedCompose && compose.hidden) || (focusedChoice && document.activeElement === chooser) ||
         (focusedThread && !view.inboxSelection)) {
-      (chooser.querySelector('[aria-current="true"]') ?? boardDestination(view)).focus();
+      const currentChoice = picker.getClientRects().length ? picker : chooser.querySelector('[aria-current="true"]');
+      (currentChoice ?? boardDestination(view)).focus();
     }
   }
 }
@@ -1426,7 +1437,7 @@ function inboxOpener(view, name, fromParticipants = false) {
   return open;
 }
 
-function openInbox(view, name, fromParticipants) {
+function openInbox(view, name, fromParticipants, focusThread = true) {
   if (!isCurrentBoard(view) || !member(view, name)) return;
   if (view.inboxSelection !== name) {
     view.inboxSelection = name;
@@ -1436,12 +1447,20 @@ function openInbox(view, name, fromParticipants) {
   if (fromParticipants) selectBoardSection(view, "inbox", false);
   renderInboxChooser(view);
   void readInbox(view);
-  byId("inbox-thread-heading").focus({ preventScroll: true });
-  byId("inbox-status").scrollIntoView({ block: "nearest" });
+  if (focusThread) byId("inbox-thread-heading").focus({ preventScroll: true });
+  byId("inbox-thread").scrollIntoView({ block: "nearest" });
 }
+on("inbox-recipient", "change", (event) => {
+  const view = boardView;
+  if (view?.section === "inbox") openInbox(view, event.currentTarget.value, false, false);
+});
 
 function renderInboxChooser(view) {
-  const names = boardParticipants(view).map(({ name }) => name);
+  const participants = boardParticipants(view);
+  const names = participants.map(({ name }) => name);
+  const picker = byId("inbox-recipient");
+  picker.parentElement.hidden = !names.length;
+  fillSelect(picker, participants.map(({ name, online }) => [name, name + (online ? "" : " · Offline")]), view.inboxSelection);
   const list = byId("inbox-chooser");
   stableList(list, JSON.stringify(names), () => names.map((name) => {
     const row = element("li");

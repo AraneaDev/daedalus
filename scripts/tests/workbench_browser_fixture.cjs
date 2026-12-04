@@ -8502,8 +8502,8 @@ test("Agent Board Inbox keeps keyboard focus when the last sender disconnects", 
   const compose = board.getByRole("button", { name: "Send a message", exact: true });
   await compose.waitFor();
   await compose.focus();
-  const currentInbox = board.getByRole("button", { name: "Open inbox · lead", exact: true });
-  assert.equal(await currentInbox.getAttribute("aria-current"), "true");
+  const currentInbox = board.getByRole("combobox", { name: "Inbox recipient", exact: true });
+  assert.equal(await currentInbox.inputValue(), "lead");
   lead.online = false;
   await refreshAttentionFixture(page);
   await compose.waitFor({ state: "hidden" });
@@ -11586,8 +11586,8 @@ test("Agent Board keeps a long participant name and presence readable at phone w
     const lines = [...range.getClientRects()];
     return node.getBoundingClientRect().height > leadHeight &&
       lines.every(({ left, right }) => left >= box.left && right <= box.right) &&
-      status.textContent === "Offline" &&
-      status.getBoundingClientRect().top < lines.at(-1).bottom &&
+      status.textContent === "Participant · Offline · No assigned tasks" &&
+      status.getBoundingClientRect().top >= box.top &&
       status.getBoundingClientRect().bottom <= card.querySelector(".controls").getBoundingClientRect().top &&
       getComputedStyle(card).borderTopWidth === "1px" &&
       getComputedStyle(node).color !== getComputedStyle(status).color;
@@ -11714,7 +11714,7 @@ test("Agent Board permits custom registration and reads persisted inbox and time
   await thread.waitFor();
   assert(await thread.evaluate((node) => node === document.activeElement));
   assert.equal(await board.getByRole("region", { name: "Inbox", exact: true })
-    .getByRole("button", { name: "Open inbox · reviewer", exact: true }).getAttribute("aria-current"), "true");
+    .getByRole("combobox", { name: "Inbox recipient", exact: true }).inputValue(), "reviewer");
   const inbox = board.getByRole("region", { name: "Inbox", exact: true });
   const task = inbox.getByRole("list", { name: "Inbox tasks" }).getByRole("listitem");
   assert.equal(await task.innerText(), "In progress · " + goal);
@@ -13162,7 +13162,7 @@ test("Agent Board lists participants and removes them after rejection or cancell
       return { x, y, width, height, icon: node.dataset.icon };
     }));
     assert.equal(buttons.length, 5);
-    assert.deepEqual(buttons.map(({ icon }) => icon), ["chevron-right", "tasks", "check", "launch", "close"]);
+    assert.deepEqual(buttons.map(({ icon }) => icon), ["launch", "tasks", "chevron-right", "check", "close"]);
     for (const [index, button] of buttons.entries()) {
       assert(button.width >= (width === 320 ? 132 : 140) && button.width <= 152, `action width at ${width}: ${button.width}`);
       assert.equal(button.x, buttons[index % columns].x);
@@ -14213,7 +14213,7 @@ test("Agent Board refreshes Participants independently when the board read fails
   await status.getByText("Participants refreshed.", { exact: true }).waitFor();
   await participants.getByRole("heading", { name: "lead", exact: true }).waitFor();
   await participants.getByRole("heading", { name: "reviewer", exact: true }).waitFor();
-  await participants.getByText("Online · Orchestrator", { exact: true }).waitFor();
+  await participants.getByText("Orchestrator · Online", { exact: true }).waitFor();
   assert(await boardFailure.isVisible());
   assert.equal(await participants.getByRole("group", { name: "Approval policy", exact: true }).count(), 0);
   assert.equal(await participants.getByRole("button", { name: /^Register participant/ }).count(), 0);
@@ -14507,11 +14507,17 @@ test("a short Agent Board Inbox keeps the shared terminal action reachable by to
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   await board.getByRole("button", { name: "Inbox", exact: true }).tap();
   const inbox = board.getByRole("region", { name: "Inbox", exact: true });
-  await inbox.getByRole("button", { name: "Open inbox · " + recipient, exact: true }).tap();
+  const picker = inbox.getByRole("combobox", { name: "Inbox recipient" });
+  await picker.tap();
+  await picker.selectOption(recipient);
   const message = inbox.getByText(/^Report 17 /).first();
   await message.waitFor();
   await message.scrollIntoViewIfNeeded();
   assert(await board.locator("#board-destinations").evaluate((node) => node.scrollTop > 0));
+  assert(await picker.evaluate((node) => {
+    const rect = node.getBoundingClientRect();
+    return rect.height >= 44 && rect.top >= 0 && rect.bottom <= innerHeight;
+  }));
   const back = page.getByRole("navigation", { name: "Workspace views" })
     .getByRole("button", { name: "Terminals", exact: true });
   assert(await back.evaluate((node) => {
@@ -14523,9 +14529,10 @@ test("a short Agent Board Inbox keeps the shared terminal action reachable by to
   await board.waitFor({ state: "hidden" });
 });
 
-test("Agent Board opening an Inbox reveals the thread below a long roster", async (t) => {
+test("Agent Board keeps the Inbox thread beside a long roster at wide widths", async (t) => {
   const { page, state } = await start(t, userWorkspace, undefined, { deviceScaleFactor: 1.5 });
   await page.emulateMedia({ colorScheme: "dark" });
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.evaluate((workspace) => localStorage.setItem("daedalus.browser.inbox." + workspace, "reviewer"), fixture.workspace);
   state.board.orchestrator = "lead";
   const members = ["lead", ...Array.from({ length: 23 }, (_, index) => "member-" + String(index + 1).padStart(2, "0")), "reviewer"];
@@ -14537,6 +14544,8 @@ test("Agent Board opening an Inbox reveals the thread below a long roster", asyn
   await board.getByRole("button", { name: "Inbox", exact: true }).press("Enter");
   const inbox = board.getByRole("region", { name: "Inbox", exact: true });
   await inbox.getByRole("heading", { name: "Inbox for reviewer", exact: true }).waitFor();
+  const roster = inbox.getByRole("list", { name: "Inbox participants", exact: true });
+  assert((await roster.boundingBox()).x < (await inbox.getByRole("heading", { name: "Inbox for reviewer" }).boundingBox()).x);
   const choice = inbox.getByRole("button", { name: "Open inbox · lead", exact: true });
   const inboxRefresh = inbox.getByRole("button", { name: "Refresh inbox", exact: true });
   const boardRefresh = board.getByRole("button", { name: "Refresh board", exact: true });
@@ -14555,10 +14564,7 @@ test("Agent Board opening an Inbox reveals the thread below a long roster", asyn
   assert.equal((await inboxRefresh.boundingBox()).height, 29);
   const refreshBox = await boardRefresh.boundingBox();
   assert.equal(refreshBox.height, 29);
-  assert.equal(refreshBox.x, await board.evaluate((node) => {
-    const style = getComputedStyle(node);
-    return node.getBoundingClientRect().x + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft);
-  }));
+  assert(refreshBox.x < (await heading.boundingBox()).x);
   assert(await status.evaluate((node) => node.getBoundingClientRect().bottom <=
     node.closest("#board-destinations").getBoundingClientRect().bottom));
   assert(await board.getByRole("heading", { name: "Agent Board", exact: true })
@@ -14678,6 +14684,85 @@ test("Agent Board Inbox shows retry feedback beside the cached thread", async (t
   }
 });
 
+const inboxScenario = require("./fixtures/workbench-ux-scenarios.json").board_participants_and_inbox;
+test(inboxScenario.id + " keeps the compact thread reachable and ignores a retired reply", async (t) => {
+  const { seed, expected } = inboxScenario;
+  const { orchestrator, onlineAssignee, offlineAssignee } = seed;
+  const names = [orchestrator, onlineAssignee,
+    ...Array.from({ length: seed.rosterSize - 3 }, (_, index) => "member-" + (index + 1)), offlineAssignee];
+  const members = names.map((name, index) => ({
+    name, pane: index === 0 ? fixture.pane : "00000000-0000-4000-8000-" + (index + 200).toString().padStart(12, "0"),
+    online: name !== offlineAssignee,
+  }));
+  const workspace = { ...userWorkspace, panes: members.filter(({ online }) => online)
+    .map(({ pane }) => ({ ...userWorkspace.panes[0], id: pane })) };
+  const { page, state, calls } = await start(t, workspace);
+  const nextWorkspace = { ...userWorkspace, id: "88888888-9999-4444-8111-888888888888", name: seed.secondWorkspace, panes: [] };
+  state.workspaces = [workspace, nextWorkspace];
+  state.agentBoards.set(nextWorkspace.id, emptyAgentBoard());
+  state.board.orchestrator = orchestrator;
+  state.board.participants = members;
+  state.board.tasks = [
+    { id: "00000000-0000-4000-8000-000000000001", from: orchestrator, to: offlineAssignee,
+      goal: seed.queuedGoal, done_when: "Record the source", artifacts: [], claimed: false },
+    { id: "00000000-0000-4000-8000-000000000002", from: orchestrator, to: onlineAssignee,
+      goal: seed.runningGoal, done_when: "Record the findings", artifacts: [], claimed: true },
+  ];
+  state.board.recent = [
+    { sequence: 1, kind: "message", from: onlineAssignee, to: orchestrator, text: seed.firstMessage },
+    { sequence: 2, kind: "message", from: onlineAssignee, to: offlineAssignee, text: seed.selectedMessage },
+  ];
+  let release;
+  const pending = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  state.agentAfterRequest = (request) => request.action === "agent.inbox" && request.name === orchestrator
+    ? pending : undefined;
+
+  await page.setViewportSize({ width: 390, height: 640 });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Participants", exact: true }).press("Enter");
+  for (const [name, action, workload] of [
+    [onlineAssignee, expected.primaryOnline, "1 in progress"],
+    [offlineAssignee, expected.primaryOffline, "1 queued"],
+  ]) {
+    const row = board.locator(".board-participant").filter({ has: page.getByRole("heading", { name, exact: true }) });
+    await row.waitFor();
+    assert.match(await row.getByRole("button").first().innerText(), new RegExp(action));
+    assert(await row.getByText(workload, { exact: false }).isVisible());
+  }
+
+  await board.getByRole("button", { name: "Inbox", exact: true }).press("Enter");
+  const inbox = board.getByRole("region", { name: "Inbox", exact: true });
+  const switcher = inbox.getByRole("combobox", { name: expected.recipientLabel });
+  const heading = inbox.getByRole("heading", { name: "Inbox for " + orchestrator });
+  await heading.waitFor();
+  await switcher.waitFor();
+  assert.equal(await switcher.locator("option").count(), seed.rosterSize);
+  assert(await heading.evaluate((node) => node.getBoundingClientRect().bottom < innerHeight));
+  await switcher.selectOption(offlineAssignee);
+  await inbox.getByText(seed.selectedMessage, { exact: true }).waitFor();
+  const retired = page.waitForResponse((response) => response.url().endsWith("/agent.inbox") &&
+    response.request().postDataJSON()?.request.name === orchestrator);
+  release();
+  await retired;
+  assert.equal(await inbox.getByText(seed.firstMessage, { exact: true }).count(), 0);
+  await inbox.getByRole("button", { name: "Send a message", exact: true }).press("Enter");
+  const compose = board.getByRole("region", { name: "Send a message", exact: true });
+  assert.equal(await compose.getByLabel("Recipient", { exact: true }).inputValue(), offlineAssignee);
+  await page.keyboard.press("Escape");
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const roster = inbox.getByRole("list", { name: "Inbox participants", exact: true });
+  assert((await roster.boundingBox()).x < (await inbox.getByRole("heading", { name: "Inbox for " + offlineAssignee }).boundingBox()).x);
+  assert(!await switcher.isVisible());
+  await page.getByTestId("workspace-" + nextWorkspace.id).click();
+  await board.getByRole("button", { name: "Inbox", exact: true }).press("Enter");
+  await inbox.getByText("No participants are registered.", { exact: true }).waitFor();
+  assert.equal(await inbox.getByText(seed.selectedMessage, { exact: true }).count(), 0);
+  assert(!calls.some(({ request }) => request.action === "agent.inbox" && request.workspace_id === nextWorkspace.id));
+});
+
 test("Agent Board Inbox follows roster changes at phone width", async (t) => {
   const { page, state, calls } = await start(t);
   const preference = "daedalus.browser.inbox." + fixture.workspace;
@@ -14701,19 +14786,19 @@ test("Agent Board Inbox follows roster changes at phone width", async (t) => {
   assert(!calls.some(({ request }) => request.action === "agent.inbox" && request.name === "former"));
   assert.equal(await page.evaluate((key) => localStorage.getItem(key), preference), "");
   assert(await tab.evaluate((node) => node === document.activeElement));
-  const leadChoice = board.getByRole("button", { name: "Open inbox · lead", exact: true });
-  await board.getByRole("button", { name: "Open inbox · other", exact: true }).focus();
+  const picker = inbox.getByRole("combobox", { name: "Inbox recipient", exact: true });
+  await picker.focus();
   state.board.participants = [lead, worker];
   await refreshAttentionFixture(page);
-  await board.getByRole("button", { name: "Open inbox · other", exact: true }).waitFor({ state: "detached" });
-  assert(await leadChoice.evaluate((node) => node === document.activeElement));
+  await picker.locator('option[value="other"]').waitFor({ state: "detached" });
+  assert(await picker.evaluate((node) => node === document.activeElement));
+  assert.equal(await picker.inputValue(), "lead");
   state.board.participants = [worker];
   await refreshAttentionFixture(page);
   await board.getByRole("heading", { name: "Inbox for worker" }).waitFor();
   await poll(() => calls.some(({ request }) => request.action === "agent.inbox" && request.name === "worker"));
-  const fallback = board.getByRole("button", { name: "Open inbox · worker", exact: true });
-  assert.equal(await fallback.getAttribute("aria-current"), "true");
-  assert(await fallback.evaluate((node) => node === document.activeElement));
+  assert.equal(await picker.inputValue(), "worker");
+  assert(await picker.evaluate((node) => node === document.activeElement));
   await board.getByRole("button", { name: "Refresh inbox", exact: true }).focus();
   state.board.participants = [];
   await refreshAttentionFixture(page);
@@ -14752,17 +14837,16 @@ test("Agent Board scopes late Inbox and mutation replies across participants and
   await board.getByRole("heading", { name: "Inbox for lead", exact: true }).waitFor();
   await board.getByText("Loading inbox…", { exact: true }).waitFor();
   const recipient = board.getByRole("region", { name: "Inbox", exact: true })
-    .getByRole("button", { name: "Open inbox · worker", exact: true });
-  await recipient.press("Enter");
+    .getByRole("combobox", { name: "Inbox recipient", exact: true });
+  await recipient.focus();
+  await recipient.selectOption("worker");
   await board.getByText(/Worker only/).waitFor();
   const leadResponse = page.waitForResponse((response) => response.url().endsWith("/agent.inbox") &&
     response.request().postDataJSON()?.request.name === "lead");
   releaseInbox();
   await leadResponse;
-  assert.equal(await recipient.getAttribute("aria-current"), "true");
-  // Opening the inbox moves keyboard focus to the thread heading.
-  assert(await board.getByRole("heading", { name: "Inbox for worker", exact: true })
-    .evaluate((node) => node === document.activeElement));
+  assert.equal(await recipient.inputValue(), "worker");
+  assert(await recipient.evaluate((node) => node === document.activeElement));
   assert.equal(await board.getByText(/Lead only/).count(), 0);
 
   await board.getByRole("button", { name: "Propose task", exact: true }).click();
@@ -14788,7 +14872,7 @@ test("Agent Board scopes late Inbox and mutation replies across participants and
   assert.equal(await board.getByText("Task proposed for approval.", { exact: true }).count(), 0);
   await page.getByTestId("workspace-" + workspace.id).click();
   await board.getByText(/Worker only/).waitFor();
-  assert.equal(await recipient.getAttribute("aria-current"), "true");
+  assert.equal(await recipient.inputValue(), "worker");
 });
 
 test("Agent Board offers a direct action for each setup stage", async (t) => {

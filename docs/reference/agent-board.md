@@ -51,10 +51,15 @@ snapshots change.
   **Approve revision** and **Send back** stay within reach while the proposed tasks scroll.
   If a newer revision arrives, review it before applying a decision. A pending feedback draft
   is available when you reopen **Send back** for the same goal.
-- Inbox keys its selected recipient, messages, cursor, and loading state by workspace and
-  participant. Ignore late replies from an older selection or workspace. Switching back should
-  preserve the current selection and recover current messages without leaking another participant's
-  inbox.
+- Participants shows each agent’s role, availability and workload. **Open terminal** or
+  **Reconnect** leads each row, with the **Tasks** and **Open inbox** shortcuts next. Use the
+  secondary controls to select an orchestrator or remove a participant. The reason remains
+  available when removal is blocked. Change the workspace approval policy in its own section.
+- Inbox shows the selected thread immediately. On compact views, use **Inbox recipient** to
+  switch threads. Wide views keep the roster beside the thread. **Send a message** uses the
+  selected recipient and stays available while reading when an online sender is available.
+  The selection, messages, cursor, and loading state are scoped to the workspace and participant.
+  Late replies from a previous selection leave the current thread intact.
 - Managed goals use `agent.plan.get` and `agent.plan.apply`. Tasks shows the active goal state,
   completion count, and next actor. **Goals** opens the active goal and history. Plans require
   approval of the reviewed revision under either standalone dispatch policy. If a plan refresh

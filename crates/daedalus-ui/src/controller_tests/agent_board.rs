@@ -1152,7 +1152,7 @@ fn desktop_roster_refresh_works_without_a_board_snapshot() {
     assert_eq!(board.focused, Some(refresh));
     assert!(shown(&w, "Participants refreshed."));
     assert!(shown(&w, "Board unavailable"));
-    assert!(shown(&w, "lead · Online · Orchestrator"));
+    assert!(shown(&w, "lead · Orchestrator · Online"));
     assert!(!shown(&w, "Direct dispatch"));
     assert!(!shown(&w, "Open inbox"));
     assert!(w.idle(), "the roster read must not start another fetch");
@@ -2254,7 +2254,7 @@ fn activity_polling_resumes_from_its_cursor_and_replaces_truncated_history() {
 }
 
 #[test]
-fn opening_a_member_inbox_reveals_its_thread_below_a_long_roster() {
+fn compact_inbox_keeps_the_thread_and_recipient_picker_reachable() {
     use daedalus_proto::agent_bus::Participant;
     use daedalus_ui::{agent_board::layout, layout::Rect};
 
@@ -2284,9 +2284,30 @@ fn opening_a_member_inbox_reveals_its_thread_below_a_long_roster() {
         Some(Action::RefreshInbox(member.clone()))
     );
     let board = layout(&w.app.state, Rect::new(0., 0., 320., 720.), 1.);
-    let scroll = board.list_scroll.as_ref().unwrap();
-    assert!(scroll.offset > 0.);
-    assert!(scroll.actions.contains(&Action::Inbox(member)));
+    let layout = |w: &Workbench| layout(&w.app.state, Rect::new(0., 0., 320., 720.), 1.);
+    assert!(
+        board
+            .items
+            .iter()
+            .any(|item| item.action == Some(Action::InboxPicker))
+    );
+    assert!(
+        !board
+            .items
+            .iter()
+            .any(|item| matches!(item.action, Some(Action::Inbox(_))))
+    );
+    w.app.activate_agent_board(Action::InboxPicker);
+    let picker = layout(&w);
+    assert!(
+        picker
+            .list_scroll
+            .as_ref()
+            .unwrap()
+            .actions
+            .contains(&Action::Inbox(member))
+    );
+    w.app.activate_agent_board(Action::InboxPicker);
     for label in ["Inbox for member-2", "Refresh inbox", "Loading inbox…"] {
         let item = board.items.iter().find(|item| item.label == label).unwrap();
         assert_eq!(item.rect, item.visible_rect(), "{label} is clipped");
@@ -2433,37 +2454,148 @@ fn failed_inbox_stops_loading_and_can_be_retried() {
 }
 
 #[test]
-fn changing_inbox_member_or_workspace_rejects_delayed_messages() {
+fn board_participants_and_inbox_rejects_delayed_messages_across_threads_and_workspaces() {
+    let fixtures: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../scripts/tests/fixtures/workbench-ux-scenarios.json"
+    ))
+    .unwrap();
+    let scenario = &fixtures["board_participants_and_inbox"];
+    let seed = &scenario["seed"];
+    let expected = &scenario["expected"];
+    let lead = seed["orchestrator"].as_str().unwrap();
+    let builder = seed["onlineAssignee"].as_str().unwrap();
+    let reviewer_name = seed["offlineAssignee"].as_str().unwrap();
     use daedalus_proto::agent_bus::{Event, EventKind, EventPage, Reply};
     use daedalus_ui::agent_board::Tab;
 
     let mut w = Workbench::new();
     let mut ws = workspace("First board");
-    let other = workspace("Second board");
+    let other = workspace(seed["secondWorkspace"].as_str().unwrap());
     let (id, other_id) = (ws.id, other.id);
     let mut reviewer = ws.panes[0].clone();
     reviewer.id = PaneId::new();
-    let participants = [("builder", ws.panes[0].id), ("reviewer", reviewer.id)]
-        .into_iter()
-        .map(|(name, pane)| daedalus_proto::agent_bus::Participant {
-            name: name.into(),
-            pane,
+    let mut participants = vec![
+        daedalus_proto::agent_bus::Participant {
+            name: lead.into(),
+            pane: ws.panes[0].id,
             online: true,
-        })
-        .collect();
+        },
+        daedalus_proto::agent_bus::Participant {
+            name: builder.into(),
+            pane: reviewer.id,
+            online: true,
+        },
+    ];
+    for index in 1..=seed["rosterSize"].as_u64().unwrap() - 3 {
+        let mut pane = ws.panes[0].clone();
+        pane.id = PaneId::new();
+        participants.push(daedalus_proto::agent_bus::Participant {
+            name: format!("member-{index}"),
+            pane: pane.id,
+            online: true,
+        });
+        ws.panes.push(pane);
+    }
+    participants.push(daedalus_proto::agent_bus::Participant {
+        name: reviewer_name.into(),
+        pane: PaneId::new(),
+        online: false,
+    });
     ws.panes.push(reviewer);
     w.app.state.set_workspaces(vec![ws, other]);
     let snapshot = Board {
+        orchestrator: Some(lead.into()),
         participants,
+        tasks: [
+            (reviewer_name, "queuedGoal", false),
+            (builder, "runningGoal", true),
+        ]
+        .map(|(to, goal, claimed)| Task {
+            id: uuid::Uuid::new_v4(),
+            from: lead.into(),
+            to: to.into(),
+            goal: seed[goal].as_str().unwrap().into(),
+            done_when: "Check the output".into(),
+            artifacts: vec![],
+            claimed,
+        })
+        .to_vec(),
         ..Board::default()
     };
     show_board(&mut w, id, snapshot.clone());
-    w.app.activate_agent_board(Action::Inbox("builder".into()));
+    w.app.activate_agent_board(Action::Tab(Tab::Participants));
+    w.app.activate_agent_board(Action::Request(Request::List));
+    let roster = board_request(&w, id, Request::List);
+    board_detail(
+        &mut w,
+        id,
+        roster,
+        Reply::Members {
+            orchestrator: snapshot.orchestrator.clone(),
+            participants: snapshot.participants.clone(),
+        },
+    );
+    let visual = rendered_board(&w);
+    let primary = visual
+        .items
+        .iter()
+        .find(|item| item.label == expected["primaryOnline"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(
+        primary.appearance,
+        daedalus_ui::agent_board::Appearance::Primary
+    );
+    assert!(
+        visual
+            .items
+            .iter()
+            .any(|item| item.label == format!("{builder} · Participant · Online · 1 in progress"))
+    );
+    w.app.activate_agent_board(Action::Inbox(lead.into()));
+    let visual = rendered_board(&w);
+    assert!(visual.items.iter().any(|item| {
+        item.label
+            .starts_with(expected["recipientLabel"].as_str().unwrap())
+    }));
+    assert!(
+        visual
+            .items
+            .iter()
+            .any(|item| item.label == "Send a message")
+    );
+    assert!(
+        visual
+            .items
+            .iter()
+            .any(|item| item.label == format!("Inbox for {lead}"))
+    );
+    let wide = daedalus_ui::agent_board::layout(
+        &w.app.state,
+        daedalus_ui::layout::Rect::new(0., 0., 1160., 880.),
+        1.,
+    );
+    let roster = wide
+        .items
+        .iter()
+        .find(|item| item.action == Some(Action::Inbox(lead.into())))
+        .unwrap();
+    let thread = wide
+        .items
+        .iter()
+        .find(|item| item.label == format!("Inbox for {lead}"))
+        .unwrap();
+    assert!(roster.rect.right() < thread.rect.x);
+    assert!(
+        !wide
+            .items
+            .iter()
+            .any(|item| item.action == Some(Action::InboxPicker))
+    );
     let first = board_request(
         &w,
         id,
         Request::Inbox {
-            name: "builder".into(),
+            name: lead.into(),
             after: 0,
         },
     );
@@ -2475,23 +2607,31 @@ fn changing_inbox_member_or_workspace_rejects_delayed_messages() {
                 kind: EventKind::Message {
                     from: "lead".into(),
                     to: name.into(),
-                    text: format!("For {name}"),
+                    text: seed[if name == lead {
+                        "firstMessage"
+                    } else {
+                        "selectedMessage"
+                    }]
+                    .as_str()
+                    .unwrap()
+                    .into(),
                 },
             }],
             cursor,
             gap,
         },
     };
-    w.app.activate_agent_board(Action::Inbox("reviewer".into()));
+    w.app
+        .activate_agent_board(Action::Inbox(reviewer_name.into()));
     assert!(w.idle());
-    board_detail(&mut w, id, first, message("builder", 15, true));
+    board_detail(&mut w, id, first, message(lead, 15, true));
     assert!(w.app.state.agent_board.inboxes.is_empty());
     board_reply(&mut w, id, first, Ok(snapshot.clone()));
     let reviewer = board_request(
         &w,
         id,
         Request::Inbox {
-            name: "reviewer".into(),
+            name: reviewer_name.into(),
             after: 0,
         },
     );
@@ -2503,7 +2643,7 @@ fn changing_inbox_member_or_workspace_rejects_delayed_messages() {
     assert_eq!(inbox.cursor, 17);
     assert!(inbox.gap);
     assert!(
-        matches!(&inbox.events[0].kind, EventKind::Message { to, text, .. } if to == "reviewer" && text == "For reviewer")
+        matches!(&inbox.events[0].kind, EventKind::Message { to, text, .. } if to == "reviewer" && text == seed["selectedMessage"].as_str().unwrap())
     );
 
     w.app
@@ -2512,7 +2652,7 @@ fn changing_inbox_member_or_workspace_rejects_delayed_messages() {
         &w,
         id,
         Request::Inbox {
-            name: "reviewer".into(),
+            name: reviewer_name.into(),
             after: 17,
         },
     );
@@ -4912,10 +5052,10 @@ fn participant_actions_wrap_without_stretching_or_squeezing_buttons() {
     assert!(tab_rects.iter().all(|rect| rect.y == participants.y));
     assert!(tab_rects.windows(2).all(|pair| pair[0].right() < pair[1].x));
     let actions = [
-        Action::Inbox("builder".into()),
-        Action::ParticipantTasks("builder".into()),
-        Action::Lead("builder".into()),
         Action::Focus(pane),
+        Action::ParticipantTasks("builder".into()),
+        Action::Inbox("builder".into()),
+        Action::Lead("builder".into()),
         Action::Request(Request::Leave {
             name: "builder".into(),
         }),
@@ -5002,8 +5142,10 @@ fn narrow_participant_roster_leaves_room_for_the_name_and_presence() {
     });
     let items = &layout.agent_board.as_ref().unwrap().items;
     let heading = |label: &str| items.iter().find(|item| item.label == label).unwrap();
-    let lead = heading("lead · Online · Orchestrator");
-    let reviewer = heading(&format!("{name} · Offline"));
+    let lead = heading("lead · Orchestrator · Online · No assigned tasks");
+    let reviewer = heading(&format!(
+        "{name} · Participant · Offline · No assigned tasks"
+    ));
     assert!(
         reviewer.rect.height > lead.rect.height,
         "long names need another line"

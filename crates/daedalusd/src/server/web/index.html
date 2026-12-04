@@ -245,17 +245,23 @@
               <div id="board-agent-list"></div>
             </section>
             <section id="board-inbox" aria-label="Inbox" hidden>
-              <div class="controls">
-                <button id="send-agent-message" class="dialog-icon" data-icon="forward" type="button" data-agent-action="agent.send" hidden>Send a message</button>
+              <div id="board-inbox-thread-pane">
+                <div id="board-inbox-toolbar">
+                  <div id="inbox-recipient-control" hidden>
+                    <label class="sr-only" for="inbox-recipient">Inbox recipient</label>
+                    <select id="inbox-recipient"></select>
+                  </div>
+                  <button id="send-agent-message" class="dialog-icon" data-icon="forward" type="button" data-agent-action="agent.send" hidden>Send a message</button>
+                </div>
+                <div id="inbox-thread" class="board-thread-heading" hidden>
+                  <h2 id="inbox-thread-heading" tabindex="-1"></h2>
+                  <button id="refresh-inbox" class="dialog-icon" data-icon="refresh" type="button" data-agent-action="agent.inbox">Refresh inbox</button>
+                </div>
+                <p id="inbox-status" class="board-meta" role="status"></p>
+                <ul id="inbox-tasks" aria-label="Inbox tasks"></ul>
+                <ol id="inbox-list" aria-label="Inbox messages"></ol>
               </div>
               <ul id="inbox-chooser" aria-label="Inbox participants"></ul>
-              <div id="inbox-thread" class="board-thread-heading" hidden>
-                <h2 id="inbox-thread-heading" tabindex="-1"></h2>
-                <button id="refresh-inbox" class="dialog-icon" data-icon="refresh" type="button" data-agent-action="agent.inbox">Refresh inbox</button>
-              </div>
-              <p id="inbox-status" class="board-meta" role="status"></p>
-              <ul id="inbox-tasks" aria-label="Inbox tasks"></ul>
-              <ol id="inbox-list" aria-label="Inbox messages"></ol>
             </section>
             <section id="board-activity" aria-label="Activity" hidden>
               <button id="refresh-timeline" class="dialog-icon board-refresh" data-icon="refresh" type="button"

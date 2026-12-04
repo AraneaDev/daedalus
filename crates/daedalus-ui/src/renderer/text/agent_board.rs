@@ -497,6 +497,15 @@ impl TextRenderer {
                     .unwrap_or((caption, &item.label));
                 self.board_field_text(spec, caption, value, trailing, theme);
             }
+            Some(Action::InboxPicker) => {
+                let expanded = state.agent_board.inbox_picker_open;
+                let trailing =
+                    self.board_picker_indicator(rect, padding, expanded, theme.text_muted);
+                self.push_chrome_line(ChromeLineSpec {
+                    max_w: (spec.max_w - trailing).max(1.),
+                    ..spec
+                });
+            }
             Some(Action::WorkspacePicker) => {
                 let expanded = state.agent_board.workspace_picker_return.is_some();
                 let trailing =

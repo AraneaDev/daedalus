@@ -4,9 +4,10 @@ use super::{
     BOARD_RESULT_LINE_HEIGHT, BOARD_TEXT_INSET, COMPACT_CONTEXT_WIDTH, COMPACT_TAB_STRIP_WIDTH,
     Cell, Details, EditorKind, INBOX_MESSAGE_LINE_HEIGHT, PARTICIPANT_ACTION_SPAN, PlanAction,
     PlanView, Rows, Tab, activity_rows, attention, button, control, details_header, details_rows,
-    editor_rows, feedback, inbox_rows, label, measure_board_label, navigation_row, online,
-    participant_heading, participant_refresh_rows, participants_rows, plans, policy_label,
-    setup_step, submit_label, task, task_rows, wrapped_label_lines,
+    editor_rows, feedback, inbox_compose, inbox_header, inbox_openers, inbox_rows, label,
+    measure_board_label, navigation_row, online, participant_heading, participant_refresh_rows,
+    participants_rows, plans, policy_label, setup_step, submit_label, task, task_rows,
+    wrapped_label_lines,
 };
 use crate::{layout::Rect, state::AppState};
 use daedalus_proto::agent_bus::Request;
@@ -310,7 +311,15 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let text_columns = |span: f32| ((span / scale - 18.) / 7.).max(9.) as usize;
     let width = text_columns(w);
     let gap = 24. * scale;
-    let list_span = (w - gap) * 0.53;
+    let split_inbox = wide
+        && current
+        && panel.tab == Tab::Inbox
+        && panel.details.is_none()
+        && panel.plans.view.is_none()
+        && panel.editor.is_none()
+        && panel.inbox_member.is_some()
+        && panel.snapshot.is_some();
+    let list_span = (w - gap) * if split_inbox { 0.30 } else { 0.53 };
     let inspector_span = w - gap - list_span;
     let minimum_rows = if panel
         .editor
@@ -433,6 +442,18 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         } else {
             0.
         };
+        let inbox_header_widths = match line.as_slice() {
+            [
+                _,
+                (_, _, Some(Action::RefreshInbox(_))),
+                (_, _, Some(Action::Edit(EditorKind::Message))),
+            ] => {
+                let refresh = (132. * scale).min(span / 3.);
+                let compose = (156. * scale).min(span / 3.);
+                Some([span - refresh - compose, refresh, compose])
+            }
+            _ => None,
+        };
         let trailing_width = match line.as_slice() {
             [_, (_, _, Some(Action::SetupNext))] => Some(setup_button_width(span, scale)),
             [_, (_, _, Some(Action::CloseDetails))] => Some(112. * scale),
@@ -481,12 +502,18 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         };
         let mut offset = 0.;
         for (index, (label, appearance, action)) in line.into_iter().enumerate() {
-            let width = match trailing_width {
-                Some(trailing) if index == 0 => span - trailing,
-                Some(trailing) => trailing,
-                None if index == 0 && refresh_column > 0. => refresh_column,
-                None if action == Some(Action::Tab(Tab::Participants)) => cell_width * (1. + extra),
-                None => cell_width,
+            let width = if let Some(widths) = inbox_header_widths {
+                widths[index]
+            } else {
+                match trailing_width {
+                    Some(trailing) if index == 0 => span - trailing,
+                    Some(trailing) => trailing,
+                    None if index == 0 && refresh_column > 0. => refresh_column,
+                    None if action == Some(Action::Tab(Tab::Participants)) => {
+                        cell_width * (1. + extra)
+                    }
+                    None => cell_width,
+                }
             };
             let mut rect = Rect::new(
                 left + offset + setup_inset,
@@ -882,17 +909,59 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                         let columns = (w / (PARTICIPANT_ACTION_SPAN * scale)).floor().max(1.);
                         participants_rows(state, snapshot, columns as usize)
                     }
-                    Tab::Inbox | Tab::Activity => {
+                    Tab::Inbox if split_inbox => {
+                        let mut header = inbox_header(panel);
+                        header.extend(inbox_compose(snapshot));
+                        inspector = Some((
+                            header,
+                            inbox_rows(panel, snapshot, inspector_span - 10. * scale, scale),
+                            row_y(top) + context_extra,
+                        ));
+                        top += 1;
+                        let mut roster =
+                            vec![vec![label("Inbox participants", Appearance::Section)]];
+                        roster.extend(inbox_openers(panel, snapshot, false));
+                        roster
+                    }
+                    Tab::Inbox => {
+                        let mut inbox = Vec::new();
+                        if let Some(name) = &panel.inbox_member {
+                            let mut toolbar = vec![control(
+                                format!("Inbox recipient · {name}"),
+                                Action::InboxPicker,
+                                Appearance::Input,
+                            )];
+                            toolbar.extend(inbox_compose(snapshot));
+                            let header = inbox_header(panel);
+                            if capacity.saturating_sub(top) >= 3 && rows.is_empty() {
+                                for controls in [toolbar, header] {
+                                    push(
+                                        controls,
+                                        row_y(top) + context_extra,
+                                        row_height,
+                                        x,
+                                        w,
+                                        None,
+                                    );
+                                    top += 1;
+                                }
+                            } else {
+                                inbox.extend([toolbar, header]);
+                            }
+                            if panel.inbox_picker_open {
+                                inbox.extend(inbox_openers(panel, snapshot, true));
+                            }
+                        }
+                        inbox.extend(inbox_rows(panel, snapshot, w - 10. * scale, scale));
+                        inbox
+                    }
+                    Tab::Activity => {
                         let span = if wide && panel.details.is_some() {
                             list_span
                         } else {
                             w
                         };
-                        if panel.tab == Tab::Inbox {
-                            inbox_rows(panel, snapshot, span - 10. * scale, scale)
-                        } else {
-                            activity_rows(panel, snapshot, span - 10. * scale, scale)
-                        }
+                        activity_rows(panel, snapshot, span - 10. * scale, scale)
                     }
                 });
             }
@@ -953,7 +1022,12 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                         .iter()
                         .enumerate()
                         .map(|(index, member)| {
-                            participant_heading(member, roster.orchestrator.as_deref(), index > 0)
+                            participant_heading(
+                                member,
+                                roster.orchestrator.as_deref(),
+                                index > 0,
+                                None,
+                            )
                         }),
                 );
             }

@@ -503,6 +503,37 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 .board-policy, #board-agent-list, .board-participant, #inbox-chooser, #board-registration {
   display: grid; gap: var(--space-1);
 }
+.board-policy {
+  width: fit-content; max-width: 100%; padding-block: var(--space-1);
+  border-radius: var(--radius); box-shadow: inset 0 0 0 1px var(--line); background: var(--board-panel);
+}
+#board-inbox-thread-pane, #inbox-recipient-control { min-width: 0; }
+#board-inbox-toolbar {
+  position: sticky; inset-block-start: 0; z-index: 1; background: var(--well);
+  display: flex; align-items: start; gap: var(--space-1);
+}
+#board-inbox-toolbar:has(> :not([hidden])) { padding-block-end: var(--space-1); }
+#inbox-recipient-control { flex: 1 1 184px; }
+#agent-board #inbox-recipient { inline-size: 100%; min-block-size: 34px; }
+#inbox-chooser { display: none; }
+#inbox-thread { scroll-margin-block-start: 48px; }
+@container workbench (min-width: 860px) {
+  #board-inbox:not([hidden]) {
+    display: grid; grid-template-columns: minmax(180px, 30%) minmax(0, 1fr);
+    gap: var(--space-3); align-items: start;
+  }
+  #board-inbox-thread-pane { grid-column: 2; grid-row: 1; }
+  #board-inbox:has(> #inbox-chooser:empty) > #board-inbox-thread-pane { grid-column: 1 / -1; }
+  #inbox-chooser:not(:empty) {
+    display: grid; grid-column: 1; grid-row: 1; overflow: auto;
+    position: sticky; inset-block-start: 0; max-block-size: min(65vh, 32rem);
+    border-inline-end: 1px solid var(--line); padding-inline-end: var(--space-2);
+  }
+  #inbox-recipient-control { display: none; }
+}
+@media (pointer: coarse) {
+  #agent-board #inbox-recipient { min-block-size: 44px; }
+}
 .board-policy h2, .board-participant header, .board-thread-heading h2 { padding-inline: 9px; }
 #board-policy-draft { margin: 0; padding-inline: 9px; color: var(--muted); font-size: 12px; }
 .board-policy-choices, #inbox-chooser li, #board-registration li, .board-thread-heading {
@@ -530,6 +561,9 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 }
 .board-participant .controls button {
   flex: 0 1 148px; min-inline-size: 0; justify-content: center; padding-inline: var(--space-1);
+}
+#agent-board .board-participant .participant-admin {
+  color: var(--muted);
 }
 #board-registration, #inbox-chooser, #inbox-list, #inbox-tasks { margin: 0; padding: 0; list-style: none; }
 #board-registration li > span, #inbox-chooser li > span, #inbox-list li, #inbox-tasks li, #inbox-status {
