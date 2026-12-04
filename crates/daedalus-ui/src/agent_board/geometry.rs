@@ -628,6 +628,11 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let mut inspector = None;
     let mut goal_submit = None;
     let mut editor_actions = None;
+    let review_actions = if current && !workspace_picker && board_editor.is_none() {
+        plans::revision_decisions(panel)
+    } else {
+        None
+    };
     let mut top = if stacked_refresh || stacked_picker {
         2
     } else {
@@ -1030,7 +1035,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         (x, if split { list_span } else { w })
     };
     let editor_footer_y = row_y(capacity - 1) - 1.5 * scale;
-    let list_bottom = if editor_actions.is_some() {
+    let list_bottom = if editor_actions.is_some() || review_actions.is_some() {
         editor_footer_y
     } else {
         bounds.bottom() - pad
@@ -1151,7 +1156,24 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                 }
                 scroll
             });
-    let editor_footer = goal_footer.or_else(|| {
+    let review_footer = review_actions.map(|actions| {
+        let span = w.min(322. * scale);
+        push(
+            actions,
+            row_y(capacity - 1),
+            row_height,
+            x + w - span,
+            span,
+            None,
+        );
+        Rect::new(
+            x,
+            editor_footer_y,
+            (w - 4. * scale).max(0.),
+            (bounds.bottom() - pad - editor_footer_y).max(0.),
+        )
+    });
+    let editor_footer = goal_footer.or(review_footer).or_else(|| {
         editor_actions.map(|actions| {
             let back_width = 88.;
             let submit_width = 176.;

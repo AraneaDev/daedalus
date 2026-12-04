@@ -257,6 +257,24 @@
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: var(--space-2);
   margin-bottom: var(--space-2); padding-bottom: var(--space-1); border-bottom: 1px solid var(--line);
 }
+
+#agent-board[data-revision-review] #board-task-actions,
+#agent-board[data-revision-review] #board-attention { display: none; }
+#agent-board[data-revision-review] #board-plan { grid-column: 1 / -1; }
+#agent-board[data-revision-review]:not(:has(#board-operation:not([hidden]))) {
+  flex: 1 1 0; min-block-size: 0;
+}
+#agent-board[data-revision-review] #board-content:not([data-panel]) {
+  flex: 1 1 0; min-block-size: 0; grid-template-rows: minmax(0, 1fr); align-items: stretch;
+}
+#agent-board[data-revision-review] #board-content:not([data-panel]) > #board-destinations {
+  max-block-size: none; min-block-size: 0; scroll-padding-block-end: 60px;
+}
+.plan-revision-review, .plan-revision-review .plan-task-row { display: grid; min-width: 0; gap: var(--space-2); }
+.plan-review-actions {
+  position: sticky; inset-block-end: 0; z-index: 1; background: var(--well);
+  padding-block: var(--space-2); border-block-start: 1px solid var(--line);
+}
 .plan-task-row { min-width: 0; }
 #agent-board .plan-task-row > button {
   width: 100%; text-align: start; font-weight: 400;

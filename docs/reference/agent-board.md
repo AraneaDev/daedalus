@@ -46,18 +46,25 @@ snapshots change.
   expired.
   **Create follow-up** opens an editable draft seeded from the recovered brief if available and
   shows the prior result as context.
+- Revision review shows each proposed task's assignee, terminal availability, access, and
+  dependencies. Open task details to inspect the completion condition and expected outputs.
+  **Approve revision** and **Send back** stay within reach while the proposed tasks scroll.
+  If a newer revision arrives, review it before applying a decision. A pending feedback draft
+  is available when you reopen **Send back** for the same goal.
 - Inbox keys its selected recipient, messages, cursor, and loading state by workspace and
   participant. Ignore late replies from an older selection or workspace. Switching back should
   preserve the current selection and recover current messages without leaking another participant's
   inbox.
 - Managed goals use `agent.plan.get` and `agent.plan.apply`. Tasks shows the active goal state,
   completion count, and next actor. **Goals** opens the active goal and history. Plans require
-  approval of the reviewed revision under either standalone dispatch policy. If a plan refresh fails,
+  approval of the reviewed revision under either standalone dispatch policy. If a plan refresh
+  fails,
   both clients show a warning and keep the last successful plan snapshot, including its
   **Needs you** entries and current review. A successful refresh updates those entries.
 - **New goal** is available in Tasks and Goals whenever there is no active goal and an online
   participant or eligible Agent terminal is available. The managed lead is selected in the draft.
-  **Add existing terminal** registers an open, unbound Agent terminal with `agent.join`. Confirmed registration persists independently of
+  **Add existing terminal** registers an open, unbound Agent terminal with `agent.join`. Confirmed
+  registration persists independently of
   the goal. Restore the same draft and let the operator select the new participant's role. Keep
   the draft through roster changes, competing goals, and recoverable submission errors. A
   confirmed goal offers **Open lead terminal** and **Copy lead brief** with its workspace ID,

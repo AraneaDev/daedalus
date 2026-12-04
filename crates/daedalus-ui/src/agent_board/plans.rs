@@ -43,6 +43,7 @@ pub struct Plans {
     pub board: Option<agent_plan::Board>,
     pub view: Option<PlanView>,
     pub created_goal: Option<Uuid>,
+    pub feedback_draft: Option<(Uuid, String)>,
     pub pending: Option<Pending>,
     pub checking: bool,
     pub refresh_at: Option<Instant>,
@@ -260,6 +261,40 @@ pub fn back_action(panel: &AgentBoard) -> Action {
     })
 }
 
+pub(super) fn reviewed_plan(panel: &AgentBoard) -> Option<&Plan> {
+    let (PlanView::Plan(id) | PlanView::Task(id, _)) = panel.plans.view.as_ref()? else {
+        return None;
+    };
+    panel
+        .plans
+        .board
+        .as_ref()?
+        .active
+        .as_ref()
+        .filter(|plan| plan.id == *id && plan.status == PlanStatus::AwaitingApproval)
+}
+
+pub(super) fn revision_decisions(panel: &AgentBoard) -> Option<Vec<Cell>> {
+    let plan = reviewed_plan(panel).filter(|_| !panel.plans.busy())?;
+    Some(vec![
+        control(
+            format!("Approve revision {}", plan.revision),
+            Action::Plan(PlanAction::Approve {
+                plan_id: plan.id,
+                revision: plan.revision,
+            }),
+            Appearance::Approval,
+        ),
+        button(
+            "Send back",
+            Action::Edit(EditorKind::SendPlanBack {
+                plan_id: plan.id,
+                revision: plan.revision,
+            }),
+        ),
+    ])
+}
+
 pub(super) fn view_rows(
     state: &AppState,
     view: &PlanView,
@@ -287,7 +322,11 @@ pub(super) fn view_rows(
             } else {
                 list.text("This plan is no longer available.", Appearance::Muted);
             }
-            "Goal details"
+            if reviewed_plan(panel).is_some() {
+                "Revision review"
+            } else {
+                "Goal details"
+            }
         }
         PlanView::Task(id, task_id) => {
             if let Some((plan, task)) = find_plan(board, *id)
@@ -443,48 +482,61 @@ fn plan_rows(list: &mut List, panel: &AgentBoard, board: &agent_plan::Board, pla
             Appearance::Button,
         );
     }
-    list.text("Team", Appearance::Section);
-    for (name, role) in std::iter::once((plan.lead.as_str(), "Lead"))
-        .chain(plan.team.iter().map(|name| (name.as_str(), "Teammate")))
-    {
-        let member = board
-            .participants
-            .iter()
-            .find(|member| member.name == name && member.online);
-        if let Some(member) = member {
-            list.control(
-                &format!("{role} · {name} · Open pane"),
-                Action::Focus(member.pane),
-                Appearance::Button,
-            );
-        } else {
-            list.text(&format!("{role} · {name} · Offline"), Appearance::Muted);
-        }
-    }
     if plan.status == PlanStatus::AwaitingApproval {
         list.text("Proposed tasks", Appearance::Section);
         for task in &plan.tasks {
-            task_link(list, plan, task);
-        }
-        if !panel.plans.busy() {
-            list.action(
-                &format!("Approve revision {}", plan.revision),
-                PlanAction::Approve {
-                    plan_id: plan.id,
-                    revision: plan.revision,
-                },
-                Appearance::Approval,
+            let spec = &task.spec;
+            list.text(&spec.goal, Appearance::Section);
+            let name = &spec.assignee;
+            let availability = if board
+                .participants
+                .iter()
+                .any(|member| member.name == *name && member.online)
+            {
+                "Online"
+            } else {
+                "Offline"
+            };
+            list.text(
+                &format!("{} · {name} · {availability}", access_label(spec.access)),
+                Appearance::Muted,
             );
-            list.control(
-                "Send back with note",
-                Action::Edit(EditorKind::SendPlanBack {
-                    plan_id: plan.id,
-                    revision: plan.revision,
-                }),
+            let dependencies: Vec<_> = spec
+                .dependencies
+                .iter()
+                .map(|id| find_task(plan, id).map_or(id.as_str(), |task| task.spec.goal.as_str()))
+                .collect();
+            let dependency_summary = if dependencies.is_empty() {
+                "No prerequisites".into()
+            } else {
+                format!("Depends on {}", dependencies.join(", "))
+            };
+            list.text(&dependency_summary, Appearance::Muted);
+            list.action(
+                &format!("Task details · {}", spec.goal),
+                PlanAction::Open(PlanView::Task(plan.id, spec.id.clone())),
                 Appearance::Button,
             );
         }
     } else {
+        list.text("Team", Appearance::Section);
+        for (name, role) in std::iter::once((plan.lead.as_str(), "Lead"))
+            .chain(plan.team.iter().map(|name| (name.as_str(), "Teammate")))
+        {
+            let member = board
+                .participants
+                .iter()
+                .find(|member| member.name == name && member.online);
+            if let Some(member) = member {
+                list.control(
+                    &format!("{role} · {name} · Open pane"),
+                    Action::Focus(member.pane),
+                    Appearance::Button,
+                );
+            } else {
+                list.text(&format!("{role} · {name} · Offline"), Appearance::Muted);
+            }
+        }
         for status in [
             TaskStatus::Blocked,
             TaskStatus::Interrupted,
@@ -695,6 +747,12 @@ pub fn recovery_candidates<'a>(
 pub(super) fn editor_rows(state: &AppState, editor: &Editor, width: usize) -> (Vec<Cell>, Rows) {
     let panel = &state.agent_board;
     let mut list = List::new(width);
+    if editor.kind == EditorKind::NewGoal {
+        list.text(
+            "The lead will submit a plan for you to review before tasks can start.",
+            Appearance::Muted,
+        );
+    }
     if panel.plans.busy() {
         list.text("Saving plan changes…", Appearance::Muted);
         return list.finish(editor.kind.title(), Some(Action::CancelEdit));

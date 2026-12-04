@@ -146,6 +146,16 @@ impl DaedalusApp {
                             panel.plans.write_error = true;
                         }
                     } else if succeeded || !editor_matches(&editor.kind, &board) {
+                        if let EditorKind::SendPlanBack { plan_id, .. } = editor.kind {
+                            if !succeeded
+                                && board.active.as_ref().is_some_and(|plan| plan.id == plan_id)
+                            {
+                                panel.plans.feedback_draft =
+                                    Some((plan_id, editor.value(Field::Note).to_owned()));
+                            } else if succeeded {
+                                panel.plans.feedback_draft = None;
+                            }
+                        }
                         if !succeeded && panel.plans.error.is_none() {
                             panel.plans.error =
                                 Some("The goal changed. Review its current revision.".into());
@@ -256,7 +266,12 @@ impl DaedalusApp {
             .snapshot
             .as_ref()
             .and_then(|snapshot| snapshot.orchestrator.as_deref());
-        let editor = Editor::new_plan(kind, board, orchestrator);
+        let mut editor = Editor::new_plan(kind, board, orchestrator);
+        if let EditorKind::SendPlanBack { plan_id, .. } = editor.kind
+            && let Some((_, note)) = panel.plans.feedback_draft.take_if(|(id, _)| *id == plan_id)
+        {
+            editor.set_value(Field::Note, note);
+        }
         panel.write_view = None;
         panel.details = None;
         if !new_goal {
@@ -318,6 +333,11 @@ impl DaedalusApp {
                 let Some(board) = panel.plans.board.as_ref() else {
                     return Err("Wait for the workspace plans to refresh.".into());
                 };
+                if matches!(editor.kind, EditorKind::SendPlanBack { .. })
+                    && !editor_matches(&editor.kind, board)
+                {
+                    return Err("The goal changed. Review its current revision.".into());
+                }
                 if let Command::Create { lead, team, .. } = &command {
                     let available = |name: &str| {
                         board
