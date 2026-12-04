@@ -81,6 +81,7 @@ impl Registry {
             results.push(WidgetSnapshot {
                 id: widget.id.clone(),
                 result,
+                workbench_revision: Some(state.revision),
             });
         }
         if refresh.is_some() {
@@ -352,6 +353,112 @@ mod tests {
         stopped
             .expect("shutdown should stop the scheduling loop")
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn runner_refresh_survives_terminal_event_rollover() {
+        use crate::workbench::scheduler;
+        use daedalus_proto::ServerEvent;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Arc::new(test_registry(dir.path()));
+        let workspace = registry
+            .create_workspace(
+                "Runner refresh".into(),
+                dir.path().into(),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        let mut document = registry.workbench(workspace.id).await.unwrap().document;
+        document.widgets.push(WidgetInstance {
+            id: "fixture".into(),
+            name: "Fixture".into(),
+            pinned: true,
+            template: None,
+            definition: Some(WidgetDefinition {
+                sources: vec![NamedSource {
+                    id: "runner".into(),
+                    source: WidgetSource::Command {
+                        command: WorkspaceCommand {
+                            argv: vec!["/bin/sh".into(), "-c".into(), "printf x >> runs".into()],
+                            env: Vec::new(),
+                            timeout_seconds: Some(2),
+                        },
+                        refresh: RefreshPolicy {
+                            interval_seconds: None,
+                            on_runner_completion: true,
+                        },
+                        output: CommandOutput::ExitStatus,
+                    },
+                }],
+                ..WidgetDefinition::default()
+            }),
+        });
+        registry
+            .update_workbench(workspace.id, Some(0), document)
+            .await
+            .unwrap();
+
+        let mut events = registry.subscribe_events();
+        let runner = registry
+            .spawn_pane(
+                workspace.id,
+                PaneRole::Runner,
+                Some(vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    "while [ ! -f finish-runner ]; do sleep 0.01; done; exit 7".into(),
+                ]),
+                None,
+                80,
+                24,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        let held = registry.workspaces.write().await;
+        let (request_shutdown, shutdown) = tokio::sync::watch::channel(false);
+        let worker = scheduler::spawn(registry.clone(), shutdown);
+        // The first timer tick waits for the registry lock while the pane emits
+        // its completion independently.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        std::fs::write(dir.path().join("finish-runner"), "").unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if matches!(events.recv().await.unwrap(), ServerEvent::PaneExited { pane_id, exit_code: Some(7) } if pane_id == runner.id) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("runner should exit");
+        for _ in 0..64 {
+            assert!(
+                registry
+                    .event_tx
+                    .send(ServerEvent::WorkspaceMembershipChanged)
+            );
+        }
+        assert!(matches!(
+            events.recv().await,
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_))
+        ));
+        drop(held);
+
+        let runs = dir.path().join("runs");
+        let refreshed = tokio::time::timeout(Duration::from_secs(3), async {
+            while !runs.is_file() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        request_shutdown.send(true).unwrap();
+        worker.await.unwrap();
+        registry.close_all().await;
+        refreshed.expect("runner completion should survive unrelated terminal events");
+        assert_eq!(std::fs::read_to_string(runs).unwrap(), "x");
     }
 
     async fn schedule_runner(

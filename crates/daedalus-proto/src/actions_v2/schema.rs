@@ -12,7 +12,7 @@ use crate::{
         WorkbenchState, WorkspaceImportPreview,
     },
 };
-use crate::{Assignment, PaneId, PaneRole, ProjectSetupBaseline, WorkspaceId};
+use crate::{Assignment, HistoryPageBounds, PaneId, PaneRole, ProjectSetupBaseline, WorkspaceId};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -44,6 +44,12 @@ pub(super) fn terminal_rows() -> Value {
 fn fields(properties: Value) -> Value {
     let required = properties.as_object().unwrap().keys().cloned().collect();
     object(properties, required)
+}
+
+fn history_fields(properties: Value) -> Value {
+    let mut schema = fields(properties);
+    schema["properties"]["page"] = HistoryPageBounds::shape();
+    schema
 }
 
 macro_rules! shape {
@@ -93,6 +99,13 @@ mod agent_plan;
 mod coordination;
 mod workbench;
 mod workspace;
+
+record!(HistoryPageBounds {
+    offset_from_bottom: usize,
+    oldest_offset: usize,
+    older_offset: usize,
+    newer_offset: usize,
+});
 
 shape!(bool, json!({"type": "boolean"}));
 shape!(String, json!({"type": "string"}));
@@ -442,13 +455,13 @@ fn output(kind: ActionKind) -> Value {
         TakeResizeOwnership => result("resize_owner", fields(json!({"owner": Uuid::shape()}))),
         TerminalScrollback => rpc(
             "ScrollbackRows",
-            fields(json!({
+            history_fields(json!({
                 "pane_id": PaneId::shape(), "total_scrollback": usize::shape(), "rows": Vec::<GridRow>::shape()
             })),
         ),
         TerminalScrollbackAt => rpc(
             "ScrollbackAt",
-            fields(json!({
+            history_fields(json!({
                 "pane_id": PaneId::shape(), "history_generation": u64::shape(),
                 "total_scrollback": usize::shape(), "offset_from_bottom": Option::<usize>::shape(),
                 "rows": Vec::<GridRow>::shape()

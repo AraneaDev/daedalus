@@ -65,7 +65,7 @@ fn agent_board_approves_the_visible_proposal_and_ignores_retired_replies() {
     let task_card = board
         .items
         .iter()
-        .find(|item| item.action == Some(Action::TaskDetails(task.id)))
+        .find(|item| matches!(&item.action, Some(Action::Attention(target)) if target.opens_task(task.id)))
         .unwrap();
     workbench
         .app
@@ -709,7 +709,7 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
                 online: false,
             },
         ],
-        proposals: [
+        tasks: [
             ("builder", "Review the changes"),
             ("lead", "Review the plan"),
         ]
@@ -1603,7 +1603,7 @@ fn show_board(w: &mut Workbench, id: WorkspaceId, snapshot: Board) {
 }
 
 #[test]
-fn empty_agent_board_guides_the_operator_to_participants() {
+fn empty_agent_board_opens_registration_for_the_available_terminal() {
     use daedalus_ui::agent_board::Tab;
 
     let mut w = Workbench::new();
@@ -1623,19 +1623,24 @@ fn empty_agent_board_guides_the_operator_to_participants() {
     let setup = rendered
         .items
         .into_iter()
-        .find(|item| item.label == "Go to Participants")
+        .find(|item| item.label == "Register a terminal")
         .unwrap();
     w.app.activate_agent_board(setup.action.unwrap());
     assert_eq!(w.app.state.agent_board.tab, Tab::Participants);
-    assert_eq!(
-        w.app.state.agent_board.focused,
-        Some(Action::Tab(Tab::Participants))
+    assert!(
+        w.app
+            .state
+            .agent_board
+            .editor
+            .as_ref()
+            .is_some_and(|editor| editor.kind == daedalus_ui::agent_board::EditorKind::Join(pane))
     );
+    w.app.activate_agent_board(Action::CancelEdit);
     assert!(
         !rendered_board(&w)
             .items
             .iter()
-            .any(|item| item.label == "Go to Participants")
+            .any(|item| item.label == "Register a terminal")
     );
     let compact = daedalus_ui::agent_board::layout(
         &w.app.state,
@@ -1667,7 +1672,7 @@ fn empty_agent_board_guides_the_operator_to_participants() {
     );
 
     w.app.activate_agent_board(Action::Tab(Tab::Tasks));
-    w.app.focus_agent_board(Action::GoToParticipants);
+    w.app.focus_agent_board(Action::SetupNext);
     w.app
         .poll_agent_board(w.app.agent_board_deadline().unwrap());
     let ticket = board_request(&w, id, Request::Board);
@@ -3204,7 +3209,8 @@ fn agent_board_keeps_the_selected_task_beside_its_inspector_on_wide_windows() {
             ..Default::default()
         },
     );
-    w.app.activate_agent_board(Action::TaskDetails(proposal.id));
+    let review = w.app.state.agent_board.first_task_approval().unwrap();
+    w.app.activate_agent_board(review.clone());
 
     let board = layout(&w.app.state, Rect::new(0., 0., 1800., 760.), 1.);
     let by_action = |action| {
@@ -3216,7 +3222,7 @@ fn agent_board_keeps_the_selected_task_beside_its_inspector_on_wide_windows() {
             .rect
     };
     let back = by_action(Action::Toggle);
-    let task = by_action(Action::TaskDetails(proposal.id));
+    let task = by_action(review.clone());
     let approve = by_action(Action::Approve(proposal.id));
     assert!(back.width <= 160., "the back action should fit its label");
     assert!(
@@ -3239,7 +3245,7 @@ fn agent_board_keeps_the_selected_task_beside_its_inspector_on_wide_windows() {
         !narrow
             .items
             .iter()
-            .any(|item| item.action == Some(Action::TaskDetails(proposal.id)))
+            .any(|item| item.action == Some(review.clone()))
     );
 }
 
@@ -3481,7 +3487,12 @@ fn agent_board_accessibility_has_distinct_scrollbars_for_the_list_and_inspector(
     let task_node = list_end
         .nodes
         .iter()
-        .find(|(_, node)| node.label() == Some("Check report 29"))
+        .find(|(_, node)| {
+            node.label() == Some("Review task")
+                && node
+                    .description()
+                    .is_some_and(|description| description.starts_with("Check report 29."))
+        })
         .unwrap()
         .0;
     let focus_request = ActionRequest {
@@ -3678,7 +3689,7 @@ fn task_rows_expose_descriptions_for_identical_goals() {
         &mut w,
         id,
         Board {
-            proposals: proposals.to_vec(),
+            tasks: proposals.to_vec(),
             ..Default::default()
         },
     );
@@ -3738,14 +3749,16 @@ fn task_filter_keeps_the_roster_collapsed_and_supports_keyboard_selection() {
         .collect::<Vec<_>>();
     let participants = names
         .iter()
-        .map(|name| Participant {
+        .enumerate()
+        .map(|(index, name)| Participant {
             name: name.clone(),
             pane: PaneId::new(),
-            online: false,
+            online: index == 0,
         })
         .collect();
     let board = Board {
         participants,
+        orchestrator: Some(names[0].clone()),
         ..Default::default()
     };
     w.app.state.set_workspaces(vec![ws]);
@@ -3761,7 +3774,7 @@ fn task_filter_keeps_the_roster_collapsed_and_supports_keyboard_selection() {
         .iter()
         .find(|item| item.action == Some(Action::TaskFilter))
         .unwrap();
-    assert_eq!(filter.label, "Participant filter · All participants");
+    assert_eq!(filter.label, "Standalone tasks for · All participants");
     assert_eq!(filter.rect.height, 34.);
     assert_eq!(filter.rect.width, 316.);
     assert!(
@@ -3783,7 +3796,7 @@ fn task_filter_keeps_the_roster_collapsed_and_supports_keyboard_selection() {
     );
     assert!(tree.nodes.iter().any(|(id, node)| {
         *id == tree.focus
-            && node.label() == Some("Participant filter · All participants")
+            && node.label() == Some("Standalone tasks for · All participants")
             && node.is_expanded() == Some(true)
     }));
     for _ in 0..=names.len() {
@@ -3850,6 +3863,51 @@ fn task_filter_keeps_the_roster_collapsed_and_supports_keyboard_selection() {
 }
 
 #[test]
+fn keyboard_focus_recovers_when_the_last_approval_disappears() {
+    use daedalus_ui::agent_board::Tab;
+    use winit::keyboard::{Key, NamedKey};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Approval count focus");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            proposals: vec![Task {
+                id: uuid::Uuid::new_v4(),
+                from: "lead".into(),
+                to: "reviewer".into(),
+                goal: "Review readiness".into(),
+                done_when: "Checks pass".into(),
+                artifacts: vec![],
+                claimed: false,
+            }],
+            ..Default::default()
+        },
+    );
+    assert!(
+        rendered_board(&w)
+            .items
+            .iter()
+            .any(|item| { item.action == Some(Action::FocusApprovals) })
+    );
+    w.app.focus_agent_board(Action::FocusApprovals);
+    w.app.activate_agent_board(Action::CheckBoard);
+    let ticket = board_request(&w, id, Request::Board);
+    board_reply(&mut w, id, ticket, Ok(Board::default()));
+
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::Tab(Tab::Tasks))
+    );
+    w.app
+        .agent_board_key(&Key::Named(NamedKey::Enter), None, false);
+    assert!(daedalus_ui::agent_board::is_visible(&w.app.state));
+}
+
+#[test]
 fn task_inspector_returns_focus_and_announces_successful_approval() {
     use accesskit::{Live, Role};
     use daedalus_ui::agent_board::{Tab, layout};
@@ -3884,14 +3942,28 @@ fn task_inspector_returns_focus_and_announces_successful_approval() {
             ..Default::default()
         },
     );
-    w.app.activate_agent_board(Action::TaskDetails(proposal.id));
+    let decision = |w: &Workbench, index: usize| {
+        layout(&w.app.state, Rect::new(0., 0., 440., 3000.), 1.)
+            .items
+            .into_iter()
+            .filter_map(|item| item.action)
+            .filter(|action| matches!(action, Action::Attention(_)))
+            .nth(index)
+            .unwrap()
+    };
+    let focus = decision(&w, proposals.len() - 1);
+    w.app.activate_agent_board(focus.clone());
     w.app.activate_agent_board(Action::CloseDetails);
-    let focus = Some(Action::TaskDetails(proposal.id));
-    assert_eq!(w.app.state.agent_board.focused, focus);
+    assert_eq!(w.app.state.agent_board.focused.as_ref(), Some(&focus));
     let compact = layout(&w.app.state, Rect::new(0., 0., 440., 560.), 1.);
-    assert!(compact.items.iter().any(|item| item.action == focus));
+    assert!(
+        compact
+            .items
+            .iter()
+            .any(|item| item.action.as_ref() == Some(&focus))
+    );
 
-    w.app.activate_agent_board(Action::TaskDetails(proposal.id));
+    w.app.activate_agent_board(focus);
     w.app.activate_agent_board(Action::Approve(proposal.id));
     let ticket = board_request(&w, id, Request::Approve { task: proposal.id });
     proposals.pop();
@@ -3906,7 +3978,7 @@ fn task_inspector_returns_focus_and_announces_successful_approval() {
         }),
     );
     assert!(w.app.state.agent_board.details.is_none());
-    assert_eq!(w.app.state.agent_board.focused, focus);
+    assert_eq!(w.app.state.agent_board.focused, Some(decision(&w, 0)));
     let layout = w.app.layout_for(ViewportMetrics {
         size: winit::dpi::PhysicalSize::new(440, 560),
         scale_factor: 1.,
@@ -3928,11 +4000,13 @@ fn task_inspector_returns_focus_and_announces_successful_approval() {
                 && node.live() == Some(Live::Polite)
                 && node.label() == Some("Task approved."))
     );
-    assert!(
-        tree.nodes
-            .iter()
-            .any(|(id, node)| { *id == tree.focus && node.label() == Some("Review readiness") })
-    );
+    assert!(tree.nodes.iter().any(|(id, node)| {
+        *id == tree.focus
+            && node.label() == Some("Review task")
+            && node
+                .description()
+                .is_some_and(|description| description.starts_with("Earlier proposal 0."))
+    }));
 
     w.app.activate_agent_board(Action::TaskDetails(proposal.id));
     w.app.activate_agent_board(Action::CheckBoard);
@@ -4334,7 +4408,7 @@ fn agent_board_list_scrolls_and_keyboard_focus_reveals_offscreen_tasks() {
         .actions
         .iter()
         .rev()
-        .find(|action| matches!(action, Action::TaskDetails(_)))
+        .find(|action| matches!(action, Action::Attention(_)))
         .unwrap()
         .clone();
     assert!(

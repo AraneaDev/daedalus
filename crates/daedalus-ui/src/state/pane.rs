@@ -1,6 +1,8 @@
 use super::AgentPreset;
 use crate::selection::Selection;
-use daedalus_proto::{CursorState, FailureTrace, GridDelta, GridRow, GridSnapshot, PaneSummary};
+use daedalus_proto::{
+    CursorState, FailureTrace, GridDelta, GridRow, GridSnapshot, HistoryPageBounds, PaneSummary,
+};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_SCROLLBACK_GENERATION: AtomicU64 = AtomicU64::new(1);
@@ -26,6 +28,7 @@ pub struct PaneViewState {
     /// Latest scroll target, including requests awaiting a daemon reply.
     pub requested_scroll_offset: usize,
     pending_scrollback: Option<ScrollbackRequest>,
+    history_page: Option<HistoryPageBounds>,
     rendered_rows: Option<usize>,
     live_view_start: usize,
     pub(crate) history_generation: u64,
@@ -78,6 +81,7 @@ impl PaneViewState {
             scroll_offset: 0,
             requested_scroll_offset: 0,
             pending_scrollback: None,
+            history_page: None,
             rendered_rows: None,
             live_view_start: 0,
             history_generation: 0,
@@ -124,6 +128,7 @@ impl PaneViewState {
         self.scroll_offset = 0;
         self.live_view_start = 0;
         self.pending_scrollback = None;
+        self.history_page = None;
         self.scrolled_rows = None;
         self.mark_all_visible_dirty();
         true
@@ -144,9 +149,11 @@ impl PaneViewState {
         self.scrollback_len = snapshot.scrollback_len;
         self.viewport_rows = snapshot.rows_data;
         self.live_view_start = self.live_view_start.min(self.last_live_view_start());
-        self.requested_scroll_offset = self
-            .requested_scroll_offset
-            .min(self.oldest_history_offset());
+        if self.history_page.take().is_none() {
+            self.requested_scroll_offset = self
+                .requested_scroll_offset
+                .min(self.oldest_history_offset());
+        }
         self.scroll_offset = 0;
         self.invalidate_offset_request();
         self.scrolled_rows = None;
@@ -215,6 +222,7 @@ impl PaneViewState {
         if resized {
             self.live_view_start = self.live_view_start.min(self.last_live_view_start());
             self.scroll_offset = 0;
+            self.history_page = None;
             self.invalidate_offset_request();
             self.scrolled_rows = None;
             self.mark_all_visible_dirty();
@@ -309,6 +317,8 @@ impl PaneViewState {
             let distance = self.requested_scroll_offset.saturating_sub(previous_origin);
             self.requested_scroll_offset = origin.saturating_add(distance);
             self.scroll_offset = 0;
+            // Page navigation bounds belong to the previous request's row count.
+            self.history_page = None;
             self.invalidate_offset_request();
             self.scrolled_rows = None;
             self.mark_all_visible_dirty();
@@ -357,6 +367,7 @@ impl PaneViewState {
         generation: u64,
         total_scrollback: usize,
         rows: Vec<GridRow>,
+        page: Option<HistoryPageBounds>,
     ) {
         if !matches!(
             self.pending_scrollback,
@@ -366,16 +377,13 @@ impl PaneViewState {
         }
         self.pending_scrollback = None;
         self.scrollback_len = total_scrollback;
-        self.requested_scroll_offset = self
-            .requested_scroll_offset
-            .min(self.oldest_history_offset());
-        self.scroll_offset = self.requested_scroll_offset;
-        if self.scroll_offset == 0 {
-            self.scrolled_rows = None;
-        } else {
-            self.scrolled_rows = Some(rows);
-        }
-        self.mark_all_visible_dirty();
+        let offset = match page {
+            Some(page) => page.offset_from_bottom,
+            None => self
+                .requested_scroll_offset
+                .min(self.oldest_history_offset()),
+        };
+        self.show_anchored_history(total_scrollback, offset, rows, page);
     }
 
     pub fn show_anchored_history(
@@ -383,12 +391,14 @@ impl PaneViewState {
         total_scrollback: usize,
         offset_from_bottom: usize,
         rows: Vec<GridRow>,
+        page: Option<HistoryPageBounds>,
     ) {
         self.scrollback_len = total_scrollback;
         self.requested_scroll_offset = offset_from_bottom;
         self.scroll_offset = offset_from_bottom;
         self.live_view_start = 0;
-        self.scrolled_rows = Some(rows);
+        self.history_page = if offset_from_bottom == 0 { None } else { page };
+        self.scrolled_rows = (offset_from_bottom != 0).then_some(rows);
         self.mark_all_visible_dirty();
     }
 
@@ -424,6 +434,7 @@ impl PaneViewState {
                 self.mark_all_visible_dirty();
             } else if offset == 0 {
                 self.scroll_offset = 0;
+                self.history_page = None;
                 self.scrolled_rows = None;
                 self.mark_all_visible_dirty();
             }
@@ -439,12 +450,30 @@ impl PaneViewState {
             .max(origin)
             .saturating_add_signed(delta);
         let clamped = if candidate > origin {
-            candidate.min(self.oldest_history_offset())
+            candidate.min(
+                self.history_page
+                    .map_or_else(|| self.oldest_history_offset(), |page| page.oldest_offset),
+            )
         } else {
             0
         };
         self.set_scroll_offset(clamped);
         self.requested_scroll_offset
+    }
+
+    pub fn history_page_target(&self, older: bool) -> Option<usize> {
+        let page = self.history_page?;
+        Some(if older {
+            page.older_offset.min(page.oldest_offset)
+        } else if page.newer_offset <= self.history_live_origin() {
+            0
+        } else {
+            page.newer_offset
+        })
+    }
+
+    pub fn has_history_page_bounds(&self) -> bool {
+        self.history_page.is_some()
     }
 
     /// Restores the pane's normal live viewport.
@@ -592,6 +621,7 @@ mod tests {
             generation,
             5,
             vec![make_row(0, 2, "hist-2"), make_row(1, 3, "hist-3")],
+            None,
         );
         assert_eq!(row_text(&pane.visible_rows()[0]), "hist-2");
         assert_eq!(row_text(&pane.visible_rows()[1]), "hist-3");
@@ -609,7 +639,7 @@ mod tests {
             PaneViewState::from_summary(make_pane_summary(WorkspaceId::new(), PaneRole::Agent));
         pane.set_scroll_offset(5);
         let first = pane.begin_scrollback_request().unwrap();
-        pane.apply_scrollback(first, 20, vec![make_row(0, 15, "displayed")]);
+        pane.apply_scrollback(first, 20, vec![make_row(0, 15, "displayed")], None);
         pane.set_scroll_offset(6);
         let latest = pane.begin_scrollback_request().unwrap();
 
@@ -631,13 +661,13 @@ mod tests {
         let older = pane.begin_scrollback_request().unwrap();
         pane.set_scroll_offset(10);
         let newer = pane.begin_scrollback_request().unwrap();
-        pane.apply_scrollback(older, 3, vec![make_row(0, 1, "stale")]);
+        pane.apply_scrollback(older, 3, vec![make_row(0, 1, "stale")], None);
         assert_eq!(pane.requested_scroll_offset, 10);
         assert_eq!(pane.scroll_offset, 0);
         assert_eq!(pane.scrollback_len, 0);
         assert!(pane.visible_rows().is_empty());
         assert!(pane.begin_scrollback_request().is_none());
-        pane.apply_scrollback(newer, 30, vec![make_row(0, 20, "current")]);
+        pane.apply_scrollback(newer, 30, vec![make_row(0, 20, "current")], None);
         assert_eq!(row_text(&pane.visible_rows()[0]), "current");
 
         pane.set_scroll_offset(15);
@@ -645,7 +675,7 @@ mod tests {
         assert_eq!(pane.scroll_offset, 10);
         assert_eq!(row_text(&pane.visible_rows()[0]), "current");
         pane.reset_scroll();
-        pane.apply_scrollback(pending, 40, vec![make_row(0, 25, "late")]);
+        pane.apply_scrollback(pending, 40, vec![make_row(0, 25, "late")], None);
         assert_eq!(pane.scroll_offset, 0);
         assert_eq!(pane.scrollback_len, 30);
         assert!(pane.scrolled_rows.is_none());
@@ -671,9 +701,32 @@ mod tests {
             cursor: CursorState::default(),
         });
         let resized = pane.begin_scrollback_request().unwrap();
-        pane.apply_scrollback(original, 20, vec![make_row(0, 15, "wrong size")]);
+        pane.apply_scrollback(original, 20, vec![make_row(0, 15, "wrong size")], None);
         assert!(pane.scrolled_rows.is_none());
-        pane.apply_scrollback(resized, 20, vec![make_row(0, 15, "resized")]);
+        pane.apply_scrollback(resized, 20, vec![make_row(0, 15, "resized")], None);
         assert_eq!(row_text(&pane.visible_rows()[0]), "resized");
+    }
+
+    #[test]
+    fn resizing_the_history_view_invalidates_its_navigation_bounds() {
+        let summary = make_pane_summary(WorkspaceId::new(), PaneRole::Runner);
+        let mut pane = PaneViewState::from_summary(summary);
+        pane.set_scroll_offset(10);
+        let generation = pane.begin_scrollback_request().unwrap();
+        pane.apply_scrollback(
+            generation,
+            20,
+            vec![make_row(0, 10, "displayed")],
+            Some(HistoryPageBounds {
+                offset_from_bottom: 10,
+                oldest_offset: 20,
+                older_offset: 11,
+                newer_offset: 9,
+            }),
+        );
+        assert_eq!(pane.history_page_target(true), Some(11));
+        pane.set_rendered_rows(pane.summary.rows - 1);
+        assert!(pane.history_page_target(true).is_none());
+        assert!(pane.begin_scrollback_request().is_some());
     }
 }

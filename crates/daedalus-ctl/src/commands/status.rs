@@ -1,7 +1,5 @@
 use crate::client::DaemonClient;
-use crate::{
-    AgentStateAction, StatusAction, expect_ok, resolve_status_source, resolve_target_root_dir,
-};
+use crate::{AgentStateAction, StatusAction, expect_ok, resolve_status_source};
 use daedalus_proto::{ClientMessage, PaneId, WorkspaceId};
 
 pub(crate) async fn execute(
@@ -19,7 +17,7 @@ pub(crate) async fn execute(
             detail,
         } => {
             let source = resolve_status_source(preset, source)?;
-            let root_dir = resolve_target_root_dir(workspace.is_some(), dir)?;
+            let root_dir = client.resolve_target_directory(workspace.is_some(), dir)?;
             expect_ok(
                 client
                     .request(ClientMessage::PublishExternalStatus {
@@ -41,7 +39,7 @@ pub(crate) async fn execute(
             dir,
         } => {
             let source = resolve_status_source(preset, source)?;
-            let root_dir = resolve_target_root_dir(workspace.is_some(), dir)?;
+            let root_dir = client.resolve_target_directory(workspace.is_some(), dir)?;
             expect_ok(
                 client
                     .request(ClientMessage::ClearExternalStatus {
@@ -68,7 +66,8 @@ pub(crate) async fn set_agent_state(
             workspace,
             dir,
         } => {
-            let root_dir = resolve_target_root_dir(pane.is_some() || workspace.is_some(), dir)?;
+            let root_dir =
+                client.resolve_target_directory(pane.is_some() || workspace.is_some(), dir)?;
             expect_ok(
                 client
                     .request(ClientMessage::SetAgentState {

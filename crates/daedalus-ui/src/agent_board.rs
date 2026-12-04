@@ -55,7 +55,7 @@ pub enum Action {
     Toggle,
     WorkspacePicker,
     ChooseWorkspace(WorkspaceId),
-    GoToParticipants,
+    SetupNext,
     Tab(Tab),
     Focus(PaneId),
     Lead(String),
@@ -77,6 +77,7 @@ pub enum Action {
     RefreshActivity,
     CheckBoard,
     TaskFilter,
+    FocusApprovals,
     Filter(Option<String>),
     ParticipantTasks(String),
     TaskDetails(Uuid),
@@ -602,17 +603,9 @@ fn brief_fields(task: &Task) -> [String; 4] {
     ]
 }
 
-fn task_groups(board: &Board, filter: Option<&str>, selected: Option<Uuid>) -> [Rows; 3] {
+fn task_groups(board: &Board, filter: Option<&str>, selected: Option<Uuid>) -> [Rows; 2] {
     let matches_recipient = |task: &&Task| filter.is_none_or(|name| task.to == name);
-    let stages = [
-        (
-            "Needs approval",
-            board
-                .proposals
-                .iter()
-                .filter(matches_recipient)
-                .collect::<Vec<_>>(),
-        ),
+    let stages: [(_, Vec<&Task>); 2] = [
         (
             "Queued",
             board
@@ -668,10 +661,27 @@ fn columns(lists: &[&Rows]) -> Rows {
 
 fn task_rows(panel: &AgentBoard, board: &Board, wide: bool) -> Rows {
     let mut rows = Vec::new();
+    if panel.filter.is_none()
+        && board.proposals.is_empty()
+        && board.tasks.is_empty()
+        && !board
+            .orchestrator
+            .as_deref()
+            .is_some_and(|name| online(board, name))
+    {
+        return rows;
+    }
+    rows.push(vec![label("Standalone tasks", Appearance::Section)]);
+    if !board.proposals.is_empty() {
+        rows.push(vec![button(
+            format!("Needs approval · {}", board.proposals.len()),
+            Action::FocusApprovals,
+        )]);
+    }
     if !board.participants.is_empty() {
         let current = panel.filter.as_deref().unwrap_or("All participants");
         rows.push(vec![control(
-            format!("Participant filter · {current}"),
+            format!("Standalone tasks for · {current}"),
             Action::TaskFilter,
             Appearance::Input,
         )]);
@@ -733,8 +743,16 @@ fn task_rows(panel: &AgentBoard, board: &Board, wide: bool) -> Rows {
         _ => None,
     };
     let groups = task_groups(board, panel.filter.as_deref(), selected);
-    if wide {
-        rows.extend(columns(&[&groups[0], &groups[1], &groups[2]]));
+    if groups.iter().all(|group| group.len() == 1) {
+        rows.push(vec![label(
+            panel.filter.as_ref().map_or_else(
+                || "No standalone tasks yet.".to_string(),
+                |name| format!("No standalone tasks for {name}."),
+            ),
+            Appearance::Muted,
+        )]);
+    } else if wide {
+        rows.extend(columns(&[&groups[0], &groups[1]]));
     } else {
         rows.extend(groups.into_iter().flatten());
     }
@@ -753,6 +771,45 @@ pub fn eligible_panes<'a>(
     returning_owner: Option<&'a str>,
 ) -> impl Iterator<Item = PaneId> + 'a {
     agent_panes(state).filter(move |pane| can_bind_pane(board, *pane, returning_owner))
+}
+
+pub enum SetupStep {
+    ChooseOrchestrator(String),
+    Register(PaneId),
+    Reconnect(String),
+    OpenAgent,
+}
+
+impl SetupStep {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::ChooseOrchestrator(_) => "Choose an orchestrator",
+            Self::Register(_) => "Register a terminal",
+            Self::Reconnect(_) => "Reconnect a participant",
+            Self::OpenAgent => "Open an Agent",
+        }
+    }
+
+    fn detail(&self) -> &'static str {
+        match self {
+            Self::ChooseOrchestrator(_) => "Select an online orchestrator in Participants.",
+            Self::Register(_) => "Register an open Agent terminal in Participants.",
+            Self::Reconnect(_) => "Reconnect a participant or open an Agent terminal.",
+            Self::OpenAgent => "Open an Agent terminal, then register it in Participants.",
+        }
+    }
+}
+
+pub fn setup_step(state: &AppState, board: &Board, goal: bool) -> SetupStep {
+    if !goal && let Some(member) = board.participants.iter().find(|member| member.online) {
+        SetupStep::ChooseOrchestrator(member.name.clone())
+    } else if let Some(pane) = eligible_panes(state, board, None).next() {
+        SetupStep::Register(pane)
+    } else if let Some(member) = board.participants.first() {
+        SetupStep::Reconnect(member.name.clone())
+    } else {
+        SetupStep::OpenAgent
+    }
 }
 
 pub fn pane_name(state: &AppState, pane: PaneId) -> String {
@@ -885,7 +942,6 @@ fn participants_rows(state: &AppState, board: &Board, columns: usize) -> Rows {
         let assignments = board
             .tasks
             .iter()
-            .chain(&board.proposals)
             .filter(|task| task.to == member.name)
             .count();
         let mut actions = vec![

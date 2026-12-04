@@ -396,6 +396,7 @@ impl Registry {
             self.event_tx.clone(),
             journal,
             runner_launch,
+            (role == PaneRole::Runner).then(|| self.runner_completions.clone()),
         )
         .with_assignment(assignment);
 

@@ -51,6 +51,14 @@ impl Credentials {
         self.shared.is_none().then_some(ActionOrigin::DaemonRpc)
     }
 
+    pub(super) fn longest_ipc_token_len(&self) -> usize {
+        [&self.shared, &self.human, &self.automation]
+            .into_iter()
+            .filter_map(|token| token.as_ref().map(String::len))
+            .max()
+            .unwrap_or(0)
+    }
+
     pub(super) fn authenticate(&self, token: &[u8]) -> Option<ActionOrigin> {
         let matches = |candidate: Option<&String>| {
             candidate.is_some_and(|candidate| constant_time_eq(token, candidate.as_bytes()))

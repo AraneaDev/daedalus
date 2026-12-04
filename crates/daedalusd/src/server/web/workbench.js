@@ -602,7 +602,7 @@ const screen = byId("screen");
 const viewport = byId("terminal-viewport");
 const capture = byId("terminal-capture");
 const terminal = {
-  generation: 0, grid: null, owner: null, history: null, historyOffset: 0, historyRequest: 0,
+  generation: 0, grid: null, owner: null, history: null, historyPage: null, historyOffset: 0, historyRequest: 0,
   matches: [], matchIndex: -1, searchRequest: 0, navigation: 0, paneSelection: 0, revealCursor: false,
 };
 let terminalFlight;
@@ -657,7 +657,7 @@ function setPane(id, { automatic = false } = {}) {
   updateInputAvailability();
   if (paneId && workspaceId) storageSet(localStorage, "daedalus.browser.pane." + workspaceId, paneId);
   Object.assign(terminal, {
-    generation: terminal.generation + 1, grid: null, owner: null, history: null, historyOffset: 0,
+    generation: terminal.generation + 1, grid: null, owner: null, history: null, historyPage: null, historyOffset: 0,
     revealCursor: false,
   });
   terminalInput.resetPane();
@@ -761,7 +761,7 @@ function updateTerminalMeta() {
   take.disabled = !grid || own;
   take.title = own ? "Controlling size" : "Take control of size";
   take.querySelector(".sr-only").textContent = take.title;
-  before.disabled = !grid || oldestHistoryOffset(grid) <= terminal.historyOffset;
+  before.disabled = !grid || historyLimit(grid) <= terminal.historyOffset;
   back.hidden = !terminal.historyOffset;
   if (focused === take && take.disabled && own) focusTerminalCapture();
   if (focused === before && before.disabled && !back.hidden) back.focus({ preventScroll: true });
@@ -786,6 +786,7 @@ function updateTerminalDimensions() {
 function renderLiveOutput(revealCursor = false) {
   terminal.historyOffset = 0;
   terminal.history = null;
+  terminal.historyPage = null;
   terminal.revealCursor = revealCursor;
   updateTerminalMeta();
   drawTerminal();
@@ -796,7 +797,10 @@ function followLive(revealCursor = false) {
   renderLiveOutput(revealCursor);
 }
 
-function followLiveForInput() { followLive(terminal.revealCursor || Boolean(terminal.history)); }
+function followLiveForInput() {
+  if (terminal.history || terminal.revealCursor) followLive(true);
+  else terminal.historyRequest++;
+}
 
 function resetHistory() {
   clearFindResults();
@@ -870,33 +874,50 @@ function oldestHistoryOffset(grid, scrollback = grid.scrollback_len) {
   return scrollback > 0 ? scrollback + grid.rows - historyPageSize(grid) : 0;
 }
 
-function showHistory(offset, stillNavigating) {
-  const grid = terminal.grid;
-  if (!paneId || !grid || stillNavigating?.() === false) return false;
-  const historyRequest = ++terminal.historyRequest;
-  const isCurrent = () => historyRequest === terminal.historyRequest && stillNavigating?.() !== false;
-  return showOffsetHistory(grid, paneId, offset, isCurrent);
+function historyLimit(grid, count = terminal.historyPage?.count) {
+  const page = terminal.historyPage;
+  return page && page.count === count ? page.oldest_offset : oldestHistoryOffset(grid);
 }
 
-function renderHistory(rows, offset) {
+function scrollHistory(direction, lines) {
+  const grid = terminal.grid;
+  if (!paneId || !grid) return false;
+  const pageSize = historyPageSize(grid);
+  const page = terminal.historyPage;
+  const pageOffset = direction > 0 ? page?.older_offset : page?.newer_offset;
+  const byPage = lines == null || (lines > 1 && lines >= pageSize);
+  let offset = terminal.historyOffset + direction * Math.min(lines ?? pageSize, pageSize);
+  if (pageOffset != null && lines !== 1) {
+    if (byPage) offset = pageOffset;
+    else offset = direction > 0 ? Math.min(offset, pageOffset) : Math.max(offset, pageOffset);
+  }
+  const historyRequest = ++terminal.historyRequest;
+  const isCurrent = () => historyRequest === terminal.historyRequest;
+  // The newer cursor describes a window that was fitted using this count.
+  return showOffsetHistory(grid, paneId, offset, isCurrent, page?.count ?? pageSize);
+}
+
+function renderHistory(rows, offset, page, count) {
   terminal.history = rows;
+  terminal.historyPage = page ? { ...page, count } : null;
   terminal.historyOffset = offset;
   terminal.revealCursor = false;
   updateTerminalMeta();
   drawTerminal();
 }
 
-async function showOffsetHistory(grid, target, offset, isCurrent) {
-  const clamped = Math.max(0, Math.min(oldestHistoryOffset(grid), offset));
+async function showOffsetHistory(grid, target, offset, isCurrent, count = historyPageSize(grid)) {
+  const clamped = Math.max(0, Math.min(historyLimit(grid, count), offset));
   if (!clamped) { renderLiveOutput(); return true; }
   try {
     const result = rpc(await execute("terminal.scrollback", {
-      pane_id: target, offset_from_bottom: clamped, count: historyPageSize(grid),
+      pane_id: target, offset_from_bottom: clamped, count,
     }), "ScrollbackRows");
     if (!isCurrent()) return false;
-    const displayedOffset = Math.min(oldestHistoryOffset(grid, result.total_scrollback), clamped);
+    const displayedOffset = result.page?.offset_from_bottom ??
+      Math.min(oldestHistoryOffset(grid, result.total_scrollback), clamped);
     if (!displayedOffset) renderLiveOutput();
-    else renderHistory(result.rows, displayedOffset);
+    else renderHistory(result.rows, displayedOffset, result.page, count);
     return true;
   } catch (error) {
     if (isCurrent()) announce(error.message, true);
@@ -971,9 +992,10 @@ async function showTerminalRow(row, stillNavigating, requireRetained = false) {
       if (!isCurrent() || (reply.epoch && epoch && reply.epoch !== epoch)) return false;
       const result = rpc(reply.value, "ScrollbackAt");
       if (result.pane_id !== target) return false;
-      if (result.history_generation !== grid.history_generation || result.offset_from_bottom == null) return noLongerRetained();
-      if (result.offset_from_bottom > 0) {
-        renderHistory(result.rows, result.offset_from_bottom);
+      const displayedOffset = result.page?.offset_from_bottom ?? result.offset_from_bottom;
+      if (result.history_generation !== grid.history_generation || displayedOffset == null) return noLongerRetained();
+      if (displayedOffset > 0) {
+        renderHistory(result.rows, displayedOffset, result.page, address.count);
         return true;
       }
       if (await refreshLiveRow(row, isCurrent) && isCurrent()) {
@@ -988,7 +1010,7 @@ async function showTerminalRow(row, stillNavigating, requireRetained = false) {
   }
 }
 
-on("older-output", "click", () => void showHistory(terminal.historyOffset + historyPageSize()));
+on("older-output", "click", () => void scrollHistory(1));
 on("live-output", "click", () => {
   followLive(true);
   capture.focus({ preventScroll: true });
@@ -1201,7 +1223,7 @@ const terminalInput = createTerminalInput({
   currentPane: () => paneId,
   currentGrid: () => terminal.grid,
   historyOffset: () => terminal.historyOffset,
-  execute, announce, pollTerminal, followLiveForInput, showHistory, historyPageSize, metrics,
+  execute, announce, pollTerminal, followLiveForInput, scrollHistory, metrics,
   openSearch: () => toggleSearch(true),
   focusTerminalCapture, selectedTerminalText: () => selectedTerminalText(screen), hasTerminalSelection: () => Boolean(terminalSelectionRange(screen)),
   writeClipboard: (text) => features.clipboard.localClipboardWrite(text),
@@ -1972,6 +1994,11 @@ on("add-terminal", "click", () => openPaneForm());
 for (const id of ["terminal-add-agent", "board-start-agent"]) {
   on(id, "click", (event) => openPaneForm(false, null, null, { agentOnly: true, opener: event.currentTarget }));
 }
+document.addEventListener("workbench:board-open-agent", ({ detail: opener }) => {
+  if (opener instanceof HTMLButtonElement && opener.closest("#agent-board") && opener.getClientRects().length) {
+    openPaneForm(false, null, null, { agentOnly: true, opener });
+  }
+});
 on("replace-agent", "click", () => openPaneForm(true, terminalMenuIsCurrent() ? menuPane : null));
 on("pane-preset", "change", updatePaneForm);
 function launchCommand(preset, reviewed) {

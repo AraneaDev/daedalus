@@ -194,7 +194,7 @@ impl DaedalusApp {
                             editor.goal_parent = None;
                         }
                     }
-                    panel.sync_attention_focus();
+                    self.state.sync_agent_board_attention_focus();
                 }
             }
             UiEvent::AgentPlan {
@@ -514,10 +514,11 @@ impl DaedalusApp {
                 pane_id,
                 generation,
                 total_scrollback,
+                page,
                 rows,
             } => {
                 if let Some(pane) = self.state.panes.get_mut(&pane_id) {
-                    pane.apply_scrollback(generation, total_scrollback, rows);
+                    pane.apply_scrollback(generation, total_scrollback, rows, page);
                 }
             }
             UiEvent::ScrollbackFailed {

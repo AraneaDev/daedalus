@@ -368,7 +368,8 @@ impl DaedalusApp {
             }
             SettingsAction::PickLibraryTemplate => {
                 if let Some(path) = self.toml_dialog("Widget-template TOML").pick_file() {
-                    match daedalus_ui::local_document::read_text(&path, Some(2 * 1024 * 1024)) {
+                    use daedalus_ui::local_document::{SHARING_TEXT_LIMIT, read_text};
+                    match read_text(&path, Some(SHARING_TEXT_LIMIT)) {
                         Ok(text) => {
                             let action = self.state.settings.request_template_review(text);
                             self.handle_settings_action(action);

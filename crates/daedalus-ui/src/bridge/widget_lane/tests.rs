@@ -158,6 +158,43 @@ async fn manual_refresh_supersedes_polling_and_rejects_another_manual_job() {
 }
 
 #[tokio::test]
+async fn manual_widget_actions_can_run_in_two_workspaces() {
+    let (mut listener, endpoint) = listener().await;
+    let (sink, mut events) = ui();
+    let mut lane = WidgetLane::new(&endpoint, None, &sink);
+    let first = WorkspaceId::new();
+    let second = WorkspaceId::new();
+
+    assert!(lane.dispatch(&command(action(first), first), |request| request));
+    let mut first_peer = bounded(listener.accept()).await.unwrap();
+    let first_request = next_request(&mut first_peer).await;
+    assert_eq!(first_request.payload, action(first));
+
+    assert!(lane.dispatch(&command(action(second), second), |request| request));
+    assert!(
+        events.try_recv().is_err(),
+        "action in the second workspace was rejected"
+    );
+    let mut second_peer = bounded(listener.accept()).await.unwrap();
+    let second_request = next_request(&mut second_peer).await;
+    assert_eq!(second_request.payload, action(second));
+
+    for (workspace, request, peer) in [
+        (second, second_request, &mut second_peer),
+        (first, first_request, &mut first_peer),
+    ] {
+        reply(peer, request.id, Ok(ResponsePayload::Ok)).await;
+        bounded(lane.join_next()).await;
+        assert!(matches!(
+            events.try_recv().unwrap(),
+            UiEvent::Workbench { workspace_id, response, .. }
+                if workspace_id == workspace && *response == Ok(ResponsePayload::Ok)
+        ));
+    }
+    assert!(!lane.has_jobs());
+}
+
+#[tokio::test]
 async fn failed_poll_is_silent_but_unanswered_actions_report_failure() {
     let (mut listener, endpoint) = listener().await;
     let (sink, mut events) = ui();

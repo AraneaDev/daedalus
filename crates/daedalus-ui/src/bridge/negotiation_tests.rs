@@ -1054,9 +1054,16 @@ async fn bounded_scrollback_reaches_the_same_oldest_rows_on_current_and_older_da
         }
         conn.capabilities.bounded_scrollback_offsets_supported = bounded;
         let pane_id = PaneId::new();
+        let expected_page = bounded.then_some(daedalus_proto::HistoryPageBounds {
+            offset_from_bottom: 244,
+            oldest_offset: 244,
+            older_offset: 244,
+            newer_offset: 0,
+        });
         let reply = |first, count| ResponsePayload::ScrollbackRows {
             pane_id,
             total_scrollback: 100,
+            page: expected_page,
             rows: (0..count)
                 .map(|row_index| GridRow {
                     row_index,
@@ -1104,12 +1111,14 @@ async fn bounded_scrollback_reaches_the_same_oldest_rows_on_current_and_older_da
             pane_id: actual,
             generation,
             total_scrollback,
+            page,
             rows,
         } = read.reply(payload)
         else {
             panic!("expected the bounded page");
         };
         assert_eq!((actual, generation, total_scrollback), (pane_id, 42, 100));
+        assert_eq!(page, expected_page);
         assert_eq!(rows.len(), 256);
         assert_eq!((rows[0].abs_row, rows[255].abs_row), (0, 255));
         conn.close().await;
@@ -1152,18 +1161,26 @@ async fn native_anchored_scrollback_preserves_the_absolute_row_and_request_ticke
             count: 40,
         }
     );
+    let bounds = daedalus_proto::HistoryPageBounds {
+        offset_from_bottom: 87,
+        oldest_offset: 150,
+        older_offset: 127,
+        newer_offset: 47,
+    };
     assert!(matches!(
         read.reply(ResponsePayload::ScrollbackAt {
             pane_id,
             history_generation: 4,
             total_scrollback: 150,
             offset_from_bottom: Some(87),
+            page: Some(bounds),
             rows: Vec::new(),
         }),
         UiEvent::ScrollbackAt { pane_id: actual, ticket: 73, result: Ok(page) }
             if actual == pane_id
                 && (page.history_generation, page.total_scrollback, page.offset_from_bottom)
                     == (4, 150, Some(87))
+                && page.page == Some(bounds)
     ));
     conn.close().await;
 }

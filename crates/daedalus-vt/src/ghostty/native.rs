@@ -47,7 +47,13 @@ struct NativeCell {
 }
 
 unsafe extern "C" {
-    fn dd_ghostty_new(cols: u16, rows: u16, lines: usize, user: *mut c_void) -> *mut c_void;
+    fn dd_ghostty_new(
+        cols: u16,
+        rows: u16,
+        lines: usize,
+        bytes: usize,
+        user: *mut c_void,
+    ) -> *mut c_void;
     fn dd_ghostty_row_flags(vt: *mut c_void, y: u32, wrap: *mut bool, links: *mut bool);
     fn dd_ghostty_wrap_padding(vt: *mut c_void, x: u16, y: u32) -> bool;
     fn dd_ghostty_link(vt: *mut c_void, x: u16, y: u32, buf: *mut u8, capacity: usize) -> usize;
@@ -113,7 +119,12 @@ impl Terminal {
         let mut events = Box::<Vec<SemanticEvent>>::default();
         let user = std::ptr::from_mut(events.as_mut()).cast();
         // SAFETY: the callback target outlives the newly allocated opaque terminal.
-        let raw = unsafe { dd_ghostty_new(cols.max(1), rows.max(1), lines, user) };
+        let bytes = if lines == 0 {
+            0
+        } else {
+            crate::MAX_SCROLLBACK_BYTES
+        };
+        let raw = unsafe { dd_ghostty_new(cols.max(1), rows.max(1), lines, bytes, user) };
         Self {
             handle: NonNull::new(raw).expect("Ghostty terminal allocation failed"),
             events,

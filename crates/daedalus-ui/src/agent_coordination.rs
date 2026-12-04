@@ -447,7 +447,9 @@ impl DaedalusApp {
                     .as_deref()
                     .is_some_and(|name| agent_board::online(&board, name));
                 let missing_action = match panel.focused {
-                    Some(Action::GoToParticipants) => orchestrator_online,
+                    Some(Action::SetupNext) if panel.supported && panel.plans.view.is_none() => {
+                        orchestrator_online
+                    }
                     Some(Action::Edit(EditorKind::Dispatch)) => !orchestrator_online,
                     _ => false,
                 };
@@ -521,7 +523,6 @@ impl DaedalusApp {
                     });
                     panel.list_offset = 0.;
                 }
-                panel.sync_attention_focus();
                 if checked {
                     let message = if panel.needs_review {
                         "Board refreshed. Check the current assignments before taking another action."
@@ -693,12 +694,77 @@ impl DaedalusApp {
                 }
             });
         }
+        self.state.sync_agent_board_attention_focus();
         self.request_redraw();
     }
 
     pub(super) fn activate_agent_board(&mut self, action: Action) {
         let visible = agent_board::is_visible(&self.state);
         let workspace = self.state.active_workspace_id;
+        if matches!(action, Action::SetupNext | Action::FocusApprovals) {
+            let panel = &self.state.agent_board;
+            if !visible || workspace != panel.workspace || panel.workspace_picker_return.is_some() {
+                return;
+            }
+            if action == Action::FocusApprovals {
+                if let Some(Action::Attention(target)) = panel.first_task_approval()
+                    && target.resolve(&self.state).is_some()
+                {
+                    self.focus_agent_board(Action::Attention(target));
+                }
+                return;
+            }
+            let goal = panel.plans.view == Some(agent_board::PlanView::Overview)
+                || (!panel.supported && panel.plans.view.is_none());
+            if panel.editor.is_some()
+                || panel.details.is_some()
+                || if goal {
+                    !panel.plans_supported
+                        || panel.plans.error.is_some()
+                        || panel
+                            .plans
+                            .board
+                            .as_ref()
+                            .is_none_or(|board| board.active.is_some())
+                        || agent_board::plans::can_create(&self.state)
+                } else {
+                    panel.tab == Tab::Participants
+                        || panel.plans.view.is_some()
+                        || panel.snapshot.as_ref().is_none_or(|board| {
+                            board
+                                .orchestrator
+                                .as_deref()
+                                .is_some_and(|name| agent_board::online(board, name))
+                        })
+                }
+            {
+                return;
+            }
+            let step = panel
+                .snapshot
+                .as_ref()
+                .map_or(agent_board::SetupStep::OpenAgent, |snapshot| {
+                    agent_board::setup_step(&self.state, snapshot, goal)
+                });
+            let focus = match step {
+                agent_board::SetupStep::OpenAgent => {
+                    self.open_agent_picker();
+                    return;
+                }
+                agent_board::SetupStep::Register(pane) => Action::Edit(EditorKind::Join(pane)),
+                agent_board::SetupStep::ChooseOrchestrator(name) => Action::Lead(name),
+                agent_board::SetupStep::Reconnect(name) => {
+                    Action::Edit(EditorKind::Reconnect(name))
+                }
+            };
+            self.activate_agent_board(Action::Tab(Tab::Participants));
+            if matches!(focus, Action::Edit(EditorKind::Join(_))) {
+                self.activate_agent_board(focus);
+            } else {
+                self.focus_agent_board(focus);
+            }
+            return;
+        }
         let panel = &mut self.state.agent_board;
         let choosing_workspace =
             matches!(action, Action::WorkspacePicker | Action::ChooseWorkspace(_));
@@ -778,12 +844,10 @@ impl DaedalusApp {
                         .editor
                         .as_ref()
                         .is_some_and(|editor| editor.kind == EditorKind::NewGoal) => {}
-            Action::Tab(_) | Action::GoToParticipants | Action::ParticipantTasks(_) => {
+            Action::SetupNext | Action::FocusApprovals => unreachable!(),
+            Action::Tab(_) | Action::ParticipantTasks(_) => {
                 let (tab, focus) = match action {
                     Action::Tab(tab) => (tab, Action::Tab(tab)),
-                    Action::GoToParticipants if visible => {
-                        (Tab::Participants, Action::Tab(Tab::Participants))
-                    }
                     Action::ParticipantTasks(name)
                         if panel.tab == Tab::Participants
                             && panel.snapshot.as_ref().is_some_and(|board| {
@@ -1164,6 +1228,7 @@ impl DaedalusApp {
                 self.request_agent_board(request);
             }
         }
+        self.state.sync_agent_board_attention_focus();
         self.request_redraw();
     }
 

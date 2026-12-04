@@ -170,6 +170,20 @@ fn daemon_workbench_reply(
     });
 }
 
+fn daemon_widget_readings(w: &mut Workbench, id: WorkspaceId, response: ResponsePayload) {
+    let revision = w.app.state.workbench.as_ref().unwrap().1.revision;
+    let navigation = w.app.state.terminal_navigation();
+    daemon_workbench_reply(
+        w,
+        id,
+        WorkbenchOperation::WidgetRead {
+            revision,
+            navigation,
+        },
+        Ok(response),
+    );
+}
+
 fn snapshot_with_runner_label(revision: u64, label: &str) -> WorkbenchState {
     let mut state = workbench_snapshot(revision);
     let mut pane_widgets = PaneWidgets::default();
@@ -1309,10 +1323,11 @@ fn widget_details_hold_action_output_until_explicit_refresh() {
         )],
     };
     let results = ResponsePayload::WidgetResults(vec![WidgetSnapshot {
+        workbench_revision: None,
         id: "runner".into(),
         result: result.clone(),
     }]);
-    daemon_workbench_reply(&mut w, id, WorkbenchOperation::Read, Ok(results.clone()));
+    daemon_widget_readings(&mut w, id, results.clone());
     w.app.open_widget_details(Some(0));
     w.commands.try_iter().for_each(drop);
     assert_eq!(w.app.state.settings.heading(), "Diagnostics");
@@ -1357,7 +1372,7 @@ fn widget_details_hold_action_output_until_explicit_refresh() {
             action_output.clone(),
         ))),
     );
-    daemon_workbench_reply(&mut w, id, WorkbenchOperation::Read, Ok(results.clone()));
+    daemon_widget_readings(&mut w, id, results.clone());
     assert_eq!(
         w.app.state.settings.inline_widget_output(),
         Some(&action_output)
@@ -1510,6 +1525,7 @@ fn manual_widget_refresh_ignores_results_for_an_older_workbench_snapshot() {
         Ok(ResponsePayload::Workbench(edited)),
     );
     let snapshot = |label: &str| WidgetSnapshot {
+        workbench_revision: None,
         id: "manual".into(),
         result: WidgetResult {
             element_values: Default::default(),
@@ -1519,11 +1535,10 @@ fn manual_widget_refresh_ignores_results_for_an_older_workbench_snapshot() {
         },
     };
     let current = snapshot("new-output");
-    daemon_workbench_reply(
+    daemon_widget_readings(
         &mut w,
         id,
-        WorkbenchOperation::Read,
-        Ok(ResponsePayload::WidgetResults(vec![current.clone()])),
+        ResponsePayload::WidgetResults(vec![current.clone()]),
     );
     daemon_workbench_reply(
         &mut w,
@@ -1534,6 +1549,83 @@ fn manual_widget_refresh_ignores_results_for_an_older_workbench_snapshot() {
 
     assert_eq!(w.app.state.widget_results, vec![current.clone()]);
     assert_eq!(w.app.state.settings.custom.preview, Some(current.result));
+}
+
+#[test]
+fn widget_poll_rejects_an_old_request_or_an_old_daemon_revision() {
+    use daedalus_proto::workbench::{WidgetResult, WidgetSnapshot};
+
+    let ws = workspace("Widget revision");
+    let id = ws.id;
+    let mut w = modern_client(ws);
+    let reading = |label: &str, revision| WidgetSnapshot {
+        id: "timer".into(),
+        workbench_revision: revision,
+        result: WidgetResult {
+            label: label.into(),
+            level: daedalus_proto::StatusLevel::Ok,
+            details: vec![],
+            element_values: Default::default(),
+        },
+    };
+    let mut initial = workbench_snapshot(1);
+    let mut widget = timed_widget("Initial");
+    widget.id = "timer".into();
+    initial.document.widgets.push(widget);
+    let next = |w: &mut Workbench, state| {
+        daemon_workbench_reply(
+            w,
+            id,
+            WorkbenchOperation::Read,
+            Ok(ResponsePayload::Workbench(state)),
+        );
+        w.commands
+            .try_iter()
+            .find_map(|command| match command {
+                UiCommand::Workbench {
+                    operation: operation @ WorkbenchOperation::WidgetRead { .. },
+                    ..
+                } => Some(operation),
+                _ => None,
+            })
+            .expect("expected a widget poll")
+    };
+    let first = next(&mut w, initial.clone());
+    daemon_widget_readings(
+        &mut w,
+        id,
+        ResponsePayload::WidgetResults(vec![reading("Old reading", Some(1))]),
+    );
+    assert_eq!(w.app.state.widget_results.len(), 1);
+    w.app.open_widget_details(Some(0));
+
+    initial.revision = 2;
+    initial.document.widgets[0].name = "Edited".into();
+    let current = next(&mut w, initial);
+    assert!(w.app.state.widget_results.is_empty());
+    assert!(w.app.state.settings.custom.preview.is_none());
+    for (operation, revision) in [(first, None), (current.clone(), Some(1))] {
+        daemon_workbench_reply(
+            &mut w,
+            id,
+            operation,
+            Ok(ResponsePayload::WidgetResults(vec![reading(
+                "Old reading",
+                revision,
+            )])),
+        );
+        assert!(w.app.state.widget_results.is_empty());
+        assert!(w.app.state.settings.custom.preview.is_none());
+    }
+    let expected = reading("Current reading", Some(2));
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        current,
+        Ok(ResponsePayload::WidgetResults(vec![expected.clone()])),
+    );
+    assert_eq!(w.app.state.widget_results, vec![expected.clone()]);
+    assert_eq!(w.app.state.settings.custom.preview, Some(expected.result));
 }
 
 #[test]
@@ -1554,6 +1646,7 @@ fn widget_report_refresh_keeps_the_reading_and_reports_failure_before_retry() {
         definition: Some(WidgetDefinition::default()),
     });
     let snapshot = |label: &str| WidgetSnapshot {
+        workbench_revision: None,
         id: "checks".into(),
         result: WidgetResult {
             label: label.into(),
@@ -1568,13 +1661,10 @@ fn widget_report_refresh_keeps_the_reading_and_reports_failure_before_retry() {
         WorkbenchOperation::Read,
         Ok(ResponsePayload::Workbench(state)),
     );
-    daemon_workbench_reply(
+    daemon_widget_readings(
         &mut w,
         id,
-        WorkbenchOperation::Read,
-        Ok(ResponsePayload::WidgetResults(vec![snapshot(
-            "Recorded result",
-        )])),
+        ResponsePayload::WidgetResults(vec![snapshot("Recorded result")]),
     );
     w.app.open_widget_details(Some(0));
     w.commands.try_iter().for_each(drop);

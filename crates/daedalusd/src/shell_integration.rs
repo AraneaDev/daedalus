@@ -32,6 +32,13 @@ pub struct ShellLaunchSpec {
 
 impl ShellIntegration {
     pub fn prepare(runtime_dir: &Path) -> std::io::Result<Self> {
+        Self::prepare_with_state_path(runtime_dir, None)
+    }
+
+    pub(crate) fn prepare_with_state_path(
+        runtime_dir: &Path,
+        state: Option<&Path>,
+    ) -> std::io::Result<Self> {
         let shell_dir = runtime_dir.join("shell");
         let zsh_dir = shell_dir.join("zsh");
         let fish_dir = shell_dir.join("fish");
@@ -40,6 +47,37 @@ impl ShellIntegration {
         fs::create_dir_all(&zsh_dir)?;
         fs::create_dir_all(&fish_vendor_dir)?;
         fs::create_dir_all(&powershell_dir)?;
+        let bash_rc = shell_dir.join("bash-init.sh");
+        let powershell_script = powershell_dir.join("daedalus.ps1");
+        let assets = [
+            (&bash_rc, BASH_INIT_SCRIPT),
+            (&zsh_dir.join(".zshrc"), ZSH_INIT_SCRIPT),
+            (&fish_vendor_dir.join("daedalus.fish"), FISH_INIT_SCRIPT),
+            (&powershell_script, POWERSHELL_INIT_SCRIPT),
+        ];
+        if state.is_some_and(|state| {
+            assets
+                .iter()
+                .any(|(path, _)| crate::persistence::same_file_destination(path, state, true))
+        }) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Choose a state file path distinct from the generated shell assets.",
+            ));
+        }
+        for (path, _) in &assets {
+            match fs::metadata(path) {
+                Ok(metadata) if !metadata.is_file() => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::AlreadyExists,
+                        format!("Generated shell asset path is occupied: {}", path.display()),
+                    ));
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
         #[cfg(unix)]
         {
             fs::set_permissions(&shell_dir, fs::Permissions::from_mode(0o700))?;
@@ -49,12 +87,9 @@ impl ShellIntegration {
             fs::set_permissions(&powershell_dir, fs::Permissions::from_mode(0o700))?;
         }
 
-        let bash_rc = shell_dir.join("bash-init.sh");
-        let powershell_script = powershell_dir.join("daedalus.ps1");
-        fs::write(&bash_rc, BASH_INIT_SCRIPT)?;
-        fs::write(zsh_dir.join(".zshrc"), ZSH_INIT_SCRIPT)?;
-        fs::write(fish_vendor_dir.join("daedalus.fish"), FISH_INIT_SCRIPT)?;
-        fs::write(&powershell_script, POWERSHELL_INIT_SCRIPT)?;
+        for (path, contents) in assets {
+            crate::persistence::write_bytes_atomic(path, contents.as_bytes())?;
+        }
 
         Ok(Self {
             shell_dir,
@@ -70,6 +105,68 @@ mod tests {
     use super::*;
     use launch::{build_fish_xdg_data_dirs, resolve_windows_default_shell};
     use tempfile::TempDir;
+
+    #[cfg(unix)]
+    #[test]
+    fn shell_assets_preserve_a_configured_state_alias() {
+        let dir = TempDir::new().unwrap();
+        let shell = dir.path().join("shell");
+        fs::create_dir(&shell).unwrap();
+        let asset = shell.join("bash-init.sh");
+        fs::write(&asset, "previous state").unwrap();
+        let state = dir.path().join("state.json");
+        std::os::unix::fs::symlink(&asset, &state).unwrap();
+
+        assert_eq!(
+            ShellIntegration::prepare_with_state_path(dir.path(), Some(&state))
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::InvalidInput,
+        );
+        assert_eq!(fs::read_to_string(&state).unwrap(), "previous state");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shell_assets_do_not_create_the_target_of_a_dangling_state_alias() {
+        let dir = TempDir::new().unwrap();
+        let state = dir.path().join("state.json");
+        std::os::unix::fs::symlink("shell/bash-init.sh", &state).unwrap();
+
+        assert_eq!(
+            ShellIntegration::prepare_with_state_path(dir.path(), Some(&state))
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::InvalidInput,
+        );
+        assert!(!dir.path().join("shell/bash-init.sh").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shell_asset_setup_preserves_a_socket_at_an_old_custom_endpoint() {
+        for use_alias in [false, true] {
+            let dir = TempDir::new().unwrap();
+            let shell = dir.path().join("shell");
+            fs::create_dir(&shell).unwrap();
+            let asset = shell.join("bash-init.sh");
+            let endpoint = if use_alias {
+                let endpoint = dir.path().join("events.sock");
+                std::os::unix::fs::symlink(&endpoint, &asset).unwrap();
+                endpoint
+            } else {
+                asset.clone()
+            };
+            let _listener = std::os::unix::net::UnixListener::bind(&endpoint).unwrap();
+
+            assert_eq!(
+                ShellIntegration::prepare(dir.path()).unwrap_err().kind(),
+                std::io::ErrorKind::AlreadyExists,
+            );
+            assert!(std::os::unix::net::UnixStream::connect(&asset).is_ok());
+            assert!(!shell.join("zsh/.zshrc").exists());
+        }
+    }
 
     #[test]
     fn prepares_scripts_and_builds_specs_for_bash_zsh_and_direct_agents() {

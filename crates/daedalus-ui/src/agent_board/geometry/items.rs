@@ -67,7 +67,7 @@ pub(super) fn row_placer(
             0.
         };
         let trailing_width = match line.as_slice() {
-            [_, (_, _, Some(Action::GoToParticipants))] => Some(setup_button_width(span, scale)),
+            [_, (_, _, Some(Action::SetupNext))] => Some(setup_button_width(span, scale)),
             [_, (_, _, Some(Action::CloseDetails))] => Some(112. * scale),
             [
                 (_, Appearance::Title, None),
@@ -100,7 +100,7 @@ pub(super) fn row_placer(
             [(_, _, Some(Action::CheckBoard)), _, ..] => refresh_span.min(span / 2.),
             _ => 0.,
         };
-        let standalone_setup = matches!(line.as_slice(), [(_, _, Some(Action::GoToParticipants))]);
+        let standalone_setup = matches!(line.as_slice(), [(_, _, Some(Action::SetupNext))]);
         let setup_inset = if standalone_setup {
             BOARD_TEXT_INSET * scale
         } else {
@@ -136,7 +136,7 @@ pub(super) fn row_placer(
                 },
             );
             offset += width + if navigation { gap } else { 0. };
-            if action == Some(Action::GoToParticipants) {
+            if action == Some(Action::SetupNext) {
                 rect = crate::layout::button_in(rect, scale);
             }
             if !label.is_empty() && shows(rect) {

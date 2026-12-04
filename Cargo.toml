@@ -33,7 +33,7 @@ toml = "1.2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4", "serde"] }
-vte = "0.15"
+vte = { version = "0.15", default-features = false }
 wgpu = "30"
 winit = "0.30"
 

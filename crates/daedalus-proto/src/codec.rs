@@ -18,23 +18,41 @@ pub enum CodecError {
     Io(#[from] std::io::Error),
 }
 
+/// Encodes a complete, length-prefixed RPC frame for transmission or queuing.
+pub fn encode_frame<T: Serialize>(value: &T) -> Result<Box<[u8]>, CodecError> {
+    let mut frame = vec![0; 4];
+    value.serialize(&mut rmp_serde::Serializer::new(&mut frame).with_struct_map())?;
+    let payload_len = frame.len() - 4;
+    if payload_len > MAX_FRAME_SIZE {
+        return Err(CodecError::FrameTooLarge(payload_len));
+    }
+    frame[..4].copy_from_slice(&(payload_len as u32).to_be_bytes());
+    Ok(frame.into_boxed_slice())
+}
+
 pub async fn write_frame<W, T>(writer: &mut W, value: &T) -> Result<(), CodecError>
 where
     W: AsyncWrite + Unpin,
     T: Serialize,
 {
-    let payload = rmp_serde::to_vec_named(value)?;
-    if payload.len() > MAX_FRAME_SIZE {
-        return Err(CodecError::FrameTooLarge(payload.len()));
-    }
-    let len_bytes = (payload.len() as u32).to_be_bytes();
-    writer.write_all(&len_bytes).await?;
-    writer.write_all(&payload).await?;
+    writer.write_all(&encode_frame(value)?).await?;
     writer.flush().await?;
     Ok(())
 }
 
 pub async fn read_frame<R, T>(reader: &mut R) -> Result<Option<T>, CodecError>
+where
+    R: AsyncRead + Unpin,
+    T: DeserializeOwned,
+{
+    read_frame_with_limit(reader, MAX_FRAME_SIZE).await
+}
+
+/// Reads a frame with a caller-provided payload limit up to the wire maximum.
+pub async fn read_frame_with_limit<R, T>(
+    reader: &mut R,
+    max_payload_len: usize,
+) -> Result<Option<T>, CodecError>
 where
     R: AsyncRead + Unpin,
     T: DeserializeOwned,
@@ -49,7 +67,7 @@ where
         .await
         .map_err(frame_read_error)?;
     let len = u32::from_be_bytes(len_buf) as usize;
-    if len > MAX_FRAME_SIZE {
+    if len > max_payload_len.min(MAX_FRAME_SIZE) {
         return Err(CodecError::FrameTooLarge(len));
     }
     let mut payload = vec![0u8; len];
@@ -72,6 +90,39 @@ fn frame_read_error(error: std::io::Error) -> CodecError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encoded_frame_matches_the_named_messagepack_wire_format() {
+        #[derive(Serialize)]
+        struct Reply {
+            id: u64,
+            name: &'static str,
+        }
+        let reply = Reply {
+            id: 33,
+            name: "fixture",
+        };
+        let payload = rmp_serde::to_vec_named(&reply).unwrap();
+        let frame = encode_frame(&reply).unwrap();
+        assert_eq!(&frame[..4], &(payload.len() as u32).to_be_bytes());
+        assert_eq!(&frame[4..], payload);
+    }
+
+    #[tokio::test]
+    async fn caller_can_use_a_smaller_payload_limit() {
+        let frame = encode_frame(&"an ordinary RPC payload").unwrap();
+        let payload_len = frame.len() - 4;
+        assert!(matches!(
+            read_frame_with_limit::<_, String>(&mut frame.as_ref(), payload_len - 1).await,
+            Err(CodecError::FrameTooLarge(len)) if len == payload_len
+        ));
+        assert_eq!(
+            read_frame_with_limit::<_, String>(&mut frame.as_ref(), payload_len)
+                .await
+                .unwrap(),
+            Some("an ordinary RPC payload".to_owned())
+        );
+    }
 
     #[tokio::test]
     async fn frame_prefix_distinguishes_clean_eof_from_truncation() {

@@ -1,7 +1,6 @@
 use crate::client::DaemonClient;
 use crate::{
-    WorkspaceAction, expect_ok, format_recent_project, parse_env_pairs, resolve_dir,
-    unexpected_response,
+    WorkspaceAction, expect_ok, format_recent_project, parse_env_pairs, unexpected_response,
 };
 use daedalus_proto::ResponsePayload;
 use daedalus_proto::actions::{DefaultAgent, PaneProvisionOptions, ProvisionState};
@@ -42,7 +41,7 @@ pub(crate) async fn execute(
             env,
             provision,
         } => {
-            let root_dir = resolve_dir(Some(dir))?;
+            let root_dir = client.resolve_directory(Some(dir))?;
             let env_map = parse_env_pairs(&env)?;
             let warning = persistence_warning(client).await?;
             if provision {

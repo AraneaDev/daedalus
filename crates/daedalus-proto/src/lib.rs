@@ -12,7 +12,9 @@ pub mod types;
 pub mod workbench;
 
 pub use activity::{ActivityCursor, ActivityEntry, ActivityKind, ActivityPage};
-pub use codec::{CodecError, MAX_FRAME_SIZE, read_frame, write_frame};
+pub use codec::{
+    CodecError, MAX_FRAME_SIZE, encode_frame, read_frame, read_frame_with_limit, write_frame,
+};
 pub use project::{Assignment, ProjectSetupBaseline, RecentProject, validate_assignments};
 pub use rpc::{
     ClientMessage, PersistenceHealth, PongInfo, ProtoError, Request, ResponsePayload, ServerEvent,
@@ -21,10 +23,10 @@ pub use rpc::{
 pub use types::{
     AgentState, Cell, CellFlags, Color, ContainerHealth, CursorState, CustomAction, ExternalStatus,
     FailureTrace, GitWorkspaceStatus, GitWorktreeInfo, GridDelta, GridRow, GridSnapshot,
-    MouseTracking, PaneId, PaneRole, PaneStatus, PaneSummary, PortMapping, PortSource, ProjectInfo,
-    RunnerInsight, SearchMatch, SearchSpan, SidebarWidget, StatusLevel, StatusProvider,
-    TerminalModes, WidgetConfig, WorkspaceId, WorkspaceInfo, WorkspaceManifest, single_line_paste,
-    wrap_bracketed_paste,
+    HistoryPageBounds, MouseTracking, PaneId, PaneRole, PaneStatus, PaneSummary, PortMapping,
+    PortSource, ProjectInfo, RunnerInsight, SearchMatch, SearchSpan, SidebarWidget, StatusLevel,
+    StatusProvider, TerminalModes, WidgetConfig, WorkspaceId, WorkspaceInfo, WorkspaceManifest,
+    single_line_paste, wrap_bracketed_paste,
 };
 
 use std::path::{Path, PathBuf};

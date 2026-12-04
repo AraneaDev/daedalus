@@ -40,16 +40,30 @@ impl DaedalusApp {
                 workspace.name.clone_from(&state.document.name);
             }
             self.reconcile_workbench_layout(id, &state.document.layout);
-            if state.revision > 0 {
-                self.request_workbench(
-                    id,
-                    ClientMessage::GetWidgetResults {
-                        workspace_id: id,
-                        refresh: None,
-                    },
-                );
+            if let Some((previous_id, previous)) = &self.state.workbench
+                && *previous_id == id
+            {
+                self.state.widget_results.retain(|reading| {
+                    let before = previous
+                        .document
+                        .widgets
+                        .iter()
+                        .find(|widget| widget.id == reading.id);
+                    let after = state
+                        .document
+                        .widgets
+                        .iter()
+                        .find(|widget| widget.id == reading.id);
+                    before == after
+                        && after.is_some()
+                        && before.and_then(|widget| previous.document.widget_definition(widget))
+                            == after.and_then(|widget| state.document.widget_definition(widget))
+                });
+            } else {
+                self.state.widget_results.clear();
             }
             self.state.workbench = Some((id, state));
+            self.request_widget_readings(id);
             self.schedule_resize_flush();
         }
         self.flush_workbench_layout(id);

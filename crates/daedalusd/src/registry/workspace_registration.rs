@@ -1,6 +1,6 @@
 use super::panes::DefaultPanes;
 use super::persistence::WorkspaceChange;
-use super::{Registry, WorkspaceRecord};
+use super::{ComposeEnvironment, Registry, WorkspaceRecord};
 use crate::isolation;
 use crate::journal::Journal;
 use crate::manifest;
@@ -134,6 +134,7 @@ impl Registry {
             agent_preset: None,
             compose_project_name: None,
             compose_project_override: None,
+            compose_requires_caller_environment: false,
         });
         entry.slot_index = slot_index;
         Self::prepare_registered_workspace(
@@ -279,27 +280,31 @@ impl Registry {
 
         // Git hooks can run while other workspace requests proceed. Serialize registration
         // and rollback from here, and check whether a request already claimed this checkout.
-        let create_guard = self.create_lock.lock().await;
+        let create_guard = self.create_lock.clone().lock_owned().await;
         let mut info = match self
             .register_workspace(name, path.clone(), env, false)
             .await
         {
             Ok(info) => info,
             Err(error) => {
-                let already_registered = self
-                    .workspaces
-                    .read()
-                    .await
-                    .values()
-                    .any(|record| record.canonical_root_dir == wt.canonical_target);
-                let cleanup_error = if already_registered {
-                    "another workspace is using the checkout".into()
-                } else {
-                    match tokio::task::spawn_blocking(move || wt.rollback()).await {
-                        Ok(Ok(())) => return Err(error),
-                        Ok(Err(reason)) => reason,
-                        Err(task_error) => task_error.to_string(),
+                let users = self.checkout_users(None).await;
+                let cleanup = tokio::task::spawn_blocking(move || {
+                    // The blocking rollback can outlive its requester.
+                    let _create_guard = create_guard;
+                    if let Some(workspace) =
+                        users.iter().find(|user| user.uses(&wt.canonical_target))
+                    {
+                        return Err(format!(
+                            "workspace {:?} is using the checkout",
+                            workspace.name
+                        ));
                     }
+                    wt.rollback()
+                });
+                let cleanup_error = match cleanup.await {
+                    Ok(Ok(())) => return Err(error),
+                    Ok(Err(reason)) => reason,
+                    Err(task_error) => task_error.to_string(),
                 };
                 return Err(ProtoError::IoError(format!(
                     "{error}. Worktree cleanup at {} failed: {cleanup_error}. Inspect the checkout and branch with git worktree list before retrying.",
@@ -324,6 +329,7 @@ struct PreparedWorkspaceComponents {
     project: daedalus_proto::ProjectInfo,
     external_compose_project: Option<String>,
     compose_project_override: Option<String>,
+    caller_overrides_manifest: bool,
 }
 
 fn prepare_workspace_components(
@@ -334,7 +340,12 @@ fn prepare_workspace_components(
     caller_env: HashMap<String, String>,
     reserved_ports: &HashSet<u16>,
 ) -> std::io::Result<PreparedWorkspaceComponents> {
-    let loaded_manifest = manifest::load_project_manifest(root_dir);
+    // Generated Compose paths must stay with this checkout if its alias moves.
+    let canonical_root_dir = std::fs::canonicalize(root_dir)
+        .ok()
+        .map(daedalus_proto::strip_windows_verbatim_prefix);
+    let checkout = canonical_root_dir.as_deref().unwrap_or(root_dir);
+    let loaded_manifest = manifest::load_project_manifest(checkout);
     let extra_ports = loaded_manifest
         .as_ref()
         .map(|m| m.extra_ports.as_slice())
@@ -343,6 +354,9 @@ fn prepare_workspace_components(
         .as_ref()
         .map(|m| m.env.clone())
         .unwrap_or_default();
+    let caller_overrides_manifest = caller_env
+        .iter()
+        .any(|(key, value)| merged_env.get(key) != Some(value));
     let compose_project_override = caller_env.get(isolation::COMPOSE_PROJECT_NAME_ENV).cloned();
     merged_env.extend(caller_env);
     let external_compose_project = merged_env.get(isolation::COMPOSE_PROJECT_NAME_ENV).cloned();
@@ -353,23 +367,20 @@ fn prepare_workspace_components(
         reserved_ports,
     } = isolation::plan_workspace_isolation(
         compose_project,
-        root_dir,
+        checkout,
         slot_index,
         &merged_env,
         reserved_ports,
         extra_ports,
-        isolation::workspace_compose_override_path(root_dir, id),
+        isolation::workspace_compose_override_path(checkout, id),
     )?;
-    let (git_status, git_branch) = match worktree::git_workspace_status_and_branch(root_dir) {
+    let (git_status, git_branch) = match worktree::git_workspace_status_and_branch(checkout) {
         Some((status, branch)) => (Some(status), branch),
-        None => (None, worktree::current_branch(root_dir)),
+        None => (None, worktree::current_branch(checkout)),
     };
-    let canonical_root_dir = std::fs::canonicalize(root_dir)
-        .ok()
-        .map(daedalus_proto::strip_windows_verbatim_prefix);
     let project = daedalus_proto::ProjectInfo {
-        repository: worktree::primary_checkout(root_dir),
-        tools: manifest::detect_tools(root_dir, compose_override.is_some()),
+        repository: worktree::primary_checkout(checkout),
+        tools: manifest::detect_tools(checkout, compose_override.is_some()),
     };
     Ok(PreparedWorkspaceComponents {
         project,
@@ -382,6 +393,7 @@ fn prepare_workspace_components(
         manifest: loaded_manifest.map(|m| m.workspace_manifest),
         external_compose_project,
         compose_project_override,
+        caller_overrides_manifest,
     })
 }
 
@@ -400,6 +412,16 @@ fn build_workspace_record(
             .clone()
             .or(saved_compose_project)
     };
+    let compose_environment = if entry.compose_requires_caller_environment {
+        ComposeEnvironment::MissingCallerOverrides
+    } else if prepared.caller_overrides_manifest
+        && prepared.external_compose_project.is_none()
+        && prepared.plan.compose_project_name.is_some()
+    {
+        ComposeEnvironment::WithCallerOverrides
+    } else {
+        ComposeEnvironment::Reconstructible
+    };
     WorkspaceRecord {
         id: entry.id,
         name: entry.name.clone(),
@@ -414,6 +436,7 @@ fn build_workspace_record(
         compose_project_name: prepared.plan.compose_project_name,
         external_compose_project: prepared.external_compose_project,
         compose_project_override: prepared.compose_project_override,
+        compose_environment,
         pending_compose_override: prepared.compose_override,
         git_branch: prepared.git_branch,
         git_status: prepared.git_status,

@@ -1,6 +1,6 @@
 use super::{
-    Action, AgentBoard, Appearance, Cell, Editor, EditorKind, Rows, append_wrapped, button,
-    control, eligible_panes, label, pane_name,
+    Action, AgentBoard, Appearance, Cell, Editor, EditorKind, Rows, SetupStep, append_wrapped,
+    button, control, eligible_panes, label, pane_name, setup_step,
 };
 use crate::state::AppState;
 use daedalus_proto::actions::ActionOrigin;
@@ -158,32 +158,66 @@ fn access_label(access: TaskAccess) -> &'static str {
     }
 }
 
+fn next_goal_action(plan: &Plan) -> Option<String> {
+    match plan.status {
+        PlanStatus::WaitingForPlan => Some(format!("{} proposes a plan", plan.lead)),
+        PlanStatus::AwaitingApproval => {
+            Some(format!("Operator reviews revision {}", plan.revision))
+        }
+        PlanStatus::Completed | PlanStatus::Cancelled => None,
+        PlanStatus::Running => {
+            let priority = [
+                TaskStatus::Blocked,
+                TaskStatus::Interrupted,
+                TaskStatus::Ready,
+                TaskStatus::Running,
+                TaskStatus::WaitingForAssignee,
+                TaskStatus::WaitingForWriter,
+                TaskStatus::WaitingOnPrerequisites,
+            ];
+            let task = priority
+                .iter()
+                .find_map(|status| plan.tasks.iter().find(|task| task.status == *status))?;
+            let assignee = &task.spec.assignee;
+            let next = match task.status {
+                TaskStatus::Blocked | TaskStatus::Interrupted => {
+                    "Operator reviews task recovery".to_string()
+                }
+                TaskStatus::Ready => format!("{assignee} can start a task"),
+                TaskStatus::Running => format!("{assignee} is working"),
+                TaskStatus::WaitingForAssignee => format!("{assignee} needs to reconnect"),
+                TaskStatus::WaitingForWriter => "Waiting for a write terminal".to_string(),
+                TaskStatus::WaitingOnPrerequisites => "Waiting for prerequisite tasks".to_string(),
+                TaskStatus::Done | TaskStatus::Cancelled => return None,
+            };
+            Some(next)
+        }
+    }
+}
+
+fn goal_summary(plan: &Plan) -> String {
+    let done = plan
+        .tasks
+        .iter()
+        .filter(|task| task.status == TaskStatus::Done)
+        .count();
+    format!(
+        "{} · {done}/{} done · {}",
+        plan_status(plan.status),
+        plan.tasks.len(),
+        plan.goal
+    )
+}
+
 pub(super) fn compact_rows(panel: &AgentBoard, width: usize) -> Rows {
     let plans = &panel.plans;
-    let summary = plans
-        .board
-        .as_ref()
-        .and_then(|board| board.active.as_ref())
-        .map(|plan| {
-            let done = plan
-                .tasks
-                .iter()
-                .filter(|task| task.status == TaskStatus::Done)
-                .count();
-            if plan.tasks.is_empty() {
-                format!("{} · {}", plan_status(plan.status), plan.goal)
-            } else {
-                format!(
-                    "{} · {done}/{} done · {}",
-                    plan_status(plan.status),
-                    plan.tasks.len(),
-                    plan.goal
-                )
-            }
-        });
+    let active = plans.board.as_ref().and_then(|board| board.active.as_ref());
     let mut rows = Vec::new();
-    if let Some(summary) = summary {
-        rows.push(vec![label(summary, Appearance::Section)]);
+    if let Some(plan) = active {
+        rows.push(vec![label(goal_summary(plan), Appearance::Section)]);
+        if let Some(next) = next_goal_action(plan) {
+            append_wrapped(&mut rows, &format!("Next · {next}"), width);
+        }
     } else if plans.board.is_none() {
         let status = plans.error.as_deref().unwrap_or("Loading workspace plans…");
         append_wrapped(&mut rows, status, width);
@@ -195,7 +229,7 @@ pub(super) fn compact_rows(panel: &AgentBoard, width: usize) -> Rows {
         append_wrapped(&mut rows, &format!("Goal plans · {error}"), width);
     }
     rows.push(vec![button(
-        "Workspace plans",
+        "Goals",
         Action::Plan(PlanAction::Open(PlanView::Overview)),
     )]);
     rows
@@ -227,11 +261,12 @@ pub fn back_action(panel: &AgentBoard) -> Action {
 }
 
 pub(super) fn view_rows(
-    panel: &AgentBoard,
+    state: &AppState,
     view: &PlanView,
     width: usize,
     back_visible: bool,
 ) -> (Vec<Cell>, Rows) {
+    let panel = &state.agent_board;
     let mut list = List::new(width);
     let back = back_visible.then(|| back_action(panel));
     if let Some(error) = &panel.plans.error {
@@ -239,12 +274,12 @@ pub(super) fn view_rows(
     }
     let Some(board) = panel.plans.board.as_ref() else {
         list.text("Loading workspace plans…", Appearance::Muted);
-        return list.finish("Workspace plans", back);
+        return list.finish("Goals", back);
     };
     let title = match view {
         PlanView::Overview => {
-            overview(&mut list, panel, board);
-            "Workspace plans"
+            overview(&mut list, state, board);
+            "Goals"
         }
         PlanView::Plan(id) => {
             if let Some(plan) = find_plan(board, *id) {
@@ -268,13 +303,13 @@ pub(super) fn view_rows(
     list.finish(title, back)
 }
 
-fn overview(list: &mut List, panel: &AgentBoard, board: &agent_plan::Board) {
+fn overview(list: &mut List, state: &AppState, board: &agent_plan::Board) {
+    let panel = &state.agent_board;
     if let Some(plan) = &board.active {
-        list.text(
-            &format!("{} · {}", plan_status(plan.status), plan.goal),
-            Appearance::Section,
-        );
-        list.text(&format!("Lead · {}", plan.lead), Appearance::Muted);
+        list.text(&goal_summary(plan), Appearance::Section);
+        if let Some(next) = next_goal_action(plan) {
+            list.text(&format!("Next · {next}"), Appearance::Muted);
+        }
         let label = if plan.status == PlanStatus::AwaitingApproval {
             format!("Review revision {}", plan.revision)
         } else {
@@ -285,19 +320,24 @@ fn overview(list: &mut List, panel: &AgentBoard, board: &agent_plan::Board) {
             PlanAction::Open(PlanView::Plan(plan.id)),
             Appearance::Primary,
         );
-    } else if (!panel.supported || panel.snapshot.is_none())
-        && board.participants.iter().any(|member| member.online)
-    {
-        list.action("New goal", PlanAction::NewGoal, Appearance::Primary);
-    } else if !panel.supported || panel.snapshot.is_none() {
-        list.text(
-            "Register an open Agent terminal in Participants to start a goal.",
-            Appearance::Muted,
-        );
     }
     let holds = cancelled_writer_holds(board);
     if board.active.is_none() && board.history.is_empty() && holds.clone().next().is_none() {
         list.text("No goals yet.", Appearance::Muted);
+    }
+    if board.active.is_none() && panel.plans.error.is_none() {
+        if can_create(state) {
+            list.action("New goal", PlanAction::NewGoal, Appearance::Primary);
+        } else {
+            let step = panel
+                .snapshot
+                .as_ref()
+                .map_or(SetupStep::OpenAgent, |snapshot| {
+                    setup_step(state, snapshot, true)
+                });
+            list.text(step.detail(), Appearance::Explanation);
+            list.control(step.label(), Action::SetupNext, Appearance::Button);
+        }
     }
     if holds.clone().next().is_some() {
         list.text("Write task recovery", Appearance::Section);

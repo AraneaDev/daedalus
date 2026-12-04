@@ -101,7 +101,7 @@ impl ModeObserver {
         let mut consumed = 0;
         let mut resets = Vec::new();
         for segment in bytes.split_inclusive(|byte| *byte == b'c') {
-            self.parser.advance(&mut performer, segment);
+            crate::advance_parser(&mut self.parser, &mut performer, segment);
             consumed += segment.len();
             if std::mem::take(&mut performer.full_reset) {
                 resets.push(consumed - 1);

@@ -1,15 +1,23 @@
 use super::{UiCommand, UiEvent, UiEventSink, background_rpc};
-use daedalus_proto::ClientMessage;
+use daedalus_proto::{ClientMessage, WorkspaceId};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
-use tokio::task::JoinSet;
+use tokio::task::{AbortHandle, JoinSet};
+
+const MAX_ACTIVE_WORKSPACES: usize = 8;
+
+struct WidgetJob {
+    task: AbortHandle,
+    manual: bool,
+}
 
 pub(super) struct WidgetLane<'a> {
     endpoint: &'a Path,
     auth_token: Option<&'a str>,
     sink: &'a Arc<dyn UiEventSink>,
-    jobs: JoinSet<()>,
-    polling: bool,
+    jobs: JoinSet<Option<UiEvent>>,
+    active: HashMap<WorkspaceId, WidgetJob>,
 }
 
 impl<'a> WidgetLane<'a> {
@@ -23,7 +31,7 @@ impl<'a> WidgetLane<'a> {
             auth_token,
             sink,
             jobs: JoinSet::new(),
-            polling: false,
+            active: HashMap::new(),
         }
     }
 
@@ -32,7 +40,20 @@ impl<'a> WidgetLane<'a> {
     }
 
     pub(super) async fn join_next(&mut self) {
-        let _ = self.jobs.join_next().await;
+        while let Some(result) = self.jobs.join_next_with_id().await {
+            let (id, event) = match result {
+                Ok((id, event)) => (id, event),
+                Err(error) => (error.id(), None),
+            };
+            let active = self.active.len();
+            self.active.retain(|_, job| job.task.id() != id);
+            if self.active.len() < active {
+                if let Some(event) = event {
+                    self.sink.emit(event);
+                }
+                return;
+            }
+        }
     }
 
     pub(super) fn dispatch(
@@ -60,22 +81,31 @@ impl<'a> WidgetLane<'a> {
             _ => return false,
         };
 
-        if self.has_jobs() {
-            match manual {
-                false => return true,
-                true if self.polling => {
-                    // A user-requested operation takes precedence over an observation.
-                    self.jobs = JoinSet::new();
-                }
-                true => {
-                    self.sink.emit(UiEvent::Workbench {
-                        workspace_id: *workspace_id,
-                        operation: operation.clone(),
-                        response: Box::new(Err("A widget operation is already running.".into())),
-                    });
-                    return true;
-                }
+        let contention = if let Some(job) = self.active.get(workspace_id) {
+            if !manual {
+                return true;
             }
+            if job.manual {
+                Some("A widget operation is already running.")
+            } else {
+                // A manual operation takes precedence over a poll of the same workspace.
+                job.task.abort();
+                None
+            }
+        } else if self.active.len() >= MAX_ACTIVE_WORKSPACES {
+            Some("The widget operation limit is reached. Try again when an operation finishes.")
+        } else {
+            None
+        };
+        if let Some(message) = contention {
+            if manual {
+                self.sink.emit(UiEvent::Workbench {
+                    workspace_id: *workspace_id,
+                    operation: operation.clone(),
+                    response: Box::new(Err(message.into())),
+                });
+            }
+            return true;
         }
         if let Some(message) = status
             && !matches!(operation, super::WorkbenchOperation::WidgetRefresh { .. })
@@ -85,27 +115,28 @@ impl<'a> WidgetLane<'a> {
                 is_error: false,
             });
         }
-        self.polling = !manual;
         let workspace_id = *workspace_id;
         let operation = operation.clone();
         let request = prepare((**request).clone());
         let endpoint = self.endpoint.to_path_buf();
         let auth_token = self.auth_token.map(str::to_owned);
-        let sink = Arc::clone(self.sink);
-        self.jobs.spawn(async move {
+        let task = self.jobs.spawn(async move {
             // Widget execution uses its configured limits. Dropping the lane
             // cancels the outstanding request and its separate connection.
             let response =
                 background_rpc::request(&endpoint, auth_token.as_deref(), "widget", request).await;
             // Polling is advisory. A failed poll will be retried by the controller.
             if manual || response.is_ok() {
-                sink.emit(UiEvent::Workbench {
+                Some(UiEvent::Workbench {
                     workspace_id,
                     operation,
                     response: Box::new(response),
-                });
+                })
+            } else {
+                None
             }
         });
+        self.active.insert(workspace_id, WidgetJob { task, manual });
         true
     }
 }

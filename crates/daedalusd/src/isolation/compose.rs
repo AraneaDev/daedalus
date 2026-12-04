@@ -34,8 +34,18 @@ pub(super) enum RemappablePortSpec {
 
 /// Runs `docker compose -p <compose_project_name> down` inside `root_dir` with a 15-second timeout.
 pub fn run_compose_down(root_dir: &Path, compose_project_name: &str) -> Result<(), String> {
+    run_compose_down_with_env(root_dir, compose_project_name, &HashMap::new())
+}
+
+pub(crate) fn run_compose_down_with_env(
+    root_dir: &Path,
+    compose_project_name: &str,
+    workspace_env: &HashMap<String, String>,
+) -> Result<(), String> {
+    let mut command = crate::background_command("docker");
+    command.envs(workspace_env);
     compose_down(
-        crate::background_command("docker"),
+        command,
         root_dir,
         compose_project_name,
         COMPOSE_DOWN_TIMEOUT,
@@ -134,7 +144,7 @@ pub(super) fn parse_compose_ports(
     path: &Path,
     env_lookup: &HashMap<String, String>,
 ) -> io::Result<BTreeMap<String, Vec<ParsedPortEntry>>> {
-    let contents = std::fs::read_to_string(path)?;
+    let contents = crate::file_read::read_repo_config(path)?;
     if contents.trim().is_empty() {
         return Ok(BTreeMap::new());
     }

@@ -410,6 +410,7 @@ import sys
 from workbench import Accessibility, until
 
 label, *actions = sys.argv[1:]
+description = actions.pop() if len(actions) == 2 else None
 a11y = Accessibility()
 tree = until("accessible showcase window", a11y.window)
 if actions == ["focus"]:
@@ -461,7 +462,7 @@ elif actions in (["scroll"], ["end"]):
     until(f"scroll to {label}", reveal)
 elif actions:
     def activate():
-        for node in a11y.find_all(tree, label):
+        for node in a11y.find_all(tree, label, description=description):
             if a11y.center(node, button=True):
                 return "boolean true" in a11y.call(
                     node, "org.a11y.atspi.Action.DoAction", "int32:0"
@@ -551,13 +552,13 @@ sleep .6
 click 120 225
 capture agent-coordination 1560x820+0+0
 xdotool windowsize --sync "$window" 1440 900
-settings_control "Workspace plans" activate
+settings_control "Goals" activate
 settings_control "No goals yet."
 capture agent-board-plans-empty 1440x900+0+0
 xdotool key Escape
 xdotool windowsize --sync "$window" 1560 820
 settings_control "Participants" activate
-settings_control "Tasks · 2"
+settings_control "Tasks · 0"
 capture agent-board-participants 1560x820+0+0
 xdotool windowsize --sync "$window" 480 900
 capture agent-board-participants-compact 480x900+0+0
@@ -572,16 +573,16 @@ settings_control "Check for new events"
 capture agent-board-activity 480x900+0+0
 xdotool windowsize --sync "$window" 1560 820
 settings_control "Tasks" activate
-settings_control "Check service restart handling" activate
+settings_control "Review task" activate "Check service restart handling. To reviewer · Awaiting approval"
 settings_control "Approve task" activate
 settings_control "Task approved."
-settings_control "Check service restart handling" focused
+settings_control "Needs you"
 capture agent-board-task-approved 1560x820+0+0
-settings_control "Participant filter · All participants" activate
+settings_control "Standalone tasks for · All participants" activate
 settings_control "reviewer" activate
-settings_control "Participant filter · reviewer" focused
+settings_control "Standalone tasks for · reviewer" focused
 capture agent-board-task-filter 1560x820+0+0
-settings_control "Participant filter · reviewer" activate
+settings_control "Standalone tasks for · reviewer" activate
 settings_control "All participants" activate
 "$bin/daedalus-ctl" agent dispatch lead reviewer "Review deployment notes" \
     --done-when "Check reviewer notes" --workspace "$workspace" >/dev/null
@@ -598,7 +599,7 @@ printf -v long_brief 'Check each deployment note in the release log. %.0s' {1..3
     --done-when "$long_brief" --workspace "$workspace" >/dev/null
 xdotool windowsize --sync "$window" 1560 1020
 settings_control "Refresh board" activate
-settings_control "Review the full release log" activate
+settings_control "Review task" activate "Review the full release log. To reviewer · Awaiting approval"
 settings_control "Task details"
 xdotool windowsize --sync "$window" 564 720
 settings_control "Participants"
@@ -636,7 +637,7 @@ xdotool key Home
 xdotool key --repeat 6 shift+Right
 capture agent-board-draft-selection 1440x900+0+0
 xdotool key Escape
-settings_control "Workspace plans" activate
+settings_control "Goals" activate
 settings_control "No goals yet."
 settings_control "Refresh board" activate
 settings_control "Board refreshed."
@@ -766,16 +767,16 @@ settings_control "Close" activate
 mkdir -p "$scratch/staging" "$scratch/release"
 "$bin/daedalus-ctl" workspace create --dir "$scratch/staging" "Staging workspace" >/dev/null
 release_workspace=$("$bin/daedalus-ctl" workspace create --dir "$scratch/release" "Release workspace")
+release_agent=$("$bin/daedalus-ctl" pane spawn "$release_workspace" --role agent --cols 80 --rows 24 -- sh)
 xdotool windowsize --sync "$window" 1440 900
 xdotool key ctrl+shift+g
 settings_control "Orbit · Switch workspace" activate
 settings_control "Release workspace" activate
 settings_control "Release workspace · Switch workspace" focused
 settings_control "No orchestrator selected"
-settings_control "Go to Participants"
+settings_control "Register a terminal"
 settings_control "Propose task" hidden
 capture agent-board-workspace 1440x900+0+0
-release_agent=$("$bin/daedalus-ctl" pane spawn "$release_workspace" --role agent --cols 80 --rows 24 -- sh)
 "$bin/daedalus-ctl" agent join lead "$release_agent" --workspace "$release_workspace"
 "$bin/daedalus-ctl" agent orchestrator lead --workspace "$release_workspace"
 settings_control "Refresh board" activate

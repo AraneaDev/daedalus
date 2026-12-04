@@ -1,8 +1,10 @@
 //! Local TOML transport for the sharing controls and approved client requests.
 
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::Path;
+
+pub const SHARING_TEXT_LIMIT: usize = 2 * 1024 * 1024;
 
 pub fn read_text(path: &Path, max_bytes: Option<usize>) -> io::Result<String> {
     let mut file = file_options().read(true).open(path)?;
@@ -24,14 +26,40 @@ pub fn read_text(path: &Path, max_bytes: Option<usize>) -> io::Result<String> {
 }
 
 pub fn write_text(path: &Path, text: &str) -> io::Result<()> {
-    let mut file = file_options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path)?;
-    require_regular_file(&file)?;
-    file.write_all(text.as_bytes())?;
-    file.set_len(text.len() as u64)
+    let existing = match fs::canonicalize(path) {
+        Ok(target) => {
+            let file = file_options().write(true).open(&target)?;
+            require_regular_file(&file)?;
+            Some((target, file.metadata()?.permissions()))
+        }
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound
+                && fs::symlink_metadata(path)
+                    .is_err_and(|error| error.kind() == io::ErrorKind::NotFound) =>
+        {
+            None
+        }
+        Err(error) => return Err(error),
+    };
+    let destination = existing
+        .as_ref()
+        .map_or(path, |(target, _)| target.as_path());
+    let directory = destination
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut staged = tempfile::NamedTempFile::new_in(directory)?;
+    staged.write_all(text.as_bytes())?;
+    if let Some((_, permissions)) = &existing {
+        staged.as_file().set_permissions(permissions.clone())?;
+    }
+    staged.as_file().sync_all()?;
+    if existing.is_some() {
+        staged.persist(destination)?;
+    } else {
+        staged.persist_noclobber(destination)?;
+    }
+    Ok(())
 }
 
 fn file_options() -> OpenOptions {
@@ -93,6 +121,33 @@ mod tests {
         assert_eq!(
             read_text(&pipe, Some(512)).unwrap_err().kind(),
             io::ErrorKind::InvalidInput
+        );
+        assert!(write_text(&pipe, "text").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_document_save_replaces_the_file_after_staging() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("document.toml");
+        let selected = folder.path().join("selected.toml");
+        std::fs::write(&path, "previous text").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        symlink(&path, &selected).unwrap();
+        let mut previous = File::open(&path).unwrap();
+
+        write_text(&selected, "new text").unwrap();
+
+        let mut previous_text = String::new();
+        previous.read_to_string(&mut previous_text).unwrap();
+        assert_eq!(previous_text, "previous text");
+        assert!(selected.is_symlink());
+        assert_eq!(std::fs::read_to_string(&selected).unwrap(), "new text");
+        assert_eq!(
+            std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o640
         );
     }
 }

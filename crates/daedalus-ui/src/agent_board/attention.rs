@@ -91,13 +91,13 @@ impl AttentionTarget {
 }
 
 impl AgentBoard {
-    pub fn sync_attention_focus(&mut self) {
-        if let Some(Action::Attention(target)) = &self.focused
-            && target.current_action(self).is_none()
-        {
-            self.focused = Some(Action::Tab(Tab::Tasks));
-            self.list_offset = 0.;
-        }
+    pub fn first_task_approval(&self) -> Option<Action> {
+        let board = self.snapshot.as_ref()?;
+        let target = AttentionTarget {
+            workspace: self.workspace?,
+            kind: Target::Task(board.proposals.first()?.id),
+        };
+        Some(Action::Attention(target))
     }
 
     pub fn restore_attention_focus(&mut self) -> bool {
@@ -106,8 +106,46 @@ impl AgentBoard {
         };
         self.focused = Some(Action::Attention(target));
         self.list_offset = 0.;
-        self.sync_attention_focus();
         true
+    }
+}
+
+impl AppState {
+    pub fn sync_agent_board_attention_focus(&mut self) {
+        let panel = &self.agent_board;
+        let target = match &panel.focused {
+            Some(Action::FocusApprovals)
+                if panel
+                    .snapshot
+                    .as_ref()
+                    .is_none_or(|board| board.proposals.is_empty()) =>
+            {
+                None
+            }
+            Some(Action::Attention(target)) => Some(target),
+            _ => return,
+        };
+        let decisions = panel
+            .snapshot
+            .as_ref()
+            .map_or_else(Vec::new, |board| items(panel, board));
+        let available = |item: &&Item| unavailable_reason(self, &item.action).is_none();
+        if target.is_some_and(|target| {
+            decisions
+                .iter()
+                .filter(available)
+                .any(|item| item.target == *target)
+        }) {
+            return;
+        }
+        let focus = decisions
+            .iter()
+            .find(available)
+            .map_or(Action::Tab(Tab::Tasks), |item| {
+                Action::Attention(item.target.clone())
+            });
+        self.agent_board.focused = Some(focus);
+        self.agent_board.list_offset = 0.;
     }
 }
 

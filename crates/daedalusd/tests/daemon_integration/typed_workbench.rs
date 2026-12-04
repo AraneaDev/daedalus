@@ -1453,6 +1453,7 @@ async fn typed_terminal_replaces_the_agent_and_reads_scrollback_after_raw_input(
         pane_id: observed,
         total_scrollback,
         rows,
+        ..
     } = daemon
         .rpc(Action::TerminalScrollback {
             pane_id,
@@ -1479,6 +1480,31 @@ async fn typed_terminal_replaces_the_agent_and_reads_scrollback_after_raw_input(
         history_generation,
         count: 4,
     };
+    let first_live = snapshot.rows_data.first().unwrap().abs_row;
+    let last_historical = rows
+        .iter()
+        .rev()
+        .find(|row| row.abs_row < first_live)
+        .unwrap()
+        .abs_row;
+    let Reply::ScrollbackAt {
+        offset_from_bottom: Some(offset),
+        rows: retained,
+        ..
+    } = daemon
+        .rpc(Action::TerminalScrollbackAt {
+            pane_id,
+            abs_row: last_historical,
+            history_generation: snapshot.history_generation,
+            count: 20,
+        })
+        .await
+    else {
+        panic!("expected a retained anchor")
+    };
+    assert!(offset > 0);
+    assert!(retained.iter().any(|row| row.abs_row == last_historical));
+
     let Reply::ScrollbackAt {
         pane_id: observed,
         history_generation,

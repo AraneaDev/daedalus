@@ -459,13 +459,42 @@ bitflags! {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Cell {
     pub text: String,
     pub fg: Color,
     pub bg: Color,
     pub flags: CellFlags,
     pub width: u8,
+}
+
+/// Maximum visible or page-sized terminal cell count shared by both backends and the daemon.
+pub const MAX_TERMINAL_GRID_CELLS: usize = 256 * 1024;
+
+impl Serialize for Cell {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+
+        let Cell {
+            text,
+            fg,
+            bg,
+            flags,
+            width,
+        } = self;
+        if serializer.is_human_readable() {
+            let mut cell = serializer.serialize_struct("Cell", 5)?;
+            cell.serialize_field("text", text)?;
+            cell.serialize_field("fg", fg)?;
+            cell.serialize_field("bg", bg)?;
+            cell.serialize_field("flags", flags)?;
+            cell.serialize_field("width", width)?;
+            cell.end()
+        } else {
+            // Existing deserializers accept a struct in sequence or map form.
+            (text, fg, bg, flags, width).serialize(serializer)
+        }
+    }
 }
 
 impl Default for Cell {
@@ -506,6 +535,15 @@ pub struct GridRow {
     pub row_index: u16,
     pub abs_row: u64,
     pub cells: Vec<Cell>,
+}
+
+/// Navigation offsets for a terminal history page whose size may be cell-limited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryPageBounds {
+    pub offset_from_bottom: usize,
+    pub oldest_offset: usize,
+    pub older_offset: usize,
+    pub newer_offset: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

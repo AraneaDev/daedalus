@@ -2,15 +2,16 @@
 
 In the browser, open **Agent Board** next to **Terminals** in the Workbench header. On desktop,
 open it from the toolbar or press **Ctrl+Shift+G** (**Cmd+Shift+G** on macOS) from a terminal.
-If there is no online orchestrator, choose **Go to Participants** to register an available Agent
-terminal or select an online orchestrator. Available Agent terminals appear above the roster.
-Select **Register participant** beside a terminal and enter a name before confirming.
+The Board guides you through the next setup step when the orchestrator is unavailable.
+Use **Open an Agent** to open the agent picker or **Register a terminal** to begin registration
+with an available Agent terminal. **Choose an orchestrator** and **Reconnect a participant**
+take you to the relevant action in **Participants**.
 
-In **Tasks**, review proposals, queued work, and active claims. In **Participants**, select a
-participant’s **Tasks** count to see their proposals and assignments. Choose **All participants**
-to clear the filter.
-Task creation appears while the orchestrator is online. Direct dispatch queues work for the
-recipient to claim.
+In **Tasks**, review proposals and decisions for the whole workspace under **Needs you**. Use
+**Standalone tasks for** or a participant’s **Tasks** count to filter their queued and active
+standalone work. Choose **All participants** to clear the filter. With an online orchestrator,
+**Propose task** sends standalone work for approval and **Dispatch task** queues work for the
+recipient to claim under direct dispatch.
 
 ![Desktop Agent Board showing Needs you and tasks grouped by status](../screenshots/agent-coordination.png)
 
@@ -105,7 +106,8 @@ when it can take work.
 
 ## Run an approved plan
 
-Open the Agent Board and choose **New goal** from **Tasks**. The draft prefers the saved lead,
+Choose **New goal** from **Tasks** or **Goals**. The Tasks summary shows the active goal’s state,
+completed tasks, and next action. The draft prefers the saved lead,
 or the orchestrator when no lead is saved. If that choice is unavailable, the first online
 participant starts as lead. Other online participants start checked as teammates. Review these
 choices before creating the goal. Roster updates preserve your selections.

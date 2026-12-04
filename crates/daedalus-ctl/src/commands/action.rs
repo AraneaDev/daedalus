@@ -6,25 +6,11 @@ use crate::{
 use daedalus_proto::{ClientMessage, ProtoError, ResponsePayload, WorkspaceId, WorkspaceInfo};
 use std::path::PathBuf;
 
-fn target_directory(dir: Option<PathBuf>, remote: bool) -> std::io::Result<PathBuf> {
-    if remote {
-        return Ok(dir.unwrap_or_else(|| PathBuf::from(".")));
-    }
-    match dir {
-        // A rooted path such as `/home/dev/project` names a daemon-host directory even on
-        // Windows, where it has no drive and so is not `is_absolute`.
-        Some(dir) if dir.has_root() => Ok(dir),
-        Some(dir) => Ok(std::env::current_dir()?.join(dir)),
-        None => std::env::current_dir(),
-    }
-}
-
 async fn resolve_directory(
     client: &mut DaemonClient,
     dir: Option<PathBuf>,
-    remote: bool,
 ) -> Result<WorkspaceInfo, ClientError> {
-    let root_dir = target_directory(dir, remote)?;
+    let root_dir = client.resolve_directory(dir)?;
     let result = client
         .request(ClientMessage::ResolveWorkspaceDirectory { root_dir })
         .await
@@ -56,7 +42,6 @@ fn directory_lookup_error(err: ClientError) -> ClientError {
 pub(crate) async fn execute(
     client: &mut DaemonClient,
     action: CustomActionCommand,
-    remote: bool,
 ) -> Result<(), ClientError> {
     match action {
         CustomActionCommand::List {
@@ -73,7 +58,7 @@ pub(crate) async fn execute(
                     other => return Err(unexpected_response(other)),
                 }
             } else {
-                resolve_directory(client, dir, remote).await?
+                resolve_directory(client, dir).await?
             };
             let actions = ws.manifest.map(|m| m.actions).unwrap_or_default();
             if json {
@@ -100,7 +85,7 @@ pub(crate) async fn execute(
         } => {
             let workspace_id = match workspace {
                 Some(id) => WorkspaceId(id),
-                None => resolve_directory(client, dir, remote).await?.id,
+                None => resolve_directory(client, dir).await?.id,
             };
             expect_ok(
                 client
@@ -114,30 +99,4 @@ pub(crate) async fn execute(
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn directory_paths_are_anchored_on_the_intended_host() {
-        let relative = PathBuf::from("remote-only/../alias");
-        assert_eq!(
-            target_directory(Some(relative.clone()), true).unwrap(),
-            relative
-        );
-        assert_eq!(target_directory(None, true).unwrap(), PathBuf::from("."));
-        let cwd = std::env::current_dir().unwrap();
-        assert_eq!(target_directory(None, false).unwrap(), cwd);
-        assert_eq!(
-            target_directory(Some(relative.clone()), false).unwrap(),
-            cwd.join(relative)
-        );
-        let daemon_path = PathBuf::from("/home/dev/project");
-        assert_eq!(
-            target_directory(Some(daemon_path.clone()), false).unwrap(),
-            daemon_path
-        );
-    }
 }

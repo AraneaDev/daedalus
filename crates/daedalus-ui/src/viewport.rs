@@ -609,6 +609,7 @@ mod tests {
         let profile = tempfile::tempdir().unwrap();
         let mut app = app_with_composed_footer(profile.path());
         app.state.widget_results.push(WidgetSnapshot {
+            workbench_revision: None,
             id: "build".into(),
             result: WidgetResult {
                 label: "Ready".into(),
@@ -694,6 +695,7 @@ mod tests {
         let definition = workbench.document.widgets[0].definition.as_mut().unwrap();
         assert_eq!(definition.display.elements.remove(2), WidgetElement::Status);
         app.state.widget_results.push(WidgetSnapshot {
+            workbench_revision: None,
             id: "build".into(),
             result: WidgetResult {
                 label: "Needs review".into(),
@@ -908,6 +910,7 @@ mod tests {
         let mut app = app_with_composed_footer(profile.path());
         let mut action_bounds = |label| {
             app.state.widget_results = vec![WidgetSnapshot {
+                workbench_revision: None,
                 id: "build".into(),
                 result: WidgetResult {
                     label,

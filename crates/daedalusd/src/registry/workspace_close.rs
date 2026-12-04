@@ -3,6 +3,7 @@ use super::persistence::WorkspaceChange;
 use crate::isolation;
 use crate::worktree::{self, WorktreeError};
 use daedalus_proto::{ProtoError, WorkspaceId};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 pub(super) struct WorkspaceCloseOptions {
@@ -12,21 +13,73 @@ pub(super) struct WorkspaceCloseOptions {
     pub(super) persist: bool,
 }
 
+type ComposeDown = fn(&Path, &str, &HashMap<String, String>) -> Result<(), String>;
+
 pub(super) struct WorkspaceCleanupCommands {
-    pub(super) compose_down: fn(&Path, &str) -> Result<(), String>,
+    pub(super) compose_down: ComposeDown,
     pub(super) remove_worktree: fn(&Path, bool) -> Result<(), WorktreeError>,
+}
+
+pub(super) struct CheckoutUser {
+    pub(super) name: String,
+    root_dir: PathBuf,
+    canonical_root_dir: Option<PathBuf>,
+    registered_checkout_root: Option<PathBuf>,
+}
+
+impl CheckoutUser {
+    pub(super) fn uses(&self, checkout: &Path) -> bool {
+        self.canonical_root_dir
+            .as_deref()
+            .into_iter()
+            .chain(self.registered_checkout_root.as_deref())
+            .any(|root| root.starts_with(checkout))
+            || self.root_dir.is_absolute()
+                && canonicalize(&self.root_dir).is_ok_and(|root| root.starts_with(checkout))
+    }
+}
+
+fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(path).map(daedalus_proto::strip_windows_verbatim_prefix)
 }
 
 impl Default for WorkspaceCleanupCommands {
     fn default() -> Self {
         Self {
-            compose_down: isolation::run_compose_down,
+            compose_down: isolation::run_compose_down_with_env,
             remove_worktree: worktree::remove_worktree,
         }
     }
 }
 
 impl Registry {
+    /// The caller holds the creation lock until cleanup finishes.
+    pub(super) async fn checkout_users(&self, excluding: Option<WorkspaceId>) -> Vec<CheckoutUser> {
+        let workspaces = self.workspaces.read().await;
+        let deferred = self.deferred_workspaces.read().await;
+        workspaces
+            .values()
+            .filter(|record| Some(record.id) != excluding)
+            .map(|record| CheckoutUser {
+                name: record.name.clone(),
+                root_dir: record.root_dir.clone(),
+                canonical_root_dir: Some(record.canonical_root_dir.clone()),
+                registered_checkout_root: record.registered_checkout_root.clone(),
+            })
+            .chain(
+                deferred
+                    .iter()
+                    .filter(|record| Some(record.id) != excluding)
+                    .map(|record| CheckoutUser {
+                        name: record.name.clone(),
+                        root_dir: record.root_dir.clone(),
+                        canonical_root_dir: None,
+                        registered_checkout_root: record.registered_checkout_root.clone(),
+                    }),
+            )
+            .collect()
+    }
+
     pub async fn close_workspace(
         &self,
         workspace_id: WorkspaceId,
@@ -95,6 +148,7 @@ impl Registry {
             let project = if compose_down {
                 let reserved = self.retired_compose_projects.read().await;
                 ws.compose_teardown_project(&reserved)?
+                    .map(|project| (project, ws.injected_env.clone()))
             } else {
                 None
             };
@@ -147,8 +201,8 @@ impl Registry {
                 // Hold both guards if the blocking operation outlives its caller.
                 let mut cleaned = false;
                 let result = (|| {
-                    if let Some(project) = project {
-                        (commands.compose_down)(&cleanup_root, &project).map_err(|error| {
+                    if let Some((project, environment)) = project {
+                        (commands.compose_down)(&cleanup_root, &project, &environment).map_err(|error| {
                             ProtoError::IoError(format!(
                                 "panes stopped; workspace retained for retry after Compose teardown failed: {error}"
                             ))
@@ -241,27 +295,12 @@ impl Registry {
                 "Workspace has no recorded checkout target. {advice} Reopen the workspace to register its current directory."
             )));
         };
-        let siblings: Vec<_> = if force_worktree_removal.is_some() {
-            self.workspaces
-                .read()
-                .await
-                .values()
-                .filter(|record| record.id != id)
-                .map(|record| {
-                    (
-                        record.root_dir.clone(),
-                        record.canonical_root_dir.clone(),
-                        record.name.clone(),
-                    )
-                })
-                .collect()
+        let siblings = if force_worktree_removal.is_some() {
+            self.checkout_users(Some(id)).await
         } else {
             Vec::new()
         };
         tokio::task::spawn_blocking(move || {
-            let canonicalize = |path: &Path| {
-                std::fs::canonicalize(path).map(daedalus_proto::strip_windows_verbatim_prefix)
-            };
             let target = canonicalize(&root_dir).map_err(|error| {
                 if force_worktree_removal.is_some() {
                     map_worktree_error(WorktreeError::NotAWorktree(root_dir))
@@ -277,12 +316,10 @@ impl Registry {
                 )));
             }
             if let Some(force) = force_worktree_removal {
-                if let Some((_, _, name)) = siblings.iter().find(|(root, canonical, _)| {
-                    canonical.starts_with(&target)
-                        || canonicalize(root).is_ok_and(|path| path.starts_with(&target))
-                }) {
+                if let Some(sibling) = siblings.iter().find(|sibling| sibling.uses(&target)) {
                     return Err(ProtoError::InvalidRequest(format!(
-                        "Workspace {name:?} also uses this checkout. Close without removing the worktree."
+                        "Workspace {:?} also uses this checkout. Close without removing the worktree.",
+                        sibling.name
                     )));
                 }
                 worktree::validate_worktree_removal(&target, force).map_err(map_worktree_error)?;

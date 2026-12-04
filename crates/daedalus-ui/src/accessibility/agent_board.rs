@@ -318,6 +318,9 @@ pub(super) fn append(
                     {
                         child.set_label("Back to Activity");
                     }
+                    Action::Edit(EditorKind::Dispatch) => {
+                        child.set_description("Send a standalone task to one participant.");
+                    }
                     Action::TaskFilter => {
                         child.set_expanded(state.agent_board.task_filter_open);
                     }

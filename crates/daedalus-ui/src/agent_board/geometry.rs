@@ -3,10 +3,10 @@ use super::{
     BOARD_EXPLANATION_LINE_HEIGHT, BOARD_ITEM_GAP, BOARD_META_LINE_HEIGHT,
     BOARD_RESULT_LINE_HEIGHT, BOARD_TEXT_INSET, COMPACT_CONTEXT_WIDTH, Cell, EditorKind,
     INBOX_MESSAGE_LINE_HEIGHT, PARTICIPANT_ACTION_SPAN, PlanAction, PlanView, Rows, Tab,
-    activity_rows, attention, button, control, details_header, details_rows, editor_rows,
-    eligible_panes, feedback, inbox_rows, label, measure_board_label, navigation_row, online,
-    participant_heading, participant_refresh_rows, participants_rows, plans, policy_label,
-    submit_label, task, task_rows, wrapped_label_lines,
+    activity_rows, attention, button, control, details_header, details_rows, editor_rows, feedback,
+    inbox_rows, label, measure_board_label, navigation_row, online, participant_heading,
+    participant_refresh_rows, participants_rows, plans, policy_label, setup_step, submit_label,
+    task, task_rows, wrapped_label_lines,
 };
 use crate::{layout::Rect, state::AppState};
 use daedalus_proto::agent_bus::Request;
@@ -100,9 +100,9 @@ fn setup_button_width(width: f32, scale: f32) -> f32 {
     (SETUP_BUTTON_SPAN * scale).min(width / 2.)
 }
 
-fn setup_guidance_rows(text: &str, width: f32, scale: f32) -> Rows {
+fn setup_guidance_rows(text: &str, action_label: &str, width: f32, scale: f32) -> Rows {
     let label_row = label(text, Appearance::Explanation);
-    let action = button("Go to Participants", Action::GoToParticipants);
+    let action = button(action_label, Action::SetupNext);
     let inline_width =
         width - setup_button_width(width, scale) - (2. * BOARD_TEXT_INSET + BOARD_ITEM_GAP) * scale;
     if width >= 2. * SETUP_BUTTON_SPAN * scale
@@ -177,7 +177,7 @@ fn board_body_row_height(line: &[Cell], standard: f32, scale: f32, width: f32) -
         }
         [
             (text, Appearance::Explanation, None),
-            (_, _, Some(Action::GoToParticipants)),
+            (_, _, Some(Action::SetupNext)),
         ] => {
             let available = width
                 - setup_button_width(width, scale)
@@ -537,9 +537,9 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                     .is_plan()
                     .then(|| plans::editor_rows(state, editor, width))
             } else if let Some(view) = &panel.plans.view {
-                Some(plans::view_rows(panel, view, width, true))
+                Some(plans::view_rows(state, view, width, true))
             } else if !panel.supported {
-                Some(plans::view_rows(panel, &PlanView::Overview, width, false))
+                Some(plans::view_rows(state, &PlanView::Overview, width, false))
             } else {
                 None
             }
@@ -615,16 +615,8 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             && panel.editor.is_none()
             && panel.details.is_none())
         .then(|| {
-            let text = if snapshot.participants.iter().any(|member| member.online) {
-                "Select an online orchestrator in Participants."
-            } else if eligible_panes(state, snapshot, None).next().is_some() {
-                "Register an open Agent terminal in Participants."
-            } else if snapshot.participants.is_empty() {
-                "Open an Agent terminal, then register it in Participants."
-            } else {
-                "Reconnect a participant or open an Agent terminal."
-            };
-            setup_guidance_rows(text, guidance_span, scale)
+            let step = setup_step(state, snapshot, false);
+            setup_guidance_rows(step.detail(), step.label(), guidance_span, scale)
         });
         let actions = status.split_off(2);
         let narrow_context = bounds.width <= COMPACT_CONTEXT_WIDTH * scale;

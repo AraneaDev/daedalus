@@ -1,5 +1,8 @@
 use super::Registry;
-use crate::workbench::documents::{parse_workspace, serialize_workspace, validate_workspace};
+use crate::file_read::read_repo_config;
+use crate::workbench::documents::{
+    DocumentError, parse_workspace, serialize_workspace, validate_workspace,
+};
 use crate::workbench::merge::merge_workspace;
 use crate::workbench::store::{Change, RepoLink};
 use daedalus_proto::workbench::{
@@ -8,6 +11,8 @@ use daedalus_proto::workbench::{
 };
 use daedalus_proto::{ProtoError, ServerEvent, WorkspaceId, WorkspaceInfo};
 use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
 
 impl Registry {
     pub(crate) async fn preview_workspace_creation(
@@ -110,14 +115,14 @@ impl Registry {
         id: WorkspaceId,
     ) -> Result<Option<bool>, ProtoError> {
         let path = self.shared_workbench_path(id).await?;
-        let text = match tokio::fs::read_to_string(path).await {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        let incoming = match read_repo_workspace_file(path).await {
+            Ok(incoming) => incoming,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(ProtoError::IoError(error.to_string())),
         };
         let state = self.workbench(id).await?;
         // Even a malformed file should be offered for inspection, where the parser can explain it.
-        Ok(Some(parse_workspace(&text).map_or(true, |incoming| {
+        Ok(Some(incoming.map_or(true, |incoming| {
             state.repo_baseline.as_ref() != Some(&incoming)
         })))
     }
@@ -245,11 +250,19 @@ impl Registry {
     }
 }
 
-async fn read_workspace_path(path: &std::path::Path) -> Result<WorkspaceDocument, ProtoError> {
-    let text = tokio::fs::read_to_string(path)
+async fn read_workspace_path(path: &Path) -> Result<WorkspaceDocument, ProtoError> {
+    read_repo_workspace_file(path.to_path_buf())
         .await
-        .map_err(|error| ProtoError::IoError(format!("{}: {error}", path.display())))?;
-    parse_workspace(&text).map_err(document_error)
+        .map_err(|error| ProtoError::IoError(format!("{}: {error}", path.display())))?
+        .map_err(document_error)
+}
+
+async fn read_repo_workspace_file(
+    path: PathBuf,
+) -> io::Result<Result<WorkspaceDocument, DocumentError>> {
+    tokio::task::spawn_blocking(move || read_repo_config(&path).map(|text| parse_workspace(&text)))
+        .await
+        .map_err(io::Error::other)?
 }
 
 fn import_preview(
@@ -326,6 +339,41 @@ mod tests {
             root_dir: root.to_owned(),
             incoming: WorkspaceDocument::new("Reviewed import".into()),
             linked: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn repo_workspace_status_and_preview_share_the_file_budget() {
+        let dir = TempDir::new().unwrap();
+        let registry = registry(dir.path());
+        let workspace = registry
+            .create_workspace("Fixture".into(), dir.path().into(), Default::default())
+            .await
+            .unwrap();
+        let path = dir.path().join(SHARED_WORKSPACE_FILE);
+        let status = || registry.workspace_repo_status(workspace.id);
+        let preview =
+            || registry.preview_workspace_import(workspace.id, WorkspaceImportSource::Repo, true);
+
+        assert_eq!(status().await.unwrap(), None);
+        std::fs::write(&path, "malformed = [").unwrap();
+        assert_eq!(status().await.unwrap(), Some(true));
+        assert!(matches!(
+            preview().await,
+            Err(ProtoError::InvalidRequest(_))
+        ));
+
+        let document = WorkspaceDocument::new("Fixture".into());
+        let mut contents = serialize_workspace(&document).unwrap();
+        contents.push_str("\n#");
+        contents.push_str(&" ".repeat(2 * 1024 * 1024 - contents.len()));
+        std::fs::write(&path, &contents).unwrap();
+        assert_eq!(preview().await.unwrap().incoming, document);
+
+        contents.push(' ');
+        std::fs::write(&path, contents).unwrap();
+        for error in [status().await.unwrap_err(), preview().await.unwrap_err()] {
+            assert!(error.to_string().contains("2 MiB"), "{error}");
         }
     }
 

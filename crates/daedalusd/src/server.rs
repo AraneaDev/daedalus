@@ -1,6 +1,7 @@
 mod action_auth;
 mod actions;
 mod legacy_actions;
+mod outbound;
 #[cfg(unix)]
 mod runtime_directory;
 mod subscription;
@@ -9,11 +10,14 @@ mod web;
 mod workbench;
 
 use action_auth::Credentials;
+use outbound::Outbound;
 use subscription::{SubscriberExit, Subscription, forward_subscriber_events};
 use task_exit::{join_worker, report_task_exit};
 
 use crate::external_hook::ExternalHookServer;
 use crate::persistence::StateStore;
+#[cfg(unix)]
+use crate::persistence::same_file_destination;
 use crate::registry::Registry;
 use crate::runtime_monitor;
 use crate::shell_integration::ShellIntegration;
@@ -22,18 +26,34 @@ use daedalus_proto::actions::ActionOrigin;
 use daedalus_proto::actions_v2::ActionKind;
 use daedalus_proto::transport::{IpcEndpoint, IpcListener, IpcStream, parse_endpoint};
 use daedalus_proto::{
-    ClientMessage, ProtoError, Request, ResponsePayload, ServerMessage, default_events_socket_path,
-    default_state_file_path, read_frame, write_frame,
+    ClientMessage, CodecError, MAX_FRAME_SIZE, ProtoError, Request, ResponsePayload, ServerMessage,
+    default_events_socket_path, default_state_file_path, encode_frame, read_frame,
+    read_frame_with_limit, write_frame,
 };
 use daedalus_vt::{VtConfig, create_vt_engine};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::sync::{broadcast, mpsc, watch};
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use tokio::sync::{broadcast, watch};
 use tokio::task::JoinSet;
 use tracing::{debug, error, info, warn};
 
 const CLIENT_OUTBOUND_CAPACITY: usize = 256;
+const CLIENT_OUTBOUND_BYTES: usize = 2 * (MAX_FRAME_SIZE + 4);
+const MAX_RPC_CONNECTIONS: usize = 64;
+const RPC_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const MIN_RPC_HANDSHAKE_FRAME_LIMIT: usize = 64 * 1024;
+// Space for the MessagePack headers, field names, variant, and request ID.
+const RPC_AUTHENTICATE_OVERHEAD: usize = 128;
+
+#[cfg(unix)]
+fn same_file_identity(left: &std::path::Path, right: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let identity = |path| std::fs::metadata(path).map(|metadata| (metadata.dev(), metadata.ino()));
+    identity(left).is_ok_and(|left| identity(right).is_ok_and(|right| left == right))
+}
 
 pub struct DaemonServer {
     listener: IpcListener,
@@ -130,13 +150,38 @@ impl DaemonServer {
         )?;
         std::fs::create_dir_all(&runtime_dir)?;
 
-        let shell_integration = ShellIntegration::prepare(&runtime_dir)?;
+        let state_store = state_path.map(StateStore::acquire).transpose()?;
+        #[cfg(unix)]
+        if let Some(store) = &state_store {
+            let rpc_path = match &endpoint {
+                IpcEndpoint::Local(path) => Some(path.as_path()),
+                IpcEndpoint::Tcp(_) => None,
+            };
+            if rpc_path
+                .into_iter()
+                .chain(events_socket_path.as_deref())
+                .any(|path| same_file_destination(path, store.path(), cfg!(target_os = "macos")))
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "The state file and Unix sockets must have distinct paths.",
+                ));
+            }
+        }
+        #[cfg(unix)]
+        let state_destination = state_store.as_ref().map(|store| store.path().to_path_buf());
+        #[cfg(unix)]
+        let filesystem_rpc = matches!(&endpoint, IpcEndpoint::Local(_));
+        let shell_integration = ShellIntegration::prepare_with_state_path(
+            &runtime_dir,
+            state_store.as_ref().map(StateStore::path),
+        )?;
         let (event_tx, _) = broadcast::channel(1024);
         let registry = Arc::new(Registry::new_with_state_store(
             supervisor,
             shell_integration,
             event_tx,
-            state_path.map(StateStore::new),
+            state_store,
         ));
         let listener = IpcListener::bind_endpoint(endpoint).await?;
         let external_hook = match events_socket_path {
@@ -151,6 +196,22 @@ impl DaemonServer {
             }
             None => None,
         };
+        #[cfg(unix)]
+        if let Some(state) = state_destination
+            && (filesystem_rpc && same_file_identity(&listener.local_endpoint(), &state)
+                || external_hook
+                    .as_ref()
+                    .is_some_and(|hook| same_file_identity(&hook.socket_path(), &state)))
+        {
+            listener.cleanup();
+            if let Some(hook) = &external_hook {
+                hook.cleanup();
+            }
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "The state file and Unix sockets must have distinct paths.",
+            ));
+        }
         if let Err(err) = registry.restore_persisted_workspaces().await {
             warn!(error = %err, "workspace persistence disabled; preserving the existing state snapshot until daemon restart");
         }
@@ -202,7 +263,16 @@ impl DaemonServer {
         self.registry.set_worktrees_dir(dir);
     }
 
-    pub async fn serve(mut self, shutdown: impl Future<Output = ()>) -> std::io::Result<()> {
+    pub async fn serve(self, shutdown: impl Future<Output = ()>) -> std::io::Result<()> {
+        self.serve_with_connection_limit(shutdown, MAX_RPC_CONNECTIONS)
+            .await
+    }
+
+    async fn serve_with_connection_limit(
+        mut self,
+        shutdown: impl Future<Output = ()>,
+        connection_limit: usize,
+    ) -> std::io::Result<()> {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let mut monitor_handle = Some(runtime_monitor::spawn_runtime_monitor(
             Arc::clone(&self.registry),
@@ -241,7 +311,7 @@ impl DaemonServer {
 
         tokio::pin!(shutdown);
         let mut client_tasks = JoinSet::new();
-        let mut local_expiry = tokio::time::interval(std::time::Duration::from_secs(1));
+        let mut local_expiry = tokio::time::interval(Duration::from_secs(1));
         loop {
             tokio::select! {
                 biased;
@@ -265,7 +335,7 @@ impl DaemonServer {
                 result = join_worker(&mut web_handle) => {
                     report_task_exit("web_workbench", true, false, result);
                 }
-                accept_res = self.listener.accept() => {
+                accept_res = self.listener.accept(), if client_tasks.len() < connection_limit => {
                     match accept_res {
                         Ok(stream) => {
                             let reg = Arc::clone(&self.registry);
@@ -309,6 +379,59 @@ async fn wait_for_done(done_rx: &mut watch::Receiver<bool>) {
     }
 }
 
+async fn authenticate_connection<S>(
+    stream: &mut S,
+    credentials: &Credentials,
+    shutdown: &mut watch::Receiver<bool>,
+    timeout: Duration,
+) -> Result<Option<ActionOrigin>, CodecError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    if let Some(origin) = credentials.default_ipc_origin() {
+        return Ok(Some(origin));
+    }
+    let handshake_frame_limit = credentials
+        .longest_ipc_token_len()
+        .saturating_add(RPC_AUTHENTICATE_OVERHEAD)
+        .max(MIN_RPC_HANDSHAKE_FRAME_LIMIT);
+    let handshake = async {
+        while let Some(request) =
+            read_frame_with_limit::<_, Request>(stream, handshake_frame_limit).await?
+        {
+            let origin = match request.payload {
+                ClientMessage::Authenticate { token } => credentials
+                    .authenticate(token.as_bytes())
+                    .ok_or_else(|| ProtoError::Unauthorized("invalid authentication token".into())),
+                _ => Err(ProtoError::Unauthorized("authentication required".into())),
+            };
+            let (origin, result) = match origin {
+                Ok(origin) => (Some(origin), Ok(ResponsePayload::Ok)),
+                Err(error) => (None, Err(error)),
+            };
+            write_frame(
+                stream,
+                &ServerMessage::Response {
+                    id: request.id,
+                    result,
+                },
+            )
+            .await?;
+            if origin.is_some() {
+                return Ok(origin);
+            }
+        }
+        Ok(None)
+    };
+    tokio::select! {
+        biased;
+        _ = wait_for_done(shutdown) => Ok(None),
+        result = tokio::time::timeout(timeout, handshake) => result.map_err(|_| {
+            CodecError::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, "RPC authentication timed out"))
+        })?,
+    }
+}
+
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     let max_len = a.len().max(b.len());
     let mut diff = a.len() ^ b.len();
@@ -344,25 +467,46 @@ fn must_finish_during_shutdown(payload: &ClientMessage) -> bool {
 }
 
 async fn handle_client(
-    stream: IpcStream,
+    mut stream: IpcStream,
     registry: Arc<Registry>,
     credentials: Arc<Credentials>,
     mut shutdown: watch::Receiver<bool>,
 ) {
+    let mut origin = match authenticate_connection(
+        &mut stream,
+        &credentials,
+        &mut shutdown,
+        RPC_HANDSHAKE_TIMEOUT,
+    )
+    .await
+    {
+        Ok(Some(origin)) => origin,
+        Ok(None) => return,
+        Err(error) => {
+            debug!(kind = ?std::mem::discriminant(&error), "RPC authentication ended");
+            return;
+        }
+    };
     let (mut reader, mut writer) = stream.into_split();
-    let (out_tx, mut out_rx) = mpsc::channel::<ServerMessage>(CLIENT_OUTBOUND_CAPACITY);
+    let (out_tx, mut out_rx) = Outbound::channel(CLIENT_OUTBOUND_CAPACITY, CLIENT_OUTBOUND_BYTES);
     let filter = Arc::new(Subscription::default());
     let (done_tx, mut done_rx) = watch::channel(false);
     let (lag_tx, mut reader_lag) = watch::channel(false);
     let mut writer_lag = reader_lag.clone();
     let mut reader_shutdown = shutdown.clone();
     let event_lag = lag_tx.clone();
+    let writer_closed = lag_tx.clone();
 
     let writer_fut = async move {
         let write_messages = async {
-            while let Some(msg) = out_rx.recv().await {
-                if let Err(e) = write_frame(&mut writer, &msg).await {
-                    debug!(error = %e, "client write failed");
+            while let Some(frame) = out_rx.recv().await {
+                let result = async {
+                    writer.write_all(&frame.bytes).await?;
+                    writer.flush().await
+                }
+                .await;
+                if let Err(error) = result {
+                    debug!(%error, "client write failed");
                     break;
                 }
             }
@@ -372,6 +516,8 @@ async fn handle_client(
             _ = wait_for_done(&mut writer_lag) => {}
             _ = write_messages => {}
         };
+        drop(out_rx);
+        writer_closed.send_replace(true);
     };
 
     let event_rx = registry.subscribe_events();
@@ -389,7 +535,6 @@ async fn handle_client(
     };
 
     let reader_fut = async move {
-        let mut origin = credentials.default_ipc_origin();
         let mut local_registration: Option<crate::registry::client_local::DesktopRegistration> =
             None;
         loop {
@@ -411,7 +556,7 @@ async fn handle_client(
                                     .or_else(|| credentials.default_ipc_origin())
                                 {
                                     Some(authenticated) => {
-                                        origin = Some(authenticated);
+                                        origin = authenticated;
                                         Ok(ResponsePayload::Ok)
                                     }
                                     None => Err(ProtoError::Unauthorized(
@@ -419,9 +564,7 @@ async fn handle_client(
                                     )),
                                 }
                             }
-                            ClientMessage::RegisterDesktopClient { session_id }
-                                if origin.is_some() =>
-                            {
+                            ClientMessage::RegisterDesktopClient { session_id } => {
                                 if local_registration.is_some() {
                                     Err(ProtoError::InvalidRequest(
                                         "This connection already owns a client session.".into(),
@@ -435,25 +578,16 @@ async fn handle_client(
                                     )
                                 }
                             }
-                            ClientMessage::LocalClient(command) if origin.is_some() => {
-                                match &local_registration {
-                                    Some(registration) => registry
-                                        .client_local_command(registration.owner, false, command)
-                                        .await
-                                        .map(ResponsePayload::LocalClient),
-                                    None => Err(ProtoError::Unauthorized(
-                                        "Register this desktop connection first.".into(),
-                                    )),
-                                }
-                            }
-                            other => match origin {
-                                Some(origin) => {
-                                    dispatch_request(&registry, &filter, other, origin).await
-                                }
-                                None => {
-                                    Err(ProtoError::Unauthorized("authentication required".into()))
-                                }
+                            ClientMessage::LocalClient(command) => match &local_registration {
+                                Some(registration) => registry
+                                    .client_local_command(registration.owner, false, command)
+                                    .await
+                                    .map(ResponsePayload::LocalClient),
+                                None => Err(ProtoError::Unauthorized(
+                                    "Register this desktop connection first.".into(),
+                                )),
                             },
+                            other => dispatch_request(&registry, &filter, other, origin).await,
                         }
                     };
                     let result = if finish_during_shutdown {
@@ -467,8 +601,14 @@ async fn handle_client(
                             result = dispatch => result,
                         }
                     };
-                    let resp = ServerMessage::Response { id: req.id, result };
-                    if out_tx.send(resp).await.is_err() {
+                    let frame = match encode_rpc_response(req.id, result) {
+                        Ok(frame) => frame,
+                        Err(error) => {
+                            debug!(kind = ?std::mem::discriminant(&error), "client response encoding failed");
+                            break;
+                        }
+                    };
+                    if !out_tx.send(frame).await {
                         break;
                     }
                 }
@@ -494,6 +634,25 @@ async fn handle_client(
     };
     tokio::join!(reader_fut, output_fut);
     drop(lag_tx);
+}
+
+fn encode_rpc_response(
+    id: u64,
+    result: Result<ResponsePayload, ProtoError>,
+) -> Result<Box<[u8]>, CodecError> {
+    match encode_frame(&ServerMessage::Response { id, result }) {
+        Err(CodecError::FrameTooLarge(bytes)) => {
+            debug!(bytes, "client response exceeds the frame size");
+            encode_frame(&ServerMessage::Response {
+                id,
+                result: Err(ProtoError::IoError(
+                    "The daemon reply exceeded the frame size. Check the current state before retrying."
+                        .into(),
+                )),
+            })
+        }
+        encoded => encoded,
+    }
 }
 
 async fn dispatch_request(
@@ -585,7 +744,7 @@ async fn dispatch(
                     .iter()
                     .map(|id| (*id).to_owned())
                     .collect(),
-                persistence_health: Some(registry.persistence_health()),
+                persistence_health: registry.persistence_health(),
                 home_dir: std::env::home_dir(),
             }))
         }
@@ -801,15 +960,16 @@ async fn dispatch(
             offset_from_bottom,
             count,
         } => {
-            let (total_scrollback, rows) = registry
+            let history = registry
                 .get_pane(pane_id)
                 .await?
-                .scrollback(offset_from_bottom, count)
+                .scrollback_page(offset_from_bottom, count)
                 .await?;
             Ok(ResponsePayload::ScrollbackRows {
                 pane_id,
-                total_scrollback,
-                rows,
+                total_scrollback: history.total_scrollback,
+                rows: history.rows,
+                page: history.page,
             })
         }
         ClientMessage::SearchPane {
@@ -906,9 +1066,199 @@ mod tests {
     #[cfg(unix)]
     use daedalus_proto::PaneId;
     #[cfg(unix)]
-    use std::time::Duration;
-    #[cfg(unix)]
     use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn oversized_rpc_reply_preserves_the_request_id_and_retry_guidance() {
+        let result = Err(ProtoError::IoError("e".repeat(MAX_FRAME_SIZE)));
+        let frame = encode_rpc_response(19, result).unwrap();
+        assert_eq!(
+            read_frame::<_, ServerMessage>(&mut frame.as_ref())
+                .await
+                .unwrap(),
+            Some(ServerMessage::Response {
+                id: 19,
+                result: Err(ProtoError::IoError(
+                    "The daemon reply exceeded the frame size. Check the current state before retrying."
+                        .into(),
+                )),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn handshake_preserves_trusted_local_and_token_connections() {
+        let (mut client, mut server) = tokio::io::duplex(128);
+        let (_shutdown, mut shutdown_rx) = watch::channel(false);
+        assert_eq!(
+            authenticate_connection(
+                &mut server,
+                &Credentials::default(),
+                &mut shutdown_rx,
+                Duration::ZERO
+            )
+            .await
+            .unwrap(),
+            Some(ActionOrigin::DaemonRpc)
+        );
+
+        let credentials = Credentials::shared(Some("ordinary fixture token".into()));
+        let response = async {
+            write_frame(
+                &mut client,
+                &Request {
+                    id: 1,
+                    payload: ClientMessage::Authenticate {
+                        token: "ordinary fixture token".into(),
+                    },
+                },
+            )
+            .await
+            .unwrap();
+            read_frame::<_, ServerMessage>(&mut client).await.unwrap()
+        };
+        let (origin, reply) = tokio::join!(
+            authenticate_connection(
+                &mut server,
+                &credentials,
+                &mut shutdown_rx,
+                Duration::from_secs(1)
+            ),
+            response,
+        );
+        assert_eq!(origin.unwrap(), Some(ActionOrigin::DaemonRpc));
+        assert_eq!(
+            reply,
+            Some(ServerMessage::Response {
+                id: 1,
+                result: Ok(ResponsePayload::Ok)
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn handshake_frame_limit_allows_a_long_configured_role_token() {
+        let (mut client, mut server) = tokio::io::duplex(8192);
+        let (_shutdown, mut shutdown_rx) = watch::channel(false);
+        let token = "x".repeat(MIN_RPC_HANDSHAKE_FRAME_LIMIT);
+        let mut credentials = Credentials::shared(Some("ordinary fixture token".into()));
+        credentials
+            .configure_roles(Some(token.clone()), None)
+            .unwrap();
+        let response = async {
+            write_frame(
+                &mut client,
+                &Request {
+                    id: 2,
+                    payload: ClientMessage::Authenticate { token },
+                },
+            )
+            .await
+            .unwrap();
+            read_frame::<_, ServerMessage>(&mut client).await.unwrap()
+        };
+        let (origin, reply) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(
+                authenticate_connection(
+                    &mut server,
+                    &credentials,
+                    &mut shutdown_rx,
+                    Duration::from_secs(1)
+                ),
+                response,
+            )
+        })
+        .await
+        .expect("configured token handshake should finish");
+        assert_eq!(origin.unwrap(), Some(ActionOrigin::HumanAuthenticated));
+        assert_eq!(
+            reply,
+            Some(ServerMessage::Response {
+                id: 2,
+                result: Ok(ResponsePayload::Ok)
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn required_handshake_expires_when_its_deadline_passes() {
+        let (_client, mut server) = tokio::io::duplex(64);
+        let (_shutdown, mut shutdown_rx) = watch::channel(false);
+        let credentials = Credentials::shared(Some("ordinary fixture token".into()));
+        let result =
+            authenticate_connection(&mut server, &credentials, &mut shutdown_rx, Duration::ZERO)
+                .await;
+        assert!(
+            matches!(result, Err(CodecError::Io(error)) if error.kind() == std::io::ErrorKind::TimedOut)
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rpc_admission_resumes_after_an_active_client_disconnects() {
+        let dir = TempDir::new().unwrap();
+        let socket = dir.path().join("admission.sock");
+        let server = DaemonServer::bind_with_supervisor(
+            socket.clone(),
+            dir.path().join("runtime"),
+            Supervisor::with_mode(IsolationMode::PgidFallback),
+        )
+        .await
+        .unwrap();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(server.serve_with_connection_limit(
+            async {
+                let _ = shutdown_rx.await;
+            },
+            1,
+        ));
+        let mut first = IpcStream::connect(&socket).await.unwrap();
+        let mut second = IpcStream::connect(&socket).await.unwrap();
+        let ping = Request {
+            id: 1,
+            payload: ClientMessage::Ping,
+        };
+        write_frame(&mut first, &ping).await.unwrap();
+        let first_reply = tokio::time::timeout(
+            Duration::from_secs(1),
+            read_frame::<_, ServerMessage>(&mut first),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(matches!(
+            first_reply,
+            Some(ServerMessage::Response {
+                id: 1,
+                result: Ok(ResponsePayload::Pong(_))
+            })
+        ));
+        write_frame(&mut second, &ping).await.unwrap();
+        let mut second_reply = std::pin::pin!(read_frame::<_, ServerMessage>(&mut second));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut second_reply)
+                .await
+                .is_err()
+        );
+        drop(first);
+        let reply = tokio::time::timeout(Duration::from_secs(1), second_reply)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            reply,
+            Some(ServerMessage::Response {
+                id: 1,
+                result: Ok(ResponsePayload::Pong(_))
+            })
+        ));
+        shutdown_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
 
     #[test]
     fn both_close_routes_drain_only_when_cleanup_was_requested() {

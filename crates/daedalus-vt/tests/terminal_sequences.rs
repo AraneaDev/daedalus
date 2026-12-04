@@ -59,3 +59,110 @@ fn scrolling_region_keeps_header_and_footer_while_erasing_display_to_cursor() {
     vt.feed(b"\x1b[3;2H\x1b[1J");
     assert_eq!(rows(&vt), ["", "", "  xt", "FOOT"]);
 }
+
+#[test]
+fn shrinking_the_viewport_keeps_the_cursor_on_its_line() {
+    for in_alternate_screen in [false, true] {
+        let mut vt = BuiltinVt::new(VtConfig {
+            cols: 8,
+            rows: 4,
+            scrollback_limit: 4,
+        });
+        vt.feed(b"first\r\nsecond");
+        if in_alternate_screen {
+            vt.feed(b"\x1b[?1049h");
+        }
+        vt.resize(8, 3);
+        if in_alternate_screen {
+            vt.feed(b"\x1b[?1049l");
+        }
+        assert_eq!(vt.current_abs_row(), 1);
+        vt.feed(b"!");
+        assert_eq!(vt.row_text_range(1, 0, None), "second!");
+    }
+}
+
+#[test]
+fn changing_only_the_height_preserves_pending_wrap() {
+    let mut vt = BuiltinVt::new(VtConfig {
+        cols: 4,
+        rows: 2,
+        scrollback_limit: 4,
+    });
+    vt.feed(b"abcd");
+    vt.resize(4, 3);
+    vt.feed(b"e");
+    assert_eq!(vt.row_text_range(0, 0, None), "abcd");
+    assert_eq!(vt.row_text_range(1, 0, None), "e");
+}
+
+#[test]
+fn saved_cursor_follows_its_line_when_the_viewport_shrinks() {
+    for in_alternate_screen in [false, true] {
+        let mut vt = BuiltinVt::new(VtConfig {
+            cols: 8,
+            rows: 4,
+            scrollback_limit: 4,
+        });
+        vt.feed(b"first\r\nsecond\x1b7\r\nthird");
+        if in_alternate_screen {
+            vt.feed(b"\x1b[?1049h");
+        }
+        vt.resize(8, 3);
+        if in_alternate_screen {
+            vt.feed(b"\x1b[?1049l");
+        }
+        vt.feed(b"\x1b8!");
+        assert_eq!(vt.row_text_range(1, 0, None), "second!");
+        assert_eq!(vt.row_text_range(2, 0, None), "third");
+    }
+}
+
+#[test]
+fn split_utf8_keeps_the_following_text_and_control_sequences() {
+    let mut vt = BuiltinVt::new(VtConfig::default());
+    vt.feed(&[0xc3]);
+    vt.feed(&[0xa9, b'a', 0xc3]);
+    vt.feed(&[0xa9, 0xc3]);
+    vt.feed(b"b\x1b[31mc");
+
+    let snapshot = vt.snapshot(PaneId::new(), 0);
+    assert_eq!(vt.row_text_range(0, 0, None), "éaé�bc");
+    assert_eq!(snapshot.rows_data[0].cells[5].fg, Color::Indexed(1));
+}
+
+#[test]
+fn bounded_osc_parser_preserves_full_hyperlinks_and_directory_names() {
+    use daedalus_proto::types::LinkSpan;
+    use daedalus_vt::SemanticEvent;
+    use std::path::PathBuf;
+
+    let mut vt = BuiltinVt::new(VtConfig::default());
+    let domain = "https://example.test/";
+    let url = format!(
+        "{domain}{}",
+        "a".repeat(LinkSpan::MAX_URI_BYTES - domain.len())
+    );
+    vt.feed(format!("\x1b]8;;{url}\x07link\x1b]8;;\x07").as_bytes());
+    assert_eq!(vt.snapshot(PaneId::new(), 0).rows_data[0].links[0].url, url);
+    assert_eq!(
+        vt.feed(b"\x1b]7;file:///tmp/one;two\x07"),
+        vec![SemanticEvent::CwdChanged(PathBuf::from("/tmp/one;two"))]
+    );
+}
+
+#[test]
+fn shrinking_a_wide_link_ends_its_span_before_the_blank_cell() {
+    let mut vt = BuiltinVt::new(VtConfig {
+        cols: 4,
+        rows: 2,
+        scrollback_limit: 4,
+    });
+    vt.feed("\x1b]8;;https://example.test/guide\x07A界\x1b]8;;\x07".as_bytes());
+    vt.resize(2, 2);
+
+    let snapshot = vt.snapshot(PaneId::new(), 0);
+    let row = &snapshot.rows_data[0];
+    assert_eq!(row.cells[1].text, " ");
+    assert_eq!((row.links[0].start, row.links[0].end), (0, 1));
+}

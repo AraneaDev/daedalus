@@ -1,12 +1,11 @@
 use super::widget_refresh::{ScheduledRefresh, WidgetSchedule};
 use crate::registry::Registry;
-use daedalus_proto::{PaneId, PaneRole, ServerEvent, WorkspaceId};
+use daedalus_proto::WorkspaceId;
 use std::collections::{HashMap, HashSet, VecDeque, hash_map::Entry as MapEntry};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
 use tokio::task::{Id, JoinError, JoinHandle, JoinSet};
-use tokio::time::Instant;
 
 const MAX_WORKBENCH_READS: usize = 8;
 
@@ -84,13 +83,11 @@ pub(crate) fn spawn(
     registry: Arc<Registry>,
     mut shutdown: watch::Receiver<bool>,
 ) -> JoinHandle<()> {
-    let mut events = registry.subscribe_events();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut jobs = JoinSet::new();
         let mut reads = WorkbenchReads::default();
-        let mut runner_completions: HashMap<PaneId, Instant> = HashMap::new();
         loop {
             tokio::select! {
                 _ = shutdown.changed() => break,
@@ -103,20 +100,9 @@ pub(crate) fn spawn(
                     }
                 }
                 _ = jobs.join_next(), if !jobs.is_empty() => {}
-                event = events.recv() => {
-                    let pane_id = match event {
-                        Ok(ServerEvent::CommandFinished { pane_id, .. }) => Some((pane_id, false)),
-                        Ok(ServerEvent::PaneExited { pane_id, .. }) => Some((pane_id, true)),
-                        _ => None,
-                    };
-                    if let Some((pane_id, exited)) = pane_id
-                        && let Ok(pane) = registry.get_pane(pane_id).await
-                        && pane.role() == PaneRole::Runner
-                    {
-                        runner_completions.retain(|_, finished| finished.elapsed() < Duration::from_millis(250));
-                        if exited && runner_completions.remove(&pane_id).is_some() { continue; }
-                        if !exited { runner_completions.insert(pane_id, Instant::now()); }
-                        reads.request(pane.workspace_id(), ScheduledRefresh::Runner);
+                completed = registry.runner_completions.next() => {
+                    for workspace in completed {
+                        reads.request(workspace, ScheduledRefresh::Runner);
                     }
                 }
             }

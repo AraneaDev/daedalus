@@ -71,6 +71,12 @@ monitoring. Daedalus treats that project as externally managed and refuses Compo
 before stopping any panes. Close the workspace without requesting Compose teardown.
 If a generated project shares that label, it receives a fresh managed name on restart.
 
+Teardown uses the workspace's launch environment and Compose files. Daedalus reconstructs
+generated files and manifest settings when it restarts. Overrides supplied when opening a
+workspace apply only to that daemon session. If a managed Compose project had such
+overrides, tear it down from the original environment after a restart, then close the
+workspace without Compose teardown.
+
 Screen readers can select or close individual terminal tabs, edit workspace assignments, and
 read connection status, dialog feedback and search context.
 In **New Git Worktree**, type the branch name and activate **Create**

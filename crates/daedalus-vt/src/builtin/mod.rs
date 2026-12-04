@@ -2,15 +2,20 @@ pub mod grid;
 
 use crate::{SemanticEvent, VtConfig, VtEngine};
 use daedalus_proto::{
-    CellFlags, Color, CursorState, GridDelta, GridRow, GridSnapshot, PaneId, SearchMatch,
+    CellFlags, Color, CursorState, GridDelta, GridRow, GridSnapshot, HistoryPageBounds, PaneId,
+    SearchMatch,
 };
 use grid::Grid;
 use std::path::PathBuf;
 use unicode_width::UnicodeWidthChar;
 use vte::{Params, Parser, Perform};
 
+const MAX_OSC_BYTES: usize = 16 * 1024;
+// vte 0.15 stops recording separators when it reaches this field count.
+const OSC_FIELD_CAP: usize = 16;
+
 pub struct BuiltinVt {
-    parser: Parser,
+    parser: Parser<MAX_OSC_BYTES>,
     state: PerformerState,
 }
 
@@ -23,7 +28,7 @@ struct PerformerState {
 impl BuiltinVt {
     pub fn new(config: VtConfig) -> Self {
         Self {
-            parser: Parser::new(),
+            parser: Parser::default(),
             state: PerformerState {
                 grid: Grid::new(config.cols, config.rows, config.scrollback_limit),
                 pending_events: Vec::new(),
@@ -39,9 +44,7 @@ impl BuiltinVt {
 
 impl VtEngine for BuiltinVt {
     fn feed(&mut self, bytes: &[u8]) -> Vec<SemanticEvent> {
-        for &byte in bytes {
-            self.parser.advance(&mut self.state, &[byte]);
-        }
+        crate::advance_parser(&mut self.parser, &mut self.state, bytes);
         std::mem::take(&mut self.state.pending_events)
     }
 
@@ -66,7 +69,15 @@ impl VtEngine for BuiltinVt {
     }
 
     fn scrollback_window(&self, offset_from_bottom: usize, count: usize) -> Vec<GridRow> {
-        self.state.grid.scrollback_window(offset_from_bottom, count)
+        self.scrollback_page(offset_from_bottom, count).0
+    }
+
+    fn scrollback_page(
+        &self,
+        offset_from_bottom: usize,
+        count: usize,
+    ) -> (Vec<GridRow>, Option<HistoryPageBounds>) {
+        self.state.grid.scrollback_page(offset_from_bottom, count)
     }
 
     fn history_offset_at(&self, abs_row: u64, count: usize) -> Option<usize> {
@@ -255,7 +266,9 @@ impl Perform for PerformerState {
                 let parts = params.get(2..).unwrap_or_default();
                 let len = parts.iter().map(|part| part.len()).sum::<usize>()
                     + parts.len().saturating_sub(1);
-                if len > daedalus_proto::types::LinkSpan::MAX_URI_BYTES {
+                if len > daedalus_proto::types::LinkSpan::MAX_URI_BYTES
+                    || !osc_fields_complete(params)
+                {
                     self.grid.set_hyperlink(&[]);
                 } else {
                     self.grid.set_hyperlink(&parts.join(&b';'));
@@ -268,9 +281,9 @@ impl Perform for PerformerState {
             b"777" if params.get(1) == Some(&b"notify".as_slice()) => {
                 self.pending_events.push(SemanticEvent::Attention)
             }
-            b"7" => {
-                if let Some(uri_bytes) = params.get(1)
-                    && let Ok(uri) = std::str::from_utf8(uri_bytes)
+            b"7" if osc_fields_complete(params) => {
+                let uri_bytes = params[1..].join(&b';');
+                if let Ok(uri) = std::str::from_utf8(&uri_bytes)
                     && let Some(path) = parse_osc7_file_uri(uri)
                 {
                     self.pending_events.push(SemanticEvent::CwdChanged(path));
@@ -299,6 +312,11 @@ impl Perform for PerformerState {
             _ => {}
         }
     }
+}
+
+fn osc_fields_complete(params: &[&[u8]]) -> bool {
+    params.len() < OSC_FIELD_CAP
+        && params.iter().map(|field| field.len()).sum::<usize>() < MAX_OSC_BYTES
 }
 
 impl PerformerState {

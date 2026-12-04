@@ -414,6 +414,8 @@ pub enum ResponsePayload {
         pane_id: PaneId,
         total_scrollback: usize,
         rows: Vec<GridRow>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        page: Option<crate::HistoryPageBounds>,
     },
     ScrollbackAt {
         pane_id: PaneId,
@@ -421,6 +423,8 @@ pub enum ResponsePayload {
         total_scrollback: usize,
         offset_from_bottom: Option<usize>,
         rows: Vec<GridRow>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        page: Option<crate::HistoryPageBounds>,
     },
     SearchMatches {
         pane_id: PaneId,
@@ -515,6 +519,66 @@ pub enum ProtoError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_cells_decode_in_both_messagepack_forms() {
+        use crate::{Cell, CellFlags, Color};
+        #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+        struct PreviousCell {
+            text: String,
+            fg: Color,
+            bg: Color,
+            flags: CellFlags,
+            width: u8,
+        }
+        let named = PreviousCell {
+            text: "界".into(),
+            fg: Color::Rgb(224, 172, 245),
+            bg: Color::Indexed(9),
+            flags: CellFlags::BOLD,
+            width: 2,
+        };
+        let before = rmp_serde::to_vec_named(&named).unwrap();
+        let cell: Cell = rmp_serde::from_slice(&before).unwrap();
+        let after = rmp_serde::to_vec_named(&cell).unwrap();
+        assert_eq!(
+            rmp_serde::from_slice::<PreviousCell>(&after).unwrap(),
+            named
+        );
+        assert!(after.len() < before.len());
+        assert_eq!(
+            serde_json::to_value(named).unwrap(),
+            serde_json::to_value(cell).unwrap()
+        );
+    }
+
+    #[test]
+    fn widget_snapshot_revisions_are_optional_on_the_wire() {
+        use crate::workbench::{WidgetResult, WidgetSnapshot};
+        #[derive(Debug, Serialize, Deserialize)]
+        struct PreviousSnapshot {
+            id: String,
+            result: WidgetResult,
+        }
+        let mut snapshot = WidgetSnapshot {
+            id: "fixture".into(),
+            result: WidgetResult {
+                label: "Ready".into(),
+                level: crate::StatusLevel::Ok,
+                details: Vec::new(),
+                element_values: Default::default(),
+            },
+            workbench_revision: Some(5),
+        };
+        let bytes = rmp_serde::to_vec_named(&snapshot).unwrap();
+        let previous: PreviousSnapshot = rmp_serde::from_slice(&bytes).unwrap();
+        snapshot.workbench_revision = None;
+        let bytes = rmp_serde::to_vec_named(&previous).unwrap();
+        assert_eq!(
+            rmp_serde::from_slice::<WidgetSnapshot>(&bytes).unwrap(),
+            snapshot
+        );
+    }
 
     #[test]
     fn named_pong_matches_the_previous_wire_variant() {

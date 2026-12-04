@@ -958,17 +958,18 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.key("Tab")
     ui.wait_focus("New goal")
     ui.key("Tab")
-    ui.wait_focus("Go to Participants")
+    ui.wait_focus("Register a terminal")
     ui.key("Return")
-    ui.wait_focus("Participants")
+    ui.wait_focus("Participant name")
 
     def edit(label, value):
         ui.click_control(label, button=False)
         ui.key("Control_L", "a")
         ui.type_text(value)
 
-    for name in scenario["seed"]["participants"]:
-        ui.click_control("Register participant")
+    for index, name in enumerate(scenario["seed"]["participants"]):
+        if index:
+            ui.click_control("Register participant")
         edit("Participant name", "x" + name)
         ui.key("Home")
         ui.key("Delete")
@@ -1052,7 +1053,10 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.wait_focus("Review task", description=review_description)
     ui.wait_control("Back to terminals")
     for task in (second, first):
-        ui.click_control(task["goal"])
+        ui.click_control(
+            "Review task",
+            description=f"{task['goal']}. To {task['to']} · Awaiting approval",
+        )
         ui.wait_control("Done when · checks pass")
         ui.wait_control("Artifacts · report, notes")
         ui.click_control("Approve task")
@@ -1140,7 +1144,10 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.click_control("Tasks")
 
     rejected = dispatch("Propose task", "review rejected work")
-    ui.click_control(rejected["goal"])
+    ui.click_control(
+        "Review task",
+        description=f"{rejected['goal']}. To {rejected['to']} · Awaiting approval",
+    )
     ui.click_control("Reject task")
     until("proposal removed after rejection", lambda: not agent("board")["proposals"])
     ui.click_control("Activity")
@@ -1220,7 +1227,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.wait_control("Open lead terminal")
     ui.wait_control("Copy lead brief")
     ui.key("Escape")
-    ui.wait_control("Workspace plans")
+    ui.wait_control("Goals")
     ui.key("Escape")
     ui.wait_control("Tasks")
 

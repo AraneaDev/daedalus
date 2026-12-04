@@ -179,4 +179,9 @@ permissions. Set the `RELEASE_APP_ID` repository variable and the
 `RELEASE_APP_PRIVATE_KEY` repository secret. With the built-in workflow token, GitHub may ask
 a maintainer to approve workflow runs from the release PR page.
 
+Merging a release PR creates a tag and a draft release. The release goes public after the portable
+archives, native installers, and their SHA-256 files have uploaded from successful build and test
+jobs. If a job fails, rerun the failed jobs. To recover the same draft in a new run, run the
+**Release Please** workflow on `master` and enter the existing version tag in `draft_tag`.
+
 See [runtime behavior](runtime.md) for transport, persistence, and cache behavior.

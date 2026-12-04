@@ -1,4 +1,5 @@
 use super::{Control, SettingsDialog};
+use crate::local_document::{SHARING_TEXT_LIMIT, read_text};
 use Control::*;
 use daedalus_proto::workbench::{ConflictChoice, WidgetTemplate, WorkspaceImportSource};
 use daedalus_proto::{ClientMessage, WorkspaceId};
@@ -180,6 +181,44 @@ fn file_path(path: &str) -> Result<&str, String> {
 }
 
 fn read_file(path: &str) -> Result<String, String> {
-    crate::local_document::read_text(std::path::Path::new(file_path(path)?), None)
-        .map_err(|error| error.to_string())
+    read_text(
+        std::path::Path::new(file_path(path)?),
+        Some(SHARING_TEXT_LIMIT),
+    )
+    .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sharing_imports_reject_files_over_the_text_limit() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("share.toml");
+        let mut settings = SettingsDialog::default();
+        settings.custom.path = path.to_str().unwrap().into();
+        let workspace = WorkspaceId::new();
+        for control in [CustomImport, CustomImportTemplate] {
+            std::fs::write(&path, "name = 'Example'").unwrap();
+            assert!(
+                settings
+                    .sharing_command(workspace, control)
+                    .unwrap()
+                    .is_some()
+            );
+
+            std::fs::File::create(&path)
+                .unwrap()
+                .set_len(SHARING_TEXT_LIMIT as u64 + 1)
+                .unwrap();
+            assert_eq!(
+                settings
+                    .sharing_command(workspace, control)
+                    .err()
+                    .as_deref(),
+                Some("The selected file exceeds the text limit.")
+            );
+        }
+    }
 }

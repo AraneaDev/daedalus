@@ -151,7 +151,11 @@ async function execute(action, fields = {}, { replayUnconfirmed = true, includeE
   }
   const value = reply.result.value;
   if (includeEpoch) return { value, epoch: reply.cursor?.epoch };
-  observeConnectionEpoch(connection, reply.cursor?.epoch);
+  if (!observeConnectionEpoch(connection, reply.cursor?.epoch)) {
+    const error = new Error("The daemon connection changed. Refresh and try again.");
+    error.unconfirmed = mutates;
+    throw error;
+  }
   return value;
 }
 

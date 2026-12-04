@@ -236,6 +236,7 @@ async fn monitor_docker(
 
         let mut targets = targets.into_iter();
         let mut probes = JoinSet::new();
+        let mut observed = false;
         loop {
             while probes.len() < MAX_CONCURRENT_DOCKER_POLLS {
                 let Some((workspace, project)) = targets.next() else {
@@ -255,6 +256,7 @@ async fn monitor_docker(
             };
             match finished {
                 Some(Ok((workspace, project, Some(sample)))) => {
+                    observed = true;
                     unavailable.remove(&workspace);
                     registry
                         .update_compose_observation(workspace, &project, sample)
@@ -266,6 +268,13 @@ async fn monitor_docker(
                 Some(Err(error)) => debug!(%error, "docker poll task failed"),
                 None => break,
             }
+        }
+        if observed {
+            connection_unavailable_logged = false;
+        } else {
+            // Socket discovery depends on the currently running Docker engine.
+            // Keep the last observations but retry discovery after an outage.
+            docker_client = None;
         }
     }
 }
@@ -766,6 +775,115 @@ mod tests {
             .expect("shutdown must cancel held Compose polls")
             .unwrap();
         drop(held);
+    }
+
+    #[tokio::test]
+    async fn docker_monitor_rediscovers_after_every_workspace_poll_fails() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::{TcpListener, TcpStream};
+
+        async fn respond(stream: TcpStream, status: &str, body: &str) {
+            let mut stream = BufReader::new(stream);
+            loop {
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+            }
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            stream
+                .get_mut()
+                .write_all(response.as_bytes())
+                .await
+                .unwrap();
+        }
+
+        let client = |listener: &TcpListener| {
+            Docker::connect_with_http(
+                &format!("http://{}", listener.local_addr().unwrap()),
+                5,
+                bollard::API_DEFAULT_VERSION,
+            )
+            .unwrap()
+        };
+        let old_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let new_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let original = client(&old_listener);
+        let replacement = client(&new_listener);
+        let old_endpoint = tokio::spawn(async move {
+            respond(
+                old_listener.accept().await.unwrap().0,
+                "200 OK",
+                r#"[{"Id":"original"}]"#,
+            )
+            .await;
+            respond(
+                old_listener.accept().await.unwrap().0,
+                "500 Internal Server Error",
+                r#"{"message":"fixture went away"}"#,
+            )
+            .await;
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let mode = if cfg!(windows) {
+            IsolationMode::WindowsProcessTree
+        } else {
+            IsolationMode::PgidFallback
+        };
+        let registry = Arc::new(Registry::new(
+            Supervisor::with_mode(mode),
+            ShellIntegration::prepare(dir.path()).unwrap(),
+            tokio::sync::broadcast::channel(8).0,
+        ));
+        std::fs::write(dir.path().join("compose.yaml"), "services: {}\n").unwrap();
+        let id = registry
+            .create_workspace("demo".into(), dir.path().into(), HashMap::new())
+            .await
+            .unwrap()
+            .id;
+        let mut events = registry.subscribe_events();
+        let (stop, shutdown) = watch::channel(false);
+        let monitor = tokio::spawn({
+            let registry = registry.clone();
+            let discoveries = Arc::new(AtomicUsize::new(0));
+            async move {
+                monitor_docker(&registry, shutdown, Duration::from_millis(25), move || {
+                    Some(if discoveries.fetch_add(1, Ordering::Relaxed) == 0 {
+                        original.clone()
+                    } else {
+                        replacement.clone()
+                    })
+                })
+                .await
+            }
+        });
+        let wait = Duration::from_secs(3);
+        assert!(matches!(
+            tokio::time::timeout(wait, events.recv()).await.unwrap().unwrap(),
+            ServerEvent::WorkspaceRuntimeUpdated { containers, .. } if containers[0].name == "original"
+        ));
+        let (stream, _) = tokio::time::timeout(wait, new_listener.accept())
+            .await
+            .expect("an entirely failed poll should rediscover the Docker endpoint")
+            .unwrap();
+        assert_eq!(
+            registry.workspace_state(id).await.unwrap().containers[0].name,
+            "original"
+        );
+        respond(stream, "200 OK", r#"[{"Id":"replacement"}]"#).await;
+        assert!(matches!(
+            tokio::time::timeout(wait, events.recv()).await.unwrap().unwrap(),
+            ServerEvent::WorkspaceRuntimeUpdated { containers, .. } if containers[0].name == "replacement"
+        ));
+        stop.send(true).unwrap();
+        tokio::time::timeout(wait, monitor).await.unwrap().unwrap();
+        old_endpoint.await.unwrap();
     }
 
     #[tokio::test]
