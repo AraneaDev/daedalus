@@ -34,6 +34,7 @@ pub enum SetupAction {
 pub enum Control {
     Command(usize),
     Launch(usize),
+    Details,
     Agent,
     Tool,
     Install,
@@ -54,6 +55,7 @@ pub struct SetupReview {
     pub feedback: String,
     pub busy: bool,
     pub focus: Control,
+    pub details_expanded: bool,
     inspection: Option<SetupInspection>,
     fields: CommandFields,
     launch: [bool; 3],
@@ -116,6 +118,15 @@ impl SetupReview {
     pub fn host(&self) -> &str {
         self.inspection.as_ref().map_or("", |i| i.host.as_str())
     }
+
+    pub fn context_label(&self) -> String {
+        format!(
+            "Daemon host {} · {} · {}",
+            self.host(),
+            self.name,
+            self.folder.display()
+        )
+    }
     fn missing(&self) -> Vec<String> {
         self.executables()
             .into_iter()
@@ -166,7 +177,24 @@ impl SetupReview {
     }
 
     pub fn starts_on_open(&self, index: usize) -> bool {
-        self.launch[index]
+        self.launch[index] && !self.command(index).trim().is_empty()
+    }
+
+    pub fn open_label(&self, compact: bool) -> String {
+        let count = (0..ROLES.len())
+            .filter(|&index| self.starts_on_open(index))
+            .count();
+        if count == 0 {
+            return if compact {
+                "Open only"
+            } else {
+                "Open without starting terminals"
+            }
+            .into();
+        }
+        let action = if compact { "Start" } else { "Open and start" };
+        let terminal = if count == 1 { "terminal" } else { "terminals" };
+        format!("{action} {count} {terminal}")
     }
 
     pub fn label(&self, c: Control) -> String {
@@ -178,6 +206,7 @@ impl SetupReview {
                 "On demand"
             }
             .into(),
+            Control::Details => "Command details".into(),
             Control::Agent => "Change agent".into(),
             Control::Tool => format!(
                 "{}{}",
@@ -199,7 +228,7 @@ impl SetupReview {
             Control::Back => "Back".into(),
             Control::Cancel => "Cancel".into(),
             Control::Check => "Check executables".into(),
-            Control::Open => "Open workspace".into(),
+            Control::Open => self.open_label(false),
         }
     }
 
@@ -227,6 +256,12 @@ impl SetupReview {
         self.set_focus(c);
         match c {
             Control::Launch(i) => self.launch[i] = !self.launch[i],
+            Control::Details => {
+                self.details_expanded = !self.details_expanded;
+                if !self.details_expanded {
+                    self.body_scroll = 0.;
+                }
+            }
             Control::Agent => {
                 let mut choices = vec![];
                 if let Some(report) = &self.inspection
@@ -277,7 +312,10 @@ impl SetupReview {
             Control::Cancel => return SetupAction::Cancel,
             Control::Check => return SetupAction::Check,
             Control::Open => match self.commands() {
-                Err(e) => self.feedback = e,
+                Err(e) => {
+                    self.details_expanded = true;
+                    self.feedback = e;
+                }
                 Ok(rows) => {
                     if let Some((role, argv, _)) = rows
                         .iter()
@@ -424,6 +462,7 @@ mod tests {
         review.begin("demo".into(), "/repo".into(), inspection());
         let (width, height, dpi) = (320., 280., 1.);
         let modal = modal_rect(width, height, dpi);
+        review.activate(Control::Details);
         let initial = review.layout(modal, dpi);
         let rect = |layout: &SetupReviewLayout, control| {
             layout
@@ -446,7 +485,7 @@ mod tests {
             SetupAction::None
         );
         assert_eq!(review.focus, first);
-        for _ in 0..4 {
+        for _ in 0..3 {
             review.key(&Key::Named(NamedKey::Tab), ModifiersState::empty());
             let layout = review.layout(modal, dpi);
             review.reveal_control(&layout, review.focus);
@@ -680,5 +719,65 @@ mod tests {
             SetupAction::Help("https://docs.docker.com/get-started/get-docker/".into())
         );
         assert_eq!(review.commands().unwrap(), before);
+    }
+
+    #[test]
+    fn setup_open_outcomes() {
+        let mut host = inspection();
+        host.host = "remote-build".into();
+        host.commands.retain(|(role, _)| *role != PaneRole::Runner);
+        host.commands
+            .push((PaneRole::Runner, vec!["unavailable-command".into()]));
+        let mut review = SetupReview::default();
+        review.begin("App".into(), "/project".into(), host);
+        let modal = modal_rect(320., 420., 1.);
+        let collapsed = review.layout(modal, 1.);
+        assert!(
+            collapsed
+                .controls
+                .iter()
+                .all(|(control, _)| !matches!(control, Control::Command(_)))
+        );
+        assert!(
+            collapsed
+                .controls
+                .iter()
+                .filter(|(control, _)| matches!(control, Control::Launch(_)))
+                .all(|&(control, rect)| collapsed.visible_control(control, rect) == Some(rect))
+        );
+        review.activate(Control::Details);
+        let expanded = review.layout(modal, 1.);
+        assert_eq!(collapsed.footer, expanded.footer);
+        assert!(
+            expanded
+                .controls
+                .iter()
+                .any(|(control, _)| *control == Control::Command(0))
+        );
+        review.activate(Control::Launch(1));
+        assert_eq!(review.label(Control::Open), "Open and start 2 terminals");
+        assert_eq!(review.host(), "remote-build");
+        assert_eq!(review.status(2), "Missing");
+        assert_eq!(
+            review
+                .commands()
+                .unwrap()
+                .iter()
+                .filter(|row| row.2)
+                .count(),
+            2
+        );
+        review.activate(Control::Launch(2));
+        assert_eq!(review.activate(Control::Open), SetupAction::None);
+        assert!(review.feedback.contains("unavailable-command"));
+        for index in 0..3 {
+            review.activate(Control::Launch(index));
+        }
+        assert_eq!(
+            review.label(Control::Open),
+            "Open without starting terminals"
+        );
+        assert_eq!(review.activate(Control::Open), SetupAction::Open);
+        assert!(review.commands().unwrap().iter().all(|row| !row.2));
     }
 }

@@ -381,10 +381,14 @@
     <p id="review-context"></p>
     <form id="review-form">
       <div id="review-draft">
-        <div id="review-fields"></div>
-        <div id="review-edit-actions" class="controls">
-          <button id="add-assignment" type="button" class="dialog-icon" data-icon="add">Add assignment</button>
-        </div>
+        <section id="review-choices" aria-label="Terminal launch choices"></section>
+        <details id="review-command-details">
+          <summary>Command details</summary>
+          <div id="review-fields"></div>
+          <div id="review-edit-actions" class="controls">
+            <button id="add-assignment" type="button" class="dialog-icon" data-icon="add">Add assignment</button>
+          </div>
+        </details>
         <div id="setup-installers" class="button-list"></div>
       </div>
       <div id="review-feedback">
@@ -406,8 +410,8 @@
         <button id="launch-saved" type="button" data-agent-action="setup.launch_reviewed" hidden class="dialog-icon" data-icon="launch" aria-label="Launch saved selections">
           <span class="review-action-full">Launch saved selections</span><span class="review-action-compact" aria-hidden="true">Launch saved</span>
         </button>
-        <button id="save-and-launch" type="submit" class="dialog-icon primary" data-agent-action="setup.save_and_launch" data-icon="launch" aria-label="Save and launch (open workspace)">
-          <span class="review-action-full">Save and launch</span><span class="review-action-compact" aria-hidden="true">Open</span>
+        <button id="save-and-launch" type="submit" class="dialog-icon primary" data-agent-action="setup.save_and_launch" data-icon="launch">
+          <span class="review-action-full"></span><span class="review-action-compact" aria-hidden="true"></span>
         </button>
       </div>
     </form>

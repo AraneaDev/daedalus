@@ -336,7 +336,7 @@ def capture_setup_review(ui, directory, name, *, capture_scrolled=False):
     ui.window.configure(x=0, y=0, width=320, height=420)
     ui.screen.sync()
 
-    labels = ("Back", "Cancel", "Check executables", "Open workspace")
+    labels = ("Back", "Cancel", "Check executables", "Open and start 1 terminal")
 
     def compact_footer():
         centers = [ui.control_center(label) for label in labels]
@@ -351,9 +351,10 @@ def capture_setup_review(ui, directory, name, *, capture_scrolled=False):
 
     try:
         footer = until("compact Setup Review footer", compact_footer)
-        command = ui.control_center("Coding agent command", button=False)
-        assert command is not None, "the compact draft starts at the coding agent"
+        assert ui.control_center("Coding agent command", button=False) is None
         capture_window(ui, directory, name)
+        ui.click_control("Command details")
+        command = until("coding agent command", lambda: ui.control_center("Coding agent command", button=False))
         xtest.fake_input(ui.screen, X.MotionNotify, x=160, y=180)
         for event in (X.ButtonPress, X.ButtonRelease):
             xtest.fake_input(ui.screen, event, 5)
@@ -365,6 +366,7 @@ def capture_setup_review(ui, directory, name, *, capture_scrolled=False):
         assert compact_footer() == footer, "scrolling the draft moved its footer"
         if capture_scrolled:
             capture_window(ui, directory, "desktop-setup-review-scrolled.png")
+        ui.click_control("Command details")
     finally:
         ui.window.configure(
             x=original.x, y=original.y, width=original.width, height=original.height
@@ -448,7 +450,7 @@ def exercise(binaries, scratch, screen):
             ui.click_control("Install project dependencies", prefix=True)
             until("project dependencies", lambda: (project / "node_modules").is_dir())
             ui.wait_absent("Install project dependencies", prefix=True)
-            ui.click_control("Open workspace")
+            ui.click_control("Open and start 1 terminal")
             until("agent launched", lambda: (project / "agent-started").exists())
             assert not (project / "server-started").exists()
             assert not (project / "test-runs").exists()

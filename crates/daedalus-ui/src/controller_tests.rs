@@ -52,6 +52,13 @@ fn setup_review_wheel_does_not_retarget_a_click_in_the_painted_form() {
             .find_map(|(candidate, rect)| (candidate == control).then_some(rect))
             .unwrap()
     };
+    w.app.state.setup_review.activate(Control::Details);
+    w.app.state.setup_review.set_focus(Control::Open);
+    let initial = w.app.state.setup_review.layout(modal, 1.);
+    w.app
+        .state
+        .setup_review
+        .reveal_control(&initial, Control::Command(1));
     let service = bounds(&w, Control::Command(1));
     let tests = bounds(&w, Control::Command(2));
     w.app.pointer.position = (
@@ -609,6 +616,59 @@ fn installer_resume_and_finish_preserve_the_current_workspace_and_settings() {
     w.app.activate_workspace(workspace_id);
     assert!(w.app.state.setup_review.open);
     assert!(w.app.state.setup_review.feedback.contains("exited 7"));
+}
+
+#[test]
+fn setup_open_outcomes_use_reviewed_launch_ids() {
+    use daedalus_ui::setup_review::Control;
+
+    for (select_processes, expected) in [
+        (true, vec!["setup-agent", "setup-service"]),
+        (false, vec![]),
+    ] {
+        let mut w = Workbench::new();
+        daemon_capabilities(&mut w, true);
+        w.begin_review();
+        let review = &mut w.app.state.setup_review;
+        review.set_value(1, "serve --dev");
+        review.set_value(2, "unavailable-command");
+        let mut host = inspection();
+        host.available.extend(["codex".into(), "serve".into()]);
+        review.refresh(host);
+        review.activate(Control::Launch(2));
+        assert_eq!(review.activate(Control::Open), SetupAction::None);
+        assert!(review.feedback.contains("unavailable-command"));
+        review.activate(Control::Launch(2));
+        if select_processes {
+            review.activate(Control::Launch(1));
+        } else {
+            review.activate(Control::Launch(0));
+        }
+        let action = review.activate(Control::Open);
+        assert_eq!(action, SetupAction::Open);
+        w.app.handle_setup_action(action);
+        let UiCommand::CreateManualWorkspace { session, .. } = w.command() else {
+            panic!("expected workspace creation");
+        };
+        let ws = workspace("Workbench");
+        let id = ws.id;
+        w.app.handle_daemon_event(UiEvent::ManualWorkspaceCreated {
+            session,
+            workspace: ws,
+        });
+        let UiCommand::ApplySetup {
+            workspace_id,
+            assignments,
+            launch,
+            ..
+        } = w.command()
+        else {
+            panic!("expected reviewed setup to be applied");
+        };
+        assert_eq!(workspace_id, id);
+        assert_eq!(assignments.len(), 3);
+        assert_eq!(launch, expected);
+    }
 }
 
 #[test]

@@ -54,9 +54,9 @@ impl TextRenderer {
         };
         line(
             &format!(
-                "{} · {} · {}",
-                review.name,
+                "Daemon host {} · {} · {}",
                 review.host(),
+                review.name,
                 review.folder.display()
             ),
             layout.context,
@@ -68,11 +68,10 @@ impl TextRenderer {
         );
         for i in 0..3 {
             let status = review.status(i);
-            let y = 0.165 + i as f32 * 0.135;
-            let (role_width, status_end) = if i == 0 { (0.485, 0.73) } else { (0.60, 1.) };
+            let (role_bounds, status_bounds) = layout.summary_labels(i);
             line(
                 role_label(i),
-                layout.body_region(0., y, role_width, 0.056),
+                role_bounds,
                 layout.body,
                 14.,
                 theme.text_primary,
@@ -82,7 +81,7 @@ impl TextRenderer {
             let attention = matches!(status, "Missing" | "Needs check" | "Incomplete command");
             line(
                 status,
-                layout.body_region(role_width, y, status_end - role_width, 0.056),
+                status_bounds,
                 layout.body,
                 12.,
                 if attention {
@@ -93,6 +92,17 @@ impl TextRenderer {
                 attention,
                 false,
             );
+            if review.details_expanded {
+                line(
+                    role_label(i),
+                    layout.command_heading(i),
+                    layout.body,
+                    12.,
+                    theme.text_muted,
+                    false,
+                    false,
+                );
+            }
         }
         let mut actions = Vec::new();
         let mut checks = Vec::new();
@@ -167,6 +177,7 @@ impl TextRenderer {
                     format!("{before}│{after}")
                 }
                 Control::Command(i) if review.command(i).is_empty() => "Add command…".into(),
+                Control::Open => review.open_label(layout.compact),
                 Control::Agent if layout.compact => "Agent".into(),
                 Control::Install if layout.compact => "Install".into(),
                 Control::Guide if layout.compact => "Guide".into(),
@@ -182,11 +193,17 @@ impl TextRenderer {
                 theme.text_primary
             };
             let icon = match control {
+                Control::Open => None,
+                Control::Details => Some(if review.details_expanded {
+                    WorkbenchIcon::ChevronDown
+                } else {
+                    WorkbenchIcon::ChevronRight
+                }),
                 Control::Agent => Some(WorkbenchIcon::Refresh),
                 Control::Tool => Some(WorkbenchIcon::ChevronRight),
                 Control::Back => Some(WorkbenchIcon::ChevronLeft),
                 Control::Check => Some(WorkbenchIcon::Search),
-                Control::Open | Control::Install | Control::Guide | Control::Dependencies => {
+                Control::Install | Control::Guide | Control::Dependencies => {
                     Some(WorkbenchIcon::Launch)
                 }
                 Control::Cancel => Some(WorkbenchIcon::Close),
@@ -215,7 +232,7 @@ impl TextRenderer {
         }
         line(
             &review.detail(),
-            layout.body_region(0., 0.687, 1., 0.057),
+            layout.tool_detail(),
             layout.body,
             12.,
             theme.text_muted,
@@ -248,7 +265,7 @@ mod tests {
     use daedalus_proto::{PaneRole, SetupInspection};
 
     #[test]
-    fn compact_setup_review_renders_short_labels_alongside_all_four_action_icons() {
+    fn compact_setup_review_keeps_disclosure_and_actions_legible() {
         let (device, queue) = wgpu::Device::noop(&Default::default());
         let mut renderer = TextRenderer::new(
             &device,
@@ -304,11 +321,10 @@ mod tests {
             1
         );
         for (caption, icon) in [
-            ("Agent", WorkbenchIcon::Refresh),
+            ("Command details", WorkbenchIcon::ChevronRight),
             ("Back", WorkbenchIcon::ChevronLeft),
             ("Cancel", WorkbenchIcon::Close),
             ("Check", WorkbenchIcon::Search),
-            ("Open", WorkbenchIcon::Launch),
         ] {
             let text = renderer
                 .modal_items
@@ -324,6 +340,12 @@ mod tests {
                 "expected icon with {caption}"
             );
         }
+        assert!(
+            renderer
+                .modal_items
+                .iter()
+                .any(|item| item.buffer.lines[0].text() == "Start 1 terminal")
+        );
     }
 
     #[test]
@@ -353,6 +375,7 @@ mod tests {
                 dependency_install: None,
             },
         );
+        state.setup_review.activate(Control::Details);
         let frame = |renderer: &mut TextRenderer, state: &mut AppState| {
             renderer.prepare(&device, &queue, state, &layout, &Theme::dark(), 1200., 800.);
         };
@@ -380,7 +403,10 @@ mod tests {
                 1.,
             )
         };
-        assert_eq!(click(&mut state, "Open workspace"), SetupAction::Open);
+        assert_eq!(
+            click(&mut state, "Open and start 1 terminal"),
+            SetupAction::Open
+        );
         assert_eq!(click(&mut state, "Back"), SetupAction::Back);
         state.setup_review.open = false;
         state
@@ -394,7 +420,7 @@ mod tests {
             .collect();
         assert!(labels.contains(&"New workspace"));
         assert!(labels.iter().any(|text| text.contains(r"C:\My Work")));
-        assert!(!labels.contains(&"Open workspace"));
+        assert!(!labels.contains(&"Open and start 1 terminal"));
         assert!(state.workspace_form.name_is_fixed());
     }
 }

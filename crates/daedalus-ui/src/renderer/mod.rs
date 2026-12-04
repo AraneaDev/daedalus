@@ -1971,6 +1971,9 @@ pub(crate) mod tests {
         );
         state
             .setup_review
+            .activate(crate::setup_review::Control::Details);
+        state
+            .setup_review
             .set_focus(crate::setup_review::Control::Command(1));
         use crate::layout::overlays::modal_choice_box;
         use crate::setup_review::Control as ReviewControl;
@@ -1985,6 +1988,7 @@ pub(crate) mod tests {
                     !matches!(control, ReviewControl::Launch(_))
                         && (*control != ReviewControl::Tool || review.enabled(*control))
                 })
+                .filter(|&(control, rect)| form.visible_control(control, rect) == Some(rect))
                 .map(|(control, rect)| (control == review.focus, rect, theme.border_unfocused))
                 .collect(),
         );

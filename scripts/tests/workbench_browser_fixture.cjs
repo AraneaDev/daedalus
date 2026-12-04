@@ -1888,6 +1888,48 @@ test("workspace review reports progress and restores the keyboard trigger after 
   await page.getByRole("dialog", { name: "Review setup" }).waitFor();
 });
 
+test("setup_open_outcomes on a remote daemon host", async (t) => {
+  const { page, calls, state } = await start(t);
+  state.inspection = {
+    ...inspection,
+    host: "remote-build",
+    commands: [["agent", ["codex"]], ["service", ["serve"]], ["runner", ["unavailable-command"]]],
+    available: ["codex", "serve"],
+    dependency_install: null,
+  };
+  await page.setViewportSize({ width: 320, height: 420 });
+  await page.getByRole("button", { name: "New workspace", exact: true }).click();
+  const create = page.getByRole("dialog", { name: "New workspace" });
+  await create.getByLabel("Directory on daemon host").fill("/fixture/remote-project");
+  await create.getByRole("button", { name: "Review setup", exact: true }).click();
+  const review = page.getByRole("dialog", { name: "Review setup" });
+  await review.getByText(/remote-build/).waitFor();
+  const choices = review.getByRole("region", { name: "Terminal launch choices" });
+  await choices.getByText("Missing", { exact: true }).waitFor();
+  const details = review.locator("#review-command-details");
+  assert.equal(await details.getAttribute("open"), null);
+  await choices.getByRole("checkbox", { name: "Start development server" }).check();
+  const startTerminals = review.getByRole("button", { name: "Open and start 2 terminals", exact: true });
+  const disclose = details.locator("summary");
+  const executable = review.getByLabel("Development server executable", { exact: true });
+  await disclose.click();
+  await executable.fill("");
+  await disclose.click();
+  await startTerminals.click();
+  assert.equal(await details.getAttribute("open"), "");
+  assert(!calls.some(({ request }) => request.action === "setup.save_and_launch"));
+  await executable.fill("serve");
+  await disclose.click();
+  await startTerminals.click();
+  await review.getByRole("button", { name: "Load current setup" }).click();
+  await choices.getByRole("checkbox", { name: "Start coding agent" }).uncheck();
+  await review.getByRole("button", { name: "Open without starting terminals", exact: true }).click();
+  await review.waitFor({ state: "hidden" });
+  const requests = calls.filter(({ request }) => request.action === "setup.save_and_launch").map(({ request }) => request);
+  assert.deepEqual(requests.map(({ assignments, launch }) => assignments.filter(({ id }) => launch.includes(id)).map(({ role }) => role)),
+    [["agent", "service"], []]);
+});
+
 test("setup review keeps actions visible above a long touch draft", async (t) => {
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   const screenshot = screenshotPath("browser-new-workspace.png");
@@ -1907,7 +1949,7 @@ test("setup review keeps actions visible above a long touch draft", async (t) =>
   await create.getByRole("button", { name: "Review setup", exact: true }).click();
   const review = page.getByRole("dialog", { name: "Review setup" });
   const footer = review.locator(".dialog-actions");
-  const primary = footer.getByRole("button", { name: "Save and launch" });
+  const primary = footer.getByRole("button", { name: "Open and start 1 terminal", exact: true });
   const draft = review.locator("#review-draft");
   const hit = (node) => {
     const rect = node.getBoundingClientRect();
@@ -1916,6 +1958,7 @@ test("setup review keeps actions visible above a long touch draft", async (t) =>
   await review.waitFor();
   if (capture) await page.screenshot({ path: join(capture, "browser-setup-review.png") });
   assert(await primary.evaluate(hit));
+  assert(await primary.locator(".review-action-compact").evaluate((node) => node.scrollWidth <= node.clientWidth));
   const actions = footer.getByRole("button");
   const controls = await actions.evaluateAll((buttons) => buttons.map((button) => {
     const { x, y, width, height } = button.getBoundingClientRect();
@@ -1924,12 +1967,12 @@ test("setup review keeps actions visible above a long touch draft", async (t) =>
       Number.parseFloat(face.borderBottomWidth);
     return { label: button.innerText, x, y, width, height, paintedHeight };
   }));
-  assert.deepEqual(controls.map(({ label }) => label), ["Back", "Cancel", "Check", "Open"]);
+  assert.deepEqual(controls.map(({ label }) => label), ["Back", "Cancel", "Check", "Start 1 terminal"]);
   assert.deepEqual(controls.map(({ y }) => y), [controls[0].y, controls[0].y, controls[2].y, controls[2].y]);
   assert(controls[2].y > controls[0].y && controls[1].x > controls[0].x);
   assert(controls.every(({ width, height, paintedHeight }) =>
     width === controls[0].width && height === 44 && paintedHeight === 29), JSON.stringify(controls));
-  const names = ["Back", "Cancel", "Check executables", "Save and launch (open workspace)"];
+  const names = ["Back", "Cancel", "Check executables", "Open and start 1 terminal"];
   assert(names.every((name, index) => name.toLowerCase().includes(controls[index].label.toLowerCase())));
   await footer.getByRole("button", { name: names[0], exact: true }).focus();
   for (const name of names.slice(1)) {
@@ -1944,6 +1987,7 @@ test("setup review keeps actions visible above a long touch draft", async (t) =>
   assert.equal(await heading.evaluate((node) =>
     node.getBoundingClientRect().x + Number.parseFloat(getComputedStyle(node).paddingLeft)), reviewBox.x + 13);
   const before = headingBox.y;
+  await review.getByText("Command details", { exact: true }).click();
   assert(await draft.evaluate((node) => {
     node.scrollTop = node.scrollHeight;
     return node.scrollTop > 0;
@@ -1955,9 +1999,9 @@ test("setup review keeps actions visible above a long touch draft", async (t) =>
   assert(await review.evaluate((node) => node.scrollWidth <= node.clientWidth));
 
   await page.setViewportSize({ width: 1100, height: 640 });
-  assert.deepEqual(await actions.allInnerTexts(), ["Back", "Cancel", "Check executables", "Save and launch"]);
+  assert.deepEqual(await actions.allInnerTexts(), ["Back", "Cancel", "Check executables", "Open and start 1 terminal"]);
   assert.equal(await actions.evaluateAll((buttons) => new Set(buttons.map((button) => button.offsetTop)).size), 1);
-  const visibleControls = review.locator("button:visible, input:not([type=checkbox]), select, textarea, .review-assignment-command .checkbox");
+  const visibleControls = review.locator("button:visible, input:visible:not([type=checkbox]), select:visible, textarea:visible, .review-choice .checkbox:visible, #review-command-details summary");
   assert(await visibleControls.evaluateAll((nodes) => nodes.every((node) => node.offsetHeight >= 44)));
   await page.setViewportSize({ width: 320, height: 280 });
   await primary.scrollIntoViewIfNeeded();
@@ -4606,11 +4650,12 @@ test("a stale setup can adopt the current baseline and retry only failed assignm
   const bounds = await review.boundingBox();
   assert.equal(bounds.width, 700);
   assert(bounds.height <= 500);
-  assert.equal((await review.getByRole("button", { name: "Save and launch" }).boundingBox()).height, 29);
+  assert.equal((await review.getByRole("button", { name: "Open and start 1 terminal", exact: true }).boundingBox()).height, 29);
+  await review.getByText("Command details", { exact: true }).click();
   assert(await review.locator("#review-draft").evaluate((node) => node.scrollHeight > node.clientHeight));
   const command = await review.getByLabel("Development server executable", { exact: true }).boundingBox();
   const launch = await review.getByLabel("Start development server", { exact: true }).boundingBox();
-  assert(Math.abs(command.y + command.height / 2 - launch.y - launch.height / 2) <= 3);
+  assert(launch.y + launch.height < command.y);
   assert.equal(await review.getByLabel("Development server argument 1", { exact: true }).inputValue(), "--address");
   assert.equal(await review.getByLabel("Development server argument 2", { exact: true }).inputValue(), "one two");
   await review.getByLabel("Start tests").check();
@@ -4625,7 +4670,7 @@ test("a stale setup can adopt the current baseline and retry only failed assignm
     await held;
     await route.fallback();
   }, { times: 1 });
-  await review.getByRole("button", { name: "Save and launch" }).press("Enter");
+  await review.getByRole("button", { name: "Open and start 2 terminals", exact: true }).press("Enter");
   await poll(() => saving);
   const draft = review.locator("#review-draft");
   assert(await draft.evaluate((node) => node.inert));
@@ -4649,7 +4694,7 @@ test("a stale setup can adopt the current baseline and retry only failed assignm
   assert(await loadBaseline.evaluate((node) => node === document.activeElement));
   await loadBaseline.click();
   await review.getByLabel("Start tests").check();
-  await review.getByRole("button", { name: "Save and launch" }).click();
+  await review.getByRole("button", { name: "Open and start 2 terminals", exact: true }).click();
   await review.getByText(/spawn failed/i).waitFor();
   await review.getByRole("button", { name: "Retry failed launches" }).click();
   await review.waitFor({ state: "hidden" });
@@ -4682,10 +4727,11 @@ test("short setup recovery keeps the draft editable and both recovery actions re
     const create = page.getByRole("dialog", { name: "New workspace", exact: true });
     await create.getByRole("button", { name: name + " · Open saved setup", exact: true }).tap();
     const review = page.getByRole("dialog", { name: "Review setup", exact: true });
+    await review.getByText("Command details", { exact: true }).tap();
     const executable = review.getByRole("textbox", { name: "Coding agent executable", exact: true });
     await executable.fill("edited-command");
-    if (partial) await review.locator("label.checkbox").filter({ hasText: "Start tests" }).tap();
-    await review.getByRole("button", { name: "Save and launch (open workspace)", exact: true }).tap();
+    if (partial) await review.getByRole("checkbox", { name: "Start tests", exact: true }).tap();
+    await review.getByRole("button", { name: partial ? "Save and start 2 terminals" : "Save and start 1 terminal", exact: true }).tap();
     const recovery = review.getByRole("button", { name: partial ? "Retry failed launches" : "Load current setup", exact: true });
     await review.getByText(partial ? /Setup saved. Retry failed launches/ : /Setup changed since you reviewed/).waitFor();
     await recovery.waitFor();
@@ -9615,13 +9661,14 @@ test("saved terminal argument vectors survive browser settings and setup review"
   await page.getByRole("button", { name: "Workspace actions" }).click();
   await page.getByRole("button", { name: "Review saved setup" }).click();
   const review = page.getByRole("dialog", { name: "Review setup" });
-  await review.getByRole("button", { name: "Save and launch" }).click();
+  await review.getByRole("button", { name: "Save without starting terminals", exact: true }).click();
   await poll(() => state.launches === 1);
   assert.deepEqual(calls.find(({ request }) => request.action === "setup.save_and_launch").request.assignments, assignments);
   await review.getByRole("button", { name: "Load current setup" }).click();
+  await review.getByText("Command details", { exact: true }).click();
   await review.getByLabel("Development server argument 1", { exact: true }).fill("new\nvalue");
   await review.getByRole("group", { name: "Development server" }).getByRole("button", { name: "Add argument" }).click();
-  await review.getByRole("button", { name: "Save and launch" }).click();
+  await review.getByRole("button", { name: "Save without starting terminals", exact: true }).click();
   await poll(() => state.launches === 2);
   assert.deepEqual(calls.filter(({ request }) => request.action === "setup.save_and_launch").at(-1).request.assignments[1].argv,
     ["node", "new\nvalue", "raw\r\nline", ""]);

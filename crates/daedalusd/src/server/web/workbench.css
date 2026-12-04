@@ -1781,22 +1781,28 @@ dialog fieldset > .checkbox, #workspace-close-form > .checkbox { display: flex; 
 #setup-review > h2 { min-height: 38px; padding-block: 0; margin-bottom: var(--space-2); font-weight: 400; }
 #review-context { color: var(--muted); overflow-wrap: anywhere; }
 #review-form { min-width: 0; }
+.review-choice {
+  display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) max-content;
+  gap: var(--space-2); padding-inline: var(--space-1); border-bottom: 1px solid var(--line);
+}
+.review-choice strong { font-weight: 500; }
+.review-choice .assignment-status { margin-inline-start: var(--space-2); font-size: 12px; }
+.review-choice .assignment-status[data-attention="true"] { color: var(--warning); }
+.review-choice .checkbox, .review-choice-optional { margin: 0; min-height: 36px; }
+#review-command-details summary { align-content: center; min-height: 36px; cursor: pointer; }
+#review-command-details[open] summary { margin-block-end: var(--space-1); }
 #review-fields { display: grid; gap: var(--space-2); }
 #review-fields .assignment {
   display: grid; gap: var(--space-1); margin: 0; padding: 2px 2px var(--space-2);
   border: 0; border-bottom: 1px solid var(--line); border-radius: 0;
 }
-#review-fields legend { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-2); padding: 0; font-size: 14px; }
-#review-fields .assignment-status { font-size: 12px; }
-#review-fields .assignment-status[data-attention="true"] { color: var(--warning); }
-.review-assignment-command, .review-assignment-identity {
+#review-fields legend { padding: 0; font-size: 14px; }
+.review-assignment-identity {
   display: grid; align-items: center; gap: var(--space-2);
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 }
-.review-assignment-command { grid-template-columns: minmax(0, 1fr) minmax(150px, max-content); }
 #review-fields .workspace-composer-field label { margin: 0; }
 .review-assignment-command input, #review-fields .assignment-argument textarea { font-family: var(--mono); }
-.review-assignment-command .checkbox { min-height: 36px; }
 #review-fields .assignment-arguments { display: grid; gap: var(--space-1); margin-block-end: var(--space-1); }
 #review-fields .assignment-arguments:empty { display: none; }
 #review-fields .assignment-argument { display: grid; grid-template-columns: minmax(140px, max-content) minmax(0, 1fr) auto; gap: var(--space-2); align-items: center; }
@@ -1862,20 +1868,21 @@ dialog fieldset > .checkbox, #workspace-close-form > .checkbox { display: flex; 
   #setup-review[open] { max-height: min(500px, calc(100dvh - 24px)); }
 }
 @media (max-width: 780px) {
-  .review-assignment-command, .review-assignment-identity { grid-template-columns: minmax(0, 1fr); gap: var(--space-1); }
+  .review-assignment-identity { grid-template-columns: minmax(0, 1fr); gap: var(--space-1); }
   #review-fields .assignment-argument { grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-1); }
   #review-fields .assignment-argument label { grid-column: 1 / -1; }
 }
-@media (max-width: 480px) {
+@media (max-width: 600px) {
   #review-form > .dialog-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #review-form > .dialog-actions button { padding-inline: var(--space-1); }
   #review-form > .dialog-actions .primary { grid-column-end: -1; }
+  #save-and-launch::before { display: none; }
   .review-action-full { display: none; }
   .review-action-compact { display: inline; }
 }
 @media (max-width: 780px), (pointer: coarse) {
   #review-fields .assignment-argument textarea,
-  .review-assignment-command .checkbox { min-height: 44px; }
+  .review-choice .checkbox, .review-choice-optional, #review-command-details summary { min-height: 44px; }
   #setup-installers a { display: inline-flex; align-items: center; min-height: 44px; }
   .workspace-action-picker .button-list button { min-height: var(--control-touch-height); }
 }

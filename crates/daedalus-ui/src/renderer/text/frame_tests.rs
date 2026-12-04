@@ -455,7 +455,7 @@ fn compact_settings_and_setup_keep_title_and_icons_at_browser_header_metrics() {
         .renderer
         .modal_items
         .iter()
-        .find(|item| item.buffer.lines[0].text().starts_with("Demo ·"))
+        .find(|item| item.buffer.lines[0].text().starts_with("Daemon host local"))
         .expect("visible setup context");
     assert!(context.top >= modal.y + 38.);
 }

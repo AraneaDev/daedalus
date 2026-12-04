@@ -176,11 +176,13 @@ function currentReviewBaseline(workspace) {
 }
 function startReview({ workspace, name, root, preset, inspection, from }) {
   const baseline = currentReviewBaseline(workspace);
-  review = { workspace, name, root, inspection, preset, baseline, conflict: null, failed: [], from, fieldSequence: 0 };
+  review = { workspace, name, root, inspection, preset, baseline, conflict: null, failed: [], from,
+    opening: !workspace, fieldSequence: 0 };
   const context = byId("review-context");
   const folder = element("span", root);
   folder.className = "mono";
-  context.replaceChildren(name + " · " + inspection.host + " · ", folder);
+  context.replaceChildren("Daemon host " + inspection.host + " · " + name + " · ", folder);
+  byId("review-command-details").open = false;
   byId("review-status").textContent = "";
   byId("review-back").hidden = from !== "create-workspace" || Boolean(workspace);
   byId("load-baseline").hidden = true;
@@ -191,6 +193,7 @@ function startReview({ workspace, name, root, preset, inspection, from }) {
 }
 function populateReview(assignments) {
   byId("review-fields").replaceChildren();
+  byId("review-choices").replaceChildren();
   assignments.forEach((assignment) => addAssignment(assignment, assignment.role === "agent"));
   byId("launch-saved").hidden = !review.baseline.assignments?.length;
   updateSetupTools();
@@ -275,9 +278,7 @@ function addAssignment(assignment = {}, launch = false) {
   const legend = element("legend");
   const legendName = element("span", reviewLabels[role.value]);
   legendName.id = fieldId + "-legend";
-  const availability = element("span");
-  availability.className = "assignment-status";
-  legend.append(legendName, availability);
+  legend.append(legendName);
   field.setAttribute("aria-labelledby", legendName.id);
   const title = element("input");
   title.required = true;
@@ -292,11 +293,21 @@ function addAssignment(assignment = {}, launch = false) {
   const command = element("div");
   command.className = "review-assignment-command";
   const executableEditor = reviewAssignmentField("Executable", fieldId + "-exe", executable);
+  command.append(executableEditor);
+  const choice = element("div");
+  choice.className = "review-choice";
+  const roleName = element("strong");
+  const availability = element("span");
+  availability.className = "assignment-status";
+  availability.id = fieldId + "-status";
+  start.setAttribute("aria-describedby", availability.id);
+  const summary = element("div");
+  summary.append(roleName, availability);
   const check = element("label");
   check.className = "checkbox";
-  const checkText = element("span");
-  check.append(start, checkText);
-  command.append(executableEditor, check);
+  check.append(start, element("span", "Start"));
+  choice.append(summary, check);
+  start.addEventListener("change", updateReviewLaunchLabel);
 
   const identity = element("div");
   identity.className = "review-assignment-identity";
@@ -310,6 +321,7 @@ function addAssignment(assignment = {}, launch = false) {
     assignment.argv?.slice(1), { onChange: updateSetupTools });
   const remove = button("Remove", () => {
     field.remove();
+    choice.remove();
     byId("add-assignment").focus();
     updateSetupTools();
   }, undefined, "close");
@@ -318,11 +330,12 @@ function addAssignment(assignment = {}, launch = false) {
   function updateRole() {
     const label = reviewLabels[role.value];
     legendName.textContent = label;
+    roleName.textContent = label;
     role.setAttribute("aria-label", label + " role");
     title.setAttribute("aria-label", label + " assignment name");
     executable.setAttribute("aria-label", label + " executable");
     args.updateLabels();
-    checkText.textContent = "Start " + label.toLowerCase();
+    start.setAttribute("aria-label", "Start " + label.toLowerCase());
   }
   role.addEventListener("change", () => {
     updateRole();
@@ -331,6 +344,7 @@ function addAssignment(assignment = {}, launch = false) {
   executable.addEventListener("input", updateSetupTools);
   field.inputs = { title, role, readExecutable, args, start, availability };
   updateRole();
+  byId("review-choices").append(choice);
   byId("review-fields").append(field);
   return title;
 }
@@ -350,6 +364,17 @@ function readAssignments() {
       launch: start.checked,
     };
   });
+}
+
+function updateReviewLaunchLabel() {
+  const count = readAssignments().filter(({ launch }) => launch).length;
+  const verb = review.opening ? "Open" : "Save";
+  const starts = "Start " + count + (count === 1 ? " terminal" : " terminals");
+  const label = count ? verb + " and " + starts.toLowerCase() : verb + " without starting terminals";
+  const primary = byId("save-and-launch");
+  primary.setAttribute("aria-label", label);
+  primary.querySelector(".review-action-full").textContent = label;
+  primary.querySelector(".review-action-compact").textContent = count ? starts : verb + " only";
 }
 
 const installers = {
@@ -377,14 +402,29 @@ function updateSetupTools() {
   if (!review) return;
   const available = new Set(review.inspection.available);
   const missing = new Set();
+  const configuredRoles = new Set();
   const checked = new Set(review.checked ?? [...setupTools, ...review.inspection.commands.map(([, argv]) => argv[0])]);
   for (const field of byId("review-fields").children) {
     const { readExecutable, availability } = field.inputs;
+    configuredRoles.add(field.inputs.role.value);
     const name = readExecutable();
     const defaultShell = name === "shell" && /^manifest-agent-*$/.test(field.dataset.id) && field.inputs.role.value === "agent" && !field.inputs.args.read().length;
-    availability.textContent = !name ? "Enter executable" : defaultShell ? "Default shell" : available.has(name) ? "Available on daemon host" : checked.has(name) ? "Missing on daemon host" : "Availability not checked";
+    availability.textContent = !name ? "Enter executable" : defaultShell ? "Default shell" : available.has(name) ? "Installed" : checked.has(name) ? "Missing" : "Needs check";
     availability.dataset.attention = String(!name || (!defaultShell && !available.has(name)));
     if (name && !defaultShell && checked.has(name) && !available.has(name)) missing.add(name);
+  }
+  const choices = byId("review-choices");
+  choices.querySelectorAll(".review-choice-optional").forEach((choice) => choice.remove());
+  for (const [role, label] of Object.entries(reviewLabels)) {
+    if (configuredRoles.has(role)) continue;
+    const choice = element("div");
+    choice.className = "review-choice review-choice-optional";
+    const summary = element("div");
+    const availability = element("span", "Optional");
+    availability.className = "assignment-status";
+    summary.append(element("strong", label), availability);
+    choice.append(summary);
+    choices.append(choice);
   }
   const items = [];
   const dependencies = review.inspection.dependency_install;
@@ -406,6 +446,7 @@ function updateSetupTools() {
     }
   }
   byId("setup-installers").replaceChildren(...items);
+  updateReviewLaunchLabel();
 }
 function installButton(label, argv) {
   const node = button(label + " · " + argv.join(" "), () => {
@@ -508,7 +549,7 @@ on("load-baseline", "click", () => {
   populateReview(review.baseline.assignments ?? defaultAssignments(review.inspection, review.preset));
   hideStaleControls();
   byId("review-status").textContent = "Current setup loaded. Review the commands and select which to start.";
-  byId("review-fields").querySelector("select")?.focus();
+  (byId("review-choices").querySelector("input") ?? byId("review-command-details").querySelector("summary")).focus();
 });
 
 async function launchReviewed(action, assignments, launch) {
@@ -560,6 +601,11 @@ function submitReviewedSetup(trigger, pendingMessage, run) {
     }
   }, pendingMessage);
 }
+
+byId("review-form").addEventListener("invalid", (event) => {
+  const details = byId("review-command-details");
+  if (details.contains(event.target)) details.open = true;
+}, { capture: true });
 
 on("review-form", "submit", (event) => {
   event.preventDefault();
