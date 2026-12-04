@@ -837,14 +837,12 @@ def exercise_workspace_status(ui, cli):
     ui.shortcut("s")
     ui.click_control("Diagnostics")
     ui.click_control("Refresh diagnostics")
-    ui.wait_control("Workbench revision · ", prefix=True)
-    ui.wait_control("Agent board · 0 participants, 0 proposals, 0 tasks")
     status_center = until(
         "Workspace status at the top of Diagnostics",
         lambda: ui.control_center("Workspace status"),
     )
 
-    def reveal_session(label, *, prefix=False):
+    def reveal_diagnostic(label, *, prefix=False):
         def visible():
             node = ui.find(label, prefix=prefix)
             if node is None:
@@ -853,11 +851,13 @@ def exercise_workspace_status(ui, cli):
 
         return until(f"scroll to {label}", visible)
 
-    reveal_session("Daemon session")
-    reveal_session("Session origin · Daemon RPC")
-    session = reveal_session("Session ID · ", prefix=True)
+    reveal_diagnostic("Daemon session")
+    reveal_diagnostic("Session origin · Daemon RPC")
+    session = reveal_diagnostic("Session ID · ", prefix=True)
     identity = ui.a11y.property(session, "Name")
     assert re.fullmatch(r"Session ID · [0-9a-f-]{36}", identity), identity
+    reveal_diagnostic("Workbench revision · ", prefix=True)
+    reveal_diagnostic("Agent board · 0 participants, 0 proposals, 0 tasks")
     ui.key("Home")
     # XSync confirms key delivery. Wait for the accessibility bounds to catch up.
     until(
@@ -1260,23 +1260,39 @@ def exercise_agent_board(ui, cli, desktop_captures):
             json.dumps(
                 [
                     {
+                        "id": "prepare",
+                        "assignee": lead,
+                        "goal": "Collect rollout evidence",
+                        "done_when": "Record the checks",
+                        "dependencies": [],
+                        "access": "read",
+                        "expected_outputs": ["Checks"],
+                    },
+                    {
                         "id": "review",
                         "assignee": "reviewer",
                         "goal": "Inspect rollout checks",
                         "done_when": "Record the verdict",
-                        "dependencies": [],
-                        "access": "read",
+                        "dependencies": ["prepare"],
+                        "access": "write",
                         "expected_outputs": ["Verdict"],
-                    }
+                    },
                 ]
             ),
             encoding="utf-8",
         )
         agent("plan", "propose", goal["id"], "0", lead, "--file", proposal)
+    original = ui.window.get_geometry()
+    ui.window.configure(width=620, height=800)
+    ui.screen.sync()
     ui.click_control(
         "Review revision",
         description="review the workspace rollout. Revision 1 awaits approval.",
     )
+    ui.wait_control("Write · reviewer · Online")
+    ui.wait_control("Depends on Collect rollout evidence")
+    if desktop_captures:
+        capture_window(ui, desktop_captures, "desktop-agent-board-compact-revision.png")
     ui.click_control("Approve revision 1")
     approval = until(
         "approved the reviewed revision",
@@ -1284,9 +1300,25 @@ def exercise_agent_board(ui, cli, desktop_captures):
     )
     assert approval["revision"] == 1
     ui.wait_focus("Back")
+    ui.click_control("Teammate · reviewer · Open pane")
+    ui.wait_absent("Teammate · reviewer · Open pane")
+    ui.shortcut("g")
+    ui.wait_control("Teammate · reviewer · Open pane")
     ui.key("Escape")
     ui.wait_focus("Tasks")
+    ui.click_control("Inbox")
+    ui.click_control("Inbox recipient")
+    ui.click_control("reviewer", description="reviewer")
+    ui.wait_control("Inbox for reviewer")
+    ui.click_control("Send a message")
+    ui.click_control(f"From · {lead}")
+    ui.click_control("reviewer")
+    edit("Message", "the approved revision is ready")
+    ui.click_control("Send message")
+    ui.wait_control("the approved revision is ready")
     ui.key("Escape")
+    ui.window.configure(width=original.width, height=original.height)
+    ui.screen.sync()
     ui.wait_focus(terminal)
 
 

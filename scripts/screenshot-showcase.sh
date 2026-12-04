@@ -477,7 +477,15 @@ elif actions:
 
     until(f"activate {label}", activate)
 else:
-    until(label, lambda: a11y.find(tree, label))
+    try:
+        until(label, lambda: a11y.find(tree, label))
+    except AssertionError as error:
+        error.add_note("Visible names: " + repr([
+            a11y.property(node, "Name")
+            for node in a11y.find_all(tree, "", prefix=True)
+            if a11y.extents(node)
+        ]))
+        raise
 PY_SETTINGS
 }
 capture_settings() {
@@ -800,7 +808,8 @@ settings_control "Orbit · Switch workspace" activate
 settings_control "Release workspace" activate
 settings_control "Release workspace · Switch workspace" focused
 settings_control "No orchestrator selected"
-settings_control "Open an Agent"
+settings_control "Tasks" activate
+settings_control "Register a terminal"
 settings_control "Propose task" hidden
 capture agent-board-workspace 1440x900+0+0
 release_agent=$("$bin/daedalus-ctl" pane spawn "$release_workspace" --role agent --cols 80 --rows 24 -- sh)
