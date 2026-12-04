@@ -3747,9 +3747,8 @@ test("terminal search moves between history and live rows without sending input"
   await page.getByTestId("terminal-output").getByText("Delta arrived", { exact: false }).waitFor();
   const position = page.locator("#search-position");
   await position.getByText("(2/2)", { exact: true }).waitFor();
-  await page.emulateMedia({ colorScheme: "dark" });
   const activeMatch = page.getByTestId("terminal-output").locator(".terminal-match-active");
-  const matchContrast = await activeMatch.evaluate((node) => {
+  const matchContrast = () => activeMatch.evaluate((node) => {
     const canvas = document.createElement("canvas");
     canvas.width = 2;
     canvas.height = 1;
@@ -3768,9 +3767,16 @@ test("terminal search moves between history and live rows without sending input"
       });
       return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
     };
-    return (luminanceAt(1) + 0.05) / (luminanceAt(0) + 0.05);
+    const text = luminanceAt(1);
+    const background = luminanceAt(0);
+    return (Math.max(text, background) + 0.05) / (Math.min(text, background) + 0.05);
   });
-  assert(matchContrast >= 4.5, `active Find matches have ${matchContrast.toFixed(2)}:1 text contrast`);
+  for (const scheme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForFunction((theme) => document.documentElement.dataset.theme === theme, scheme);
+    const ratio = await matchContrast();
+    assert(ratio >= 4.5, `active Find matches in ${scheme} have ${ratio.toFixed(2)}:1 text contrast`);
+  }
   const screenshot = screenshotPath("browser-terminal-find.png");
   if (screenshot) await page.screenshot({ path: screenshot });
   assert(await position.evaluate((node) =>
