@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.38](https://github.com/AraneaDev/daedalus/compare/v0.0.37...v0.0.38) (2026-12-04)
+
+
+### Features
+
+* **workbench:** improve web and desktop workflow parity ([#105](https://github.com/AraneaDev/daedalus/issues/105)) ([0fa041c](https://github.com/AraneaDev/daedalus/commit/0fa041ca4cd60c2704e238860f08c77beb12da05))
+
 ## [0.0.37](https://github.com/AraneaDev/daedalus/compare/v0.0.36...v0.0.37) (2026-12-04)
 
 
