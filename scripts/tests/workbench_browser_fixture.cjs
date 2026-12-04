@@ -8394,12 +8394,20 @@ for (const template of [false, true]) {
 }
 
 async function assertResponsiveBoardFields(page, form, names, fullRows = []) {
-  const readFields = () => Promise.all(names.map((name) =>
-    form.getByLabel(name, { exact: true }).evaluate((field) => ({
+  const settleLayout = () => page.evaluate(() => new Promise((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const fields = await Promise.all(names.map((name) => form.getByLabel(name, { exact: true }).elementHandle()));
+  const fullWidthRows = await Promise.all(fullRows.map((row) => row.elementHandle()));
+  const readLayout = () => form.locator("#board-operation-fields").evaluate((container, { fields, fullWidthRows }) => ({
+    container: container.getBoundingClientRect().toJSON(),
+    fields: fields.map((field) => ({
       label: field.labels[0].getBoundingClientRect().toJSON(),
       value: field.getBoundingClientRect().toJSON(),
-    }))));
-  for (const { label, value } of await readFields()) {
+    })),
+    fullWidthRows: fullWidthRows.map((row) => row.getBoundingClientRect().toJSON()),
+  }), { fields, fullWidthRows });
+  await settleLayout();
+  for (const { label, value } of (await readLayout()).fields) {
     assert.equal(label.x, value.x);
     assert(label.bottom <= value.top, "compact forms stack labels above their fields");
   }
@@ -8407,20 +8415,20 @@ async function assertResponsiveBoardFields(page, form, names, fullRows = []) {
   const original = page.viewportSize();
   await page.setViewportSize({ width: 1100, height: 800 });
   try {
-    const rows = await readFields();
-    for (const { label, value } of rows) {
-      assert.equal(label.x, rows[0].label.x);
-      assert.equal(value.x, rows[0].value.x);
+    await settleLayout();
+    const wide = await readLayout();
+    for (const { label, value } of wide.fields) {
+      assert.equal(label.x, wide.fields[0].label.x);
+      assert.equal(value.x, wide.fields[0].value.x);
       assert(label.right < value.x, "wide forms put the caption to the left of the field");
     }
-    const fields = await form.locator("#board-operation-fields").boundingBox();
-    for (const row of fullRows) {
-      const area = await row.boundingBox();
-      assert.equal(area.x, fields.x);
-      assert.equal(area.width, fields.width);
+    for (const area of wide.fullWidthRows) {
+      assert.equal(area.x, wide.container.x);
+      assert.equal(area.width, wide.container.width);
     }
   } finally {
     await page.setViewportSize(original);
+    await settleLayout();
   }
 }
 
