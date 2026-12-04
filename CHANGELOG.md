@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.39](https://github.com/AraneaDev/daedalus/compare/v0.0.38...v0.0.39) (2026-12-04)
+
+
+### Bug Fixes
+
+* **ui:** retain the workspace shell on the Agent Board ([#107](https://github.com/AraneaDev/daedalus/issues/107)) ([de9cf88](https://github.com/AraneaDev/daedalus/commit/de9cf88e91a71fe139896c69c33b9b5d5e9e34f5))
+
 ## [0.0.38](https://github.com/AraneaDev/daedalus/compare/v0.0.37...v0.0.38) (2026-12-04)
 
 
