@@ -2930,7 +2930,8 @@ test("Agent Board does not route the close shortcut to its hidden terminal", asy
   assert(!await confirmation.isVisible());
   assert(await title.evaluate((node) => node === document.activeElement));
   assert(!calls.some(({ request }) => ["terminal.close", "terminal.send_bytes"].includes(request.action)));
-  await board.getByRole("button", { name: "Back to terminals", exact: true }).press("Enter");
+  await page.getByRole("navigation", { name: "Workspace views" })
+    .getByRole("button", { name: "Terminals", exact: true }).press("Enter");
   await page.getByRole("textbox", { name: "Interactive terminal" }).press("Control+Shift+X");
   await confirmation.waitFor();
 });
@@ -12782,7 +12783,8 @@ test("Agent Board lists participants and removes them after rejection or cancell
   assert.equal(await remove.evaluate((node) =>
     document.getElementById(node.getAttribute("aria-describedby"))?.textContent), reason);
   assert(!calls.some(({ request }) => request.action === "agent.leave"));
-  if (capture) await board.screenshot({ path: join(capture, "browser-agent-participant-blocker.png") });
+  const blockerScreenshot = screenshotPath("browser-agent-participant-blocker.png");
+  if (blockerScreenshot) await board.screenshot({ path: blockerScreenshot });
   const activeGoal = state.plans.active;
   state.plans.active = null;
   await board.getByRole("button", { name: "Refresh board", exact: true }).click();
@@ -12797,7 +12799,8 @@ test("Agent Board lists participants and removes them after rejection or cancell
   await board.getByText(reason, { exact: true }).first().waitFor();
   const participantsTab = board.getByRole("button", { name: "Participants", exact: true });
   assert(await participantsTab.evaluate((node) => node === document.activeElement));
-  if (capture) await board.screenshot({ path: join(capture, "browser-agent-participant-removal-focus.png") });
+  const removalScreenshot = screenshotPath("browser-agent-participant-removal-focus.png");
+  if (removalScreenshot) await board.screenshot({ path: removalScreenshot });
   state.plans.active = null;
   await refreshFromEvents();
   await board.getByText(reason, { exact: true }).first().waitFor({ state: "hidden" });
@@ -13929,7 +13932,7 @@ test("Agent Board Activity distinguishes loading, failure, and an empty result",
   }), [44, 44, 29]);
 });
 
-test("a short Agent Board Inbox can scroll back to the terminal action by touch", async (t) => {
+test("a short Agent Board Inbox keeps the shared terminal action reachable by touch", async (t) => {
   const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
   const { page, state } = await start(t, workspace, undefined, { hasTouch: true });
   const reviewer = "reviewer-testing-subproject-west";
@@ -13948,32 +13951,17 @@ test("a short Agent Board Inbox can scroll back to the terminal action by touch"
   await board.getByRole("button", { name: "Inbox", exact: true }).tap();
   const inbox = board.getByRole("region", { name: "Inbox", exact: true });
   await inbox.getByRole("button", { name: "Open inbox · " + recipient, exact: true }).tap();
-  await inbox.getByText(/^Report 17 /).first().waitFor();
-
-  const back = board.getByRole("button", { name: "Back to terminals", exact: true });
-  const list = board.locator("#board-destinations");
-  assert((await back.boundingBox()).y < 0);
-  const cdp = await page.context().newCDPSession(page);
-  const swipeDown = async () => {
-    const box = await list.boundingBox();
-    const x = Math.round(box.x + box.width / 2);
-    const y = Math.max(12, Math.round(box.y + 16));
-    const end = Math.min(120, 250 - y);
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
-    for (let distance = 20; distance <= end; distance += 20) {
-      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y + distance }] });
-    }
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-  };
-  await swipeDown();
-  await page.waitForFunction(() => document.getElementById("board-destinations").scrollTop === 0);
-  await swipeDown();
-  await page.waitForFunction(() => {
-    const back = document.getElementById("back-to-terminals");
-    const rect = back.getBoundingClientRect();
+  const message = inbox.getByText(/^Report 17 /).first();
+  await message.waitFor();
+  await message.scrollIntoViewIfNeeded();
+  assert(await board.locator("#board-destinations").evaluate((node) => node.scrollTop > 0));
+  const back = page.getByRole("navigation", { name: "Workspace views" })
+    .getByRole("button", { name: "Terminals", exact: true });
+  assert(await back.evaluate((node) => {
+    const rect = node.getBoundingClientRect();
     return rect.top >= 0 && rect.bottom <= innerHeight &&
-      back.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
-  });
+      node.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  }));
   await back.tap();
   await board.waitFor({ state: "hidden" });
 });
