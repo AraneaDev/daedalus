@@ -17,7 +17,7 @@ fn navigation_icon(control: Control) -> Option<WorkbenchIcon> {
         Control::WidgetsPage => WorkbenchIcon::Split,
         Control::CustomWidgetsPage | Control::CustomElements => WorkbenchIcon::Board,
         Control::TemplatesPage => WorkbenchIcon::Copy,
-        Control::DiagnosticsPage => WorkbenchIcon::Activity,
+        Control::DiagnosticsPage | Control::StatusPage => WorkbenchIcon::Activity,
         Control::AgentDispatch => WorkbenchIcon::Board,
         Control::CustomEditorDefinition => WorkbenchIcon::Output,
         Control::CustomAppearance => WorkbenchIcon::Sun,
@@ -992,8 +992,6 @@ impl TextRenderer {
                     navigation_icons.push((icon, r, color));
                     continue;
                 }
-                Control::DiagnosticTheme => Some(WorkbenchIcon::Sun),
-                Control::StatusPage => Some(WorkbenchIcon::Activity),
                 Control::CustomApplyDefinition | Control::CustomApplyImport => {
                     Some(WorkbenchIcon::Check)
                 }

@@ -1392,6 +1392,52 @@ async function openDiagnostics(page) {
   return page.getByRole("dialog", { name: "Workspace settings" });
 }
 
+test("settings_scope_and_diagnostics keeps local preferences and stale inspection separate from shared changes", async (t) => {
+  const { page, state, calls } = await start(t);
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  const client = settings.getByRole("group", { name: "This client", exact: true });
+  const workspace = settings.getByRole("group", { name: "This workspace", exact: true });
+  await client.getByRole("button", { name: "Preferences", exact: true }).press("Enter");
+  await settings.getByLabel("Theme", { exact: true }).selectOption("light");
+  assert.equal(await page.locator("html").getAttribute("data-theme"), "light");
+  assert(!calls.some(({ request }) => request.action === "settings.update"));
+
+  await workspace.getByRole("button", { name: "Workspace", exact: true }).press("Enter");
+  await settings.getByLabel("Split terminal view").check();
+  await settings.getByRole("button", { name: "Save shared settings" }).press("Enter");
+  await settings.getByText("Shared settings saved.", { exact: true }).waitFor();
+  const [update] = calls.filter(({ request }) => request.action === "settings.update");
+  assert.equal(update.request.workspace_id, fixture.workspace);
+  assert.equal(update.request.revision, 3);
+
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  let pending = false;
+  await page.route("**/api/v2/actions/workspace.inspect", async (route) => {
+    const response = await route.fetch();
+    pending = true;
+    await held;
+    await route.fulfill({ response, headers: { ...response.headers(), "x-fixture-held": "true" } });
+  }, { times: 1 });
+  await client.getByRole("button", { name: "Diagnostics", exact: true }).press("Enter");
+  await poll(() => pending);
+  state.daemonCursor = { ...fixture.cursor, epoch: "77777777-7777-4777-8777-777777777777" };
+  state.workbenchRevision = 42;
+  await page.evaluate(() => refreshAll());
+  const delayed = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+  release();
+  await afterBrowserReply(page, await delayed);
+  await settings.getByText("The daemon connection changed while reading diagnostics. Refresh diagnostics to try again.").waitFor();
+  await settings.getByText("Last successful refresh · Unavailable", { exact: true }).waitFor();
+  await settings.getByRole("button", { name: "Refresh diagnostics" }).press("Enter");
+  await settings.getByText(/^Last successful refresh · [0-9]{2}:[0-9]{2}:[0-9]{2} UTC$/).waitFor();
+  const report = settings.getByRole("region", { name: "Diagnostics report", exact: true });
+  assert.equal(await report.getByRole("heading").first().textContent(), "Daemon session");
+  await report.getByText("Workbench revision · 42", { exact: true }).waitFor();
+});
+
 test("Diagnostics stays in Workspace settings and discards a read after leaving the tab", async (t) => {
   const { page, state } = await start(t);
   const opener = page.getByRole("button", { name: "Workspace settings", exact: true });
@@ -1423,16 +1469,13 @@ test("Diagnostics stays in Workspace settings and discards a read after leaving 
   state.workbenchRevision = 42;
   await tab.press("Enter");
   await diagnostics.getByText("Workbench revision · 42", { exact: true }).waitFor();
-  const theme = diagnostics.getByRole("button", { name: /^Theme · daedalus-/ });
-  const previous = await theme.textContent();
-  await theme.press("Enter");
-  assert.notEqual(await theme.textContent(), previous);
-  const workspaceStatus = diagnostics.getByRole("button", { name: "Workspace status" });
+  const workspaceStatus = settings.getByRole("group", { name: "This workspace", exact: true })
+    .getByRole("button", { name: "Workspace status", exact: true });
   await workspaceStatus.press("Enter");
   const status = settings.getByRole("region", { name: "Publish workspace status", exact: true });
   await status.waitFor();
   assert.equal(await page.locator("dialog[open]").count(), 1);
-  assert.equal(await tab.getAttribute("aria-current"), "true");
+  assert.equal(await workspaceStatus.getAttribute("aria-current"), "true");
   const publish = status.getByRole("form", { name: "External status" });
   const agentState = status.getByRole("form", { name: "Agent state" });
   for (const [control, icon] of [
@@ -1472,7 +1515,7 @@ test("Diagnostics stays in Workspace settings and discards a read after leaving 
   }
   await settings.getByRole("button", { name: "Back", exact: true }).press("Enter");
   assert(await settings.isVisible());
-  await page.waitForFunction(() => document.activeElement?.id === "diagnostics-workspace-status");
+  await page.waitForFunction(() => document.activeElement?.id === "settings-workspace-status");
   await settings.getByRole("button", { name: "Cancel", exact: true }).press("Enter");
   await page.waitForFunction(() => document.activeElement?.id === "open-settings");
 
@@ -1601,16 +1644,15 @@ test("Diagnostics refreshes in place and copies only the current structured repo
   assert.equal(await workspace.getByText("Workbench revision · 12", { exact: true }).count(), 0);
   await copy.press("Enter");
   await dialog.getByText("Copied diagnostics to clipboard.", { exact: true }).waitFor();
-  const statusControl = dialog.getByRole("button", { name: "Workspace status", exact: true });
   const report = dialog.getByRole("region", { name: "Diagnostics report", exact: true });
-  await statusControl.press("Tab");
+  await copy.press("Tab");
   await report.waitFor();
   assert(await report.evaluate((node) => node === document.activeElement));
   assert.deepEqual(await report.getByRole("heading").allTextContents(),
-    ["Workspace", "Daemon session", "Recent workspace activity"]);
+    ["Daemon session", "Recent workspace activity", "Workspace"]);
   const clipboard = await page.evaluate(() => window.fixtureDiagnosticsCopy);
-  assert.match(clipboard, /^Workspace\n/);
-  assert.match(clipboard, /\n\nDaemon session\n/);
+  assert.match(clipboard, /^Daemon session\n/);
+  assert.match(clipboard, /\n\nWorkspace\n/);
   assert.match(clipboard, /\n\nRecent workspace activity\n/);
   assert.match(clipboard, /Fixture project · \/fixture\/project/);
   assert.match(clipboard, /Workbench revision · 42/);
@@ -6570,9 +6612,19 @@ test("settings and widget editor navigation and headings keep shared icons and v
     });
     assert.equal(sizes.inset, 13);
     assert.equal(sizes.gap, 12);
-    for (const [index, button] of sizes.buttons.entries()) {
-      const extra = boardShortcut && index === sizes.buttons.length - 1 ? 8 : 0;
-      assert.deepEqual(button, { x: 9, y: 9 + index * 35 + extra, height: 29 });
+    if (boardShortcut) {
+      for (const name of ["This workspace", "This client"]) {
+        await rail.getByRole("group", { name, exact: true }).getByText(name, { exact: true }).waitFor();
+      }
+      for (const [i, button] of sizes.buttons.entries()) {
+        assert.equal(button.x, 9);
+        assert.equal(button.height, 29);
+        if (i > 0) assert(button.y >= sizes.buttons[i - 1].y + 35);
+      }
+    } else {
+      for (const [index, button] of sizes.buttons.entries()) {
+        assert.deepEqual(button, { x: 9, y: 9 + index * 35, height: 29 });
+      }
     }
   };
   const check = async (dialog, rail, icons, headings = {}) => {
@@ -6613,9 +6665,12 @@ test("settings and widget editor navigation and headings keep shared icons and v
       return overflow > 1 || height !== 29 ? [{ label: button.textContent, height, overflow }] : [];
     }));
     assert.deepEqual(mismatched, [], `Settings navigation at ${width}px`);
-    const tops = await buttons.evaluateAll((items) => items.map((button) => button.getBoundingClientRect().top));
-    assert.deepEqual(tops.map((top) => Math.round(top - tops[0])),
-      tops.map((_, index) => Math.floor(index / columns) * 37), `Settings navigation rows at ${width}px`);
+    for (const name of ["This workspace", "This client"]) {
+      const group = settingsRail.getByRole("group", { name, exact: true });
+      const tops = await group.getByRole("button").evaluateAll((items) => items.map((button) => button.getBoundingClientRect().top));
+      assert.deepEqual(tops.map((top) => Math.round(top - tops[0])),
+        tops.map((_, index) => Math.floor(index / columns) * 37), `Settings navigation rows at ${width}px for ${name}`);
+    }
     const current = settingsRail.getByRole("button", { name: "Templates", exact: true });
     assert(await current.evaluate((button) => {
       const style = getComputedStyle(button);

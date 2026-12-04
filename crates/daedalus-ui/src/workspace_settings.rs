@@ -306,10 +306,7 @@ impl DaedalusApp {
                 self.request_redraw();
                 return;
             }
-            SettingsAction::NextTheme => {
-                self.next_theme();
-                return;
-            }
+
             SettingsAction::SetPreferenceTheme(preference) => {
                 self.set_theme_preference(preference);
                 return;

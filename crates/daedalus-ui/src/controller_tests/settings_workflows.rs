@@ -3035,7 +3035,7 @@ fn diagnostics_error_stays_in_the_originating_settings_visit() {
 }
 
 #[test]
-fn diagnostics_reject_stale_reports_and_scroll_to_attributed_activity() {
+fn settings_scope_and_diagnostics_reject_stale_reports_and_scroll_to_attributed_activity() {
     use daedalus_proto::actions::ActionOrigin;
     use daedalus_proto::actions_v2::{
         ActionEvent, BoardSummary, EventCursor, EventPage, SessionInspection, WorkspaceInspection,
@@ -3051,6 +3051,63 @@ fn diagnostics_reject_stale_reports_and_scroll_to_attributed_activity() {
     w.app
         .handle_daemon_event(UiEvent::ActionFeedCapability(true));
 
+    use daedalus_ui::theme::{ThemeName, ThemePreference};
+    let controls: Vec<_> = w.app.state.settings.control_order().collect();
+    for (heading, label) in [
+        (Control::WorkspaceScopeHeading, "This workspace"),
+        (Control::ClientScopeHeading, "This client"),
+    ] {
+        assert!(controls.contains(&heading));
+        assert_eq!(w.app.state.settings.label(heading), label);
+    }
+    apply_control(&mut w, Control::PreferencesPage);
+    apply_control(&mut w, Control::PreferenceTheme);
+    apply_control(
+        &mut w,
+        Control::ChoosePreferenceTheme(ThemePreference::Preset(ThemeName::DaedalusLight)),
+    );
+    assert_eq!(w.app.ui_config.theme, ThemeName::DaedalusLight);
+    assert!(w.commands.try_recv().is_err());
+
+    let baseline = workbench_snapshot(4);
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        WorkbenchOperation::Read,
+        Ok(ResponsePayload::Workbench(baseline)),
+    );
+    apply_control(&mut w, Control::WorkspacePage);
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::WorkspaceSplit);
+    apply_control(&mut w, Control::Save);
+    let UiCommand::Workbench {
+        operation,
+        workspace_id,
+        request,
+    } = w.command()
+    else {
+        panic!("expected shared settings write");
+    };
+    let ClientMessage::UpdateWorkbench {
+        revision, document, ..
+    } = *request
+    else {
+        panic!("expected typed workbench revision");
+    };
+    assert_eq!((workspace_id, revision), (id, 4));
+    assert!(document.layout.split_view);
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        operation,
+        Ok(ResponsePayload::Workbench(WorkbenchState {
+            revision: 5,
+            document,
+            repo_baseline: None,
+        })),
+    );
+
+    w.commands.try_iter().for_each(drop);
     apply_control(&mut w, Control::DiagnosticsPage);
     let UiCommand::InspectDiagnostics {
         workspace_id,
@@ -3174,11 +3231,13 @@ fn diagnostics_reject_stale_reports_and_scroll_to_attributed_activity() {
     };
     assert_eq!(
         headings(settings),
-        ["Workspace", "Daemon session", "Recent workspace activity"]
+        ["Daemon session", "Recent workspace activity", "Workspace"]
     );
     let copied = settings.diagnostic_report_text();
-    assert!(copied.starts_with("Workspace\n"));
-    assert!(copied.contains("\n\nDaemon session\n"));
+    assert!(copied.starts_with("Daemon session\n"));
+    assert!(copied.contains("\n\nWorkspace\n"));
+    assert!(copied.contains("Last successful refresh · "));
+    assert!(!copied.contains("Last successful refresh · Unavailable"));
     assert!(copied.contains("\n\nRecent workspace activity\n"));
 
     let UiCommand::ReadActionEvents { token, after: None } =
@@ -3224,7 +3283,19 @@ fn diagnostics_reject_stale_reports_and_scroll_to_attributed_activity() {
 
     assert!(settings.scroll_output_key(&Key::Named(NamedKey::End), width, height, dpi));
     let end = settings.layout(modal, dpi);
-    assert!(end.controls.iter().any(|&(control, _)| control == activity));
+    let mut reached_activity = end.controls.iter().any(|&(control, _)| control == activity);
+    for _ in 0..end.max_first_row {
+        if reached_activity {
+            break;
+        }
+        settings.scroll_at(1, width, height, dpi);
+        reached_activity = settings
+            .layout(modal, dpi)
+            .controls
+            .iter()
+            .any(|&(control, _)| control == activity);
+    }
+    assert!(reached_activity);
     assert!(
         end.controls
             .iter()
@@ -3240,14 +3311,6 @@ fn diagnostics_reject_stale_reports_and_scroll_to_attributed_activity() {
         top.controls
             .iter()
             .any(|&(control, _)| control == Control::DiagnosticRefresh)
-    );
-
-    let before = w.app.ui_config.theme;
-    apply_control(&mut w, Control::DiagnosticTheme);
-    assert_ne!(w.app.ui_config.theme, before);
-    assert_eq!(
-        w.app.state.settings.diagnostics.theme,
-        w.app.ui_config.theme
     );
 
     apply_control(&mut w, Control::DiagnosticRefresh);

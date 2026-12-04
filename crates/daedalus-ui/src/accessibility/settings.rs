@@ -251,7 +251,8 @@ pub(super) fn fields(
                     control,
                     Control::ElementCard(_, ElementCardControl::Heading)
                 )
-                || control.status_heading().is_some() =>
+                || control.status_heading().is_some()
+                || control.settings_scope_heading().is_some() =>
             {
                 named(Role::Heading, settings.label(control))
             }
@@ -1093,7 +1094,11 @@ mod tests {
                 let node_id = control_id(&state.settings, control);
                 let n = &update.nodes.iter().find(|(i, _)| *i == node_id).unwrap().1;
                 assert_eq!(n.bounds(), Some(bounds(r)));
-                assert_eq!(n.is_disabled(), !state.settings.enabled(control));
+                if control.settings_scope_heading().is_some() {
+                    assert_eq!(n.role(), Role::Heading);
+                } else {
+                    assert_eq!(n.is_disabled(), !state.settings.enabled(control));
+                }
                 assert_eq!(
                     n.supports_action(Action::Focus),
                     state.settings.enabled(control)

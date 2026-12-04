@@ -129,6 +129,7 @@ impl DaedalusApp {
         self.action_feed.connection(false);
         self.diagnostic_ticket = None;
         self.diagnostic_report = None;
+        self.diagnostic_refresh = None;
         self.runner_failure_ticket = None;
         self.state.connection = ConnectionState::Reconnecting;
         self.update_diagnostics_rows();

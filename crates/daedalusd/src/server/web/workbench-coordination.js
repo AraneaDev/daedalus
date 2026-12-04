@@ -417,10 +417,10 @@ function resetStatusEditor() {
   renderStatusEditor();
 }
 on("open-status-editor", "click", showWorkspaceStatus);
-on("diagnostics-workspace-status", "click", showWorkspaceStatus);
+on("settings-workspace-status", "click", showWorkspaceStatus);
 on("status-editor-back", "click", () => {
   showSettingsSection("diagnostics");
-  byId("diagnostics-workspace-status").focus();
+  byId("settings-workspace-status").focus();
 });
 
 function renderStatusEditor() {

@@ -165,7 +165,7 @@ function showSettingsSection(section) {
   byId("status-editor-back").hidden = section !== "status-editor";
   byId("status-editor-feedback").hidden = section !== "status-editor";
   byId("sharing-footer").hidden = section !== "sharing";
-  const railSection = section === "sharing" ? "widgets" : section === "status-editor" ? "diagnostics" : section;
+  const railSection = section === "sharing" ? "widgets" : section;
   for (const control of settingsDestinations) {
     if (control.dataset.settingsSection === railSection) control.setAttribute("aria-current", "true");
     else control.removeAttribute("aria-current");
@@ -192,6 +192,7 @@ function revealSettingsFocus(control, block = "nearest") {
 }
 const settingsDestinations = byId("settings-sections").querySelectorAll("[data-settings-section]");
 for (const control of settingsDestinations) {
+  if (control.id === "settings-workspace-status") continue;
   control.addEventListener("click", (event) => {
     showSettingsSection(control.dataset.settingsSection);
     if (event.detail === 0 && document.activeElement === control) revealSettingsFocus(control);
@@ -288,7 +289,7 @@ async function showSettings(section, opener) {
   byId("settings-save").disabled = true;
   syncSettingsLaunchControls();
   byId("new-widget").disabled = true;
-  for (const section of [...settingsDraftTabs, "widgets"]) {
+  for (const section of [...settingsDraftTabs, "widgets", "status-editor"]) {
     byId("settings-sections").querySelector('[data-settings-section="' + section + '"]').disabled = !workspace;
   }
   clearSettingsLaunch();

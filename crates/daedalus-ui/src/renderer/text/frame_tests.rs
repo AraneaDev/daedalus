@@ -108,7 +108,6 @@ fn diagnostics_render_compact_actions_and_name_the_focused_action() {
     for (control, icon) in [
         (Control::DiagnosticRefresh, WorkbenchIcon::Refresh),
         (Control::DiagnosticCopy, WorkbenchIcon::Copy),
-        (Control::DiagnosticTheme, WorkbenchIcon::Sun),
     ] {
         let rect = layout
             .controls

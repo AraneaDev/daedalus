@@ -451,7 +451,7 @@ fn standard_theme_switch_is_available_without_workspace_and_persists_from_toolba
         Some(ThemePreference::Preset(ThemeName::DaedalusLight))
     );
 
-    app.next_theme();
+    app.set_theme_preference(ThemePreference::Preset(ThemeName::CatppuccinMocha));
     assert_eq!(app.ui_config.theme, ThemeName::CatppuccinMocha);
     app.state.set_workspaces(vec![workspace("Toolbar theme")]);
     let toolbar = app.layout_for(metrics()).workspace_toolbar(1.).unwrap();

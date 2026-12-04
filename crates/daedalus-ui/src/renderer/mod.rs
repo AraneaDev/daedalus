@@ -2039,7 +2039,9 @@ pub(crate) mod tests {
                 .settings
                 .controls(settings_rect)
                 .filter(|(c, _)| {
-                    !c.is_settings_navigation() && !matches!(c, CloseSettings | LaunchAfterSaving)
+                    !c.is_settings_navigation()
+                        && c.settings_scope_heading().is_none()
+                        && !matches!(c, CloseSettings | LaunchAfterSaving)
                 })
                 .map(|(c, r)| {
                     let idle = if c.primary() && state.settings.enabled(c) {

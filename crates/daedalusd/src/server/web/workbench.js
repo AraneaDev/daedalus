@@ -2439,6 +2439,7 @@ async function refreshPersistence(epoch, force) {
 
 let diagnosticsRequest = 0;
 let diagnosticsReport;
+let diagnosticsFreshness;
 const diagnosticsRefreshMessage = "The daemon connection changed while reading diagnostics. Refresh diagnostics to try again.";
 const diagnosticsWorkspaceMessage = "The workspace changed. Refresh diagnostics to try again.";
 
@@ -2448,6 +2449,19 @@ function showDiagnostics() {
 
 function diagnosticsSections(session, state) {
   const sections = [];
+  const sessionLines = [
+    "Connection · Connected",
+    Object.hasOwn(persistenceDescriptions, session.persistence_health)
+      ? persistenceDescriptions[session.persistence_health] : "Workspace persistence health is unavailable.",
+    "Session origin · " + (originLabels[session.origin] ?? "Unknown"),
+    "Session ID · " + session.session_id,
+  ];
+  sections.push(["Daemon session", sessionLines, "activity"]);
+  if (state) {
+    const activityLines = actionEvents.filter((event) => event.workspace_id === state.workspace.id)
+      .slice(-10).reverse().map(({ action, origin }) => (actionLabels[action] ?? action) + " · " + (originLabels[origin] ?? "Unknown"));
+    sections.push(["Recent workspace activity", activityLines.length ? activityLines : ["No workbench activity has been recorded."], "history"]);
+  }
   if (state) {
     const { workspace, board } = state;
     sections.push(["Workspace", [
@@ -2458,21 +2472,14 @@ function diagnosticsSections(session, state) {
       "Agent board · " + board.participants + " participants, " + board.proposals + " proposals, " + board.tasks + " tasks",
     ], "folder"]);
   }
-  const sessionLines = [
-    "Connection · Connected",
-    "Session origin · " + (originLabels[session.origin] ?? "Unknown"),
-    "Session ID · " + session.session_id,
-  ];
-  if (Object.hasOwn(persistenceDescriptions, session.persistence_health)) {
-    sessionLines.push(persistenceDescriptions[session.persistence_health]);
-  }
-  sections.push(["Daemon session", sessionLines, "activity"]);
-  if (state) {
-    const activityLines = actionEvents.filter((event) => event.workspace_id === state.workspace.id)
-      .slice(-10).reverse().map(({ action, origin }) => (actionLabels[action] ?? action) + " · " + (originLabels[origin] ?? "Unknown"));
-    sections.push(["Recent workspace activity", activityLines.length ? activityLines : ["No workbench activity has been recorded."], "history"]);
-  }
   return sections;
+}
+
+function showDiagnosticsFreshness() {
+  const last = diagnosticsFreshness;
+  const time = last?.epoch === eventCursor?.epoch && last?.workspace === workspaceId
+    ? last?.time : null;
+  byId("diagnostics-freshness").textContent = "Last successful refresh · " + (time ?? "Unavailable");
 }
 
 function clearDiagnosticsReport() {
@@ -2501,8 +2508,8 @@ async function refreshDiagnostics() {
   const connectionChanged = (...replyEpochs) => new Set([startingEpoch, eventCursor?.epoch, ...replyEpochs].filter(Boolean)).size > 1;
   const results = byId("diagnostic-results");
   const status = byId("diagnostics-status");
-  byId("diagnostics-workspace-status").disabled = !target;
   clearDiagnosticsReport();
+  showDiagnosticsFreshness();
   results.setAttribute("aria-busy", "true");
   status.textContent = "Loading diagnostics…";
   try {
@@ -2517,6 +2524,8 @@ async function refreshDiagnostics() {
       return;
     }
     observePersistence(inspection);
+    diagnosticsFreshness = { workspace: target, epoch: inspection.epoch, time: new Date().toISOString().slice(11, 19) + " UTC" };
+    showDiagnosticsFreshness();
     const sections = diagnosticsSections(inspection.session, workspace?.value);
     results.replaceChildren(...sections.map(([title, lines, icon], index) => {
       const section = element("section");
@@ -2542,6 +2551,7 @@ async function refreshDiagnostics() {
     if (isCurrent()) status.textContent = connectionChanged() ? diagnosticsRefreshMessage : error.message;
   } finally {
     if (isCurrentPanel()) {
+      showDiagnosticsFreshness();
       results.removeAttribute("aria-busy");
       if (!isCurrentWorkspace()) status.textContent = diagnosticsWorkspaceMessage;
     }
@@ -2552,6 +2562,7 @@ function invalidateDiagnosticsReport() {
   if (!byId("settings").open || byId("settings-diagnostics").hidden || !diagnosticsReport || diagnosticsReport.isCurrent()) return;
   const message = diagnosticsReport.isCurrentWorkspace() ? diagnosticsRefreshMessage : diagnosticsWorkspaceMessage;
   clearDiagnosticsReport();
+  showDiagnosticsFreshness();
   byId("diagnostics-status").textContent = message;
 }
 
@@ -3433,7 +3444,6 @@ function setTheme(theme) {
   root.dataset.theme = light ? "light" : "dark";
   if (preset) root.dataset.palette = theme;
   else delete root.dataset.palette;
-  byId("diagnostics-theme").textContent = "Theme · " + (preset ? theme : "daedalus-" + root.dataset.theme);
   if (light) setUtilityAction(byId("theme"), "moon", "Switch to dark theme");
   else setUtilityAction(byId("theme"), "sun", "Switch to light theme");
   const colors = preset ? ansiThemePresets[theme] : (light ? ansiLight : ansiDark);
@@ -3448,10 +3458,6 @@ matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
 });
 const toggleTheme = () => setTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
 on("theme", "click", toggleTheme);
-on("diagnostics-theme", "click", () => {
-  toggleTheme();
-  features.settings.syncBrowserPreferences();
-});
 
 async function refreshAll({ forcePersistence = false, background = false } = {}) {
   const eventRead = refreshEvents().then((page) => {

@@ -312,7 +312,11 @@ impl SettingsDialog {
             HEADER
         };
         let header_height = crate::layout::modal_header_height(modal, header, dpi);
-        let rows = self.rows();
+        let mut rows = self.rows();
+        if self.is_workspace_page() && !navigation::SettingsNavigation::uses_rail(modal.width / dpi)
+        {
+            rows.insert(rows.len() - 1, vec![Control::StatusPage]);
+        }
         let (navigation, content) = rows.split_first().expect("settings navigation");
         let navigation = navigation::SettingsNavigation::new(modal.width / dpi, navigation);
         let body_inset = if widget_editor {
@@ -1499,8 +1503,6 @@ fn push_row(
     let card_actions = element_actions && row[0].element_card_index().is_some();
     let width = if card_actions {
         width.min(374. * unit)
-    } else if matches!(row, [DiagnosticTheme, StatusPage]) {
-        width.min(400. * unit)
     } else {
         width
     };

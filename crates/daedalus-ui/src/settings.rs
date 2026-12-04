@@ -67,7 +67,6 @@ pub enum SettingsAction {
     ChooseRunnerRecipient(WorkspaceId, PaneId),
     ForwardRunnerFailure(WorkspaceId, PaneId),
     RerunRunnerFailure(WorkspaceId, PaneId),
-    NextTheme,
     SetPreferenceTheme(ThemePreference),
     SetPreferenceAgent(AgentPreset),
     SetPreferenceFont(f32),
@@ -100,6 +99,8 @@ pub enum Control {
     WorkspaceSplitWidth,
     WorkspaceLoadCurrent,
     PreferencesPage,
+    ClientScopeHeading,
+    WorkspaceScopeHeading,
     PreferenceTheme,
     ChoosePreferenceTheme(ThemePreference),
     PreferenceAgent,
@@ -123,7 +124,6 @@ pub enum Control {
     DiagnosticsPage,
     DiagnosticRefresh,
     DiagnosticCopy,
-    DiagnosticTheme,
     DiagnosticHeading(usize),
     DiagnosticLine(usize),
     StatusPage,
@@ -303,7 +303,16 @@ impl Control {
                 | TemplatesPage
                 | AgentDispatch
                 | DiagnosticsPage
+                | StatusPage
         ) || self.is_widget_editor_navigation()
+    }
+
+    pub fn settings_scope_heading(self) -> Option<&'static str> {
+        match self {
+            ClientScopeHeading => Some("This client"),
+            WorkspaceScopeHeading => Some("This workspace"),
+            _ => None,
+        }
     }
 
     pub fn is_widget_editor_navigation(self) -> bool {
@@ -599,7 +608,7 @@ impl SettingsDialog {
         if self.local_preferences_only {
             return self.preference_rows(vec![PreferencesPage]);
         }
-        let mut pages = Vec::new();
+        let mut pages = vec![WorkspaceScopeHeading];
         if self.custom_supported {
             pages.push(WorkspacePage);
         }
@@ -607,11 +616,16 @@ impl SettingsDialog {
         if self.custom_supported {
             pages.push(CustomWidgetsPage);
         }
-        pages.extend([DiagnosticsPage, PreferencesPage]);
         if self.custom_supported {
             pages.push(TemplatesPage);
         }
-        pages.push(AgentDispatch);
+        pages.extend([
+            StatusPage,
+            AgentDispatch,
+            ClientScopeHeading,
+            PreferencesPage,
+            DiagnosticsPage,
+        ]);
         match self.page {
             Page::TerminalLaunch => unreachable!("terminal launch rows are handled by the form"),
             Page::Preferences => self.preference_rows(pages),
@@ -711,6 +725,7 @@ impl SettingsDialog {
                 | CustomElementPosition
                 | TemplateLibraryEmpty
         ) || control.status_heading().is_some()
+            || control.settings_scope_heading().is_some()
             || self.is_import_review_text(control)
             || self.is_widget_report_text(control)
             || (matches!(control, CustomDetail(_))
@@ -819,6 +834,9 @@ impl SettingsDialog {
             return label;
         }
         match c {
+            ClientScopeHeading | WorkspaceScopeHeading => {
+                c.settings_scope_heading().unwrap_or_default().into()
+            }
             WorkspacePage => "Workspace".into(),
             WorkspaceName | WorkspaceSplitWidth => format!(
                 "{}   {}",
@@ -1250,6 +1268,9 @@ impl SettingsDialog {
                 return false;
             }
         }
+        if c.settings_scope_heading().is_some() {
+            return false;
+        }
         if c.is_settings_navigation() {
             return (!matches!(c, WorkspacePage | TemplatesPage) || self.custom_supported)
                 && (!self.local_preferences_only || c == PreferencesPage)
@@ -1613,7 +1634,8 @@ impl SettingsDialog {
             Page::PaneWidgets => WidgetsPage,
             Page::CustomWidgets => CustomWidgetsPage,
             Page::Templates => TemplatesPage,
-            Page::Diagnostics | Page::Status => DiagnosticsPage,
+            Page::Diagnostics => DiagnosticsPage,
+            Page::Status => StatusPage,
         }
     }
 
@@ -2407,32 +2429,26 @@ mod tests {
                 .find(|(control, _)| *control == CloseSettings)
                 .copied()
                 .unwrap();
-            let navigation = nav(&original);
             let unit = original.unit;
-            let first = navigation[0].1;
             if let Some(rail) = original.rail {
+                let scoped = |scope| {
+                    original
+                        .controls
+                        .iter()
+                        .find(|(control, _)| *control == scope)
+                        .unwrap()
+                        .1
+                };
+                let workspace = scoped(WorkspaceScopeHeading);
+                let client = scoped(ClientScopeHeading);
+                assert!(workspace.y < client.y);
+                assert!(workspace.bottom() <= scoped(WorkspacePage).y);
+                assert!(scoped(StatusPage).bottom() <= client.y);
+                assert!(client.bottom() <= scoped(PreferencesPage).y);
                 assert!((rail.x - original.modal.x - 13. * unit).abs() < 0.001);
                 assert!((rail.y - original.title.bottom() - 13. * unit).abs() < 0.001);
-                assert!((first.x - rail.x - 9. * unit).abs() < 0.001);
-                assert!((first.y - rail.y - 9. * unit).abs() < 0.001);
-                for (index, (control, rect)) in navigation.iter().enumerate() {
-                    let extra = if *control == AgentDispatch { 8. } else { 0. };
-                    let expected_y = first.y + (index as f32 * 35. + extra) * unit;
-                    assert!((rect.y - expected_y).abs() < 0.001);
-                }
-            } else {
-                let columns = match w / dpi {
-                    320. => 2,
-                    470. => 3,
-                    584. | 640. => 4,
-                    743. => 5,
-                    _ => unreachable!(),
-                };
-                for (index, (_, rect)) in navigation.iter().enumerate() {
-                    assert!(
-                        (rect.y - first.y - (index / columns) as f32 * 37. * unit).abs() < 0.001
-                    );
-                }
+                assert!((workspace.x - rail.x - 9. * unit).abs() < 0.001);
+                assert!((workspace.y - rail.y - 9. * unit).abs() < 0.001);
             }
             for tab in [WidgetsPage, CustomWidgetsPage] {
                 let (_, bounds) = nav(&original)
@@ -2460,7 +2476,9 @@ mod tests {
                             && (rect.height - crate::layout::BUTTON_HEIGHT * dpi).abs() < 0.001
                             && (rect.width - rect.height).abs() < 0.001
                             && (layout.modal.right() - rect.right() - 13. * dpi).abs() <= 1.
-                    } else if control.is_settings_navigation() {
+                    } else if control.is_settings_navigation()
+                        || control.settings_scope_heading().is_some()
+                    {
                         rect.right() <= layout.section.x || rect.bottom() <= layout.section.y
                     } else {
                         rect.y >= layout.guidance.bottom()

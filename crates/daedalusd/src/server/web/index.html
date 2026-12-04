@@ -636,14 +636,21 @@
   <dialog id="settings" aria-labelledby="settings-heading">
     <header><h2 id="settings-heading" class="dialog-icon" data-icon="settings">Workspace settings</h2><button class="dialog-icon" data-icon="close" type="button" data-close aria-label="Close" title="Close"></button></header>
     <nav id="settings-sections" class="controls dialog-nav settings-rail" aria-label="Settings sections">
-      <button type="button" class="dialog-icon" data-icon="folder" data-settings-section="shared" data-agent-action="settings.get">Workspace</button>
-      <button type="button" class="dialog-icon" data-icon="launch" data-settings-section="launch">Launch presets</button>
-      <button type="button" class="dialog-icon" data-icon="split" data-settings-section="pane">Pane widgets</button>
-      <button type="button" class="dialog-icon" data-icon="board" data-settings-section="widgets" data-agent-action="widget.results">Custom widgets</button>
-      <button type="button" class="dialog-icon" data-icon="activity" data-settings-section="diagnostics" data-agent-action="session.inspect">Diagnostics</button>
-      <button type="button" class="dialog-icon" data-icon="settings" data-settings-section="preferences">Preferences</button>
-      <button type="button" class="dialog-icon" data-icon="copy" data-settings-section="templates" data-agent-action="widget.template.list">Templates</button>
-      <button id="settings-open-board" type="button" class="dialog-icon" data-icon="board" data-agent-action="agent.board" disabled>Agent Board</button>
+      <div class="settings-scope" role="group" aria-labelledby="settings-workspace-scope">
+        <p id="settings-workspace-scope" class="settings-scope-title">This workspace</p>
+        <button type="button" class="dialog-icon" data-icon="folder" data-settings-section="shared" data-agent-action="settings.get">Workspace</button>
+        <button type="button" class="dialog-icon" data-icon="launch" data-settings-section="launch">Launch presets</button>
+        <button type="button" class="dialog-icon" data-icon="split" data-settings-section="pane">Pane widgets</button>
+        <button type="button" class="dialog-icon" data-icon="board" data-settings-section="widgets" data-agent-action="widget.results">Custom widgets</button>
+        <button type="button" class="dialog-icon" data-icon="copy" data-settings-section="templates" data-agent-action="widget.template.list">Templates</button>
+        <button id="settings-workspace-status" class="dialog-icon" data-icon="activity" type="button" data-settings-section="status-editor" data-agent-action="status.publish">Workspace status</button>
+        <button id="settings-open-board" type="button" class="dialog-icon" data-icon="board" data-agent-action="agent.board" disabled>Agent Board</button>
+      </div>
+      <div class="settings-scope" role="group" aria-labelledby="settings-client-scope">
+        <p id="settings-client-scope" class="settings-scope-title">This client</p>
+        <button type="button" class="dialog-icon" data-icon="settings" data-settings-section="preferences">Preferences</button>
+        <button type="button" class="dialog-icon" data-icon="activity" data-settings-section="diagnostics" data-agent-action="session.inspect">Diagnostics</button>
+      </div>
     </nav>
     <div id="settings-notice">
       <p id="settings-status" role="status" tabindex="-1"></p>
@@ -652,6 +659,7 @@
     <div id="settings-content">
       <section id="settings-preferences" aria-label="Preferences" hidden>
         <h3 class="dialog-icon" data-icon="settings">Preferences</h3>
+        <p class="diagnostics-description">Changes apply to this browser.</p>
         <div id="settings-preference-fields">
           <div class="settings-field">
             <label for="preference-theme">Theme</label>
@@ -813,11 +821,8 @@
               <span id="diagnostics-copy-tooltip" class="utility-tooltip" aria-hidden="true">Copy diagnostics</span>
             </span>
           </div>
-          <div class="diagnostics-preferences">
-            <button id="diagnostics-theme" class="dialog-icon" data-icon="sun" type="button"></button>
-            <button id="diagnostics-workspace-status" class="dialog-icon" data-icon="activity" type="button" data-agent-action="status.publish">Workspace status</button>
-          </div>
         </div>
+        <p id="diagnostics-freshness" class="diagnostics-description"></p>
         <p id="diagnostics-status" role="status"></p>
         <div id="diagnostic-results" role="region" aria-label="Diagnostics report" data-agent-action="session.inspect"></div>
       </section>
