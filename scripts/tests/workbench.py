@@ -933,7 +933,18 @@ def exercise_workspace_status(ui, cli):
     until("daemon agent status in the terminal accessibility tree", agent_thinking)
 
 
+def board_destination_baseline(ui, scenario):
+    for destination in scenario["expected"]["destinations"]:
+        ui.activate_button(destination)
+        ui.wait_focus(destination)
+
+
 def exercise_agent_board(ui, cli, desktop_captures):
+    scenario = json.loads(
+        (Path(__file__).parent / "fixtures" / "workbench-ux-scenarios.json").read_text(
+            encoding="utf-8"
+        )
+    )["board_destination_baseline"]
     listing = cli("workspace", "list", "--json")
     assert listing.returncode == 0, listing.stderr
     workspace = json.loads(listing.stdout)[0]["id"]
@@ -970,7 +981,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
         ui.key("Control_L", "a")
         ui.type_text(value)
 
-    for name in ("lead", "worker"):
+    for name in scenario["seed"]["participants"]:
         ui.click_control("Register participant")
         edit("Participant name", "x" + name)
         ui.key("Home")
@@ -991,6 +1002,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
     worker = next(
         member for member in agent("board")["participants"] if member["name"] != lead
     )
+    board_destination_baseline(ui, scenario)
     ui.click_control("Tasks")
 
     def dispatch(action, goal):

@@ -6,6 +6,7 @@ const { test } = require("node:test");
 const { chromium } = require(process.env.DAEDALUS_PLAYWRIGHT_MODULE || "playwright");
 const { screenshotPath } = require("./docs-screenshot.cjs");
 const fixture = require("./fixtures/workbench-actions-v2.json");
+const { board_destination_baseline: boardBaseline } = require("./fixtures/workbench-ux-scenarios.json");
 const { agentBoardReply, emptyAgentBoard } = require("./fixtures/agent-board.cjs");
 
 const assets = join(__dirname, "../../crates/daedalusd/src/server/web");
@@ -702,6 +703,29 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
   await page.goto("http://127.0.0.1:" + server.address().port + "/#" + token);
   return { page, calls, state, errors };
 }
+
+test("board_destination_baseline selects each supported destination and keeps its labels", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, async (page, state) => {
+    await page.setViewportSize(boardBaseline.viewport.compact);
+    state.board.participants = boardBaseline.seed.participants.map((name, index) => ({
+      name, pane: userWorkspace.panes[index].id, online: true,
+    }));
+    state.board.orchestrator = boardBaseline.seed.participants[0];
+  }, { hasTouch: true });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByText("Orchestrator · " + boardBaseline.seed.participants[0] + " · Online", { exact: true }).waitFor();
+  const nav = board.getByRole("navigation", { name: "Agent Board destinations" });
+  assert.deepEqual(await nav.getByRole("button").allTextContents(), boardBaseline.expected.destinations);
+  for (const name of boardBaseline.expected.destinations) {
+    const destination = nav.getByRole("button", { name, exact: true });
+    await destination.press("Enter");
+    assert.equal(await destination.getAttribute("aria-current"), "true");
+    await board.getByRole("region", { name, exact: true }).waitFor();
+  }
+  await poll(() => boardBaseline.expected.requiredReads.every((action) =>
+    calls.some(({ request }) => request.action === action)));
+});
 
 test("the workbench starts from one module with private application bindings", async (t) => {
   const { page, errors } = await start(t, userWorkspace, undefined, { exposeBindings: false });
