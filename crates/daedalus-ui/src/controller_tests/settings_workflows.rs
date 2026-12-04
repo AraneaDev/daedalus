@@ -450,6 +450,15 @@ fn widget_source_preview_and_reorder_keeps_the_selected_input_and_element() {
     w.commands.try_iter().for_each(drop);
     apply_control(&mut w, Control::CustomWidgetsPage);
     apply_control(&mut w, Control::CustomNew);
+    apply_control(&mut w, Control::CustomElements);
+    let tree =
+        accessibility::workbench_tree(&w.app.state, 1440., 900., 1., &mut Default::default());
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("No preview yet."))
+    );
+    apply_control(&mut w, Control::CustomEditorDefinition);
     apply_control(&mut w, Control::CustomCommandSource);
     w.app
         .state

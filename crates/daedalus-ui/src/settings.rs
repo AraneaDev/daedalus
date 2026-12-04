@@ -793,10 +793,22 @@ impl SettingsDialog {
     }
 
     pub fn control_order(&self) -> impl Iterator<Item = Control> + use<> {
+        let rows = self.rows();
+        let preview = [
+            CustomPreviewHeading,
+            CustomPreviewFreshness,
+            CustomDetail(0),
+        ]
+        .map(|control| {
+            (self.widget_editor_page() == Some(CustomElements)
+                && !rows.iter().flatten().any(|candidate| *candidate == control))
+            .then_some(control)
+        });
         self.has_header_close()
             .then_some(CloseSettings)
             .into_iter()
-            .chain(self.rows().into_iter().flatten())
+            .chain(rows.into_iter().flatten())
+            .chain(preview.into_iter().flatten())
     }
 
     pub(crate) fn has_header_close(&self) -> bool {
