@@ -2391,7 +2391,8 @@ fn compact_widget_report_scrolls_through_every_wrapped_line_of_one_reading() {
         frame.labels(width, height);
     };
 
-    frame.labels(width, height);
+    let labels = frame.labels(width, height);
+    assert!(labels.iter().any(|label| label.starts_with("Last read · ")));
     let start = visible_glyphs(&frame);
     assert!(start.iter().any(|range| range.start == 0));
     assert!(!start.iter().any(|range| range.end == value.len()));

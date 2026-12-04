@@ -263,25 +263,6 @@ impl SettingsDialog {
                 "Show preview"
             }
             .into(),
-            CustomReportFreshness => {
-                let read = self
-                    .custom
-                    .report_read_at
-                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map_or_else(
-                        || "Unavailable".into(),
-                        |duration| {
-                            let seconds = duration.as_secs() % 86_400;
-                            format!(
-                                "{:02}:{:02}:{:02} UTC",
-                                seconds / 3600,
-                                seconds / 60 % 60,
-                                seconds % 60
-                            )
-                        },
-                    );
-                format!("Last read · {read}")
-            }
             CustomCommandSource => "Command".into(),
             CustomPublishedSource => "Published status".into(),
             CustomObservedHeading => "Observed output keys".into(),
@@ -417,7 +398,6 @@ impl SettingsDialog {
             | CustomObservedHeading
             | CustomSourceHeading
             | CustomSourceInAdvanced
-            | CustomReportFreshness
             | CustomPreviewFreshness
             | CustomDetail(_) => false,
             _ => true,

@@ -39,7 +39,7 @@ impl SettingsDialog {
                 .map(|row| row.iter().copied().map(CustomViewAction).collect()),
         );
         if self.is_widget_report() {
-            rows.push(vec![CustomReportFreshness, CustomManage]);
+            rows.push(vec![CustomManage]);
             if self.custom.manage_report {
                 rows.extend([
                     vec![CustomEdit, CustomPin],
@@ -339,6 +339,26 @@ impl SettingsDialog {
             self.first_row = 0;
         }
         self.update_widget_detail_result(result);
+    }
+
+    pub fn widget_report_freshness(&self) -> String {
+        let read = self
+            .custom
+            .report_read_at
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or_else(
+                || "Unavailable".into(),
+                |duration| {
+                    let seconds = duration.as_secs() % 86_400;
+                    format!(
+                        "{:02}:{:02}:{:02} UTC",
+                        seconds / 3600,
+                        seconds / 60 % 60,
+                        seconds % 60
+                    )
+                },
+            );
+        format!("Last read · {read}")
     }
 
     pub fn update_widget_detail_result(&mut self, result: WidgetResult) {

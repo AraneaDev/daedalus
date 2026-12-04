@@ -187,9 +187,11 @@ impl TextRenderer {
             .flatten();
         let report = dialog.widget_report();
         let report_status = report.map(|result| result.status_text());
-        let guidance = report_status
-            .as_deref()
-            .map_or_else(|| dialog.guidance(), |status| [status, ""]);
+        let report_freshness = report.map(|_| dialog.widget_report_freshness());
+        let guidance = report_status.as_deref().map_or_else(
+            || dialog.guidance(),
+            |status| [status, report_freshness.as_deref().unwrap_or_default()],
+        );
         for (index, message) in guidance.into_iter().enumerate() {
             line(
                 self,

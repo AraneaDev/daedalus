@@ -171,7 +171,6 @@ pub enum Control {
     CustomSourceInAdvanced,
     CustomToggleFieldSelectors,
     CustomToggleElementPreview,
-    CustomReportFreshness,
     CustomCommandSource,
     CustomPublishedSource,
     CustomObservedHeading,
@@ -759,7 +758,6 @@ impl SettingsDialog {
                 | CustomPreviewHeading
                 | CustomSourceHeading
                 | CustomSourceInAdvanced
-                | CustomReportFreshness
                 | CustomObservedHeading
                 | CustomMissingPreviewFields
                 | CustomPreviewFreshness

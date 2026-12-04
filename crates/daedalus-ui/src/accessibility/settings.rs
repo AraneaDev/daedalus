@@ -83,6 +83,7 @@ pub(super) fn fields(
     );
     if let Some(report) = settings.widget_report() {
         let mut status = named(Role::Status, report.status_text());
+        status.set_description(settings.widget_report_freshness());
         status.set_live(Live::Polite);
         status.set_bounds(bounds(layout.guidance));
         dialog.push_child(guidance_id);
