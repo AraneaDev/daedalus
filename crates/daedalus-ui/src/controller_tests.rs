@@ -217,6 +217,7 @@ fn widget_editor_builds_previews_and_saves_a_daemon_definition() {
     workbench.app.handle_settings_action(duplicate);
     assert!(workbench.commands.try_recv().is_err());
     let result = WidgetResult {
+        observed_keys: Default::default(),
         element_values: Default::default(),
         label: "Ready".into(),
         level: StatusLevel::Ok,
@@ -1388,8 +1389,7 @@ fn local_approval_enter_uses_focused_choice_and_new_prompts_start_on_decline() {
     };
     let first = uuid::Uuid::new_v4();
     w.app.handle_daemon_event(prompt(first));
-    let tree =
-        accessibility::workbench_tree(&w.app.state, 720., 480., 1., &mut Default::default());
+    let tree = accessibility::workbench_tree(&w.app.state, 720., 480., 1., &mut Default::default());
     assert!(tree.nodes.iter().any(|(_, node)| {
         node.label() == Some("Read clipboard text")
             && node

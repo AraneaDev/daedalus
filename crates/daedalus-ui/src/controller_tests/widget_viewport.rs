@@ -447,6 +447,7 @@ fn button_details_show_cached_status_and_the_primary_action_beyond_the_first_fou
     w.app.state.widget_results.push(WidgetSnapshot {
         id: "widget-0".into(),
         result: WidgetResult {
+            observed_keys: Default::default(),
             element_values: Default::default(),
             label: "Last run".into(),
             level: StatusLevel::Ok,
@@ -613,6 +614,7 @@ fn inline_widget_button_sends_its_named_action_and_group_click_opens_details() {
                 label: "Untracked files".into(),
                 level: StatusLevel::Ok,
                 details: vec![("Untracked files".into(), "notes.txt".into())],
+                observed_keys: Default::default(),
                 element_values: Default::default(),
             }),
         ))),
@@ -662,6 +664,7 @@ fn inline_widget_button_sends_its_named_action_and_group_click_opens_details() {
                 label: "Primary action ran".into(),
                 level: StatusLevel::Ok,
                 details: Vec::new(),
+                observed_keys: Default::default(),
                 element_values: Default::default(),
             },
         ))),
@@ -713,6 +716,7 @@ fn closing_widget_output_restores_the_exact_footer_action_without_stealing_termi
                     label: "Checks completed".into(),
                     level: StatusLevel::Ok,
                     details: vec![("Output".into(), "Checked".into())],
+                    observed_keys: Default::default(),
                     element_values: Default::default(),
                 },
             ))),
@@ -821,6 +825,7 @@ fn a_delayed_pinned_widget_output_keeps_newer_terminal_search_open() {
                 label: "Older result".into(),
                 level: StatusLevel::Ok,
                 details: vec![("Output".into(), "old result".into())],
+                observed_keys: Default::default(),
                 element_values: Default::default(),
             }),
         ))),
@@ -875,6 +880,7 @@ fn delayed_footer_output_does_not_open_the_revised_widget() {
                 label: "Earlier action completed".into(),
                 level: StatusLevel::Ok,
                 details: vec![("Diff".into(), "notes.txt".into())],
+                observed_keys: Default::default(),
                 element_values: Default::default(),
             }),
         ))),
@@ -914,6 +920,7 @@ fn footer_widget_summaries_announce_severity_without_opening_a_dialog() {
                     label: "Checks completed".into(),
                     level,
                     details: Vec::new(),
+                    observed_keys: Default::default(),
                     element_values: Default::default(),
                 },
             ))),
@@ -942,6 +949,7 @@ fn footer_details_open_a_report_without_invoking_the_primary_action() {
         label: "Checks completed".into(),
         level: StatusLevel::Ok,
         details: vec![("Output".into(), "Report contents".into())],
+        observed_keys: Default::default(),
         element_values: Default::default(),
     };
     w.app.state.widget_results = vec![WidgetSnapshot {
@@ -1044,6 +1052,7 @@ fn footer_output_is_cleared_when_the_displayed_widget_changes() {
         label: "Earlier action completed".into(),
         level: StatusLevel::Ok,
         details: vec![("Diff".into(), "notes.txt".into())],
+        observed_keys: Default::default(),
         element_values: Default::default(),
     };
     w.app.handle_daemon_event(UiEvent::Workbench {
@@ -1125,6 +1134,7 @@ fn pending_settings_output_requires_the_same_widget_after_a_snapshot() {
             label: "Earlier diff completed".into(),
             level: StatusLevel::Ok,
             details: vec![("Diff".into(), "notes.txt".into())],
+            observed_keys: Default::default(),
             element_values: Default::default(),
         };
         w.app.handle_daemon_event(UiEvent::Workbench {
@@ -1201,6 +1211,7 @@ fn delayed_widget_output_keeps_the_current_details_view() {
         .handle_daemon_event(UiEvent::WorkbenchCapability(true));
     w.app.state.workbench = Some((id, widgets(&[true, true])));
     let refresh = WidgetResult {
+        observed_keys: Default::default(),
         element_values: Default::default(),
         label: "Current details".into(),
         level: StatusLevel::Ok,
@@ -1213,6 +1224,7 @@ fn delayed_widget_output_keeps_the_current_details_view() {
         })
         .to_vec();
     let output = WidgetResult {
+        observed_keys: Default::default(),
         element_values: Default::default(),
         label: "Earlier action output".into(),
         level: StatusLevel::Info,
@@ -1344,6 +1356,7 @@ fn footer_overflow_opens_the_custom_list_and_details_actions_restore_terminal_fo
     w.app.state.widget_results = vec![WidgetSnapshot {
         id: "widget-1".into(),
         result: WidgetResult {
+            observed_keys: Default::default(),
             element_values: Default::default(),
             label: "Tests ready".into(),
             level: StatusLevel::Ok,

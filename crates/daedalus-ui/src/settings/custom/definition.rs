@@ -101,14 +101,55 @@ impl SettingsDialog {
                 rows.push(vec![CustomTemplate, LoadWidgetTemplate, CustomPin]);
             }
         }
-        rows.extend([
-            vec![CustomName],
-            vec![CustomExecutable, CustomPublish],
-            vec![CustomArguments],
-            vec![CustomInterval, CustomOutput],
-        ]);
-        self.append_picker_options(&mut rows, CustomOutput);
-        rows.extend([vec![CustomSummary], vec![CustomDetails], vec![CustomUrl]]);
+        rows.push(vec![CustomName]);
+        if let Some(draft) = &self.custom.draft
+            && draft.simple_source()
+        {
+            rows.push(vec![CustomSourceHeading]);
+            rows.push(vec![CustomCommandSource, CustomPublishedSource]);
+            if draft.published_source {
+                rows.push(vec![CustomPublish]);
+            } else {
+                rows.extend([
+                    vec![CustomExecutable],
+                    vec![CustomArguments],
+                    vec![CustomInterval, CustomOutput],
+                ]);
+                self.append_picker_options(&mut rows, CustomOutput);
+            }
+        } else {
+            rows.push(vec![CustomSourceInAdvanced]);
+        }
+        let count = self.custom.observed_keys().count();
+        if count > 0 {
+            rows.push(vec![CustomObservedHeading]);
+            rows.extend(
+                (0..count)
+                    .map(|index| vec![CustomObservedKey(index), CustomObservedDetailKey(index)]),
+            );
+        }
+        if !self.custom.missing_preview_fields().is_empty() {
+            rows.push(vec![CustomMissingPreviewFields]);
+        }
+        if self.custom.preview_stale
+            || self
+                .custom
+                .preview
+                .as_ref()
+                .is_some_and(|result| result.level == daedalus_proto::StatusLevel::Error)
+        {
+            rows.push(vec![CustomPreviewFreshness]);
+        }
+        rows.push(vec![CustomToggleFieldSelectors]);
+        if self
+            .custom
+            .draft
+            .as_ref()
+            .is_some_and(|draft| draft.show_field_selectors)
+        {
+            rows.extend([vec![CustomSummary], vec![CustomDetails]]);
+        }
+        rows.push(vec![CustomUrl]);
         rows.push(vec![CustomPrimaryAction]);
         self.append_picker_options(&mut rows, CustomPrimaryAction);
         if self.template_edit.is_none() {
@@ -577,16 +618,25 @@ impl SettingsDialog {
             }
             CustomSave => return editor.save(id).map(Some),
             CustomSaveTemplate => {
-                let widget = editor
-                    .draft
-                    .as_ref()
-                    .ok_or("Open a widget to save it as a template")?
-                    .build()?;
+                let (name, definition) = if let Some(draft) = &editor.draft {
+                    let widget = draft.build()?;
+                    (widget.name, widget.definition.unwrap_or_default())
+                } else {
+                    let widget = editor
+                        .selected()
+                        .ok_or("Select a widget to save as a template")?;
+                    let definition = editor
+                        .state
+                        .as_ref()
+                        .and_then(|state| state.document.widget_definition(widget))
+                        .ok_or("No widget definition")?;
+                    (widget.name.clone(), definition.clone())
+                };
                 let mut templates = editor.library.templates.clone();
                 templates.push(WidgetTemplate {
                     id: uuid::Uuid::new_v4().to_string(),
-                    name: widget.name,
-                    definition: widget.definition.unwrap_or_default(),
+                    name,
+                    definition,
                 });
                 return Ok(Some(ClientMessage::UpdateWidgetTemplates {
                     revision: editor.library.revision,

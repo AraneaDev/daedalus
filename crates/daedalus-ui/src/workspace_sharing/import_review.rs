@@ -60,6 +60,7 @@ pub(super) fn project(
         }
     }
     WidgetResult {
+        observed_keys: Default::default(),
         element_values: Default::default(),
         label,
         level: StatusLevel::Info,

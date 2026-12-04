@@ -252,7 +252,11 @@ pub(super) fn fields(
                     Control::ElementCard(_, ElementCardControl::Heading)
                 )
                 || control.status_heading().is_some()
-                || control.settings_scope_heading().is_some() =>
+                || control.settings_scope_heading().is_some()
+                || matches!(
+                    control,
+                    Control::CustomSourceHeading | Control::CustomObservedHeading
+                ) =>
             {
                 named(Role::Heading, settings.label(control))
             }
@@ -393,6 +397,8 @@ pub(super) fn fields(
                     || matches!(
                         control,
                         Control::SelectAssignment(_)
+                            | Control::CustomCommandSource
+                            | Control::CustomPublishedSource
                             | Control::SelectWidget(_)
                             | Control::SelectTemplate(_)
                     )
@@ -593,6 +599,7 @@ mod tests {
             details: (0..150)
                 .map(|index| (format!("Reading {index}"), "Value".into()))
                 .collect(),
+            observed_keys: Default::default(),
             element_values: Default::default(),
         });
         let Some(Control::CustomDetail(index)) = settings.control_order().nth(124) else {
@@ -1207,6 +1214,7 @@ mod tests {
             label: "Ready".into(),
             level: StatusLevel::Ok,
             details: vec![("Log".into(), "Done".into())],
+            observed_keys: Default::default(),
             element_values: Default::default(),
         });
 

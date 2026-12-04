@@ -45,6 +45,9 @@ pub struct WidgetEditor {
     selection: WidgetSelection,
     pub draft: Option<WidgetDraft>,
     pub preview: Option<WidgetResult>,
+    pub preview_stale: bool,
+    pub manage_report: bool,
+    pub report_read_at: Option<std::time::SystemTime>,
     pub sharing: bool,
     pub showing_details: bool,
     pub action_output: bool,
@@ -120,6 +123,8 @@ impl WidgetEditor {
     }
 
     pub(crate) fn close_details(&mut self) {
+        self.manage_report = false;
+        self.report_read_at = None;
         self.showing_details = false;
         self.detail_session = None;
         self.report_refresh = None;
@@ -206,6 +211,7 @@ impl WidgetEditor {
         let token = uuid::Uuid::new_v4();
         self.preview = None;
         self.tested_widget = None;
+        self.preview_stale = false;
         self.widget_test = Some((token, name.into(), definition.clone()));
         Some(token)
     }
@@ -244,6 +250,48 @@ impl WidgetEditor {
         Some((name, definition, self.preview.as_ref()?))
     }
 
+    pub(crate) fn observed_keys(&self) -> impl Iterator<Item = (String, String)> + '_ {
+        self.tested_widget_sample()
+            .into_iter()
+            .flat_map(|(_, _, result)| &result.observed_keys)
+            .flat_map(|(source, keys)| {
+                keys.iter()
+                    .filter(|key| !key.contains(','))
+                    .map(move |key| (source.clone(), key.clone()))
+            })
+    }
+
+    pub(crate) fn missing_preview_fields(&self) -> Vec<String> {
+        let Some((_, definition, result)) = self.tested_widget_sample() else {
+            return Vec::new();
+        };
+        if result.observed_keys.is_empty() {
+            return Vec::new();
+        }
+        definition
+            .display
+            .summary
+            .iter()
+            .chain(&definition.display.details)
+            .chain(
+                definition
+                    .display
+                    .elements
+                    .iter()
+                    .filter_map(|element| element.value_field()),
+            )
+            .filter(|field| {
+                !result
+                    .observed_keys
+                    .get(&field.source)
+                    .is_some_and(|keys| keys.contains(&field.field))
+            })
+            .map(|field| format!("{}:{}", field.source, field.field))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
     pub(crate) fn has_current_widget_test(&self) -> bool {
         self.tested_widget
             .as_ref()
@@ -253,6 +301,8 @@ impl WidgetEditor {
     }
 
     pub fn clear_preview(&mut self) {
+        self.preview_stale |=
+            self.draft.is_some() && (self.preview.is_some() || self.widget_test.is_some());
         self.preview = None;
         self.tested_widget = None;
         self.widget_test = None;
@@ -303,6 +353,7 @@ impl WidgetEditor {
             template: None,
             definition: None,
         };
+        self.preview_stale = false;
         self.draft = Some(WidgetDraft::new(
             self.library.revision,
             widget,
@@ -323,6 +374,7 @@ impl WidgetEditor {
             .unwrap_or_default();
         let (revision, widget) = (state.revision, widget.clone());
         self.clear_preview();
+        self.preview_stale = false;
         self.draft = Some(WidgetDraft::new(revision, widget, definition, true));
     }
 
@@ -338,6 +390,7 @@ impl WidgetEditor {
             template: None,
             definition: None,
         };
+        self.preview_stale = false;
         self.draft = Some(WidgetDraft::new(
             revision,
             widget,
@@ -703,6 +756,9 @@ impl WidgetEditor {
             false
         };
         self.clear_preview();
+        if restored {
+            self.preview_stale = false;
+        }
         Some(restored)
     }
 

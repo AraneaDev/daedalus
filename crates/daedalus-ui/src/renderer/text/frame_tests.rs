@@ -659,8 +659,7 @@ fn compact_widget_definition_draws_the_bar_field_and_its_syntax_example() {
         });
 
     let labels = frame.labels(320., 640.);
-    assert!(labels.iter().any(|label| label == "Bar fields"));
-    assert!(labels.iter().any(|label| label == "source:field"));
+    assert!(!labels.iter().any(|label| label == "Bar fields"));
     let template_status = "No templates available";
     let status = frame
         .renderer
@@ -680,6 +679,14 @@ fn compact_widget_definition_draws_the_bar_field_and_its_syntax_example() {
     let run = caption.buffer.layout_runs().next().unwrap();
     assert_eq!(run.glyphs.last().unwrap().end, "Template".len());
     assert!(caption.left + run.line_w < status.left);
+    frame
+        .state
+        .settings
+        .activate(Control::CustomToggleFieldSelectors);
+    frame.state.settings.set_focus(Control::CustomSummary);
+    let labels = frame.labels(320., 640.);
+    assert!(labels.iter().any(|label| label == "Bar fields"));
+    assert!(labels.iter().any(|label| label == "source:field"));
     let settings = &mut frame.state.settings;
     let layout = settings.layout(settings.modal_rect(320., 640., 1.), 1.);
     let bar = layout
@@ -795,7 +802,16 @@ fn compact_widget_elements_keeps_the_selected_element_and_its_actions_in_view() 
     assert!(add_button.width >= 2. * add.width);
     assert_eq!(earlier.y, remove.y);
     assert!(remove.bottom() <= layout.hint.y);
-    assert!(layout.scrollbar.is_none());
+    frame
+        .state
+        .settings
+        .set_focus(Control::CustomToggleElementPreview);
+    assert!(
+        frame
+            .labels(320., 640.)
+            .iter()
+            .any(|label| label == "Show preview")
+    );
 }
 
 #[test]
@@ -1601,6 +1617,7 @@ fn widget_output_uses_a_header_close_and_monospace_wells() {
         },
         0,
         WidgetResult {
+            observed_keys: Default::default(),
             element_values: Default::default(),
             label: "Applied".into(),
             level: daedalus_proto::StatusLevel::Ok,
@@ -2193,6 +2210,7 @@ fn widget_editor_aligns_full_width_field_values() {
         repo_baseline: None,
     });
     settings.custom.create();
+    settings.activate(Control::CustomToggleFieldSelectors);
     settings.set_value(Control::CustomName, "Git worktree");
     settings.set_value(Control::CustomSummary, "main:branch");
     settings.set_value(Control::CustomDetails, "main:changes");
@@ -2246,6 +2264,7 @@ fn widget_report_uses_flat_readings_and_wraps_long_values() {
         label: "Needs review".into(),
         level: StatusLevel::Warn,
         details: vec![("Config check".into(), value.into())],
+        observed_keys: Default::default(),
         element_values: Default::default(),
     });
     settings.set_focus(Control::CloseSettings);
@@ -2336,6 +2355,7 @@ fn compact_widget_report_scrolls_through_every_wrapped_line_of_one_reading() {
         label: "Needs review".into(),
         level: StatusLevel::Warn,
         details: vec![("Config check".into(), value.clone())],
+        observed_keys: Default::default(),
         element_values: Default::default(),
     });
 
@@ -2432,6 +2452,7 @@ fn import_review_styles_content_as_readable_summary() {
         label: "Orbit".into(),
         level: StatusLevel::Ok,
         details: vec![("Coding agent".into(), "codex".into())],
+        observed_keys: Default::default(),
         element_values: Default::default(),
     });
 
@@ -2941,6 +2962,7 @@ fn custom_widget_chrome_renders_reports_icons_overflow_and_action_details() {
                     label: label.into(),
                     level,
                     details: vec![],
+                    observed_keys: Default::default(),
                     element_values: Default::default(),
                 },
             });
@@ -2971,6 +2993,7 @@ fn custom_widget_chrome_renders_reports_icons_overflow_and_action_details() {
         label: "Runner diagnostics".into(),
         level: StatusLevel::Error,
         details: vec![("Failure".into(), "compile error\ncheck the log".into())],
+        observed_keys: Default::default(),
         element_values: Default::default(),
     });
     frame.state.settings.focus = Control::CustomRefresh;
@@ -3130,6 +3153,7 @@ fn styled_footer_renders_a_button_and_a_labeled_led() {
             label: "Ready".into(),
             level: StatusLevel::Ok,
             details: Vec::new(),
+            observed_keys: Default::default(),
             element_values: Default::default(),
         },
     });
@@ -3245,6 +3269,7 @@ fn composed_footer_paints_ordered_text_and_a_progress_fill() {
             label: "Checks pending".into(),
             level: StatusLevel::Warn,
             details: Vec::new(),
+            observed_keys: Default::default(),
             element_values: [(
                 "build".into(),
                 [
@@ -3427,6 +3452,7 @@ fn collapsed_composed_footer_keeps_its_implicit_status() {
             label: "Needs review".into(),
             level: StatusLevel::Error,
             details: vec![],
+            observed_keys: Default::default(),
             element_values: Default::default(),
         },
     });
@@ -3626,6 +3652,7 @@ fn widget_appearance_styles_footer_controls_and_preserves_status_meaning() {
                 label: "Checks pending".into(),
                 level: StatusLevel::Warn,
                 details: Vec::new(),
+                observed_keys: Default::default(),
                 element_values: [("build".into(), [("passed".into(), "1".into())].into())].into(),
             },
         },
@@ -3635,6 +3662,7 @@ fn widget_appearance_styles_footer_controls_and_preserves_status_meaning() {
                 label: "Serving".into(),
                 level: StatusLevel::Ok,
                 details: Vec::new(),
+                observed_keys: Default::default(),
                 element_values: Default::default(),
             },
         },

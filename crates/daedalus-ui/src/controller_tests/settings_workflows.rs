@@ -433,6 +433,125 @@ fn timed_widget(name: &str) -> daedalus_proto::workbench::WidgetInstance {
 }
 
 #[test]
+fn widget_source_preview_and_reorder_keeps_the_selected_input_and_element() {
+    use daedalus_proto::{
+        StatusLevel,
+        workbench::{WidgetElement, WidgetResult, WidgetSource},
+    };
+    let workspace = workspace("Source preview");
+    let id = workspace.id;
+    let mut w = modern_client(workspace);
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        WorkbenchOperation::Read,
+        Ok(ResponsePayload::Workbench(workbench_snapshot(1))),
+    );
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::CustomWidgetsPage);
+    apply_control(&mut w, Control::CustomNew);
+    apply_control(&mut w, Control::CustomCommandSource);
+    w.app
+        .state
+        .settings
+        .set_value(Control::CustomName, "Build health");
+    w.app
+        .state
+        .settings
+        .set_value(Control::CustomExecutable, "fixture-check");
+    w.app
+        .state
+        .settings
+        .set_value(Control::CustomArguments, r#"["one argument"]"#);
+    apply_control(&mut w, Control::CustomPreview);
+    let UiCommand::Workbench {
+        operation, request, ..
+    } = w.command()
+    else {
+        panic!("typed preview request");
+    };
+    let ClientMessage::PreviewWidget { definition, .. } = *request else {
+        panic!("widget preview");
+    };
+    let WidgetSource::Command { command, .. } = &definition.sources[0].source else {
+        panic!("command source");
+    };
+    assert_eq!(command.argv, ["fixture-check", "one argument"]);
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        operation,
+        Ok(ResponsePayload::WidgetResult(WidgetResult {
+            label: "Checks passing".into(),
+            level: StatusLevel::Ok,
+            details: Vec::new(),
+            element_values: Default::default(),
+            observed_keys: [("main".into(), vec!["exit_code".into(), "json.ready".into()])].into(),
+        })),
+    );
+    assert_eq!(
+        w.app.state.settings.label(Control::CustomObservedKey(1)),
+        "Use for bar · main:json.ready"
+    );
+    apply_control(&mut w, Control::CustomObservedKey(1));
+    assert_eq!(
+        w.app.state.settings.value(Control::CustomSummary),
+        Some("main:json.ready")
+    );
+    assert!(w.app.state.settings.custom.preview_stale);
+
+    apply_control(&mut w, Control::CustomPublishedSource);
+    w.app
+        .state
+        .settings
+        .set_value(Control::CustomPublish, "ci.health");
+    apply_control(&mut w, Control::CustomPreview);
+    let UiCommand::Workbench {
+        operation, request, ..
+    } = w.command()
+    else {
+        panic!("typed preview request");
+    };
+    let ClientMessage::PreviewWidget { definition, .. } = *request else {
+        panic!("widget preview");
+    };
+    assert_eq!(
+        definition.sources[0].source,
+        WidgetSource::Published {
+            key: "ci.health".into()
+        }
+    );
+    daemon_workbench_reply(&mut w, id, operation, Err("Preview failed".into()));
+    assert_eq!(
+        w.app.state.settings.value(Control::CustomPublish),
+        Some("ci.health")
+    );
+
+    apply_control(&mut w, Control::CustomElements);
+    apply_control(&mut w, Control::CustomElementAddLabel);
+    apply_control(&mut w, Control::CustomElementAddStatus);
+    apply_control(&mut w, Control::CustomElementEarlier);
+    let widget = w
+        .app
+        .state
+        .settings
+        .custom
+        .draft
+        .as_ref()
+        .unwrap()
+        .build()
+        .unwrap();
+    assert_eq!(
+        widget.definition.unwrap().display.elements[0],
+        WidgetElement::Status
+    );
+    assert_eq!(
+        w.app.state.settings.label(Control::CustomElementPosition),
+        "Status · 1 of 2"
+    );
+}
+
+#[test]
 fn late_widget_test_cannot_populate_the_next_draft() {
     use daedalus_proto::{StatusLevel, workbench::WidgetResult};
 
@@ -458,6 +577,7 @@ fn late_widget_test_cannot_populate_the_next_draft() {
     };
     let result = |label: &str| {
         Ok(ResponsePayload::WidgetResult(WidgetResult {
+            observed_keys: Default::default(),
             element_values: Default::default(),
             label: label.into(),
             level: StatusLevel::Ok,
@@ -1029,7 +1149,14 @@ fn sharing_review_scope_keeps_source_destination_and_export_independent() {
     apply_control(&mut w, Control::WorkspacePage);
     let settings = &w.app.state.settings;
     let compact = settings.layout(settings.modal_rect(375., 620., 1.), 1.);
-    let rect_for = |target| compact.controls.iter().find(|(control, _)| *control == target).unwrap().1;
+    let rect_for = |target| {
+        compact
+            .controls
+            .iter()
+            .find(|(control, _)| *control == target)
+            .unwrap()
+            .1
+    };
     let status = rect_for(Control::StatusPage);
     let sharing = rect_for(Control::SharingPage);
     assert_eq!(status.y, sharing.y);
@@ -1429,6 +1556,7 @@ fn widget_details_hold_action_output_until_explicit_refresh() {
         Ok(ResponsePayload::Workbench(state)),
     );
     let result = WidgetResult {
+        observed_keys: Default::default(),
         element_values: Default::default(),
         label: "Ready".into(),
         level: StatusLevel::Ok,
@@ -1476,6 +1604,7 @@ fn widget_details_hold_action_output_until_explicit_refresh() {
         if widget == "runner" && action == "terminal")
     );
     let action_output = WidgetResult {
+        observed_keys: Default::default(),
         element_values: Default::default(),
         label: "Detailed output".into(),
         level: StatusLevel::Info,
@@ -1734,6 +1863,7 @@ fn manual_widget_refresh_ignores_results_for_an_older_workbench_snapshot() {
     let snapshot = |label: &str| WidgetSnapshot {
         id: "manual".into(),
         result: WidgetResult {
+            observed_keys: Default::default(),
             element_values: Default::default(),
             label: label.into(),
             level: StatusLevel::Ok,
@@ -1781,6 +1911,7 @@ fn widget_report_refresh_keeps_the_reading_and_reports_failure_before_retry() {
             label: label.into(),
             level: daedalus_proto::StatusLevel::Ok,
             details: vec![],
+            observed_keys: Default::default(),
             element_values: Default::default(),
         },
     };
@@ -2241,6 +2372,7 @@ fn duplicate_widget_test_keeps_the_in_flight_preview() {
         id,
         operation,
         Ok(ResponsePayload::WidgetResult(WidgetResult {
+            observed_keys: Default::default(),
             element_values: Default::default(),
             label: "Ready".into(),
             level: StatusLevel::Ok,
@@ -2340,6 +2472,7 @@ fn widget_preview_shows_the_tested_elements_before_saving() {
         Ok(ResponsePayload::WidgetResult(WidgetResult {
             label: "In progress".into(),
             level: StatusLevel::Warn,
+            observed_keys: Default::default(),
             element_values: [(
                 "build".into(),
                 [
@@ -2460,6 +2593,7 @@ fn busy_widget_preview_rejection_settles_only_its_request() {
         id,
         original,
         Ok(ResponsePayload::WidgetResult(WidgetResult {
+            observed_keys: Default::default(),
             element_values: Default::default(),
             label: "Original".into(),
             level: StatusLevel::Ok,
@@ -2477,6 +2611,7 @@ fn busy_widget_preview_rejection_settles_only_its_request() {
         id,
         operation,
         Ok(ResponsePayload::WidgetResult(WidgetResult {
+            observed_keys: Default::default(),
             element_values: Default::default(),
             label: "Edited".into(),
             level: StatusLevel::Ok,
@@ -3416,7 +3551,7 @@ fn settings_scope_and_diagnostics_reject_stale_reports_and_scroll_to_attributed_
     assert!(settings.scroll_output_key(&Key::Named(NamedKey::End), width, height, dpi));
     let end = settings.layout(modal, dpi);
     let mut reached_activity = end.controls.iter().any(|&(control, _)| control == activity);
-    for _ in 0..end.max_first_row {
+    for _ in 0..settings.control_order().count() {
         if reached_activity {
             break;
         }

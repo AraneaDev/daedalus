@@ -167,6 +167,19 @@ pub enum Control {
     ChooseWidgetTemplate(Option<usize>),
     LoadWidgetTemplate,
     CustomName,
+    CustomSourceHeading,
+    CustomSourceInAdvanced,
+    CustomToggleFieldSelectors,
+    CustomToggleElementPreview,
+    CustomReportFreshness,
+    CustomCommandSource,
+    CustomPublishedSource,
+    CustomObservedHeading,
+    CustomObservedKey(usize),
+    CustomObservedDetailKey(usize),
+    CustomMissingPreviewFields,
+    CustomPreviewFreshness,
+    CustomManage,
     CustomExecutable,
     CustomArguments,
     CustomInterval,
@@ -744,6 +757,12 @@ impl SettingsDialog {
                 | StatusSourcesEmpty
                 | PresetLaunchFailure(_)
                 | CustomPreviewHeading
+                | CustomSourceHeading
+                | CustomSourceInAdvanced
+                | CustomReportFreshness
+                | CustomObservedHeading
+                | CustomMissingPreviewFields
+                | CustomPreviewFreshness
                 | CustomElementPosition
                 | TemplateLibraryEmpty
         ) || control.status_heading().is_some()
@@ -1191,6 +1210,7 @@ impl SettingsDialog {
         self.custom.showing_details = true;
         self.custom.action_output = true;
         self.custom.preview = Some(daedalus_proto::workbench::WidgetResult {
+            observed_keys: Default::default(),
             element_values: Default::default(),
             label: "Runner failure".into(),
             level: daedalus_proto::StatusLevel::Error,
@@ -2074,18 +2094,19 @@ mod tests {
                 bounds(CustomExecutable).height,
                 crate::layout::FIELD_HEIGHT * layout.unit
             );
-            for (left, right) in [
-                (CustomExecutable, CustomPublish),
-                (CustomInterval, CustomOutput),
-            ] {
-                let (left, right) = (bounds(left), bounds(right));
-                if width < 500. {
-                    assert_eq!(left.x, right.x);
-                    assert!(left.bottom() <= right.y);
-                } else {
-                    assert_eq!(left.y, right.y);
-                    assert!(left.right() <= right.x);
-                }
+            assert!(
+                !layout
+                    .controls
+                    .iter()
+                    .any(|(control, _)| *control == CustomPublish)
+            );
+            let (left, right) = (bounds(CustomInterval), bounds(CustomOutput));
+            if width < 500. {
+                assert_eq!(left.x, right.x);
+                assert!(left.bottom() <= right.y);
+            } else {
+                assert_eq!(left.y, right.y);
+                assert!(left.right() <= right.x);
             }
         }
         for (index, &page) in pages.iter().enumerate() {
@@ -2704,6 +2725,7 @@ mod tests {
             details: (1..=15)
                 .map(|row| (format!("Reading {row}"), "Value".into()))
                 .collect(),
+            observed_keys: Default::default(),
             element_values: Default::default(),
         });
         let modal = dialog.modal_rect(width, height, dpi);

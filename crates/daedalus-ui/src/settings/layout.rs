@@ -469,6 +469,17 @@ impl SettingsDialog {
             guidance_height * unit,
         );
         let content_top = guidance.bottom() + body_gap * unit;
+        let side_preview_width = if widget_elements && width / unit >= 650. {
+            226. * unit
+        } else {
+            0.
+        };
+        let side_preview_x = content_left + width - side_preview_width;
+        let width = if side_preview_width > 0. {
+            width - side_preview_width - 12. * unit
+        } else {
+            width
+        };
         let preview = show_appearance_preview.then(|| {
             Rect::new(
                 content_left,
@@ -565,6 +576,21 @@ impl SettingsDialog {
                     .collect::<Vec<_>>()
             });
         let content = stacked_rows.as_deref().unwrap_or(content);
+        let show_side_preview = side_preview_width > 0.;
+        let hide_preview_toggle = show_side_preview
+            && self
+                .custom
+                .draft
+                .as_ref()
+                .is_some_and(|draft| !draft.preview_only);
+        let wide_elements = hide_preview_toggle.then(|| {
+            content
+                .iter()
+                .filter(|row| row.as_slice() != [Control::CustomToggleElementPreview])
+                .cloned()
+                .collect::<Vec<_>>()
+        });
+        let content = wide_elements.as_deref().unwrap_or(content);
         let inline_output = self.inline_widget_output().is_some();
         // A row that fits exactly can be a few ulps taller after scaling the viewport.
         let available = (footer_top - top) / unit + 0.001;
@@ -844,7 +870,33 @@ impl SettingsDialog {
         let mut pane_widget_groups: Vec<PaneWidgetGroupLayout> = Vec::new();
         let mut widget_appearance_groups = Vec::new();
         let mut element_cards: Vec<(usize, Rect)> = Vec::new();
+        let side_preview = show_side_preview;
         let mut preview_visible = false;
+        if side_preview {
+            controls.push((
+                Control::CustomPreviewHeading,
+                Rect::new(side_preview_x, top, side_preview_width, 29. * unit),
+            ));
+            if let Some((name, definition, result)) = self.custom.tested_widget_sample() {
+                live_widget_preview =
+                    WidgetFooterPreview::build(name, definition, result, side_preview_width, unit);
+                if let Some(preview) = &mut live_widget_preview {
+                    preview.place(side_preview_x, top + 36. * unit);
+                    controls.push((Control::CustomDetail(0), preview.bounds));
+                    preview_visible = true;
+                }
+            } else {
+                controls.push((
+                    Control::CustomPreviewFreshness,
+                    Rect::new(
+                        side_preview_x,
+                        top + 36. * unit,
+                        side_preview_width,
+                        29. * unit,
+                    ),
+                ));
+            }
+        }
         let mut field_captions = Vec::new();
         let mut report_readings = Vec::new();
         let mut output_readings = Vec::new();
@@ -967,6 +1019,13 @@ impl SettingsDialog {
                 let height = ((offsets[index + 1] - offsets[index] - argument_gap) * unit)
                     .min(footer_top - y);
                 controls.push((*control, Rect::new(content_left, y, row_width, height)));
+            } else if side_preview
+                && matches!(
+                    row,
+                    [Control::CustomPreviewHeading | Control::CustomDetail(0)]
+                )
+            {
+                continue;
             } else if row == [Control::CustomDetail(0)]
                 && let Some(preview) = &mut live_widget_preview
             {
@@ -1460,6 +1519,7 @@ impl SettingsDialog {
                 label: "Ready".into(),
                 level: StatusLevel::Ok,
                 details: Vec::new(),
+                observed_keys: Default::default(),
                 element_values: Default::default(),
             },
         })

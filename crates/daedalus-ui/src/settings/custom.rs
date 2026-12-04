@@ -159,6 +159,8 @@ impl SettingsDialog {
             DensityChoice(density) => display.appearance.density == density,
             SurfaceChoice(surface) => display.appearance.surface == surface,
             StatusChoice(status) => display.appearance.status == status,
+            CustomCommandSource => !draft.published_source,
+            CustomPublishedSource => draft.published_source,
             _ => false,
         }
     }
@@ -245,6 +247,71 @@ impl SettingsDialog {
                 }
             }
             CustomSharing => "Import / export".into(),
+            CustomSourceHeading => "Source type".into(),
+            CustomSourceInAdvanced => "Edit this widget's sources in Advanced.".into(),
+            CustomToggleFieldSelectors => {
+                if draft.is_some_and(|draft| draft.show_field_selectors) {
+                    "Hide advanced field selectors"
+                } else {
+                    "Advanced field selectors"
+                }
+                .into()
+            }
+            CustomToggleElementPreview => if draft.is_some_and(|draft| draft.preview_only) {
+                "Show elements"
+            } else {
+                "Show preview"
+            }
+            .into(),
+            CustomReportFreshness => {
+                let read = self
+                    .custom
+                    .report_read_at
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or_else(
+                        || "Unavailable".into(),
+                        |duration| {
+                            let seconds = duration.as_secs() % 86_400;
+                            format!(
+                                "{:02}:{:02}:{:02} UTC",
+                                seconds / 3600,
+                                seconds / 60 % 60,
+                                seconds % 60
+                            )
+                        },
+                    );
+                format!("Last read · {read}")
+            }
+            CustomCommandSource => "Command".into(),
+            CustomPublishedSource => "Published status".into(),
+            CustomObservedHeading => "Observed output keys".into(),
+            CustomObservedKey(index) | CustomObservedDetailKey(index) => {
+                let (source, key) = self.custom.observed_keys().nth(index)?;
+                let action = if matches!(control, CustomObservedDetailKey(_)) {
+                    "Use in details"
+                } else {
+                    "Use for bar"
+                };
+                format!("{action} · {source}:{key}")
+            }
+            CustomMissingPreviewFields => format!(
+                "Unavailable fields · {}",
+                self.custom.missing_preview_fields().join(", ")
+            ),
+            CustomPreviewFreshness => if self.custom.preview_stale {
+                "Preview is out of date. Preview again to check the current draft."
+            } else if self.custom.preview.is_some() {
+                "Preview reported an error."
+            } else {
+                "No preview yet."
+            }
+            .into(),
+            CustomManage => if self.custom.manage_report {
+                "Hide manage actions"
+            } else {
+                "Manage"
+            }
+            .into(),
             CustomBack => "Back".into(),
             CustomKeepEditing => "Keep editing".into(),
             CustomDiscardDraft => "Discard draft".into(),
@@ -342,7 +409,17 @@ impl SettingsDialog {
             CustomResolve | CustomResolveIncoming => {
                 !self.custom.is_reviewing_import() && self.next_import_conflict().is_some()
             }
-            CustomPreviewHeading | CustomDetail(_) => false,
+            CustomObservedKey(index) | CustomObservedDetailKey(index) => {
+                self.custom.observed_keys().nth(index).is_some()
+            }
+            CustomMissingPreviewFields => false,
+            CustomPreviewHeading
+            | CustomObservedHeading
+            | CustomSourceHeading
+            | CustomSourceInAdvanced
+            | CustomReportFreshness
+            | CustomPreviewFreshness
+            | CustomDetail(_) => false,
             _ => true,
         }
     }
@@ -442,6 +519,7 @@ impl SettingsDialog {
             CustomExecutable | CustomArguments | CustomInterval | CustomPublish
         ) {
             draft.change_source = true;
+            draft.published_source = self.focus == CustomPublish;
         }
         Some(match self.focus {
             CustomName => &mut draft.widget.name,
@@ -706,12 +784,62 @@ impl SettingsDialog {
             }
             return Ok(None);
         }
-        let id = self.widget_workspace.ok_or("No workspace is open")?;
+        let workspace = self.widget_workspace;
+        let id = || workspace.ok_or("No workspace is open");
         if self.apply_element_control(control) {
             return Ok(None);
         }
         let editor = &mut self.custom;
         match control {
+            CustomCommandSource | CustomPublishedSource => {
+                if let Some(draft) = editor.draft.as_mut() {
+                    let published = control == CustomPublishedSource;
+                    if draft.published_source != published {
+                        draft.published_source = published;
+                        draft.change_source = true;
+                        editor.clear_preview();
+                    }
+                }
+            }
+            CustomToggleFieldSelectors | CustomToggleElementPreview => {
+                if let Some(draft) = editor.draft.as_mut() {
+                    if control == CustomToggleFieldSelectors {
+                        draft.show_field_selectors = !draft.show_field_selectors;
+                    } else {
+                        draft.preview_only = !draft.preview_only;
+                    }
+                }
+            }
+            CustomObservedKey(index) | CustomObservedDetailKey(index) => {
+                let key = editor.observed_keys().nth(index);
+                if let Some((source, field)) = key
+                    && let Some(draft) = editor.draft.as_mut()
+                {
+                    let selector = format!("{source}:{field}");
+                    let details = matches!(control, CustomObservedDetailKey(_));
+                    draft.show_field_selectors = true;
+                    let list = if details {
+                        &mut draft.details
+                    } else {
+                        &mut draft.summary
+                    };
+                    if !list.split(',').any(|entry| entry.trim() == selector) {
+                        if !list.trim().is_empty() {
+                            list.push_str(", ");
+                        }
+                        list.push_str(&selector);
+                        editor.clear_preview();
+                    }
+                    self.focus = if details {
+                        CustomDetails
+                    } else {
+                        CustomSummary
+                    };
+                }
+            }
+            CustomManage => {
+                editor.manage_report = !editor.manage_report;
+            }
             CustomNew => {
                 editor.create();
                 self.focus = CustomName;
@@ -747,13 +875,13 @@ impl SettingsDialog {
                 if let Some(draft) = &mut editor.draft {
                     draft.widget.pinned = !draft.widget.pinned;
                 } else {
-                    return Ok(editor.update_selected(id, |widgets, index| {
+                    return Ok(editor.update_selected(id()?, |widgets, index| {
                         widgets[index].pinned = !widgets[index].pinned;
                     }));
                 }
             }
             CustomDuplicate => {
-                return Ok(editor.update_selected(id, |widgets, index| {
+                return Ok(editor.update_selected(id()?, |widgets, index| {
                     let mut copy = widgets[index].clone();
                     copy.id = uuid::Uuid::new_v4().to_string();
                     copy.name.push_str(" copy");
@@ -761,12 +889,12 @@ impl SettingsDialog {
                 }));
             }
             CustomRemove => {
-                return Ok(editor.update_selected(id, |widgets, index| {
+                return Ok(editor.update_selected(id()?, |widgets, index| {
                     widgets.remove(index);
                 }));
             }
             CustomMove | CustomMoveLater => {
-                return Ok(editor.update_selected(id, |widgets, index| {
+                return Ok(editor.update_selected(id()?, |widgets, index| {
                     let target = if control == CustomMove {
                         index - 1
                     } else {
@@ -798,10 +926,10 @@ impl SettingsDialog {
             | CustomPreview
             | CustomSave
             | CustomSaveTemplate => {
-                return self.definition_command(id, control);
+                return self.definition_command(id()?, control);
             }
             CustomRefresh | CustomViewAction(_) => {
-                return self.detail_command(id, control);
+                return self.detail_command(id()?, control);
             }
             CustomImport
             | CustomRepo
@@ -811,7 +939,7 @@ impl SettingsDialog {
             | CustomResolve
             | CustomResolveIncoming
             | CustomApplyImport => {
-                return self.sharing_command(id, control);
+                return self.sharing_command(id()?, control);
             }
             _ => {}
         }

@@ -267,6 +267,7 @@ impl Registry {
                         label: "Runner started".into(),
                         level: daedalus_proto::StatusLevel::Info,
                         details: Vec::new(),
+                        observed_keys: Default::default(),
                         element_values: Default::default(),
                     }),
                     true,

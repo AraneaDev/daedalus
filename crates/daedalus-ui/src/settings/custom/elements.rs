@@ -91,6 +91,14 @@ impl SettingsDialog {
         pages: Vec<Control>,
         draft: &WidgetDraft,
     ) -> Vec<Vec<Control>> {
+        if draft.preview_only {
+            let mut rows = vec![pages, vec![CustomToggleElementPreview]];
+            if !self.custom.has_current_widget_test() {
+                rows.push(vec![CustomPreviewFreshness]);
+            }
+            rows.push(vec![CustomBack, CustomPreview, CustomSave]);
+            return rows;
+        }
         let mut rows = vec![
             pages,
             vec![
@@ -122,6 +130,7 @@ impl SettingsDialog {
                 self.element_card_rows(&mut rows, &entry.element, None, has_actions);
             }
         }
+        rows.push(vec![CustomToggleElementPreview]);
         rows.push(vec![CustomBack, CustomPreview, CustomSave]);
         rows
     }

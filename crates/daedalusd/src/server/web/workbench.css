@@ -1496,6 +1496,21 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
   .settings-rail button[aria-current="true"] { border-inline-start-color: Highlight; }
 }
 #widget-editor-status:empty, #widget-preview-result:empty { display: none; }
+#widget-observed-fields .controls { flex-wrap: wrap; }
+#widget-element-list { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-block: var(--space-2); }
+#widget-element-list button[aria-current="true"] { border-color: var(--accent); }
+#widget-elements-preview { min-inline-size: 0; padding: var(--space-2); background: var(--well); }
+#widget-elements-preview h4 { margin: 0 0 var(--space-2); }
+#widget-elements-preview:has(#widget-preview-result:empty)::after { content: "No preview yet."; color: var(--muted); }
+@media (min-width: 930px) {
+  #widget-elements-layout { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--space-2); }
+  #toggle-element-preview { display: none; }
+}
+@media (max-width: 929px) {
+  #widget-element-list { display: none; }
+  #widget-elements-layout:not([data-preview]) #widget-elements-preview,
+  #widget-elements-layout[data-preview] #widget-element-work { display: none; }
+}
 #widget-editor-status [data-widget-invalid-field] { color: var(--danger); }
 #widget-editor :is(#widget-editor-definition, #widget-editor-appearance) { font-size: 13px; }
 #widget-editor .workspace-composer-field { display: grid; margin: 0; color: var(--muted); background: var(--base); }

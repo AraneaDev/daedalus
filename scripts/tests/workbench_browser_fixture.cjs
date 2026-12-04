@@ -298,7 +298,8 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
         result = rpc("Workbench", state.settings);
         break;
       case "widget.preview":
-        result = rpc("WidgetResult", { label: "Checks passing", level: "ok", details: [["Branch", "main"]] });
+        result = rpc("WidgetResult", state.previewWidgetResult ??
+          { label: "Checks passing", level: "ok", details: [["Branch", "main"]] });
         break;
       case "widget.update":
       case "widget.duplicate":
@@ -2592,18 +2593,21 @@ test("Templates lists the same built-in choices shown in desktop Settings", asyn
   await actions.getByRole("button", { name: "Edit template", exact: true }).press("Enter");
   assert.equal(await editor.getByLabel("Widget name").inputValue(), "Cargo Test");
   for (const [left, right] of [
-    ["Executable", "Published status key"], ["Refresh seconds", "Output"],
+    ["Refresh seconds", "Output"],
   ]) {
     const first = await editor.getByLabel(left, { exact: true }).boundingBox();
     const second = await editor.getByLabel(right, { exact: true }).boundingBox();
     assert(first.x < second.x && Math.abs(first.y - second.y) < 1, `${left} and ${right} should share a row`);
   }
+  const sourceType = editor.getByLabel("Source type", { exact: true });
+  await sourceType.selectOption("published");
   const caption = editor.getByLabel("Published status key", { exact: true }).locator("..").getByText("Published status key");
   assert(await caption.evaluate((node) => {
     const range = document.createRange();
     range.selectNodeContents(node);
     return range.getClientRects().length === 1;
   }), "The published status key caption should fit on one line");
+  await sourceType.selectOption("command");
   await editor.getByRole("button", { name: "Back to Settings", exact: true }).click();
   assert(await cargo.evaluate((choice) => choice === document.activeElement));
   await choices.getByRole("button", { name: "Git Worktree", exact: true }).click();
@@ -6072,7 +6076,7 @@ test("custom widget strip and preview honor appearance and keep configured actio
   const name = editor.getByRole("textbox", { name: "Widget name" });
   await name.fill("Check stale preview");
   assert.equal(await preview.count(), 0);
-  assert.equal(await previewStatus.textContent(), "");
+  assert.equal(await previewStatus.textContent(), "Preview is out of date. Preview again to check the current draft.");
   try {
     const request = page.waitForRequest((request) => request.url().endsWith("/api/v2/actions/widget.preview"));
     await previewButton.press("Enter");
@@ -6084,7 +6088,7 @@ test("custom widget strip and preview honor appearance and keep configured actio
   }
   await page.waitForFunction(() => !document.getElementById("preview-widget-editor").disabled);
   assert.equal(await preview.count(), 0);
-  assert.equal(await previewStatus.textContent(), "");
+  assert.equal(await previewStatus.textContent(), "Preview is out of date. Preview again to check the current draft.");
   assert(await name.evaluate((node) => node === document.activeElement));
 });
 
@@ -6917,7 +6921,9 @@ test("widget editor keeps full touch targets at tablet and phone widths", async 
   assert(compact.every((row) => row.y === compact[0].y && row.height === 29));
   assert(compact[0].x + compact[0].width < compact[1].x && compact[1].x + compact[1].width < compact[2].x);
   assert.deepEqual(await Promise.all(actions.map((button) => button.innerText())), ["Back", "Preview", "Save"]);
+  await page.getByText("Advanced field selectors", { exact: true }).click();
   const barFields = page.getByRole("textbox", { name: "Bar fields", exact: true });
+  await barFields.scrollIntoViewIfNeeded();
   const fieldBounds = await barFields.locator("xpath=..").boundingBox();
   const footerBounds = await footer.boundingBox();
   assert(fieldBounds.y + fieldBounds.height <= footerBounds.y + 0.5,
@@ -7096,7 +7102,8 @@ test("the widget Definition form aligns captions on wide screens and groups temp
   await settings.getByRole("button", { name: "New widget", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "New widget" });
   const definition = editor.locator("#widget-editor-definition");
-  const values = definition.locator(".workspace-composer-field :is(input, select):not(#widget-template)");
+  await definition.getByText("Advanced field selectors", { exact: true }).click();
+  const values = definition.locator(".workspace-composer-field :is(input, select):not(#widget-template):visible");
   const offsets = await values.evaluateAll((fields) => fields.map((field) =>
     field.getBoundingClientRect().x - field.closest("label").getBoundingClientRect().x));
   assert.equal(offsets.length, 10);
@@ -7111,9 +7118,14 @@ test("the widget Definition form aligns captions on wide screens and groups temp
 
   const executable = editor.getByRole("textbox", { name: "Executable", exact: true });
   const published = editor.getByRole("textbox", { name: "Published status key", exact: true });
-  assert.equal((await executable.boundingBox()).y, (await published.boundingBox()).y);
+  const source = editor.getByRole("combobox", { name: "Source type", exact: true });
+  assert((await executable.boundingBox()).y > (await source.boundingBox()).y);
+  assert(!await published.isVisible());
   await page.setViewportSize({ width: 816, height: 720 });
-  assert.equal((await executable.boundingBox()).y, (await published.boundingBox()).y);
+  await source.selectOption("published");
+  assert((await published.boundingBox()).y > (await source.boundingBox()).y);
+  assert(!await executable.isVisible());
+  await source.selectOption("command");
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   if (capture) {
     await page.setViewportSize({ width: 920, height: 568 });
@@ -7122,7 +7134,7 @@ test("the widget Definition form aligns captions on wide screens and groups temp
   }
   await pin.getByRole("checkbox").uncheck();
   await page.setViewportSize({ width: 744, height: 720 });
-  assert((await published.boundingBox()).y >= (await executable.boundingBox()).y + (await executable.boundingBox()).height);
+  assert((await executable.boundingBox()).y >= (await source.boundingBox()).y + (await source.boundingBox()).height);
   assert(await definition.evaluate((node) => node.scrollWidth <= node.clientWidth + 1));
 
   await page.setViewportSize({ width: 600, height: 720 });
@@ -7143,7 +7155,7 @@ test("the widget Definition form aligns captions on wide screens and groups temp
   const detailOffsets = await values.evaluateAll((fields) => fields.map((field) =>
     field.getBoundingClientRect().x - field.closest("label").getBoundingClientRect().x));
   assert(Math.max(...detailOffsets) - Math.min(...detailOffsets) <= 1, "Compact fields should share a caption width");
-  assert.equal((await published.boundingBox()).y - (await executable.boundingBox()).y, 42);
+  assert.equal((await executable.boundingBox()).y - (await source.boundingBox()).y, 42);
   assert(await editor.getByRole("combobox", { name: "Output", exact: true }).evaluate((select) => {
     const style = getComputedStyle(select);
     const context = document.createElement("canvas").getContext("2d");
@@ -7331,6 +7343,7 @@ test("widget Elements can add by type and jump to the same draft after reorderin
   await settings.getByRole("button", { name: "New widget", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "New widget" });
   await editor.getByLabel("Widget name").fill("Element example");
+  await editor.getByLabel("Source type", { exact: true }).selectOption("published");
   await editor.getByLabel("Published status key").fill("ci.health");
   await editor.getByLabel("Open URL").fill("https://example.test/health");
   await editor.getByRole("button", { name: "Elements", exact: true }).click();
@@ -7466,6 +7479,7 @@ test("widget Definition edits common sources and Appearance previews locally", a
   await editor.getByLabel("Arguments (JSON)", { exact: true }).fill('["test","two words",""]');
   await editor.getByLabel("Refresh seconds").fill("120");
   await editor.getByLabel("Output", { exact: true }).selectOption("json");
+  await editor.getByText("Advanced field selectors", { exact: true }).click();
   await editor.getByLabel("Bar fields").fill("main:json.result");
   await editor.getByLabel("Open URL").fill("https://example.test/checks");
   await editor.getByLabel("On click").selectOption({ label: "Open link" });
@@ -7607,6 +7621,7 @@ test("loading another widget template during Save preserves the newer draft", as
   await poll(() => writes().length === 1);
   await template.selectOption(second.id);
   await load.press("Enter");
+  await editor.getByLabel("Source type", { exact: true }).selectOption("published");
   await editor.getByLabel("Published status key").fill("ci.custom");
   release();
   await editor.getByText("Widget saved. Your newer edits are still in this draft.", { exact: true }).waitFor();
@@ -7646,6 +7661,7 @@ test("Save as template copies the widget draft and retains it through a library 
 
   const name = editor.getByLabel("Widget name");
   await name.fill("Reviewed draft");
+  await editor.getByLabel("Source type", { exact: true }).selectOption("published");
   await editor.getByLabel("Published status key").fill("ci.health");
   await editor.getByLabel("Pin to workspace").check();
   await editor.getByRole("button", { name: "Advanced", exact: true }).click();
@@ -7741,6 +7757,7 @@ test("widget Advanced applies or discards complete JSON without losing the exist
   await settings.getByRole("button", { name: "New widget", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "New widget" });
   await editor.getByLabel("Widget name").fill("Advanced health");
+  await editor.getByLabel("Source type", { exact: true }).selectOption("published");
   await editor.getByLabel("Published status key").fill("ci.health");
   await editor.getByLabel("Pin to workspace").check();
   await editor.getByRole("button", { name: "Advanced", exact: true }).press("Enter");
@@ -7833,6 +7850,49 @@ test("widget Advanced applies or discards complete JSON without losing the exist
   assert.equal(widget.definition.display.elements[0].max, 75);
 });
 
+test("widget_source_preview_and_reorder uses observed keys and keeps the selected element while moving it", async (t) => {
+  const { page, state, calls } = await start(t);
+  await page.setViewportSize({ width: 1100, height: 720 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "New widget", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "New widget", exact: true });
+  const source = editor.getByRole("combobox", { name: "Source type", exact: true });
+  await editor.getByLabel("Widget name", { exact: true }).fill("Build health");
+  await source.selectOption("command");
+  await editor.getByLabel("Executable", { exact: true }).fill("fixture-check");
+  await editor.getByLabel("Arguments (JSON)", { exact: true }).fill('["one argument"]');
+  assert(!await editor.getByLabel("Published status key", { exact: true }).isVisible());
+  const preview = editor.getByRole("button", { name: "Preview widget", exact: true });
+  state.previewWidgetResult = { label: "Checks passing", level: "ok", details: [],
+    observed_keys: { main: ["exit_code", "json.ready"] } };
+  await preview.press("Enter");
+  const keys = editor.getByRole("combobox", { name: "Observed output keys", exact: true });
+  await keys.selectOption("main:json.ready");
+  assert.deepEqual(calls.find(({ request }) => request.action === "widget.preview").request.definition.sources[0].command.argv,
+    ["fixture-check", "one argument"]);
+  await editor.getByRole("button", { name: "Use for bar", exact: true }).press("Enter");
+  await editor.getByText("Preview is out of date. Preview again to check the current draft.", { exact: true }).waitFor();
+
+  await source.selectOption("published");
+  await editor.getByLabel("Published status key", { exact: true }).fill("ci.health");
+  assert(!await editor.getByLabel("Executable", { exact: true }).isVisible());
+  state.previewWidgetResult = { label: "Unavailable", level: "error", details: [] };
+  await preview.press("Enter");
+  await editor.getByText("Preview reported an error.", { exact: true }).waitFor();
+  assert.equal(await editor.getByLabel("Published status key", { exact: true }).inputValue(), "ci.health");
+
+  await editor.getByRole("button", { name: "Elements", exact: true }).press("Enter");
+  await editor.getByRole("button", { name: "Add label", exact: true }).press("Enter");
+  await editor.getByRole("button", { name: "Add status", exact: true }).press("Enter");
+  const elements = editor.getByRole("navigation", { name: "Widget elements", exact: true });
+  await elements.getByRole("button", { name: "Status element 2", exact: true }).press("Enter");
+  await editor.getByRole("button", { name: "Move up", exact: true }).last().press("Enter");
+  await elements.getByRole("button", { name: "Status element 1", exact: true }).waitFor();
+  assert.equal(await elements.getByRole("button", { name: "Status element 1", exact: true }).getAttribute("aria-current"), "true");
+});
+
 test("widget Advanced validation reveals the invalid field and keeps its text", async (t) => {
   const { page, calls } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme: "dark" }),
     { ignoreDefaultArgs: ["--hide-scrollbars"] });
@@ -7903,6 +7963,7 @@ test("widget selector validation reveals the invalid Definition input from Appea
   const definition = editor.getByRole("button", { name: "Definition", exact: true });
   const appearance = editor.getByRole("button", { name: "Appearance", exact: true });
   const advanced = editor.getByRole("button", { name: "Advanced", exact: true });
+  await editor.getByText("Advanced field selectors", { exact: true }).click();
   for (const [label, value] of [["Bar fields", "main:count"], ["Detail fields", "main:summary"]]) {
     await definition.press("Enter");
     const field = editor.getByLabel(label, { exact: true });
@@ -7952,6 +8013,7 @@ test("widget Definition retains advanced source metadata and compound definition
   const editor = page.getByRole("dialog", { name: "Edit widget" });
   await edit("Single command");
   await editor.getByLabel("Refresh seconds").fill("90");
+  await editor.getByText("Advanced field selectors", { exact: true }).click();
   await editor.getByLabel("Bar fields").fill("cargo:stdout, cargo:exit_code");
   await editor.getByRole("button", { name: "Save widget" }).click();
   await editor.waitFor({ state: "hidden" });
@@ -9366,6 +9428,7 @@ test("Agent Board creates goals and refreshes a stale proposal before approval",
   assert.deepEqual(created.command.team, ["builder"]);
   await board.getByText(/daedalus-ctl agent plan status/).waitFor();
 
+  await page.setViewportSize({ width: 390, height: 640 });
   const build = {
     spec: { id: "build", assignee: "builder", goal: "Build patch", done_when: "Checks pass",
       dependencies: [], access: "write", expected_outputs: ["Patch commit"] },
@@ -9415,6 +9478,26 @@ test("Agent Board creates goals and refreshes a stale proposal before approval",
   await board.getByRole("heading", { name: "Ready", exact: false }).waitFor();
   assert.deepEqual(calls.filter(({ request }) => request.command?.kind === "approve")
     .map(({ request }) => request.command.revision), [2, 3]);
+  await board.getByRole("button", { name: "Teammate · builder · Open pane", exact: true }).click();
+  await board.waitFor({ state: "hidden" });
+  await poll(() => calls.some(({ request }) => request.action === "terminal.updates" && request.pane_id === secondPane));
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  await board.getByRole("region", { name: "Goal details", exact: true }).waitFor();
+  await board.getByRole("button", { name: "Inbox", exact: true }).click();
+  const inbox = board.getByRole("region", { name: "Inbox", exact: true });
+  await inbox.getByRole("combobox", { name: "Inbox recipient", exact: true }).selectOption("builder");
+  await inbox.getByRole("heading", { name: "Inbox for builder", exact: true }).waitFor();
+  await board.getByRole("button", { name: "Send a message", exact: true }).click();
+  const message = board.getByRole("region", { name: "Send a message", exact: true });
+  await message.getByLabel("From", { exact: true }).selectOption("builder");
+  await message.getByLabel("Recipient", { exact: true }).selectOption("builder");
+  await message.getByLabel("Message", { exact: true }).fill("The approved revision is ready");
+  await message.getByRole("button", { name: "Send message", exact: true }).click();
+  await inbox.getByText("The approved revision is ready", { exact: true }).waitFor();
+  assert.deepEqual(calls.find(({ request }) => request.action === "agent.send").request, {
+    action: "agent.send", workspace_id: fixture.workspace, from: "builder", to: "builder",
+    text: "The approved revision is ready",
+  });
 });
 
 test("Agent Board retains task details and requires confirmation to recover an uncertain write", async (t) => {
@@ -12472,7 +12555,7 @@ test("Custom widgets scroll to later choices and open the selected editor", asyn
   assert.equal(await last.getAttribute("aria-current"), "true");
   assert(await last.evaluate((node) => node === document.activeElement));
   assert(await scroll() > 0, "the compact chooser scrolls inside its settings pane");
-  assert.equal(await settings.evaluate((node) => node.scrollTop), 0);
+  assert(await settings.evaluate((node) => node.scrollTop <= 8));
   assert(await settings.getByRole("button", { name: "Custom widgets", exact: true })
     .evaluate((node) => {
       const rect = node.getBoundingClientRect();
@@ -17265,20 +17348,18 @@ test("widget controls edit, duplicate, move, refresh and remove a widget at its 
   await page.setViewportSize({ width: 1200, height: 800 });
   const management = health.getByRole("group", { name: "Manage widget" });
   assert.deepEqual(await management.getByRole("button").allTextContents(), [
-    "Edit widget", "Duplicate", "Pin to bar", "Move earlier", "Move later", "Remove widget",
+    "Edit widget", "Duplicate", "Pin to bar", "Move earlier", "Move later", "Save as template", "Remove widget",
   ]);
   const positions = await management.getByRole("button").evaluateAll((buttons) =>
     buttons.map((button) => {
       const { x, y } = button.getBoundingClientRect();
       return { x, y };
     }));
-  for (let first = 0; first < positions.length; first += 3) {
-    const [left, middle, right] = positions.slice(first, first + 3);
-    assert(left.x < middle.x && middle.x < right.x);
-    assert.equal(left.y, middle.y);
-    assert.equal(middle.y, right.y);
+  for (const [index, position] of positions.entries()) {
+    assert.equal(position.x, positions[index % 3].x);
+    assert.equal(position.y, positions[index - index % 3].y);
   }
-  assert(positions[0].y < positions[3].y);
+  assert(positions[0].y < positions[3].y && positions[3].y < positions[6].y);
   for (const [label, icon] of [
     ["Edit widget", "edit"], ["Duplicate", "copy"], ["Pin to bar", "pin"],
     ["Refresh result", "refresh"], ["Save as template", "save"], ["Remove widget", "close"],

@@ -138,6 +138,7 @@ record!(WidgetResult {
     details: Vec<(String, String)>,
 } optional {
     element_values: BTreeMap<String, BTreeMap<String, String>>,
+    observed_keys: BTreeMap<String, Vec<String>>,
 });
 
 record!(WidgetSnapshot {

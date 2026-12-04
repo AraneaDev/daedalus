@@ -201,7 +201,21 @@ impl Registry {
             };
             inputs.insert(named.id.clone(), fields);
         }
-        (evaluate_widget(definition, &inputs, name), changed)
+        let mut result = evaluate_widget(definition, &inputs, name);
+        if saved.is_none() {
+            result.observed_keys = inputs
+                .into_iter()
+                .map(|(source, values)| {
+                    let keys = values
+                        .into_keys()
+                        .filter(|key| key.len() <= 256 && !key.chars().any(char::is_control))
+                        .take(128)
+                        .collect();
+                    (source, keys)
+                })
+                .collect();
+        }
+        (result, changed)
     }
 }
 
@@ -1173,6 +1187,16 @@ mod tests {
             .unwrap();
         assert_eq!(result.label, "Preview-only");
         assert_eq!(result.level, StatusLevel::Ok);
+        assert!(
+            result.observed_keys["check"]
+                .iter()
+                .any(|key| key == "exit_code")
+        );
+        assert!(
+            !result.observed_keys["check"]
+                .iter()
+                .any(|key| key.contains("Preview-only"))
+        );
         definition.display.summary.push(WidgetField {
             source: "not-configured".into(),
             field: "label".into(),
