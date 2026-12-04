@@ -207,7 +207,6 @@ kbd { margin-inline-start: var(--space-1); font-size: .75rem; }
   color: var(--accent);
 }
 .topbar .icon-control .utility-button { width: 32px; }
-.topbar #open-board { width: 120px; justify-content: flex-start; padding-inline-start: var(--space-2); }
 .utility-divider { position: relative; width: 0; height: 20px; }
 .utility-divider::before {
   position: absolute; inset-block: 0; inset-inline-start: 0;
@@ -222,7 +221,6 @@ kbd { margin-inline-start: var(--space-1); font-size: .75rem; }
 .utility-button[data-icon="command-search"] { --utility-icon: url("/workbench-icons/command-search.svg"); }
 .utility-button[data-icon="split"] { --utility-icon: url("/workbench-icons/split.svg"); }
 .utility-button[data-icon="focus"] { --utility-icon: url("/workbench-icons/focus.svg"); }
-.utility-button[data-icon="board"] { --utility-icon: url("/workbench-icons/board.svg"); }
 .utility-button[data-icon="sun"] { --utility-icon: url("/workbench-icons/sun.svg"); }
 .utility-button[data-icon="moon"] { --utility-icon: url("/workbench-icons/moon.svg"); }
 .utility-button[data-icon="settings"] { --utility-icon: url("/workbench-icons/settings.svg"); }
@@ -238,7 +236,6 @@ kbd { margin-inline-start: var(--space-1); font-size: .75rem; }
 .icon-control:not([data-tooltip-dismissed]):is(:hover, :has(button:focus-visible)) > .utility-tooltip {
   visibility: visible;
 }
-#commands-tooltip { inset-inline-start: 0; transform: none; }
 :is(#theme-tooltip, #settings-tooltip) { inset-inline-start: auto; inset-inline-end: 0; transform: none; }
 @media (max-width: 780px) {
   :is(#theme-tooltip, #settings-tooltip) {
@@ -443,6 +440,33 @@ main {
   display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; min-height: 0;
   padding: var(--space-2);
 }
+#workspace-views {
+  display: flex; align-items: stretch; gap: var(--space-1); flex: none;
+  align-self: stretch; margin-inline-end: auto;
+}
+#workspace-views button {
+  min-block-size: 34px; padding-inline: var(--space-3);
+  border: 0; border-block-end: 2px solid transparent; border-radius: 0; background: transparent;
+  font-size: 13px;
+}
+#workspace-views button:is(:hover, [aria-current="page"]) { color: var(--accent); background: var(--tint); }
+#workspace-views button[aria-current="page"] { border-block-end-color: currentColor; }
+#workspace-views #back-to-terminals::before { content: none; }
+body:has(#agent-board:not([hidden])) .icon-control:has(> #toggle-split) { display: none; }
+@media (max-width: 780px), (pointer: coarse) {
+  #workspace-views button { min-block-size: var(--control-touch-height); }
+}
+@media (max-width: 520px) {
+  .topbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  #workspace-views { grid-column: 1 / -1; grid-row: 2; }
+  .topbar > .workbench-utilities { grid-column: 2; grid-row: 1; }
+}
+@media (max-width: 360px) {
+  #workspace-branch { display: none; }
+}
+@media (forced-colors: active) {
+  #workspace-views button[aria-current="page"] { border-block-end-color: Highlight; }
+}
 #empty-state {
   flex: 1; min-height: 8rem; padding: 12px;
   border: 1px solid var(--line); border-radius: var(--radius); background: var(--well);
@@ -629,10 +653,12 @@ button[data-role="runner"] { --role-color: var(--runner); }
 .terminal-icon-button[data-icon="terminal-actions"] { --terminal-icon: url("/workbench-icons/terminal-actions.svg"); }
 .terminal-icon-button[data-icon="take-size"] { --terminal-icon: url("/workbench-icons/take-size.svg"); }
 @media (min-width: 781px) and (not (pointer: coarse)) {
-  main:has(#terminal-layout:not([hidden], [data-split="true"])) {
+  main:has(> #terminals-view:not([hidden]) > #terminal-layout:not([hidden], [data-split="true"])) {
     padding: 0; scrollbar-gutter: auto;
   }
-  main:has(#terminal-layout[data-split="true"]:not([hidden])) { padding: 4px; scrollbar-gutter: auto; }
+  main:has(> #terminals-view:not([hidden]) > #terminal-layout[data-split="true"]:not([hidden])) {
+    padding: 4px; scrollbar-gutter: auto;
+  }
   #terminal-layout:not([data-split="true"]) > #terminal-area { border: 0; border-radius: 0; }
   #terminal-layout:not([data-split="true"]) .terminal-header { border-radius: 0; }
   .terminal-header { min-height: 34px; flex-wrap: nowrap; gap: var(--space-1); padding: 0 4px; }

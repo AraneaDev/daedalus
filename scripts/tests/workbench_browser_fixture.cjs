@@ -726,8 +726,10 @@ test("Workbench utilities share icons and keep keyboard labels and actions", asy
   const tooltip = async (control) => page.locator("#" + await control.getAttribute("aria-labelledby"));
 
   await page.getByRole("button", { name: "Split terminals", exact: true }).waitFor();
-  assert.deepEqual(await page.locator(".topbar button").evaluateAll((buttons) => buttons.map((node) => node.id)),
-    ["open-commands", "toggle-split", "open-board", "theme", "open-settings"]);
+  assert.deepEqual(await page.locator(".workbench-utilities button").evaluateAll((buttons) => buttons.map((node) => node.id)),
+    ["open-commands", "toggle-split", "theme", "open-settings"]);
+  assert.deepEqual(await page.locator("#workspace-views button").evaluateAll((buttons) => buttons.map((node) => node.id)),
+    ["back-to-terminals", "open-board"]);
 
   const command = utility("Search commands");
   assert.equal(await page.locator("#open-commands").getAttribute("aria-keyshortcuts"), "Control+K Meta+K");
@@ -743,6 +745,10 @@ test("Workbench utilities share icons and keep keyboard labels and actions", asy
   await commandTooltip.waitFor({ state: "hidden" });
   await page.mouse.move(0, 0);
   await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  assert(await page.locator("#back-to-terminals").evaluate((node) => node === document.activeElement));
+  await page.keyboard.press("Tab");
+  assert(await page.locator("#open-board").evaluate((node) => node === document.activeElement));
   await page.keyboard.press("Tab");
   assert(await command.evaluate((node) => {
     const style = getComputedStyle(node);
@@ -829,7 +835,7 @@ test("Workbench utilities share icons and keep keyboard labels and actions", asy
   await board.press("Enter");
   const boardRegion = page.getByRole("region", { name: "Agent Board", exact: true });
   await boardRegion.waitFor();
-  await boardRegion.getByRole("button", { name: "Back to terminals" }).press("Enter");
+  await page.locator("#workspace-views").getByRole("button", { name: "Terminals", exact: true }).press("Enter");
   assert(await terminal.evaluate((node) => node === document.activeElement));
   assert.equal(await currentTab.evaluate((node) => getComputedStyle(node.parentElement, "::after").height), "2px");
   await command.hover();
@@ -841,7 +847,7 @@ test("Workbench utilities share icons and keep keyboard labels and actions", asy
   for (const width of [320, 800, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     if (width === 320) {
-      const controls = await page.locator(".topbar button").evaluateAll((buttons) =>
+      const controls = await page.locator(".workbench-utilities button").evaluateAll((buttons) =>
         buttons.map((node) => {
           const rect = node.getBoundingClientRect();
           return [rect.y, rect.width, rect.height];
@@ -3844,12 +3850,18 @@ test("Activity opens the retained row inside a bounded page of a tall terminal",
   });
   const output = page.getByTestId("terminal-output");
   await output.getByText("Row 799", { exact: true }).waitFor({ state: "attached" });
-  await page.getByRole("button", { name: "Activity", exact: true }).click();
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await page.getByRole("navigation", { name: "Workspaces", exact: true })
+    .getByRole("button", { name: "Activity", exact: true }).click();
   const activity = page.getByRole("dialog", { name: "Workspace activity" });
   await activity.getByText("This workspace has no recorded activity.").waitFor();
   recordFixtureActivity(state, fixture.workspace, fixtureAgentOutput(fixture.pane, 399));
   await activity.getByRole("button", { name: "Check for new activity" }).click();
   await activity.getByRole("button", { name: "View recorded output" }).click();
+  assert(await board.isHidden());
+  assert(await page.locator("#terminal-capture").evaluate((node) => node === document.activeElement));
   const history = () => calls.find(({ request }) => request.action === "terminal.scrollback")?.request;
   await poll(() => Boolean(history()));
   assert.deepEqual([history().offset_from_bottom, history().count], [300, 200]);
@@ -4523,13 +4535,28 @@ test("a delayed rail failure inspection leaves a newer Agent Board in control", 
   assert(!await review.isVisible());
   assert(!calls.some(({ request }) => request.action === "terminal.failure_trace"));
 
-  await board.getByRole("button", { name: "Back to terminals", exact: true }).click();
+  await page.locator("#workspace-views").getByRole("button", { name: "Terminals", exact: true }).click();
   await inspect.press("Enter");
   await review.getByText("Expected marker was absent", { exact: false }).waitFor();
   const failure = calls.find(({ request }) => request.action === "terminal.failure_trace");
   assert.equal(failure.request.pane_id, secondPane);
   await page.keyboard.press("Escape");
   await page.waitForFunction(() => document.activeElement?.dataset.rowAction === "failure");
+});
+
+test("Agent Board follows a rail failure inspection into another workspace's terminal", async (t) => {
+  const nextId = "77777777-7777-4777-8777-777777777777";
+  const runner = { ...userWorkspace.panes[1], workspace_id: nextId, last_exit_code: 4, has_failure_trace: true };
+  const next = { ...userWorkspace, id: nextId, name: "Review checkout", panes: [runner] };
+  const { page, calls } = await start(t, userWorkspace, (_, state) => { state.workspaces = [userWorkspace, next]; });
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  await page.getByRole("button", { name: "Inspect runner failure in Review checkout" }).press("Enter");
+  const review = page.getByRole("dialog", { name: "Runner failure", exact: true });
+  await review.getByText("Expected marker was absent", { exact: false }).waitFor({ timeout: 1500 });
+  assert(await page.getByRole("region", { name: "Agent Board", exact: true }).isHidden());
+  assert.equal(await page.locator("#workspace-name").textContent(), next.name);
+  assert(calls.some(({ request }) => request.action === "terminal.failure_trace" && request.pane_id === runner.id));
 });
 
 test("runner traces are forwarded to the chosen agent and diagnostics show authenticated origin", async (t) => {
@@ -5141,7 +5168,7 @@ test("custom widget strip and preview honor appearance and keep configured actio
   assert(calls.some(({ request }) => request.action === "widget.activate" && request.widget === "checks" && request.action_id === "run"));
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   await strip.waitFor({ state: "hidden" });
-  await page.getByRole("button", { name: "Back to terminals" }).click();
+  await page.locator("#workspace-views").getByRole("button", { name: "Terminals", exact: true }).click();
   await strip.waitFor();
   await page.locator("#theme").click();
   await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
@@ -5955,10 +5982,10 @@ test("settings opens the current workspace Agent Board with keyboard focus", asy
     await settings.waitFor({ state: "hidden" });
     await heading.waitFor();
     assert(await heading.evaluate((node) => node === document.activeElement));
-    assert.equal(await board.locator("#board-workspace").textContent(), userWorkspace.name);
+    assert.equal(await page.locator("#workspace-name").textContent(), userWorkspace.name);
     await poll(() => calls.some(({ request }) =>
       request.action === "agent.board" && request.workspace_id === userWorkspace.id));
-    await board.getByRole("button", { name: "Back to terminals", exact: true }).press("Enter");
+    await page.locator("#workspace-views").getByRole("button", { name: "Terminals", exact: true }).press("Enter");
     assert(await terminal.evaluate((node) => node === document.activeElement));
   }
   assert(!calls.some(({ request }) => request.action === "agent.dispatch"));
@@ -7894,8 +7921,8 @@ test("Agent Board retains a goal draft when its roster or active goal changes", 
   await newGoal.evaluate((button) => button.click());
   assert.equal(await registration.getByLabel("Participant name").inputValue(), "original-lead");
   const reply = page.waitForResponse((response) => response.url().endsWith("/agent.join"));
-  await board.getByLabel("Switch workspace").selectOption(nextWorkspace.id);
-  await page.waitForFunction((name) => document.getElementById("board-workspace").textContent === name, "Other workspace");
+  await page.getByTestId("workspace-" + nextWorkspace.id).click();
+  await page.waitForFunction((name) => document.getElementById("workspace-name").textContent === name, "Other workspace");
   await newGoal.click();
   const goal = draft.getByLabel("Goal", { exact: true });
   const lead = draft.getByLabel("Lead", { exact: true });
@@ -7916,8 +7943,8 @@ test("Agent Board retains a goal draft when its roster or active goal changes", 
   await lead.selectOption("other-lead");
   assert(await draft.getByRole("button", { name: "Create goal" }).isEnabled());
 
-  await board.getByLabel("Switch workspace").selectOption(workspace.id);
-  await page.waitForFunction((name) => document.getElementById("board-workspace").textContent === name, workspace.name);
+  await page.getByTestId("workspace-" + workspace.id).click();
+  await page.waitForFunction((name) => document.getElementById("workspace-name").textContent === name, workspace.name);
   await newGoal.click();
   await goal.fill("Draft through concurrent changes");
   await draft.getByRole("button", { name: "Add existing terminal" }).click();
@@ -9517,9 +9544,11 @@ test("workspace explorer groups repositories and keeps row status, actions, and 
   await primary.locator("..").getByText("Passed", { exact: true }).waitFor();
 
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
-  const choices = page.getByRole("region", { name: "Agent Board", exact: true }).locator("#board-workspace-select option");
+  const toggle = page.getByRole("button", { name: "Workspaces", exact: true });
+  if (await toggle.getAttribute("aria-expanded") === "false") await toggle.click();
+  const choices = rail.locator(".workspace-row-name > span");
   assert.deepEqual(await choices.allTextContents(), ["Primary checkout", "Second checkout", "Loose folder"]);
-  await page.getByRole("button", { name: "Back to terminals", exact: true }).click();
+  await page.locator("#workspace-views").getByRole("button", { name: "Terminals", exact: true }).click();
 
   await primary.focus();
   state.workspaces[0] = { ...first, git_status: { ...first.git_status, ahead: 2 } };
@@ -9638,13 +9667,13 @@ test("workspace chrome offers branch context, a collapsible rail and local Focus
     const layout = document.querySelector(".layout").getBoundingClientRect();
     const name = document.getElementById("workspace-name").getBoundingClientRect();
     const branch = document.getElementById("workspace-branch").getBoundingClientRect();
-    const buttonSizes = [...node.querySelectorAll("button")].map((button) => {
+    const buttonSizes = [...node.querySelectorAll(".workbench-utilities button")].map((button) => {
       const { width, height } = button.getBoundingClientRect();
       return [width, height];
     });
     return [header.height, layout.top, branch.top === name.top, buttonSizes];
   });
-  assert.deepEqual(chrome, [40, 40, true, [[32, 29], [32, 29], [120, 29], [32, 29], [32, 29]]]);
+  assert.deepEqual(chrome, [40, 40, true, [[32, 29], [32, 29], [32, 29], [32, 29]]]);
   const railFrame = rail.locator("..");
   assert.equal((await railFrame.boundingBox()).width, 240);
   const focusRail = await railFrame.boundingBox();
@@ -10079,7 +10108,7 @@ test("opening Agent Board cancels an active split divider drag", async (t) => {
   await page.getByRole("button", { name: "Agent Board", exact: true }).press("Enter");
   await page.mouse.move(x + 80, y);
   await page.mouse.up();
-  await page.getByRole("button", { name: "Back to terminals", exact: true }).click();
+  await page.locator("#workspace-views").getByRole("button", { name: "Terminals", exact: true }).click();
   await page.waitForFunction(() => document.getElementById("terminal-divider").getAttribute("aria-valuenow") === "55");
   assert.equal(state.settings.document.layout.splits.column, 550);
   assert(!calls.some(({ request }) => request.scope === "layout"));
@@ -10222,7 +10251,7 @@ test("Agent Board buttons look compact with mouse and touch", async (t) => {
     board.getByRole("button", { name: "View tasks for lead, 0 assignments", exact: true }),
     board.getByRole("button", { name: "Reconnect participant · away", exact: true }),
     board.getByRole("button", { name: "Remove participant lead", exact: true }),
-    board.getByRole("button", { name: "Back to terminals", exact: true }), orchestrator];
+    orchestrator];
   const [requiredBox, directBox] = await Promise.all([required.boundingBox(), direct.boundingBox()]);
   assert(requiredBox.width <= 136 && directBox.width <= 136);
   assert.deepEqual(await Promise.all(controls.map(async (button) => (await button.boundingBox()).height)),
@@ -10481,12 +10510,12 @@ test("Agent Board permits custom registration and reads persisted inbox and time
   await board.getByRole("button", { name: "Check for new events", exact: true }).click();
   await poll(() => calls.filter(({ request }) => request.action === "agent.timeline").length >= 2);
   assert(calls.filter(({ request }) => request.action === "agent.timeline").at(-1).request.after > 0);
-  await board.getByRole("button", { name: "Back to terminals", exact: true }).click();
+  await page.locator("#workspace-views").getByRole("button", { name: "Terminals", exact: true }).click();
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   await board.getByText("Orchestrator selected · custom-lead").waitFor();
   await board.getByRole("button", { name: "Participants", exact: true }).click();
   await board.getByRole("heading", { name: "reviewer" }).waitFor();
-  await board.getByRole("button", { name: "Back to terminals" }).click();
+  await page.locator("#workspace-views").getByRole("button", { name: "Terminals", exact: true }).click();
   assert.equal(await page.evaluate(() => document.activeElement.id), "terminal-capture");
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   await board.getByRole("heading", { name: "reviewer" }).waitFor();
@@ -10658,7 +10687,7 @@ test("a pending Widget action blocks duplicate activation and leaves Agent Board
   await afterBrowserReply(page, await response);
   assert(await page.getByRole("region", { name: "Agent Board", exact: true }).isVisible());
   assert(!await page.getByRole("dialog", { name: "Widget output" }).isVisible());
-  await page.getByRole("button", { name: "Back to terminals", exact: true }).click();
+  await page.locator("#workspace-views").getByRole("button", { name: "Terminals", exact: true }).click();
   assert.equal(await action.getAttribute("aria-disabled"), null);
 });
 
@@ -11688,7 +11717,7 @@ test("Agent Board lists participants and removes them after rejection or cancell
     assert.equal(buttons.length, 5);
     assert.deepEqual(buttons.map(({ icon }) => icon), ["chevron-right", "tasks", "check", "launch", "close"]);
     for (const [index, button] of buttons.entries()) {
-      assert(button.width >= 140 && button.width <= 152, `action width at ${width}: ${button.width}`);
+      assert(button.width >= (width === 320 ? 132 : 140) && button.width <= 152, `action width at ${width}: ${button.width}`);
       assert.equal(button.x, buttons[index % columns].x);
       assert.equal(button.y, buttons[index - index % columns].y);
       if (index >= columns) assert(button.y > buttons[index - columns].y);
@@ -11736,7 +11765,7 @@ test("Agent Board lists participants and removes them after rejection or cancell
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   if (capture) {
     await page.emulateMedia({ colorScheme: "dark" });
-    await board.screenshot({ path: join(capture, "browser-agent-board-task-filter.png") });
+    await page.screenshot({ path: join(capture, "browser-agent-board-task-filter.png") });
     await page.emulateMedia({ colorScheme: null });
   }
   await page.setViewportSize({ width: 320, height: 800 });
@@ -11934,7 +11963,37 @@ for (const [prior, current, priorLabel, currentLabel] of [
   });
 }
 
-test("Agent Board uses a dedicated centered shell and a responsive desktop inspector", async (t) => {
+test("Agent Board uses the shared workspace and fills its task area", async (t) => {
+  const { page } = await start(t, userWorkspace);
+  await page.setViewportSize({ width: 1680, height: 900 });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  assert(await page.locator(".topbar").isVisible());
+  assert(await page.getByRole("navigation", { name: "Workspaces", exact: true }).isVisible());
+  const views = page.getByRole("navigation", { name: "Workspace views" });
+  assert.equal(await views.getByRole("button", { name: "Agent Board", exact: true }).getAttribute("aria-current"), "page");
+  const [workbench, surface] = await Promise.all([page.locator("#workbench").boundingBox(), board.boundingBox()]);
+  assert(surface.width > workbench.width - 32);
+  assert(surface.y + surface.height >= workbench.y + workbench.height - 16);
+  const lanes = board.locator(".board-task-group");
+  await lanes.last().waitFor();
+  const bounds = await lanes.evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().toJSON()));
+  assert(bounds.every(({ height, y }) => height >= 120 && y === bounds[0].y));
+  assert((await lanes.first().textContent()).includes("No tasks awaiting approval"));
+  await page.setViewportSize({ width: 375, height: 640 });
+  const rail = page.getByRole("button", { name: "Workspaces", exact: true });
+  await page.waitForFunction(() => document.getElementById("toggle-workspaces").getAttribute("aria-expanded") === "false");
+  await rail.click();
+  await rail.press("Escape");
+  assert(await board.isVisible());
+  assert(await page.getByRole("navigation", { name: "Workspaces", exact: true }).isVisible());
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await views.getByRole("button", { name: "Terminals", exact: true }).click();
+  assert(await board.isHidden());
+  assert.equal(await views.getByRole("button", { name: "Terminals", exact: true }).getAttribute("aria-current"), "page");
+});
+
+test("Agent Board sizes its inspector within the shared workspace", async (t) => {
   const { page, state, errors } = await start(t, userWorkspace, (_, state) => {
     state.settings.document.widgets = [{
       id: "board-health", name: "Board health", pinned: true,
@@ -11961,20 +12020,13 @@ test("Agent Board uses a dedicated centered shell and a responsive desktop inspe
     .filter((sheet) => sheet.href).map((sheet) => new URL(sheet.href).pathname));
   assert(stylesheets.includes("/workbench.css"));
   assert(stylesheets.indexOf("/workbench-agent-board.css") > stylesheets.indexOf("/workbench.css"));
-  assert.equal((await board.boundingBox()).width, 1120);
-  assert.equal((await board.boundingBox()).x, 160);
-  for (const selector of [".topbar", ".rail", "#pinned-widgets", "#terminals-view"]) {
-    assert(await page.locator(selector).isHidden());
-  }
-  const backToTerminals = board.getByRole("button", { name: "Back to terminals", exact: true });
-  const backBox = await backToTerminals.boundingBox();
-  assert((await heading.boundingBox()).x < backBox.x);
-  assert.deepEqual([backBox.width, backBox.height], [140, 29]);
-  assert.deepEqual(await backToTerminals.evaluate((button) => {
-    const icon = getComputedStyle(button, "::before");
-    return [getComputedStyle(button).fontSize, icon.height,
-      icon.maskImage.includes("/workbench-icons/chevron-left.svg")];
-  }), ["12px", "14px", true]);
+  // The workspace rail and header remain visible while terminal-specific surfaces are hidden.
+  for (const selector of [".topbar", ".rail"]) assert(await page.locator(selector).isVisible());
+  for (const selector of ["#pinned-widgets", "#terminals-view"]) assert(await page.locator(selector).isHidden());
+  const viewTabs = page.getByRole("navigation", { name: "Workspace views" });
+  const terminals = viewTabs.getByRole("button", { name: "Terminals", exact: true });
+  assert((await terminals.boundingBox()).y < (await heading.boundingBox()).y);
+  assert.equal(await viewTabs.getByRole("button", { name: "Agent Board", exact: true }).getAttribute("aria-current"), "page");
   for (const name of ["Propose task", "New goal"]) {
     const action = board.getByRole("button", { name, exact: true });
     await action.waitFor();
@@ -11992,10 +12044,13 @@ test("Agent Board uses a dedicated centered shell and a responsive desktop inspe
   };
   await split();
   assert.equal(await inspect.getAttribute("aria-current"), "true");
-  await page.setViewportSize({ width: 860, height: 720 });
-  await split();
-  await page.setViewportSize({ width: 859, height: 720 });
+  await page.setViewportSize({ width: 1060, height: 720 });
   assert(await inspect.isHidden());
+  await page.getByRole("button", { name: "Workspaces", exact: true }).click();
+  await split();
+  await page.getByRole("button", { name: "Workspaces", exact: true }).click();
+  assert(await inspect.isHidden());
+  await details.getByRole("button", { name: "Back to Tasks", exact: true }).focus();
   await page.keyboard.press("Escape");
   assert(await inspect.evaluate((node) => node === document.activeElement));
   const tabs = board.locator("#board-sections button");
@@ -12035,7 +12090,7 @@ test("Agent Board opens Workspace plans and returns to the task list", async (t)
   await goal.waitFor();
   const assertPlanGap = async () => {
     const [plansBox, filterBox] = await Promise.all([plans.boundingBox(), filter.boundingBox()]);
-    assert.equal(filterBox.y - plansBox.y - plansBox.height, 4);
+    assert.equal(filterBox.y - plansBox.y - plansBox.height, 8);
   };
   await assertPlanGap();
   await page.setViewportSize({ width: 940, height: 780 });
@@ -12062,7 +12117,7 @@ test("Agent Board opens Workspace plans and returns to the task list", async (t)
     assert(geometry.every(({ top, right, height, faceHeight }) => top === geometry[0].top &&
       right <= 312 && height === targetHeight && faceHeight === 29), JSON.stringify(geometry));
     assert(geometry.slice(1).every(({ text, width }) =>
-      text === 1 && width >= 120 && width === geometry[1].width));
+      text === 1 && width >= 110 && Math.abs(width - geometry[1].width) < 1));
   };
   await assertHeaderActions(29);
   const cdp = await page.context().newCDPSession(page);
@@ -12081,6 +12136,20 @@ test("Agent Board opens Workspace plans and returns to the task list", async (t)
   const back = board.getByRole("button", { name: "Back to tasks", exact: true });
   assert.equal(await back.evaluate((node) => node === document.activeElement), true);
   assert.equal(await filter.isVisible(), false);
+  assert(await board.getByRole("button", { name: "Participants", exact: true }).isVisible());
+  const planRefresh = board.getByRole("button", { name: "Refresh board", exact: true });
+  await planRefresh.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  const tooltip = planRefresh.locator(".board-refresh-tooltip");
+  await tooltip.waitFor();
+  assert(await tooltip.evaluate((node) => {
+    const text = document.createRange();
+    text.selectNodeContents(node);
+    const bounds = node.getBoundingClientRect();
+    const workbench = node.closest("main").getBoundingClientRect();
+    return bounds.left >= workbench.left && bounds.right <= workbench.right &&
+      text.getBoundingClientRect().right <= bounds.right;
+  }));
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   if (capture) {
     await page.setViewportSize({ width: 960, height: 600 });
@@ -12203,7 +12272,9 @@ test("Agent Board goal drafts show the selection while editing in place", async 
     backButton.boundingBox(), title.boundingBox(), createButton.boundingBox(),
   ]);
   assert(Math.abs(back.y - heading.y) < 14, "Back should stay beside the draft heading");
-  assert(create.y + create.height >= 576, "Create goal should sit at the bottom of the draft");
+  const draftBox = await draft.boundingBox();
+  assert(draftBox.y + draftBox.height - create.y - create.height <= 20, "Create goal should sit at the bottom of the draft");
+  assert(create.y + create.height <= 600);
   const goalLabel = await draft.locator('label[for="plan-goal"]').boundingBox();
   const goalField = await goal.boundingBox();
   assert.equal(goalLabel.y, goalField.y, "Goal caption and input should share a row");
@@ -12244,7 +12315,7 @@ test("Agent Board goal drafts show the selection while editing in place", async 
   const mobileBack = await draft.getByRole("button", { name: "Back", exact: true }).boundingBox();
   assert(mobileBack.height === 29 && mobileBack.y >= 0 && mobileBack.y + mobileBack.height <= 240);
 
-  await page.setViewportSize({ width: 960, height: 600 });
+  await page.setViewportSize({ width: 1200, height: 600 });
   await board.getByRole("button", { name: "Workspace plans", exact: true }).click();
   assert.equal(await goal.inputValue(), "Verify the platform build");
   const plansBack = board.getByRole("button", { name: "Back to tasks", exact: true });
@@ -12350,7 +12421,7 @@ test("Agent Board keeps Back visible while reading a long task brief", async (t)
   };
   await verifyBriefWrapping();
   await refresh.focus();
-  await page.setViewportSize({ width: 1040, height: 680 });
+  await page.setViewportSize({ width: 1320, height: 680 });
   await page.waitForFunction(() => document.getElementById("reload-board").previousElementSibling?.id === "board-heading");
   assert(await refresh.evaluate((button) => button === document.activeElement));
   assert.equal((await refresh.innerText()).trim(), "");
@@ -12469,7 +12540,7 @@ test("Agent Board task rows identify recipients when goals match", async (t) => 
       row.boundingBox(), row.getByText(goal, { exact: true }).boundingBox(), recipient.boundingBox(),
     ]);
     assert(bounds && title && metadata && metadata.width > 10);
-    assert(title.x + title.width < metadata.x);
+    assert(title.y + title.height < metadata.y);
     assert(metadata.x > bounds.x && metadata.x + metadata.width <= Math.min(320, bounds.x + bounds.width));
     assert(metadata.y >= bounds.y && metadata.y + metadata.height <= bounds.y + bounds.height);
     assert.equal(await row.evaluate((node) =>
@@ -12867,7 +12938,10 @@ test("Agent Board opening an Inbox reveals the thread below a long roster", asyn
   assert.equal((await inboxRefresh.boundingBox()).height, 29);
   const refreshBox = await boardRefresh.boundingBox();
   assert.equal(refreshBox.height, 29);
-  assert.equal(refreshBox.x, (await board.boundingBox()).x + 8);
+  assert.equal(refreshBox.x, await board.evaluate((node) => {
+    const style = getComputedStyle(node);
+    return node.getBoundingClientRect().x + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft);
+  }));
   assert(await status.evaluate((node) => node.getBoundingClientRect().bottom <=
     node.closest("#board-destinations").getBoundingClientRect().bottom));
   assert(await board.getByRole("heading", { name: "Agent Board", exact: true })
@@ -13078,25 +13152,21 @@ test("Agent Board scopes late Inbox and mutation replies across participants and
   await draft.getByLabel("Done when").fill("Confirm response");
   await draft.getByRole("button", { name: "Propose task", exact: true }).click();
   await poll(() => calls.some(({ request }) => request.action === "agent.dispatch"));
-  const workspaceSelect = board.getByLabel("Switch workspace");
-  await workspaceSelect.scrollIntoViewIfNeeded();
+  const workspaceRow = page.getByTestId("workspace-" + nextWorkspace.id);
   const controls = board.getByRole("button", { name: "Board controls", exact: true });
   assert.equal(await controls.getAttribute("aria-expanded"), "false");
-  assert(await workspaceSelect.evaluate((select) => {
-    const rect = select.getBoundingClientRect();
-    const toggle = document.getElementById("board-draft-controls").getBoundingClientRect();
-    return rect.top >= toggle.bottom && select.contains(
-      document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2),
-    );
-  }));
-  await workspaceSelect.selectOption(nextWorkspace.id);
-  await page.waitForFunction((name) => document.getElementById("board-workspace").textContent === name, "Other workspace");
+  const railToggle = page.getByRole("button", { name: "Workspaces", exact: true });
+  if (await railToggle.getAttribute("aria-expanded") === "false") await railToggle.click();
+  await page.evaluate(() => refreshWorkspace(true));
+  await workspaceRow.waitFor();
+  await workspaceRow.click();
+  await page.waitForFunction((name) => document.getElementById("workspace-name").textContent === name, "Other workspace");
   assert.equal(await board.getByRole("button", { name: "Tasks", exact: true }).getAttribute("aria-current"), "true");
   const writeResponse = page.waitForResponse((response) => response.url().endsWith("/agent.dispatch"));
   releaseWrite();
   await writeResponse;
   assert.equal(await board.getByText("Task proposed for approval.", { exact: true }).count(), 0);
-  await board.getByLabel("Switch workspace").selectOption(workspace.id);
+  await page.getByTestId("workspace-" + workspace.id).click();
   await board.getByText(/Worker only/).waitFor();
   assert.equal(await recipient.getAttribute("aria-current"), "true");
 });
@@ -13158,6 +13228,20 @@ test("Agent Board guides an empty workspace to Participants", async (t) => {
   await board.getByText("Start an Agent terminal to register a participant.", { exact: true }).waitFor();
   assert.equal(await board.getByText("No participants are registered.", { exact: true }).isVisible(), false);
   assert.equal(await register.isVisible(), false);
+  const startAgent = board.getByRole("button", { name: "Start Agent terminal", exact: true });
+  await startAgent.press("Enter");
+  const launch = page.locator("#pane-dialog");
+  await launch.waitFor();
+  assert.equal(await launch.locator("#pane-role").inputValue(), "agent");
+  assert(await launch.locator("#pane-role").isDisabled());
+  await page.keyboard.press("Escape");
+  assert(await startAgent.evaluate((node) => node === document.activeElement));
+  await startAgent.press("Enter");
+  await launch.locator("button[type=submit]").click();
+  await launch.waitFor({ state: "hidden" });
+  await page.waitForFunction((id) => document.getElementById("pane-id").textContent === id, spawnedPane);
+  await page.getByRole("button", { name: "Terminals", exact: true }).click();
+  assert.equal(await page.getByTestId("terminal-" + spawnedPane).getAttribute("aria-current"), "true");
 });
 
 test("Agent Board task creation follows orchestrator availability without losing a draft", async (t) => {
@@ -13229,23 +13313,22 @@ test("Agent Board can switch again while a workspace is still loading", async (t
   });
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  const selector = board.getByLabel("Switch workspace");
-  await selector.focus();
-  await selector.selectOption(slow.id);
+  const nextRow = page.getByTestId("workspace-" + next.id);
+  await page.getByTestId("workspace-" + slow.id).click();
   await poll(() => pending);
   await board.getByRole("status").getByText("Switching workspace…", { exact: true }).waitFor();
   assert.equal(await board.getByRole("button", { name: "Tasks", exact: true }).isVisible(), false);
   assert.equal(await board.getByRole("button", { name: "Refresh board", exact: true }).isVisible(), false);
-  await selector.selectOption(next.id);
-  const scope = board.locator("#board-workspace");
-  await page.waitForFunction((name) => document.getElementById("board-workspace").textContent === name, next.name);
+  await nextRow.click();
+  const scope = page.locator("#workspace-name");
+  await page.waitForFunction((name) => document.getElementById("workspace-name").textContent === name, next.name);
   const delayed = page.waitForResponse((response) => response.url().endsWith("/workspace.state") &&
     response.request().postDataJSON().request.workspace_id === slow.id);
   release();
   await afterBrowserReply(page, await delayed);
   assert.equal(await scope.textContent(), next.name);
-  assert.equal(await selector.inputValue(), next.id);
-  assert(await selector.evaluate((node) => node === document.activeElement));
+  assert.equal(await nextRow.getAttribute("aria-current"), "true");
+  assert(await nextRow.evaluate((node) => node === document.activeElement));
   await poll(() => calls.some(({ request }) => request.action === "agent.board" && request.workspace_id === next.id));
   await page.waitForFunction(() => document.getElementById("board-status").textContent === "");
   await board.getByText("Register an open Agent terminal in Participants.", { exact: true }).waitFor();
@@ -13261,7 +13344,7 @@ test("Agent Board can switch again while a workspace is still loading", async (t
   await board.getByText("Orchestrator · lead · Online", { exact: true }).waitFor();
   await proposal.waitFor();
   if (captures) await page.screenshot({ path: join(captures, "browser-agent-board-orchestrator.png") });
-  await board.getByRole("button", { name: "Back to terminals", exact: true }).click();
+  await page.locator("#workspace-views").getByRole("button", { name: "Terminals", exact: true }).click();
   await page.getByRole("heading", { name: next.name, exact: true }).waitFor();
   const runnerTab = page.getByTestId("terminal-" + runner.id);
   assert.equal(await runnerTab.getAttribute("aria-current"), "true");
@@ -13429,7 +13512,7 @@ test("Agent Board Activity retains a blocked result after the original brief exp
   const viewport = await main.boundingBox();
   const footerBounds = await footer.boundingBox();
   const tailGap = viewport.y + viewport.height - footerBounds.y - footerBounds.height;
-  assert(tailGap >= 0 && tailGap <= 24, "a short wide draft pins its footer to the bottom");
+  assert(tailGap >= 0 && tailGap <= 38, "a short wide draft pins its footer inside the Workbench bottom edge");
   assert(await main.evaluate((node) => node.scrollHeight <= node.clientHeight + 1));
   assert(await isReachable(submit));
   assert(await isReachable(back));

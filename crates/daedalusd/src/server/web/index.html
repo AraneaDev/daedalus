@@ -19,6 +19,10 @@
       <h1 id="workspace-name">Daedalus</h1>
       <span id="workspace-branch" hidden></span>
     </div>
+    <nav id="workspace-views" aria-label="Workspace views" hidden>
+      <button id="back-to-terminals" type="button" aria-controls="terminals-view" aria-current="page">Terminals</button>
+      <button id="open-board" class="dialog-icon" data-icon="board" type="button" aria-controls="agent-board" data-agent-action="agent.board">Agent Board</button>
+    </nav>
     <div class="controls workbench-utilities">
       <span class="icon-control">
         <button type="button" id="open-commands" class="utility-button" data-icon="command-search"
@@ -30,7 +34,6 @@
           aria-controls="split-terminals" aria-expanded="false" aria-labelledby="split-tooltip"></button>
         <span id="split-tooltip" class="utility-tooltip" aria-hidden="true">Split terminals</span>
       </span>
-      <button id="open-board" class="utility-button" data-icon="board" type="button" data-agent-action="agent.board" hidden>Agent Board</button>
       <span class="utility-divider" aria-hidden="true"></span>
       <span class="icon-control">
         <button type="button" id="theme" class="utility-button" data-icon="sun"
@@ -170,13 +173,10 @@
       <section id="agent-board" aria-labelledby="board-heading" hidden>
         <header class="board-header">
           <div class="board-heading-row">
-            <h1 id="board-heading" aria-describedby="board-workspace" tabindex="-1">Agent Board</h1>
-            <p id="board-workspace" hidden></p>
-            <select id="board-workspace-select" aria-label="Switch workspace" hidden></select>
+            <h2 id="board-heading" tabindex="-1">Agent Board</h2>
             <button id="board-draft-controls" class="dialog-icon dialog-icon-only" type="button" data-icon="chevron-down"
               title="Board controls" aria-label="Board controls" aria-expanded="false"
               aria-controls="board-context board-guidance board-sections" hidden></button>
-            <button id="back-to-terminals" type="button" class="dialog-icon" data-icon="chevron-left">Back to terminals</button>
           </div>
           <p id="board-status" role="status" aria-live="polite"></p>
           <div id="board-context" class="board-context-row">
@@ -208,11 +208,13 @@
           <div id="board-destinations">
             <section id="board-tasks" aria-label="Tasks">
               <p id="board-new-goal-status" class="plan-meta"></p>
-              <section id="board-attention" aria-labelledby="board-attention-heading" hidden>
-                <h2 id="board-attention-heading">Needs you</h2>
-                <div id="board-attention-list" class="product-list"></div>
-              </section>
-              <section id="board-plan" class="plan-board" aria-label="Goal plan" data-agent-action="agent.plan.get"></section>
+              <div class="board-task-overview">
+                <section id="board-attention" aria-labelledby="board-attention-heading" hidden>
+                  <h3 id="board-attention-heading">Needs you</h3>
+                  <div id="board-attention-list" class="product-list"></div>
+                </section>
+                <section id="board-plan" class="plan-board" aria-label="Goal plan" data-agent-action="agent.plan.get"></section>
+              </div>
               <div class="board-task-filter" hidden>
                 <label for="board-task-filter">Participant filter</label>
                 <select id="board-task-filter"><option value="">All participants</option></select>
@@ -236,7 +238,8 @@
               </button>
               <p id="participants-status" class="board-meta" role="status" aria-live="polite"></p>
               <ul id="board-registration" aria-label="Unregistered Agent terminals" hidden></ul>
-              <p id="board-registration-empty" class="board-meta" hidden>Start an Agent terminal to register a participant.</p>
+              <p id="board-registration-empty" class="board-meta" hidden></p>
+              <button id="board-start-agent" class="dialog-icon" data-icon="add" type="button" data-agent-action="terminal.spawn" hidden>Start Agent terminal</button>
               <div id="board-agent-list"></div>
             </section>
             <section id="board-inbox" aria-label="Inbox" hidden>

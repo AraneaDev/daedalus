@@ -480,7 +480,7 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
   assert.equal(await compose.getByLabel(/Artifact references/).inputValue(), artifact);
   await compose.getByText("Terminal output verified", { exact: true }).waitFor();
   const terminal = await page.locator("#pane-id").textContent();
-  await control("Back to terminals").click();
+  await page.getByRole("navigation", { name: "Workspace views" }).getByRole("button", { name: "Terminals", exact: true }).click();
   await board.waitFor({ state: "hidden" });
   assert.equal(await page.locator("#pane-id").textContent(), terminal);
   await page.waitForFunction(() => document.activeElement?.id === "terminal-capture");

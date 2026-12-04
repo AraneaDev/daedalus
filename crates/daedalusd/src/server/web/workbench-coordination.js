@@ -13,7 +13,7 @@ import {
 import {
   activeWorkspace, announce, captureTerminalHistoryRequest, captureTerminalNavigation, chooseWorkspace,
   currentTerminalGrid, eventCursor, focusTerminalCapture, inDialog, paneId, paneSessionName, paneSummary,
-  refreshWorkspace, roleLabels, screen, setPane, showDialog, showTerminalRow, viewport, workspaceGeneration,
+  refreshWorkspace, roleLabels, screen, setPane, showDialog, showTerminalRow, showTerminalSurface, viewport, workspaceGeneration,
   workspaceId,
 } from "./workbench.js";
 
@@ -802,6 +802,7 @@ function activityRow(view, entry) {
 }
 function openRecordedActivity(workspace, kind, data) {
   if (workspace !== workspaceId || !paneSummary(data.pane_id)) return;
+  showTerminalSurface();
   setPane(data.pane_id);
   journalSelection = kind === "AgentOutput" ? {
     target: data.pane_id, row: data.abs_row, history: data.history_generation,
