@@ -354,7 +354,10 @@ def capture_setup_review(ui, directory, name, *, capture_scrolled=False):
         assert ui.control_center("Coding agent command", button=False) is None
         capture_window(ui, directory, name)
         ui.click_control("Command details")
-        command = until("coding agent command", lambda: ui.control_center("Coding agent command", button=False))
+        command = until(
+            "coding agent command",
+            lambda: ui.control_center("Coding agent command", button=False),
+        )
         xtest.fake_input(ui.screen, X.MotionNotify, x=160, y=180)
         for event in (X.ButtonPress, X.ButtonRelease):
             xtest.fake_input(ui.screen, event, 5)
@@ -1069,7 +1072,10 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.wait_focus("Review task", description=review_description)
     ui.wait_control("Back to terminals")
     for task in (second, first):
-        ui.click_control("Review task", description=f"{task['goal']}. To {task['to']} · Awaiting approval")
+        ui.click_control(
+            "Review task",
+            description=f"{task['goal']}. To {task['to']} · Awaiting approval",
+        )
         ui.wait_control("Done when · checks pass")
         ui.wait_control("Artifacts · report, notes")
         ui.click_control("Approve task")
@@ -1160,10 +1166,14 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.click_control("Tasks")
 
     rejected = dispatch("Propose task", "review rejected work")
-    ui.click_control("Review task", description=f"{rejected['goal']}. To {rejected['to']} · Awaiting approval")
+    ui.click_control(
+        "Review task",
+        description=f"{rejected['goal']}. To {rejected['to']} · Awaiting approval",
+    )
     ui.click_control("Reject task")
     until("proposal removed after rejection", lambda: not agent("board")["proposals"])
     ui.click_control("Activity")
+    ui.click_control("All")
     ui.wait_control("Proposal rejected", prefix=True)
     ui.click_control("Participants")
     ui.click_control("Direct dispatch")
