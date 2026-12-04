@@ -44,6 +44,7 @@ pub enum OutputOpener {
 /// Ordered workspace membership. Pane metadata lives in AppState::panes.
 pub type WorkspaceView = daedalus_proto::types::Workspace<PaneId>;
 pub const WIDGET_ACTION_PROGRESS: &str = "Running widget action…";
+pub const FAILURE_FORWARD_SCOPE: &str = "Sends command, output and Git context.";
 
 /// Put the exit status first so it stays visible when a terminal title is clipped.
 pub fn terminal_title(label: String, status: PaneStatus) -> String {
@@ -1181,7 +1182,20 @@ impl AppState {
                 let first = agents.next()?;
                 agents.next().is_none().then_some(first.id)
             });
+        let rerun_available = trace.runner_assignment.as_ref().is_some_and(|assignment| {
+            assignment.role == PaneRole::Runner
+                && self.active_workspace().is_some_and(|current| {
+                    current.id == workspace
+                        && current
+                            .setup
+                            .as_ref()
+                            .is_some_and(|saved| saved.contains(assignment))
+                })
+        });
         self.settings.open_runner_failure(workspace, trace);
+        if !rerun_available {
+            self.settings.runner_assignment = None;
+        }
         self.settings.runner_recipient = default;
     }
 

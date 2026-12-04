@@ -66,6 +66,7 @@ pub enum SettingsAction {
     CopyDiagnostics,
     ChooseRunnerRecipient(WorkspaceId, PaneId),
     ForwardRunnerFailure(WorkspaceId, PaneId),
+    RerunRunnerFailure(WorkspaceId, PaneId),
     NextTheme,
     SetPreferenceTheme(ThemePreference),
     SetPreferenceAgent(AgentPreset),
@@ -220,6 +221,7 @@ pub enum Control {
     CustomDetail(usize),
     RunnerRecipient,
     ForwardOutput,
+    RerunOutput,
     CustomViewAction(usize),
     CustomRefresh,
     CustomAdvanced,
@@ -318,6 +320,7 @@ impl Control {
                 | CustomApplyImport
                 | CustomApplyDefinition
                 | ForwardOutput
+                | RerunOutput
                 | ApplyPreferenceFont
                 | LaunchCustomTerminal
         )
@@ -426,6 +429,8 @@ pub struct SettingsDialog {
     pub open: bool,
     standalone_output: Option<&'static str>,
     output_runner: Option<PaneId>,
+    runner_heading: Option<String>,
+    pub(crate) runner_assignment: Option<Assignment>,
     pub(crate) runner_recipient: Option<PaneId>,
     pub output_opener: Option<crate::state::OutputOpener>,
     pub error: Option<String>,
@@ -574,7 +579,11 @@ impl SettingsDialog {
             }
             let mut actions = vec![Cancel];
             if self.output_runner.is_some() {
-                actions.extend([RunnerRecipient, ForwardOutput]);
+                actions.push(RunnerRecipient);
+                if self.runner_assignment.is_some() {
+                    actions.push(RerunOutput);
+                }
+                actions.push(ForwardOutput);
             }
             rows.push(actions);
             return rows;
@@ -788,6 +797,9 @@ impl SettingsDialog {
         if c == ForwardOutput {
             return "Forward failure".into();
         }
+        if c == RerunOutput {
+            return "Rerun".into();
+        }
         if self.is_standalone_output() && c == Cancel {
             return "Close".into();
         }
@@ -939,7 +951,9 @@ impl SettingsDialog {
     }
 
     pub fn heading(&self) -> String {
-        if self.is_terminal_launch() || self.output_runner.is_some() {
+        if let Some(heading) = &self.runner_heading {
+            heading.clone()
+        } else if self.is_terminal_launch() {
             String::new()
         } else if self.is_standalone_output() {
             self.custom
@@ -1053,6 +1067,10 @@ impl SettingsDialog {
         Some((self.widget_workspace?, self.output_runner?))
     }
 
+    pub fn runner_assignment(&self) -> Option<&Assignment> {
+        self.runner_assignment.as_ref()
+    }
+
     pub fn select_runner_recipient(
         &mut self,
         workspace: WorkspaceId,
@@ -1099,7 +1117,15 @@ impl SettingsDialog {
         trace: daedalus_proto::FailureTrace,
     ) {
         let runner = trace.pane_id;
+        let check = trace
+            .runner_assignment
+            .as_ref()
+            .map(|assignment| assignment.name.as_str())
+            .or(trace.command.as_deref())
+            .unwrap_or("Runner command");
+        let heading = format!("{check} · Exit {}", trace.exit_code);
         let mut details = vec![("Exit status".into(), trace.exit_code.to_string())];
+        details.push(("Output".into(), trace.output));
         if let Some(command) = trace.command {
             details.push(("Command".into(), command));
         }
@@ -1112,7 +1138,6 @@ impl SettingsDialog {
         if let Some(branch) = trace.git_branch {
             details.push(("Branch".into(), branch));
         }
-        details.push(("Output".into(), trace.output));
         if let Some(diff) = trace.git_diff_stat {
             details.push(("Git diff".into(), diff));
         }
@@ -1130,6 +1155,8 @@ impl SettingsDialog {
         });
         self.standalone_output = Some("Runner failure");
         self.output_runner = Some(runner);
+        self.runner_heading = Some(heading);
+        self.runner_assignment = trace.runner_assignment;
         self.focus = Cancel;
     }
 
@@ -1213,6 +1240,9 @@ impl SettingsDialog {
             return self.has_header_close();
         }
         if self.is_standalone_output() {
+            if c == RerunOutput {
+                return self.runner_assignment.is_some();
+            }
             if matches!(c, RunnerRecipient | ForwardOutput) {
                 return self.output_runner.is_some();
             }
@@ -1523,6 +1553,14 @@ impl SettingsDialog {
                 return match self.runner_output_source() {
                     Some((workspace, runner)) => {
                         SettingsAction::ChooseRunnerRecipient(workspace, runner)
+                    }
+                    None => SettingsAction::None,
+                };
+            }
+            RerunOutput => {
+                return match self.runner_output_source() {
+                    Some((workspace, runner)) => {
+                        SettingsAction::RerunRunnerFailure(workspace, runner)
                     }
                     None => SettingsAction::None,
                 };
@@ -2502,6 +2540,7 @@ mod tests {
                 captured_at_ms: 0,
                 git_branch: None,
                 git_diff_stat: None,
+                runner_assignment: None,
             },
         );
         let modal = dialog.modal_rect(width, height, dpi);

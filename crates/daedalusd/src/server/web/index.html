@@ -592,11 +592,13 @@
     </header>
     <div class="tool-output-content">
       <p id="failure-status" role="status"></p>
-      <dl id="failure-metadata" class="output-metadata" hidden></dl>
+      <p id="failure-check" hidden></p>
+      <p id="failure-first-output" hidden></p>
       <section id="failure-output-section" aria-labelledby="failure-output-heading" hidden>
         <h3 id="failure-output-heading">Output</h3>
         <pre id="failure-output" aria-labelledby="failure-output-heading" tabindex="0"></pre>
       </section>
+      <dl id="failure-metadata" class="output-metadata" hidden></dl>
       <section id="failure-diff-section" aria-labelledby="failure-diff-heading" hidden>
         <h3 id="failure-diff-heading">Git diff</h3>
         <pre id="failure-diff" aria-labelledby="failure-diff-heading" tabindex="0"></pre>
@@ -606,12 +608,14 @@
       <p id="failure-recipient-status" role="status"></p>
       <p id="failure-forward-status" role="status"></p>
       <div class="workspace-composer-field">
-        <label for="failure-agent">Send to agent</label><select id="failure-agent" required aria-describedby="failure-recipient-status"></select>
+        <label for="failure-agent">Send to agent</label><select id="failure-agent" required aria-describedby="failure-recipient-status failure-forward-scope"></select>
       </div>
       <div class="dialog-actions">
         <button type="button" class="dialog-icon dialog-icon-only" data-icon="close" aria-label="Close" title="Close" data-close autofocus></button>
-        <button type="submit" id="forward-failure" class="primary dialog-icon" data-icon="forward">Forward failure</button>
+        <button type="button" id="rerun-failure" class="dialog-icon" data-icon="refresh" data-agent-action="setup.launch_runner" hidden>Rerun</button>
+        <button type="submit" id="forward-failure" class="primary dialog-icon" data-icon="forward" aria-describedby="failure-forward-scope">Forward failure</button>
       </div>
+      <p id="failure-forward-scope" hidden>Sends the command, exit status, working directory, output, and Git context when available.</p>
     </form>
   </dialog>
 

@@ -285,14 +285,10 @@ impl SettingsDialog {
             if form.advanced { 610. } else { 418. }
         } else if self.is_standalone_output() {
             let rows = self.detail_line_count();
-            let (summary, minimum) = if self.is_runner_output() {
-                (0., 220.)
-            } else {
-                (28., 154.)
-            };
+            let minimum = if self.is_runner_output() { 220. } else { 154. };
             (OUTPUT_HEADER
                 + 20.
-                + summary
+                + 28.
                 + rows as f32 * OUTPUT_ROW
                 + self.output_footer_height(width, dpi))
             .clamp(minimum, MAX_HEIGHT)
@@ -1115,14 +1111,19 @@ impl SettingsDialog {
         self.layout(modal, 1.).controls.into_iter()
     }
 
-    fn stacked_runner_footer(width: f32, dpi: f32) -> bool {
-        width <= 536. * dpi
+    fn stacked_runner_footer(&self, width: f32, dpi: f32) -> bool {
+        let minimum = if self.runner_assignment.is_some() {
+            606.
+        } else {
+            536.
+        };
+        width <= minimum * dpi
     }
 
     fn output_footer_height(&self, width: f32, dpi: f32) -> f32 {
         if self.is_runner_output() {
             OUTPUT_FOOTER
-                + if Self::stacked_runner_footer(width, dpi) {
+                + if self.stacked_runner_footer(width, dpi) {
                     crate::layout::FIELD_HEIGHT + 8.
                 } else {
                     0.
@@ -1143,12 +1144,7 @@ impl SettingsDialog {
         let width = modal.width - 2. * inset;
         let x = modal.x + inset;
         let title = Rect::new(x, modal.y, width, header_height);
-        let summary_height = if self.output_runner.is_none() || !self.position_label().is_empty() {
-            28.
-        } else {
-            0.
-        };
-        let section = Rect::new(x, title.bottom() + 10. * unit, width, summary_height * unit);
+        let section = Rect::new(x, title.bottom() + 10. * unit, width, 28. * unit);
         let footer_top = modal.bottom() - footer_height * unit;
         let pitch = OUTPUT_ROW * unit;
         let content_width = width - SCROLL_GUTTER * unit;
@@ -1190,10 +1186,22 @@ impl SettingsDialog {
         let runner = self.is_runner_output();
         if runner {
             let first_action = controls.len();
-            let actions_width = width.min(186. * unit);
+            let (actions, actions_width): (&[Control], f32) = if self.runner_assignment.is_some() {
+                (
+                    &[
+                        Control::Cancel,
+                        Control::RerunOutput,
+                        Control::ForwardOutput,
+                    ],
+                    250.,
+                )
+            } else {
+                (&[Control::Cancel, Control::ForwardOutput], 186.)
+            };
+            let actions_width = width.min(actions_width * unit);
             push_row(
                 &mut controls,
-                &[Control::Cancel, Control::ForwardOutput],
+                actions,
                 x + width - actions_width,
                 modal.bottom() - 46. * unit,
                 actions_width,
@@ -1205,7 +1213,7 @@ impl SettingsDialog {
             let close = controls[first_action].1;
             let gap = 8. * unit;
             let height = crate::layout::FIELD_HEIGHT * unit;
-            let (field_x, field_y, field_width) = if Self::stacked_runner_footer(modal.width, dpi) {
+            let (field_x, field_y, field_width) = if self.stacked_runner_footer(modal.width, dpi) {
                 (x, close.y - gap - height, width)
             } else {
                 let field_width = (270. * unit).min((close.x - x - gap).max(0.));
@@ -1525,6 +1533,7 @@ fn push_row(
         control if Some(control) == fixed_control => 0.,
         ForwardOutput if row.len() == 4 => 1.6,
         ForwardOutput if row.len() == 2 => 1.3,
+        ForwardOutput if row.contains(&RerunOutput) => 1.8,
         CustomBack if row.len() == 3 => 1.2,
         CustomPreview if row.len() == 3 => 1.07,
         CustomSave if row.len() == 3 => 0.93,

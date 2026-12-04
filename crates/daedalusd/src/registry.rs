@@ -1298,6 +1298,11 @@ impl Registry {
             trace.git_diff_stat = git_diff_stat;
         }
 
+        trace.runner_assignment = handle
+            .assignment()
+            .filter(|assignment| assignment.role == PaneRole::Runner)
+            .cloned();
+
         Ok(Some(trace))
     }
 

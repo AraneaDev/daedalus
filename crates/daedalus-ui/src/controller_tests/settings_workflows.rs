@@ -4211,6 +4211,7 @@ fn settings_scrollbar_drags_to_the_end_and_clicks_back_to_the_start() {
                     captured_at_ms: 0,
                     git_branch: None,
                     git_diff_stat: None,
+                    runner_assignment: None,
                 },
             );
         } else {

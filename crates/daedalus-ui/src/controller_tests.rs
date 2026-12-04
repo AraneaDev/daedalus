@@ -1388,6 +1388,19 @@ fn local_approval_enter_uses_focused_choice_and_new_prompts_start_on_decline() {
     };
     let first = uuid::Uuid::new_v4();
     w.app.handle_daemon_event(prompt(first));
+    let tree =
+        accessibility::workbench_tree(&w.app.state, 720., 480., 1., &mut Default::default());
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.label() == Some("Read clipboard text")
+            && node
+                .description()
+                .is_some_and(|text| text.contains("Requester details unavailable"))
+    }));
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Share clipboard once"))
+    );
     press(&mut w.app, KeyCode::Enter, NamedKey::Enter);
     assert!(
         matches!(w.command(), UiCommand::DecideLocalAction { approval_id, approved: false } if approval_id == first)
@@ -1564,6 +1577,12 @@ fn dormant_workspaces_spawn_once_and_failure_forwarding_revalidates_agent_choice
     assert_eq!(w.app.state.focused_pane_id(), Some(runner));
     w.app.handle_ui_action(UiAction::ToggleZoom);
     w.app.handle_ui_action(UiAction::ForwardFailureToAgent);
+    assert!(w.app.state.failure_recipients.is_some());
+    assert!(
+        w.idle(),
+        "review must precede forwarding to the only eligible Agent"
+    );
+    w.app.handle_ui_action(UiAction::FailureRecipientConfirm);
     assert!(
         matches!(w.command(), UiCommand::ForwardRunnerFailureToAgent { runner_pane_id, agent_pane_id}
             if (runner_pane_id, agent_pane_id) == (runner, agent))
@@ -1953,6 +1972,7 @@ fn pointer_routes_header_sidebar_and_overlay_clicks_using_the_rendered_layout() 
             captured_at_ms: 0,
             git_branch: None,
             git_diff_stat: None,
+            runner_assignment: None,
         }))),
     });
     assert!(w.app.state.settings.open);

@@ -348,6 +348,7 @@ impl TextRenderer {
                 let icon = match c {
                     Control::Cancel => Some(WorkbenchIcon::Close),
                     Control::ForwardOutput => Some(WorkbenchIcon::Forward),
+                    Control::RerunOutput => Some(WorkbenchIcon::Refresh),
                     _ => None,
                 };
                 if let Some(icon) = icon {
@@ -1047,7 +1048,12 @@ impl TextRenderer {
         let hint = if let Some(prompt) = dialog.widget_exit_prompt() {
             prompt
         } else if dialog.is_standalone_output() {
-            dialog.error.as_deref().or(forwarding).unwrap_or_default()
+            dialog
+                .error
+                .as_deref()
+                .or(forwarding)
+                .or(runner_output.then_some(crate::state::FAILURE_FORWARD_SCOPE))
+                .unwrap_or_default()
         } else if dialog.status_feedback().is_some()
             || dialog.preset_launch_feedback().is_some()
             || dialog.widget_recovery_hint().is_some()

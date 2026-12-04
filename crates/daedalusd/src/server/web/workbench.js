@@ -3088,11 +3088,19 @@ function currentFailure(view) {
     paneId === view.runner && view.stillNavigating();
 }
 
+function reviewedFailureRunner(view) {
+  const assignment = view?.runnerAssignment;
+  if (!assignment || assignment.role !== "runner" || activeWorkspace?.id !== view.workspace) return null;
+  const current = currentSavedRunners().find(({ id }) => id === assignment.id);
+  return features.setup.matchesSavedAssignment(current, assignment) ? assignment : null;
+}
+
 function renderFailureAvailability() {
   const dialog = byId("failure-dialog");
   if (!dialog.open) return;
   const select = byId("failure-agent");
   const forward = byId("forward-failure");
+  const rerun = byId("rerun-failure");
   const available = currentFailure(failureView) && failureView.ready;
   const busy = Boolean(dialog.dataset.busy);
   const hasChoices = Array.from(select.options).some((option) => !option.disabled);
@@ -3102,7 +3110,11 @@ function renderFailureAvailability() {
   const focused = document.activeElement;
   select.disabled = !available || !hasChoices || busy;
   forward.disabled = select.disabled || !select.value;
-  if ((focused === forward && forward.disabled) || (focused === select && select.disabled)) {
+  byId("failure-forward-scope").hidden = !available || !hasChoices;
+  rerun.hidden = !available || !reviewedFailureRunner(failureView);
+  rerun.disabled = busy || rerun.hidden;
+  if ((focused === forward && forward.disabled) || (focused === select && select.disabled) ||
+      (focused === rerun && rerun.disabled)) {
     (select.disabled ? dialog.querySelector("[data-close]") : select).focus({ preventScroll: true });
   }
 }
@@ -3143,10 +3155,16 @@ async function showFailure(from) {
   const dialog = byId("failure-dialog");
   if (dialog.open || !paneId || paneSummary()?.role !== "runner") return;
   const target = paneId;
-  const view = { runner: target, workspace: workspaceId, stillNavigating: captureTerminalNavigation(workspaceId), ready: false };
+  const view = {
+    runner: target, workspace: workspaceId, generation: workspaceGeneration,
+    stillNavigating: captureTerminalNavigation(workspaceId), ready: false,
+  };
   failureView = view;
   byId("failure-status").textContent = "Loading failure trace…";
   byId("failure-forward-status").textContent = "";
+  byId("failure-check").hidden = true;
+  byId("failure-first-output").hidden = true;
+  byId("failure-first-output").textContent = "";
   byId("failure-metadata").hidden = true;
   byId("failure-output-section").hidden = true;
   byId("failure-diff-section").hidden = true;
@@ -3167,9 +3185,19 @@ async function showFailure(from) {
       byId("failure-status").textContent = "There is no recorded failure in this runner.";
       return;
     }
+    view.runnerAssignment = trace.runner_assignment;
+    const check = byId("failure-check");
+    const command = trace.command?.trim();
+    const label = view.runnerAssignment?.name || command || "Runner command";
+    check.textContent = label + " · Exit " + trace.exit_code;
+    check.hidden = false;
+    const usefulLines = (trace.output || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    const excerpt = byId("failure-first-output");
+    excerpt.hidden = usefulLines.length < 2;
+    excerpt.textContent = excerpt.hidden ? "" : usefulLines[0].slice(0, 2048);
     const metadata = byId("failure-metadata");
     const entries = [
-      ["Exit status", trace.exit_code], ["Command", trace.command],
+      ["Command", view.runnerAssignment?.name && command],
       ["Working directory", trace.cwd], ["Branch", trace.git_branch],
     ].filter(([, value]) => value != null && value !== "");
     metadata.replaceChildren(...entries.flatMap(([label, value]) => [element("dt", label), element("dd", String(value))]));
@@ -3189,6 +3217,17 @@ on("show-failure", "click", () => {
   if (!rejectStaleTerminalMenu()) void showFailure();
 });
 on("failure-agent", "change", renderFailureAvailability);
+on("rerun-failure", "click", () => {
+  const view = failureView;
+  if (!currentFailure(view) || !view.ready || byId("rerun-failure").disabled) return;
+  const assignment = reviewedFailureRunner(view);
+  if (!assignment) {
+    renderFailureAvailability();
+    return;
+  }
+  byId("failure-dialog").close();
+  void features.setup.launchSavedRunner(view.workspace, view.generation, assignment);
+});
 for (const id of ["failure-dialog", "widget-result-dialog"]) {
   on(id, "keydown", (event) => {
     const { key, target } = event;

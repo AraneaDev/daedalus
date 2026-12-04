@@ -368,6 +368,12 @@ pub(super) fn fields(
                     button.set_described_by(vec![guidance_id]);
                 } else if control == Control::CustomKeepEditing {
                     button.set_described_by(vec![error_id]);
+                } else if control == Control::ForwardOutput {
+                    button.set_description(format!(
+                        "{} Recipient: {}.",
+                        daedalus_ui::state::FAILURE_FORWARD_SCOPE,
+                        state.runner_report_recipient_name()
+                    ));
                 }
                 if let Some(expanded) = settings.picker_expanded(control) {
                     button.set_expanded(expanded);

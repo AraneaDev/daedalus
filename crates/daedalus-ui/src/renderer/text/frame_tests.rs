@@ -1431,6 +1431,7 @@ fn runner_dialog_scrolls_through_a_single_long_output_line() {
             captured_at_ms: 7,
             git_branch: None,
             git_diff_stat: None,
+            runner_assignment: None,
         },
     );
     let (width, height) = (420., 360.);
@@ -1481,6 +1482,7 @@ fn runner_output_groups_metadata_and_output_in_compact_rows() {
             captured_at_ms: 7,
             git_branch: Some("work".into()),
             git_diff_stat: Some("src/lib.rs | 2 +".into()),
+            runner_assignment: None,
         },
     );
     let labels = frame.labels(1200., 800.);
@@ -1488,8 +1490,9 @@ fn runner_output_groups_metadata_and_output_in_compact_rows() {
     assert!(labels.iter().any(|label| label == "Send to agent"));
     assert!(!labels.iter().any(|label| label == "Close"));
     let index = |name| labels.iter().position(|label| label == name).unwrap();
-    assert!(index("Branch") < index("Output"));
+    assert!(index("test · Exit 9") < index("Output"));
     assert!(index("Output") < index("Expected marker"));
+    assert!(index("Actual marker") < index("Branch"));
     assert!(index("Actual marker") < index("Git diff"));
     assert!(index("Git diff") < index("src/lib.rs | 2 +"));
     let icons: Vec<_> = frame
@@ -1526,7 +1529,7 @@ fn runner_output_groups_metadata_and_output_in_compact_rows() {
     let body = layout
         .controls
         .iter()
-        .find(|(control, _)| *control == Control::CustomDetail(5))
+        .find(|(control, _)| *control == Control::CustomDetail(2))
         .unwrap()
         .1;
     assert_eq!(body.height, 22.);
@@ -1568,7 +1571,7 @@ fn runner_output_groups_metadata_and_output_in_compact_rows() {
             && quad.color == theme.text_primary.to_array()
     }));
     for (control, rect) in &layout.controls {
-        if matches!(control, Control::CustomDetail(0..=3)) {
+        if matches!(control, Control::CustomDetail(0 | 4..=6)) {
             assert!(!overlay.iter().any(|quad| {
                 quad.rect[0] == rect.x + 11.
                     && quad.rect[1] + quad.rect[3] == rect.bottom()

@@ -243,6 +243,41 @@ impl DaedalusApp {
                 self.request_redraw();
                 return;
             }
+            SettingsAction::RerunRunnerFailure(workspace, runner) => {
+                if !self.state.settings.open
+                    || self.state.settings.runner_output_source() != Some((workspace, runner))
+                    || self.state.active_workspace_id != Some(workspace)
+                    || !self.has_runner_failure(workspace, runner)
+                {
+                    return;
+                }
+                let Some(assignment) = self.state.settings.runner_assignment().cloned() else {
+                    return;
+                };
+                match self.project_setups.load(workspace) {
+                    Ok(saved) if saved.contains(&assignment) => {
+                        if self.launch_assignment(
+                            workspace,
+                            assignment,
+                            AssignmentLaunch::ReviewedRunner,
+                        ) {
+                            self.state.settings.open = false;
+                        } else {
+                            self.state.settings.error =
+                                Some("Reconnect to rerun this check.".into());
+                        }
+                    }
+                    Ok(_) => {
+                        self.state.settings.error = Some(
+                            "The saved runner changed. Review it in Launch before rerunning."
+                                .into(),
+                        )
+                    }
+                    Err(error) => self.state.settings.error = Some(error),
+                }
+                self.request_redraw();
+                return;
+            }
             SettingsAction::ForwardRunnerFailure(workspace, runner) => {
                 if !self.state.settings.open
                     || self.state.settings.runner_output_source() != Some((workspace, runner))

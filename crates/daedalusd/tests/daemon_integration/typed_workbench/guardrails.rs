@@ -561,6 +561,7 @@ async fn typed_terminal_rejects_unreviewed_input_and_keeps_failure_forwarding_ta
     .await
     .expect("runner should produce a captured failure");
     assert_eq!(trace.exit_code, 17);
+    assert!(trace.runner_assignment.is_none());
     assert!(trace.output.contains("IPC_FIXTURE_RUNNER_FAILED"));
     let before_forward = daemon.events(None).await.cursor;
     assert_eq!(

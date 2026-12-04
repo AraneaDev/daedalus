@@ -2038,6 +2038,7 @@ fn forwarding_a_reviewed_runner_failure_keeps_its_source_and_chosen_agent() {
             captured_at_ms: 7,
             git_branch: None,
             git_diff_stat: None,
+            runner_assignment: None,
         },
     );
     let action = w
@@ -2099,6 +2100,71 @@ fn forwarding_a_reviewed_runner_failure_keeps_its_source_and_chosen_agent() {
 }
 
 #[test]
+fn runner_failure_and_local_consent_only_reruns_the_recorded_saved_assignment() {
+    use daedalus_proto::{Assignment, FailureTrace};
+    use daedalus_ui::{bridge::AssignmentLaunch, settings::Control};
+
+    let mut w = Workbench::new();
+    daemon_capabilities(&mut w, true);
+    let mut current = workspace("Runner provenance");
+    let id = current.id;
+    let runner = current.panes[2].id;
+    let agent = current.panes[0].id;
+    current.panes[2].has_failure_trace = true;
+    current.panes[2].last_exit_code = Some(9);
+    let known = Assignment {
+        id: "release-gate".into(),
+        name: "Release gate check".into(),
+        role: PaneRole::Runner,
+        argv: vec!["run-check".into(), "--release".into()],
+    };
+    let sibling = Assignment {
+        id: "sibling-check".into(),
+        argv: vec!["run-check".into(), "--fast".into()],
+        ..known.clone()
+    };
+    current.setup = Some(vec![sibling, known.clone()]);
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![current]));
+    let trace = FailureTrace {
+        pane_id: runner,
+        command: Some("run-check --release".into()),
+        exit_code: 9,
+        cwd: None,
+        output: "Expected marker absent".into(),
+        captured_at_ms: 0,
+        git_branch: Some("main".into()),
+        git_diff_stat: None,
+        runner_assignment: None,
+    };
+    w.app.state.open_runner_report(id, trace.clone());
+    assert!(!w.app.state.settings.enabled(Control::RerunOutput));
+    let mut reviewed = trace;
+    reviewed.runner_assignment = Some(known.clone());
+    w.app.state.open_runner_report(id, reviewed.clone());
+    assert!(w.app.state.settings.enabled(Control::RerunOutput));
+    assert_eq!(
+        w.app.state.settings.heading(),
+        "Release gate check · Exit 9"
+    );
+    let action = w.app.state.settings.activate(Control::RerunOutput);
+    w.app.handle_settings_action(action);
+    assert!(matches!(w.command(),
+        UiCommand::LaunchAssignment { workspace_id, assignment, launch: AssignmentLaunch::ReviewedRunner, .. }
+            if workspace_id == id && assignment == known
+    ));
+
+    w.app.state.open_runner_report(id, reviewed);
+    assert_eq!(w.app.state.runner_report_recipient(), Ok(Some(agent)));
+    w.app
+        .handle_daemon_event(UiEvent::PaneClosed { pane_id: agent });
+    let action = w.app.state.settings.activate(Control::ForwardOutput);
+    w.app.handle_settings_action(action);
+    assert!(w.app.state.settings.open);
+    assert!(w.idle());
+}
+
+#[test]
 fn runner_failure_output_does_not_interrupt_a_newer_terminal_navigation() {
     use daedalus_proto::FailureTrace;
     use daedalus_ui::state::SessionAction;
@@ -2152,6 +2218,7 @@ fn runner_failure_output_does_not_interrupt_a_newer_terminal_navigation() {
             captured_at_ms: 7,
             git_branch: None,
             git_diff_stat: None,
+            runner_assignment: None,
         };
         w.app.handle_daemon_event(UiEvent::RunnerFailureTrace {
             pane_id,

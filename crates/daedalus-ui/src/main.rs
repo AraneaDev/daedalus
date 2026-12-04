@@ -528,12 +528,8 @@ impl DaedalusApp {
     }
 
     fn offer_failure_recipients(&mut self, choices: daedalus_ui::state::FailureRecipients) {
-        if choices.agents.len() == 1 {
-            self.send_failure_to_recipient(choices);
-        } else {
-            self.state.failure_recipients = Some(choices);
-            self.request_redraw();
-        }
+        self.state.failure_recipients = Some(choices);
+        self.request_redraw();
     }
 
     fn send_failure_to_recipient(&mut self, choices: daedalus_ui::state::FailureRecipients) {

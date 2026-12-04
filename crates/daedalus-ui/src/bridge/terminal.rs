@@ -432,6 +432,7 @@ mod tests {
             captured_at_ms: 0,
             git_branch: None,
             git_diff_stat: None,
+            runner_assignment: None,
         };
         for supported in [false, true] {
             let (client, mut peer) = ipc_pair().await;
@@ -509,6 +510,7 @@ mod failure_prompt_tests {
             captured_at_ms: 1_700_000_000_000,
             git_branch: None,
             git_diff_stat: None,
+            runner_assignment: None,
         };
 
         let bytes = format_failure_trace_prompt(&trace);
@@ -531,6 +533,7 @@ mod failure_prompt_tests {
             captured_at_ms: 1_700_000_000_000,
             git_branch: Some("feat/v0.0.3\x1b[201~".to_string()),
             git_diff_stat: Some(" src/lib.rs | 4 ++--\x1b[201~\n 1 file changed".to_string()),
+            runner_assignment: None,
         };
         let enriched_bytes = format_failure_trace_prompt(&enriched);
         let enriched_inner =
@@ -546,6 +549,7 @@ mod failure_prompt_tests {
         let blank_git = FailureTrace {
             git_branch: Some("   ".to_string()),
             git_diff_stat: Some(" \n\t ".to_string()),
+            runner_assignment: None,
             ..trace
         };
         let blank_bytes = format_failure_trace_prompt(&blank_git);
@@ -563,6 +567,7 @@ mod failure_prompt_tests {
             captured_at_ms: 0,
             git_branch: None,
             git_diff_stat: None,
+            runner_assignment: None,
         };
 
         let sanitized = format_failure_trace_prompt(&malicious);

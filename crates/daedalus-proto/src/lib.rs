@@ -1176,6 +1176,7 @@ mod tests {
             captured_at_ms: 1_760_000_000_999,
             git_branch: Some("feat/v0.0.3".to_string()),
             git_diff_stat: Some(" crates/daedalus-proto/src/types.rs | 10 ++++\n".to_string()),
+            runner_assignment: None,
         };
 
         let pane_summary = PaneSummary {
@@ -1380,6 +1381,18 @@ mod tests {
         let decoded_trace: FailureTrace = rmp_serde::from_slice(&trace_bytes).unwrap();
         assert_eq!(decoded_trace.git_branch, None);
         assert_eq!(decoded_trace.git_diff_stat, None);
+        assert_eq!(decoded_trace.runner_assignment, None);
+        let assignment = crate::Assignment {
+            id: "test-runner".into(),
+            name: "Test runner".into(),
+            role: PaneRole::Runner,
+            argv: vec!["make".into(), "test".into()],
+        };
+        let mut current_trace = decoded_trace;
+        current_trace.runner_assignment = Some(assignment.clone());
+        let current_bytes = rmp_serde::to_vec_named(&current_trace).unwrap();
+        let decoded_current: FailureTrace = rmp_serde::from_slice(&current_bytes).unwrap();
+        assert_eq!(decoded_current.runner_assignment, Some(assignment));
 
         let legacy_close = LegacyClientMessageV02::CloseWorkspace {
             id: ws_id,

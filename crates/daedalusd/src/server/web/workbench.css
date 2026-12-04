@@ -1908,6 +1908,9 @@ dialog fieldset > .checkbox, #workspace-close-form > .checkbox { display: flex; 
   font-size: 13px; line-height: 22px; text-align: left;
 }
 #failure-status { margin-inline: 10px; }
+#failure-check, #failure-first-output { margin: 0 10px var(--space-2); overflow-wrap: anywhere; }
+#failure-check { font-weight: 600; }
+#failure-first-output { color: var(--text); white-space: pre-wrap; }
 .output-metadata {
   display: grid; overflow-wrap: anywhere;
   grid-template-columns: min(152px, 42%) minmax(0, 1fr);
@@ -1944,7 +1947,7 @@ button.dialog-icon-only {
 @media (max-width: 780px), (pointer: coarse) {
   button.dialog-icon-only { inline-size: var(--control-touch-height); min-block-size: var(--control-touch-height); }
 }
-#failure-form > [role="status"] { grid-column: 1 / -1; margin: 0; color: var(--muted); }
+#failure-form > :is([role="status"], #failure-forward-scope) { grid-column: 1 / -1; margin: 0; color: var(--muted); }
 @media (max-width: 560px) {
   #failure-form { grid-template-columns: minmax(0, 1fr); }
 }

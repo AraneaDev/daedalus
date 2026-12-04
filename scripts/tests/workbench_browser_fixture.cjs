@@ -5278,7 +5278,7 @@ for (const outcome of ["trace", "empty", "error"]) {
     release();
     await afterBrowserReply(page, await late);
     assert.match(await dialog.locator("#failure-output").textContent(), /Expected marker was absent/);
-    assert.deepEqual(await dialog.locator("#failure-metadata > :nth-child(-n+2)").allTextContents(), ["Exit status", "4"]);
+    assert.equal(await dialog.locator("#failure-check").textContent(), "run-check · Exit 4");
     assert.deepEqual(await choices.evaluateAll((nodes) => nodes.map((node) => node.value)), [fixture.pane]);
   });
 }
@@ -5335,6 +5335,99 @@ test("Agent Board follows a rail failure inspection into another workspace's ter
   assert(await page.getByRole("region", { name: "Agent Board", exact: true }).isHidden());
   assert.equal(await page.locator("#workspace-name").textContent(), next.name);
   assert(calls.some(({ request }) => request.action === "terminal.failure_trace" && request.pane_id === runner.id));
+});
+
+test("runner_failure_and_local_consent reruns only the recorded saved runner", async (t) => {
+  const saved = { id: "release-gate", name: "Release gate check", role: "runner", argv: ["run-check", "--release"] };
+  const sibling = { ...saved, id: "ad-hoc-copy", argv: ["run-check", "--fast"] };
+  const { page, calls } = await start(t, { ...userWorkspace, setup: [sibling, saved] });
+  let reviewed = saved;
+  await page.route("**/api/v2/actions/terminal.failure_trace", async (route) => {
+    const response = await route.fetch();
+    const reply = await response.json();
+    const trace = reply.result.value.FailureTrace;
+    trace.command = "run-check --release";
+    trace.output = "\nerror: expected marker absent\nAdditional recorded output";
+    trace.git_diff_stat = "src/example.rs | 2 +-";
+    if (reviewed) trace.runner_assignment = reviewed;
+    await route.fulfill({ response, json: reply });
+  });
+  const review = async () => {
+    await page.getByRole("button", { name: /Runner/ }).first().click();
+    await page.getByRole("button", { name: "Terminal actions" }).click();
+    await page.getByRole("button", { name: "Inspect runner failure" }).click();
+    const dialog = page.getByRole("dialog", { name: "Runner failure", exact: true });
+    await dialog.getByText("Additional recorded output", { exact: false }).waitFor();
+    return dialog;
+  };
+  const first = await review();
+  const rerun = first.getByRole("button", { name: "Rerun", exact: true });
+  assert(await rerun.isVisible());
+  assert.equal(await first.locator("#failure-first-output").textContent(), "error: expected marker absent");
+  await rerun.click();
+  await page.waitForFunction(() => !document.getElementById("failure-dialog").open);
+  assert.deepEqual(calls.filter(({ request }) => request.action === "setup.launch_runner")
+    .map(({ request }) => request.expected), [saved]);
+
+  reviewed = null;
+  const adhoc = await review();
+  assert.equal(await adhoc.getByRole("button", { name: "Rerun", exact: true }).count(), 0);
+});
+
+test("runner_failure_and_local_consent reviews forwarding scope and rejects an offline recipient", async (t) => {
+  const { page, calls, state } = await start(t);
+  await page.getByRole("button", { name: "Runner", exact: true }).click();
+  await page.getByRole("button", { name: "Terminal actions" }).click();
+  await page.getByRole("button", { name: "Inspect runner failure" }).click();
+  const dialog = page.getByRole("dialog", { name: "Runner failure", exact: true });
+  const forward = dialog.getByRole("button", { name: "Forward failure", exact: true });
+  await dialog.getByText("Expected marker was absent", { exact: false }).first().waitFor();
+  assert(await dialog.locator("#failure-forward-scope").isVisible());
+  assert.match(await dialog.locator("#failure-forward-scope").textContent(), /output.*Git/i);
+  assert.equal(await dialog.getByLabel("Send to agent").inputValue(), fixture.pane);
+  const [agent, runner] = state.workspace.panes;
+  await page.route("**/api/v2/actions/workspace.state", async (route) => {
+    state.workspace = { ...state.workspace, panes: [{ ...agent, status: { Exited: { exit_code: 0 } } }, runner] };
+    await route.continue();
+  }, { times: 1 });
+  await forward.click();
+  assert(await dialog.isVisible());
+  await dialog.getByText(/available Agent terminal|Start an Agent to forward/).first().waitFor();
+  assert(!calls.some(({ request }) => request.action === "terminal.forward_failure"));
+});
+
+test("runner_failure_and_local_consent names one approval when requester details are unavailable", { timeout: 10000 }, async (t) => {
+  const id = "77777777-7777-4777-8777-777777777777";
+  const request = { approval_id: id, requester: "daemon_rpc",
+    expires_in_ms: 10000, request: { action: "clipboard.read_text" } };
+  const decisions = [];
+  let pending = true;
+  let complete;
+  const completed = new Promise((resolve) => { complete = resolve; });
+  const { page } = await start(t, userWorkspace, async (page) => {
+    await page.addInitScript(() => Object.defineProperty(navigator, "clipboard",
+      { value: { readText: async () => "fixture clipboard text" } }));
+    await page.route("**/api/v2/client/register", (route) => route.fulfill({ json: { credential: "local-fixture" } }));
+    await page.route("**/api/v2/client/command", (route) => {
+      const body = route.request().postDataJSON();
+      if (body.command === "poll") return route.fulfill({ json: { type: "prompt", value: pending ? request : null } });
+      if (body.command === "begin") pending = false;
+      decisions.push(body);
+      if (body.command === "finish") complete();
+      return route.fulfill({ json: { type: "ok" } });
+    });
+  });
+  const dialog = page.getByRole("dialog", { name: "Read clipboard text", exact: true });
+  await dialog.waitFor();
+  assert.match(await dialog.locator("#client-local-requester").textContent(), /requester details unavailable/i);
+  const approve = dialog.getByRole("button", { name: "Share clipboard once", exact: true });
+  assert(await approve.isVisible());
+  await approve.click();
+  await dialog.waitFor({ state: "hidden" });
+  await completed;
+  assert.deepEqual(decisions.map(({ command, approval_id }) => [command, approval_id]),
+    [["begin", id], ["finish", id]]);
+  assert.deepEqual(decisions[1].outcome, { state: "completed", result: { type: "clipboard_text", text: "fixture clipboard text" } });
 });
 
 test("runner traces are forwarded to the chosen agent and diagnostics show authenticated origin", async (t) => {

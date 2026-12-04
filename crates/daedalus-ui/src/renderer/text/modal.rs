@@ -123,7 +123,10 @@ impl PickerKind {
             Self::SavedRunners => ("Saved runners", "↑↓ choose · Enter starts · Esc"),
             Self::WorkspaceActions => ("Workspace actions", "↑↓ choose · Enter opens · Esc"),
             Self::WorkspaceActivity => ("Workspace activity", "↑↓ scroll · Enter opens · Esc"),
-            Self::Recipient => ("Send failure to agent", "↑↓ choose · Enter sends · Esc"),
+            Self::Recipient => (
+                "Send failure to agent",
+                "Command, output, Git · Enter sends",
+            ),
             Self::ReportRecipient => (
                 "Choose failure recipient",
                 "↑↓ choose · Enter selects · Esc",
@@ -1039,7 +1042,7 @@ impl TextRenderer {
             theme.text_primary,
         );
         self.modal_icon_button(
-            "Approve",
+            prompt.approval_label(),
             approve,
             WorkbenchIcon::Check,
             s,

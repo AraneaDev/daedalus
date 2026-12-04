@@ -826,6 +826,7 @@ async fn native_failure_details_read_the_selected_runner_with_a_typed_request() 
         captured_at_ms: 7,
         git_branch: None,
         git_diff_stat: None,
+        runner_assignment: None,
     };
 
     let mut inspections = super::inspection::Lane::default();

@@ -214,9 +214,10 @@ fn overlay(state: &AppState) -> Option<(NodeId, Node)> {
         let mut dialog = named(Role::Dialog, prompt.title());
         dialog.set_modal();
         dialog.set_description(format!(
-            "{}. {} Control+Enter to approve. Escape to decline.",
+            "{}. {} Control+Enter: {}. Escape to decline.",
             prompt.requester_label(),
-            prompt.target()
+            prompt.target(),
+            prompt.approval_label()
         ));
         return Some((LOCAL_ACTION, dialog));
     }
@@ -227,7 +228,12 @@ fn overlay(state: &AppState) -> Option<(NodeId, Node)> {
             FAILURE_RECIPIENTS,
             choices.title(),
             format!(
-                "Selected {}, {} of {}. Use Up and Down to choose a recipient, Enter to confirm, or Escape to cancel.",
+                "{} Selected {}, {} of {}. Use Up and Down to choose a recipient, Enter to confirm, or Escape to cancel.",
+                if choices.report_revision.is_none() {
+                    daedalus_ui::state::FAILURE_FORWARD_SCOPE
+                } else {
+                    ""
+                },
                 state.failure_recipient_label(choices.agents[choices.selected]),
                 choices.selected + 1,
                 choices.agents.len()

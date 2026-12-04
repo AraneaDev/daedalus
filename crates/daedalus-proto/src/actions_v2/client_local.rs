@@ -199,12 +199,24 @@ impl Prompt {
         }
     }
 
+    pub fn approval_label(&self) -> &'static str {
+        match &self.request {
+            ActionRequest::ClipboardReadText {} => "Share clipboard once",
+            ActionRequest::ClipboardWriteText { .. } => "Replace clipboard once",
+            ActionRequest::PickOpen { .. } => "Choose TOML file",
+            ActionRequest::PickSave { .. } => "Save TOML once",
+            ActionRequest::OpenUrl { .. } => "Open link once",
+            ActionRequest::OpenEditor { .. } => "Open editor once",
+            _ => "Approve",
+        }
+    }
+
     pub fn requester_label(&self) -> &'static str {
         match self.requester {
             ActionOrigin::HumanAuthenticated => "Requested by Human (authenticated)",
             ActionOrigin::AutomationAuthenticated => "Requested by Automation (authenticated)",
             ActionOrigin::Http => "Requested through the authenticated workbench",
-            _ => "Requested through the daemon connection",
+            _ => "Requester details unavailable",
         }
     }
 }
