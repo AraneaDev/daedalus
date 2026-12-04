@@ -1300,12 +1300,18 @@ def exercise_agent_board(ui, cli, desktop_captures):
     )
     assert approval["revision"] == 1
     ui.wait_focus("Back")
-    ui.click_control("Teammate · reviewer · Open pane")
-    ui.wait_absent("Teammate · reviewer · Open pane")
+    visit_label = "Teammate · reviewer · Open pane"
+    visit_action = ui.wait_control(visit_label)
+    visit_name = ui.a11y.property(visit_action, "Description")
+    visit_terminal = f"{visit_name}, Agent pane in orbit"
+    ui.click_control(visit_label)
+    ui.wait_focus(visit_terminal)
     ui.shortcut("g")
     ui.wait_control("Teammate · reviewer · Open pane")
     ui.key("Escape")
-    ui.wait_focus("Tasks")
+    ui.wait_control("Open goal")
+    ui.key("Escape")
+    ui.wait_focus("Goals")
     ui.click_control("Inbox")
     ui.click_control("Inbox recipient")
     ui.click_control("reviewer", description="reviewer")
@@ -1319,7 +1325,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.key("Escape")
     ui.window.configure(width=original.width, height=original.height)
     ui.screen.sync()
-    ui.wait_focus(terminal)
+    ui.wait_focus(visit_terminal)
 
 
 def exercise_auto_spawn(binaries, scratch, screen):

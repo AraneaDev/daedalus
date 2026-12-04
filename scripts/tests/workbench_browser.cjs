@@ -482,7 +482,8 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
   await report.waitFor({ state: "hidden" });
   assert(!(await readBoard()).tasks.some((task) => task.id === claimed.id));
   await control("Activity").click();
-  await control("Completed · browser-worker").click();
+  await control("Results").click();
+  await control(`Completed · browser-worker · ${claimed.goal}`).click();
   const resultDetails = board.getByRole("region", { name: "Result details" });
   await resultDetails.getByText("Terminal output verified", { exact: true }).waitFor();
   await control("Create follow-up", resultDetails).click();
@@ -577,7 +578,7 @@ async function exerciseGoalPlan(page, browser, launchUrl, workspace, shell, page
   await attention(board).getByRole("button", { name: "Review revision", exact: true }).click();
   const reviewToggle = board.getByRole("button", { name: "Hide plan details", exact: true });
   assert(await reviewToggle.evaluate((button) => button === document.activeElement));
-  await board.getByRole("button", { name: "Write · browser-worker · Build patch", exact: true }).click();
+  await board.getByRole("button", { name: "Task details · Build patch", exact: true }).click();
   await board.getByText("Commit and test summary", { exact: true }).waitFor();
   await board.getByRole("button", { name: "Approve revision 1" }).click();
   await board.getByText("Revision 1 approved.").waitFor();
