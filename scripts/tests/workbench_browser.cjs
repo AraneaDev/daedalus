@@ -608,7 +608,9 @@ async function exerciseGoalPlan(page, browser, launchUrl, workspace, shell, page
       { kind: "git_commit", value: commit }, { kind: "test_summary", value: "All 12 tests passed" },
     ] };
     plan(["report", pending.id, "build", build.attempt_id, "browser-worker", "completed"], evidence);
+    await second.getByRole("button", { name: "Hide plan details", exact: true }).click();
     await second.getByRole("button", { name: "Claim next · browser-worker", exact: true }).waitFor();
+    await second.getByRole("button", { name: "View plan details", exact: true }).click();
     await second.getByRole("button", { name: "Read-only · browser-reviewer · Review patch" }).click();
     await second.getByText(commit, { exact: true }).waitFor();
     const review = plan(["claim", pending.id, "browser-reviewer"]).claim;

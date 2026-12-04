@@ -1436,6 +1436,7 @@ fn local_approval_enter_uses_focused_choice_and_new_prompts_start_on_decline() {
 #[test]
 fn palette_presets_worktrees_and_confirmation_send_the_selected_workspace_ids() {
     use daedalus_proto::{CustomAction, WorkspaceManifest};
+    use daedalus_ui::state::AgentPickerChoice;
     let mut w = Workbench::new();
     let mut ws = workspace("Tools");
     let id = ws.id;
@@ -1466,7 +1467,16 @@ fn palette_presets_worktrees_and_confirmation_send_the_selected_workspace_ids() 
     );
     w.app.handle_ui_action(UiAction::ToggleAgentPicker);
     w.app.handle_ui_action(UiAction::PickerUp);
-    let chosen = w.app.state.picker.selected_preset();
+    assert!(matches!(
+        w.app.state.picker.choices()[w.app.state.picker.selected_index],
+        AgentPickerChoice::ReplaceFocused { .. }
+    ));
+    w.app.handle_ui_action(UiAction::PickerDown);
+    let AgentPickerChoice::Preset(chosen) =
+        w.app.state.picker.choices()[w.app.state.picker.selected_index]
+    else {
+        panic!("expected the selected Agent preset");
+    };
     w.app.handle_ui_action(UiAction::PickerAdd);
     assert!(
         matches!(w.command(), UiCommand::AddAgent { workspace_id, preset, .. }
@@ -1474,7 +1484,11 @@ fn palette_presets_worktrees_and_confirmation_send_the_selected_workspace_ids() 
     );
     w.app.handle_ui_action(UiAction::ToggleAgentPicker);
     w.app.handle_ui_action(UiAction::PickerDown);
-    let chosen = w.app.state.picker.selected_preset();
+    let AgentPickerChoice::Preset(chosen) =
+        w.app.state.picker.choices()[w.app.state.picker.selected_index]
+    else {
+        panic!("expected the next Agent preset");
+    };
     w.app.handle_ui_action(UiAction::PickerConfirm);
     assert!(
         matches!(w.command(), UiCommand::ReplaceAgentPreset { workspace_id, preset, old_pane_id, .. }
@@ -1903,7 +1917,7 @@ fn pointer_routes_header_sidebar_and_overlay_clicks_using_the_rendered_layout() 
         },
         sidebar_workspace_close_rect,
     };
-    use daedalus_ui::sidebar_content::SidebarRow;
+    use daedalus_ui::{sidebar_content::SidebarRow, state::AgentPickerChoice};
     let metrics = ViewportMetrics {
         size: (1440, 900).into(),
         scale_factor: 1.,
@@ -2025,7 +2039,15 @@ fn pointer_routes_header_sidebar_and_overlay_clicks_using_the_rendered_layout() 
         w.app.state.picker.selected_index,
         false,
     );
-    click(&mut w.app, picker.row(0));
+    let index = w
+        .app
+        .state
+        .picker
+        .choices()
+        .iter()
+        .position(|choice| *choice == AgentPickerChoice::Preset(AgentPreset::ALL[0]))
+        .unwrap();
+    click(&mut w.app, picker.row(index));
     assert!(
         matches!(w.command(), UiCommand::AddAgent { workspace_id, preset, .. }
             if workspace_id == second.id && preset == AgentPreset::ALL[0])

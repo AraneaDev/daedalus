@@ -1090,10 +1090,10 @@ fn add_agent_can_open_an_unsaved_custom_launch() {
     let ws = workspace("Custom agent");
     w.app.state.set_workspaces(vec![ws]);
     w.app.handle_ui_action(UiAction::ToggleAgentPicker);
-    for _ in w.app.state.picker.selected_index..AgentPreset::ALL.len() {
-        w.app.handle_ui_action(UiAction::PickerDown);
-    }
-    assert_eq!(w.app.state.picker.selected_index, AgentPreset::ALL.len());
+    let picker = &mut w.app.state.picker;
+    picker.selected_index = (0..picker.choice_count())
+        .find(|&index| picker.is_custom_choice(index))
+        .unwrap();
     w.app.handle_ui_action(UiAction::PickerAdd);
     assert!(w.app.state.settings.open);
     assert_eq!(w.app.state.settings.dialog_title(), "Add agent");
@@ -1112,9 +1112,10 @@ fn custom_agent_keeps_arguments_and_reveals_invalid_environment_on_a_short_form(
     let workspace_id = ws.id;
     w.app.state.set_workspaces(vec![ws]);
     w.app.handle_ui_action(UiAction::ToggleAgentPicker);
-    for _ in w.app.state.picker.selected_index..AgentPreset::ALL.len() {
-        w.app.handle_ui_action(UiAction::PickerDown);
-    }
+    let picker = &mut w.app.state.picker;
+    picker.selected_index = (0..picker.choice_count())
+        .find(|&index| picker.is_custom_choice(index))
+        .unwrap();
     w.app.handle_ui_action(UiAction::PickerAdd);
 
     let settings = &mut w.app.state.settings;
