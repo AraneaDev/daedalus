@@ -1100,8 +1100,123 @@ fn search_rejects_stale_results_and_routes_input_and_scrollback_to_the_selected_
 }
 
 #[test]
+fn command_palette_context_and_shortcuts_prioritize_the_current_view_and_confirm_closing() {
+    let mut w = Workbench::new();
+    w.app.state.connection = ConnectionState::Connected;
+    w.app.handle_ui_action(UiAction::ToggleCommandPalette);
+    assert_eq!(
+        w.app.state.action_palette.commands.first().unwrap().label(),
+        "New workspace"
+    );
+    w.app.handle_ui_action(UiAction::ActionPaletteCancel);
+
+    let mut current = workspace("Command contexts");
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![current.clone()]));
+    w.app.handle_ui_action(UiAction::ToggleCommandPalette);
+    assert_eq!(
+        w.app.state.action_palette.commands.first().unwrap().label(),
+        "Search terminal"
+    );
+    let search = w.app.state.action_palette.commands[0];
+    assert_eq!(search.group(), daedalus_ui::state::CommandGroup::Terminal);
+    assert_eq!(search.shortcut(false, false), Some("Ctrl+Shift+F"));
+    assert_eq!(search.shortcut(true, false), Some("Cmd+F"));
+    w.app.handle_ui_action(UiAction::CommandPaletteSetQuery(
+        "find terminal text".into(),
+    ));
+    assert_eq!(w.app.state.action_palette.commands.len(), 1);
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(w.app.state.search.is_some());
+    w.app.handle_ui_action(UiAction::ToggleSearch);
+
+    w.app.handle_ui_action(UiAction::ToggleCommandPalette);
+    w.app
+        .handle_ui_action(UiAction::CommandPaletteSetQuery("close terminal".into()));
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(w.app.state.terminal_close_modal.target.is_some());
+    w.app.handle_ui_action(UiAction::TerminalClose(
+        daedalus_ui::input::TerminalCloseAction::Cancel,
+    ));
+    w.app.handle_ui_action(UiAction::ToggleCommandPalette);
+    w.app
+        .handle_ui_action(UiAction::CommandPaletteSetQuery("close terminal".into()));
+    let layout =
+        daedalus_ui::layout::overlays::action_palette_choices_layout(800., 600., 1., &w.app.state);
+    let Some((heading, daedalus_ui::layout::overlays::PickerRow::Group(group))) =
+        layout.visible_rows().next()
+    else {
+        panic!("expected terminal group before the close command");
+    };
+    assert_eq!(group.label(), "Terminal");
+    let metrics = ViewportMetrics {
+        size: (800, 600).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let click = |app: &mut DaedalusApp, area: daedalus_ui::layout::Rect| {
+        app.handle_cursor_moved(area.x + area.width / 2., area.y + area.height / 2.);
+        app.click_at(metrics);
+    };
+    click(&mut w.app, heading);
+    assert!(w.app.state.action_palette.open);
+    assert!(w.app.state.terminal_close_modal.target.is_none());
+    click(
+        &mut w.app,
+        layout.choice_rect(0).expect("close command visible"),
+    );
+    assert!(w.app.state.terminal_close_modal.target.is_some());
+    w.app.handle_ui_action(UiAction::TerminalClose(
+        daedalus_ui::input::TerminalCloseAction::Cancel,
+    ));
+    assert!(
+        !w.commands
+            .try_iter()
+            .any(|message| matches!(message, UiCommand::ClosePaneFromDialog { .. }))
+    );
+
+    w.app.handle_ui_action(UiAction::ToggleCommandPalette);
+    w.app
+        .handle_ui_action(UiAction::CommandPaletteSetQuery("agent board".into()));
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(daedalus_ui::agent_board::is_visible(&w.app.state));
+    w.app.handle_ui_action(UiAction::ToggleCommandPalette);
+    let commands = &w.app.state.action_palette.commands;
+    assert_eq!(commands[0].label(), "Terminals");
+    assert_eq!(commands[0].shortcut(false, true), Some("Ctrl+Shift+G"));
+    let settings = commands
+        .iter()
+        .find(|command| command.label() == "Workspace settings")
+        .unwrap();
+    assert_eq!(settings.shortcut(false, true), None);
+    assert!(
+        !w.app
+            .state
+            .action_palette
+            .commands
+            .iter()
+            .any(|command| command.label() == "Close terminal")
+    );
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(!daedalus_ui::agent_board::is_visible(&w.app.state));
+
+    w.app.handle_ui_action(UiAction::ToggleCommandPalette);
+    w.app
+        .handle_ui_action(UiAction::CommandPaletteSetQuery("close terminal".into()));
+    w.app.handle_ui_action(UiAction::ActionPaletteDown);
+    assert!(!w.app.state.action_palette.query_focused);
+    current.panes.clear();
+    w.app
+        .handle_daemon_event(UiEvent::WorkspaceMembershipLoaded(vec![current]));
+    assert!(w.app.state.action_palette.open);
+    assert!(w.app.state.action_palette.query_focused);
+    assert!(w.app.state.action_palette.commands.is_empty());
+    assert!(w.app.state.terminal_close_modal.target.is_none());
+}
+
+#[test]
 fn command_palette_query_focus_keeps_selected_commands_and_ime_routing() {
-    use daedalus_ui::layout::overlays::choice_picker_layout;
+    use daedalus_ui::layout::overlays::action_palette_choices_layout;
     use winit::keyboard::{KeyCode, PhysicalKey};
 
     let mut w = Workbench::new();
@@ -1124,8 +1239,7 @@ fn command_palette_query_focus_keeps_selected_commands_and_ime_routing() {
         scale_factor: 1.,
         cell: (8., 16.),
     };
-    let query =
-        choice_picker_layout(320., 460., 1., w.app.state.palette_len(), selected, true).query();
+    let query = action_palette_choices_layout(320., 460., 1., &w.app.state).query();
     w.app
         .handle_cursor_moved(query.x + 5., query.y + query.height * 0.5);
     w.app.click_at(viewport);

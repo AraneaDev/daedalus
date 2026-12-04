@@ -667,8 +667,11 @@ impl DaedalusApp {
             self.state.focused_divider = None;
             self.reveal_active_workspace();
         }
-        if self.state.settings.open && refresh_status_targets {
-            self.sync_status_targets();
+        if refresh_status_targets {
+            self.state.refresh_command_palette();
+            if self.state.settings.open {
+                self.sync_status_targets();
+            }
         }
         self.pointer.retire_selection_gestures(&self.state);
         self.advance_workspace_activity_anchor();

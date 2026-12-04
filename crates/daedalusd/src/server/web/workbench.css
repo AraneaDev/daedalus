@@ -1070,19 +1070,27 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
   display: grid; align-content: start; gap: var(--space-1); min-height: 0;
   overflow: auto; overscroll-behavior: contain;
 }
+#commands .command-group { display: grid; gap: var(--space-1); }
+#commands .command-group + .command-group { margin-block-start: var(--space-1); }
+#commands .command-group-heading { padding-inline: var(--space-2); color: var(--muted); font-size: 12px; }
+#commands #command-results button kbd {
+  margin-inline-start: auto; padding-inline-start: var(--space-2);
+  color: var(--muted); font: inherit; font-size: 11px; white-space: nowrap;
+}
 #commands #command-results button {
   min-height: var(--button-min-height); margin: 0; padding-block: 0; text-align: start; font-size: 13px;
   border: 0; border-inline-start: 2px solid transparent; background: var(--header); font-weight: 400;
 }
-#commands #command-results button:hover { background: var(--tint); color: var(--text); }
+#commands #command-results button:hover { background: var(--tint); color: var(--command-ink, var(--text)); }
 #commands #command-results button:focus-visible,
-#commands:has(#command-query:focus) #command-results button:first-child {
-  background: var(--tint); color: var(--text); border-inline-start-color: var(--accent);
+#commands:has(#command-query:focus) #command-results button[data-first-command] {
+  background: var(--tint); color: var(--command-ink, var(--text)); border-inline-start-color: var(--accent);
 }
+#commands #command-results .command-danger { --command-ink: var(--danger); color: var(--command-ink); }
 #commands #command-results button:focus-visible { box-shadow: none; }
 @media (forced-colors: active) {
   #commands #command-results button:focus-visible,
-  #commands:has(#command-query:focus) #command-results button:first-child { border-inline-start-color: Highlight; }
+  #commands:has(#command-query:focus) #command-results button[data-first-command] { border-inline-start-color: Highlight; }
 }
 #commands #command-results p { color: var(--muted); font-size: 13px; }
 @media (max-width: 780px), (pointer: coarse) {

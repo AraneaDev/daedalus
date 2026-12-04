@@ -10,8 +10,9 @@ pub use worktree::{
 pub(crate) use worktree::{worktree_content_scale, worktree_header, worktree_submission_status};
 
 pub use super::picker::{
-    ChoicePickerLayout, action_palette_layout, choice_picker_layout, picker_item_rect,
-    picker_modal_rect, picker_row_stride, preset_picker_layout,
+    ChoicePickerLayout, PickerRow, action_palette_choices_layout, action_palette_layout,
+    choice_picker_layout, picker_item_rect, picker_modal_rect, picker_row_stride,
+    preset_picker_layout,
 };
 
 const SEARCH_BAR_LOGICAL_WIDTH: f32 = 340.0;

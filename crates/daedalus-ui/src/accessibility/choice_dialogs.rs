@@ -5,7 +5,7 @@ use accesskit::{
 use daedalus_proto::{CustomAction, PaneId, PaneRole, WorkspaceId};
 use daedalus_ui::input::{UiAction, filter_modal_text};
 use daedalus_ui::layout::overlays::{
-    action_palette_layout, choice_picker_layout, picker_item_rect,
+    action_palette_choices_layout, action_palette_layout, choice_picker_layout, picker_item_rect,
 };
 use daedalus_ui::state::{
     ActiveOverlay, AgentPickerChoice, AppState, GlobalCommand, SessionAction,
@@ -14,7 +14,7 @@ use daedalus_ui::state::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scope {
     Preset(u64, Option<WorkspaceId>, Option<PaneId>),
-    Action(u64, Option<WorkspaceId>),
+    Action(u64, Option<WorkspaceId>, Option<PaneId>),
 }
 
 impl Scope {
@@ -28,6 +28,11 @@ impl Scope {
             ActiveOverlay::ActionPalette => Some(Self::Action(
                 state.action_palette.session(),
                 state.active_workspace_id,
+                state
+                    .action_palette
+                    .global
+                    .then(|| state.focused_pane_id())
+                    .flatten(),
             )),
             _ => None,
         }
@@ -66,6 +71,7 @@ impl ChoiceControls {
         let is_picker = id == PICKER;
         let global = !is_picker && state.action_palette.global;
         let commands = &state.action_palette.commands;
+        let on_board = global && daedalus_ui::agent_board::is_visible(state);
         if self.scope != scope {
             self.query = None;
             self.close = Some(next_control_group(serial));
@@ -130,7 +136,11 @@ impl ChoiceControls {
         } else {
             state.action_palette.selected_index
         };
-        let layout = choice_picker_layout(width, height, scale, self.rows.len(), selected, global);
+        let layout = if is_picker {
+            choice_picker_layout(width, height, scale, self.rows.len(), selected, false)
+        } else {
+            action_palette_choices_layout(width, height, scale, state)
+        };
         dialog.set_bounds(bounds(layout.modal));
         if let Some(close_id) = self.close {
             let mut close = named(Role::Button, "Close");
@@ -223,12 +233,23 @@ impl ChoiceControls {
                     node.set_keyboard_shortcut(shortcut.as_str());
                 }
             }
+            if let Choice::Global(command) = choice {
+                let group = command.group().label();
+                if let Some(description) = command.confirmation_description() {
+                    node.set_description(format!("{group}. {description}"));
+                } else {
+                    node.set_description(group);
+                }
+                if let Some(shortcut) = command.shortcut(cfg!(target_os = "macos"), on_board) {
+                    node.set_keyboard_shortcut(shortcut);
+                }
+            }
             if enabled {
                 node.add_action(Action::Focus);
                 node.add_action(Action::Click);
             }
-            if layout.visible.contains(&index) {
-                node.set_bounds(bounds(layout.row(index - layout.visible.start)));
+            if let Some(rect) = layout.choice_rect(index) {
+                node.set_bounds(bounds(rect));
             }
             list.push_child(*node_id);
             nodes.push((*node_id, node));
@@ -345,7 +366,7 @@ mod tests {
             .unwrap();
         assert_eq!(tree.focus, *id);
         let rect = query.bounds().expect("query has physical bounds");
-        let layout = choice_picker_layout(320., 460., 1., state.palette_len(), 0, true);
+        let layout = action_palette_choices_layout(320., 460., 1., &state);
         let first = layout.row(0);
         assert!(rect.width() > 0. && rect.height() > 0.);
         assert!(rect.y0 > f64::from(layout.modal.y) && rect.y1 < f64::from(first.y));

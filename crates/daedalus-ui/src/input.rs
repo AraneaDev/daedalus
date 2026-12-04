@@ -50,6 +50,7 @@ pub enum UiAction {
     ToggleAgentPicker,
     ToggleActionPalette,
     ToggleCommandPalette,
+    ToggleAgentBoard,
     CommandPaletteText(String),
     CommandPaletteBackspace,
     CommandPaletteSetQuery(String),

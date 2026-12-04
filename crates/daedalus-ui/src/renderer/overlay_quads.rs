@@ -3,12 +3,12 @@ use super::{
     selection_background,
 };
 use crate::layout::overlays::{
-    WorktreeListLayout, choice_picker_layout, close_modal_cancel_rect, close_modal_compose_rect,
-    close_modal_confirm_rect, close_modal_control_rect, close_modal_dirty_banner_rect,
-    close_modal_force_rect, close_modal_metrics, close_modal_worktree_rect,
-    close_workspace_modal_rect, modal_choice_box, search_case_box, search_control_rect,
-    search_controls, worktree_branch_intents, worktree_button_rects, worktree_content_scale,
-    worktree_header, worktree_input_rect,
+    WorktreeListLayout, action_palette_choices_layout, choice_picker_layout,
+    close_modal_cancel_rect, close_modal_compose_rect, close_modal_confirm_rect,
+    close_modal_control_rect, close_modal_dirty_banner_rect, close_modal_force_rect,
+    close_modal_metrics, close_modal_worktree_rect, close_workspace_modal_rect, modal_choice_box,
+    search_case_box, search_control_rect, search_controls, worktree_branch_intents,
+    worktree_button_rects, worktree_content_scale, worktree_header, worktree_input_rect,
 };
 use crate::settings::{Control, OutputRow};
 use crate::state::{ActiveOverlay, AgentPreset, AppState, ConnectionState, WorktreeControl};
@@ -532,12 +532,25 @@ impl OverlayQuads<'_> {
         let border_w = self.border_w;
         let (screen_w, screen_h) = screen;
         let global = overlay == ActiveOverlay::ActionPalette && state.action_palette.global;
-        let (count, selected) = if overlay == ActiveOverlay::ActionPalette {
-            (state.palette_len(), state.action_palette.selected_index)
+        let (layout, selected) = if overlay == ActiveOverlay::ActionPalette {
+            (
+                action_palette_choices_layout(screen_w, screen_h, s, state),
+                state.action_palette.selected_index,
+            )
         } else {
-            (AgentPreset::ALL.len(), state.picker.selected_index)
+            let selected = state.picker.selected_index;
+            (
+                choice_picker_layout(
+                    screen_w,
+                    screen_h,
+                    s,
+                    AgentPreset::ALL.len(),
+                    selected,
+                    false,
+                ),
+                selected,
+            )
         };
-        let layout = choice_picker_layout(screen_w, screen_h, s, count, selected, global);
         push_modal_frame(
             quads,
             layout.modal,
@@ -569,13 +582,8 @@ impl OverlayQuads<'_> {
             }
         }
 
-        if layout.visible.contains(&selected) {
-            push_picker_selection(
-                quads,
-                layout.row(selected - layout.visible.start),
-                theme,
-                layout.unit,
-            );
+        if let Some(rect) = layout.choice_rect(selected) {
+            push_picker_selection(quads, rect, theme, layout.unit);
         }
     }
 

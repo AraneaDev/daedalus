@@ -677,6 +677,9 @@ impl DaedalusApp {
             UiAction::RunTests => self.run_saved_tests(),
             UiAction::OpenWorkspaceActions => self.open_workspace_actions(),
             UiAction::OpenTerminalLaunch => self.open_terminal_form(),
+            UiAction::ToggleAgentBoard => {
+                self.activate_agent_board(daedalus_ui::agent_board::Action::Toggle)
+            }
             UiAction::OpenWorkspaceActivity => {
                 if let Some(workspace) = self.state.active_workspace_id {
                     self.open_workspace_activity(workspace);

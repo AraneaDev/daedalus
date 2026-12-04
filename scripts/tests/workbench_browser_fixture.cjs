@@ -3457,6 +3457,68 @@ test("Send with Enter preserves an edit made while the submitted draft is pendin
   assert.deepEqual(writes().map(({ text, submit }) => [text, submit]), [["first draft", true], ["new draft", true]]);
 });
 
+test("command_palette_context_and_shortcuts prioritizes the current view and confirms closing", async (t) => {
+  const { page, state, calls } = await start(t);
+  const opener = page.getByRole("button", { name: "Search commands", exact: true });
+  const palette = page.getByRole("dialog", { name: "Command palette" });
+  const buttons = palette.getByTestId("command-results").getByRole("button");
+  const query = palette.getByRole("searchbox", { name: "Search commands" });
+  await opener.click();
+  await buttons.first().waitFor();
+  assert.equal(await buttons.first().getAttribute("data-agent-action"), "terminal.search");
+  await palette.getByRole("group", { name: "Terminal" }).waitFor();
+  assert.match(await buttons.first().getAttribute("aria-keyshortcuts"), /(?:Control|Meta)\+F/);
+  assert.match(await buttons.first().locator("kbd").textContent(), /(?:Ctrl|Cmd)\+F/);
+  await query.fill("find terminal text");
+  await query.press("Enter");
+  await page.getByLabel("Find terminal text", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+
+  await opener.click();
+  const closeRow = palette.getByRole("button", { name: "Close terminal", exact: true });
+  assert.match(await closeRow.getAttribute("aria-description"), /stop/i);
+  assert.match(await closeRow.getAttribute("aria-keyshortcuts"), /(?:Control|Meta)\+Shift\+X/);
+  await closeRow.click();
+  const close = page.locator("#confirm-close");
+  await close.waitFor();
+  await close.getByRole("button", { name: "Cancel", exact: true }).click();
+  await opener.click();
+  await query.fill("close terminal");
+  await query.press("Enter");
+  await close.waitFor();
+  await close.getByRole("button", { name: "Cancel", exact: true }).click();
+  assert.equal(calls.some(({ request }) => request.action === "terminal.close"), false);
+
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  await opener.click();
+  await palette.getByRole("group", { name: "Workspace" }).waitFor();
+  await buttons.first().filter({ hasText: "Terminals" }).waitFor();
+  assert.equal(await palette.getByRole("button", { name: "Close terminal", exact: true }).count(), 0);
+  await query.press("Enter");
+  await page.getByRole("region", { name: "Agent Board", exact: true }).waitFor({ state: "hidden" });
+
+  await opener.click();
+  await palette.getByRole("button", { name: "Close terminal", exact: true }).focus();
+  state.workspace = { ...userWorkspace, panes: [] };
+  await page.evaluate(() => refreshWorkspace(true));
+  await palette.getByRole("button", { name: "Close terminal", exact: true }).waitFor({ state: "hidden" });
+  assert(await query.evaluate((node) => node === document.activeElement));
+});
+
+test("command_palette_context_and_shortcuts keeps workspace creation first when empty", async (t) => {
+  const { page } = await start(t, null, (page) => page.emulateMedia({ colorScheme: "light" }));
+  await page.getByRole("button", { name: "Search commands", exact: true }).click();
+  const palette = page.getByRole("dialog", { name: "Command palette" });
+  const groups = palette.getByRole("group");
+  assert.deepEqual(await groups.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("aria-label"))),
+    ["Workspace", "App"]);
+  const first = groups.first().getByRole("button").first();
+  assert.equal(await first.textContent(), "New workspace");
+  await palette.getByRole("button", { name: "Switch to dark theme", exact: true }).waitFor();
+  await page.emulateMedia({ colorScheme: "dark" });
+  await palette.getByRole("button", { name: "Switch to light theme", exact: true }).waitFor();
+});
+
 test("wide touch devices keep Find and command palette controls comfortable to tap", async (t) => {
   const { page } = await start(t);
   await page.setViewportSize({ width: 1100, height: 720 });
@@ -3474,6 +3536,7 @@ test("wide touch devices keep Find and command palette controls comfortable to t
   const screenshot = screenshotPath("browser-command-palette.png");
   if (screenshot) {
     await page.emulateMedia({ colorScheme: "dark" });
+    await results.getByRole("button", { name: "Switch to light theme", exact: true }).waitFor();
     await page.setViewportSize({ width: 900, height: 720 });
     await page.screenshot({ path: screenshot });
   }

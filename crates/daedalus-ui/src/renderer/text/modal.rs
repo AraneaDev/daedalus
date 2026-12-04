@@ -6,10 +6,11 @@ use super::{
     label_with_trailing_detail, truncate_left_with_ellipsis,
 };
 use crate::layout::overlays::{
-    ChoicePickerLayout, choice_picker_layout, close_modal_cancel_rect, close_modal_compose_rect,
-    close_modal_confirm_rect, close_modal_dirty_banner_rect, close_modal_force_rect,
-    close_modal_metrics, close_modal_worktree_rect, close_workspace_modal_rect, modal_choice_box,
-    search_case_box, search_close_rect, search_controls, search_query_rect, search_submit_rect,
+    ChoicePickerLayout, PickerRow, action_palette_choices_layout, choice_picker_layout,
+    close_modal_cancel_rect, close_modal_compose_rect, close_modal_confirm_rect,
+    close_modal_dirty_banner_rect, close_modal_force_rect, close_modal_metrics,
+    close_modal_worktree_rect, close_workspace_modal_rect, modal_choice_box, search_case_box,
+    search_close_rect, search_controls, search_query_rect, search_submit_rect,
 };
 use crate::layout::{TerminalTool, modal_header_content};
 use crate::renderer::workbench_icons::WorkbenchIcon;
@@ -307,12 +308,19 @@ impl TextRenderer {
         let actions = &state.action_palette.manifest_actions;
         let global = palette && state.action_palette.global;
         let commands = &state.action_palette.commands;
-        let (count, selected) = if palette {
-            (state.palette_len(), state.action_palette.selected_index)
+        let on_board = global && crate::agent_board::is_visible(state);
+        let layout = if palette {
+            action_palette_choices_layout(screen_w, screen_h, s, state)
         } else {
-            (state.picker.choice_count(), state.picker.selected_index)
+            choice_picker_layout(
+                screen_w,
+                screen_h,
+                s,
+                state.picker.choice_count(),
+                state.picker.selected_index,
+                false,
+            )
         };
-        let layout = choice_picker_layout(screen_w, screen_h, s, count, selected, global);
         let kind = if global {
             PickerKind::Global
         } else if state.action_palette.is_replace_agent_picker() {
@@ -409,8 +417,26 @@ impl TextRenderer {
                 bold: false,
             });
         }
-        for (row, idx) in layout.visible.clone().enumerate() {
-            let item_rect = layout.row(row);
+        for (item_rect, row) in layout.visible_rows() {
+            let idx = match row {
+                PickerRow::Choice(index) => index,
+                PickerRow::Group(group) => {
+                    self.push_modal_line(ChromeLineSpec {
+                        text: group.label(),
+                        left: item_rect.x + 10. * s,
+                        top: item_rect.y
+                            + (item_rect.height - CHROME_SUB_LINE_HEIGHT_LOGICAL * s) * 0.5,
+                        max_w: (item_rect.width - 20. * s).max(0.),
+                        bounds: item_rect,
+                        color: theme.text_muted,
+                        font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL * font_scale,
+                        line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL * font_scale,
+                        bold: false,
+                    });
+                    continue;
+                }
+            };
+            let command = global.then(|| commands[idx]);
             let (selected, label) = if global {
                 (
                     idx == state.action_palette.selected_index,
@@ -441,6 +467,8 @@ impl TextRenderer {
             };
             let icon = if global {
                 match commands[idx] {
+                    GlobalCommand::AgentBoard => Some(WorkbenchIcon::Board),
+                    GlobalCommand::Terminals => Some(WorkbenchIcon::TerminalActions),
                     GlobalCommand::NewWorkspace => Some(WorkbenchIcon::Folder),
                     GlobalCommand::NewWorktree => Some(WorkbenchIcon::Branch),
                     GlobalCommand::AddTerminal => Some(WorkbenchIcon::Add),
@@ -459,7 +487,8 @@ impl TextRenderer {
                     GlobalCommand::ForwardControlK => Some(WorkbenchIcon::Forward),
                     GlobalCommand::SearchTerminal => Some(WorkbenchIcon::Search),
                     GlobalCommand::ShowImagePreview => Some(WorkbenchIcon::Image),
-                    GlobalCommand::CloseTerminal => Some(WorkbenchIcon::Close),
+                    GlobalCommand::CloseTerminal => Some(WorkbenchIcon::Warning),
+                    GlobalCommand::CloseImagePreview => Some(WorkbenchIcon::Close),
                     GlobalCommand::SwitchTheme(crate::theme::ThemeName::DaedalusDark) => {
                         Some(WorkbenchIcon::Moon)
                     }
@@ -486,7 +515,9 @@ impl TextRenderer {
                     WorkbenchIcon::Add
                 }))
             };
-            let ink = if terminal_action == Some(TerminalMenuAction::Close) {
+            let destructive = terminal_action == Some(TerminalMenuAction::Close)
+                || command.is_some_and(|command| command.confirmation_description().is_some());
+            let ink = if destructive {
                 theme.status_err
             } else if selected {
                 theme.text_primary
@@ -504,7 +535,7 @@ impl TextRenderer {
                     icon,
                     area,
                     14.0 * s,
-                    if terminal_action.is_some() {
+                    if terminal_action.is_some() || destructive {
                         ink
                     } else {
                         theme.text_muted
@@ -512,11 +543,33 @@ impl TextRenderer {
                 );
             }
             let inset = if icon.is_some() { 30.0 } else { 10.0 } * s;
+            let shortcut = command
+                .and_then(|command| command.shortcut(cfg!(target_os = "macos"), on_board))
+                .filter(|_| item_rect.width >= 220. * s);
+            let mut label_width = item_rect.width - inset - 10. * s;
+            if let Some(shortcut) = shortcut {
+                let shortcut_width =
+                    shortcut.len() as f32 * CHROME_SUB_FONT_SIZE_LOGICAL * 0.65 * s;
+                let shortcut_left = item_rect.right() - 10. * s - shortcut_width;
+                self.push_modal_line(ChromeLineSpec {
+                    text: shortcut,
+                    left: shortcut_left,
+                    top: item_rect.y
+                        + (item_rect.height - CHROME_SUB_LINE_HEIGHT_LOGICAL * s) * 0.5,
+                    max_w: shortcut_width,
+                    bounds: item_rect,
+                    color: theme.text_muted,
+                    font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL * font_scale,
+                    line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL * font_scale,
+                    bold: false,
+                });
+                label_width -= shortcut_width + 8. * s;
+            }
             self.push_modal_line(ChromeLineSpec {
                 text: &label,
                 left: item_rect.x + inset,
                 top: item_rect.y + (item_rect.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
-                max_w: (item_rect.width - inset - 10.0 * s).max(1.0),
+                max_w: label_width.max(1.),
                 bounds: item_rect,
                 font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
                 line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,

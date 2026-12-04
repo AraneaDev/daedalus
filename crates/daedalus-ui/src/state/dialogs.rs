@@ -191,9 +191,28 @@ impl WorkspaceLaunchAction {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandGroup {
+    Workspace,
+    Terminal,
+    App,
+}
+
+impl CommandGroup {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Workspace => "Workspace",
+            Self::Terminal => "Terminal",
+            Self::App => "App",
+        }
+    }
+}
+
 /// Actions available from the global command palette.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlobalCommand {
+    AgentBoard,
+    Terminals,
     NewWorkspace,
     NewWorktree,
     WorkspaceSettings,
@@ -212,6 +231,7 @@ pub enum GlobalCommand {
     SearchTerminal,
     ShowImagePreview,
     CloseTerminal,
+    CloseImagePreview,
     RunTests,
     ForwardControlK,
 }
@@ -219,6 +239,8 @@ pub enum GlobalCommand {
 impl GlobalCommand {
     pub fn label(self) -> &'static str {
         match self {
+            Self::AgentBoard => "Agent Board",
+            Self::Terminals => "Terminals",
             Self::NewWorkspace => "New workspace",
             Self::NewWorktree => "New Git worktree",
             Self::WorkspaceSettings => "Workspace settings",
@@ -232,18 +254,82 @@ impl GlobalCommand {
             Self::SidebarPanel(panel) => panel.title(),
             Self::ToggleTerminalLayout => "Toggle terminal layout",
             Self::SwitchTheme(theme) => theme.standard_toggle_label(),
-            Self::ResizeTerminalSplits => "Resize terminal splits (F6)",
+            Self::ResizeTerminalSplits => "Resize terminal splits",
             Self::TakeTerminalResizeOwnership => "Take terminal resize ownership",
             Self::SearchTerminal => "Search terminal",
             Self::ShowImagePreview => "Show image preview",
             Self::CloseTerminal => "Close terminal",
+            Self::CloseImagePreview => "Close image preview",
             Self::RunTests => "Run saved tests",
             Self::ForwardControlK => "Send Ctrl+K to terminal",
         }
     }
 
+    pub fn group(self) -> CommandGroup {
+        match self {
+            Self::AddTerminal
+            | Self::ToggleTerminalLayout
+            | Self::ResizeTerminalSplits
+            | Self::TakeTerminalResizeOwnership
+            | Self::SearchTerminal
+            | Self::ShowImagePreview
+            | Self::CloseTerminal
+            | Self::CloseImagePreview
+            | Self::ForwardControlK => CommandGroup::Terminal,
+            Self::ToggleWorkspaceSidebar | Self::SwitchTheme(_) => CommandGroup::App,
+            _ => CommandGroup::Workspace,
+        }
+    }
+
+    pub fn matches(self, query: &str) -> bool {
+        let aliases = match self {
+            Self::Terminals => "back to terminal",
+            Self::SwitchTheme(_) => "change theme",
+            Self::SearchTerminal => "find terminal text",
+            Self::ResizeTerminalSplits => "resize terminal splits (f6)",
+            Self::CloseImagePreview => "close terminal",
+            Self::RunTests => "run tests saved runners",
+            _ => "",
+        };
+        self.label().to_lowercase().contains(query) || aliases.contains(query)
+    }
+
+    pub fn shortcut(self, macos: bool, on_board: bool) -> Option<&'static str> {
+        if on_board
+            && !matches!(
+                self,
+                Self::Terminals | Self::NextWorkspace | Self::PreviousWorkspace
+            )
+        {
+            return None;
+        }
+        let (mac, other) = match self {
+            Self::AgentBoard | Self::Terminals => ("Cmd+Shift+G", "Ctrl+Shift+G"),
+            Self::NewWorkspace => ("Cmd+Shift+N", "Ctrl+Shift+N"),
+            Self::NewWorktree => ("Cmd+Shift+W", "Ctrl+Shift+W"),
+            Self::WorkspaceSettings => ("Cmd+Shift+S", "Ctrl+Shift+S"),
+            Self::WorkspaceSessions => ("Cmd+Shift+U", "Ctrl+Shift+U"),
+            Self::NextWorkspace => ("Ctrl+Tab", "Ctrl+Tab"),
+            Self::PreviousWorkspace => ("Ctrl+Shift+Tab", "Ctrl+Shift+Tab"),
+            Self::ToggleWorkspaceSidebar => ("Cmd+Shift+B", "Ctrl+Shift+B"),
+            Self::ToggleTerminalLayout => ("Cmd+Shift+Z", "Ctrl+Shift+Z"),
+            Self::ResizeTerminalSplits => ("F6", "F6"),
+            Self::SearchTerminal => ("Cmd+F", "Ctrl+Shift+F"),
+            Self::CloseTerminal | Self::CloseImagePreview => ("Cmd+Shift+X", "Ctrl+Shift+X"),
+            Self::RunTests => ("Cmd+Shift+T", "Ctrl+Shift+T"),
+            _ => return None,
+        };
+        Some(if macos { mac } else { other })
+    }
+
+    pub fn confirmation_description(self) -> Option<&'static str> {
+        (self == Self::CloseTerminal)
+            .then_some("Stops the selected terminal process after confirmation.")
+    }
+
     pub fn ui_action(self) -> UiAction {
         match self {
+            Self::AgentBoard | Self::Terminals => UiAction::ToggleAgentBoard,
             Self::NewWorkspace => UiAction::NewWorkspace,
             Self::NewWorktree => UiAction::ToggleWorktreeModal,
             Self::WorkspaceSettings => UiAction::WorkspaceSettings,
@@ -261,7 +347,7 @@ impl GlobalCommand {
             Self::TakeTerminalResizeOwnership => UiAction::TakeResizeOwnership,
             Self::SearchTerminal => UiAction::ToggleSearch,
             Self::ShowImagePreview => UiAction::ShowImagePreview,
-            Self::CloseTerminal => UiAction::CloseTerminal,
+            Self::CloseTerminal | Self::CloseImagePreview => UiAction::CloseTerminal,
             Self::RunTests => UiAction::RunTests,
             Self::ForwardControlK => UiAction::SendBytes(vec![0x0b]),
         }

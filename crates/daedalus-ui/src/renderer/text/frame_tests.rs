@@ -313,7 +313,8 @@ fn desktop_modal_titles_share_the_left_inset_and_center_of_the_header() {
     frame.state.action_palette.open();
     frame.state.action_palette.global = true;
     frame.state.action_palette.commands = frame.state.global_palette_commands();
-    let picker = choice_picker_layout(width, height, 1., frame.state.palette_len(), 0, true);
+    let picker =
+        crate::layout::overlays::action_palette_choices_layout(width, height, 1., &frame.state);
     assert_title(
         &mut frame,
         "Command palette",
@@ -325,8 +326,38 @@ fn desktop_modal_titles_share_the_left_inset_and_center_of_the_header() {
 }
 
 #[test]
+fn command_palette_paints_group_shortcut_and_destructive_icon_inside_their_rows() {
+    use crate::layout::overlays::action_palette_choices_layout;
+    use crate::renderer::workbench_icons::WorkbenchIcon;
+    use crate::state::GlobalCommand;
+
+    let mut frame = Frame::new();
+    frame.state.action_palette.open();
+    frame.state.action_palette.global = true;
+    frame
+        .state
+        .action_palette
+        .set_query("close terminal".into());
+    frame.state.action_palette.commands = frame.state.global_palette_commands();
+    let (width, height) = (400., 510.);
+    let labels = frame.labels(width, height);
+    let hint = GlobalCommand::CloseTerminal
+        .shortcut(cfg!(target_os = "macos"), false)
+        .unwrap();
+    let index_of = |label| labels.iter().position(|text| text == label).unwrap();
+    assert!(index_of("Terminal") < index_of("Close terminal"));
+    let layout = action_palette_choices_layout(width, height, 1., &frame.state);
+    let row = layout.choice_rect(0).expect("visible close row");
+    let hint_item = &frame.renderer.modal_items[index_of(hint)];
+    assert!(row.contains(hint_item.left, hint_item.top));
+    assert!(frame.renderer.modal_glyphs.iter().any(|icon| {
+        icon.id == WorkbenchIcon::Warning as u16 && row.contains(icon.left, icon.top)
+    }));
+}
+
+#[test]
 fn short_picker_titles_keep_the_standard_icon_gap_and_align_with_close() {
-    use crate::layout::overlays::choice_picker_layout;
+    use crate::layout::overlays::action_palette_choices_layout;
     use crate::renderer::workbench_icons::WorkbenchIcon;
 
     let mut frame = Frame::new();
@@ -337,7 +368,7 @@ fn short_picker_titles_keep_the_standard_icon_gap_and_align_with_close() {
     frame.state.action_palette.open();
     frame.state.action_palette.global = true;
     frame.state.action_palette.commands = frame.state.global_palette_commands();
-    let picker = choice_picker_layout(width, height, dpi, frame.state.palette_len(), 0, true);
+    let picker = action_palette_choices_layout(width, height, dpi, &frame.state);
     assert!(picker.unit < dpi);
 
     frame.labels(width, height);
