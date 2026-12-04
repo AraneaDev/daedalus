@@ -721,6 +721,12 @@ impl DaedalusApp {
             if !matches!(action, Action::TaskFilter | Action::Filter(_)) {
                 panel.task_filter_open = false;
             }
+            if !matches!(
+                action,
+                Action::ActivityParticipantPicker | Action::ActivityParticipant(_)
+            ) {
+                panel.activity_participant_open = false;
+            }
             close_goal_lead_picker_unless(&mut panel.editor, &action);
         }
         match action {
@@ -874,6 +880,34 @@ impl DaedalusApp {
                     && let Some(request) = panel.schedule_inbox_read()
                 {
                     self.request_agent_board(request);
+                }
+            }
+            Action::ActivityType(kind) => {
+                if visible && panel.tab == Tab::Activity {
+                    panel.activity_type = kind;
+                    panel.focused = Some(Action::ActivityType(kind));
+                    panel.list_offset = 0.;
+                }
+            }
+            Action::ActivityParticipantPicker => {
+                if visible && panel.tab == Tab::Activity {
+                    panel.activity_participant_open = !panel.activity_participant_open;
+                    panel.focused = Some(Action::ActivityParticipantPicker);
+                    panel.list_offset = 0.;
+                }
+            }
+            Action::ActivityParticipant(name) => {
+                if visible
+                    && panel.tab == Tab::Activity
+                    && panel.activity_participant_open
+                    && name
+                        .as_deref()
+                        .is_none_or(|name| agent_board::has_activity_participant(panel, name))
+                {
+                    panel.activity_participant_open = false;
+                    panel.activity_participant = name;
+                    panel.focused = Some(Action::ActivityParticipantPicker);
+                    panel.list_offset = 0.;
                 }
             }
             Action::RefreshActivity => {
@@ -1193,6 +1227,8 @@ impl DaedalusApp {
             self.activate_agent_board(
                 if self.state.workspaces.len() > 1 && panel.workspace_picker_return.is_some() {
                     Action::WorkspacePicker
+                } else if panel.activity_participant_open {
+                    Action::ActivityParticipantPicker
                 } else if panel.task_filter_open {
                     Action::TaskFilter
                 } else if let Some(editor) = panel.editor.as_ref() {

@@ -559,6 +559,13 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 .board-brief > dd { margin-inline-start: 0; white-space: pre-wrap; }
 .board-brief ul { margin-block: 0; padding-inline-start: var(--space-6); }
 .board-result { white-space: pre-wrap; }
+#board-activity { grid-template-columns: minmax(0, 1fr); }
+#board-activity-filters, #board-activity-filters > [role="group"] {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
+}
+#board-activity-filters { min-inline-size: 0; padding-inline-end: 48px; }
+#board-activity-participant { min-inline-size: 0; max-inline-size: 100%; }
+#board-activity-filters button[aria-pressed="true"] { border-color: currentColor; font-weight: 600; }
 #board-timeline-list { min-inline-size: 0; margin: 0; padding: 0; list-style: none; }
 #board-timeline-list > li:not(.board-timeline-result) {
   padding-inline: 9px; color: var(--muted); font-size: 12px; line-height: 24px; white-space: pre-wrap;

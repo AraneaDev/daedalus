@@ -1125,8 +1125,11 @@ def exercise_agent_board(ui, cli, desktop_captures):
     claim(first)
     report(first, "checks blocked", "Blocked")
     ui.click_control("Activity")
+    ui.click_control("Results")
+    ui.click_control("Activity participant")
+    ui.click_control(worker["name"])
     ui.wait_control("checks blocked")
-    ui.click_control(f"Blocked · {worker['name']}")
+    ui.click_control(f"Blocked · {worker['name']} · review workspace checks")
     ui.wait_control("Back to Activity")
     if desktop_captures:
         capture_window(ui, desktop_captures, "desktop-agent-board-result-details.png")

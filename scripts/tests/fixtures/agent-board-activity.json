@@ -71,7 +71,7 @@
       "name": "reviewer",
       "task": "abcdef12-0000-4000-8000-000000000001"
     },
-    "label": "Task claimed · reviewer · abcdef12"
+    "label": "Task claimed · reviewer · Check release notes"
   },
   {
     "event": {
@@ -119,6 +119,6 @@
       "outcome": "blocked",
       "result": "Suite failed\nSee report"
     },
-    "label": "Blocked · reviewer"
+    "label": "Blocked · reviewer · Check release notes"
   }
 ]

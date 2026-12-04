@@ -8154,7 +8154,7 @@ test("Agent Board makes approval explicit and lets the selected participant clai
   await board.getByText("Task finished.").waitFor();
   assert(calls.some(({ request }) => request.action === "agent.finish" && request.outcome === "completed"));
   await board.getByRole("button", { name: "Activity", exact: true }).click();
-  const outcome = board.getByRole("button", { name: "Completed · worker", exact: true });
+  const outcome = board.getByRole("button", { name: "Completed · worker · Run the fixture", exact: true });
   await outcome.click();
   const retained = board.getByRole("region", { name: "Result details", exact: true });
   assert(await retained.getByText("test-report.txt", { exact: true }).isVisible());
@@ -14129,7 +14129,7 @@ test("Agent Board Activity uses the shared event labels", async (t) => {
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   await board.getByRole("button", { name: "Activity", exact: true }).press("Enter");
   const list = board.locator("#board-timeline-list");
-  const result = list.getByRole("button", { name: "Blocked · reviewer", exact: true });
+  const result = list.getByRole("button", { name: "Blocked · reviewer · Check release notes", exact: true });
   await result.waitFor();
   assert.deepEqual(await result.evaluate((node) => {
     const style = getComputedStyle(node);
@@ -14150,7 +14150,7 @@ test("Agent Board Activity uses the shared event labels", async (t) => {
   const name = "a".repeat(64);
   state.board.recent = [...state.board.recent, { ...cases.at(-1).event, sequence: 13, name }];
   await board.getByRole("button", { name: "Refresh board", exact: true }).press("Enter");
-  const longResult = list.getByRole("button", { name: `Blocked · ${name}`, exact: true });
+  const longResult = list.getByRole("button", { name: `Blocked · ${name} · Check release notes`, exact: true });
   assert.deepEqual(await longResult.evaluate((node) => {
     const caption = node.querySelector("span");
     const board = node.closest("#agent-board");
@@ -14161,6 +14161,42 @@ test("Agent Board Activity uses the shared event labels", async (t) => {
       overflow: getComputedStyle(caption).textOverflow,
     };
   }), { height: 29, fitsBoard: true, clipped: true, overflow: "ellipsis" });
+});
+
+test("board_activity_filters keeps retained results and resolves captured task titles", async (t) => {
+  const cases = require("./fixtures/agent-board-activity.json");
+  const { page, state } = await start(t);
+  const expired = {
+    ...cases.at(-1).event, sequence: 13, task: "abcdef12-0000-4000-8000-000000000002",
+    name: "observer", result: "Older blocked result",
+  };
+  state.board.recent = [...cases.map(({ event }) => event), expired];
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Activity", exact: true }).press("Enter");
+  const activity = board.getByRole("region", { name: "Activity", exact: true });
+  const list = activity.locator("#board-timeline-list");
+  await list.getByText("Suite failed", { exact: true }).waitFor();
+  const category = activity.getByRole("group", { name: "Activity type" });
+  assert.equal(await category.getByRole("button", { name: "All", exact: true }).getAttribute("aria-pressed"), "true");
+  await category.getByRole("button", { name: "Messages", exact: true }).press("Enter");
+  assert.deepEqual(await list.getByRole("listitem").allTextContents(), ["reviewer → lead · Build log attached"]);
+  await category.getByRole("button", { name: "Results", exact: true }).press("Enter");
+  const participant = activity.getByRole("combobox", { name: "Activity participant", exact: true });
+  await participant.selectOption("reviewer");
+  assert.equal(await list.getByRole("listitem").count(), 1);
+  await list.getByRole("button", { name: /Blocked.*Check release notes/ }).waitFor();
+  await participant.selectOption("observer");
+  await list.getByRole("button", { name: /Blocked.*observer/ }).press("Enter");
+  const detail = board.getByRole("region", { name: "Result details", exact: true });
+  await detail.getByText("Task " + expired.task, { exact: true }).waitFor();
+  await detail.getByRole("button", { name: "Create follow-up", exact: true }).waitFor();
+  await detail.getByRole("button", { name: "Back to Activity", exact: true }).press("Enter");
+  await category.getByRole("button", { name: "Messages", exact: true }).press("Enter");
+  await activity.getByRole("status").getByText("No events match these filters.").waitFor();
+  await participant.selectOption("");
+  await category.getByRole("button", { name: "All", exact: true }).press("Enter");
+  assert.equal(await list.getByRole("listitem").count(), cases.length + 1);
 });
 
 test("Agent Board Activity distinguishes loading, failure, and an empty result", async (t) => {
@@ -14857,7 +14893,7 @@ test("Agent Board Activity retains a blocked result after the original brief exp
   const tabHeights = await board.locator("#board-sections button").evaluateAll((buttons) =>
     buttons.map((control) => control.getBoundingClientRect().height));
   assert(tabHeights.every((height) => height === tabHeights[0]));
-  const outcome = board.getByRole("button", { name: "Blocked · worker", exact: true });
+  const outcome = board.getByRole("button", { name: "Blocked · worker · Task " + id, exact: true });
   await outcome.waitFor();
   assert(!(await board.getByText(/Approval is required for the next step/).isVisible()));
   await outcome.press("Enter");

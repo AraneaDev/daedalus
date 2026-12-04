@@ -37,9 +37,12 @@ snapshots change.
   `agent.cancel`, and opens a separate draft carrying the goal, completion condition, and artifacts
   with no recipient selected. The new submission uses an online recipient and the current approval
   policy.
-- Activity uses `agent.timeline`, paged by cursor, and can seed from the board's `recent` events.
-  Match `task_finished.task` to `task_dispatched.task.id` or `task_proposed.task.id` to recover the
-  brief and artifacts. Preserve and identify a result by task ID when those events have expired.
+- Activity is scoped to the Agent Board in the current workspace. Use **All**, **Results**, or
+  **Messages**, and optionally choose an **Activity participant** from the current roster or
+  retained events. Activity uses `agent.timeline`, paged by cursor, and can seed from the board's
+  `recent` events. Match results and claims to a retained dispatch or proposal to show the task
+  title. Open a result to inspect its brief and artifacts, or use its task ID when the brief has
+  expired.
   **Create follow-up** opens an editable draft seeded from the recovered brief if available and
   shows the prior result as context.
 - Inbox keys its selected recipient, messages, cursor, and loading state by workspace and

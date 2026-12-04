@@ -6,7 +6,7 @@ use daedalus_proto::{PaneId, PaneRole, WorkspaceId};
 use glyphon::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping};
 use std::cell::RefCell;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -37,6 +37,32 @@ pub enum Tab {
     Activity,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ActivityType {
+    #[default]
+    All,
+    Results,
+    Messages,
+}
+
+impl ActivityType {
+    fn accepts(self, event: &EventKind) -> bool {
+        match self {
+            Self::All => true,
+            Self::Results => matches!(event, EventKind::TaskFinished { .. }),
+            Self::Messages => matches!(event, EventKind::Message { .. }),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Results => "Results",
+            Self::Messages => "Messages",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Toggle,
@@ -62,6 +88,9 @@ pub enum Action {
     Inbox(String),
     RefreshInbox(String),
     RefreshActivity,
+    ActivityType(ActivityType),
+    ActivityParticipantPicker,
+    ActivityParticipant(Option<String>),
     CheckBoard,
     TaskFilter,
     Filter(Option<String>),
@@ -208,6 +237,9 @@ pub struct AgentBoard {
     pub timeline_loaded: bool,
     pub timeline_loading: bool,
     pub timeline_error: Option<String>,
+    pub activity_type: ActivityType,
+    pub activity_participant: Option<String>,
+    pub activity_participant_open: bool,
     pub active_request: Option<Request>,
     pub write_view: Option<(Tab, Option<Details>)>,
     pub submitted_editor: Option<Uuid>,
@@ -960,6 +992,69 @@ fn activity_rows_use_the_shared_event_labels() {
     );
 }
 
+#[cfg(test)]
+#[test]
+fn board_activity_filters_keep_retained_results_and_resolve_captured_task_titles() {
+    let events: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+        "../../../scripts/tests/fixtures/agent-board-activity.json"
+    ))
+    .unwrap();
+    let mut panel = AgentBoard {
+        timeline: events
+            .iter()
+            .map(|case| serde_json::from_value(case["event"].clone()).unwrap())
+            .collect(),
+        ..AgentBoard::default()
+    };
+    let expired = Uuid::parse_str("abcdef12-0000-4000-8000-000000000002").unwrap();
+    panel.timeline.push(Event {
+        sequence: 13,
+        kind: EventKind::TaskFinished {
+            name: "observer".into(),
+            task: expired,
+            outcome: Outcome::Blocked,
+            result: "Older blocked result".into(),
+        },
+    });
+    let board = Board::default();
+    let rows = activity_rows(&panel, &board, 900., 1.);
+    for expected in [
+        "All",
+        "Results",
+        "Messages",
+        "Activity participant · Everyone",
+    ] {
+        assert!(
+            rows.iter()
+                .flatten()
+                .any(|(label, _, action)| label == expected && action.is_some()),
+            "missing Activity control: {expected}"
+        );
+    }
+    let has =
+        |rows: &Rows, expected: &str| rows.iter().flatten().any(|(label, _, _)| label == expected);
+    panel.activity_type = ActivityType::Messages;
+    let rows = activity_rows(&panel, &board, 900., 1.);
+    assert!(has(&rows, "reviewer → lead · Build log attached"));
+    assert!(!has(&rows, "Suite failed"));
+
+    panel.activity_type = ActivityType::Results;
+    panel.activity_participant = Some("reviewer".into());
+    let rows = activity_rows(&panel, &board, 900., 1.);
+    assert!(rows.iter().flatten().any(|(label, _, action)| {
+        label == "Blocked · reviewer · Check release notes"
+            && *action == Some(Action::ResultDetails(12))
+    }));
+    assert!(!has(&rows, "Older blocked result"));
+
+    panel.activity_participant = Some("observer".into());
+    let rows = activity_rows(&panel, &board, 900., 1.);
+    assert!(has(&rows, &format!("Blocked · observer · Task {expired}")));
+    assert!(!has(&rows, "Suite failed"));
+    assert!(result_event(&panel, 13).is_some());
+    assert!(retained_brief(&panel, expired).is_none());
+}
+
 pub fn outcome_label(outcome: Outcome) -> &'static str {
     match outcome {
         Outcome::Completed => "Completed",
@@ -1254,6 +1349,7 @@ impl BoardLabelLayout {
         &mut self,
         rows: &mut Rows,
         event: &Event,
+        briefs: &HashMap<Uuid, &Task>,
         width: f32,
         scale: f32,
         details: Option<Details>,
@@ -1262,7 +1358,7 @@ impl BoardLabelLayout {
             name,
             outcome,
             result,
-            ..
+            task,
         } = &event.kind
         {
             let appearance = if details == Some(Details::Result(event.sequence)) {
@@ -1271,7 +1367,11 @@ impl BoardLabelLayout {
                 Appearance::Button
             };
             rows.push(vec![control(
-                format!("{} · {name}", outcome_label(*outcome)),
+                format!(
+                    "{} · {name} · {}",
+                    outcome_label(*outcome),
+                    activity_task_label(*task, briefs.get(task))
+                ),
                 Action::ResultDetails(event.sequence),
                 appearance,
             )]);
@@ -1279,13 +1379,16 @@ impl BoardLabelLayout {
                 rows.push(vec![label(preview, Appearance::Muted)]);
             }
         } else {
-            self.append(
-                rows,
-                &activity_label(&event.kind),
-                width,
-                scale,
-                Appearance::BoardMeta,
-            );
+            let text = match &event.kind {
+                EventKind::TaskClaimed { name, task } => {
+                    format!(
+                        "Task claimed · {name} · {}",
+                        activity_task_label(*task, briefs.get(task))
+                    )
+                }
+                event => activity_label(event),
+            };
+            self.append(rows, &text, width, scale, Appearance::BoardMeta);
         }
     }
 
@@ -1503,25 +1606,129 @@ fn inbox_messages_wrap_at_word_boundaries_and_keep_authored_lines() {
     );
 }
 
+fn event_participants(event: &EventKind) -> [Option<&str>; 2] {
+    match event {
+        EventKind::TaskProposed { task } | EventKind::TaskDispatched { task } => {
+            [Some(&task.from), Some(&task.to)]
+        }
+        EventKind::TaskCancelled { by, to, .. } => [Some(by), Some(to)],
+        EventKind::Message { from, to, .. } => [Some(from), Some(to)],
+        EventKind::TaskRejected { to, .. } => [Some(to), None],
+        EventKind::Joined { name, .. }
+        | EventKind::ParticipantLeft { name }
+        | EventKind::OrchestratorSelected { name }
+        | EventKind::TaskClaimed { name, .. }
+        | EventKind::TaskFinished { name, .. } => [Some(name), None],
+        EventKind::ApprovalModeChanged { .. } => [None, None],
+    }
+}
+
+fn activity_task_label(task: Uuid, brief: Option<&&Task>) -> String {
+    brief
+        .filter(|brief| !brief.goal.is_empty())
+        .map_or_else(|| format!("Task {task}"), |brief| brief.goal.clone())
+}
+
+fn activity_participants<'a>(
+    board: &'a Board,
+    events: impl Iterator<Item = &'a Event>,
+) -> BTreeSet<&'a str> {
+    board
+        .participants
+        .iter()
+        .map(|member| member.name.as_str())
+        .chain(events.flat_map(|event| event_participants(&event.kind).into_iter().flatten()))
+        .collect()
+}
+
+pub fn has_activity_participant(panel: &AgentBoard, name: &str) -> bool {
+    panel
+        .timeline
+        .iter()
+        .chain(panel.snapshot.iter().flat_map(|board| &board.recent))
+        .any(|event| event_participants(&event.kind).contains(&Some(name)))
+        || panel
+            .snapshot
+            .as_ref()
+            .is_some_and(|board| board.participants.iter().any(|member| member.name == name))
+}
+
 fn activity_rows(panel: &AgentBoard, board: &Board, span: f32, scale: f32) -> Rows {
     let mut rows = vec![vec![button(
         ACTIVITY_REFRESH_LABEL,
         Action::RefreshActivity,
     )]];
-    let mut events = panel.timeline.clone();
-    events.extend(
-        board
-            .recent
-            .iter()
-            .filter(|recent| {
-                !panel
-                    .timeline
-                    .iter()
-                    .any(|event| event.sequence == recent.sequence)
-            })
-            .cloned(),
+    rows.push(
+        [
+            ActivityType::All,
+            ActivityType::Results,
+            ActivityType::Messages,
+        ]
+        .into_iter()
+        .map(|kind| {
+            control(
+                kind.label(),
+                Action::ActivityType(kind),
+                if kind == panel.activity_type {
+                    Appearance::Selected
+                } else {
+                    Appearance::Button
+                },
+            )
+        })
+        .collect(),
     );
-    events.sort_by_key(|event| std::cmp::Reverse(event.sequence));
+    let events: BTreeMap<_, _> = panel
+        .timeline
+        .iter()
+        .chain(&board.recent)
+        .map(|event| (event.sequence, event))
+        .collect();
+    let briefs: HashMap<_, _> = events
+        .values()
+        .filter_map(|event| match &event.kind {
+            EventKind::TaskProposed { task } | EventKind::TaskDispatched { task } => {
+                Some((task.id, task))
+            }
+            _ => None,
+        })
+        .collect();
+    let participants = activity_participants(board, events.values().copied());
+    let selected = panel
+        .activity_participant
+        .as_deref()
+        .filter(|name| participants.contains(name));
+    rows.push(vec![control(
+        format!("Activity participant · {}", selected.unwrap_or("Everyone")),
+        Action::ActivityParticipantPicker,
+        Appearance::Input,
+    )]);
+    if panel.activity_participant_open {
+        rows.extend(
+            std::iter::once(None)
+                .chain(participants.into_iter().map(Some))
+                .map(|name| {
+                    vec![control(
+                        name.unwrap_or("Everyone"),
+                        Action::ActivityParticipant(name.map(str::to_owned)),
+                        if name == selected {
+                            Appearance::Selected
+                        } else {
+                            Appearance::Button
+                        },
+                    )]
+                }),
+        );
+    }
+    let visible: Vec<_> = events
+        .values()
+        .rev()
+        .copied()
+        .filter(|event| {
+            panel.activity_type.accepts(&event.kind)
+                && selected.is_none_or(|name| event_participants(&event.kind).contains(&Some(name)))
+        })
+        .collect();
     let loading = panel.timeline_loading
         || panel.activity_refresh_pending
         || matches!(panel.deferred, Some(Request::Timeline { .. }));
@@ -1536,6 +1743,8 @@ fn activity_rows(panel: &AgentBoard, board: &Board, span: f32, scale: f32) -> Ro
         ))
     } else if panel.timeline_loaded && events.is_empty() {
         Some(("The Agent Board has no recorded activity.", false))
+    } else if visible.is_empty() && !events.is_empty() {
+        Some(("No events match these filters.", false))
     } else {
         None
     };
@@ -1545,8 +1754,8 @@ fn activity_rows(panel: &AgentBoard, board: &Board, span: f32, scale: f32) -> Ro
     let width = board_label_width(span, scale);
     BOARD_LABEL_LAYOUT.with_borrow_mut(|layout| {
         layout.prepare(width, scale);
-        for event in &events {
-            layout.append_activity_event(&mut rows, event, width, scale, panel.details);
+        for event in visible {
+            layout.append_activity_event(&mut rows, event, &briefs, width, scale, panel.details);
         }
         layout.retain_visible_labels();
     });

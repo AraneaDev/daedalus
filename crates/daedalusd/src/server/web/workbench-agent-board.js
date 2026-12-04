@@ -90,7 +90,8 @@ function showAgentBoard(focus = true) {
   const view = boardView = {
     workspace: workspaceId, generation: workspaceGeneration, state: null,
     inbox: new Map(), inboxSelection: readBrowserPreference("inbox." + workspaceId, ""),
-    timeline: emptyEventPage(), timelineResults: new Map(), filter: "", details: null, resultDetail: null, operation: null,
+    timeline: emptyEventPage(), timelineResults: new Map(), activityType: "all", activityParticipant: "",
+    filter: "", details: null, resultDetail: null, operation: null,
     plans: null, planError: "", planOverview: false, planSelection: planActions.planSelection(workspaceId),
   };
   if (stopSplitDrag()) drawSplitValues(currentSplitValues());
@@ -1525,6 +1526,39 @@ function renderResultDetails(view) {
   updateBoardPanel();
 }
 
+function timelineParticipants(event) {
+  switch (event.kind) {
+    case "task_proposed":
+    case "task_dispatched": return [event.task.from, event.task.to];
+    case "task_cancelled": return [event.by, event.to];
+    case "message": return [event.from, event.to];
+    default: return [event.name ?? event.to];
+  }
+}
+
+function activityTaskLabel(task, brief) {
+  return brief?.goal || "Task " + task;
+}
+
+function renderActivityParticipant(view, events) {
+  const names = new Set(boardParticipants(view).map(({ name }) => name));
+  for (const event of events) {
+    for (const name of timelineParticipants(event)) if (name) names.add(name);
+  }
+  if (!names.has(view.activityParticipant)) view.activityParticipant = "";
+  const filter = byId("board-activity-participant");
+  const values = [["", "Everyone"], ...[...names].sort().map((name) => [name, name])];
+  stableList(filter, JSON.stringify(values), () => values.map(([value, name]) => {
+    const option = element("option", name);
+    option.value = value;
+    return option;
+  }));
+  filter.value = view.activityParticipant;
+  for (const button of byId("board-activity-filters").querySelectorAll("[data-activity-type]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.activityType === view.activityType));
+  }
+}
+
 function renderTimeline(view) {
   const unique = new Map(view.timeline.events.map((event) => [event.sequence, event]));
   for (const event of view.state?.recent ?? []) unique.set(event.sequence, event);
@@ -1535,14 +1569,23 @@ function renderTimeline(view) {
   }
   view.timelineResults = new Map(events.filter(({ kind }) => kind === "task_finished")
     .map((event) => [event.sequence, { event, brief: briefs.get(event.task) }]));
+  renderActivityParticipant(view, events);
+  const eventKind = { results: "task_finished", messages: "message" }[view.activityType];
+  const visible = events.filter((event) => (!eventKind || event.kind === eventKind) &&
+    (!view.activityParticipant || timelineParticipants(event).includes(view.activityParticipant))).reverse();
   const list = byId("board-timeline-list");
-  stableList(list, JSON.stringify(events), () => events.slice().reverse().map((event) => {
+  const entries = visible.map((event) => [event, briefs.get(event.task)?.goal]);
+  stableList(list, JSON.stringify(entries), () => visible.map((event) => {
+    const brief = briefs.get(event.task);
+    if (event.kind === "task_claimed") {
+      return element("li", "Task claimed · " + event.name + " · " + activityTaskLabel(event.task, brief));
+    }
     if (event.kind !== "task_finished") return element("li", describeAgentEvent(event));
     const item = element("li");
     item.className = "board-timeline-result";
     item.dataset.focusGroup = event.sequence;
     const open = button(null, () => openResultDetails(view, event.sequence), null, "chevron-right");
-    open.append(element("span", resultLabel(event)));
+    open.append(element("span", resultLabel(event) + " · " + activityTaskLabel(event.task, brief)));
     open.dataset.resultSequence = event.sequence;
     const preview = element("p", event.result.split(/\r?\n/, 1)[0]);
     preview.className = "board-meta";
@@ -1554,7 +1597,8 @@ function renderTimeline(view) {
   renderResultDetails(view);
   const status = view.timelineRead ? "Loading activity…" : view.timelineError ||
     (view.timeline.gap ? "Earlier events have expired. Showing retained activity." :
-      !events.length && view.timelineLoaded ? "The Agent Board has no recorded activity." : "");
+      !events.length && view.timelineLoaded ? "The Agent Board has no recorded activity." :
+      !visible.length && events.length ? "No events match these filters." : "");
   const notice = byId("timeline-status");
   notice.toggleAttribute("data-error", Boolean(!view.timelineRead && view.timelineError));
   if (notice.textContent !== status) notice.textContent = status;
@@ -1590,6 +1634,17 @@ async function fetchTimeline(view) {
     if (page.cursor >= latest || page.cursor <= previous) return true;
   }
 }
+on("board-activity-filters", "click", (event) => {
+  const button = event.target.closest("[data-activity-type]");
+  if (!button || !isCurrentBoard(boardView)) return;
+  boardView.activityType = button.dataset.activityType;
+  renderTimeline(boardView);
+});
+on("board-activity-participant", "change", (event) => {
+  if (!isCurrentBoard(boardView)) return;
+  boardView.activityParticipant = event.target.value;
+  renderTimeline(boardView);
+});
 on("refresh-timeline", "click", () => void readTimeline(boardView));
 
 document.addEventListener("keydown", (event) => {

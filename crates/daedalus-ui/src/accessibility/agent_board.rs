@@ -285,6 +285,7 @@ pub(super) fn append(
                         child.set_description("Unsaved selection");
                     }
                 } else if is_outcome
+                    || matches!(action, Action::ActivityType(_))
                     || matches!(
                         action,
                         Action::Plan(
@@ -317,6 +318,22 @@ pub(super) fn append(
                         if matches!(state.agent_board.details, Some(Details::Result(_))) =>
                     {
                         child.set_label("Back to Activity");
+                    }
+                    Action::ActivityParticipantPicker => {
+                        child.set_label("Activity participant");
+                        child.set_value(
+                            item.label
+                                .strip_prefix("Activity participant · ")
+                                .unwrap_or(&item.label),
+                        );
+                        child.set_has_popup(HasPopup::Listbox);
+                        let expanded = state.agent_board.activity_participant_open;
+                        child.set_expanded(expanded);
+                        child.add_action(if expanded {
+                            AccessAction::Collapse
+                        } else {
+                            AccessAction::Expand
+                        });
                     }
                     Action::TaskFilter => {
                         child.set_expanded(state.agent_board.task_filter_open);
@@ -498,6 +515,12 @@ pub(super) fn action(
         ) => (state.agent_board.workspace_picker_return.is_some()
             == (desired == AccessAction::Collapse))
             .then_some(Action::WorkspacePicker),
+        (
+            Some(Action::ActivityParticipantPicker),
+            desired @ (AccessAction::Expand | AccessAction::Collapse),
+            _,
+        ) => (state.agent_board.activity_participant_open == (desired == AccessAction::Collapse))
+            .then_some(Action::ActivityParticipantPicker),
         (action, AccessAction::Click | AccessAction::Focus, _) => action.clone(),
         _ => None,
     }
