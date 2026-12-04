@@ -390,23 +390,27 @@ sleep 2
 
 capture() {
     local name="$1.png"
+    local geometry=$2 previous_size=
     if [[ -n ${DAEDALUS_DOCS_CAPTURE_DIR:-} ]]; then
         name=$(jq -r --arg name "$name" '.desktop[$name] // empty' "$docs_manifest")
         [[ -n $name ]] || return 0
+        previous_size=$(xdotool getwindowgeometry "$window" | awk '/Geometry:/ {print $2}')
+        if [[ $previous_size != "${width}x${height}" ]]; then
+            xdotool windowsize --sync "$window" "$width" "$height"
+        fi
+        geometry="${width}x${height}+0+0"
     fi
     local screenshot="$scratch/$name"
-    local geometry=$2
     local expected=${geometry%%+*}
     sleep .6
     import -window "$window" -crop "$geometry" +repage -strip "$screenshot"
+    if [[ -n $previous_size && $previous_size != "$expected" ]]; then
+        xdotool windowsize --sync "$window" "${previous_size%x*}" "${previous_size#*x}"
+    fi
     if [[ $(identify -format '%wx%h' "$screenshot") != "$expected" ]]; then
         echo "Unexpected dimensions for $1, expected $expected." >&2
         exit 1
     fi
-}
-click() {
-    xdotool mousemove --window "$window" "$1" "$2" click 1
-    xdotool mousemove "$((width - 1))" "$((height - 1))"
 }
 settings_control() {
     python3 -B - "$@" <<'PY_SETTINGS'
@@ -568,9 +572,8 @@ settings_control "Check for new activity"
 capture desktop-workspace-activity 1200x650+0+0
 xdotool key Escape
 xdotool key ctrl+shift+g
-xdotool windowsize "$window" 1560 820
-sleep .6
-click 120 225
+xdotool windowsize --sync "$window" 1560 820
+settings_control "Back to terminals"
 capture agent-coordination 1560x820+0+0
 xdotool windowsize --sync "$window" 1440 900
 settings_control "Goals" activate
@@ -695,11 +698,7 @@ xdotool key ctrl+shift+g
 xdotool windowsize "$window" "$width" "$height"
 xdotool key ctrl+shift+p
 xdotool key Up
-if [[ -n ${DAEDALUS_DOCS_CAPTURE_DIR:-} ]]; then
-    capture add-agent 700x500+930+470
-else
-    capture add-agent 570x328+995+556
-fi
+capture add-agent 570x328+995+556
 xdotool key Escape
 sleep .2
 xdotool key ctrl+shift+s

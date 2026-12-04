@@ -54,12 +54,12 @@ fn run_desktop_script(name: &str, bus_config: Option<&Path>) {
     let python =
         std::env::var_os("DAEDALUS_TEST_PYTHON").unwrap_or_else(|| "/usr/bin/python3".into());
     let mut command = Command::new("xvfb-run");
-    command.args([
-        "-a",
-        "-s",
-        "-screen 0 1440x900x24 -nolisten tcp",
-        "dbus-run-session",
-    ]);
+    let screen = if std::env::var_os("DAEDALUS_DOCS_CAPTURE_DIR").is_some() {
+        "-screen 0 2560x1440x24 -nolisten tcp"
+    } else {
+        "-screen 0 1440x900x24 -nolisten tcp"
+    };
+    command.args(["-a", "-s", screen, "dbus-run-session"]);
     if let Some(config) = bus_config {
         let mut argument = std::ffi::OsString::from("--config-file=");
         argument.push(config);

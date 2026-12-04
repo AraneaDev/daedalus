@@ -5,7 +5,7 @@ const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { chromium } = require(process.env.DAEDALUS_PLAYWRIGHT_MODULE || "playwright");
-const { screenshotPath } = require("./docs-screenshot.cjs");
+const { captureScreenshot, screenshotPath } = require("./docs-screenshot.cjs");
 
 const bin = process.env.DAEDALUS_TEST_BIN_DIR || join(__dirname, "..", "..", "target", "debug");
 const directory = mkdtempSync(join(tmpdir(), "ddweb-"));
@@ -145,7 +145,7 @@ async function main() {
       for (const id of ["workspace-details", "activity"]) {
         await page.locator("#" + id + " summary").click();
       }
-      await page.screenshot({
+      await captureScreenshot(page, page, {
         path: sidebarImage, clip: { x: 0, y: 0, width: 740, height: 720 },
       });
       for (const id of ["activity", "workspace-details"]) {
@@ -356,7 +356,7 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
     await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
     await settings.getByRole("button", { name: "Preferences", exact: true }).click();
     await settings.getByRole("heading", { name: "Preferences", exact: true }).waitFor();
-    await settings.screenshot({ path: preferencesImage });
+    await captureScreenshot(page, settings, { path: preferencesImage });
   }
   await settings.getByRole("button", { name: "Close", exact: true }).click();
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
@@ -380,7 +380,7 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
     await settings.getByRole("button", { name: "Duplicate", exact: true }).click();
     await settings.getByRole("heading", { name: "Browser widget copy", exact: true }).waitFor();
     await settings.getByRole("button", { name: "Browser widget", exact: true }).click();
-    await settings.screenshot({ path: widgetsImage });
+    await captureScreenshot(page, settings, { path: widgetsImage });
     await settings.getByRole("button", { name: "Browser widget copy", exact: true }).click();
     await settings.getByRole("button", { name: "Remove widget", exact: true }).click();
     await settings.getByText("Widget removed.", { exact: true }).waitFor();
@@ -444,7 +444,7 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
   const participantsImage = screenshotPath("browser-agent-board-participants.png");
   if (participantsImage) {
     await participantTasks.waitFor();
-    await board.screenshot({ path: participantsImage });
+    await captureScreenshot(page, board, { path: participantsImage });
   }
   await participantTasks.click();
   assert.equal(await board.getByLabel("Standalone tasks for").inputValue(), "browser-worker");

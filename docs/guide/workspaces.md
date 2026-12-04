@@ -86,7 +86,7 @@ or **Cancel** with the pointer, keyboard, or an assistive tool. Create becomes a
 branch name is present and the daemon is connected. The checkout list scrolls inside the dialog
 while Create and Cancel remain visible.
 
-![New Git Worktree on a phone with the branch controls, checkouts, and actions in view](../screenshots/browser-worktree.png)
+![Browser New Git Worktree dialog with branch controls, existing checkouts, and actions](../screenshots/browser-worktree.png)
 
 ## Activity and failed runs
 
@@ -133,7 +133,7 @@ The image opens in a tab named for the file. The terminal stays open, so you can
 back to it and reopen the same preview from the tab. Opening another image updates the
 preview tab. Click its **Close image preview** button or press Escape while it is active.
 
-![Browser Split view on a phone with the PNG preview open in a terminal tab](../screenshots/browser-image-preview.png)
+![Browser Split view with the PNG preview open in a terminal tab](../screenshots/browser-image-preview.png)
 
 The daemon reads the file from the workspace and sends a thumbnail up to 192 pixels on its
 longest edge. The preview supports regular PNG files up to 12 MiB and 4096 × 4096 pixels on

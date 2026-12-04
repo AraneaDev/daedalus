@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
 IMAGES = re.compile(r"!\[[^\]]*\]\((?:docs/|(?:\.\./)*)screenshots/([^/\s)]+\.png)\)")
 PNG_IHDR = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+DESKTOP_WIDTH, DESKTOP_HEIGHT = 2560, 1440
 
 
 def main(directory: Path) -> int:
@@ -47,13 +48,16 @@ def main(directory: Path) -> int:
             continue
         with path.open("rb") as image:
             header = image.read(24)
-        if (
-            len(header) != 24
-            or not header.startswith(PNG_IHDR)
-            or not int.from_bytes(header[16:20])
-            or not int.from_bytes(header[20:24])
-        ):
-            errors.append(f"{name} must be a PNG with nonzero dimensions.")
+        if len(header) != 24 or not header.startswith(PNG_IHDR):
+            errors.append(f"{name} must be a PNG with a valid header.")
+            continue
+        width = int.from_bytes(header[16:20])
+        height = int.from_bytes(header[20:24])
+        if width < DESKTOP_WIDTH or height < DESKTOP_HEIGHT:
+            errors.append(
+                f"{name} is {width}x{height}. Documentation requires a desktop capture "
+                f"of at least {DESKTOP_WIDTH}x{DESKTOP_HEIGHT}."
+            )
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1

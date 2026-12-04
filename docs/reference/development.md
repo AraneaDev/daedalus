@@ -31,10 +31,10 @@ npm --prefix docs run preview
 
 The Linux parity job captures the screens used in the README and guides. The
 [documentation screenshot manifest](https://github.com/AraneaDev/daedalus/blob/master/scripts/data/docs-screenshots.json)
-maps each capture to its published filename. CI verifies that every generated image
-has a documentation reference and uploads the set as `docs-screenshots`. The
-documentation build uses that artifact from the same commit, and builds from
-`master` publish the generated images to GitHub Pages.
+maps each capture to its published filename. CI verifies that each image has a
+documentation reference and is a desktop capture of at least 2560×1440, then
+uploads the set as `docs-screenshots`. The documentation build uses that artifact
+from the same commit. Builds from `master` publish the images to GitHub Pages.
 
 The repository keeps copies in `docs/screenshots` for GitHub Markdown and local previews.
 To update those copies from a CI run, download and validate its artifact before copying.

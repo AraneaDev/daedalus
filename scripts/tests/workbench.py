@@ -367,7 +367,8 @@ def capture_setup_review(ui, directory, name, *, capture_scrolled=False):
     try:
         footer = until("compact Setup Review footer", compact_footer)
         assert ui.control_center("Coding agent command", button=False) is None
-        capture_window(ui, directory, name)
+        if directory:
+            capture_window(ui, directory, name)
         ui.click_control("Command details")
         command = until(
             "coding agent command",
@@ -452,7 +453,20 @@ def exercise(binaries, scratch, screen):
                 name = json.loads(manifest.read_text(encoding="utf-8"))["desktop"][
                     "desktop-setup-review.png"
                 ]
-                capture_setup_review(ui, docs_captures, name)
+                original = ui.window.get_geometry()
+                ui.window.configure(x=0, y=0, width=2560, height=1440)
+                ui.screen.sync()
+                try:
+                    capture_window(ui, docs_captures, name)
+                finally:
+                    ui.window.configure(
+                        x=original.x,
+                        y=original.y,
+                        width=original.width,
+                        height=original.height,
+                    )
+                    ui.screen.sync()
+                capture_setup_review(ui, None, name)
             elif desktop_captures:
                 capture_setup_review(
                     ui,

@@ -1,6 +1,7 @@
 # Agent Board interaction contract
 
-The board is a workspace destination with Tasks, Participants, Inbox, and Activity. Remember the
+The board is a workspace destination with Tasks, Participants, Inbox, and Activity. Keep the
+shared workspace header and rail available while the board is open. Remember the
 last destination by workspace ID, default to Tasks, and restore terminal focus on exit. On desktop,
 `Ctrl+Shift+G` opens the board and Escape backs out of task details before leaving the board. Use
 task IDs and participant names scoped to the workspace to preserve the selection and focus as

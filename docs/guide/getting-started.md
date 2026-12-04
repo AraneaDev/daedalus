@@ -26,7 +26,7 @@ select **Review setup**. Daedalus reads the repository configuration and suggest
 for the coding agent, development server, and tests. Review the commands and choose **Open
 workspace**. Only the agent starts by default. Use **Run tests** when you are ready.
 
-![New workspace on a phone with project fields, Recent projects, and Review setup](../screenshots/browser-new-workspace.png)
+![Browser New workspace dialog with project fields, Recent projects, and Review setup](../screenshots/browser-new-workspace.png)
 
 The review shows which executables the daemon can find. **Install here** shows the installer
 command and runs it in a setup terminal on that host. When it exits, the review checks again
