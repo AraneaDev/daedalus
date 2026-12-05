@@ -4,10 +4,7 @@ use super::{
 };
 use crate::layout::overlays::modal_choice_box;
 use crate::renderer::workbench_icons::WorkbenchIcon;
-use crate::settings::{
-    Control, OUTPUT_CAPTION_FONT, OUTPUT_CODE_FONT, OUTPUT_INSET, OUTPUT_ROW, OUTPUT_VALUE_FONT,
-    OutputRow, output_caption_width, wrapped_lines,
-};
+use crate::settings::{Control, OUTPUT_INSET, OUTPUT_ROW, output_columns};
 
 fn navigation_icon(control: Control) -> Option<WorkbenchIcon> {
     Some(match control {
@@ -371,77 +368,36 @@ impl TextRenderer {
                     .iter()
                     .find(|reading| reading.control == c)
             {
-                use glyphon::Family;
-                let paint = |renderer: &mut Self, text, rect: Rect, font, color, family| {
-                    let width = rect.width - 2. * OUTPUT_INSET * scale;
-                    if reading.first_line > 0
-                        && reading.first_line
-                            >= wrapped_lines(
-                                text,
-                                width,
-                                font * scale,
-                                OUTPUT_ROW * scale,
-                                family == Family::Monospace,
-                            )
-                    {
-                        return;
+                let mut x = r.x;
+                for column in output_columns(row, r.width, scale) {
+                    let rect = Rect {
+                        x,
+                        width: column.width,
+                        ..r
+                    };
+                    x += column.width;
+                    if reading.first_line > 0 && reading.first_line >= column.line_count(scale) {
+                        continue;
                     }
-                    renderer.push_modal_wrapped_text(
+                    self.push_modal_wrapped_text(
                         ChromeLineSpec {
-                            text,
+                            text: column.text,
                             left: rect.x + OUTPUT_INSET * scale,
                             top: rect.y,
-                            max_w: width,
+                            max_w: column.text_width(scale),
                             bounds: rect,
-                            font_size_logical: font * scale / dpi,
+                            font_size_logical: column.font_size * scale / dpi,
                             line_height_logical: OUTPUT_ROW * scale / dpi,
-                            color,
+                            color: if column.muted {
+                                theme.text_muted
+                            } else {
+                                theme.text_primary
+                            },
                             bold: false,
                         },
-                        family,
+                        column.family,
                         reading.first_line,
                     );
-                };
-                match row {
-                    OutputRow::Metadata(caption, value) => {
-                        let width = output_caption_width(r.width, scale);
-                        paint(
-                            self,
-                            caption,
-                            Rect { width, ..r },
-                            OUTPUT_CAPTION_FONT,
-                            theme.text_muted,
-                            Family::SansSerif,
-                        );
-                        paint(
-                            self,
-                            value,
-                            Rect {
-                                x: r.x + width,
-                                width: r.width - width,
-                                ..r
-                            },
-                            OUTPUT_VALUE_FONT,
-                            theme.text_primary,
-                            Family::SansSerif,
-                        );
-                    }
-                    OutputRow::Heading(title) => paint(
-                        self,
-                        title,
-                        r,
-                        OUTPUT_VALUE_FONT,
-                        theme.text_primary,
-                        Family::SansSerif,
-                    ),
-                    OutputRow::Code(text) => paint(
-                        self,
-                        text,
-                        r,
-                        OUTPUT_CODE_FONT,
-                        theme.text_primary,
-                        Family::Monospace,
-                    ),
                 }
                 continue;
             }
