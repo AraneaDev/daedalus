@@ -29,10 +29,6 @@ mod templates;
 pub use diagnostics::DiagnosticSection;
 mod fields;
 mod layout;
-pub(crate) use layout::{
-    OUTPUT_CAPTION_FONT, OUTPUT_CODE_FONT, OUTPUT_INSET, OUTPUT_ROW, OUTPUT_VALUE_FONT,
-    REPORT_FONT, REPORT_INSET, REPORT_LINE, output_caption_width, wrapped_lines,
-};
 pub use layout::{PaneWidgetGroupLayout, SettingsLayout};
 mod navigation;
 mod output;
@@ -40,6 +36,11 @@ pub(crate) use output::OutputRow;
 mod pane_widgets;
 pub use pane_widgets::{PaneWidgetGroup, PaneWidgetPreset};
 mod preferences;
+mod reading_text;
+pub(crate) use reading_text::{
+    OUTPUT_CAPTION_FONT, OUTPUT_CODE_FONT, OUTPUT_INSET, OUTPUT_ROW, OUTPUT_VALUE_FONT,
+    REPORT_FONT, REPORT_INSET, REPORT_LINE, output_caption_width, wrapped_lines,
+};
 mod workspace;
 pub use preferences::ProfilePreferences;
 

@@ -1,10 +1,13 @@
 use super::{
-    MARGIN, OUTPUT_HEADER, OUTPUT_ROW, SCROLL_GUTTER, SettingsLayout, output_line_count,
-    push_reading_viewport, push_row, scrollbar_thumb,
+    MARGIN, OUTPUT_HEADER, SCROLL_GUTTER, SettingsLayout, push_reading_viewport, push_row,
+    scrollbar_thumb,
 };
 use crate::{
     layout::{Rect, modal_header_action},
-    settings::{Control, SettingsDialog},
+    settings::{
+        Control, SettingsDialog,
+        reading_text::{OUTPUT_ROW, output_line_count},
+    },
 };
 
 const OUTPUT_FOOTER: f32 = 64.;
