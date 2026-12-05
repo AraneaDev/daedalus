@@ -6559,7 +6559,7 @@ test("widget dismissal restores More widgets after reordering and falls back whe
   assert(!(await opener.isVisible()));
   await page.keyboard.press("Escape");
   await output.waitFor({ state: "hidden" });
-  assert(await more.evaluate((node) => node === document.activeElement));
+  await page.waitForFunction((node) => node === document.activeElement, await more.elementHandle());
   await updateWidgets(widgets);
   await opener.press("Enter");
   await output.waitFor();
