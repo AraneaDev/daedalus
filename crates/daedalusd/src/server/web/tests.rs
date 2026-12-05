@@ -534,147 +534,74 @@ async fn published_catalog_describes_live_workbench_replies() {
     web.stop().await;
 }
 
+async fn assert_live_asset(web: &LiveWorkbench, path: &str, kind: &str) -> String {
+    let reply = web.request("GET", path, &[], "").await;
+    assert_eq!(reply.status(), StatusCode::OK, "{path}");
+    let headers = reply.headers();
+    assert_eq!(
+        headers[header::CONTENT_TYPE],
+        format!("{kind}; charset=utf-8"),
+        "{path}"
+    );
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store", "{path}");
+    assert_eq!(headers["x-content-type-options"], "nosniff", "{path}");
+    assert_eq!(headers["referrer-policy"], "no-referrer", "{path}");
+    let policy = headers["content-security-policy"].to_str().unwrap();
+    assert!(
+        policy.contains("connect-src 'self'") && policy.contains("frame-ancestors 'none'"),
+        "{path}"
+    );
+    assert!(!reply.body().contains(&web.bearer), "{path}");
+    reply.into_body()
+}
+
 #[tokio::test]
 async fn live_http_assets_and_sessions_respect_workbench_origin_and_bearer_roles() {
     use daedalus_proto::actions_v2::{ActionReply, ActionValue, SessionInspection};
+    use std::{fs, path::Path};
 
     let web = LiveWorkbench::start().await;
     for (path, kind, marker) in [
         ("/", "text/html", "rel=\"icon\" href=\"/favicon.svg\""),
         ("/favicon.svg", "image/svg+xml", "<svg"),
-        (
-            "/workbench-dialogs.js",
-            "text/javascript",
-            "function createWorkbenchDialogs(",
-        ),
-        (
-            "/workbench-diagnostics.js",
-            "text/javascript",
-            "startDiagnostics",
-        ),
-        (
-            "/workbench-diagnostics-report.js",
-            "text/javascript",
-            "diagnosticsSections",
-        ),
-        (
-            "/workbench-json.js",
-            "text/javascript",
-            "parseWorkbenchJson",
-        ),
-        (
-            "/workbench-terminal-links.js",
-            "text/javascript",
-            "safeTerminalLink",
-        ),
-        (
-            "/workbench-terminal-render.js",
-            "text/javascript",
-            "rowNode",
-        ),
-        (
-            "/workbench-terminal-state.js",
-            "text/javascript",
-            "mergeTerminalGrid",
-        ),
-        ("/workbench-icons/tasks.svg", "image/svg+xml", "<rect"),
-        (
-            "/workbench-icons/participants.svg",
-            "image/svg+xml",
-            "<rect",
-        ),
-        ("/workbench-icons/inbox.svg", "image/svg+xml", "<rect"),
-        ("/workbench-icons/activity.svg", "image/svg+xml", "<rect"),
-        (
-            "/workbench-icons/command-search.svg",
-            "image/svg+xml",
-            "<svg",
-        ),
-        ("/workbench-icons/split.svg", "image/svg+xml", "<svg"),
-        ("/workbench-icons/focus.svg", "image/svg+xml", "<svg"),
-        ("/workbench-icons/board.svg", "image/svg+xml", "<svg"),
-        ("/workbench-icons/sun.svg", "image/svg+xml", "<svg"),
-        ("/workbench-icons/moon.svg", "image/svg+xml", "<svg"),
-        ("/workbench-icons/settings.svg", "image/svg+xml", "<svg"),
-        ("/workbench-icons/agent-claude.svg", "image/svg+xml", "<svg"),
-        ("/workbench-icons/agent-codex.svg", "image/svg+xml", "<svg"),
-        ("/workbench-icons/agent-agy.svg", "image/svg+xml", "<svg"),
-        ("/workbench-icons/agent-shell.svg", "image/svg+xml", "<svg"),
-        ("/workbench-icons/warning.svg", "image/svg+xml", "<svg"),
-        ("/workbench-icons/output.svg", "image/svg+xml", "<svg"),
-        ("/workbench-icons/forward.svg", "image/svg+xml", "<svg"),
-        ("/workbench-icons/edit.svg", "image/svg+xml", "<svg"),
-        ("/workbench-icons/pin.svg", "image/svg+xml", "<svg"),
         ("/workbench.css", "text/css", "--accent:"),
         ("/workbench-agent-board.css", "text/css", "#agent-board"),
-        ("/workbench-entry.js", "text/javascript", "startWorkbench"),
-        ("/workbench-ui.js", "text/javascript", "function stableList"),
-        ("/workbench.js", "text/javascript", "terminal.updates"),
+    ] {
+        assert!(
+            assert_live_asset(&web, path, kind).await.contains(marker),
+            "{path}"
+        );
+    }
+
+    // Discover the source files separately from the server's embedded allowlist.
+    let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for (directory, route_prefix, extension, kind) in [
+        ("src/server/web", "/", "js", "text/javascript"),
         (
-            "/workbench-setup.js",
-            "text/javascript",
-            "function launchReviewed(",
-        ),
-        (
-            "/workbench-split-layout.js",
-            "text/javascript",
-            "function refreshSplitPanes()",
-        ),
-        (
-            "/workbench-widget-surfaces.js",
-            "text/javascript",
-            "function createWidgetSurfaces(",
-        ),
-        (
-            "/workbench-browser-preferences.js",
-            "text/javascript",
-            "function startBrowserPreferences(",
-        ),
-        (
-            "/workbench-widget-editor.js",
-            "text/javascript",
-            "function createWidgetEditor(",
-        ),
-        (
-            "/workbench-widget-template-library.js",
-            "text/javascript",
-            "widget.template.list",
-        ),
-        (
-            "/workbench-settings.js",
-            "text/javascript",
-            "widget.template.decode",
-        ),
-        (
-            "/workbench-coordination.js",
-            "text/javascript",
-            "sharing.preview_creation",
-        ),
-        (
-            "/workbench-agent-board.js",
-            "text/javascript",
-            "agent.board",
-        ),
-        (
-            "/workbench-agent-plans.js",
-            "text/javascript",
-            "agent.plan.get",
+            "../../assets/workbench-icons",
+            "/workbench-icons/",
+            "svg",
+            "image/svg+xml",
         ),
     ] {
-        let reply = web.request("GET", path, &[], "").await;
-        assert_eq!(reply.status(), StatusCode::OK);
-        let headers = reply.headers();
-        assert_eq!(
-            headers[header::CONTENT_TYPE],
-            format!("{kind}; charset=utf-8")
-        );
-        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
-        assert_eq!(headers["x-content-type-options"], "nosniff");
-        assert_eq!(headers["referrer-policy"], "no-referrer");
-        let policy = headers["content-security-policy"].to_str().unwrap();
-        assert!(policy.contains("connect-src 'self'") && policy.contains("frame-ancestors 'none'"));
-        assert!(reply.body().contains(marker), "{path}");
-        assert!(!reply.body().contains(&web.bearer));
+        let mut files: Vec<_> = fs::read_dir(crate_root.join(directory))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_file() && path.extension().is_some_and(|ext| ext == extension))
+            .collect();
+        assert!(!files.is_empty(), "{directory}");
+        files.sort();
+        for file in files {
+            let path = format!(
+                "{route_prefix}{}",
+                file.file_name().unwrap().to_str().unwrap()
+            );
+            let body = assert_live_asset(&web, &path, kind).await;
+            assert!(
+                body == fs::read_to_string(file).unwrap(),
+                "{path}: source differs"
+            );
+        }
     }
 
     for (headers, status, code) in [
