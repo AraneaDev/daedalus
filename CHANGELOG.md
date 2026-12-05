@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.42](https://github.com/AraneaDev/daedalus/compare/v0.0.41...v0.0.42) (2026-12-05)
+
+
+### Bug Fixes
+
+* preserve workbench state and organize modules ([#120](https://github.com/AraneaDev/daedalus/issues/120)) ([1425250](https://github.com/AraneaDev/daedalus/commit/14252509428c48d865ba8a3e6e11764b4d089481))
+
 ## [0.0.41](https://github.com/AraneaDev/daedalus/compare/v0.0.40...v0.0.41) (2026-12-05)
 
 
