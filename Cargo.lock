@@ -977,6 +977,7 @@ dependencies = [
  "clap",
  "daedalus-proto",
  "daedalusd",
+ "futures-lite",
  "glyphon",
  "nix 0.32.0",
  "rfd",

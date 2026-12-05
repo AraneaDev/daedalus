@@ -31,6 +31,7 @@ winit.workspace = true
 nix.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+futures-lite = "2"
 zbus = "6.6"
 
 [dev-dependencies]
