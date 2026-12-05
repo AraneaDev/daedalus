@@ -631,6 +631,11 @@ async fn live_http_assets_and_sessions_respect_workbench_origin_and_bearer_roles
             "function startBrowserPreferences(",
         ),
         (
+            "/workbench-widget-editor.js",
+            "text/javascript",
+            "function createWidgetEditor(",
+        ),
+        (
             "/workbench-widget-template-library.js",
             "text/javascript",
             "widget.template.list",
