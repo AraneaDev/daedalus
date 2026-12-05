@@ -6559,7 +6559,7 @@ test("widget dismissal restores More widgets after reordering and falls back whe
   assert(!(await opener.isVisible()));
   await page.keyboard.press("Escape");
   await output.waitFor({ state: "hidden" });
-  assert(await more.evaluate((node) => node === document.activeElement));
+  await page.waitForFunction((node) => node === document.activeElement, await more.elementHandle());
   await updateWidgets(widgets);
   await opener.press("Enter");
   await output.waitFor();
@@ -7507,6 +7507,8 @@ test("widget Elements can add by type and jump to the same draft after reorderin
     await savedEditor.screenshot({ path: join(capture, "browser-widget-elements-scroll.png") });
   }
   await page.setViewportSize({ width: 320, height: 720 });
+  // Wait for the resize handler to recalculate the modal scrollbar gutter.
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
   await verifyJump();
   await savedEditor.getByRole("button", { name: "Appearance", exact: true }).click();
   const appearanceHeading = savedEditor.getByRole("heading", { name: "Appearance", exact: true });

@@ -238,13 +238,15 @@ jobs:
     needs: [release-please, package, installers]
     if: needs.package.result == 'success' && needs.installers.result == 'success'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
+      actions: read
       contents: write
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Verify release assets and publish
+      - name: Verify release assets and tagged commit CI before publishing
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ needs.release-please.outputs.tag_name }}
