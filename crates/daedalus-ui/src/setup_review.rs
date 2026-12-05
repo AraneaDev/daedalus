@@ -2,8 +2,8 @@ mod command_line;
 mod controls;
 mod fields;
 
-use crate::layout::Rect;
-pub use crate::layout::relative_rect as region;
+use crate::geometry::Rect;
+pub use crate::geometry::relative_rect as region;
 use crate::setup_tools::{guide_url, install_command};
 use command_line::CommandLine;
 pub use controls::{SetupReviewLayout, modal_rect};
@@ -412,7 +412,7 @@ mod tests {
             assert!(layout.compact);
             assert_eq!(
                 layout.header.height,
-                crate::layout::MODAL_HEADER_HEIGHT * dpi
+                crate::geometry::MODAL_HEADER_HEIGHT * dpi
             );
             assert_eq!(layout.context.y, layout.header.bottom());
             assert_eq!(
@@ -431,7 +431,7 @@ mod tests {
                 panic!("expected four footer actions");
             };
             for (_, rect) in actions {
-                assert_eq!(rect.height, crate::layout::BUTTON_HEIGHT * dpi);
+                assert_eq!(rect.height, crate::geometry::BUTTON_HEIGHT * dpi);
                 assert!(rect.y >= layout.feedback.bottom());
                 assert!(rect.bottom() <= modal.bottom());
                 assert_eq!(rect.width, back.width);

@@ -3,7 +3,7 @@ use super::{
     scrollbar_thumb,
 };
 use crate::{
-    layout::{Rect, modal_header_action},
+    geometry::{Rect, modal_header_action},
     settings::{
         Control, SettingsDialog,
         reading_text::{OUTPUT_ROW, output_line_count},
@@ -27,7 +27,7 @@ impl SettingsDialog {
         if self.is_runner_output() {
             OUTPUT_FOOTER
                 + if self.stacked_runner_footer(width, dpi) {
-                    crate::layout::FIELD_HEIGHT + 8.
+                    crate::geometry::FIELD_HEIGHT + 8.
                 } else {
                     0.
                 }
@@ -38,7 +38,7 @@ impl SettingsDialog {
 
     pub(super) fn output_layout(&self, modal: Rect, dpi: f32) -> SettingsLayout {
         let footer_height = self.output_footer_height(modal.width, dpi);
-        let header_height = crate::layout::modal_header_height(modal, OUTPUT_HEADER, dpi);
+        let header_height = crate::geometry::modal_header_height(modal, OUTPUT_HEADER, dpi);
         let min_height = 10. + 28. + OUTPUT_GUIDANCE + OUTPUT_ROW + footer_height;
         let unit = dpi
             .min(modal.width / 296.)
@@ -111,11 +111,11 @@ impl SettingsDialog {
                 unit,
             );
             for (_, rect) in &mut controls[first_action..] {
-                *rect = crate::layout::button_in(*rect, unit);
+                *rect = crate::geometry::button_in(*rect, unit);
             }
             let close = controls[first_action].1;
             let gap = 8. * unit;
-            let height = crate::layout::FIELD_HEIGHT * unit;
+            let height = crate::geometry::FIELD_HEIGHT * unit;
             let (field_x, field_y, field_width) = if self.stacked_runner_footer(modal.width, dpi) {
                 (x, close.y - gap - height, width)
             } else {

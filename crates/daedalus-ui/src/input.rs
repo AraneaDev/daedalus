@@ -11,13 +11,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};
 
 pub use crate::state::FocusDirection;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SearchMove {
-    Left,
-    Right,
-    Home,
-    End,
-}
+pub use crate::text_edit::SearchMove;
 
 impl SearchControl {
     pub fn activation(self) -> Option<UiAction> {

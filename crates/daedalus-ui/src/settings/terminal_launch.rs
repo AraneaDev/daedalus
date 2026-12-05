@@ -1,6 +1,6 @@
 use super::{Control, SettingsAction, SettingsDialog};
+use crate::agent_preset::AgentPreset;
 use crate::assignments::Assignment;
-use crate::state::AgentPreset;
 use daedalus_proto::{PaneId, PaneRole, WorkspaceId};
 use std::collections::HashMap;
 use uuid::Uuid;

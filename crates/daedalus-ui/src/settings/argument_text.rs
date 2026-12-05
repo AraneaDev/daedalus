@@ -1,4 +1,5 @@
 use super::{Control, SettingsDialog};
+pub use crate::text_edit::argument_line_ranges;
 use std::ops::Range;
 use winit::keyboard::NamedKey;
 
@@ -6,25 +7,6 @@ pub(crate) const ARGUMENT_LINE_HEIGHT: f32 = 20.;
 pub(crate) const ARGUMENT_FIELD_HEIGHT: f32 = 36.;
 pub(crate) const DEFINITION_CAPTION_HEIGHT: f32 = 24.;
 const MAX_VISIBLE_LINES: usize = 3;
-
-/// Byte ranges include the original line ending and a final empty line after a trailing break.
-pub fn argument_line_ranges(value: &str) -> impl Iterator<Item = Range<usize>> + '_ {
-    let mut breaks = value.match_indices(['\r', '\n']).peekable();
-    let mut start = Some(0);
-    std::iter::from_fn(move || {
-        let line_start = start.take()?;
-        let Some((index, ending)) = breaks.next() else {
-            return Some(line_start..value.len());
-        };
-        let crlf = ending == "\r" && breaks.peek() == Some(&(index + 1, "\n"));
-        if crlf {
-            breaks.next();
-        }
-        let end = index + if crlf { 2 } else { 1 };
-        start = Some(end);
-        Some(line_start..end)
-    })
-}
 
 fn content<'a>(value: &'a str, range: &Range<usize>) -> &'a str {
     value[range.clone()].trim_end_matches(['\r', '\n'])
@@ -68,8 +50,7 @@ impl SettingsDialog {
                     && !(control.is_text_editor() && self.select_all)
                 {
                     let offset = (caret - range.start).min(text.len());
-                    let display =
-                        crate::renderer::text::editable_label("", text, offset, columns + 3);
+                    let display = crate::text_edit::editable_label("", text, offset, columns + 3);
                     display.strip_prefix("   ").unwrap_or(&display).to_owned()
                 } else {
                     text.to_owned()

@@ -10,9 +10,9 @@ mod workspace_form;
 mod workspace_toolbar;
 mod worktree;
 
+pub use crate::text_edit::{truncate_left_with_ellipsis, truncate_right_with_ellipsis};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use daedalus_proto::{CellFlags, GridRow, PaneId};
@@ -96,46 +96,6 @@ pub fn line_height_for_font_size(font_size_logical: f32) -> f32 {
         .max(clamped + 2.0)
 }
 
-/// Keeps the editable suffix in view, budgeting monospace columns and retaining whole graphemes.
-pub fn truncate_left_with_ellipsis(input: &str, columns: usize) -> String {
-    if columns == 0 {
-        return String::new();
-    }
-    if input.width() <= columns {
-        return input.to_owned();
-    }
-    let mut remaining = columns - 1;
-    let mut start = input.len();
-    for (offset, cluster) in input.grapheme_indices(true).rev() {
-        let Some(rest) = remaining.checked_sub(cluster.width()) else {
-            break;
-        };
-        remaining = rest;
-        start = offset;
-    }
-    format!("…{}", &input[start..])
-}
-
-/// Fits a status preview to its column budget without splitting a grapheme.
-pub fn truncate_right_with_ellipsis(input: &str, columns: usize) -> String {
-    if columns == 0 {
-        return String::new();
-    }
-    if input.width() <= columns {
-        return input.to_owned();
-    }
-    let mut remaining = columns - 1;
-    let mut end = 0;
-    for cluster in input.graphemes(true) {
-        let Some(rest) = remaining.checked_sub(cluster.width()) else {
-            break;
-        };
-        remaining = rest;
-        end += cluster.len();
-    }
-    format!("{}…", &input[..end])
-}
-
 fn label_with_trailing_detail(name: &str, detail: &str, columns: usize) -> String {
     let suffix = format!(" · {detail}");
     if columns <= suffix.width() {
@@ -145,16 +105,6 @@ fn label_with_trailing_detail(name: &str, detail: &str, columns: usize) -> Strin
         "{}{suffix}",
         truncate_right_with_ellipsis(name, columns - suffix.width())
     )
-}
-
-/// Shows the field name and scrolls the value so the insertion point stays in view.
-pub(crate) fn editable_label(name: &str, value: &str, caret: usize, columns: usize) -> String {
-    let prefix = format!("{name}   ");
-    let available = columns.saturating_sub(prefix.width() + 1);
-    let (before, after) = value.split_at(caret);
-    let left = truncate_left_with_ellipsis(before, available);
-    let right = truncate_right_with_ellipsis(after, available.saturating_sub(left.width()));
-    format!("{prefix}{left}│{right}")
 }
 
 /// Measures the physical `(cell_w, cell_h)` of the chosen monospace font at

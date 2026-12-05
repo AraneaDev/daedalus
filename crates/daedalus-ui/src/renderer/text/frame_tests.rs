@@ -295,7 +295,7 @@ fn desktop_modal_titles_share_the_left_inset_and_center_of_the_header() {
         width,
         height,
         1.,
-        crate::state::AgentPreset::ALL.len(),
+        crate::agent_preset::AgentPreset::ALL.len(),
         0,
         false,
     );
@@ -1364,7 +1364,7 @@ fn find_query_keeps_its_text_when_the_user_extends_a_selection() {
     let mut frame = Frame::new();
     let mut search = SearchState::new(frame.state.focused_pane_id().unwrap());
     search.push_text("find界");
-    search.move_cursor(crate::input::SearchMove::Left, true);
+    search.move_cursor(crate::text_edit::SearchMove::Left, true);
     frame.state.search = Some(search);
 
     let labels = frame.labels(1200., 800.);
@@ -1932,7 +1932,7 @@ fn preferences_keep_the_rail_and_open_choices_within_short_viewports() {
         let modal = dialog.modal_rect(width, height, 1.);
         let layout = dialog.layout(modal, 1.);
         assert!(layout.controls.iter().any(|(control, rect)| *control
-            == Control::ChoosePreferenceAgent(crate::state::AgentPreset::Shell)
+            == Control::ChoosePreferenceAgent(crate::agent_preset::AgentPreset::Shell)
             && rect.bottom() <= layout.hint.y));
         assert!(
             layout
@@ -1955,7 +1955,7 @@ fn preferences_keep_the_rail_and_open_choices_within_short_viewports() {
     dialog.activate(Control::PreferenceAgent);
     let (width, height) = (320., 430.);
     let modal = dialog.modal_rect(width, height, 1.);
-    let choice = Control::ChoosePreferenceAgent(crate::state::AgentPreset::Claude);
+    let choice = Control::ChoosePreferenceAgent(crate::agent_preset::AgentPreset::Claude);
     for _ in 0..4 {
         assert_eq!(dialog.picker_expanded(Control::PreferenceAgent), Some(true));
         if dialog
@@ -1983,7 +1983,9 @@ fn preferences_keep_the_rail_and_open_choices_within_short_viewports() {
             height,
             1.
         ),
-        crate::settings::SettingsAction::SetPreferenceAgent(crate::state::AgentPreset::Claude)
+        crate::settings::SettingsAction::SetPreferenceAgent(
+            crate::agent_preset::AgentPreset::Claude
+        )
     ));
 
     frame.state.settings.profile_preferences.theme =

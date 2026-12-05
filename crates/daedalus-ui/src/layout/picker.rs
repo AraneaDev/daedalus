@@ -2,7 +2,8 @@ use super::{
     BUTTON_HEIGHT, FIELD_HEIGHT, MODAL_HEADER_HEIGHT, Rect, modal_header_action,
     overlays::sanitize_scale,
 };
-use crate::state::{AgentPreset, AppState, CommandGroup};
+use crate::agent_preset::AgentPreset;
+use crate::state::{AppState, CommandGroup};
 
 const PICKER_MODAL_LOGICAL_WIDTH: f32 = 380.0;
 const PICKER_HINT_HEADER_HEIGHT: f32 = MODAL_HEADER_HEIGHT + 18.;

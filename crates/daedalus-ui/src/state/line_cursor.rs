@@ -40,8 +40,13 @@ impl LineCursor {
         self.cursor = value.len();
     }
 
-    pub fn move_cursor(&mut self, value: &str, movement: crate::input::SearchMove, select: bool) {
-        use crate::input::SearchMove;
+    pub fn move_cursor(
+        &mut self,
+        value: &str,
+        movement: crate::text_edit::SearchMove,
+        select: bool,
+    ) {
+        use crate::text_edit::SearchMove;
         let cursor = self.cursor(value);
         let selection = self.selection(value);
         self.cursor = match movement {

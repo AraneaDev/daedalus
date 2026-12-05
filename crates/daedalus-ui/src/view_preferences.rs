@@ -1,5 +1,5 @@
 use crate::agent_board::Tab;
-use crate::{config::clamp_font_size, state::AgentPreset, theme::ThemePreference};
+use crate::{agent_preset::AgentPreset, config::clamp_font_size, theme::ThemePreference};
 use daedalus_proto::WorkspaceId;
 use serde::{Deserialize, Serialize};
 use std::{

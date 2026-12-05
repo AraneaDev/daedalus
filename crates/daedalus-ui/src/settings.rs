@@ -1,7 +1,7 @@
+use crate::{agent_preset::AgentPreset, theme::ThemePreference};
 use crate::{
     assignments::Assignment, widget_editor::WidgetEditor, workspace_widgets::WorkspaceWidgets,
 };
-use crate::{state::AgentPreset, theme::ThemePreference};
 use daedalus_proto::workbench::{
     WidgetDensity, WidgetStatusPresentation, WidgetStyle, WidgetSurface,
 };
@@ -78,7 +78,7 @@ pub enum SettingsAction {
     SetSidebarPanelDefault(crate::sidebar_content::SidebarPanel, bool),
     ClearPublishedStatus(WorkspaceId, Option<String>),
     Workbench {
-        operation: crate::bridge::WorkbenchOperation,
+        operation: crate::workbench_operation::WorkbenchOperation,
         request: Box<daedalus_proto::ClientMessage>,
     },
 }
@@ -922,7 +922,7 @@ impl SettingsDialog {
         if control == self.focus
             && let (Some(label), Some(text)) = (control.field_label(), self.value(control))
         {
-            return crate::renderer::text::editable_label(
+            return crate::text_edit::editable_label(
                 &label,
                 text,
                 text.len() - self.from_end,

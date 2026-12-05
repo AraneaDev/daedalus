@@ -1256,7 +1256,7 @@ impl TextRenderer {
 #[cfg(test)]
 mod picker_tests {
     use super::*;
-    use crate::state::AgentPreset;
+    use crate::agent_preset::AgentPreset;
     use glyphon::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping};
 
     #[test]

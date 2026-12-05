@@ -4,6 +4,7 @@ use crate::layout::{
     vertical_scrollbar,
 };
 use crate::state::{AppState, WorkspaceView};
+pub(crate) use crate::text_edit::path_suffixes;
 use daedalus_proto::{
     AgentState, ContainerHealth, ExternalStatus, GitWorkspaceStatus, PaneRole, PaneStatus,
     StatusLevel,
@@ -342,13 +343,6 @@ pub(crate) fn repository_groups(workspaces: &[WorkspaceView]) -> Vec<(Option<&Pa
         }
     }
     groups
-}
-
-/// Parent prefixes are removed in order, yielding the basename first.
-pub(crate) fn path_suffixes(path: &Path) -> impl Iterator<Item = &Path> {
-    path.ancestors()
-        .skip(1)
-        .filter_map(move |ancestor| path.strip_prefix(ancestor).ok())
 }
 
 fn repository_label(path: &Path, suffix_counts: &HashMap<&Path, usize>) -> String {

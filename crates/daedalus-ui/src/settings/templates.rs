@@ -1,6 +1,6 @@
 use super::{Control, SettingsAction, SettingsDialog};
-use crate::bridge::WorkbenchOperation;
 use crate::widget_editor::{DraftExitBaseline, WidgetDraft};
+use crate::workbench_operation::WorkbenchOperation;
 use Control::*;
 use daedalus_proto::actions_v2::ActionRequest;
 use daedalus_proto::workbench::{WidgetInstance, WidgetLibrary, WidgetTemplate};
@@ -590,7 +590,7 @@ impl SettingsDialog {
                 }
                 document.widgets.push(widget.clone());
                 SettingsAction::Workbench {
-                    operation: crate::bridge::WorkbenchOperation::WidgetMutation {
+                    operation: crate::workbench_operation::WorkbenchOperation::WidgetMutation {
                         action: Box::new(ActionRequest::WidgetCreate {
                             workspace_id,
                             revision: state.revision,

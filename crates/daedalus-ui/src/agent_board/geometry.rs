@@ -9,7 +9,7 @@ use super::{
     navigation_row, online, participant_heading, participant_refresh_rows, participants_rows,
     plans, policy_label, setup_step, submit_label, task, task_rows,
 };
-use crate::{layout::Rect, state::AppState};
+use crate::{geometry::Rect, state::AppState};
 use daedalus_proto::agent_bus::Request;
 use uuid::Uuid;
 
@@ -159,7 +159,7 @@ fn board_body_row_height(line: &[Cell], standard: f32, scale: f32, width: f32) -
         [
             (_, Appearance::Input | Appearance::DisabledPicker, _)
             | (_, _, Some(Action::ParticipantPicker(_, _))),
-        ] => (crate::layout::FIELD_HEIGHT + 3.) * scale,
+        ] => (crate::geometry::FIELD_HEIGHT + 3.) * scale,
         [
             (title, Appearance::AttentionTitle, None),
             (reason, Appearance::AttentionReason, None),
@@ -330,7 +330,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     } else {
         3.
     };
-    let row_height = ((crate::layout::BUTTON_HEIGHT + 3.) * scale)
+    let row_height = ((crate::geometry::BUTTON_HEIGHT + 3.) * scale)
         .min((bounds.height - pad * 2.) / minimum_rows)
         .max(1.);
     let capacity = ((bounds.height - pad * 2.) / row_height).floor().max(1.) as usize;
@@ -531,7 +531,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             );
             offset += width + if navigation { gap } else { 0. };
             if action == Some(Action::SetupNext) {
-                rect = crate::layout::button_in(rect, scale);
+                rect = crate::geometry::button_in(rect, scale);
             }
             if !label.is_empty() && shows(rect) {
                 items.push(Item {
@@ -791,7 +791,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             let downstream = 3 + usize::from(stacked_actions);
             let limit = capacity.saturating_sub(top + downstream).max(1) as f32 * row_height;
             let min = if narrow_context && stacked_actions {
-                ((crate::layout::BUTTON_HEIGHT - BOARD_ITEM_GAP) * scale).min(row_height)
+                ((crate::geometry::BUTTON_HEIGHT - BOARD_ITEM_GAP) * scale).min(row_height)
             } else {
                 row_height
             };

@@ -1,5 +1,5 @@
 use super::{Control, Rect, SetupReview, region};
-use crate::layout::{
+use crate::geometry::{
     BUTTON_HEIGHT, MODAL_HEADER_HEIGHT, MODAL_HEADER_INSET, SCROLLBAR_GUTTER, button_in, field_in,
     modal_header_height, vertical_scrollbar,
 };

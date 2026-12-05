@@ -195,7 +195,7 @@ impl SearchState {
         self.cursor.select_all(&self.query);
     }
 
-    pub fn move_cursor(&mut self, movement: crate::input::SearchMove, select: bool) {
+    pub fn move_cursor(&mut self, movement: crate::text_edit::SearchMove, select: bool) {
         self.cursor.move_cursor(&self.query, movement, select);
     }
 
@@ -363,7 +363,7 @@ mod tests {
 
     #[test]
     fn editing_replaces_a_whole_selected_grapheme_and_discards_stale_results() {
-        use crate::input::SearchMove;
+        use crate::text_edit::SearchMove;
         let mut search = SearchState::new(PaneId::new());
         search.push_text("a👨‍👩‍👦b");
         let old = search.generation;
