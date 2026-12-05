@@ -611,6 +611,11 @@ async fn live_http_assets_and_sessions_respect_workbench_origin_and_bearer_roles
             "function createWidgetSurfaces(",
         ),
         (
+            "/workbench-browser-preferences.js",
+            "text/javascript",
+            "function startBrowserPreferences(",
+        ),
+        (
             "/workbench-settings.js",
             "text/javascript",
             "widget.template.decode",

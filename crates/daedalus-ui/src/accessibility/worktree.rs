@@ -1,11 +1,95 @@
-use super::{
-    BRANCH_TEXT, TerminalControls, VALIDATION, bounds, named, text_run, worktree_controls,
+use super::{TerminalControls, bounds, named, text_run};
+use accesskit::{
+    Action, ActionData, ActionRequest, Invalid, Live, Node, NodeId, Role, TextPosition,
+    TextSelection, Toggled,
 };
-use accesskit::{Action, Invalid, Live, Node, NodeId, Role, TextPosition, TextSelection, Toggled};
+use daedalus_ui::input::{UiAction, filter_modal_text};
 use daedalus_ui::layout::overlays::{
     WorktreeListLayout, worktree_branch_intents, worktree_button_rects, worktree_input_rect,
 };
-use daedalus_ui::state::{AppState, WorktreeControl, WorktreeModalState};
+use daedalus_ui::state::{AppState, ConnectionState, WorktreeControl, WorktreeModalState};
+
+pub(super) const VALIDATION: NodeId = NodeId(12);
+pub(super) const BRANCH_TEXT: NodeId = NodeId(13);
+
+pub(super) fn worktree_controls(state: &AppState) -> (NodeId, NodeId, NodeId) {
+    // Queued platform actions from a prior dialog must not affect its successor.
+    let first = 100 + state.worktree_modal.session() * 8;
+    (NodeId(first), NodeId(first + 1), NodeId(first + 2))
+}
+
+pub(super) fn action(
+    state: &AppState,
+    request: &ActionRequest,
+    controls: &TerminalControls,
+) -> Option<UiAction> {
+    let (branch, cancel, create) = worktree_controls(state);
+    if request.target_node == branch && request.action == Action::SetValue {
+        let Some(ActionData::Value(value)) = &request.data else {
+            return None;
+        };
+        let text = if value.is_empty() {
+            String::new()
+        } else {
+            filter_modal_text(value, false)?
+        };
+        return Some(UiAction::WorktreeModalSetText(text));
+    }
+    if request.action == Action::Focus {
+        if request.target_node == branch {
+            return Some(UiAction::WorktreeFocus(WorktreeControl::Branch));
+        }
+        if request.target_node == cancel {
+            return Some(UiAction::WorktreeFocus(WorktreeControl::Cancel));
+        }
+        if request.target_node == create && state.can_create_worktree() {
+            return Some(UiAction::WorktreeFocus(WorktreeControl::Create));
+        }
+    }
+    if let Some(index @ 6..=7) = request.target_node.0.checked_sub(branch.0) {
+        let intent = WorktreeModalState::BRANCH_INTENTS[(index - 6) as usize];
+        return match request.action {
+            Action::Click => Some(UiAction::WorktreeSelectBranch(intent)),
+            Action::Focus if state.worktree_modal.branch_intent() == intent => {
+                Some(UiAction::WorktreeFocus(WorktreeControl::Intent))
+            }
+            _ => None,
+        };
+    }
+    if matches!(request.action, Action::Click | Action::Focus)
+        && state.worktree_discovery_supported
+        && state.connection == ConnectionState::Connected
+    {
+        let modal = &state.worktree_modal;
+        if !modal.submitting
+            && let Some(path) = controls.worktree_open_path(modal.session(), request.target_node)
+            && modal.worktrees.iter().any(|tree| tree.path == path)
+        {
+            return Some(if request.action == Action::Focus {
+                UiAction::WorktreeFocusCheckout(path.to_owned())
+            } else {
+                UiAction::WorktreeOpenCheckout(path.to_owned())
+            });
+        }
+        if request.target_node.0 == branch.0 + 4 && modal.discovery_error.is_some() {
+            return Some(if request.action == Action::Focus {
+                UiAction::WorktreeFocus(WorktreeControl::Checkouts)
+            } else {
+                UiAction::WorktreeRefresh
+            });
+        }
+    }
+    if request.action != Action::Click {
+        return None;
+    }
+    if request.target_node == cancel {
+        Some(UiAction::WorktreeModalCancel)
+    } else if request.target_node == create && state.can_create_worktree() {
+        Some(UiAction::WorktreeModalConfirm)
+    } else {
+        None
+    }
+}
 
 pub(super) fn append_fields(
     state: &AppState,

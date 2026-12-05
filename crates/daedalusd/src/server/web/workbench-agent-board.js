@@ -1,7 +1,8 @@
 import {
   eligibleAgentPanes, fillSelect, paneOptions, updateAgentPicker,
 } from "./workbench-coordination.js";
-import { readBrowserPreference, syncWidgetActionProgress, writeBrowserPreference } from "./workbench-settings.js";
+import { readBrowserPreference, writeBrowserPreference } from "./workbench-browser-preferences.js";
+import { syncWidgetActionProgress } from "./workbench-settings.js";
 import { currentSplitValues, drawSplitValues, stopSplitDrag } from "./workbench-split-layout.js";
 import {
   argumentLines, button, byId, element, labeledArea, labeledInput, on, scrollViewportWithKey,

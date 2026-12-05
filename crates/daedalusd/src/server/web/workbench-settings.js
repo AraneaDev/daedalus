@@ -1,3 +1,4 @@
+import { syncBrowserPreferences } from "./workbench-browser-preferences.js";
 import { parseWorkbenchJson, stringifyWorkbenchJson } from "./workbench-json.js";
 import { localReadToml } from "./workbench-client-local.js";
 import { assignmentArguments, assignmentFieldValue, presetEditorField } from "./workbench-setup.js";
@@ -6,13 +7,12 @@ import {
 } from "./workbench-split-layout.js";
 import {
   button, byId, downloadToml, element, labeledInput, on, scrollViewportWithKey, selectOptions, setValue, stableList,
-  storageGet, storageSet, terminalRunnerLabels, textInput, valueOf,
+  terminalRunnerLabels, textInput, valueOf,
 } from "./workbench-ui.js";
 import { createWidgetSurfaces, renderWidgetDetails, renderWidgetResult } from "./workbench-widget-surfaces.js";
 import {
   actionRpc, activeWorkspace, currentTerminalGrid, errorLabels, eventCursor, execute, inDialog, paneId, paneSummary,
-  refreshDiagnostics, refreshWorkspace, roleLabels, rpc, scheduleResize, setTheme,
-  showDialog, swapDialog, terminalSize, workspaceGeneration, workspaceId,
+  refreshDiagnostics, refreshWorkspace, roleLabels, rpc, showDialog, swapDialog, terminalSize, workspaceGeneration, workspaceId,
 } from "./workbench.js";
 
 const sharedStates = new Map();
@@ -76,59 +76,6 @@ function startSettings(controls) {
     cachedSettingsState,
   });
 }
-
-function readBrowserPreference(key, fallback) {
-  return storageGet(localStorage, "daedalus.browser." + key) ?? fallback;
-}
-function writeBrowserPreference(key, value) {
-  storageSet(localStorage, "daedalus.browser." + key, value);
-}
-function displayBrowserFont(size) {
-  setValue("preference-font", size);
-  setValue("preference-font-value", size);
-  document.documentElement.style.setProperty("--terminal-font-size", size + "px");
-}
-function saveBrowserFont(size) {
-  writeBrowserPreference("terminal-font", String(size));
-  displayBrowserFont(size);
-  scheduleResize();
-}
-function saveExactBrowserFont(input) {
-  if (input.reportValidity()) saveBrowserFont(input.valueAsNumber);
-}
-function syncBrowserPreferences() {
-  const font = byId("preference-font");
-  const storedFont = readBrowserPreference("terminal-font", font.defaultValue);
-  const number = Number(storedFont);
-  const size = storedFont.trim() && Number.isFinite(number)
-    ? Math.max(Number(font.min), Math.min(Number(font.max), number)) : Number(font.defaultValue);
-  const theme = storageGet(localStorage, "daedalus.theme") || "system";
-  setValue("preference-theme", theme);
-  setValue("preference-agent", readBrowserPreference("default-agent", "shell"));
-  displayBrowserFont(size);
-  byId("preference-details").checked = readBrowserPreference("open-details", "false") === "true";
-  byId("preference-activity").checked = readBrowserPreference("open-activity", "false") === "true";
-  byId("workspace-details").open = byId("preference-details").checked;
-  byId("activity").open = byId("preference-activity").checked;
-}
-syncBrowserPreferences();
-on("preference-theme", "change", () => setTheme(valueOf("preference-theme")));
-on("preference-agent", "change", () => writeBrowserPreference("default-agent", valueOf("preference-agent")));
-on("preference-font", "input", ({ currentTarget }) => saveBrowserFont(currentTarget.valueAsNumber));
-on("preference-font-value", "change", ({ currentTarget }) => saveExactBrowserFont(currentTarget));
-on("preference-font-value", "keydown", (event) => {
-  if (event.key !== "Enter" || event.isComposing) return;
-  event.preventDefault();
-  saveExactBrowserFont(event.currentTarget);
-});
-on("preference-details", "change", () => {
-  writeBrowserPreference("open-details", String(byId("preference-details").checked));
-  syncBrowserPreferences();
-});
-on("preference-activity", "change", () => {
-  writeBrowserPreference("open-activity", String(byId("preference-activity").checked));
-  syncBrowserPreferences();
-});
 
 const settingsActions = byId("settings-actions");
 new ResizeObserver(() => {
@@ -2592,7 +2539,8 @@ function renderPaneWidgetSummary() {
 
 export {
   cachedSettingsState, captureSettingsPanel, captureSettingsSectionVisit, currentDefinition,
-  currentSettingsView, isCurrentSettingsView, readBrowserPreference, readTomlFile, recordSettings,
+  currentSettingsView, isCurrentSettingsView, readTomlFile, recordSettings,
   recordSettingsConflict, replaceSettingsDraft, revealSettingsFocus, showSettings, showSettingsSection, startSettings,
-  syncBrowserPreferences, syncWidgetActionProgress, writeBrowserPreference,
+  syncWidgetActionProgress,
 };
+export { readBrowserPreference, syncBrowserPreferences, writeBrowserPreference } from "./workbench-browser-preferences.js";

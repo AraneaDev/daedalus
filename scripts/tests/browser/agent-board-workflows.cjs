@@ -426,7 +426,10 @@ test("Agent Board opens Goals and returns to the task list", async (t) => {
   const goal = board.getByRole("button", { name: "New goal", exact: true });
   await goal.waitFor();
   const assertPlanGap = async () => {
-    const [plansBox, sectionBox] = await Promise.all([plans.boundingBox(), board.locator("#board-standalone-heading").boundingBox()]);
+    const standalone = board.locator("#board-standalone-heading");
+    await Promise.all([plans.waitFor(), standalone.waitFor()]);
+    const [plansBox, sectionBox] = await Promise.all([plans.boundingBox(), standalone.boundingBox()]);
+    assert(plansBox && sectionBox, "Goals and Standalone tasks must have visible bounds");
     assert.equal(sectionBox.y - plansBox.y - plansBox.height, 8);
   };
   await assertPlanGap();

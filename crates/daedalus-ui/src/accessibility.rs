@@ -21,10 +21,10 @@ pub(super) use settings::{settings_action, settings_scroll_action};
 pub(super) use terminals::TerminalControls;
 
 use accesskit::{
-    Action, ActionData, ActionRequest, Live, Node, NodeId, Role, TextPosition, TextSelection,
-    TreeId, TreeInfo, TreeUpdate,
+    Action, ActionRequest, Live, Node, NodeId, Role, TextPosition, TextSelection, TreeId, TreeInfo,
+    TreeUpdate,
 };
-use daedalus_ui::input::{UiAction, filter_modal_text};
+use daedalus_ui::input::UiAction;
 #[cfg(test)]
 use daedalus_ui::layout::overlays::{worktree_input_rect, worktree_modal_rect};
 use daedalus_ui::layout::{Rect, WorkspaceLayout};
@@ -53,14 +53,6 @@ const OPEN_COMMANDS: NodeId = NodeId(22);
 const TOGGLE_THEME: NodeId = NodeId(27);
 const WORKSPACE_TITLE: NodeId = NodeId(25);
 const NEW_WORKSPACE: NodeId = NodeId(15);
-const VALIDATION: NodeId = NodeId(12);
-const BRANCH_TEXT: NodeId = NodeId(13);
-
-fn worktree_controls(state: &AppState) -> (NodeId, NodeId, NodeId) {
-    // Queued platform actions from a prior dialog must not affect its successor.
-    let first = 100 + state.worktree_modal.session() * 8;
-    (NodeId(first), NodeId(first + 1), NodeId(first + 2))
-}
 
 pub(super) fn action(
     state: &AppState,
@@ -129,73 +121,7 @@ pub(super) fn action(
     if overlay != Some(ActiveOverlay::Worktree) {
         return None;
     }
-    let (branch, cancel, create) = worktree_controls(state);
-    if request.target_node == branch && request.action == Action::SetValue {
-        let Some(ActionData::Value(value)) = &request.data else {
-            return None;
-        };
-        let text = if value.is_empty() {
-            String::new()
-        } else {
-            filter_modal_text(value, false)?
-        };
-        return Some(UiAction::WorktreeModalSetText(text));
-    }
-    use daedalus_ui::state::WorktreeControl;
-    if request.action == Action::Focus {
-        if request.target_node == branch {
-            return Some(UiAction::WorktreeFocus(WorktreeControl::Branch));
-        }
-        if request.target_node == cancel {
-            return Some(UiAction::WorktreeFocus(WorktreeControl::Cancel));
-        }
-        if request.target_node == create && state.can_create_worktree() {
-            return Some(UiAction::WorktreeFocus(WorktreeControl::Create));
-        }
-    }
-    if let Some(index @ 6..=7) = request.target_node.0.checked_sub(branch.0) {
-        let intent = daedalus_ui::state::WorktreeModalState::BRANCH_INTENTS[(index - 6) as usize];
-        return match request.action {
-            Action::Click => Some(UiAction::WorktreeSelectBranch(intent)),
-            Action::Focus if state.worktree_modal.branch_intent() == intent => {
-                Some(UiAction::WorktreeFocus(WorktreeControl::Intent))
-            }
-            _ => None,
-        };
-    }
-    if matches!(request.action, Action::Click | Action::Focus)
-        && state.worktree_discovery_supported
-        && state.connection == ConnectionState::Connected
-    {
-        let modal = &state.worktree_modal;
-        if !modal.submitting
-            && let Some(path) = controls.worktree_open_path(modal.session(), request.target_node)
-            && modal.worktrees.iter().any(|tree| tree.path == path)
-        {
-            return Some(if request.action == Action::Focus {
-                UiAction::WorktreeFocusCheckout(path.to_owned())
-            } else {
-                UiAction::WorktreeOpenCheckout(path.to_owned())
-            });
-        }
-        if request.target_node.0 == branch.0 + 4 && modal.discovery_error.is_some() {
-            return Some(if request.action == Action::Focus {
-                UiAction::WorktreeFocus(WorktreeControl::Checkouts)
-            } else {
-                UiAction::WorktreeRefresh
-            });
-        }
-    }
-    if request.action != Action::Click {
-        return None;
-    }
-    if request.target_node == cancel {
-        Some(UiAction::WorktreeModalCancel)
-    } else if request.target_node == create && state.can_create_worktree() {
-        Some(UiAction::WorktreeModalConfirm)
-    } else {
-        None
-    }
+    worktree::action(state, request, controls)
 }
 
 fn named(role: Role, name: impl Into<String>) -> Node {
@@ -206,185 +132,6 @@ fn named(role: Role, name: impl Into<String>) -> Node {
     }
     node.set_label(name);
     node
-}
-
-fn overlay(state: &AppState) -> Option<(NodeId, Node)> {
-    let overlay = state.active_overlay();
-    if let Some(prompt) = &state.local_prompt {
-        let mut dialog = named(Role::Dialog, prompt.title());
-        dialog.set_modal();
-        dialog.set_description(format!(
-            "{}. {} Control+Enter: {}. Escape to decline.",
-            prompt.requester_label(),
-            prompt.target(),
-            prompt.approval_label()
-        ));
-        return Some((LOCAL_ACTION, dialog));
-    }
-    let (id, label, description) = if overlay == Some(ActiveOverlay::FailureRecipients)
-        && let Some(choices) = &state.failure_recipients
-    {
-        (
-            FAILURE_RECIPIENTS,
-            choices.title(),
-            format!(
-                "{} Selected {}, {} of {}. Use Up and Down to choose a recipient, Enter to confirm, or Escape to cancel.",
-                if choices.report_revision.is_none() {
-                    daedalus_ui::state::FAILURE_FORWARD_SCOPE
-                } else {
-                    ""
-                },
-                state.failure_recipient_label(choices.agents[choices.selected]),
-                choices.selected + 1,
-                choices.agents.len()
-            ),
-        )
-    } else if overlay == Some(ActiveOverlay::SetupReview) {
-        (
-            SETUP_REVIEW,
-            "Review setup",
-            format!(
-                "{} on {}. {}",
-                state.setup_review.name,
-                state.setup_review.host(),
-                state.setup_review.detail()
-            ),
-        )
-    } else if overlay == Some(ActiveOverlay::Settings) {
-        (
-            SETTINGS,
-            state.settings.dialog_title(),
-            state.settings.heading(),
-        )
-    } else if overlay == Some(ActiveOverlay::WorkspaceForm) {
-        (
-            NEW_WORKSPACE,
-            state.workspace_form.heading(),
-            if state.workspace_form.submitting() {
-                "Checking project on the daemon host. Escape dismisses this dialog.".into()
-            } else if state.workspace_form.name_is_fixed() {
-                "This folder uses the existing workspace name. Enter reviews the environment. Escape cancels.".into()
-            } else {
-                "Enter a project folder. The workspace name defaults to the folder name. Enter reviews the environment. Escape cancels.".into()
-            },
-        )
-    } else if overlay == Some(ActiveOverlay::AgentPicker) {
-        (
-            PICKER,
-            "Add agent",
-            format!(
-                "Selected {}. Use Up and Down to choose, Enter to add, Shift+Enter to replace the current agent, or Escape to cancel.",
-                state.picker.option_label(state.picker.selected_index)
-            ),
-        )
-    } else if overlay == Some(ActiveOverlay::ActionPalette) {
-        let selection = state.action_palette.manifest_actions.get(state.action_palette.selected_index).map_or_else(
-            || "No actions configured for this workspace.".to_string(),
-            |action| format!("Selected {}. Use Up and Down to choose, Enter to run, or Escape to cancel.", action.label),
-        );
-        if state.action_palette.global {
-            (
-                ACTIONS,
-                "Command palette",
-                "Search commands, use Up and Down to choose, Enter to run, or Escape to close."
-                    .into(),
-            )
-        } else if state.action_palette.is_replace_agent_picker() {
-            (
-                ACTIONS,
-                "Replace agent",
-                "Use Up and Down to choose, Enter to replace the selected agent, or Escape to close.".into(),
-            )
-        } else if state.action_palette.is_workspace_activity() {
-            (
-                ACTIONS,
-                "Workspace activity",
-                "Use Up and Down to scroll activity, Enter to activate a row, or Escape to close."
-                    .into(),
-            )
-        } else if state.action_palette.is_saved_runner_picker() {
-            (
-                ACTIONS,
-                "Saved runners",
-                "Use Up and Down to choose, Enter to start, or Escape to close.".into(),
-            )
-        } else if state.action_palette.is_workspace_actions_picker() {
-            (
-                ACTIONS,
-                "Workspace actions",
-                "Use Up and Down to choose, Enter to open, or Escape to close.".into(),
-            )
-        } else if state.action_palette.is_terminal_actions_picker() {
-            (
-                ACTIONS,
-                "Terminal actions",
-                "Use Up and Down to choose, Enter to run, or Escape to close.".into(),
-            )
-        } else if state.action_palette.session_actions.is_some() {
-            (
-                ACTIONS,
-                "Workspace sessions",
-                "Choose a session to launch or stop.".into(),
-            )
-        } else {
-            (ACTIONS, "Project actions", selection)
-        }
-    } else if overlay == Some(ActiveOverlay::Worktree) {
-        (
-            WORKTREE,
-            "New Git worktree",
-            "Enter to create. Escape to cancel.".to_owned(),
-        )
-    } else if overlay == Some(ActiveOverlay::CloseWorkspace) {
-        let modal = &state.close_modal;
-        let mut detail = vec![modal.workspace_name.clone()];
-        if let Some(branch) = &modal.branch {
-            detail.push(format!("Branch {branch}"));
-        }
-        if modal.is_dirty {
-            detail.push("Worktree has uncommitted changes".to_owned());
-        }
-        if let Some(feedback) = state.close_workspace_feedback() {
-            detail.push(feedback.into());
-        }
-        detail.push(if modal.submitting {
-            "Closing workspace.".to_owned()
-        } else {
-            "Choose an action. Escape to cancel.".to_owned()
-        });
-        (CLOSE, "Close workspace?", detail.join(". "))
-    } else if overlay == Some(ActiveOverlay::CloseTerminal) {
-        let target = state.closing_terminal_label();
-        let notice = state.closing_terminal_notice();
-        let description =
-            target.map_or_else(|| notice.to_owned(), |name| format!("{name}. {notice}"));
-        (CLOSE_TERMINAL, "Close terminal?", description)
-    } else if let Some(search) = &state.search {
-        let mut detail = if search.query.is_empty() {
-            "Type a search query.".to_string()
-        } else {
-            format!("Query: {}.", search.query)
-        };
-        if let Some(result) = search.result_label() {
-            detail.push_str(&format!(" {result}."));
-        }
-        let case = if search.case_sensitive { "on" } else { "off" };
-        let enter_hint = if search.error.is_some() {
-            "Enter to retry search."
-        } else {
-            "Enter for next match."
-        };
-        detail.push_str(&format!(" Match case {case}. F4 toggles match case. {enter_hint} Shift+Enter for previous match. Escape to close."));
-        let mut node = named(Role::Search, "Search pane");
-        node.set_description(detail);
-        return Some((SEARCH, node));
-    } else {
-        return None;
-    };
-    let mut node = named(Role::Dialog, label);
-    node.set_modal();
-    node.set_description(description);
-    Some((id, node))
 }
 
 fn bounds(rect: Rect) -> accesskit::Rect {
@@ -560,7 +307,7 @@ pub(super) fn workbench_tree_with_layout(
     status.set_live(Live::Polite);
     root.push_child(STATUS);
     let mut nodes = vec![(STATUS, status)];
-    let current_overlay = overlay(state);
+    let current_overlay = overlays::describe(state);
     let board_open = daedalus_ui::agent_board::is_visible(state);
     if current_overlay.is_none()
         && state.active_workspace_id.is_none()
@@ -652,8 +399,9 @@ pub(super) use agent_board::scroll_request as agent_board_scroll_request;
 #[cfg(test)]
 mod tests {
     use super::workspace_form::{control_node, form_node};
+    use super::worktree::{BRANCH_TEXT, VALIDATION, worktree_controls};
     use super::*;
-    use accesskit::Invalid;
+    use accesskit::{ActionData, Invalid};
     use daedalus_proto::{AgentState, PaneRole, PaneStatus};
     use daedalus_ui::assignments::CargoPreset;
     use daedalus_ui::workspace_form::{Control, WorkspaceFormAction};

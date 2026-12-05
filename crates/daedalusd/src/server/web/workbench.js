@@ -1,3 +1,4 @@
+import { readBrowserPreference } from "./workbench-browser-preferences.js";
 import { parseWorkbenchJson, stringifyWorkbenchJson } from "./workbench-json.js";
 import { createTerminalInput } from "./workbench-terminal-input.js";
 import { printedTerminalLinks, safeTerminalLink } from "./workbench-terminal-links.js";
@@ -2604,7 +2605,7 @@ function openPaneForm(replace = false, reviewedPane = null, from, { agentOnly = 
   }
   if (agentOnly) {
     byId("pane-role").value = "agent";
-    const preferred = features.settings.readBrowserPreference("default-agent", "shell");
+    const preferred = readBrowserPreference("default-agent", "shell");
     if (["shell", "codex", "claude", "agy"].includes(preferred)) presets.value = preferred;
   } else if (!replace && paneSummary()) byId("pane-role").value = paneSummary().role;
   if (replace && ["shell", "codex", "claude", "agy"].includes(oldPane?.launch_preset)) presets.value = oldPane.launch_preset;
