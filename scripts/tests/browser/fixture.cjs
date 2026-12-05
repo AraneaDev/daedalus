@@ -1,35 +1,10 @@
 const assert = require("node:assert/strict");
 const { createServer } = require("node:http");
-const { readdirSync, readFileSync } = require("node:fs");
-const { join } = require("node:path");
 const { chromium } = require(process.env.DAEDALUS_PLAYWRIGHT_MODULE || "playwright");
 const fixture = require("../fixtures/workbench-actions-v2.json");
 const { agentBoardReply, emptyAgentBoard } = require("../fixtures/agent-board.cjs");
+const { assets, serveFixtureAsset } = require("./fixture-assets.cjs");
 
-const assets = join(__dirname, "../../../crates/daedalusd/src/server/web");
-const moduleAssets = Object.fromEntries(readdirSync(assets, { withFileTypes: true })
-  .filter((entry) => entry.isFile() && entry.name.endsWith(".js"))
-  .map(({ name }) => [`/${name}`, [name, "text/javascript"]]));
-const iconDirectory = "../../../../../assets/workbench-icons";
-const iconAssets = Object.fromEntries(readdirSync(join(assets, iconDirectory), { withFileTypes: true })
-  .filter((entry) => entry.isFile() && entry.name.endsWith(".svg"))
-  .map(({ name }) => [`/workbench-icons/${name}`, [join(iconDirectory, name), "image/svg+xml"]]));
-// Publish live bindings only when the fixture serves the modules.
-const moduleProbes = {
-  "/workbench.js": [
-    "activeWorkspace", "announce", "chooseWorkspace", "daemonEpoch", "eventCursor", "pollTerminal",
-    "refreshAll", "refreshEvents", "refreshWorkspace", "resizeOwnedTerminal", "scheduleResize", "screen",
-    "setPane", "setWorkspaceRail", "showDialog", "showTerminalRow", "stateFlight", "swapDialog", "terminal", "workspaceId",
-  ],
-  "/workbench-ui.js": ["byId"],
-  "/workbench-settings.js": ["recordSettings", "refreshLibrary", "refreshWorkspaceSurface"],
-  "/workbench-split-layout.js": ["renderSplitLayout"],
-  "/workbench-agent-board.js": ["boardView", "refreshBoard"],
-};
-const probeModule = Object.keys(moduleProbes).flatMap((path, index) => [
-  `import { fixtureProbe as probe${index} } from "${path}";`,
-  `Object.defineProperties(window, Object.getOwnPropertyDescriptors(probe${index}));`,
-]).join("\n");
 const token = "b".repeat(32);
 const secondPane = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const spawnedPane = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -111,36 +86,7 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
   const { deviceScaleFactor = 1, hasTouch = false, exposeBindings = true, ...launchOptions } = browserOptions;
   const server = createServer(async (request, response) => {
     const path = new URL(request.url, "http://localhost").pathname;
-    const asset = {
-      "/": ["index.html", "text/html"], "/workbench.css": ["workbench.css", "text/css"],
-      "/workbench-agent-board.css": ["workbench-agent-board.css", "text/css"],
-      "/daedalus.png": ["../../../../../packaging/daedalus.png", "image/png"],
-      "/favicon.svg": ["../../../../../packaging/daedalus.svg", "image/svg+xml"],
-      ...moduleAssets,
-      ...iconAssets,
-    }[path];
-    if (exposeBindings && path === "/fixture-probes.js") {
-      response.writeHead(200, { "Content-Type": "text/javascript" });
-      response.end(probeModule);
-      return;
-    }
-    if (asset) {
-      response.writeHead(200, {
-        "Content-Type": asset[1],
-        "Content-Security-Policy": "default-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
-      });
-      const source = readFileSync(join(assets, asset[0]));
-      if (exposeBindings && path === "/") {
-        response.end(source.toString().replace("</head>",
-          '<script type="module" src="/fixture-probes.js"></script></head>'));
-      } else if (exposeBindings && Object.hasOwn(moduleProbes, path)) {
-        const accessors = moduleProbes[path].map((name) => `get ${name}() { return ${name}; }`);
-        response.end(source.toString() + `\nexport const fixtureProbe = { ${accessors.join(", ")} };\n`);
-      } else {
-        response.end(source);
-      }
-      return;
-    }
+    if (serveFixtureAsset(path, response, exposeBindings)) return;
     const send = (body, status = 200) => {
       response.writeHead(status, { "Content-Type": "application/json" });
       response.end(JSON.stringify(body));
