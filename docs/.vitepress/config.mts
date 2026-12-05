@@ -11,6 +11,15 @@ export default defineConfig({
   head: [['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}favicon.svg` }]],
   markdown: {
     theme: { light: 'github-light', dark: 'github-dark-default' },
+    config(md) {
+      const renderImage = md.renderer.rules.image!
+      md.renderer.rules.image = (tokens, index, options, env, renderer) => {
+        const image = renderImage(tokens, index, options, env, renderer)
+        const src = tokens[index].attrGet('src') ?? ''
+        if (!/^(?:\.\.?\/)*screenshots\/[^/]+\.png$/.test(src)) return image
+        return `<button type="button" class="screenshot-trigger" aria-haspopup="dialog">${image}</button>`
+      }
+    },
   },
   themeConfig: {
     logo: '/daedalus-mark.svg',

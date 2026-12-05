@@ -284,26 +284,11 @@
 }
 
 .workbench-preview figcaption {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 4px 16px;
   padding: 9px 12px;
   border-top: 1px solid var(--daedalus-edge);
   color: var(--daedalus-muted);
   font-size: 12px;
   line-height: 1.7;
-}
-
-.workbench-preview a {
-  color: var(--daedalus-mint);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-.workbench-preview a:focus-visible {
-  outline: 2px solid var(--daedalus-mint);
-  outline-offset: 3px;
 }
 
 .VPHome .VPFeatures {

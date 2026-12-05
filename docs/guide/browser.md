@@ -23,7 +23,11 @@ Press **Ctrl/Cmd+S** to save changes in Workspace, Launch presets, or Pane widge
 workspace rail open by default in this browser. The browser offers the same named theme
 presets as desktop. Drag the font-size slider or enter an exact size in pixels.
 
-![Browser Preferences for theme, default agent, font size and sidebar sections](../screenshots/browser-preferences.png)
+![Browser Preferences with the Dark theme selected](../screenshots/browser-preferences.png)
+
+Choose **Light** in the **Theme** menu to switch to the light theme.
+
+![Browser Preferences with the Light theme selected](../screenshots/browser-preferences-light.png)
 
 Open **Import / export** under **Custom widgets** to preview a local file or the daemon-host
 repository configuration before applying it. The workspace rail's **Sharing** button opens

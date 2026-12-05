@@ -357,6 +357,10 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
     await settings.getByRole("button", { name: "Preferences", exact: true }).click();
     await settings.getByRole("heading", { name: "Preferences", exact: true }).waitFor();
     await captureScreenshot(page, settings, { path: preferencesImage });
+    if (process.env.DAEDALUS_DOCS_CAPTURE_DIR) {
+      const lightPreferencesImage = screenshotPath("browser-preferences-light.png");
+      await captureScreenshot(page, settings, { path: lightPreferencesImage }, "light");
+    }
   }
   await settings.getByRole("button", { name: "Close", exact: true }).click();
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();

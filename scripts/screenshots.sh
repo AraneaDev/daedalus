@@ -150,6 +150,7 @@ git add .
 git -c user.name=Example -c user.email=demo@example.invalid -c commit.gpgsign=false commit -qm 'Add health endpoint'
 echo '# Readiness probe for the service.' >> health.py
 cat > "$scratch/ui.toml" <<'TOML'
+theme = "daedalus-dark"
 font_family = "DejaVu Sans Mono"
 reduced_motion = true
 TOML
