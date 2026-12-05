@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.41](https://github.com/AraneaDev/daedalus/compare/v0.0.40...v0.0.41) (2026-12-05)
+
+
+### Bug Fixes
+
+* integrate the six pending dependency updates ([#118](https://github.com/AraneaDev/daedalus/issues/118)) ([25e348d](https://github.com/AraneaDev/daedalus/commit/25e348de88c2662b73bf5e63720c2bf300b97e3f))
+
 ## [0.0.40](https://github.com/AraneaDev/daedalus/compare/v0.0.39...v0.0.40) (2026-12-04)
 
 
