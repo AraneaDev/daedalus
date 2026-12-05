@@ -27,6 +27,16 @@ function planSelection(workspace) {
   return planSelections.get(workspace);
 }
 
+function renderPlanSurfaces(view) {
+  renderPlanBoard(view);
+  if (view.state && view.section === "participants") renderMembers(view);
+}
+
+function applyPlanWriteReply(view, board) {
+  view.plans = board;
+  renderPlanSurfaces(view);
+}
+
 function readPlanBoard(view) {
   if (view.planRead) return view.planRead;
   view.planRead = actionRpc("agent.plan.get", { workspace_id: view.workspace }, "AgentPlan")
@@ -36,8 +46,7 @@ function readPlanBoard(view) {
       view.planError = "";
       clearBoardStatus("plan-read");
       reconcileGoalCreate(view);
-      renderPlanBoard(view);
-      if (view.state && view.section === "participants") renderMembers(view);
+      renderPlanSurfaces(view);
     }).catch((error) => {
       if (isCurrentBoard(view)) {
         view.planError = error.message;
@@ -801,6 +810,6 @@ function openTaskRecovery(view, plan, task, attempt, alternatives, hold) {
 }
 
 export {
-  closeAttentionPlan, closePlanDetail, collapsePlanSelection, openAttentionPlan, openStopConfirmation, planAttentionItems, planSelection,
-  readPlanBoard, renderGoalEntry, renderPlanBoard, setPlanOverview,
+  applyPlanWriteReply, closeAttentionPlan, closePlanDetail, collapsePlanSelection, openAttentionPlan, openStopConfirmation,
+  planAttentionItems, planSelection, readPlanBoard, renderGoalEntry, renderPlanBoard, setPlanOverview,
 };

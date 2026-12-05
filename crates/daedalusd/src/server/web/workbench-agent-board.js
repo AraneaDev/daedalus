@@ -503,9 +503,7 @@ async function writeBoard(view, action, fields, success, operation = null) {
     const message = success(reply, selected);
     boardStatus(message);
     if (planAction) {
-      view.plans = reply.board;
-      planActions.renderPlanBoard(view);
-      if (view.state && view.section === "participants") renderMembers(view);
+      planActions.applyPlanWriteReply(view, reply.board);
     } else {
       const pendingPlanRead = action === "agent.join" ? view.planRead : null;
       if (pendingPlanRead) {
