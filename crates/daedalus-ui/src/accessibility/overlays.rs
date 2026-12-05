@@ -3,12 +3,191 @@ use super::{
     SEARCH, SETTINGS, SETUP_REVIEW, TerminalControls, WORKTREE,
 };
 use super::{
-    close_terminal, close_workspace, local_action, search, settings, setup_review, workspace_form,
-    worktree,
+    close_terminal, close_workspace, local_action, named, search, settings, setup_review,
+    workspace_form, worktree,
 };
-use accesskit::{Node, NodeId};
+use accesskit::{Node, NodeId, Role};
 use daedalus_ui::layout::Rect;
-use daedalus_ui::state::AppState;
+use daedalus_ui::state::{ActiveOverlay, AppState};
+
+pub(super) fn describe(state: &AppState) -> Option<(NodeId, Node)> {
+    let overlay = state.active_overlay();
+    if let Some(prompt) = &state.local_prompt {
+        let mut dialog = named(Role::Dialog, prompt.title());
+        dialog.set_modal();
+        dialog.set_description(format!(
+            "{}. {} Control+Enter: {}. Escape to decline.",
+            prompt.requester_label(),
+            prompt.target(),
+            prompt.approval_label()
+        ));
+        return Some((LOCAL_ACTION, dialog));
+    }
+    let (id, label, description) = if overlay == Some(ActiveOverlay::FailureRecipients)
+        && let Some(choices) = &state.failure_recipients
+    {
+        (
+            FAILURE_RECIPIENTS,
+            choices.title(),
+            format!(
+                "{} Selected {}, {} of {}. Use Up and Down to choose a recipient, Enter to confirm, or Escape to cancel.",
+                if choices.report_revision.is_none() {
+                    daedalus_ui::state::FAILURE_FORWARD_SCOPE
+                } else {
+                    ""
+                },
+                state.failure_recipient_label(choices.agents[choices.selected]),
+                choices.selected + 1,
+                choices.agents.len()
+            ),
+        )
+    } else if overlay == Some(ActiveOverlay::SetupReview) {
+        (
+            SETUP_REVIEW,
+            "Review setup",
+            format!(
+                "{} on {}. {}",
+                state.setup_review.name,
+                state.setup_review.host(),
+                state.setup_review.detail()
+            ),
+        )
+    } else if overlay == Some(ActiveOverlay::Settings) {
+        (
+            SETTINGS,
+            state.settings.dialog_title(),
+            state.settings.heading(),
+        )
+    } else if overlay == Some(ActiveOverlay::WorkspaceForm) {
+        (
+            NEW_WORKSPACE,
+            state.workspace_form.heading(),
+            if state.workspace_form.submitting() {
+                "Checking project on the daemon host. Escape dismisses this dialog.".into()
+            } else if state.workspace_form.name_is_fixed() {
+                "This folder uses the existing workspace name. Enter reviews the environment. Escape cancels.".into()
+            } else {
+                "Enter a project folder. The workspace name defaults to the folder name. Enter reviews the environment. Escape cancels.".into()
+            },
+        )
+    } else if overlay == Some(ActiveOverlay::AgentPicker) {
+        (
+            PICKER,
+            "Add agent",
+            format!(
+                "Selected {}. Use Up and Down to choose, Enter to add, Shift+Enter to replace the current agent, or Escape to cancel.",
+                state.picker.option_label(state.picker.selected_index)
+            ),
+        )
+    } else if overlay == Some(ActiveOverlay::ActionPalette) {
+        let selection = state.action_palette.manifest_actions.get(state.action_palette.selected_index).map_or_else(
+            || "No actions configured for this workspace.".to_string(),
+            |action| format!("Selected {}. Use Up and Down to choose, Enter to run, or Escape to cancel.", action.label),
+        );
+        if state.action_palette.global {
+            (
+                ACTIONS,
+                "Command palette",
+                "Search commands, use Up and Down to choose, Enter to run, or Escape to close."
+                    .into(),
+            )
+        } else if state.action_palette.is_replace_agent_picker() {
+            (
+                ACTIONS,
+                "Replace agent",
+                "Use Up and Down to choose, Enter to replace the selected agent, or Escape to close.".into(),
+            )
+        } else if state.action_palette.is_workspace_activity() {
+            (
+                ACTIONS,
+                "Workspace activity",
+                "Use Up and Down to scroll activity, Enter to activate a row, or Escape to close."
+                    .into(),
+            )
+        } else if state.action_palette.is_saved_runner_picker() {
+            (
+                ACTIONS,
+                "Saved runners",
+                "Use Up and Down to choose, Enter to start, or Escape to close.".into(),
+            )
+        } else if state.action_palette.is_workspace_actions_picker() {
+            (
+                ACTIONS,
+                "Workspace actions",
+                "Use Up and Down to choose, Enter to open, or Escape to close.".into(),
+            )
+        } else if state.action_palette.is_terminal_actions_picker() {
+            (
+                ACTIONS,
+                "Terminal actions",
+                "Use Up and Down to choose, Enter to run, or Escape to close.".into(),
+            )
+        } else if state.action_palette.session_actions.is_some() {
+            (
+                ACTIONS,
+                "Workspace sessions",
+                "Choose a session to launch or stop.".into(),
+            )
+        } else {
+            (ACTIONS, "Project actions", selection)
+        }
+    } else if overlay == Some(ActiveOverlay::Worktree) {
+        (
+            WORKTREE,
+            "New Git worktree",
+            "Enter to create. Escape to cancel.".to_owned(),
+        )
+    } else if overlay == Some(ActiveOverlay::CloseWorkspace) {
+        let modal = &state.close_modal;
+        let mut detail = vec![modal.workspace_name.clone()];
+        if let Some(branch) = &modal.branch {
+            detail.push(format!("Branch {branch}"));
+        }
+        if modal.is_dirty {
+            detail.push("Worktree has uncommitted changes".to_owned());
+        }
+        if let Some(feedback) = state.close_workspace_feedback() {
+            detail.push(feedback.into());
+        }
+        detail.push(if modal.submitting {
+            "Closing workspace.".to_owned()
+        } else {
+            "Choose an action. Escape to cancel.".to_owned()
+        });
+        (CLOSE, "Close workspace?", detail.join(". "))
+    } else if overlay == Some(ActiveOverlay::CloseTerminal) {
+        let target = state.closing_terminal_label();
+        let notice = state.closing_terminal_notice();
+        let description =
+            target.map_or_else(|| notice.to_owned(), |name| format!("{name}. {notice}"));
+        (CLOSE_TERMINAL, "Close terminal?", description)
+    } else if let Some(search) = &state.search {
+        let mut detail = if search.query.is_empty() {
+            "Type a search query.".to_string()
+        } else {
+            format!("Query: {}.", search.query)
+        };
+        if let Some(result) = search.result_label() {
+            detail.push_str(&format!(" {result}."));
+        }
+        let case = if search.case_sensitive { "on" } else { "off" };
+        let enter_hint = if search.error.is_some() {
+            "Enter to retry search."
+        } else {
+            "Enter for next match."
+        };
+        detail.push_str(&format!(" Match case {case}. F4 toggles match case. {enter_hint} Shift+Enter for previous match. Escape to close."));
+        let mut node = named(Role::Search, "Search pane");
+        node.set_description(detail);
+        return Some((SEARCH, node));
+    } else {
+        return None;
+    };
+    let mut node = named(Role::Dialog, label);
+    node.set_modal();
+    node.set_description(description);
+    Some((id, node))
+}
 
 pub(super) fn append(
     state: &AppState,

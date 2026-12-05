@@ -1,3 +1,4 @@
+import { readBrowserPreference } from "./workbench-browser-preferences.js";
 import {
   button, byId, element, labeledInput, on, stableList, storageGet, storageSet,
 } from "./workbench-ui.js";
@@ -58,7 +59,7 @@ async function askWorkspace() {
   const dialog = byId("create-workspace");
   if (dialog.open) return;
   byId("create-status").textContent = "";
-  byId("new-agent").value = storageGet(localStorage, "daedalus.browser.default-agent") || "shell";
+  byId("new-agent").value = readBrowserPreference("default-agent") || "shell";
   showDialog("create-workspace");
   await listRecentProjects();
 }

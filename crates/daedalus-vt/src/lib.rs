@@ -2,6 +2,7 @@ pub mod builtin;
 #[cfg(feature = "ghostty-vt")]
 pub mod ghostty;
 mod runner;
+mod search;
 pub mod semantic;
 mod terminal_modes;
 
@@ -13,7 +14,8 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 pub use builtin::BuiltinVt;
-pub use builtin::grid::{MAX_SEARCH_MATCHES, MAX_TRACE_BYTES};
+pub use builtin::grid::MAX_TRACE_BYTES;
+pub use search::MAX_SEARCH_MATCHES;
 pub use semantic::{CommandTracker, TrackedOutcome};
 
 const MAX_SCROLLBACK_BYTES: usize = 128 * 1024 * 1024;

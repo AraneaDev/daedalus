@@ -355,6 +355,39 @@ for (const action of ["session.inspect", "workspace.inspect"]) {
   });
 }
 
+test("Diagnostics clears the report when a workspace reply observes a reconnect first", async (t) => {
+  const { page, state } = await start(t);
+  await page.waitForFunction((epoch) => eventCursor?.epoch === epoch, fixture.cursor.epoch);
+  const dialog = await openDiagnostics(page);
+  const report = dialog.getByRole("region", { name: "Diagnostics report", exact: true });
+  const copy = dialog.getByRole("button", { name: "Copy diagnostics" });
+  await report.getByText("Workbench revision · 12", { exact: true }).waitFor();
+  assert.equal(await copy.isEnabled(), true);
+
+  let releaseEvents;
+  const holdEvents = new Promise((resolve) => { releaseEvents = resolve; });
+  await page.route((url) => url.pathname === "/api/v2/events", async (route) => {
+    await holdEvents;
+    await route.continue();
+  });
+  const epoch = "77777777-7777-4777-8777-777777777777";
+  try {
+    state.daemonCursor = { ...fixture.cursor, epoch };
+    state.workbenchRevision = 42;
+    await page.evaluate(() => refreshWorkspace(true));
+    assert.deepEqual(await page.evaluate(() => [daemonEpoch, eventCursor.epoch]), [epoch, fixture.cursor.epoch]);
+    assert.equal(await copy.isEnabled(), false, "Copy must disable once the workspace reply observes the new daemon");
+    assert.equal(await report.getByText("Workbench revision · 12", { exact: true }).count(), 0);
+  } finally {
+    releaseEvents();
+  }
+
+  await page.waitForFunction((epoch) => eventCursor?.epoch === epoch, epoch);
+  await dialog.getByRole("button", { name: "Refresh diagnostics" }).click();
+  await report.getByText("Workbench revision · 42", { exact: true }).waitFor();
+  assert.equal(await copy.isEnabled(), true);
+});
+
 test("Diagnostics rejects mixed reply epochs before the event feed observes a reconnect", async (t) => {
   const { page } = await start(t);
   await page.route("**/api/v2/actions/workspace.inspect", async (route) => {

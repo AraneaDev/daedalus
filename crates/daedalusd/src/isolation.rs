@@ -27,6 +27,12 @@ pub struct IsolationPlan {
     pub remapped_ports: HashMap<u16, u16>,
 }
 
+pub(crate) struct PreparedWorkspaceIsolation {
+    pub(crate) plan: IsolationPlan,
+    pub(crate) compose_override: Option<PreparedComposeOverride>,
+    pub(crate) effective_host_ports: HashSet<u16>,
+}
+
 pub(crate) struct PreparedComposeOverride {
     path: PathBuf,
     yaml: String,
@@ -110,7 +116,7 @@ pub fn prepare_workspace_isolation_with_extra_ports(
     reserved_ports: &HashSet<u16>,
     extra_ports: &[u16],
 ) -> io::Result<IsolationPlan> {
-    let (plan, compose_override) = plan_workspace_isolation(
+    let prepared = plan_workspace_isolation(
         sanitize_compose_project(name, slot_index),
         root_dir,
         slot_index,
@@ -119,10 +125,10 @@ pub fn prepare_workspace_isolation_with_extra_ports(
         extra_ports,
         root_dir.join(".daedalus").join("compose.override.yml"),
     )?;
-    if let Some(compose_override) = compose_override {
+    if let Some(compose_override) = prepared.compose_override {
         compose_override.install()?;
     }
-    Ok(plan)
+    Ok(prepared.plan)
 }
 
 /// Calculates runtime isolation and renders Compose output without writing it.
@@ -134,7 +140,7 @@ pub(crate) fn plan_workspace_isolation(
     reserved_ports: &HashSet<u16>,
     extra_ports: &[u16],
     override_path: PathBuf,
-) -> io::Result<(IsolationPlan, Option<PreparedComposeOverride>)> {
+) -> io::Result<PreparedWorkspaceIsolation> {
     let mut env_scan = scan_env_file(root_dir)?;
     env_scan
         .port_vars
@@ -187,6 +193,11 @@ pub(crate) fn plan_workspace_isolation(
             remapped_ports.insert(base, mapped);
         }
     }
+    let effective_host_ports = if port_offset == 0 {
+        base_ports.into_iter().collect()
+    } else {
+        remapped_ports.values().copied().collect()
+    };
 
     let mut injected_env = HashMap::new();
     let (compose_project_name, compose_override) = match compose_file {
@@ -244,7 +255,11 @@ pub(crate) fn plan_workspace_isolation(
         injected_env,
         remapped_ports,
     };
-    Ok((plan, compose_override))
+    Ok(PreparedWorkspaceIsolation {
+        plan,
+        compose_override,
+        effective_host_ports,
+    })
 }
 
 #[cfg(test)]

@@ -397,8 +397,7 @@ impl CheckoutUser {
 }
 
 struct PreparedWorkspaceComponents {
-    plan: isolation::IsolationPlan,
-    compose_override: Option<isolation::PreparedComposeOverride>,
+    isolation: isolation::PreparedWorkspaceIsolation,
     git_branch: Option<String>,
     git_status: Option<GitWorkspaceStatus>,
     canonical_root_dir: Option<PathBuf>,
@@ -438,7 +437,7 @@ fn prepare_workspace_components(
     merged_env.extend(caller_env);
     let external_compose_project = merged_env.get(isolation::COMPOSE_PROJECT_NAME_ENV).cloned();
 
-    let (plan, compose_override) = isolation::plan_workspace_isolation(
+    let isolation = isolation::plan_workspace_isolation(
         compose_project,
         checkout,
         slot_index,
@@ -453,12 +452,11 @@ fn prepare_workspace_components(
     };
     let project = daedalus_proto::ProjectInfo {
         repository: worktree::primary_checkout(checkout),
-        tools: manifest::detect_tools(checkout, compose_override.is_some()),
+        tools: manifest::detect_tools(checkout, isolation.compose_override.is_some()),
     };
     Ok(PreparedWorkspaceComponents {
         project,
-        plan,
-        compose_override,
+        isolation,
         git_branch,
         git_status,
         canonical_root_dir,
@@ -475,21 +473,21 @@ fn build_workspace_record(
     saved_compose_project: Option<String>,
     registered_checkout_root: Option<PathBuf>,
 ) -> WorkspaceRecord {
-    let reserved_ports: HashSet<u16> = prepared.plan.remapped_ports.values().copied().collect();
+    let isolation::PreparedWorkspaceIsolation {
+        plan,
+        compose_override,
+        effective_host_ports,
+    } = prepared.isolation;
     let compose_project_identity = if prepared.external_compose_project.is_some() {
         saved_compose_project
     } else {
-        prepared
-            .plan
-            .compose_project_name
-            .clone()
-            .or(saved_compose_project)
+        plan.compose_project_name.clone().or(saved_compose_project)
     };
     let compose_environment = if entry.compose_requires_caller_environment {
         ComposeEnvironment::MissingCallerOverrides
     } else if prepared.caller_overrides_manifest
         && prepared.external_compose_project.is_none()
-        && prepared.plan.compose_project_name.is_some()
+        && plan.compose_project_name.is_some()
     {
         ComposeEnvironment::WithCallerOverrides
     } else {
@@ -503,18 +501,18 @@ fn build_workspace_record(
             daedalus_proto::strip_windows_verbatim_prefix(entry.root_dir.clone())
         }),
         registered_checkout_root,
-        slot_index: prepared.plan.slot_index,
-        port_offset: prepared.plan.port_offset,
+        slot_index: plan.slot_index,
+        port_offset: plan.port_offset,
         compose_project_identity,
-        compose_project_name: prepared.plan.compose_project_name,
+        compose_project_name: plan.compose_project_name,
         external_compose_project: prepared.external_compose_project,
         compose_project_override: prepared.compose_project_override,
         compose_environment,
-        pending_compose_override: prepared.compose_override,
+        pending_compose_override: compose_override,
         git_branch: prepared.git_branch,
         git_status: prepared.git_status,
-        injected_env: prepared.plan.injected_env,
-        reserved_ports,
+        injected_env: plan.injected_env,
+        reserved_ports: effective_host_ports,
         pane_ids: Vec::new(),
         default_panes: if entry.manual_launch {
             DefaultPanes::Manual

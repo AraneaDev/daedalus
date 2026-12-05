@@ -1,15 +1,60 @@
+import { stringifyWorkbenchJson } from "./workbench-json.js";
+import { safeTerminalLink } from "./workbench-terminal-links.js";
 import { button, byId, element, terminalRunnerLabels } from "./workbench-ui.js";
 import {
   activeWorkspace, announce, captureTerminalNavigation, dialogOrigins, dialogs, invalidateTerminalNavigation,
   labeledPanes, paneId,
-  paneSessionName, paneSummary, refreshWorkspace, roleLabels, safeTerminalLink, setPane, showDialog,
-  stringifyWorkbenchJson, swapDialog, terminalSize, workspaceGeneration, workspaceId,
+  paneSessionName, paneSummary, refreshWorkspace, roleLabels, setPane, showDialog,
+  swapDialog, terminalSize, workspaceGeneration, workspaceId,
 } from "./workbench.js";
 
+const widgetLevels = { info: "Status", ok: "OK", warn: "Warning", error: "Error" };
+function widgetStatusText(result) {
+  return (widgetLevels[result.level] ?? "Status") + " · " + result.label;
+}
+
+export function renderWidgetResult(result, presentation = "light_and_text", showDetails = true) {
+  const block = element("div");
+  block.className = "widget-result";
+  if (!result) {
+    block.textContent = "Widget status unavailable.";
+    return block;
+  }
+  block.append(renderWidgetStatus(widgetStatusText(result), result.level, presentation));
+  if (showDetails && result.details?.length) block.append(renderWidgetDetails(result.details));
+  return block;
+}
+
+export function renderWidgetDetails(entries) {
+  const details = element("details");
+  details.append(element("summary", "Details"));
+  const list = element("dl");
+  for (const [label, value] of entries) list.append(element("dt", label), element("dd", value));
+  details.append(list);
+  return details;
+}
+
+function renderWidgetStatus(label, level, presentation = "light_and_text") {
+  const status = element("span");
+  status.className = "widget-status-line";
+  status.dataset.level = level;
+  status.dataset.presentation = presentation;
+  if (presentation !== "text") {
+    const light = element("span");
+    light.className = "widget-indicator";
+    light.setAttribute("aria-hidden", "true");
+    status.append(light);
+  }
+  const statusLabel = element("span", label);
+  if (presentation === "light") statusLabel.className = "sr-only";
+  status.append(statusLabel);
+  return status;
+}
+
 export function createWidgetSurfaces({
-  actionRpc, currentDefinition, renderWidgetResult, stableList, refreshWorkspaceSurface, settingsStatus,
+  actionRpc, currentDefinition, stableList, refreshWorkspaceSurface, settingsStatus,
   currentWidgetSettingsView, captureWidgetSettingsNavigation, openWidgetSettings,
-  cachedSettingsState, renderWidgetDetails, renderWidgetStatus, widgetLevels, widgetStatusText,
+  cachedSettingsState,
 }) {
   const pinned = byId("pinned-widgets");
   const footer = byId("workbench-footer");

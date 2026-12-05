@@ -1,4 +1,12 @@
+import { readBrowserPreference } from "./workbench-browser-preferences.js";
+import {
+  activityLabel, originLabels, persistenceDescriptions, recentWorkspaceActions,
+} from "./workbench-diagnostics-report.js";
+import { createWorkbenchDialogs } from "./workbench-dialogs.js";
+import { parseWorkbenchJson, stringifyWorkbenchJson } from "./workbench-json.js";
 import { createTerminalInput } from "./workbench-terminal-input.js";
+import { printedTerminalLinks, safeTerminalLink } from "./workbench-terminal-links.js";
+import { refreshAdaptiveTerminalInk, rowNode } from "./workbench-terminal-render.js";
 import { mergeTerminalGrid } from "./workbench-terminal-state.js";
 import {
   argumentLines, button, byId, element, on, scrollViewportWithKey, storageGet, storageSet,
@@ -41,6 +49,7 @@ function observeConnectionEpoch(connection, epoch) {
   if (epoch && epoch !== daemonEpoch) {
     daemonEpoch = epoch;
     connectionGeneration++;
+    document.dispatchEvent(new Event("workbench:connection"));
   }
   return true;
 }
@@ -102,52 +111,6 @@ function updateConnectionNotice(id, message) {
     const heading = byId("workspace-services-heading");
     const title = message ? "Last known services" : "Workspace services";
     if (heading.textContent !== title) heading.textContent = title;
-  }
-}
-
-const workbenchJsonStrings = /"(?:[^"\\]|\\[\s\S])*"/g;
-const workbenchJsonTokens = /"(?:[^"\\]|\\[\s\S])*"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
-
-// Preserve integer tokens that Number cannot represent. Temporary marker strings
-// are checked against the document so literal user strings keep their own type.
-function parseWorkbenchJson(source) {
-  const parsed = JSON.parse(source);
-  if (!/\d{16}/.test(source)) return parsed;
-  for (;;) {
-    const marker = "\0" + crypto.randomUUID() + ":";
-    let converted = false;
-    let collision = false;
-    const json = source.replace(workbenchJsonTokens, (token) => {
-      if (token[0] === '"') {
-        if (token.includes("\\") && JSON.parse(token).startsWith(marker)) collision = true;
-      } else if (/^-?\d+$/.test(token) && !Number.isSafeInteger(Number(token))) {
-        converted = true;
-        return JSON.stringify(marker + token);
-      }
-      return token;
-    });
-    if (!converted) return parsed;
-    if (!collision) return JSON.parse(json, (_, value) =>
-      typeof value === "string" && value.startsWith(marker) ? BigInt(value.slice(marker.length)) : value);
-  }
-}
-
-function stringifyWorkbenchJson(value, space) {
-  for (;;) {
-    const marker = "\0" + crypto.randomUUID() + ":";
-    let converted = false;
-    let collision = false;
-    const json = JSON.stringify(value, (key, item) => {
-      if (key.startsWith(marker) || (typeof item === "string" && item.startsWith(marker))) collision = true;
-      if (typeof item !== "bigint") return item;
-      converted = true;
-      return marker + item;
-    }, space);
-    if (!converted) return json;
-    if (!collision) {
-      const prefix = JSON.stringify(marker).slice(0, -1);
-      return json.replace(workbenchJsonStrings, (token) => token.startsWith(prefix) ? token.slice(prefix.length, -1) : token);
-    }
   }
 }
 
@@ -1058,48 +1021,14 @@ function refreshWorkspace(force = false, { background = false } = {}) {
   return promise;
 }
 
-const actionLabels = {
-  "workspace.create_manual": "Opened workspace", "workspace.create": "Opened workspace",
-  "workspace.create_and_provision": "Created workspace",
-  "workspace.close": "Closed workspace", "workspace.provision": "Started default terminals",
-  "worktree.create": "Opened worktree", "setup.save_and_launch": "Saved terminal setup",
-  "setup.launch_assignment": "Started saved terminal",
-  "setup.launch_reviewed": "Launched terminal assignments", "setup.launch_runner": "Started saved runner",
-  "setup.install": "Started installer",
-  "terminal.spawn": "Started terminal", "terminal.close": "Closed terminal",
-  "terminal.input": "Sent terminal input", "terminal.send_bytes": "Sent terminal input",
-  "terminal.paste": "Pasted terminal input", "terminal.resize": "Resized terminal",
-  "terminal.take_resize_ownership": "Took control of terminal size", "terminal.replace_agent": "Replaced agent",
-  "terminal.forward_failure": "Forwarded failure", "workspace.run_manifest_action": "Ran project action",
-  "settings.update": "Updated shared settings",
-  "widget.create": "Added widget", "widget.update": "Updated widget", "widget.duplicate": "Duplicated widget",
-  "widget.remove": "Removed widget", "widget.move": "Moved widget", "widget.pin": "Changed widget pin",
-  "widget.refresh": "Refreshed widget", "widget.activate": "Ran widget action", "widget.invoke": "Ran widget action",
-  "widget.template.update": "Updated widget templates",
-  "sharing.apply_import": "Imported workspace settings", "sharing.apply_creation": "Created workspace from shared settings",
-  "agent.join": "Registered participant", "agent.leave": "Removed participant",
-  "agent.select_orchestrator": "Selected orchestrator", "agent.set_approval_mode": "Updated approval mode",
-  "agent.dispatch": "Requested task", "agent.dispatch_checked": "Requested task",
-  "agent.approve": "Approved task", "agent.reject": "Rejected task",
-  "agent.claim": "Claimed task", "agent.finish": "Finished task", "agent.cancel": "Canceled task", "agent.send": "Sent agent message",
-  "agent.plan.apply": "Updated goal plan",
-  "status.publish": "Published external status", "status.clear": "Cleared external status", "status.set_agent": "Updated agent state",
-};
-const originLabels = {
-  daemon_rpc: "Daemon RPC", desktop_declared: "Desktop (declared)", cli_declared: "CLI (declared)",
-  http: "HTTP", human_authenticated: "Human (authenticated)",
-  automation_authenticated: "Automation (authenticated)", daemon_background: "Daemon (background)",
-};
-
 function renderActivity() {
-  const items = actionEvents.filter((event) => event.workspace_id === workspaceId).slice(-10).reverse();
+  const items = recentWorkspaceActions(actionEvents, workspaceId);
   const list = byId("events");
   const key = items.map(({ cursor }) => cursor.epoch + "/" + cursor.sequence).join(",");
   byId("activity").hidden = !items.length;
   if (list.dataset.cursor === key) return;
   list.dataset.cursor = key;
-  list.replaceChildren(...items.map(({ action, origin }) =>
-    element("li", (actionLabels[action] ?? action) + " · " + (originLabels[origin] ?? "Unknown"))));
+  list.replaceChildren(...items.map((item) => element("li", activityLabel(item))));
 }
 
 function refreshEvents() {
@@ -1240,268 +1169,6 @@ const ansiThemePresets = {
     "#002b36", "#cb4b16", "#586e75", "#657b83", "#839496", "#6c71c4", "#93a1a1", "#fdf6e3",
   ],
 };
-function terminalRgb(color) {
-  if (color.Rgb) return color.Rgb;
-  const index = color.Indexed;
-  if (index < 232) {
-    const value = index - 16;
-    const channel = (component) => component === 0 ? 0 : 55 + 40 * component;
-    return [Math.floor(value / 36), Math.floor(value / 6) % 6, value % 6].map(channel);
-  }
-  const gray = 8 + (index - 232) * 10;
-  return [gray, gray, gray];
-}
-
-function terminalColor(color, fallback) {
-  if (!color || color === "Default") return fallback;
-  if (color.Indexed < 16) return "var(--ansi-" + color.Indexed + ")";
-  return "rgb(" + terminalRgb(color).join(" ") + ")";
-}
-
-function terminalLuminance([red, green, blue]) {
-  const linear = (channel) => {
-    const value = channel / 255;
-    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
-  };
-  return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue);
-}
-
-function terminalHexLuminance(color) {
-  return terminalLuminance([1, 3, 5].map((start) => parseInt(color.slice(start, start + 2), 16)));
-}
-
-const terminalContrast = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
-const terminalInkTokens = ["terminal-text", "well", "accent"];
-const adaptiveTerminalRuns = new WeakMap();
-let terminalThemeLuminance;
-
-function applyAdaptiveTerminalInk(part, { token, background }) {
-  const bg = background.Indexed < 16
-    ? terminalThemeLuminance.ansi[background.Indexed]
-    : terminalLuminance(terminalRgb(background));
-  const readableInk = terminalContrast(terminalThemeLuminance.ink[token], bg) >= 4.5;
-  const fallback = terminalContrast(0, bg) > terminalContrast(1, bg) ? "#000" : "#fff";
-  part.style.setProperty("--terminal-run-ink", readableInk ? "var(--" + token + ")" : fallback);
-}
-
-function refreshAdaptiveTerminalInk(root, colors) {
-  const css = getComputedStyle(root);
-  terminalThemeLuminance = {
-    ansi: colors.map(terminalHexLuminance),
-    ink: Object.fromEntries(terminalInkTokens.map((token) =>
-      [token, terminalHexLuminance(css.getPropertyValue("--" + token).trim())])),
-  };
-  for (const part of screen.querySelectorAll("[data-adaptive-ink]")) {
-    applyAdaptiveTerminalInk(part, adaptiveTerminalRuns.get(part));
-  }
-}
-
-function safeTerminalLink(url) {
-  try {
-    const link = new URL(url);
-    return ["http:", "https:"].includes(link.protocol) ? link.href : null;
-  } catch { return null; }
-}
-
-function printedUrl(value) {
-  if (value.length > 8192 || /\p{Cc}/u.test(value)) return null;
-  const pairs = { ")": "(", "]": "[", "}": "{" };
-  const balance = { ")": 0, "]": 0, "}": 0 };
-  for (const [close, open] of Object.entries(pairs)) {
-    balance[close] = value.split(close).length - value.split(open).length;
-  }
-  let end = value.length;
-  while (end) {
-    const last = value[end - 1];
-    if (".,;:!?".includes(last)) {
-      end--;
-    } else if (balance[last] > 0) {
-      balance[last]--;
-      end--;
-    } else {
-      break;
-    }
-  }
-  const url = value.slice(0, end);
-  return /^https?:\/\/[^./?#]/.test(url) && safeTerminalLink(url) ? url : null;
-}
-
-const linkRowText = new WeakMap();
-function terminalRowLinkText(row) {
-  if (linkRowText.has(row)) return linkRowText.get(row);
-  let text = "";
-  const end = row.wrap_column ?? row.cells.length;
-  for (let col = 0; col < end; col++) {
-    const cell = row.cells[col];
-    if (cell?.width) text += cell.text || " ";
-  }
-  linkRowText.set(row, text);
-  return text;
-}
-
-function printedLinkColumns(row, start, end, link) {
-  let offset = 0;
-  let span;
-  for (let col = 0; offset < end && col < row.cells.length; col++) {
-    const cell = row.cells[col];
-    if (!cell.width) continue;
-    offset += (cell.text || " ").length;
-    if (offset > start) {
-      span ??= { start: col, ...link };
-      span.end = col + cell.width;
-    }
-  }
-  return span;
-}
-
-function* printedLinksInText(text, truncated) {
-  for (const match of text.matchAll(/https?:\/\/[^\s<>"'`]+/g)) {
-    if (truncated && match.index + match[0].length === text.length) continue;
-    const url = printedUrl(match[0]);
-    if (url) yield { start: match.index, length: url.length, link: { url } };
-  }
-  if (!/\.png/i.test(text)) return;
-  for (const match of text.matchAll(/\S+/g)) {
-    if (truncated && match.index + match[0].length === text.length) continue;
-    const leading = match[0].match(/^[([{<"'`]+/)?.[0].length ?? 0;
-    const path = match[0].slice(leading).replace(/[)\]}>"'`,;:.]+$/, "");
-    if (!validWorkspacePngPath(path) || /[:?#]/.test(path)) continue;
-    yield { start: match.index + leading, length: path.length, link: { imagePath: path } };
-  }
-}
-
-function filePngLink(url) {
-  const raw = /^file:\/\/(?:localhost)?(\/[^?#]*)$/.exec(url)?.[1];
-  if (!raw) return null;
-  try {
-    const path = decodeURIComponent(raw);
-    return validWorkspacePngPath(path) ? path : null;
-  } catch {
-    return null;
-  }
-}
-
-function printedTerminalLinks(rows) {
-  const links = new Map();
-  for (let first = 0; first < rows.length; ) {
-    if (!rows[first]) {
-      first++;
-      continue;
-    }
-    let last = first;
-    const segments = [];
-    let text = "";
-    do {
-      const row = rows[last];
-      const line = terminalRowLinkText(row);
-      segments.push({ row, offset: text.length, length: line.length });
-      text += line;
-      last++;
-    } while (rows[last]?.abs_row === rows[last - 1].abs_row + 1
-      && (rows[last - 1].wraps || rows[last - 1].wrap_column != null));
-    if (text.includes("http") || /\.png/i.test(text)) {
-      const final = rows[last - 1];
-      for (const { start, length: linkLength, link } of printedLinksInText(text, final.wraps || final.wrap_column != null)) {
-        const end = start + linkLength;
-        for (const { row, offset, length } of segments) {
-          if (offset >= end || offset + length <= start) continue;
-          const span = printedLinkColumns(row, start - offset, Math.min(end - offset, length), link);
-          if (!links.has(row)) links.set(row, []);
-          links.get(row).push(span);
-        }
-      }
-    }
-    first = last;
-  }
-  return links;
-}
-
-function rowNode(row, cursor, highlights = [], printedLinks = []) {
-  const node = element("span");
-  node.className = "terminal-row";
-  node.dataset.row = row.abs_row;
-  const runs = [];
-  const explicitLinks = (row.links ?? []).map((link) => ({ ...link, imagePath: filePngLink(link.url) }));
-  for (let col = 0; col < row.cells.length; col++) {
-    const cell = row.cells[col];
-    if (!cell.width) continue;
-    const flags = new Set(typeof cell.flags === "string" ? cell.flags.split(" | ") : []);
-    let fg = terminalColor(cell.fg, "var(--terminal-text)");
-    let bg = terminalColor(cell.bg, "var(--well)");
-    const inverse = flags.has("INVERSE");
-    if (inverse) [fg, bg] = [bg, fg];
-    const includesCell = ({ start, end }) => start <= col && col < end;
-    const explicitLink = explicitLinks.find(includesCell);
-    const printedLink = explicitLink ? undefined : printedLinks.find(includesCell);
-    const url = (explicitLink ?? printedLink)?.url;
-    const imagePath = (explicitLink ?? printedLink)?.imagePath;
-    const isCursor = cursor != null && col <= cursor && cursor < col + cell.width;
-    let highlighted = 0;
-    for (const [start, end, active] of highlights) {
-      if (col + cell.width <= start || col >= end) continue;
-      highlighted = active ? 2 : 1;
-      if (active) break;
-    }
-    const key = JSON.stringify([cell.flags, fg, bg, url, imagePath, Boolean(printedLink), isCursor, highlighted, cell.width]);
-    const previous = runs.at(-1);
-    if (previous?.key === key && cell.width === 1) {
-      previous.text += cell.text || " ";
-    } else {
-      runs.push({
-        key, col, fg, bg, flags, url, imagePath, printedLink, isCursor, highlighted,
-        background: inverse ? cell.fg : cell.bg, width: cell.width, text: cell.text || " ",
-      });
-    }
-  }
-  for (const run of runs) {
-    const external = run.url && safeTerminalLink(run.url);
-    const href = run.imagePath ? "#image-peek" : external;
-    const part = element(href ? "a" : "span", run.text);
-    part.className = "terminal-cells";
-    if (href) {
-      part.href = href;
-      part.dataset.column = run.col;
-      if (run.imagePath) {
-        part.dataset.previewImage = run.imagePath;
-        part.dataset.agentAction = "terminal.preview_image";
-      }
-      if (external) {
-        part.target = "_blank";
-        part.rel = "noopener noreferrer";
-      }
-      part.title = run.imagePath || href;
-      if (run.printedLink) part.draggable = false;
-    }
-    if (run.width > 1) {
-      part.classList.add("fixed-cell");
-      part.style.setProperty("--cells", run.width);
-    }
-    if (run.isCursor) part.classList.add("terminal-cursor");
-    if (run.highlighted) part.classList.add("terminal-match");
-    if (run.highlighted === 2) part.classList.add("terminal-match-active");
-    const defaultInk = run.fg === "var(--terminal-text)" || run.fg === "var(--well)";
-    if (defaultInk && run.background && run.background !== "Default" && !run.flags.has("DIM")) {
-      const token = run.fg === "var(--well)" ? "well" : href ? "accent" : "terminal-text";
-      const ink = { token, background: run.background };
-      part.dataset.adaptiveInk = "";
-      adaptiveTerminalRuns.set(part, ink);
-      applyAdaptiveTerminalInk(part, ink);
-    } else if (run.fg !== "var(--terminal-text)") {
-      part.style.color = run.fg;
-    }
-    if (run.bg !== "var(--well)") {
-      part.classList.add("terminal-colored-background");
-      part.style.backgroundColor = run.bg;
-    }
-    if (run.flags.has("BOLD")) part.style.fontWeight = "bold";
-    if (run.flags.has("ITALIC")) part.style.fontStyle = "italic";
-    const decoration = [run.flags.has("UNDERLINE") || href ? "underline" : "", run.flags.has("STRIKETHROUGH") ? "line-through" : ""].filter(Boolean);
-    if (decoration.length) part.style.textDecoration = decoration.join(" ");
-    if (run.flags.has("DIM")) part.style.opacity = ".65";
-    node.append(part);
-  }
-  return node;
-}
 
 function terminalSelectionRange(output = screen) {
   const selection = getSelection();
@@ -2133,34 +1800,10 @@ function focusTerminalCapture(event) {
     capture.focus({ preventScroll: true });
   }
 }
-const dialogs = [...document.querySelectorAll("dialog")];
+const { dialogOrigins, dialogs, inDialog, showDialog, swapDialog } =
+  createWorkbenchDialogs({ focusWorkspaceRailControl, terminalTabCloseFocus });
 const noticeVisibility = new MutationObserver(syncWorkspaceNoticeTimer);
 for (const dialog of dialogs) noticeVisibility.observe(dialog, { attributeFilter: ["open"] });
-const dialogOrigins = new WeakMap();
-window.addEventListener("resize", () => {
-  if (dialogs.some((dialog) => dialog.open)) {
-    const root = document.documentElement;
-    root.toggleAttribute("data-modal-scroll-gutter", root.scrollHeight > root.clientHeight);
-  }
-});
-
-function showDialog(id, origin = document.activeElement) {
-  const dialog = byId(id);
-  if (dialog.open) return;
-  if (!dialogs.some((item) => item.open)) {
-    // Locking page scroll should not change the terminal viewport width.
-    const root = document.documentElement;
-    root.toggleAttribute("data-modal-scroll-gutter", innerWidth > root.clientWidth);
-  }
-  dialogOrigins.set(dialog, origin);
-  dialog.showModal();
-}
-function swapDialog(from, to) {
-  const dialog = byId(from);
-  const origin = dialogOrigins.get(dialog);
-  dialog.close();
-  showDialog(to, origin);
-}
 for (const picker of document.querySelectorAll("[data-file-picker]")) {
   const input = byId(picker.dataset.filePicker);
   const filename = picker.querySelector("[data-file-name]");
@@ -2191,52 +1834,6 @@ for (const picker of document.querySelectorAll("[data-file-picker]")) {
   input.addEventListener("change", syncFilename);
   input.form?.addEventListener("reset", () => requestAnimationFrame(syncFilename));
   syncFilename();
-}
-
-for (const dialog of dialogs) {
-  dialog.addEventListener("cancel", (event) => {
-    if (dialog.dataset.busy) event.preventDefault();
-  });
-  dialog.addEventListener("close", () => {
-    if (dialogs.some((dialog) => dialog.open)) return;
-    document.documentElement.removeAttribute("data-modal-scroll-gutter");
-    const origin = dialogOrigins.get(dialog);
-    const target = origin?.matches(".terminal-tab-close") ? terminalTabCloseFocus(origin) : origin;
-    const focused = document.activeElement;
-    if (focused === document.body || focused === origin || dialog.contains(focused)) {
-      if (target?.isConnected && target.getClientRects().length && !target.disabled) {
-        focusWorkspaceRailControl(target);
-      } else if (dialog.id === "commands") {
-        byId("open-commands").focus({ preventScroll: true });
-      }
-    }
-  });
-  for (const cancel of dialog.querySelectorAll("[data-close]")) {
-    cancel.addEventListener("click", () => { if (!dialog.dataset.busy) dialog.close(); });
-  }
-}
-async function inDialog(id, statusId, trigger, run, pendingMessage = "") {
-  const dialog = byId(id);
-  if (dialog.dataset.busy) return;
-  const status = byId(statusId);
-  const moveFocus = pendingMessage && trigger === document.activeElement;
-  dialog.dataset.busy = "true";
-  if (!pendingMessage) dialog.setAttribute("aria-busy", "true");
-  status.textContent = pendingMessage;
-  if (trigger) trigger.disabled = true;
-  if (moveFocus) status.focus({ preventScroll: true });
-  try {
-    await run();
-  } catch (error) {
-    status.textContent = error.message;
-  } finally {
-    delete dialog.dataset.busy;
-    dialog.removeAttribute("aria-busy");
-    if (trigger) trigger.disabled = false;
-    if (moveFocus && dialog.open && document.activeElement === status && trigger.isConnected) {
-      trigger.focus({ preventScroll: true });
-    }
-  }
 }
 
 const savedRunnerPicker = byId("saved-runner-picker");
@@ -2446,11 +2043,6 @@ function openWorkspaceActions() {
 on("workspace-actions", "click", openWorkspaceActions);
 on("empty-launch", "click", openWorkspaceActions);
 
-const persistenceDescriptions = {
-  TemporarySnapshotRejected: "Workspace changes are temporary. Repair the rejected snapshot and restart the daemon.",
-  Durable: "Workspace changes are saved.",
-  NotConfigured: "Workspace persistence is not configured.",
-};
 let sessionInspectionSequence = 0;
 let persistenceConnection;
 
@@ -2496,153 +2088,11 @@ async function refreshPersistence(epoch, force) {
   }
 }
 
-let diagnosticsRequest = 0;
-let diagnosticsReport;
-let diagnosticsFreshness;
-const diagnosticsRefreshMessage = "The daemon connection changed while reading diagnostics. Refresh diagnostics to try again.";
-const diagnosticsWorkspaceMessage = "The workspace changed. Refresh diagnostics to try again.";
-
 function showDiagnostics() {
   void features.settings.showSettings("diagnostics", byId("workspace-menu").open ? "workspace-menu" : undefined);
 }
 
-function diagnosticsSections(session, state) {
-  const sections = [];
-  const sessionLines = [
-    "Connection · Connected",
-    Object.hasOwn(persistenceDescriptions, session.persistence_health)
-      ? persistenceDescriptions[session.persistence_health] : "Workspace persistence health is unavailable.",
-    "Session origin · " + (originLabels[session.origin] ?? "Unknown"),
-    "Session ID · " + session.session_id,
-  ];
-  sections.push(["Daemon session", sessionLines, "activity"]);
-  if (state) {
-    const activityLines = actionEvents.filter((event) => event.workspace_id === state.workspace.id)
-      .slice(-10).reverse().map(({ action, origin }) => (actionLabels[action] ?? action) + " · " + (originLabels[origin] ?? "Unknown"));
-    sections.push(["Recent workspace activity", activityLines.length ? activityLines : ["No workbench activity has been recorded."], "history"]);
-  }
-  if (state) {
-    const { workspace, board } = state;
-    sections.push(["Workspace", [
-      [workspace.name, workspace.root_dir].filter(Boolean).join(" · "),
-      "Workspace ID · " + workspace.id,
-      "Workbench revision · " + state.workbench_revision,
-      "Open terminals · " + workspace.panes.length,
-      "Agent board · " + board.participants + " participants, " + board.proposals + " proposals, " + board.tasks + " tasks",
-    ], "folder"]);
-  }
-  return sections;
-}
-
-function showDiagnosticsFreshness() {
-  const last = diagnosticsFreshness;
-  const time = last?.epoch === eventCursor?.epoch && last?.workspace === workspaceId
-    ? last?.time : null;
-  byId("diagnostics-freshness").textContent = "Last successful refresh · " + (time ?? "Unavailable");
-}
-
-function clearDiagnosticsReport() {
-  diagnosticsReport = null;
-  const copy = byId("diagnostics-copy");
-  const results = byId("diagnostic-results");
-  if (document.activeElement === copy || results.contains(document.activeElement)) {
-    byId("diagnostics-refresh").focus({ preventScroll: true });
-  }
-  copy.disabled = true;
-  results.removeAttribute("tabindex");
-  results.replaceChildren();
-}
-
-async function refreshDiagnostics() {
-  const dialog = byId("settings");
-  if (!dialog.open || byId("settings-diagnostics").hidden) return;
-  const settingsPanelIsCurrent = features.settings.captureSettingsPanel();
-  const target = workspaceId;
-  const generation = workspaceGeneration;
-  const ticket = ++diagnosticsRequest;
-  const isCurrentPanel = () => settingsPanelIsCurrent() && ticket === diagnosticsRequest;
-  const isCurrentWorkspace = () => target === workspaceId && generation === workspaceGeneration;
-  const isCurrent = () => isCurrentPanel() && isCurrentWorkspace();
-  const startingEpoch = eventCursor?.epoch;
-  const connectionChanged = (...replyEpochs) => new Set([startingEpoch, eventCursor?.epoch, ...replyEpochs].filter(Boolean)).size > 1;
-  const results = byId("diagnostic-results");
-  const status = byId("diagnostics-status");
-  clearDiagnosticsReport();
-  showDiagnosticsFreshness();
-  results.setAttribute("aria-busy", "true");
-  status.textContent = "Loading diagnostics…";
-  try {
-    const [inspection, workspace] = await Promise.all([
-      inspectSession(),
-      target ? execute("workspace.inspect", { workspace_id: target }, { includeEpoch: true }) : null,
-    ]);
-    if (!isCurrent()) return;
-    const coherent = () => !connectionChanged(inspection.epoch, workspace?.epoch);
-    if (!coherent()) {
-      status.textContent = diagnosticsRefreshMessage;
-      return;
-    }
-    observePersistence(inspection);
-    diagnosticsFreshness = { workspace: target, epoch: inspection.epoch, time: new Date().toISOString().slice(11, 19) + " UTC" };
-    showDiagnosticsFreshness();
-    const sections = diagnosticsSections(inspection.session, workspace?.value);
-    results.replaceChildren(...sections.map(([title, lines, icon], index) => {
-      const section = element("section");
-      const heading = element("h3", title);
-      heading.className = "dialog-icon";
-      heading.dataset.icon = icon;
-      heading.id = "diagnostics-section-" + index;
-      section.setAttribute("aria-labelledby", heading.id);
-      const list = element("ul");
-      list.replaceChildren(...lines.map((line) => element("li", line)));
-      section.append(heading, list);
-      return section;
-    }));
-    diagnosticsReport = {
-      text: sections.map(([title, lines]) => [title, ...lines].join("\n")).join("\n\n"),
-      isCurrent: () => isCurrent() && coherent(),
-      isCurrentWorkspace,
-    };
-    results.tabIndex = 0;
-    byId("diagnostics-copy").disabled = false;
-    status.textContent = "";
-  } catch (error) {
-    if (isCurrent()) status.textContent = connectionChanged() ? diagnosticsRefreshMessage : error.message;
-  } finally {
-    if (isCurrentPanel()) {
-      showDiagnosticsFreshness();
-      results.removeAttribute("aria-busy");
-      if (!isCurrentWorkspace()) status.textContent = diagnosticsWorkspaceMessage;
-    }
-  }
-}
-
-function invalidateDiagnosticsReport() {
-  if (!byId("settings").open || byId("settings-diagnostics").hidden || !diagnosticsReport || diagnosticsReport.isCurrent()) return;
-  const message = diagnosticsReport.isCurrentWorkspace() ? diagnosticsRefreshMessage : diagnosticsWorkspaceMessage;
-  clearDiagnosticsReport();
-  showDiagnosticsFreshness();
-  byId("diagnostics-status").textContent = message;
-}
-
-async function copyDiagnostics() {
-  invalidateDiagnosticsReport();
-  const report = diagnosticsReport;
-  if (!report?.isCurrent()) return;
-  let message = "Copied diagnostics to clipboard.";
-  try {
-    await features.clipboard.localClipboardWrite(report.text);
-  } catch {
-    message = "Could not copy diagnostics to the clipboard.";
-  }
-  if (report.isCurrent()) byId("diagnostics-status").textContent = message;
-}
-
 on("workspace-diagnostics", "click", showDiagnostics);
-on("diagnostics-refresh", "click", () => void refreshDiagnostics());
-on("diagnostics-copy", "click", () => void copyDiagnostics());
-document.addEventListener("workbench:events", invalidateDiagnosticsReport);
-document.addEventListener("workbench:workspace", invalidateDiagnosticsReport);
 
 let worktreeView;
 function showWorktrees(event) {
@@ -2909,7 +2359,7 @@ function openPaneForm(replace = false, reviewedPane = null, from, { agentOnly = 
   }
   if (agentOnly) {
     byId("pane-role").value = "agent";
-    const preferred = features.settings.readBrowserPreference("default-agent", "shell");
+    const preferred = readBrowserPreference("default-agent", "shell");
     if (["shell", "codex", "claude", "agy"].includes(preferred)) presets.value = preferred;
   } else if (!replace && paneSummary()) byId("pane-role").value = paneSummary().role;
   if (replace && ["shell", "codex", "claude", "agy"].includes(oldPane?.launch_preset)) presets.value = oldPane.launch_preset;
@@ -3374,11 +2824,6 @@ let imageRequest = 0;
 let imageTab = null;
 let imageTabSelected = false;
 
-function validWorkspacePngPath(text) {
-  return /[^/]+\.png$/i.test(text) && !text.startsWith("//") && !text.split("/").includes("..")
-    && !/[\\\p{Cc}]/u.test(text) && new TextEncoder().encode(text).length <= 4096;
-}
-
 function currentTerminalTab() {
   return imageTabSelected ? imageTabId : paneId;
 }
@@ -3721,11 +3166,11 @@ function startWorkbench(services) {
 }
 
 export {
-  actionRpc, activeWorkspace, announce, captureConnection, captureTerminalHistoryRequest, captureTerminalNavigation,
+  actionEvents, actionRpc, activeWorkspace, announce, captureConnection, captureTerminalHistoryRequest, captureTerminalNavigation,
   chooseWorkspace, currentTerminalGrid, daemonEpoch, distinctWorkspacePath,
-  dialogOrigins, dialogs, errorLabels, eventCursor, execute, focusTerminalCapture, inDialog, invalidateTerminalNavigation, labeledPanes,
-  originLabels, paneId, paneRequest, paneSessionName, paneSummary, parseEnvironment, parseWorkbenchJson,
-  reconcileTerminalRows, refreshDiagnostics, refreshWorkspace, request, revealTerminalTab, roleLabels, rpc,
+  dialogOrigins, dialogs, errorLabels, eventCursor, execute, focusTerminalCapture, inDialog, inspectSession, invalidateTerminalNavigation, labeledPanes,
+  observePersistence, originLabels, paneId, paneRequest, paneSessionName, paneSummary, parseEnvironment, parseWorkbenchJson,
+  reconcileTerminalRows, refreshWorkspace, request, revealTerminalTab, roleLabels, rpc,
   safeTerminalLink, scheduleResize, screen, sessionId, setPane, setTheme, setUtilityAction, showDialog,
   showTerminalRow, showTerminalSurface, startWorkbench, stringifyWorkbenchJson, swapDialog, terminalGridSize,
   terminalSize, terminalTabCloseFocus, terminalViewportSize, token, viewport, workspaceGeneration,

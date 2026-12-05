@@ -4,8 +4,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::choice_dialogs::{ChoiceControls, FailureRecipientControls};
 use super::{
-    active_workspace::agent_state_description, bounds, named, overlay,
-    workspace_controls::WorkspaceControls,
+    active_workspace::agent_state_description, bounds, named, workspace_controls::WorkspaceControls,
 };
 use accesskit::{Action, ActionRequest, Node, NodeId, Role, TreeId};
 use daedalus_proto::{PaneId, PaneRole, PaneStatus, WorkspaceId};
@@ -911,7 +910,7 @@ impl TerminalControls {
     ) -> Option<HitTarget> {
         if request.target_tree == TreeId::ROOT
             && request.target_node == TAB_LIST
-            && overlay(state).is_none()
+            && !state.has_input_overlay()
         {
             let scroll = live_layout()?.terminal_tab_scroll?;
             return match request.action {
@@ -966,7 +965,7 @@ impl TerminalControls {
     }
 
     pub(crate) fn action(&self, state: &AppState, request: &ActionRequest) -> Option<HitTarget> {
-        if request.target_tree != TreeId::ROOT || overlay(state).is_some() {
+        if request.target_tree != TreeId::ROOT || state.has_input_overlay() {
             return None;
         }
         if request.action == Action::Click

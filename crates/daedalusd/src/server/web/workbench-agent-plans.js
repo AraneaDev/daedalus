@@ -27,6 +27,16 @@ function planSelection(workspace) {
   return planSelections.get(workspace);
 }
 
+function renderPlanSurfaces(view) {
+  renderPlanBoard(view);
+  if (view.state && view.section === "participants") renderMembers(view);
+}
+
+function applyPlanWriteReply(view, board) {
+  view.plans = board;
+  renderPlanSurfaces(view);
+}
+
 function readPlanBoard(view) {
   if (view.planRead) return view.planRead;
   view.planRead = actionRpc("agent.plan.get", { workspace_id: view.workspace }, "AgentPlan")
@@ -36,8 +46,7 @@ function readPlanBoard(view) {
       view.planError = "";
       clearBoardStatus("plan-read");
       reconcileGoalCreate(view);
-      renderPlanBoard(view);
-      if (view.state && view.section === "participants") renderMembers(view);
+      renderPlanSurfaces(view);
     }).catch((error) => {
       if (isCurrentBoard(view)) {
         view.planError = error.message;
@@ -189,6 +198,45 @@ function focusPlanControl(key, focusKey) {
   const card = [...byId("board-plan").querySelectorAll("[data-focus-group]")]
     .find((node) => node.dataset.focusGroup === key);
   card?.querySelector('[data-focus-key="' + focusKey + '"]')?.focus();
+}
+
+function planAttentionItems(plans, item) {
+  const active = plans?.active;
+  const reviews = [];
+  if (active?.status === "awaiting_approval") {
+    reviews.push(item("revision", [active.id, active.revision], active.goal, "Revision " + active.revision + " awaits approval.",
+      "Review revision", { planId: active.id }));
+  }
+
+  const holds = plans?.write_holds ?? [];
+  const currentWriterPanes = new Set();
+  if (active?.status === "running") {
+    for (const { spec, status, attempts } of active.tasks) {
+      const attempt = attempts.at(-1);
+      if (!attempt) continue;
+      const recovering = status === "blocked" || status === "interrupted";
+      const hold = spec.access === "write" && holds.find(({ pane }) => pane === attempt.pane);
+      if (hold && (recovering || status === "running")) currentWriterPanes.add(hold.pane);
+      if (!recovering) continue;
+      const reason = planTaskStatus[status] + " · " + active.goal +
+        (hold ? " · Previous write terminal must stop before recovery" : "");
+      reviews.push(item("recovery", [active.id, spec.id, attempt.id], spec.goal, reason,
+        "Review recovery", { planId: active.id, taskId: spec.id }));
+    }
+  }
+
+  const writerHolds = [];
+  for (const { pane, can_confirm } of holds) {
+    if (currentWriterPanes.has(pane)) continue;
+    const terminal = paneSummary(pane);
+    const participant = plans.participants.find((entry) => entry.pane === pane);
+    const label = participant ? participant.name + " terminal" : "Terminal " + pane;
+    const disabled = !can_confirm && !terminal;
+    const reason = "Previous write terminal holds new write work.";
+    writerHolds.push(item("writer", [pane], label, disabled ? "Terminal unavailable · " + reason : reason,
+      can_confirm ? "Confirm terminal stopped" : "Open terminal", { pane, canConfirm: can_confirm, disabled }));
+  }
+  return { reviews, writerHolds };
 }
 
 function openAttentionPlan(view, target, origin) {
@@ -762,6 +810,6 @@ function openTaskRecovery(view, plan, task, attempt, alternatives, hold) {
 }
 
 export {
-  closeAttentionPlan, closePlanDetail, collapsePlanSelection, openAttentionPlan, openStopConfirmation, planSelection, planTaskStatus,
-  readPlanBoard, renderGoalEntry, renderPlanBoard, setPlanOverview,
+  applyPlanWriteReply, closeAttentionPlan, closePlanDetail, collapsePlanSelection, openAttentionPlan, openStopConfirmation,
+  planAttentionItems, planSelection, readPlanBoard, renderGoalEntry, renderPlanBoard, setPlanOverview,
 };

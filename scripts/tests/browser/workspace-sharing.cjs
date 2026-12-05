@@ -154,6 +154,7 @@ test("Sharing restores focus to Preview import when a conflict retires the revie
         cursor: fixture.cursor, result: rpc("WorkbenchConflict", { revision: 8, document: { ...request.incoming } }),
       } });
     }, { times: 1 });
+    await page.getByRole("heading", { name: userWorkspace.name, exact: true }).waitFor();
     await page.getByRole("button", { name: "Sharing", exact: true }).press("Enter");
     const settings = page.getByRole("dialog", { name: "Workspace settings" });
     await settings.locator("#sharing-file").setInputFiles({

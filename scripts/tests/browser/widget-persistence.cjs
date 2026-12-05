@@ -238,6 +238,7 @@ for (const kind of ["new widget", "widget", "template"]) {
       return data.action === firstAction && submitted?.name === "Submitted name" ? held : undefined;
     };
     const revision = template ? state.library.revision : state.settings.revision;
+    await page.waitForFunction((id) => activeWorkspace?.id === id, fixture.workspace);
     await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
     const settings = page.getByRole("dialog", { name: "Workspace settings" });
     await settings.getByRole("button", { name: template ? "Templates" : "Custom widgets", exact: true }).click();

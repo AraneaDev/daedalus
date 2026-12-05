@@ -149,7 +149,8 @@ test("a recap reply cannot replace or acknowledge activity from a subsequent vis
   await recap.getByText("First visit", { exact: true }).waitFor();
   const select = (id) => page.getByTestId("workspace-" + id).click();
   await select(second.id);
-  await recap.getByText("First visit", { exact: true }).waitFor();
+  const secondRecap = recap.and(page.locator(`[data-workspace="${second.id}"]`));
+  await secondRecap.getByText("First visit", { exact: true }).waitFor();
   recordFixtureActivity(state, fixture.workspace, { Ports: { bound: 1 } });
   let release;
   const held = new Promise((resolve) => { release = resolve; });
@@ -169,7 +170,7 @@ test("a recap reply cannot replace or acknowledge activity from a subsequent vis
   await select(fixture.workspace);
   await poll(() => intercepted);
   await select(second.id);
-  await recap.getByText("No changes observed while away", { exact: true }).waitFor();
+  await secondRecap.getByText("No changes observed while away", { exact: true }).waitFor();
   recordFixtureActivity(state, fixture.workspace, { Ports: { bound: 2 } });
   await select(fixture.workspace);
   await recap.getByText("Ports changed · 2 bound", { exact: true }).waitFor();

@@ -3,6 +3,26 @@ const { join } = require("node:path");
 const { test } = require("node:test");
 const { afterBrowserReply, fixture, poll, replacementPane, row, rpc, secondPane, spawnedPane, start, userWorkspace } = require("./fixture.cjs");
 
+test("switching theme updates adaptive text contrast in both terminal surfaces", async (t) => {
+  const { page } = await start(t, userWorkspace, async (page, state) => {
+    await page.emulateMedia({ colorScheme: "dark" });
+    const output = row("Contrast in both terminals", 0, 12);
+    for (const cell of output.cells) cell.bg = { Rgb: [39, 51, 68] };
+    state.copyRows = [output];
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole("button", { name: "Split terminals", exact: true }).click();
+  const focusInk = page.locator("#screen [data-adaptive-ink]").first();
+  const splitInk = page.locator("#split-terminals .split-pane pre [data-adaptive-ink]").first();
+  await focusInk.waitFor();
+  await splitInk.waitFor();
+  const color = (ink) => ink.evaluate((node) => getComputedStyle(node).color);
+  assert.equal(await color(splitInk), await color(focusInk));
+  await page.getByRole("button", { name: "Switch to light theme", exact: true }).click();
+  assert.equal(await color(focusInk), "rgb(255, 255, 255)");
+  assert.equal(await color(splitInk), await color(focusInk));
+});
+
 test("terminal chrome matches focused and split indicators and uses saved passive pane labels", async (t) => {
   const workspace = {
     ...userWorkspace,

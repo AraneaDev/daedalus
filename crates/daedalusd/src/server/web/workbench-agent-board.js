@@ -1,7 +1,8 @@
 import {
   eligibleAgentPanes, fillSelect, paneOptions, updateAgentPicker,
 } from "./workbench-coordination.js";
-import { readBrowserPreference, syncWidgetActionProgress, writeBrowserPreference } from "./workbench-settings.js";
+import { readBrowserPreference, writeBrowserPreference } from "./workbench-browser-preferences.js";
+import { syncWidgetActionProgress } from "./workbench-settings.js";
 import { currentSplitValues, drawSplitValues, stopSplitDrag } from "./workbench-split-layout.js";
 import {
   argumentLines, button, byId, element, labeledArea, labeledInput, on, scrollViewportWithKey,
@@ -502,9 +503,7 @@ async function writeBoard(view, action, fields, success, operation = null) {
     const message = success(reply, selected);
     boardStatus(message);
     if (planAction) {
-      view.plans = reply.board;
-      planActions.renderPlanBoard(view);
-      if (view.state && view.section === "participants") renderMembers(view);
+      planActions.applyPlanWriteReply(view, reply.board);
     } else {
       const pendingPlanRead = action === "agent.join" ? view.planRead : null;
       if (pendingPlanRead) {
@@ -624,58 +623,26 @@ on("board-task-filter", "change", () => {
 });
 
 function attentionItems(view) {
-  const { workspace, state, plans } = view;
-  const items = [];
-  const add = (kind, ids, label, reason, action, target = {}) => {
-    items.push({ kind, key: JSON.stringify([workspace, kind, ...ids]), label, reason, action, ...target });
-  };
-  for (const proposal of state?.proposals ?? []) {
-    add("task", [proposal.id], proposal.goal, "To " + proposal.to + " · Awaiting approval", "Review task", { taskId: proposal.id });
-  }
-  const active = plans?.active;
-  if (active?.status === "awaiting_approval") {
-    add("revision", [active.id, active.revision], active.goal, "Revision " + active.revision + " awaits approval.",
-      "Review revision", { planId: active.id });
-  }
-
-  const holds = plans?.write_holds ?? [];
-  const currentWriterPanes = new Set();
-  if (active?.status === "running") {
-    for (const { spec, status, attempts } of active.tasks) {
-      const attempt = attempts.at(-1);
-      if (!attempt) continue;
-      const recovering = status === "blocked" || status === "interrupted";
-      const hold = spec.access === "write" && holds.find(({ pane }) => pane === attempt.pane);
-      if (hold && (recovering || status === "running")) currentWriterPanes.add(hold.pane);
-      if (!recovering) continue;
-      const reason = planActions.planTaskStatus[status] + " · " + active.goal +
-        (hold ? " · Previous write terminal must stop before recovery" : "");
-      add("recovery", [active.id, spec.id, attempt.id], spec.goal, reason,
-        "Review recovery", { planId: active.id, taskId: spec.id });
-    }
-  }
+  const { workspace, state } = view;
+  const item = (kind, ids, label, reason, action, target = {}) => ({
+    kind, key: JSON.stringify([workspace, kind, ...ids]), label, reason, action, ...target,
+  });
+  const approvals = (state?.proposals ?? []).map((proposal) =>
+    item("task", [proposal.id], proposal.goal, "To " + proposal.to + " · Awaiting approval", "Review task", { taskId: proposal.id }));
+  const { reviews, writerHolds } = planActions.planAttentionItems(view.plans, item);
 
   const assignments = new Map();
+  const reconnects = [];
   for (const { to } of state?.tasks ?? []) assignments.set(to, (assignments.get(to) ?? 0) + 1);
   for (const { name, online } of boardParticipants(view)) {
     const count = assignments.get(name);
     if (!online && count) {
-      add("reconnect", [name], name, "Offline · " + count + " active assignment" + (count === 1 ? "" : "s"),
-        "Reconnect", { participant: name });
+      reconnects.push(item("reconnect", [name], name, "Offline · " + count + " active assignment" + (count === 1 ? "" : "s"),
+        "Reconnect", { participant: name }));
     }
   }
 
-  for (const { pane, can_confirm } of holds) {
-    if (currentWriterPanes.has(pane)) continue;
-    const terminal = paneSummary(pane);
-    const participant = plans.participants.find((entry) => entry.pane === pane);
-    const label = participant ? participant.name + " terminal" : "Terminal " + pane;
-    const disabled = !can_confirm && !terminal;
-    const reason = "Previous write terminal holds new write work.";
-    add("writer", [pane], label, disabled ? "Terminal unavailable · " + reason : reason,
-      can_confirm ? "Confirm terminal stopped" : "Open terminal", { pane, canConfirm: can_confirm, disabled });
-  }
-  return items;
+  return [...approvals, ...reviews, ...reconnects, ...writerHolds];
 }
 
 function attentionOrigin(list, control) {

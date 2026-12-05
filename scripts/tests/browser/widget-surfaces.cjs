@@ -709,6 +709,7 @@ test("widget refresh keeps Settings dismissible and adopts the result after reop
     await opener.press("Enter");
     await settings.getByRole("button", { name: "Custom widgets", exact: true }).press("Enter");
   };
+  await page.waitForFunction((id) => activeWorkspace?.id === id, userWorkspace.id);
   await openWidget();
   const report = settings.locator("#widget-settings-list");
   await report.getByText("OK · Healthy", { exact: true }).waitFor();
@@ -1001,12 +1002,12 @@ test("Workspace settings stack labels on phones and align fields at wider widths
       assert.equal(save.width, cancel.width);
       assert(Math.abs(shell.y + shell.height - (save.y + save.height) - 13) <= 1);
     }
-    const position = (field) => field.evaluate((input) => {
+    const fields = await name.or(percent).evaluateAll((inputs) => inputs.map((input) => {
       const label = input.labels[0].getBoundingClientRect();
       const rect = input.getBoundingClientRect();
       return { x: rect.x, height: rect.height, above: label.bottom <= rect.top, beside: label.right <= rect.left };
-    });
-    const fields = await Promise.all([position(name), position(percent)]);
+    }));
+    assert.equal(fields.length, 2);
     assert.equal(fields[0].x, fields[1].x);
     assert(fields.every((field) => compact ? field.above : field.beside), `${width}px`);
     assert(fields.every((field) => field.height === 34), `${width}px`);
@@ -1099,6 +1100,7 @@ test("settings disables the Agent Board shortcut until a pending save finishes",
     await held;
     await route.continue();
   });
+  await page.getByRole("heading", { name: userWorkspace.name, exact: true }).waitFor();
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   const shortcut = settings.getByRole("button", { name: "Agent Board", exact: true });
