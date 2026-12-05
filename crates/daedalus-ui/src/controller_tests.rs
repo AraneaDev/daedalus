@@ -5,7 +5,10 @@ use daedalus_ui::setup_review::SetupAction;
 use daedalus_ui::workspace_form::WorkspaceFormAction;
 use std::sync::mpsc::{Receiver, channel};
 use tempfile::TempDir;
-use winit::keyboard::{Key, NamedKey};
+use winit::{
+    event::MouseScrollDelta,
+    keyboard::{Key, NamedKey},
+};
 
 struct Workbench {
     app: DaedalusApp,
@@ -1607,7 +1610,8 @@ fn dormant_workspaces_spawn_once_and_failure_forwarding_revalidates_agent_choice
     w.app.handle_ui_action(UiAction::ForwardFailureToAgent);
     let choices = w.app.state.failure_recipients.take().unwrap();
     w.app.handle_ui_action(UiAction::SwitchWorkspacePrev);
-    w.app.send_failure_to_recipient(choices);
+    w.app.state.failure_recipients = Some(choices);
+    w.app.handle_ui_action(UiAction::FailureRecipientConfirm);
     assert!(w.app.state.toast.as_ref().unwrap().0.contains("changed"));
     assert!(w.idle());
     w.app.handle_ui_action(UiAction::SwitchWorkspaceNext);
@@ -2808,7 +2812,7 @@ fn wheel_gestures_target_hovered_panel_and_modal_without_scrolling_the_terminal_
     w.app.handle_ui_action(UiAction::PickerCancel);
     w.app.handle_ui_action(UiAction::NewWorkspace);
     wheel(&mut w.app, 1.);
-    assert!(w.app.wheel_scroll.target.is_none());
+    assert!(!w.app.wheel_scroll.has_target());
     assert!(w.idle());
 }
 

@@ -2149,6 +2149,29 @@ fn forwarding_a_reviewed_runner_failure_keeps_its_source_and_chosen_agent() {
     );
     assert!(w.app.state.settings.error.is_some());
     w.app.state.panes.get_mut(&agent).unwrap().summary.status = status;
+    let connected = w.app.bridge.take();
+    w.app.bridge = Some(Box::new(|_| false));
+    let action = w
+        .app
+        .state
+        .settings
+        .activate(daedalus_ui::settings::Control::ForwardOutput);
+    w.app.handle_settings_action(action);
+    assert!(
+        w.app.state.settings.open,
+        "a rejected send must preserve the report"
+    );
+    assert_eq!(w.app.state.runner_report_recipient(), Ok(Some(agent)));
+    assert_eq!(w.app.state.focused_pane_id(), Some(other_runner));
+    assert!(
+        w.app
+            .state
+            .settings
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("Reconnect"))
+    );
+    w.app.bridge = connected;
     let action = w
         .app
         .state

@@ -1,6 +1,6 @@
 use super::Registry;
-use crate::workbench::scheduler::WidgetCommands;
 use crate::workbench::store::{Change, RepoLink};
+use crate::workbench::widget_refresh::WidgetCommands;
 use daedalus_proto::actions_v2::SettingsScope;
 use daedalus_proto::workbench::{PaneWidgets, WorkbenchState, WorkspaceDocument};
 use daedalus_proto::{PaneRole, ProtoError, ServerEvent, WorkspaceId};

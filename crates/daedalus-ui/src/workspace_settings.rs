@@ -323,8 +323,12 @@ impl DaedalusApp {
                         Ok(mut choices) => {
                             if let Some(index) = choices.agents.iter().position(|&id| id == agent) {
                                 choices.selected = index;
-                                self.state.settings.open = false;
-                                self.send_failure_to_recipient(choices);
+                                match self.send_failure_to_recipient(choices) {
+                                    Ok(()) => self.state.settings.open = false,
+                                    Err(message) => {
+                                        self.state.settings.error = Some(message.into())
+                                    }
+                                }
                             }
                         }
                         Err(message) => self.state.settings.error = Some(message.into()),

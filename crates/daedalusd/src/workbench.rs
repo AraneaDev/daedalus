@@ -6,6 +6,10 @@ pub(crate) mod scheduler;
 pub(crate) mod sources;
 pub(crate) mod store;
 pub(crate) mod templates;
+pub(crate) mod widget_refresh;
+
+#[cfg(all(test, unix))]
+mod test_support;
 
 #[cfg(test)]
 fn test_workspace(root_dir: std::path::PathBuf) -> daedalus_proto::WorkspaceInfo {

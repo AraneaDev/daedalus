@@ -44,7 +44,7 @@ function recordSettings(workspace, state) {
   sharedStates.set(workspace, state);
   if (workspace !== workspaceId) return;
   if (previous && previous.revision !== state.revision) {
-    const { results, orders } = currentWidgetResultCache();
+    const { results, orders, readAt } = currentWidgetResultCache();
     const widgets = new Map(state.document.widgets.map((widget) => [widget.id, widget]));
     for (const widget of previous.document.widgets) {
       const current = widgets.get(widget.id);
@@ -52,6 +52,7 @@ function recordSettings(workspace, state) {
           stringifyWorkbenchJson(currentDefinition(previous.document, widget)) !== stringifyWorkbenchJson(currentDefinition(state.document, current))) {
         results.delete(widget.id);
         orders.delete(widget.id);
+        readAt.delete(widget.id);
       }
     }
   }
