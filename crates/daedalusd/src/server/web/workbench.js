@@ -1,4 +1,5 @@
 import { createTerminalInput } from "./workbench-terminal-input.js";
+import { mergeTerminalGrid } from "./workbench-terminal-state.js";
 import {
   argumentLines, button, byId, element, on, scrollViewportWithKey, storageGet, storageSet,
   terminalRunnerLabels,
@@ -1705,17 +1706,10 @@ function applyTerminalUpdate(update) {
     resizeAttempt = null;
     if (terminal.owner === sessionId) scheduleResize();
   }
-  let grid = terminal.grid;
-  if (update.snapshot) grid = update.snapshot;
-  for (const delta of update.deltas) {
-    if (!grid || delta.seq !== grid.seq + 1) {
-      terminal.grid = null;
-      return;
-    }
-    const rows = grid.rows_data.slice(0, delta.rows);
-    for (const row of delta.dirty_rows) rows[row.row_index] = row;
-    const { dirty_rows, ...metadata } = delta;
-    grid = { ...metadata, rows_data: rows, scrollback_len: delta.scrollback_len ?? grid.scrollback_len };
+  const grid = mergeTerminalGrid(update.snapshot ?? terminal.grid, update.deltas);
+  if (!grid && update.deltas.length) {
+    terminal.grid = null;
+    return;
   }
   if (grid && terminal.grid?.history_generation !== grid.history_generation && terminal.grid) resetHistory();
   terminal.grid = grid;

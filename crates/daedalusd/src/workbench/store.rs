@@ -680,7 +680,7 @@ mod tests {
 
     #[tokio::test]
     async fn restored_workbench_cache_discards_stale_scheduler_reads_on_close() {
-        use crate::workbench::scheduler::WidgetCommands;
+        use crate::workbench::widget_refresh::WidgetCommands;
         let root = tempfile::tempdir().unwrap();
         let store = WorkbenchStore::new(Some(root.path().into()));
         let id = WorkspaceId::new();

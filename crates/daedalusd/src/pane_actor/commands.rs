@@ -1,0 +1,259 @@
+use super::output::PaneOutput;
+use super::{
+    PaneCmd, ScrollbackAt, ScrollbackPage, WriteRequest, agent_state_target_is_live,
+    native_terminal_grid_dimensions,
+};
+use crate::agent_detector::AgentStateDetector;
+use crate::process::monitor_root::MonitorRoot;
+use crate::terminal_wire::bound_history;
+use daedalus_proto::types::PaneTabActivity;
+use daedalus_proto::{PaneRole, PaneSummary, ProtoError, single_line_paste, wrap_bracketed_paste};
+use portable_pty::PtySize;
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, oneshot};
+use uuid::Uuid;
+
+pub(super) struct PaneCommands {
+    pub(super) master: Box<dyn portable_pty::MasterPty + Send>,
+    pub(super) write_tx: mpsc::Sender<WriteRequest>,
+    launch_preset: Option<String>,
+    size: PtySize,
+    resize_owner: Option<Uuid>,
+    monitor_root: Option<MonitorRoot>,
+    verified_stopped: bool,
+}
+
+impl PaneCommands {
+    pub(super) fn new(
+        master: Box<dyn portable_pty::MasterPty + Send>,
+        write_tx: mpsc::Sender<WriteRequest>,
+        launch_preset: Option<String>,
+        size: PtySize,
+        monitor_root: Option<MonitorRoot>,
+    ) -> Self {
+        Self {
+            master,
+            write_tx,
+            launch_preset,
+            size,
+            resize_owner: None,
+            monitor_root,
+            verified_stopped: false,
+        }
+    }
+
+    pub(super) fn retire_monitor_root(&self) {
+        if let Some(root) = &self.monitor_root {
+            root.retire();
+        }
+    }
+
+    fn queue_input(&self, data: Vec<u8>, reply: oneshot::Sender<Result<(), ProtoError>>) {
+        if let Err(err) = self.write_tx.try_send(WriteRequest { data, reply }) {
+            let (msg, request) = match err {
+                mpsc::error::TrySendError::Full(req) => ("PTY input queue full", req),
+                mpsc::error::TrySendError::Closed(req) => ("PTY writer closed", req),
+            };
+            let _ = request.reply.send(Err(ProtoError::IoError(msg.into())));
+        }
+    }
+
+    fn resize(
+        &mut self,
+        output: &mut PaneOutput,
+        session: Option<Uuid>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<bool, ProtoError> {
+        if self.resize_owner != session {
+            return Err(ProtoError::InvalidRequest(
+                "Take terminal resize ownership before changing its dimensions.".into(),
+            ));
+        }
+        let (cols, rows) = native_terminal_grid_dimensions(cols, rows)?;
+        let size = PtySize {
+            cols,
+            rows,
+            ..self.size
+        };
+        if size.cols == self.size.cols && size.rows == self.size.rows {
+            return Ok(false);
+        }
+        self.master
+            .resize(size)
+            .map_err(|err| ProtoError::IoError(err.to_string()))?;
+        self.size = size;
+        output.tracker.engine_mut().resize(size.cols, size.rows);
+        output.dirty = true;
+        Ok(true)
+    }
+
+    pub(super) async fn handle(
+        &mut self,
+        output: &mut PaneOutput,
+        command: PaneCmd,
+        process: &mut crate::supervisor::ProcessHandle,
+        observed_exit: bool,
+    ) -> Option<oneshot::Sender<bool>> {
+        match command {
+            PaneCmd::SendInput { data, reply } => self.queue_input(data, reply),
+            PaneCmd::Paste {
+                data,
+                submit,
+                reply,
+            } => {
+                let mut data = if output.tracker.engine().terminal_modes().bracketed_paste {
+                    wrap_bracketed_paste(&data)
+                } else {
+                    single_line_paste(&data)
+                };
+                if submit {
+                    data.push(b'\r');
+                }
+                self.queue_input(data, reply);
+            }
+            PaneCmd::Resize {
+                session,
+                cols,
+                rows,
+                reply,
+            } => {
+                let _ = reply.send(self.resize(output, session, cols, rows));
+            }
+            PaneCmd::TakeResizeOwnership { session, reply } => {
+                let changed = self.resize_owner.replace(session) != Some(session);
+                let _ = reply.send(changed);
+            }
+            PaneCmd::GetSnapshot { reply } => {
+                let _ = reply.send(output.snapshot());
+            }
+            PaneCmd::GetUpdates { after, reply } => {
+                let _ = reply.send(output.updates(after, self.resize_owner));
+            }
+            PaneCmd::GetScrollback {
+                offset_from_bottom,
+                count,
+                reply,
+            } => {
+                let engine = output.tracker.engine();
+                let (mut rows, page) = engine.scrollback_page(offset_from_bottom, count);
+                bound_history(&mut rows);
+                let _ = reply.send(ScrollbackPage {
+                    total_scrollback: engine.scrollback_len(),
+                    rows,
+                    page,
+                });
+            }
+            PaneCmd::GetScrollbackAt {
+                abs_row,
+                history_generation,
+                count,
+                reply,
+            } => {
+                let engine = output.tracker.engine();
+                let current_generation = engine.history_generation();
+                let anchor_offset = if history_generation == current_generation && count > 0 {
+                    engine.history_offset_at(abs_row, 1)
+                } else {
+                    None
+                };
+                let mut offset_from_bottom = anchor_offset.and_then(|anchor_offset| {
+                    let outside_live = anchor_offset >= usize::from(self.size.rows);
+                    engine
+                        .history_offset_at(abs_row, count)
+                        .map(|offset| offset.max(usize::from(outside_live)))
+                });
+                let (mut rows, mut page) = offset_from_bottom
+                    .map(|offset| engine.scrollback_page(offset, count))
+                    .unwrap_or_default();
+                if offset_from_bottom.is_some() && !rows.iter().any(|row| row.abs_row == abs_row) {
+                    offset_from_bottom = anchor_offset;
+                    (rows, page) = offset_from_bottom
+                        .map(|offset| engine.scrollback_page(offset, count))
+                        .unwrap_or_default();
+                }
+                bound_history(&mut rows);
+                let _ = reply.send(ScrollbackAt {
+                    history_generation: current_generation,
+                    total_scrollback: engine.scrollback_len(),
+                    offset_from_bottom: page
+                        .map(|page| page.offset_from_bottom)
+                        .or(offset_from_bottom),
+                    rows,
+                    page,
+                });
+            }
+            PaneCmd::Search {
+                query,
+                case_sensitive,
+                reply,
+            } => {
+                let engine = output.tracker.engine();
+                let _ = reply.send((
+                    engine.scrollback_len(),
+                    engine.search(&query, case_sensitive),
+                ));
+            }
+            PaneCmd::GetFailureTrace { reply } => {
+                let _ = reply.send(output.failure_trace().cloned());
+            }
+            PaneCmd::GetSummary { reply } => {
+                let status = output.tracker.status();
+                let agent_state = output.detector.as_ref().map(AgentStateDetector::state);
+                let tab_activity = (output.role == PaneRole::Agent).then(|| {
+                    PaneTabActivity::from_terminal(status, agent_state, output.tracker.activity())
+                });
+                let _ = reply.send(PaneSummary {
+                    id: output.pane_id,
+                    workspace_id: output.workspace_id,
+                    role: output.role,
+                    status,
+                    cols: self.size.cols,
+                    rows: self.size.rows,
+                    cwd: output.tracker.cwd().cloned(),
+                    last_exit_code: output
+                        .direct_failure
+                        .as_ref()
+                        .map(|trace| trace.exit_code)
+                        .or_else(|| output.tracker.last_exit_code()),
+                    has_failure_trace: output.failure_trace().is_some(),
+                    launch_preset: self.launch_preset.clone(),
+                    session_name: None,
+                    default_shell_fallback: None,
+                    agent_state,
+                    tab_activity,
+                });
+            }
+            PaneCmd::SetAgentState {
+                state,
+                require_live,
+                reply,
+            } => {
+                let result = if require_live
+                    && !agent_state_target_is_live(output.tracker.status(), observed_exit)
+                {
+                    Ok(None)
+                } else if let Some(detector) = output.detector.as_mut() {
+                    let update =
+                        detector.set_override(state, Instant::now(), Duration::from_secs(30));
+                    output.emit_agent_state(update);
+                    Ok(Some(update.is_some()))
+                } else {
+                    Err(ProtoError::InvalidRequest(format!(
+                        "pane {} is not an agent pane",
+                        output.pane_id
+                    )))
+                };
+                let _ = reply.send(result);
+            }
+            PaneCmd::VerifyStopped { reply } => {
+                if !self.verified_stopped {
+                    self.verified_stopped = process.verify_natural_stop().await;
+                }
+                let _ = reply.send(self.verified_stopped);
+            }
+            PaneCmd::Close { reply } => return Some(reply),
+        }
+        None
+    }
+}

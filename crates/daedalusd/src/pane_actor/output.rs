@@ -1,0 +1,357 @@
+use super::{RunnerCompletions, WriteRequest};
+use crate::agent_detector::AgentStateDetector;
+use crate::event_broadcast::EventPublisher;
+use crate::terminal_wire::{MAX_GRID_ROW_BYTES, bound_viewport};
+use daedalus_proto::actions_v2::TerminalUpdate;
+use daedalus_proto::{
+    AgentState, FailureTrace, GridDelta, GridSnapshot, PaneId, PaneRole, ServerEvent, WorkspaceId,
+};
+use daedalus_vt::{CommandTracker, VtConfig, create_vt_engine};
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::{mpsc, oneshot};
+use uuid::Uuid;
+
+const MAX_UPDATE_FRAMES: usize = 32;
+const MAX_UPDATE_CELLS: usize = 64 * 1024;
+const MAX_DIRECT_TRACE_ROWS: u64 = 200;
+const RUNNER_EXIT_DEDUP: Duration = Duration::from_millis(250);
+
+pub(super) struct DirectRunner {
+    pub(super) command: Option<String>,
+    pub(super) cwd: Option<PathBuf>,
+}
+
+pub(super) struct PaneOutput {
+    last_frame: Option<GridDelta>,
+    frames: VecDeque<(GridDelta, usize, usize)>,
+    retained_cells: usize,
+    retained_bytes: usize,
+    pub(super) direct_runner: Option<DirectRunner>,
+    pub(super) direct_failure: Option<FailureTrace>,
+    received_output: bool,
+    journal: crate::journal::Journal,
+    pub(super) role: PaneRole,
+    pub(super) workspace_id: WorkspaceId,
+    pub(super) pane_id: PaneId,
+    pub(super) tracker: CommandTracker,
+    pub(super) detector: Option<AgentStateDetector>,
+    seq: u64,
+    pub(super) dirty: bool,
+    pub(super) runner_metadata_dirty: bool,
+    pub(super) runner_completions: Option<Arc<RunnerCompletions>>,
+    last_runner_command: Option<Instant>,
+    events: EventPublisher,
+}
+
+impl PaneOutput {
+    pub(super) fn new(
+        workspace_id: WorkspaceId,
+        pane_id: PaneId,
+        role: PaneRole,
+        cols: u16,
+        rows: u16,
+        events: EventPublisher,
+        journal: crate::journal::Journal,
+    ) -> Self {
+        let engine = create_vt_engine(VtConfig {
+            cols,
+            rows,
+            scrollback_limit: 10_000,
+        });
+        Self {
+            workspace_id,
+            pane_id,
+            journal,
+            role,
+            last_frame: None,
+            frames: VecDeque::new(),
+            retained_cells: 0,
+            retained_bytes: 0,
+            direct_runner: None,
+            direct_failure: None,
+            received_output: false,
+            tracker: {
+                let mut tracker = CommandTracker::new(pane_id, engine);
+                if role == PaneRole::Runner {
+                    tracker.enable_runner();
+                }
+                tracker
+            },
+            detector: (role == PaneRole::Agent).then(AgentStateDetector::new),
+            seq: 0,
+            dirty: false,
+            runner_metadata_dirty: false,
+            runner_completions: None,
+            last_runner_command: None,
+            events,
+        }
+    }
+
+    pub(super) fn emit_agent_state(&self, state: Option<AgentState>) {
+        if let Some(state) = state {
+            self.journal.record(daedalus_proto::ActivityKind::Agent {
+                pane_id: self.pane_id,
+                state,
+            });
+            let _ = self.events.send(ServerEvent::AgentStateChanged {
+                workspace_id: self.workspace_id,
+                pane_id: self.pane_id,
+                state,
+            });
+        }
+    }
+
+    fn report_runner_completion(&mut self, pane_exited: bool) {
+        let Some(completions) = &self.runner_completions else {
+            return;
+        };
+        if pane_exited {
+            if self
+                .last_runner_command
+                .is_some_and(|last| last.elapsed() < RUNNER_EXIT_DEDUP)
+            {
+                return;
+            }
+        } else {
+            self.last_runner_command = Some(Instant::now());
+        }
+        completions.record(self.workspace_id);
+    }
+
+    pub(super) fn feed(&mut self, bytes: &[u8], writer: &mpsc::Sender<WriteRequest>) {
+        let outcome = self.tracker.feed(bytes);
+        if !outcome.terminal_replies.is_empty() {
+            let (reply, _) = oneshot::channel();
+            if let Err(error) = writer.try_send(WriteRequest {
+                data: outcome.terminal_replies,
+                reply,
+            }) {
+                tracing::warn!(pane_id = %self.pane_id, %error, "could not queue terminal reply");
+            }
+        }
+        self.dirty = true;
+        self.received_output |= !bytes.is_empty();
+        for (status, cwd) in outcome.status_changed {
+            let _ = self.events.send(ServerEvent::PaneStatusChanged {
+                pane_id: self.pane_id,
+                status,
+                cwd,
+            });
+        }
+        for (command, exit_code, has_failure_trace) in outcome.command_finished {
+            self.journal.record(daedalus_proto::ActivityKind::Command {
+                pane_id: self.pane_id,
+                role: self.role,
+                exit_code,
+            });
+            self.report_runner_completion(false);
+            let _ = self.events.send(ServerEvent::CommandFinished {
+                pane_id: self.pane_id,
+                command,
+                exit_code,
+                has_failure_trace,
+            });
+        }
+        if let Some(detector) = self.detector.as_mut() {
+            let state = detector.observe_output(bytes, Instant::now());
+            self.emit_agent_state(state);
+        }
+    }
+
+    pub(super) fn tick_runner_metadata(&mut self) {
+        let insight = self.tracker.runner_insight();
+        self.runner_metadata_dirty |= match &self.last_frame {
+            Some(old) => old.insight != insight,
+            None => {
+                self.direct_runner.is_some()
+                    && insight.is_some_and(|insight| insight.elapsed_secs > 0)
+            }
+        };
+    }
+
+    pub(super) fn flush_delta(&mut self) {
+        if self.dirty || self.runner_metadata_dirty {
+            let grid_dirty = std::mem::take(&mut self.dirty);
+            let metadata_dirty = std::mem::take(&mut self.runner_metadata_dirty);
+            let received_output = std::mem::take(&mut self.received_output);
+            let insight = self.tracker.runner_insight();
+            let activity = self.tracker.activity().cloned();
+            let seq = self.seq + 1;
+            let grid = grid_dirty
+                .then(|| {
+                    self.tracker
+                        .engine_mut()
+                        .take_dirty_delta(self.pane_id, seq)
+                })
+                .flatten();
+            let update = grid.or_else(|| match &self.last_frame {
+                Some(old) if old.insight != insight || old.activity != activity => {
+                    Some(old.clone())
+                }
+                None if metadata_dirty => {
+                    // Leave the engine's initial grid dirtiness pending for real terminal output.
+                    let snapshot = self.tracker.engine().snapshot(self.pane_id, seq);
+                    Some(GridDelta {
+                        terminal_modes: snapshot.terminal_modes,
+                        pane_id: self.pane_id,
+                        seq,
+                        cols: snapshot.cols,
+                        rows: snapshot.rows,
+                        cursor: snapshot.cursor,
+                        dirty_rows: Vec::new(),
+                        history_generation: snapshot.history_generation,
+                        scrollback_len: Some(snapshot.scrollback_len),
+                        insight: None,
+                        activity: None,
+                    })
+                }
+                _ => None,
+            });
+            if let Some(mut delta) = update {
+                self.seq = seq;
+                delta.seq = seq;
+                delta.insight = insight;
+                delta.activity = activity;
+                {
+                    let rows = std::mem::take(&mut delta.dirty_rows);
+                    self.last_frame = Some(delta.clone());
+                    delta.dirty_rows = rows;
+                }
+                if received_output
+                    && self.role == PaneRole::Agent
+                    && let Some(row) = delta
+                        .dirty_rows
+                        .iter()
+                        .rev()
+                        .find(|row| {
+                            row.cells.iter().any(|cell| {
+                                cell.width > 0 && cell.text.chars().any(char::is_alphanumeric)
+                            })
+                        })
+                        .or_else(|| delta.dirty_rows.last())
+                {
+                    self.journal
+                        .record(daedalus_proto::ActivityKind::AgentOutput {
+                            pane_id: self.pane_id,
+                            abs_row: row.abs_row,
+                            pane_seq: delta.seq,
+                            history_generation: delta.history_generation,
+                        });
+                }
+                let cells = delta.dirty_rows.iter().map(|row| row.cells.len()).sum();
+                let bytes = bound_viewport(&mut delta.dirty_rows, delta.cols, delta.rows);
+                self.frames.push_back((delta.clone(), cells, bytes));
+                self.retained_cells += cells;
+                self.retained_bytes += bytes;
+                while self.frames.len() > MAX_UPDATE_FRAMES
+                    || self.retained_cells > MAX_UPDATE_CELLS
+                    || self.retained_bytes > MAX_GRID_ROW_BYTES
+                {
+                    if let Some((_, cells, bytes)) = self.frames.pop_front() {
+                        self.retained_cells -= cells;
+                        self.retained_bytes -= bytes;
+                    }
+                }
+                let _ = self.events.send(ServerEvent::GridDelta(delta));
+            }
+        }
+    }
+
+    pub(super) fn snapshot(&mut self) -> GridSnapshot {
+        // A snapshot and journal anchor with the same sequence describe the same frame.
+        self.flush_delta();
+        let mut snapshot = self.tracker.engine().snapshot(self.pane_id, self.seq);
+        snapshot.activity = self.tracker.activity().cloned();
+        snapshot.insight = self.tracker.runner_insight();
+        bound_viewport(&mut snapshot.rows_data, snapshot.cols, snapshot.rows);
+        snapshot
+    }
+
+    pub(super) fn updates(
+        &mut self,
+        after: Option<u64>,
+        resize_owner: Option<Uuid>,
+    ) -> TerminalUpdate {
+        self.flush_delta();
+        let Some(after) = after.filter(|after| {
+            *after == self.seq
+                || (*after < self.seq
+                    && self
+                        .frames
+                        .front()
+                        .is_some_and(|(frame, _, _)| frame.seq <= *after + 1))
+        }) else {
+            return TerminalUpdate {
+                snapshot: Some(self.snapshot()),
+                deltas: Vec::new(),
+                resize_owner,
+            };
+        };
+        TerminalUpdate {
+            snapshot: None,
+            deltas: self
+                .frames
+                .iter()
+                .filter(|(frame, _, _)| frame.seq > after)
+                .map(|(frame, _, _)| frame.clone())
+                .collect(),
+            resize_owner,
+        }
+    }
+
+    pub(super) fn finish(&mut self, exit_code: Option<i32>) {
+        self.tracker.mark_exited(exit_code);
+        if let (Some(runner), Some(code)) = (self.direct_runner.take(), exit_code)
+            && code != 0
+            && self.tracker.last_failure_trace().is_none()
+        {
+            let engine = self.tracker.engine();
+            let end = engine.current_abs_row();
+            let start = end.saturating_sub(MAX_DIRECT_TRACE_ROWS - 1);
+            self.direct_failure = Some(FailureTrace {
+                pane_id: self.pane_id,
+                command: runner.command,
+                exit_code: code,
+                cwd: self.tracker.cwd().cloned().or(runner.cwd),
+                output: engine.failure_output(start, end),
+                captured_at_ms: SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.as_millis() as u64),
+                git_branch: None,
+                git_diff_stat: None,
+                runner_assignment: None,
+            });
+            let _ = self.events.send(ServerEvent::CommandFinished {
+                pane_id: self.pane_id,
+                command: None,
+                exit_code: code,
+                has_failure_trace: true,
+            });
+        }
+        self.dirty |= self.role == PaneRole::Runner;
+        self.flush_delta();
+        if let Some(detector) = self.detector.as_mut() {
+            let state = detector.observe_exit(exit_code);
+            self.emit_agent_state(state);
+        }
+        self.journal.record(daedalus_proto::ActivityKind::Exit {
+            pane_id: self.pane_id,
+            role: self.role,
+            exit_code,
+        });
+        self.report_runner_completion(true);
+        let _ = self.events.send(ServerEvent::PaneExited {
+            pane_id: self.pane_id,
+            exit_code,
+        });
+    }
+
+    pub(super) fn failure_trace(&self) -> Option<&FailureTrace> {
+        self.tracker
+            .last_failure_trace()
+            .or(self.direct_failure.as_ref())
+    }
+}

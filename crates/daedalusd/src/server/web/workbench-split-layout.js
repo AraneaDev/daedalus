@@ -1,3 +1,4 @@
+import { mergeTerminalGrid } from "./workbench-terminal-state.js";
 import { button, byId, element, on } from "./workbench-ui.js";
 import {
   activeWorkspace, announce, dialogOrigins, execute, focusTerminalCapture, labeledPanes, paneId,
@@ -332,15 +333,10 @@ async function refreshSplitPane(card, workspace, generation) {
   try {
     const update = await execute("terminal.updates", { pane_id: target, after: previous?.seq ?? null });
     if (!isCurrent()) return;
-    let grid = update.snapshot ?? previous;
-    for (const delta of update.deltas) {
-      if (!grid || delta.seq !== grid.seq + 1) {
-        splitPaneCache.delete(target);
-        return;
-      }
-      const rows = grid.rows_data.slice(0, delta.rows);
-      for (const row of delta.dirty_rows) rows[row.row_index] = row;
-      grid = { seq: delta.seq, cols: delta.cols, rows: delta.rows, rows_data: rows };
+    const grid = mergeTerminalGrid(update.snapshot ?? previous, update.deltas);
+    if (!grid && update.deltas.length) {
+      splitPaneCache.delete(target);
+      return;
     }
     if (grid && (previous !== grid || !card.previewed)) {
       const view = card.querySelector("pre");
@@ -351,7 +347,8 @@ async function refreshSplitPane(card, workspace, generation) {
       card.querySelector(".terminal-footer").hidden = false;
       card.previewed = true;
       updateSplitDimension(card);
-      splitPaneCache.set(target, grid);
+      const { seq, cols, rows, rows_data } = grid;
+      splitPaneCache.set(target, update.deltas.length ? { seq, cols, rows, rows_data } : grid);
     }
   } catch {
     if (isCurrent() && !previous) card.querySelector("pre").textContent = "Terminal output unavailable.";
