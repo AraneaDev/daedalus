@@ -463,15 +463,6 @@ impl PaneHandle {
         rx.await.map_err(|_| ProtoError::PaneNotFound(self.id))
     }
 
-    pub async fn scrollback(
-        &self,
-        offset_from_bottom: usize,
-        count: usize,
-    ) -> Result<(usize, Vec<GridRow>), ProtoError> {
-        let history = self.scrollback_page(offset_from_bottom, count).await?;
-        Ok((history.total_scrollback, history.rows))
-    }
-
     pub(crate) async fn scrollback_page(
         &self,
         offset_from_bottom: usize,
@@ -532,10 +523,6 @@ impl PaneHandle {
             .await
             .map_err(|_| ProtoError::PaneNotFound(self.id))?;
         rx.await.map_err(|_| ProtoError::PaneNotFound(self.id))
-    }
-
-    pub async fn set_agent_state(&self, state: AgentState) -> Result<(), ProtoError> {
-        self.set_agent_state_tracked(state).await.map(|_| ())
     }
 
     pub(crate) async fn set_agent_state_tracked(

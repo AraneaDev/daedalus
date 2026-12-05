@@ -823,14 +823,6 @@ impl WorktreeModalState {
         self.submission_error = None;
     }
 
-    pub fn toggle(&mut self) {
-        if self.open {
-            self.close();
-        } else {
-            self.open();
-        }
-    }
-
     pub fn push_char(&mut self, ch: char) {
         self.branch_input.push(ch);
         self.show_missing_branch = false;

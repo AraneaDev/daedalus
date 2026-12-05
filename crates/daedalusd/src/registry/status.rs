@@ -172,17 +172,6 @@ impl Registry {
         Ok((status, resolved_id, changed))
     }
 
-    pub async fn clear_external_status(
-        &self,
-        workspace_id: Option<WorkspaceId>,
-        root_dir: Option<PathBuf>,
-        source: String,
-    ) -> Result<(), ProtoError> {
-        self.clear_external_status_tracked(workspace_id, root_dir, Some(source))
-            .await
-            .map(|_| ())
-    }
-
     pub(crate) async fn clear_external_status_tracked(
         &self,
         workspace_id: Option<WorkspaceId>,

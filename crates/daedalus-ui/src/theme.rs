@@ -1,6 +1,6 @@
 use std::fmt;
 
-use daedalus_proto::{CellFlags, Color, PaneRole};
+use daedalus_proto::{CellFlags, Color};
 
 /// Linear/normalized RGBA color in `[0.0, 1.0]` used by the GPU quad renderer and UI chrome.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -434,19 +434,6 @@ impl Theme {
 
     pub const fn dark() -> Self {
         Self::from_preset(ThemeName::DaedalusDark)
-    }
-
-    pub const fn role_accent(&self, role: PaneRole) -> Rgba {
-        match role {
-            PaneRole::Agent => self.border_focused,
-            PaneRole::Service => self.status_ok,
-            PaneRole::Runner => self.status_busy,
-        }
-    }
-
-    /// Maps an xterm 256-color palette index (`0..=255`) using this theme's 16 ANSI colors.
-    pub fn ansi_indexed_color(&self, idx: u8) -> Rgba {
-        ansi_indexed_color_with_palette(idx, &self.ansi_16)
     }
 
     /// Resolves a terminal cell's `(fg, bg)` colors and `CellFlags` using this theme's palette.

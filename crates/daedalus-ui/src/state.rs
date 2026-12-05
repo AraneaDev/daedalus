@@ -817,11 +817,6 @@ impl AppState {
         self.panes.get(&id)
     }
 
-    pub fn pane_for_role_mut(&mut self, role: PaneRole) -> Option<&mut PaneViewState> {
-        let id = self.pane_id_for_role(role)?;
-        self.panes.get_mut(&id)
-    }
-
     pub fn recap_rows(&self, ws: &WorkspaceView) -> Vec<crate::recap::RecapEntry> {
         let mut rows = self.recap.entries(ws.id);
         if rows.iter().any(|row| row.pane.is_some()) {

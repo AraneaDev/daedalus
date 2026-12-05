@@ -424,10 +424,6 @@ impl Grid {
         }
     }
 
-    pub fn scroll_up(&mut self, count: u16) {
-        self.scroll_region_up(count, false);
-    }
-
     fn scroll_region_up(&mut self, count: u16, continues_bottom: bool) {
         let top = self.scroll_top as usize;
         let bottom = self.scroll_bottom as usize;
