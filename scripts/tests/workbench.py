@@ -398,6 +398,11 @@ def exercise(binaries, scratch, screen):
     screenshots = os.environ.get("DAEDALUS_WIDGET_SCREENSHOTS")
     desktop_captures = os.environ.get("DAEDALUS_DESKTOP_CAPTURE_DIR")
     docs_captures = os.environ.get("DAEDALUS_DOCS_CAPTURE_DIR")
+    ui_args = ["--no-auto-spawn"]
+    if docs_captures:
+        ui_config = scratch / "ui.toml"
+        ui_config.write_text('theme = "daedalus-dark"\n', encoding="utf-8")
+        ui_args.extend(["--config", ui_config])
 
     def capture(ui, name):
         if screenshots:
@@ -425,9 +430,7 @@ def exercise(binaries, scratch, screen):
         until("daemon", lambda: cli("ping").returncode == 0)
         # The workspace rail button and this dialog share the New workspace name.
         project_name_field = "Name (optional)"
-        with running(
-            binaries / "daedalus-ui", ["--no-auto-spawn"], project, env
-        ) as client:
+        with running(binaries / "daedalus-ui", ui_args, project, env) as client:
             ui = Workbench(screen, client)
             ui.wait_control(project_name_field)
             ui.key("Escape")

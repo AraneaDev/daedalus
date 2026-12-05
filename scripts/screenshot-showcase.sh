@@ -130,6 +130,7 @@ git add service.py test_service.py agent.sh agent-review.sh runner.sh validate-c
 git -c user.name=Example -c user.email=demo@example.invalid -c commit.gpgsign=false commit -qm 'Add health endpoint'
 sed -i 's/"status": "starting"/"status": "ok"/' service.py
 cat > "$scratch/ui.toml" <<'TOML'
+theme = "daedalus-dark"
 font_family = "DejaVu Sans Mono"
 font_size = 14
 reduced_motion = true
