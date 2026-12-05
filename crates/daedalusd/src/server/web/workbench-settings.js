@@ -1,4 +1,5 @@
 import { syncBrowserPreferences } from "./workbench-browser-preferences.js";
+import { startDiagnostics } from "./workbench-diagnostics.js";
 import { parseWorkbenchJson, stringifyWorkbenchJson } from "./workbench-json.js";
 import { localReadToml } from "./workbench-client-local.js";
 import { assignmentArguments, assignmentFieldValue, presetEditorField } from "./workbench-setup.js";
@@ -15,7 +16,7 @@ import {
 } from "./workbench-widget-template-library.js";
 import {
   actionRpc, activeWorkspace, currentTerminalGrid, errorLabels, execute, inDialog, paneId, paneSummary,
-  refreshDiagnostics, refreshWorkspace, roleLabels, rpc, showDialog, swapDialog, terminalSize, workspaceGeneration, workspaceId,
+  refreshWorkspace, roleLabels, rpc, showDialog, swapDialog, terminalSize, workspaceGeneration, workspaceId,
 } from "./workbench.js";
 
 const sharedStates = new Map();
@@ -69,9 +70,11 @@ function settingsStatus(text) {
 
 let widgetSurfaces;
 let navigation;
+let refreshDiagnostics;
 
 function startSettings(controls) {
   navigation = controls;
+  refreshDiagnostics = startDiagnostics(captureSettingsPanel);
   widgetSurfaces = createWidgetSurfaces({
     actionRpc, currentDefinition, stableList, refreshWorkspaceSurface, settingsStatus,
     currentWidgetSettingsView, captureWidgetSettingsNavigation, openWidgetSettings,
