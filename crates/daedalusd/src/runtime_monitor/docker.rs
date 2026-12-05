@@ -78,21 +78,32 @@ fn report_configured_endpoint_error(reason: &'static str) {
 
 fn connect_local_docker() -> Option<Docker> {
     #[cfg(unix)]
+    if let Some(client) =
+        connect_discovered_docker(std::env::var_os("HOME").as_deref().map(Path::new))
     {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        for path in discover_docker_socket_candidates(None, home.as_deref()) {
-            if path.exists()
-                && std::os::unix::net::UnixStream::connect(&path).is_ok()
-                && let Some(path_str) = path.to_str()
-                && let Ok(client) =
-                    Docker::connect_with_unix(path_str, 120, bollard::API_DEFAULT_VERSION)
-            {
-                return Some(client);
-            }
-        }
+        return Some(client);
     }
 
-    Docker::connect_with_local_defaults().ok()
+    // Keep discovery independent of Docker CLI contexts when DOCKER_HOST is unset.
+    #[cfg(unix)]
+    let default_host = "unix:///var/run/docker.sock";
+    #[cfg(windows)]
+    let default_host = "npipe:////./pipe/docker_engine";
+    Docker::connect_with_host(default_host).ok()
+}
+
+#[cfg(unix)]
+fn connect_discovered_docker(home: Option<&Path>) -> Option<Docker> {
+    for path in discover_docker_socket_candidates(None, home) {
+        if path.exists()
+            && std::os::unix::net::UnixStream::connect(&path).is_ok()
+            && let Some(path_str) = path.to_str()
+            && let Ok(client) = Docker::connect_with_host(&format!("unix://{path_str}"))
+        {
+            return Some(client);
+        }
+    }
+    None
 }
 
 fn extract_container_health(status: Option<&str>) -> Option<String> {
@@ -242,6 +253,45 @@ mod tests {
         .unwrap();
         assert!(result.0.is_empty() && result.1.is_empty());
         responder.await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn discovered_unix_socket_does_not_pin_docker_api_version() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let home = tempfile::tempdir().unwrap();
+        let socket = home.path().join(".orbstack/run/docker.sock");
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let docker = connect_discovered_docker(Some(home.path())).expect("local Docker socket");
+        let responder = tokio::spawn(async move {
+            // Discovery probes the socket before creating the HTTP client.
+            drop(listener.accept().await.unwrap());
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut line = String::new();
+            stream.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with("GET /containers/json?"), "{line}");
+            loop {
+                line.clear();
+                if stream.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            stream.get_mut().write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]",
+            ).await.unwrap();
+        });
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            poll_workspace_docker(&docker, "fixture"),
+        )
+        .await
+        .unwrap();
+        responder.await.unwrap();
+        let (containers, ports) = response.unwrap();
+        assert!(containers.is_empty() && ports.is_empty());
     }
 
     #[test]
