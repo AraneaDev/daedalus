@@ -238,9 +238,8 @@ impl SshTunnel {
         timeout: Duration,
         command: impl FnOnce(&SshTarget, u16) -> Command,
     ) -> std::io::Result<Self> {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-        let local_port = listener.local_addr()?.port();
-        drop(listener);
+        let reservation = reserve_local_port()?;
+        let local_port = reservation.local_addr()?.port();
 
         let mut cmd = tokio::process::Command::from(command(&target, local_port));
         cmd.env_remove("DAEDALUS_AUTH_TOKEN")
@@ -259,6 +258,7 @@ impl SshTunnel {
         #[cfg(not(windows))]
         cmd.stderr(Stdio::piped());
 
+        drop(reservation);
         let child = cmd.spawn()?;
         #[cfg(not(windows))]
         let mut child = child;
@@ -359,6 +359,16 @@ impl Drop for SshTunnel {
 fn confirms_listener(probe: &tokio::net::TcpStream) -> std::io::Result<bool> {
     // A loopback socket can connect to itself before SSH binds the forward.
     Ok(probe.local_addr()? != probe.peer_addr()?)
+}
+
+fn reserve_local_port() -> std::io::Result<tokio::net::TcpSocket> {
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    // A concurrent fork can retain this descriptor until exec. Reserve the
+    // port without listening so the readiness probe cannot reach that copy.
+    #[cfg(unix)]
+    socket.set_reuseaddr(true)?;
+    socket.bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))?;
+    Ok(socket)
 }
 
 fn drain_stderr(
@@ -474,6 +484,21 @@ mod tests {
         assert_eq!(connection.local_addr().unwrap(), address);
         assert_eq!(connection.peer_addr().unwrap(), address);
         assert!(!confirms_listener(&connection).unwrap());
+    }
+
+    #[tokio::test]
+    async fn ssh_port_reservation_does_not_accept_connections() {
+        let reservation = reserve_local_port().unwrap();
+        let address = reservation.local_addr().unwrap();
+        let connection = tokio::time::timeout(
+            Duration::from_secs(1),
+            tokio::net::TcpStream::connect(address),
+        )
+        .await;
+        assert!(
+            !matches!(connection, Ok(Ok(_))),
+            "readiness cannot succeed while the reservation is still open"
+        );
     }
 
     #[tokio::test]
