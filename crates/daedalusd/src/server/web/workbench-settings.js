@@ -11,7 +11,10 @@ import {
 } from "./workbench-ui.js";
 import { createWidgetSurfaces, renderWidgetDetails, renderWidgetResult } from "./workbench-widget-surfaces.js";
 import {
-  actionRpc, activeWorkspace, currentTerminalGrid, errorLabels, eventCursor, execute, inDialog, paneId, paneSummary,
+  currentLibraryConnection, libraryConnectionIsCurrent, readLibrary, recordLibrary, syncLibraryConnection, updateLibrary,
+} from "./workbench-widget-template-library.js";
+import {
+  actionRpc, activeWorkspace, currentTerminalGrid, errorLabels, execute, inDialog, paneId, paneSummary,
   refreshDiagnostics, refreshWorkspace, roleLabels, rpc, showDialog, swapDialog, terminalSize, workspaceGeneration, workspaceId,
 } from "./workbench.js";
 
@@ -26,7 +29,6 @@ const launchPresetPageSize = 4;
 let widgetResultCache;
 let editorState;
 let editorOpening = 0;
-let templateLibrary = { epoch: null, library: null, read: null };
 const templateReconnectMessage = "The daemon reconnected. Reopen the template editor to continue.";
 let surfaceRequest = 0;
 let surfaceWorkspace = null;
@@ -2161,7 +2163,7 @@ on("widget-form", "submit", (event) => {
       const { connection } = previous;
       if (revealDuplicateWidgetId(previous, connection.library.templates)) return;
       const templates = [...connection.library.templates.filter(({ id }) => id !== item.id), item];
-      const { library, conflict, committed } = await updateLibrary(connection, previous.revision, templates);
+      const { library, conflict, committed } = await updateLibrary(connection, previous.revision, templates, templateReconnectMessage);
       if (!isCurrent()) return;
       if (conflict) {
         markEditorConflict(library);
@@ -2255,48 +2257,6 @@ on("widget-editor-reload", "click", () => {
   }
 });
 
-function currentLibraryConnection() {
-  const epoch = eventCursor?.epoch;
-  if (epoch && templateLibrary.epoch !== epoch) {
-    if (templateLibrary.epoch) templateLibrary = { epoch, library: null, read: null };
-    else templateLibrary.epoch = epoch;
-  }
-  return templateLibrary;
-}
-
-function libraryConnectionIsCurrent(connection, replyEpoch) {
-  return connection === currentLibraryConnection() && (!replyEpoch || !connection.epoch || replyEpoch === connection.epoch);
-}
-
-function recordLibrary(connection, library, replyEpoch) {
-  if (!libraryConnectionIsCurrent(connection, replyEpoch)) return null;
-  if (replyEpoch && !connection.epoch) connection.epoch = replyEpoch;
-  if (!connection.library || connection.library.revision <= library.revision) connection.library = library;
-  return connection.library;
-}
-
-function readLibrary(connection) {
-  connection.read ??= execute("widget.template.list", {}, { includeEpoch: true })
-    .then(({ value, epoch }) => recordLibrary(connection, rpc(value, "WidgetLibrary"), epoch))
-    .finally(() => { connection.read = null; });
-  return connection.read;
-}
-
-async function updateLibrary(connection, revision, templates, reconnectMessage = templateReconnectMessage) {
-  if (!libraryConnectionIsCurrent(connection)) throw new Error(reconnectMessage);
-  let reply;
-  try {
-    reply = await execute("widget.template.update", { revision, templates }, { includeEpoch: true });
-  } catch (error) {
-    if (!libraryConnectionIsCurrent(connection)) throw new Error(reconnectMessage);
-    throw error;
-  }
-  if (!libraryConnectionIsCurrent(connection, reply.epoch)) throw new Error(reconnectMessage);
-  const conflict = reply.value.WidgetLibraryConflict;
-  const committed = conflict ? null : rpc(reply.value, "WidgetLibrary");
-  const library = recordLibrary(connection, conflict ?? committed, reply.epoch);
-  return { library, conflict, committed };
-}
 async function refreshLibrary() {
   const isCurrent = captureSettingsSection();
   const connection = currentLibraryConnection();
@@ -2493,8 +2453,7 @@ document.addEventListener("workbench:workspace", ({ detail }) => {
   void refreshWorkspaceSurface(detail?.id ?? null);
 });
 document.addEventListener("workbench:events", ({ detail }) => {
-  const previousLibraryConnection = templateLibrary;
-  if (currentLibraryConnection() !== previousLibraryConnection) {
+  if (syncLibraryConnection()) {
     if (byId("widget-editor").open && editorState?.kind === "widget" && editorState.workspace === workspaceId) {
       void loadWidgetTemplateChoices(editorState, widgetTemplateSelect.value);
     }
