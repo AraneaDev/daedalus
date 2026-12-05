@@ -709,6 +709,7 @@ test("widget refresh keeps Settings dismissible and adopts the result after reop
     await opener.press("Enter");
     await settings.getByRole("button", { name: "Custom widgets", exact: true }).press("Enter");
   };
+  await page.waitForFunction((id) => activeWorkspace?.id === id, userWorkspace.id);
   await openWidget();
   const report = settings.locator("#widget-settings-list");
   await report.getByText("OK · Healthy", { exact: true }).waitFor();
