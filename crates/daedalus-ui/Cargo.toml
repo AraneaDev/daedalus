@@ -31,7 +31,7 @@ winit.workspace = true
 nix.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = "5.19"
+zbus = "6.6"
 
 [dev-dependencies]
 wgpu = { workspace = true, features = ["noop"] }
