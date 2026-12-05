@@ -5,9 +5,9 @@ use super::{
     Cell, Details, EditorKind, INBOX_MESSAGE_LINE_HEIGHT, PARTICIPANT_ACTION_SPAN, PlanAction,
     PlanView, Rows, Tab, activity_rows, attention, button, control, details_header, details_rows,
     editor_rows, feedback, inbox_compose, inbox_header, inbox_openers, inbox_rows, label,
-    measure_board_label, navigation_row, online, participant_heading, participant_refresh_rows,
-    participants_rows, plans, policy_label, setup_step, submit_label, task, task_rows,
-    wrapped_label_lines,
+    label_layout::{finish_layout, measure_board_label, wrapped_label_lines},
+    navigation_row, online, participant_heading, participant_refresh_rows, participants_rows,
+    plans, policy_label, setup_step, submit_label, task, task_rows,
 };
 use crate::{layout::Rect, state::AppState};
 use daedalus_proto::agent_bus::Request;
@@ -1273,6 +1273,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             )
         })
     });
+    finish_layout();
     BoardLayout {
         bounds,
         inspector: inspector_bounds,

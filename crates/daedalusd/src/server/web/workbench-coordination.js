@@ -1,3 +1,4 @@
+import { stringifyWorkbenchJson } from "./workbench-json.js";
 import {
   cachedSettingsState, captureSettingsSectionVisit, currentDefinition, currentSettingsView,
   isCurrentSettingsView, readTomlFile, recordSettings, recordSettingsConflict, replaceSettingsDraft, revealSettingsFocus,
@@ -11,7 +12,7 @@ import {
   actionRpc, activeWorkspace, announce, captureTerminalHistoryRequest, captureTerminalNavigation,
   chooseWorkspace, currentTerminalGrid, daemonEpoch,
   eventCursor, execute, focusTerminalCapture, inDialog, paneId, paneSessionName, paneSummary,
-  refreshWorkspace, roleLabels, rpc, screen, setPane, showDialog, showTerminalRow, showTerminalSurface, stringifyWorkbenchJson,
+  refreshWorkspace, roleLabels, rpc, screen, setPane, showDialog, showTerminalRow, showTerminalSurface,
   viewport, workspaceGeneration, workspaceId,
 } from "./workbench.js";
 

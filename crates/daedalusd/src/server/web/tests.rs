@@ -542,6 +542,26 @@ async fn live_http_assets_and_sessions_respect_workbench_origin_and_bearer_roles
     for (path, kind, marker) in [
         ("/", "text/html", "rel=\"icon\" href=\"/favicon.svg\""),
         ("/favicon.svg", "image/svg+xml", "<svg"),
+        (
+            "/workbench-json.js",
+            "text/javascript",
+            "parseWorkbenchJson",
+        ),
+        (
+            "/workbench-terminal-links.js",
+            "text/javascript",
+            "safeTerminalLink",
+        ),
+        (
+            "/workbench-terminal-render.js",
+            "text/javascript",
+            "rowNode",
+        ),
+        (
+            "/workbench-terminal-state.js",
+            "text/javascript",
+            "mergeTerminalGrid",
+        ),
         ("/workbench-icons/tasks.svg", "image/svg+xml", "<rect"),
         (
             "/workbench-icons/participants.svg",

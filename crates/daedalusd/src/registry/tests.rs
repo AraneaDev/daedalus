@@ -793,6 +793,180 @@ async fn slot_allocation_reuses_lowest_freed_slot() {
 }
 
 #[tokio::test]
+async fn compose_ports_are_disjoint_when_slot_zero_is_reused() {
+    let dir = TempDir::new().unwrap();
+    let registry = test_registry(dir.path());
+    registry.set_worktrees_dir(dir.path().join("worktrees"));
+    let repo = dir.path().join("repo");
+    let port = free_port_fixture(27_000, &[-100, 0, 100, 200, 300, 400]);
+    let original_ports = [port, port - 100];
+    write_compose_ports(&repo, original_ports);
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "-b", "main"]);
+    git(&["add", "compose.yml"]);
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.com",
+        "commit",
+        "-m",
+        "Add Compose ports",
+    ]);
+
+    let primary = registry
+        .create_worktree_workspace(repo.clone(), "primary".into(), true, HashMap::new())
+        .await
+        .unwrap();
+    let sibling = registry
+        .create_worktree_workspace(repo, "sibling".into(), true, HashMap::new())
+        .await
+        .unwrap();
+    assert_eq!(primary.slot_index, 0);
+    assert_eq!(primary.port_offset, 0);
+    let primary_ports = generated_compose_ports(&primary);
+    assert_eq!(primary_ports, HashSet::from(original_ports));
+    let sibling_ports = generated_compose_ports(&sibling);
+    assert!(
+        sibling_ports.is_disjoint(&primary_ports),
+        "primary ports {primary_ports:?} collide with sibling ports {sibling_ports:?}"
+    );
+
+    registry
+        .close_workspace(primary.id, false, false, false)
+        .await
+        .unwrap();
+    let replacement_dir = dir.path().join("replacement");
+    write_compose_ports(
+        &replacement_dir,
+        original_ports.map(|port| port + sibling.port_offset),
+    );
+    let replacement = registry
+        .create_workspace("replacement".into(), replacement_dir, HashMap::new())
+        .await
+        .unwrap();
+    assert_eq!(replacement.slot_index, 0);
+    let replacement_ports = generated_compose_ports(&replacement);
+    assert!(
+        replacement_ports.is_disjoint(&sibling_ports),
+        "replacement ports {replacement_ports:?} collide with sibling ports {sibling_ports:?}"
+    );
+}
+
+#[tokio::test]
+async fn restored_slot_zero_reserves_its_unbound_compose_ports() {
+    let dir = TempDir::new().unwrap();
+    let primary_dir = dir.path().join("primary");
+    let sibling_dir = dir.path().join("sibling");
+    let port = free_port_fixture(28_000, &[-100, 0, 100, 200]);
+    let ports = [port, port - 100];
+    write_compose_ports(&primary_dir, ports);
+    write_compose_ports(&sibling_dir, ports);
+    let open_registry = || {
+        Registry::new_with_state_store(
+            test_supervisor(),
+            ShellIntegration::prepare(dir.path()).unwrap(),
+            broadcast::channel(8).0,
+            Some(StateStore::new(dir.path().join("state.json"))),
+        )
+    };
+    let registry = open_registry();
+    registry
+        .create_workspace("primary".into(), primary_dir, HashMap::new())
+        .await
+        .unwrap();
+    drop(registry);
+
+    let registry = open_registry();
+    assert_eq!(registry.restore_persisted_workspaces().await.unwrap(), 1);
+    let primary = registry.list_workspaces().await.pop().unwrap();
+    assert_eq!(primary.port_offset, 0);
+    let primary_ports = generated_compose_ports(&primary);
+    assert_eq!(primary_ports, HashSet::from(ports));
+    let sibling = registry
+        .create_workspace("sibling".into(), sibling_dir, HashMap::new())
+        .await
+        .unwrap();
+    let sibling_ports = generated_compose_ports(&sibling);
+    assert!(
+        sibling_ports.is_disjoint(&primary_ports),
+        "restored primary ports {primary_ports:?} collide with sibling ports {sibling_ports:?}"
+    );
+}
+
+fn free_port_fixture(start: u16, offsets: &[i16]) -> u16 {
+    use std::io::ErrorKind;
+    use std::net::TcpListener;
+
+    (start..start + 500)
+        .find(|port| {
+            offsets.iter().all(|&offset| {
+                let port = port.checked_add_signed(offset).unwrap();
+                let Ok(_v4) = TcpListener::bind(("127.0.0.1", port)) else {
+                    return false;
+                };
+                match TcpListener::bind(("::1", port)) {
+                    Ok(_) => true,
+                    Err(error) => {
+                        matches!(
+                            error.kind(),
+                            ErrorKind::AddrNotAvailable | ErrorKind::Unsupported
+                        )
+                    }
+                }
+            })
+        })
+        .expect("a free TCP port block for the fixture")
+}
+
+fn write_compose_ports(root: &Path, [http, https]: [u16; 2]) {
+    std::fs::create_dir_all(root).unwrap();
+    std::fs::write(
+        root.join("compose.yml"),
+        format!("services:\n  app:\n    ports:\n      - '{http}:80'\n      - '{https}:443'\n"),
+    )
+    .unwrap();
+}
+
+fn generated_compose_ports(workspace: &WorkspaceInfo) -> HashSet<u16> {
+    use noyalib::compat::serde_yaml::{self, Value};
+
+    let path = isolation::workspace_compose_override_path(&workspace.root_dir, workspace.id);
+    let yaml: Value = serde_yaml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let Value::Tagged(ports) = &yaml["services"]["app"]["ports"] else {
+        panic!("generated Compose ports must replace the original bindings");
+    };
+    assert_eq!(ports.tag().nobang(), "override");
+    ports
+        .value()
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|port| {
+            port.as_str()
+                .unwrap()
+                .split_once(':')
+                .unwrap()
+                .0
+                .parse()
+                .unwrap()
+        })
+        .collect()
+}
+
+#[tokio::test]
 async fn concurrent_workspace_creation_avoids_unbound_reserved_ports() {
     let dir = TempDir::new().unwrap();
     let ws_dir = dir.path().join("app");
@@ -1654,10 +1828,17 @@ async fn create_workspace_loads_manifest_merges_env_and_reserves_extra_ports() {
     let dir = TempDir::new().unwrap();
     let app_dir = dir.path().join("app");
     std::fs::create_dir_all(&app_dir).unwrap();
-    std::fs::write(app_dir.join(".env"), "PORT=17000\nFROM_DOTENV=dotenv_val\n").unwrap();
+    let port = free_port_fixture(26_000, &[0, 100, 200, 300, 400, 500]);
+    let extra_port = port + 100;
+    std::fs::write(
+        app_dir.join(".env"),
+        format!("PORT={port}\nFROM_DOTENV=dotenv_val\n"),
+    )
+    .unwrap();
     std::fs::write(
         app_dir.join(".daedalus.toml"),
-        r#"
+        format!(
+            r#"
 [agent]
 preset = "claude"
 command = ["claude", "--model", "sonnet"]
@@ -1669,12 +1850,13 @@ command = ["npm", "run", "dev"]
 command = ["cargo", "test"]
 
 [ports]
-extra = [17100]
+extra = [{extra_port}]
 
 [env]
 RUST_LOG = "info"
 SHARED_KEY = "from_manifest"
-"#,
+"#
+        ),
     )
     .unwrap();
 
@@ -1688,7 +1870,7 @@ SHARED_KEY = "from_manifest"
         .await
         .unwrap();
 
-    let manifest = ws0.manifest.expect("manifest should be populated");
+    let manifest = ws0.manifest.as_ref().expect("manifest should be populated");
     assert_eq!(manifest.agent_preset.as_deref(), Some("claude"));
     assert_eq!(
         manifest.agent_command,
@@ -1724,15 +1906,23 @@ SHARED_KEY = "from_manifest"
         .await
         .unwrap();
     assert_eq!(ws1.slot_index, 1);
-    assert_eq!(ws1.port_offset, 100);
-    // ws1 reserved 17000+100=17100 and 17100+100=17200.
-    // ws2 starts at slot 2 (offset 200 -> 17200 and 17300), must skip 17200 -> offset 300.
     let ws2 = registry
         .create_workspace("wt2".to_string(), app_dir, HashMap::new())
         .await
         .unwrap();
     assert_eq!(ws2.slot_index, 2);
-    assert_eq!(ws2.port_offset, 300);
+    assert_eq!(ws0.port_offset, 0);
+    let primary_ports = HashSet::from([port, extra_port]);
+    let remapped_ports = |workspace: &WorkspaceInfo| {
+        let env_port: u16 = workspace.injected_env["PORT"].parse().unwrap();
+        assert_eq!(env_port, port + workspace.port_offset);
+        HashSet::from([env_port, extra_port + workspace.port_offset])
+    };
+    let first_ports = remapped_ports(&ws1);
+    let second_ports = remapped_ports(&ws2);
+    assert!(primary_ports.is_disjoint(&first_ports));
+    assert!(primary_ports.is_disjoint(&second_ports));
+    assert!(first_ports.is_disjoint(&second_ports));
 }
 
 #[tokio::test]

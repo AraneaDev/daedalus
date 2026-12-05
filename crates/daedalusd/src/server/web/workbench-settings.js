@@ -1,3 +1,4 @@
+import { parseWorkbenchJson, stringifyWorkbenchJson } from "./workbench-json.js";
 import { localReadToml } from "./workbench-client-local.js";
 import { assignmentArguments, assignmentFieldValue, presetEditorField } from "./workbench-setup.js";
 import {
@@ -7,11 +8,11 @@ import {
   button, byId, downloadToml, element, labeledInput, on, scrollViewportWithKey, selectOptions, setValue, stableList,
   storageGet, storageSet, terminalRunnerLabels, textInput, valueOf,
 } from "./workbench-ui.js";
-import { createWidgetSurfaces } from "./workbench-widget-surfaces.js";
+import { createWidgetSurfaces, renderWidgetDetails, renderWidgetResult } from "./workbench-widget-surfaces.js";
 import {
   actionRpc, activeWorkspace, currentTerminalGrid, errorLabels, eventCursor, execute, inDialog, paneId, paneSummary,
-  parseWorkbenchJson, refreshDiagnostics, refreshWorkspace, roleLabels, rpc, scheduleResize, setTheme,
-  showDialog, stringifyWorkbenchJson, swapDialog, terminalSize, workspaceGeneration, workspaceId,
+  refreshDiagnostics, refreshWorkspace, roleLabels, rpc, scheduleResize, setTheme,
+  showDialog, swapDialog, terminalSize, workspaceGeneration, workspaceId,
 } from "./workbench.js";
 
 const sharedStates = new Map();
@@ -70,9 +71,9 @@ let navigation;
 function startSettings(controls) {
   navigation = controls;
   widgetSurfaces = createWidgetSurfaces({
-    actionRpc, currentDefinition, renderWidgetResult, stableList, refreshWorkspaceSurface, settingsStatus,
+    actionRpc, currentDefinition, stableList, refreshWorkspaceSurface, settingsStatus,
     currentWidgetSettingsView, captureWidgetSettingsNavigation, openWidgetSettings,
-    cachedSettingsState, renderWidgetDetails, renderWidgetStatus, widgetLevels, widgetStatusText,
+    cachedSettingsState,
   });
 }
 
@@ -869,49 +870,6 @@ on("settings-retry-launch", "click", (event) => {
     await showSettingsLaunchResult(target, result, canFocusPreset(inSection, trigger));
   }).finally(() => restoreSettingsActionFocus(inSection, trigger));
 });
-
-const widgetLevels = { info: "Status", ok: "OK", warn: "Warning", error: "Error" };
-function widgetStatusText(result) {
-  return (widgetLevels[result.level] ?? "Status") + " · " + result.label;
-}
-
-function renderWidgetResult(result, presentation = "light_and_text", showDetails = true) {
-  const block = element("div");
-  block.className = "widget-result";
-  if (!result) {
-    block.textContent = "Widget status unavailable.";
-    return block;
-  }
-  block.append(renderWidgetStatus(widgetStatusText(result), result.level, presentation));
-  if (showDetails && result.details?.length) block.append(renderWidgetDetails(result.details));
-  return block;
-}
-
-function renderWidgetDetails(entries) {
-  const details = element("details");
-  details.append(element("summary", "Details"));
-  const list = element("dl");
-  for (const [label, value] of entries) list.append(element("dt", label), element("dd", value));
-  details.append(list);
-  return details;
-}
-
-function renderWidgetStatus(label, level, presentation = "light_and_text") {
-  const status = element("span");
-  status.className = "widget-status-line";
-  status.dataset.level = level;
-  status.dataset.presentation = presentation;
-  if (presentation !== "text") {
-    const light = element("span");
-    light.className = "widget-indicator";
-    light.setAttribute("aria-hidden", "true");
-    status.append(light);
-  }
-  const statusLabel = element("span", label);
-  if (presentation === "light") statusLabel.className = "sr-only";
-  status.append(statusLabel);
-  return status;
-}
 
 function currentDefinition(document, widget) {
   return widget.definition ?? document.templates.find(({ id }) => id === widget.template)?.definition;

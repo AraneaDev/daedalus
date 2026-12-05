@@ -148,6 +148,18 @@ impl Routes {
                     "text/javascript; charset=utf-8",
                     include_bytes!("web/workbench.js"),
                 )),
+                "/workbench-json.js" => Some((
+                    "text/javascript; charset=utf-8",
+                    include_bytes!("web/workbench-json.js"),
+                )),
+                "/workbench-terminal-links.js" => Some((
+                    "text/javascript; charset=utf-8",
+                    include_bytes!("web/workbench-terminal-links.js"),
+                )),
+                "/workbench-terminal-render.js" => Some((
+                    "text/javascript; charset=utf-8",
+                    include_bytes!("web/workbench-terminal-render.js"),
+                )),
                 "/workbench-terminal-state.js" => Some((
                     "text/javascript; charset=utf-8",
                     include_bytes!("web/workbench-terminal-state.js"),
