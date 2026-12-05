@@ -543,6 +543,11 @@ async fn live_http_assets_and_sessions_respect_workbench_origin_and_bearer_roles
         ("/", "text/html", "rel=\"icon\" href=\"/favicon.svg\""),
         ("/favicon.svg", "image/svg+xml", "<svg"),
         (
+            "/workbench-diagnostics-report.js",
+            "text/javascript",
+            "diagnosticsSections",
+        ),
+        (
             "/workbench-json.js",
             "text/javascript",
             "parseWorkbenchJson",

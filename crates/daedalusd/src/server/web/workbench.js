@@ -1,4 +1,7 @@
 import { readBrowserPreference } from "./workbench-browser-preferences.js";
+import {
+  activityLabel, diagnosticsSections, originLabels, persistenceDescriptions, recentWorkspaceActions,
+} from "./workbench-diagnostics-report.js";
 import { parseWorkbenchJson, stringifyWorkbenchJson } from "./workbench-json.js";
 import { createTerminalInput } from "./workbench-terminal-input.js";
 import { printedTerminalLinks, safeTerminalLink } from "./workbench-terminal-links.js";
@@ -45,6 +48,7 @@ function observeConnectionEpoch(connection, epoch) {
   if (epoch && epoch !== daemonEpoch) {
     daemonEpoch = epoch;
     connectionGeneration++;
+    document.dispatchEvent(new Event("workbench:connection"));
   }
   return true;
 }
@@ -1016,48 +1020,14 @@ function refreshWorkspace(force = false, { background = false } = {}) {
   return promise;
 }
 
-const actionLabels = {
-  "workspace.create_manual": "Opened workspace", "workspace.create": "Opened workspace",
-  "workspace.create_and_provision": "Created workspace",
-  "workspace.close": "Closed workspace", "workspace.provision": "Started default terminals",
-  "worktree.create": "Opened worktree", "setup.save_and_launch": "Saved terminal setup",
-  "setup.launch_assignment": "Started saved terminal",
-  "setup.launch_reviewed": "Launched terminal assignments", "setup.launch_runner": "Started saved runner",
-  "setup.install": "Started installer",
-  "terminal.spawn": "Started terminal", "terminal.close": "Closed terminal",
-  "terminal.input": "Sent terminal input", "terminal.send_bytes": "Sent terminal input",
-  "terminal.paste": "Pasted terminal input", "terminal.resize": "Resized terminal",
-  "terminal.take_resize_ownership": "Took control of terminal size", "terminal.replace_agent": "Replaced agent",
-  "terminal.forward_failure": "Forwarded failure", "workspace.run_manifest_action": "Ran project action",
-  "settings.update": "Updated shared settings",
-  "widget.create": "Added widget", "widget.update": "Updated widget", "widget.duplicate": "Duplicated widget",
-  "widget.remove": "Removed widget", "widget.move": "Moved widget", "widget.pin": "Changed widget pin",
-  "widget.refresh": "Refreshed widget", "widget.activate": "Ran widget action", "widget.invoke": "Ran widget action",
-  "widget.template.update": "Updated widget templates",
-  "sharing.apply_import": "Imported workspace settings", "sharing.apply_creation": "Created workspace from shared settings",
-  "agent.join": "Registered participant", "agent.leave": "Removed participant",
-  "agent.select_orchestrator": "Selected orchestrator", "agent.set_approval_mode": "Updated approval mode",
-  "agent.dispatch": "Requested task", "agent.dispatch_checked": "Requested task",
-  "agent.approve": "Approved task", "agent.reject": "Rejected task",
-  "agent.claim": "Claimed task", "agent.finish": "Finished task", "agent.cancel": "Canceled task", "agent.send": "Sent agent message",
-  "agent.plan.apply": "Updated goal plan",
-  "status.publish": "Published external status", "status.clear": "Cleared external status", "status.set_agent": "Updated agent state",
-};
-const originLabels = {
-  daemon_rpc: "Daemon RPC", desktop_declared: "Desktop (declared)", cli_declared: "CLI (declared)",
-  http: "HTTP", human_authenticated: "Human (authenticated)",
-  automation_authenticated: "Automation (authenticated)", daemon_background: "Daemon (background)",
-};
-
 function renderActivity() {
-  const items = actionEvents.filter((event) => event.workspace_id === workspaceId).slice(-10).reverse();
+  const items = recentWorkspaceActions(actionEvents, workspaceId);
   const list = byId("events");
   const key = items.map(({ cursor }) => cursor.epoch + "/" + cursor.sequence).join(",");
   byId("activity").hidden = !items.length;
   if (list.dataset.cursor === key) return;
   list.dataset.cursor = key;
-  list.replaceChildren(...items.map(({ action, origin }) =>
-    element("li", (actionLabels[action] ?? action) + " · " + (originLabels[origin] ?? "Unknown"))));
+  list.replaceChildren(...items.map((item) => element("li", activityLabel(item))));
 }
 
 function refreshEvents() {
@@ -2142,11 +2112,6 @@ function openWorkspaceActions() {
 on("workspace-actions", "click", openWorkspaceActions);
 on("empty-launch", "click", openWorkspaceActions);
 
-const persistenceDescriptions = {
-  TemporarySnapshotRejected: "Workspace changes are temporary. Repair the rejected snapshot and restart the daemon.",
-  Durable: "Workspace changes are saved.",
-  NotConfigured: "Workspace persistence is not configured.",
-};
 let sessionInspectionSequence = 0;
 let persistenceConnection;
 
@@ -2202,37 +2167,9 @@ function showDiagnostics() {
   void features.settings.showSettings("diagnostics", byId("workspace-menu").open ? "workspace-menu" : undefined);
 }
 
-function diagnosticsSections(session, state) {
-  const sections = [];
-  const sessionLines = [
-    "Connection · Connected",
-    Object.hasOwn(persistenceDescriptions, session.persistence_health)
-      ? persistenceDescriptions[session.persistence_health] : "Workspace persistence health is unavailable.",
-    "Session origin · " + (originLabels[session.origin] ?? "Unknown"),
-    "Session ID · " + session.session_id,
-  ];
-  sections.push(["Daemon session", sessionLines, "activity"]);
-  if (state) {
-    const activityLines = actionEvents.filter((event) => event.workspace_id === state.workspace.id)
-      .slice(-10).reverse().map(({ action, origin }) => (actionLabels[action] ?? action) + " · " + (originLabels[origin] ?? "Unknown"));
-    sections.push(["Recent workspace activity", activityLines.length ? activityLines : ["No workbench activity has been recorded."], "history"]);
-  }
-  if (state) {
-    const { workspace, board } = state;
-    sections.push(["Workspace", [
-      [workspace.name, workspace.root_dir].filter(Boolean).join(" · "),
-      "Workspace ID · " + workspace.id,
-      "Workbench revision · " + state.workbench_revision,
-      "Open terminals · " + workspace.panes.length,
-      "Agent board · " + board.participants + " participants, " + board.proposals + " proposals, " + board.tasks + " tasks",
-    ], "folder"]);
-  }
-  return sections;
-}
-
 function showDiagnosticsFreshness() {
   const last = diagnosticsFreshness;
-  const time = last?.epoch === eventCursor?.epoch && last?.workspace === workspaceId
+  const time = last?.epoch === eventCursor?.epoch && (!daemonEpoch || last?.epoch === daemonEpoch) && last?.workspace === workspaceId
     ? last?.time : null;
   byId("diagnostics-freshness").textContent = "Last successful refresh · " + (time ?? "Unavailable");
 }
@@ -2260,7 +2197,10 @@ async function refreshDiagnostics() {
   const isCurrentWorkspace = () => target === workspaceId && generation === workspaceGeneration;
   const isCurrent = () => isCurrentPanel() && isCurrentWorkspace();
   const startingEpoch = eventCursor?.epoch;
-  const connectionChanged = (...replyEpochs) => new Set([startingEpoch, eventCursor?.epoch, ...replyEpochs].filter(Boolean)).size > 1;
+  const startingConnectionEpoch = daemonEpoch;
+  const connectionChanged = (...replyEpochs) => new Set([
+    startingEpoch, startingConnectionEpoch, eventCursor?.epoch, daemonEpoch, ...replyEpochs,
+  ].filter(Boolean)).size > 1;
   const results = byId("diagnostic-results");
   const status = byId("diagnostics-status");
   clearDiagnosticsReport();
@@ -2281,7 +2221,7 @@ async function refreshDiagnostics() {
     observePersistence(inspection);
     diagnosticsFreshness = { workspace: target, epoch: inspection.epoch, time: new Date().toISOString().slice(11, 19) + " UTC" };
     showDiagnosticsFreshness();
-    const sections = diagnosticsSections(inspection.session, workspace?.value);
+    const sections = diagnosticsSections(inspection.session, workspace?.value, actionEvents);
     results.replaceChildren(...sections.map(([title, lines, icon], index) => {
       const section = element("section");
       const heading = element("h3", title);
@@ -2337,6 +2277,7 @@ async function copyDiagnostics() {
 on("workspace-diagnostics", "click", showDiagnostics);
 on("diagnostics-refresh", "click", () => void refreshDiagnostics());
 on("diagnostics-copy", "click", () => void copyDiagnostics());
+document.addEventListener("workbench:connection", invalidateDiagnosticsReport);
 document.addEventListener("workbench:events", invalidateDiagnosticsReport);
 document.addEventListener("workbench:workspace", invalidateDiagnosticsReport);
 
