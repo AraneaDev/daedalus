@@ -71,11 +71,24 @@ validate_release_tag() {
 release_tag_object() {
     local tag=$1
     gh api "repos/{owner}/{repo}/git/ref/tags/$tag" |
-        jq -er --arg ref "refs/tags/$tag" '
-            select(.ref == $ref and (.object.type == "commit" or .object.type == "tag"))
-            | .object.sha
-            | select(test("^[a-f0-9]{40}$"))
+        jq -cer --arg ref "refs/tags/$tag" '
+            select(.ref == $ref) | .object
+            | select((.type == "commit" or .type == "tag") and (.sha | test("^[a-f0-9]{40}$")))
         '
+}
+
+release_tag_commit() {
+    local object=$1 sha type
+    while [[ $(jq -er '.type' <<< "$object") == tag ]]; do
+        sha=$(jq -er '.sha' <<< "$object")
+        object=$(gh api "repos/{owner}/{repo}/git/tags/$sha" |
+            jq -cer --arg sha "$sha" '
+                select(.sha == $sha) | .object
+                | select((.type == "commit" or .type == "tag") and (.sha | test("^[a-f0-9]{40}$")))
+            ') || return 1
+    done
+    type=$(jq -er '.type' <<< "$object")
+    [[ "$type" == commit ]] && jq -er '.sha' <<< "$object"
 }
 
 prepare_release() {
@@ -90,7 +103,7 @@ prepare_release() {
         printf 'Expected a stable draft release for %s.\n' "$tag" >&2
         return 1
     fi
-    if ! tag_object=$(release_tag_object "$tag"); then
+    if ! tag_object=$(release_tag_object "$tag" | jq -er '.sha'); then
         printf 'Missing or invalid Git reference refs/tags/%s.\n' "$tag" >&2
         return 1
     fi
@@ -98,12 +111,7 @@ prepare_release() {
 }
 
 verify_release_ci() {
-    local tag=$1 commit run status conclusion url
-    if ! commit=$(gh api "repos/{owner}/{repo}/commits/$tag" |
-        jq -er '.sha | select(test("^[a-f0-9]{40}$"))'); then
-        printf 'Cannot resolve the commit for %s.\n' "$tag" >&2
-        return 1
-    fi
+    local tag=$1 commit=$2 run status conclusion url
     local endpoint="repos/{owner}/{repo}/actions/workflows/ci.yml/runs"
     while true; do
         if ! run=$(gh api --method GET "$endpoint" -f branch=master -f event=push \
@@ -130,24 +138,38 @@ verify_release_ci() {
     done
 }
 
+stable_release() {
+    local api=$1 tag=$2 release
+    if ! release=$(gh api "$api" | jq -cer --arg tag "$tag" '
+        select(.tag_name == $tag and .prerelease == false and (.draft | type) == "boolean")
+    '); then
+        printf 'Release %s does not match %s.\n' "${api##*/}" "$tag" >&2
+        return 1
+    fi
+    printf '%s\n' "$release"
+}
+
 publish_release() {
-    local tag=$1 id=$2 expected_tag_object=$3 version tag_object api release expected missing
+    local tag=$1 id=$2 expected_tag_object=$3 version tag_object tag_sha commit api release expected missing
     validate_release_tag "$tag"
     if [[ ! "$id" =~ ^[1-9][0-9]*$ ]]; then
         echo "Expected a numeric release ID." >&2
         return 1
     fi
-    if ! tag_object=$(release_tag_object "$tag") || [[ "$tag_object" != "$expected_tag_object" ]]; then
+    if ! tag_object=$(release_tag_object "$tag") ||
+        [[ $(jq -er '.sha' <<< "$tag_object") != "$expected_tag_object" ]]; then
         printf 'Release tag moved or is unavailable: %s.\n' "$tag" >&2
         return 1
     fi
     api="repos/{owner}/{repo}/releases/$id"
-    release=$(gh api "$api")
-    if ! jq -e --arg tag "$tag" '
-        .tag_name == $tag and .prerelease == false and (.draft | type) == "boolean"
-    ' <<< "$release" >/dev/null; then
-        printf 'Release %s does not match %s.\n' "$id" "$tag" >&2
-        return 1
+    release=$(stable_release "$api" "$tag")
+    if jq -e '.draft' <<< "$release" >/dev/null; then
+        if ! commit=$(release_tag_commit "$tag_object"); then
+            printf 'Cannot resolve the commit for %s.\n' "$tag" >&2
+            return 1
+        fi
+        verify_release_ci "$tag" "$commit"
+        release=$(stable_release "$api" "$tag")
     fi
     version=${tag#v}
     local packages=(
@@ -170,8 +192,7 @@ publish_release() {
         return 1
     fi
     if jq -e '.draft' <<< "$release" >/dev/null; then
-        verify_release_ci "$tag"
-        if ! tag_object=$(release_tag_object "$tag") || [[ "$tag_object" != "$expected_tag_object" ]]; then
+        if ! tag_sha=$(release_tag_object "$tag" | jq -er '.sha') || [[ "$tag_sha" != "$expected_tag_object" ]]; then
             printf 'Release tag moved or is unavailable: %s.\n' "$tag" >&2
             return 1
         fi

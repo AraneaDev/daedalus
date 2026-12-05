@@ -87,7 +87,7 @@ esac""",
 class ReleasePublicationTests(unittest.TestCase):
     tag = "v0.0.34"
     tag_object = "a" * 40
-    commit = "c" * 40
+    annotated_commit = "c" * 40
     version = tag.removeprefix("v")
     release_id = "77"
     packages = (
@@ -102,7 +102,16 @@ class ReleasePublicationTests(unittest.TestCase):
     )
 
     def run_release(
-        self, *args, draft=True, omitted=None, unusable=None, moved=False, ci=None
+        self,
+        *args,
+        draft=True,
+        omitted=None,
+        unusable=None,
+        moved=False,
+        ci=None,
+        annotated=False,
+        wrong_tag_object=False,
+        changed_draft=None,
     ):
         assets = [
             {"name": file, "size": 1, "state": "uploaded"}
@@ -127,14 +136,20 @@ case "$*" in
         printf '%s\n' "$DRAFT" ;;
     'api repos/{owner}/{repo}/git/ref/tags/v0.0.34')
         printf '%s\n' "$REF" ;;
-    'api repos/{owner}/{repo}/commits/v0.0.34')
-        printf '%s\\n' "$COMMIT" ;;
+    'api repos/{owner}/{repo}/git/tags/'*)
+        [ "$2" = "repos/{owner}/{repo}/git/tags/$TAG_OBJECT" ] || exit 3
+        printf '%s\n' "$ANNOTATED_TAG" ;;
     'api --method GET repos/{owner}/{repo}/actions/workflows/ci.yml/runs '*)
         [ "$5 $6 $7 $8" = '-f branch=master -f event=push' ] || exit 3
         [ "$9 ${10} ${11} ${12}" = "-f head_sha=$COMMIT_SHA -F per_page=1" ] || exit 3
-        printf '%s\\n' "$CI" ;;
+        : > "$CI_CHECKED"
+        printf '%s\n' "$CI" ;;
     'api repos/{owner}/{repo}/releases/77')
-        printf '%s\n' "$RELEASE" ;;
+        if [ -f "$CI_CHECKED" ]; then
+            printf '%s\n' "$RELEASE_AFTER_CI"
+        else
+            printf '%s\n' "$RELEASE"
+        fi ;;
     'api --method PATCH repos/{owner}/{repo}/releases/77 '*)
         [ "$5 $6 $7 $8" = '-F draft=false -f make_latest=legacy' ] || exit 3
         printf '%s\n' "$PUBLISHED" ;;
@@ -174,17 +189,33 @@ esac
                         {
                             "ref": f"refs/tags/{self.tag}",
                             "object": {
-                                "type": "commit",
+                                "type": "tag" if annotated else "commit",
                                 "sha": "b" * 40 if moved else self.tag_object,
                             },
                         }
                     ),
                     "RELEASE": json.dumps(release),
+                    "CI_CHECKED": str(tools / "ci-checked"),
+                    "RELEASE_AFTER_CI": json.dumps(
+                        {**release, **(changed_draft or {})}
+                    ),
                     "PUBLISHED": json.dumps({**release, "draft": False}),
-                    "COMMIT": json.dumps({"sha": self.commit}),
-                    "COMMIT_SHA": self.commit,
+                    "TAG_OBJECT": self.tag_object,
+                    "ANNOTATED_TAG": json.dumps(
+                        {
+                            "sha": "e" * 40 if wrong_tag_object else self.tag_object,
+                            "object": {"sha": self.annotated_commit, "type": "commit"},
+                        }
+                    ),
+                    "COMMIT_SHA": self.annotated_commit
+                    if annotated
+                    else self.tag_object,
                     "CI": json.dumps(
-                        {"workflow_runs": [self.ci_run()] if ci is None else ci}
+                        {
+                            "workflow_runs": [self.ci_run(annotated=annotated)]
+                            if ci is None
+                            else ci
+                        }
                     ),
                 },
                 capture_output=True,
@@ -240,9 +271,9 @@ esac
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("PATCH", calls)
 
-    def ci_run(self, **overrides):
+    def ci_run(self, *, annotated=False, **overrides):
         return {
-            "head_sha": self.commit,
+            "head_sha": self.annotated_commit if annotated else self.tag_object,
             "head_branch": "master",
             "event": "push",
             "status": "completed",
@@ -266,4 +297,28 @@ esac
                 result, calls, _ = self.run_release(*args, ci=runs)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("/actions/workflows/ci.yml/runs", calls)
+                self.assertNotIn("PATCH", calls)
+
+    def test_selects_ci_using_the_immutable_annotated_tag_object(self):
+        args = ("publish-release", self.tag, self.release_id, self.tag_object)
+        result, calls, _ = self.run_release(*args, annotated=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"/git/tags/{self.tag_object}", calls)
+        self.assertIn(f"head_sha={self.annotated_commit}", calls)
+        self.assertIn("PATCH", calls)
+
+        result, calls, _ = self.run_release(
+            *args, annotated=True, wrong_tag_object=True
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("/actions/workflows/ci.yml/runs", calls)
+        self.assertNotIn("PATCH", calls)
+
+    def test_revalidates_the_draft_after_ci_completes(self):
+        args = ("publish-release", self.tag, self.release_id, self.tag_object)
+        for change in ({"tag_name": "v0.0.35"}, {"assets": []}):
+            with self.subTest(change=change):
+                result, calls, _ = self.run_release(*args, changed_draft=change)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(calls.count("/releases/77"), 2)
                 self.assertNotIn("PATCH", calls)
