@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.43](https://github.com/AraneaDev/daedalus/compare/v0.0.42...v0.0.43) (2026-12-05)
+
+
+### Bug Fixes
+
+* preserve workbench state and organize feature modules ([#123](https://github.com/AraneaDev/daedalus/issues/123)) ([69d6994](https://github.com/AraneaDev/daedalus/commit/69d699477a269e5c7a7adea87b9e6658441a3be0))
+
 ## [0.0.42](https://github.com/AraneaDev/daedalus/compare/v0.0.41...v0.0.42) (2026-12-05)
 
 
