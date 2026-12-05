@@ -745,7 +745,8 @@ def exercise(binaries, scratch, screen):
             binaries / "daedalus-ui", ["--no-auto-spawn"], project, env
         ) as client:
             ui = Workbench(screen, client)
-            ui.click_control("Create only")
+            ui.wait_control("Connected", prefix=True)
+            ui.activate_button("Create only")
             ui.wait_control("Workspace orbit")
             listing = cli("workspace", "list", "--json")
             assert listing.returncode == 0, listing.stderr

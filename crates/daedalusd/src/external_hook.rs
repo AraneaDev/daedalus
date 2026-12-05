@@ -323,6 +323,21 @@ mod tests {
         // A stale socket (no longer listening) can be removed and rebound.
         std::fs::create_dir_all(sock.parent().unwrap()).unwrap();
         drop(std::os::unix::net::UnixListener::bind(&sock).unwrap());
+        // Confirm that the fixture has stopped accepting connections before rebinding.
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                match IpcStream::connect(&sock).await {
+                    Err(error) if error.kind() == ErrorKind::ConnectionRefused => break,
+                    Err(error) => panic!("checking stale socket fixture: {error}"),
+                    Ok(stream) => {
+                        drop(stream);
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("stale socket fixture still accepts connections");
 
         let hook = ExternalHookServer::bind(sock.clone(), Arc::clone(&reg))
             .await
