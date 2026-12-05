@@ -87,6 +87,7 @@ esac""",
 class ReleasePublicationTests(unittest.TestCase):
     tag = "v0.0.34"
     tag_object = "a" * 40
+    commit = "c" * 40
     version = tag.removeprefix("v")
     release_id = "77"
     packages = (
@@ -100,7 +101,9 @@ class ReleasePublicationTests(unittest.TestCase):
         f"daedalus-{version}-x64.msi",
     )
 
-    def run_release(self, *args, draft=True, omitted=None, unusable=None, moved=False):
+    def run_release(
+        self, *args, draft=True, omitted=None, unusable=None, moved=False, ci=None
+    ):
         assets = [
             {"name": file, "size": 1, "state": "uploaded"}
             for package in self.packages
@@ -112,6 +115,9 @@ class ReleasePublicationTests(unittest.TestCase):
             next(asset for asset in assets if asset["name"] == file).update(properties)
         with TemporaryDirectory() as directory:
             tools = Path(directory)
+            sleep = tools / "sleep"
+            sleep.write_text("#!/bin/sh\nexit 1\n")
+            sleep.chmod(0o755)
             gh = tools / "gh"
             gh.write_text(
                 """#!/bin/sh
@@ -121,6 +127,12 @@ case "$*" in
         printf '%s\n' "$DRAFT" ;;
     'api repos/{owner}/{repo}/git/ref/tags/v0.0.34')
         printf '%s\n' "$REF" ;;
+    'api repos/{owner}/{repo}/commits/v0.0.34')
+        printf '%s\\n' "$COMMIT" ;;
+    'api --method GET repos/{owner}/{repo}/actions/workflows/ci.yml/runs '*)
+        [ "$5 $6 $7 $8" = '-f branch=master -f event=push' ] || exit 3
+        [ "$9 ${10} ${11} ${12}" = "-f head_sha=$COMMIT_SHA -F per_page=1" ] || exit 3
+        printf '%s\\n' "$CI" ;;
     'api repos/{owner}/{repo}/releases/77')
         printf '%s\n' "$RELEASE" ;;
     'api --method PATCH repos/{owner}/{repo}/releases/77 '*)
@@ -169,6 +181,11 @@ esac
                     ),
                     "RELEASE": json.dumps(release),
                     "PUBLISHED": json.dumps({**release, "draft": False}),
+                    "COMMIT": json.dumps({"sha": self.commit}),
+                    "COMMIT_SHA": self.commit,
+                    "CI": json.dumps(
+                        {"workflow_runs": [self.ci_run()] if ci is None else ci}
+                    ),
                 },
                 capture_output=True,
                 text=True,
@@ -222,3 +239,31 @@ esac
         result, calls, _ = self.run_release(*args, draft=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("PATCH", calls)
+
+    def ci_run(self, **overrides):
+        return {
+            "head_sha": self.commit,
+            "head_branch": "master",
+            "event": "push",
+            "status": "completed",
+            "conclusion": "success",
+            "html_url": "https://example.test/ci/42",
+            **overrides,
+        }
+
+    def test_refuses_to_publish_without_successful_push_ci_for_the_tag_commit(self):
+        args = ("publish-release", self.tag, self.release_id, self.tag_object)
+        for runs in (
+            [],
+            [self.ci_run(status="in_progress", conclusion=None)],
+            [self.ci_run(conclusion="failure")],
+            [self.ci_run(conclusion="cancelled")],
+            [self.ci_run(head_sha="d" * 40)],
+            [self.ci_run(event="pull_request")],
+            [self.ci_run(head_branch="other")],
+        ):
+            with self.subTest(runs=runs):
+                result, calls, _ = self.run_release(*args, ci=runs)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("/actions/workflows/ci.yml/runs", calls)
+                self.assertNotIn("PATCH", calls)

@@ -97,6 +97,39 @@ prepare_release() {
     printf 'tag=%s\nid=%s\ntag_object=%s\n' "$tag" "$id" "$tag_object" >> "$GITHUB_OUTPUT"
 }
 
+verify_release_ci() {
+    local tag=$1 commit run status conclusion url
+    if ! commit=$(gh api "repos/{owner}/{repo}/commits/$tag" |
+        jq -er '.sha | select(test("^[a-f0-9]{40}$"))'); then
+        printf 'Cannot resolve the commit for %s.\n' "$tag" >&2
+        return 1
+    fi
+    local endpoint="repos/{owner}/{repo}/actions/workflows/ci.yml/runs"
+    while true; do
+        if ! run=$(gh api --method GET "$endpoint" -f branch=master -f event=push \
+            -f "head_sha=$commit" -F per_page=1 | jq -cer --arg commit "$commit" '
+            .workflow_runs[0]
+            | select(.head_sha == $commit and .head_branch == "master" and .event == "push")
+        '); then
+            printf 'No master push CI run found for %s (%s).\n' "$tag" "$commit" >&2
+            return 1
+        fi
+        status=$(jq -er '.status' <<< "$run")
+        url=$(jq -er '.html_url' <<< "$run")
+        if [[ "$status" == completed ]]; then
+            conclusion=$(jq -er '.conclusion' <<< "$run")
+            if [[ "$conclusion" == success ]]; then
+                printf 'Master push CI passed for %s (%s): %s\n' "$tag" "$commit" "$url"
+                return 0
+            fi
+            printf 'Master push CI for %s concluded %s: %s\n' "$tag" "$conclusion" "$url" >&2
+            return 1
+        fi
+        printf 'Waiting for master push CI for %s (%s): %s\n' "$tag" "$status" "$url"
+        sleep 30 || return 1
+    done
+}
+
 publish_release() {
     local tag=$1 id=$2 expected_tag_object=$3 version tag_object api release expected missing
     validate_release_tag "$tag"
@@ -137,6 +170,11 @@ publish_release() {
         return 1
     fi
     if jq -e '.draft' <<< "$release" >/dev/null; then
+        verify_release_ci "$tag"
+        if ! tag_object=$(release_tag_object "$tag") || [[ "$tag_object" != "$expected_tag_object" ]]; then
+            printf 'Release tag moved or is unavailable: %s.\n' "$tag" >&2
+            return 1
+        fi
         # A recovered older release must not replace a newer release as latest.
         release=$(gh api --method PATCH "$api" -F draft=false -f make_latest=legacy)
     fi

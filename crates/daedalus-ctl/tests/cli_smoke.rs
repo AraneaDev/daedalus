@@ -1160,15 +1160,16 @@ async fn authenticated_cli_runs_manifest_actions_through_legacy_and_v2() {
     let ws_dir = dir.path().join("ws");
     tokio::fs::create_dir_all(&ws_dir).await.unwrap();
     #[cfg(unix)]
-    let runner = ["/bin/sh"].as_slice();
+    let runner = ["/bin/sh", "-c", "echo CLI_RUNNER_READY; exec /bin/sh"];
     #[cfg(windows)]
-    let runner = ["cmd.exe", "/Q"].as_slice();
-    let runner = serde_json::to_string(runner).unwrap();
+    let runner = ["cmd.exe", "/Q", "/K", "echo CLI_RUNNER_READY"];
+    let runner = serde_json::to_string(&runner).unwrap();
     tokio::fs::write(
         ws_dir.join(".daedalus.toml"),
         format!(
             r#"
-runner_command = {runner}
+[runner]
+command = {runner}
 
 [[actions]]
 id = "runner-ok"
@@ -1316,6 +1317,25 @@ shortcut = "Ctrl+R"
         panic!("expected one provisioned Runner: {runners:?}");
     };
     let pane_id = runner.id.to_string();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let snapshot = authenticated()
+                .args(["pane", "snapshot", &pane_id])
+                .output()
+                .await
+                .unwrap();
+            assert!(snapshot.status.success(), "{snapshot:?}");
+            if String::from_utf8_lossy(&snapshot.stdout)
+                .lines()
+                .any(|line| line.trim() == "CLI_RUNNER_READY")
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the configured manifest Runner did not start");
 
     let list_json = Command::new(bin)
         .args([
@@ -1368,8 +1388,6 @@ shortcut = "Ctrl+R"
     let list_plain_out = String::from_utf8_lossy(&list_plain.stdout);
     assert!(list_plain_out.contains("runner-ok"));
     assert!(list_plain_out.contains("Run Marker"));
-
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
     let initial = authenticated()
         .args(["rpc", "events", "--v2"])
