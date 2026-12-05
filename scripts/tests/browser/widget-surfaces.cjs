@@ -1002,12 +1002,12 @@ test("Workspace settings stack labels on phones and align fields at wider widths
       assert.equal(save.width, cancel.width);
       assert(Math.abs(shell.y + shell.height - (save.y + save.height) - 13) <= 1);
     }
-    const position = (field) => field.evaluate((input) => {
+    const fields = await name.or(percent).evaluateAll((inputs) => inputs.map((input) => {
       const label = input.labels[0].getBoundingClientRect();
       const rect = input.getBoundingClientRect();
       return { x: rect.x, height: rect.height, above: label.bottom <= rect.top, beside: label.right <= rect.left };
-    });
-    const fields = await Promise.all([position(name), position(percent)]);
+    }));
+    assert.equal(fields.length, 2);
     assert.equal(fields[0].x, fields[1].x);
     assert(fields.every((field) => compact ? field.above : field.beside), `${width}px`);
     assert(fields.every((field) => field.height === 34), `${width}px`);
