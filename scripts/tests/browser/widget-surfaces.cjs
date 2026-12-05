@@ -1100,6 +1100,7 @@ test("settings disables the Agent Board shortcut until a pending save finishes",
     await held;
     await route.continue();
   });
+  await page.getByRole("heading", { name: userWorkspace.name, exact: true }).waitFor();
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   const shortcut = settings.getByRole("button", { name: "Agent Board", exact: true });

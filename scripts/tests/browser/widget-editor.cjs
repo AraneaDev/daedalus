@@ -660,6 +660,7 @@ test("the widget Definition editor can review a library template before saving",
     state.library.templates = [reviewed];
   });
   await page.setViewportSize({ width: 320, height: 720 });
+  await page.getByRole("heading", { name: userWorkspace.name, exact: true }).waitFor();
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
