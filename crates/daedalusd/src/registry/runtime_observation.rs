@@ -15,6 +15,7 @@ struct RuntimeObservation {
 }
 
 impl Registry {
+    #[cfg(test)]
     pub async fn monitor_targets(&self) -> Vec<WorkspaceMonitorTarget> {
         self.monitor_targets_with_roots()
             .await
@@ -110,6 +111,7 @@ impl Registry {
             .collect()
     }
 
+    #[cfg(test)]
     pub async fn update_workspace_runtime(
         &self,
         workspace_id: WorkspaceId,
@@ -130,6 +132,7 @@ impl Registry {
 
     /// An unavailable Docker sample retains the last Docker observations. The
     /// local sample is independent and replaces the last local ports.
+    #[cfg(test)]
     pub(crate) async fn update_runtime_observations(
         &self,
         workspace_id: WorkspaceId,

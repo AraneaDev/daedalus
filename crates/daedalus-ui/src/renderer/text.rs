@@ -150,6 +150,7 @@ pub fn measure_cell_size_for_font(
 
 /// Measures the physical `(cell_w, cell_h)` of the chosen monospace font at the default
 /// `FONT_SIZE_LOGICAL` and `scale_factor`.
+#[cfg(test)]
 pub fn measure_cell_size(
     font_system: &mut FontSystem,
     mono_family_name: Option<&str>,

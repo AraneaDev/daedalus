@@ -467,6 +467,7 @@ impl AppState {
     }
 
     /// Toggles the Git worktree creator modal, closing other modals if opening.
+    #[cfg(test)]
     pub fn toggle_worktree_modal(&mut self) {
         if self.worktree_modal.open {
             self.worktree_modal.close();
@@ -521,6 +522,7 @@ impl AppState {
     }
 
     /// Cycles the active workspace forward (`delta > 0`) or backward (`delta < 0`), wrapping cleanly.
+    #[cfg(test)]
     pub fn cycle_workspace(&mut self, delta: isize) -> Option<WorkspaceId> {
         let next = self.adjacent_workspace(delta)?;
         self.select_workspace(next);

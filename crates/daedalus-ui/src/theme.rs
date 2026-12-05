@@ -481,6 +481,7 @@ fn ansi_indexed_color_with_palette(idx: u8, ansi_16: &[Rgba; 16]) -> Rgba {
 /// - `0..=15`: standard + bright ANSI colors
 /// - `16..=231`: 6×6×6 RGB color cube (`0, 95, 135, 175, 215, 255`)
 /// - `232..=255`: 24-step grayscale ramp (`8, 18, ..., 238`)
+#[cfg(test)]
 pub fn ansi_indexed_color(idx: u8) -> Rgba {
     ansi_indexed_color_with_palette(idx, &ANSI_16)
 }

@@ -223,6 +223,7 @@ fn list_worktrees(repo_dir: &Path, timeout: Duration) -> Result<Vec<WorktreeEntr
 }
 
 /// Creates a new Git worktree for `branch` under `<base_dir>/<repo_name>/<slug>` and returns its metadata.
+#[cfg(test)]
 pub fn create_worktree(
     repo_dir: &Path,
     branch: &str,

@@ -893,6 +893,7 @@ impl SettingsDialog {
         }
     }
 
+    #[cfg(test)]
     pub fn accessibility_description(&self) -> String {
         let mut description = format!("{}. Focused: {}.", self.heading(), self.label(self.focus));
         if self.select_all && self.focus.field_label().is_some() {

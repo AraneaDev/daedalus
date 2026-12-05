@@ -70,6 +70,7 @@ pub(crate) fn available_compose_project(
 
 /// Computes a conflict-free port offset, rewrites `.env` port/URL variables,
 /// and generates `.daedalus/compose.override.yml` when a Compose file exists.
+#[cfg(test)]
 pub fn prepare_workspace_isolation(
     name: &str,
     root_dir: &Path,

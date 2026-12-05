@@ -79,6 +79,7 @@ impl Registry {
         )))
     }
 
+    #[cfg(test)]
     pub async fn publish_external_status(
         &self,
         workspace_id: Option<WorkspaceId>,

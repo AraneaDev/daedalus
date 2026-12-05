@@ -293,6 +293,7 @@ impl SearchState {
     /// Computes the desired `scrollback_offset` to center/reveal the active [`SearchMatch`]
     /// in a viewport of `viewport_rows` rows, where `abs_row` spans
     /// `0..total_scrollback + viewport_rows` and the live viewport starts at `total_scrollback`.
+    #[cfg(test)]
     pub fn target_scroll_offset(&self, viewport_rows: usize) -> Option<usize> {
         self.target_scroll_offset_with_live_start(viewport_rows, None)
     }

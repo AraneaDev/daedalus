@@ -823,6 +823,7 @@ impl WorktreeModalState {
         self.submission_error = None;
     }
 
+    #[cfg(test)]
     pub fn push_char(&mut self, ch: char) {
         self.branch_input.push(ch);
         self.show_missing_branch = false;
