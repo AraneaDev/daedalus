@@ -2,7 +2,7 @@ use super::rpc::{RpcConnection, RpcError};
 use super::typed_actions;
 use super::{DEFAULT_PANE_COLS, DEFAULT_PANE_ROWS, PaneSelection, UiEvent, UiEventSink};
 use crate::agent_preset::AgentPreset;
-use crate::state::AgentReplacement;
+use crate::ui_commands::AgentReplacement;
 use daedalus_proto::actions::{
     ActionRequest, ActionResult, ClientActionSource, DefaultAgent, PaneProvisionOptions,
     PaneProvisionOutcome, ProvisionState, VERSION,

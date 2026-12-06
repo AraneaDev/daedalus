@@ -44,7 +44,7 @@ use workspace::{
 };
 
 use crate::agent_preset::AgentPreset;
-use crate::state::AgentReplacement;
+use crate::ui_commands::AgentReplacement;
 
 const DEFAULT_PANE_COLS: u16 = 120;
 const DEFAULT_PANE_ROWS: u16 = 36;

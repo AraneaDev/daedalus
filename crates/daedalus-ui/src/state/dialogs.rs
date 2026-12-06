@@ -1,5 +1,6 @@
 use super::{AgentPreset, WorkspaceActivityRow, WorkspaceView, remove_last_grapheme};
 use crate::input::UiAction;
+pub use crate::ui_commands::AgentReplacement;
 use daedalus_proto::actions_v2::BranchIntent;
 use daedalus_proto::{ActivityCursor, Assignment, CustomAction, PaneId, WorkspaceId};
 
@@ -91,12 +92,6 @@ pub enum SessionAction {
         workspace: WorkspaceId,
         row: WorkspaceActivityRow,
     },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AgentReplacement {
-    Preset(AgentPreset),
-    Saved(Assignment),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
