@@ -165,7 +165,7 @@ pub enum GlobalCommand {
     NextWorkspace,
     PreviousWorkspace,
     ToggleWorkspaceSidebar,
-    SidebarPanel(crate::sidebar_content::SidebarPanel),
+    SidebarPanel(crate::sidebar_panel::SidebarPanel),
     ToggleTerminalLayout,
     SwitchTheme(crate::theme::ThemeName),
     ResizeTerminalSplits,

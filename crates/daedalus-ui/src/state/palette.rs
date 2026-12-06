@@ -28,11 +28,11 @@ impl AppState {
             (NextWorkspace, self.workspaces.len() > 1),
             (PreviousWorkspace, self.workspaces.len() > 1),
             (
-                SidebarPanel(crate::sidebar_content::SidebarPanel::Details),
+                SidebarPanel(crate::sidebar_panel::SidebarPanel::Details),
                 workspace,
             ),
             (
-                SidebarPanel(crate::sidebar_content::SidebarPanel::RecentActions),
+                SidebarPanel(crate::sidebar_panel::SidebarPanel::RecentActions),
                 workspace,
             ),
             (SearchTerminal, connected && terminal),

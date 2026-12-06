@@ -3,6 +3,7 @@ use crate::layout::{
     SIDEBAR_ROW_LOGICAL_HEIGHT, SidebarList, sidebar_new_workspace_rect, sidebar_new_worktree_rect,
     vertical_scrollbar,
 };
+pub use crate::sidebar_panel::SidebarPanel;
 use crate::state::{AppState, WorkspaceView};
 pub(crate) use crate::text_edit::path_suffixes;
 use daedalus_proto::{
@@ -23,37 +24,6 @@ pub enum SidebarRow {
     Recap(crate::recap::RecapEntry),
     Disclosure(SidebarPanel, bool),
     PanelLine(SidebarPanel, String, Option<StatusLevel>),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SidebarPanel {
-    Details,
-    RecentActions,
-}
-
-impl SidebarPanel {
-    pub const ALL: [Self; 2] = [Self::Details, Self::RecentActions];
-
-    pub const fn index(self) -> usize {
-        match self {
-            Self::Details => 0,
-            Self::RecentActions => 1,
-        }
-    }
-
-    pub const fn title(self) -> &'static str {
-        match self {
-            Self::Details => "Workspace details",
-            Self::RecentActions => "Recent actions",
-        }
-    }
-
-    pub const fn default_label(self) -> &'static str {
-        match self {
-            Self::Details => "Open workspace details by default",
-            Self::RecentActions => "Open recent actions by default",
-        }
-    }
 }
 
 impl SidebarRow {

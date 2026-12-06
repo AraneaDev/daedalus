@@ -76,7 +76,7 @@ pub enum SettingsAction {
     SetPreferenceTheme(ThemePreference),
     SetPreferenceAgent(AgentPreset),
     SetPreferenceFont(f32),
-    SetSidebarPanelDefault(crate::sidebar_content::SidebarPanel, bool),
+    SetSidebarPanelDefault(crate::sidebar_panel::SidebarPanel, bool),
     ClearPublishedStatus(WorkspaceId, Option<String>),
     Workbench {
         operation: crate::workbench_operation::WorkbenchOperation,
@@ -107,7 +107,7 @@ pub enum Control {
     ChoosePreferenceAgent(AgentPreset),
     PreferenceFont,
     ApplyPreferenceFont,
-    PreferenceSidebarPanel(crate::sidebar_content::SidebarPanel),
+    PreferenceSidebarPanel(crate::sidebar_panel::SidebarPanel),
     AssignmentsPage,
     WidgetsPage,
     CustomWidgetsPage,

@@ -18,6 +18,7 @@ pub mod settings;
 pub mod setup_review;
 pub mod setup_tools;
 pub mod sidebar_content;
+pub mod sidebar_panel;
 pub mod state;
 pub mod text_edit;
 mod text_measure;
