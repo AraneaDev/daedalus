@@ -1,6 +1,5 @@
 use super::DaedalusApp;
 use daedalus_proto::{AgentState, PaneRole, PaneStatus, WorkspaceId};
-use daedalus_ui::action_feed::origin_label;
 use daedalus_ui::bridge::{DiagnosticReport, UiCommand};
 use daedalus_ui::{settings::DiagnosticSection, state::ConnectionState};
 use uuid::Uuid;
@@ -192,7 +191,7 @@ impl DaedalusApp {
                         None => "Workspace persistence health is unavailable.",
                     }.into());
                 }
-                session_lines.push(format!("Session origin · {}", origin_label(session.origin)));
+                session_lines.push(format!("Session origin · {}", session.origin.label()));
                 session_lines.push(format!("Session ID · {}", session.session_id));
             }
             session_lines.push(format!(
