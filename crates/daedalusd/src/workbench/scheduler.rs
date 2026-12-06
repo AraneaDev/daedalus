@@ -52,7 +52,12 @@ impl WorkbenchReads {
             }
             MapEntry::Vacant(entry) => {
                 entry.insert(refresh);
-                self.queue.push_back(id);
+                // A workspace that left and re-entered the schedule mid-read has no
+                // pending entry but still has its read in flight; that read's
+                // `finish` takes this request, so queueing a second read would race it.
+                if !self.active.values().any(|active| *active == id) {
+                    self.queue.push_back(id);
+                }
             }
         }
     }
@@ -449,5 +454,32 @@ mod tests {
         assert_eq!(reads.queue.len(), 1);
         let refresh = reads.pending[&id];
         assert_eq!(refresh, ScheduledRefresh::TimerAndRunner);
+    }
+
+    #[tokio::test]
+    async fn a_workspace_that_re_enters_the_schedule_mid_read_keeps_one_read() {
+        let id = WorkspaceId::new();
+        let mut reads = WorkbenchReads::default();
+        reads.request(id, ScheduledRefresh::Timer);
+        assert_eq!(reads.queue.pop_front(), Some(id));
+        let task = reads.jobs.spawn(async { Ok(None) });
+        reads.active.insert(task.id(), id);
+
+        reads.retain_registered(&[]);
+        reads.retain_registered(&[id]);
+        reads.request(id, ScheduledRefresh::Runner);
+
+        assert!(
+            reads.queue.is_empty(),
+            "a second read must not queue while the first is active"
+        );
+        // The in-flight read carries the new request to `finish`.
+        assert_eq!(reads.pending[&id], ScheduledRefresh::Runner);
+
+        let result = reads.jobs.join_next_with_id().await.unwrap();
+        reads.finish(result, &mut JoinSet::new());
+        assert!(reads.active.is_empty());
+        assert!(!reads.pending.contains_key(&id));
+        assert!(reads.queue.is_empty());
     }
 }
