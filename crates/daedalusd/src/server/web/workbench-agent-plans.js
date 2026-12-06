@@ -5,7 +5,7 @@ import {
   updateBoardOperationOptions, updateBoardPanel, updateRequiredOptions, writeBoard,
 } from "./workbench-agent-board.js";
 import { localClipboardWrite } from "./workbench-client-local.js";
-import { fillSelect, paneOptions } from "./workbench-coordination.js";
+import { fillSelect, paneOptions } from "./workbench-agent-picker.js";
 import {
   button, byId, element, labeledInput, on, stableList, textInput, valueOf,
 } from "./workbench-ui.js";
