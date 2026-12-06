@@ -202,7 +202,11 @@ impl State {
                 ))
             };
         }
-        let (revision, claim, changed) = self.plan_transition(command, origin, panes)?;
+        let transitions::Transition {
+            revision,
+            claim,
+            changed,
+        } = self.plan_transition(command, origin, panes)?;
         if changed {
             self.plans.prune_stopped(panes);
         }
