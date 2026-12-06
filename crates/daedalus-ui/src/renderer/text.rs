@@ -1,9 +1,12 @@
 mod agent_board;
 mod chrome;
+mod close_dialogs;
 #[cfg(test)]
 mod frame_tests;
 mod modal;
 mod pane_header;
+mod picker;
+mod search_bar;
 mod settings;
 mod setup_review;
 mod workspace_form;
@@ -234,7 +237,7 @@ pub struct TextRenderer {
     toolbar_glyph_buffer: Buffer,
     modal_items: Vec<ChromeTextItem>,
     pub(super) modal_text_quads: Vec<QuadInstance>,
-    find_query_hit: Option<modal::FindQueryHit>,
+    find_query_hit: Option<search_bar::FindQueryHit>,
     modal_glyphs: Vec<glyphon::CustomGlyph>,
     pub(super) has_modal_text: bool,
     pub(super) local_prompt_scroll_limit: usize,
