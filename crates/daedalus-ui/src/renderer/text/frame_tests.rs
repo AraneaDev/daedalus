@@ -57,7 +57,7 @@ impl Frame {
         self.renderer.prepare(
             &self.device,
             &self.queue,
-            &mut self.state,
+            &self.state,
             &self.layout,
             &Theme::dark(),
             w,

@@ -172,6 +172,8 @@ struct CachedPaneRows {
     scale_factor: f32,
     viewport_width: f32,
     theme: Theme,
+    /// Pane row generation these buffers were last shaped at.
+    rendered_generation: u64,
 }
 
 struct ChromeTextItem {
@@ -380,7 +382,7 @@ impl TextRenderer {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        state: &mut AppState,
+        state: &AppState,
         layout: &WorkspaceLayout,
         theme: &Theme,
         screen_w: f32,
@@ -412,7 +414,7 @@ impl TextRenderer {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        state: &mut AppState,
+        state: &AppState,
         layout: &WorkspaceLayout,
         theme: &Theme,
         screen_w: f32,
@@ -435,7 +437,7 @@ impl TextRenderer {
 
     fn update_visible_pane_buffers(
         &mut self,
-        state: &mut AppState,
+        state: &AppState,
         layout: &WorkspaceLayout,
         theme: &Theme,
     ) -> Vec<VisiblePaneDraw> {
@@ -448,11 +450,10 @@ impl TextRenderer {
             let Some(pane_id) = state.pane_id_for_role(pane_rect.role) else {
                 continue;
             };
-            let Some(pane_state) = state.panes.get_mut(&pane_id) else {
+            let Some(pane_state) = state.panes.get(&pane_id) else {
                 continue;
             };
 
-            let dirty_indices = pane_state.take_dirty_rows();
             let visible_rows = pane_state.visible_rows();
             let row_count = visible_rows.len().min(pane_rect.rows as usize);
 
@@ -467,7 +468,10 @@ impl TextRenderer {
                     scale_factor: 0.0,
                     viewport_width: 0.0,
                     theme: *theme,
+                    rendered_generation: 0,
                 });
+            let dirty_indices = pane_state.dirty_rows_since(entry.rendered_generation);
+            entry.rendered_generation = pane_state.row_generation();
 
             let needs_full_rebuild = entry.rows.len() != row_count
                 || (entry.scale_factor - self.scale_factor).abs() > 1e-4
@@ -1217,7 +1221,7 @@ mod tests {
         renderer.prepare(
             &device,
             &queue,
-            &mut state,
+            &state,
             &layout,
             &Theme::dark(),
             1200.,
@@ -1248,7 +1252,7 @@ mod tests {
         renderer.prepare(
             &device,
             &queue,
-            &mut state,
+            &state,
             &layout,
             &Theme::dark(),
             1200.,

@@ -695,9 +695,14 @@ impl GpuRenderer {
         self.presented_recap.visible_for(workspace)
     }
 
+    /// Furthest the local prompt can scroll, as measured by the last prepared frame.
+    pub fn local_prompt_scroll_limit(&self) -> usize {
+        self.text_renderer.local_prompt_scroll_limit
+    }
+
     pub fn render(
         &mut self,
-        state: &mut AppState,
+        state: &AppState,
         layout: &WorkspaceLayout,
     ) -> Result<FrameStatus, RenderError> {
         let screen_w = self.config.width as f32;
@@ -737,11 +742,6 @@ impl GpuRenderer {
             screen_h,
             cards.as_ref(),
         );
-        state.local_prompt.scroll_limit = self.text_renderer.local_prompt_scroll_limit;
-        state.local_prompt.scroll = state
-            .local_prompt
-            .scroll
-            .min(state.local_prompt.scroll_limit);
         let board_icons = &self.text_renderer.board_icon_quads;
         if !board_icons.is_empty() {
             let at = base_quad_count as usize;

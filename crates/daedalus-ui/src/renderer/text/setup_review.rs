@@ -289,15 +289,7 @@ mod tests {
                 dependency_install: None,
             },
         );
-        renderer.prepare(
-            &device,
-            &queue,
-            &mut state,
-            &layout,
-            &Theme::dark(),
-            320.,
-            420.,
-        );
+        renderer.prepare(&device, &queue, &state, &layout, &Theme::dark(), 320., 420.);
         assert!(
             renderer
                 .modal_items

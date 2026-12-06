@@ -312,10 +312,10 @@ fn snapshot_and_delta_patching_tracks_dirty_rows() {
 
     let pane = state.panes.get_mut(&agent_id).unwrap();
     pane.apply_snapshot(snapshot);
-    assert_eq!(pane.dirty_row_indices, vec![0, 1, 2]);
+    assert_eq!(pane.dirty_rows_since(0), vec![0, 1, 2]);
     assert_eq!(pane.scrollback_len, 10);
-    assert_eq!(pane.take_dirty_rows(), vec![0, 1, 2]);
-    assert!(pane.dirty_row_indices.is_empty());
+    let drawn = pane.row_generation();
+    assert!(pane.dirty_rows_since(drawn).is_empty());
 
     let delta = GridDelta {
         terminal_modes: Default::default(),
@@ -340,7 +340,7 @@ fn snapshot_and_delta_patching_tracks_dirty_rows() {
     );
 
     let pane = state.panes.get(&agent_id).unwrap();
-    assert_eq!(pane.dirty_row_indices, vec![1]);
+    assert_eq!(pane.dirty_rows_since(drawn), vec![1]);
     assert_eq!(row_text(&pane.visible_rows()[0]), "line zero");
     assert_eq!(row_text(&pane.visible_rows()[1]), "PATCHED!");
     assert_eq!(row_text(&pane.visible_rows()[2]), "line two");
