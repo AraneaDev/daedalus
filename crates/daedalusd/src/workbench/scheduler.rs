@@ -187,7 +187,7 @@ pub(crate) fn spawn(
                 _ = registry.workspace_membership_changed() => {
                     reads.retain_registered(&registry.scheduled_widget_workspaces().await);
                 }
-                completed = registry.runner_completions.next() => {
+                completed = registry.runner_completions().next() => {
                     for workspace in completed {
                         reads.request(workspace, ScheduledRefresh::Runner);
                     }
@@ -244,7 +244,7 @@ mod tests {
             crate::shell_integration::ShellIntegration::prepare(dir.path()).unwrap(),
             events,
         );
-        registry.workbench_store = WorkbenchStore::new(Some(storage.clone()));
+        registry.set_workbench_store(WorkbenchStore::new(Some(storage.clone())));
         let id = registry
             .create_workspace("Storage".into(), dir.path().into(), HashMap::new())
             .await
@@ -262,7 +262,7 @@ mod tests {
         })
         .unwrap();
 
-        let cold_reads = registry.workbench_store.cold_workspace_reads();
+        let cold_reads = registry.workbench_cold_reads();
         for (data, evict) in [
             (r#"{"revision":"private-data"}"#, false),
             ("{", false),
@@ -272,7 +272,7 @@ mod tests {
         ] {
             if evict {
                 // Force a new disk read after the repaired document was cached.
-                registry.workbench_store.evict_workspace(id);
+                registry.evict_workbench_workspace(id);
             }
             std::fs::write(&path, data).unwrap();
             reads.request_timers(vec![id]);
@@ -281,10 +281,7 @@ mod tests {
             tracing::dispatcher::with_default(&dispatch, || reads.finish(result, &mut jobs));
         }
 
-        assert_eq!(
-            registry.workbench_store.cold_workspace_reads() - cold_reads,
-            5
-        );
+        assert_eq!(registry.workbench_cold_reads() - cold_reads, 5);
         registry
             .close_workspace(id, false, false, false)
             .await
@@ -365,7 +362,7 @@ mod tests {
             crate::shell_integration::ShellIntegration::prepare(dir.path()).unwrap(),
             events,
         );
-        registry.workbench_store = WorkbenchStore::new(Some(dir.path().into()));
+        registry.set_workbench_store(WorkbenchStore::new(Some(dir.path().into())));
         let id = registry
             .create_workspace("Retry".into(), dir.path().into(), HashMap::new())
             .await

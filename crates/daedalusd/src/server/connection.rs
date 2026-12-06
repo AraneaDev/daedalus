@@ -311,7 +311,6 @@ async fn dispatch_connection_message(
             } else {
                 state
                     .registry
-                    .client_local
                     .register_desktop(session_id)
                     .map(|registration| {
                         state.local_registration = Some(registration);

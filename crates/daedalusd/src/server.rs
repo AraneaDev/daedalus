@@ -318,7 +318,7 @@ impl DaemonServer {
                     info!("shutting down daedalusd");
                     break;
                 }
-                _ = local_expiry.tick() => self.registry.client_local.sweep(),
+                _ = local_expiry.tick() => self.registry.sweep_client_local(),
                 Some(result) = client_tasks.join_next(), if !client_tasks.is_empty() => {
                     report_task_exit("rpc_client", false, false, result);
                 }

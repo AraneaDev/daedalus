@@ -380,7 +380,6 @@ impl Routes {
         };
         match self
             .registry
-            .client_local
             .register_browser(registration.session_id, registration.clipboard)
         {
             Ok(credential) => json_response(StatusCode::OK, json!({"credential": credential})),
@@ -434,7 +433,7 @@ impl Routes {
                     scope
                         .session
                         .map_or(Some("Select a connected client window or tab."), |id| {
-                            self.registry.client_local.unavailable(id, &definition.id)
+                            self.registry.client_local_unavailable(id, &definition.id)
                         })
                 } else if definition.id == "terminal.preview_image" && !cfg!(unix) {
                     Some("Image previews are unavailable on this daemon host.")

@@ -25,7 +25,7 @@ pub(super) async fn execute(
         )
     {
         let cursor = registry.action_cursor().await;
-        let result = registry.client_local.execute(call, origin)?;
+        let result = registry.execute_client_local(call, origin)?;
         return Ok(ActionReply { result, cursor });
     }
     let mutates = call.request.mutates();

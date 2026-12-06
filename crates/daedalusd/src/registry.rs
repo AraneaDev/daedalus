@@ -187,14 +187,14 @@ pub struct Registry {
     journal_epoch: WorkspaceId,
     action_log: Mutex<action_log::ActionLog>,
     action_calls: action_calls::ActionCalls,
-    pub(crate) client_local: client_local::ClientLocal,
+    client_local: client_local::ClientLocal,
     supervisor: Supervisor,
     shell_integration: ShellIntegration,
     event_tx: crate::event_broadcast::EventPublisher,
     state_store: Option<StateStore>,
     agent_bus: crate::agent_bus::Store,
-    pub(crate) workbench_store: WorkbenchStore,
-    pub(crate) runner_completions: Arc<crate::pane_actor::RunnerCompletions>,
+    workbench_store: WorkbenchStore,
+    runner_completions: Arc<crate::pane_actor::RunnerCompletions>,
     persist_lock: Arc<Mutex<persistence::PersistenceWriteState>>,
     snapshot_rejected: Arc<AtomicBool>,
     deferred_workspaces: Arc<RwLock<Vec<PersistedWorkspace>>>,
@@ -302,6 +302,77 @@ impl Registry {
         self.client_local
             .command(owner, browser, command)
             .map(|(reply, _)| reply)
+    }
+
+    pub(crate) fn sweep_client_local(&self) {
+        self.client_local.sweep();
+    }
+
+    pub(crate) fn register_desktop(
+        &self,
+        session_id: uuid::Uuid,
+    ) -> Result<client_local::DesktopRegistration, ProtoError> {
+        self.client_local.register_desktop(session_id)
+    }
+
+    pub(crate) fn register_browser(
+        &self,
+        session_id: uuid::Uuid,
+        clipboard: bool,
+    ) -> Result<uuid::Uuid, ProtoError> {
+        self.client_local.register_browser(session_id, clipboard)
+    }
+
+    pub(crate) fn client_local_unavailable(
+        &self,
+        session_id: uuid::Uuid,
+        action: &str,
+    ) -> Option<&'static str> {
+        self.client_local.unavailable(session_id, action)
+    }
+
+    pub(crate) fn execute_client_local(
+        &self,
+        call: daedalus_proto::actions_v2::ActionCall,
+        origin: daedalus_proto::actions::ActionOrigin,
+    ) -> Result<daedalus_proto::actions_v2::ActionValue, ProtoError> {
+        self.client_local.execute(call, origin)
+    }
+
+    pub(crate) async fn workbench_library(
+        &self,
+    ) -> Result<daedalus_proto::workbench::WidgetLibrary, ProtoError> {
+        self.workbench_store.library().await
+    }
+
+    pub(crate) async fn update_workbench_library(
+        &self,
+        revision: u64,
+        templates: Vec<daedalus_proto::workbench::WidgetTemplate>,
+    ) -> Result<crate::workbench::store::Change<daedalus_proto::workbench::WidgetLibrary>, ProtoError>
+    {
+        self.workbench_store
+            .update_library(revision, templates)
+            .await
+    }
+
+    pub(crate) fn runner_completions(&self) -> &crate::pane_actor::RunnerCompletions {
+        &self.runner_completions
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_workbench_store(&mut self, store: WorkbenchStore) {
+        self.workbench_store = store;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn workbench_cold_reads(&self) -> usize {
+        self.workbench_store.cold_workspace_reads()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn evict_workbench_workspace(&self, id: WorkspaceId) {
+        self.workbench_store.evict_workspace(id);
     }
 
     pub(crate) async fn record_action(
