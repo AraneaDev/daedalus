@@ -6,6 +6,7 @@ mod agent_picker;
 mod daemon_events;
 mod diagnostics;
 mod dialog_actions;
+mod keyboard;
 mod local_actions;
 mod pointer;
 mod preferences;
@@ -18,6 +19,7 @@ mod terminal_search;
 mod viewport;
 mod window_events;
 mod workspace_activity;
+mod workspace_navigation;
 mod workspace_settings;
 mod workspace_sharing;
 mod worktree_dialog;
@@ -30,13 +32,10 @@ use clap::Parser;
 use daedalus_proto::{PaneId, PaneRole, WorkspaceId, default_socket_path};
 use daedalus_ui::bridge::{BridgeConfig, UiCommand, UiEvent, UiEventSink};
 use daedalus_ui::config::UiConfig;
-use daedalus_ui::input::{
-    KeyRepeatGuard, UiAction, filter_modal_text, translate_overlay_key_with_modes,
-    windows_terminal_shortcut,
-};
+use daedalus_ui::input::{KeyRepeatGuard, UiAction};
 use daedalus_ui::layout::HitTarget;
 use daedalus_ui::renderer::GpuRenderer;
-use daedalus_ui::state::{ActiveOverlay, AgentPreset, AppState, ConnectionState, SearchControl};
+use daedalus_ui::state::{ActiveOverlay, AgentPreset, AppState, ConnectionState};
 use pointer::WheelScroll;
 use tracing_subscriber::EnvFilter;
 use viewport::ViewportMetrics;
@@ -353,39 +352,6 @@ impl DaedalusApp {
         self.state.workspace_form.hide_open(open);
     }
 
-    fn create_new_workspace(&mut self) {
-        if self.setup_installer_is_running() {
-            self.show_toast(
-                "Finish or close the setup terminal before starting another workspace.",
-                false,
-            );
-            return;
-        }
-        self.reset_setup_draft();
-        let folder = self.folder_suggestion();
-        self.state.workspace_form.begin(&folder);
-        self.hide_open_recent_projects();
-        self.refresh_recent_projects();
-        self.state
-            .workspace_form
-            .set_focus(daedalus_ui::workspace_form::Control::Folder);
-        self.state.close_search();
-        self.request_redraw();
-    }
-
-    fn refresh_recent_projects(&mut self) {
-        if !self.state.workspace_form.begin_recent_refresh() {
-            return;
-        }
-        let session = self.state.workspace_form.session();
-        if !self.send_command(UiCommand::RefreshRecentProjects { session }) {
-            self.state
-                .workspace_form
-                .finish_recent_refresh(session, true);
-        }
-        self.request_redraw();
-    }
-
     fn sidebar_list(&self) -> Option<std::sync::Arc<daedalus_ui::sidebar_content::SidebarContent>> {
         self.compute_current_layout()?.sidebar_content
     }
@@ -398,83 +364,6 @@ impl DaedalusApp {
         {
             self.state.sidebar.scroll = list.reveal(index);
         }
-    }
-
-    fn scroll_sidebar(&mut self, list: &daedalus_ui::sidebar_content::SidebarContent, offset: f32) {
-        let offset = offset.clamp(0., list.max_scroll);
-        if self.state.sidebar.scroll != offset {
-            self.state.sidebar.scroll = offset;
-            self.request_redraw();
-        }
-    }
-
-    fn toggle_sidebar_panel(&mut self, panel: daedalus_ui::sidebar_content::SidebarPanel) {
-        use daedalus_ui::sidebar_content::SidebarRow;
-        if self.state.active_workspace_id.is_none() {
-            return;
-        }
-        self.state.sidebar.panels[panel.index()] = !self.state.sidebar.panels[panel.index()];
-        if self
-            .compute_current_layout()
-            .is_some_and(|layout| layout.sidebar.is_none())
-        {
-            self.state.sidebar.override_panel = Some(true);
-            self.sync_divider_layout();
-            self.schedule_resize_flush();
-        }
-        if let Some(list) = self.sidebar_list()
-            && let Some(index) = list
-                .rows
-                .iter()
-                .position(|row| matches!(row, SidebarRow::Disclosure(kind, _) if *kind == panel))
-        {
-            self.state.sidebar.scroll = list.reveal(index);
-        }
-        self.request_redraw();
-    }
-
-    fn switch_workspace_by(&mut self, delta: isize) {
-        if let Some(next) = self.state.adjacent_workspace(delta) {
-            if self.state.active_workspace_id == Some(next) {
-                self.ensure_active_workspace_panes();
-                self.request_redraw();
-            } else {
-                self.activate_workspace(next);
-            }
-        }
-    }
-
-    fn activate_workspace(&mut self, id: WorkspaceId) {
-        self.state.focused_divider = None;
-        if self.state.active_workspace_id == Some(id) {
-            self.resume_setup_installer_review(id);
-            return;
-        }
-        if !self
-            .state
-            .workspaces
-            .iter()
-            .any(|workspace| workspace.id == id)
-        {
-            return;
-        }
-        let keep_board = daedalus_ui::agent_board::is_visible(&self.state);
-        self.cancel_divider_drag();
-        self.state.select_workspace(id);
-        self.pointer.retire_selection_gestures(&self.state);
-        if keep_board {
-            self.open_agent_board();
-            self.state.agent_board.focused =
-                Some(daedalus_ui::agent_board::Action::WorkspacePicker);
-        }
-        self.resume_setup_installer_review(id);
-        self.sync_bridge_workspace();
-        self.prepare_active_workbench_layout();
-        self.state.close_search();
-        self.ensure_active_workspace_panes();
-        self.reveal_active_workspace();
-        self.schedule_resize_flush();
-        self.request_redraw();
     }
 
     fn ensure_active_workspace_panes(&mut self) {
@@ -733,260 +622,6 @@ impl DaedalusApp {
             UiAction::Ignore => {}
         }
         self.pointer.retire_selection_gestures(&self.state);
-    }
-
-    fn key_pressed(
-        &mut self,
-        physical_key: winit::keyboard::PhysicalKey,
-        logical_key: &winit::keyboard::Key,
-        text: Option<&str>,
-        repeat: bool,
-    ) {
-        let overlay = self.state.active_overlay();
-        if overlay.is_none()
-            && self.state.image_preview_selected()
-            && logical_key == &winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape)
-        {
-            self.key_repeats.suppress(physical_key);
-            self.activate_session(HitTarget::CloseImageTab);
-            return;
-        }
-        if overlay.is_none() {
-            self.retire_unpainted_recap_focus();
-            if self.state.focused_output_opener.is_some()
-                && self.handle_output_opener_key(
-                    self.viewport_metrics(),
-                    physical_key,
-                    logical_key,
-                    repeat,
-                )
-            {
-                return;
-            }
-        }
-        if overlay.is_none() && self.handle_divider_key(physical_key, logical_key, repeat) {
-            return;
-        }
-        if matches!(overlay, None | Some(ActiveOverlay::ActionPalette))
-            && daedalus_ui::input::is_command_palette_shortcut(
-                logical_key,
-                self.modifiers,
-                cfg!(target_os = "macos"),
-            )
-        {
-            let action =
-                self.key_repeats
-                    .press(physical_key, repeat, UiAction::ToggleCommandPalette);
-            self.handle_ui_action(action);
-            return;
-        }
-        if overlay == Some(ActiveOverlay::FailureRecipients)
-            && let Some(choices) = &mut self.state.failure_recipients
-        {
-            self.key_repeats.suppress(physical_key);
-            use winit::keyboard::{Key, NamedKey};
-            match logical_key {
-                Key::Named(NamedKey::ArrowUp) => choices.advance(-1),
-                Key::Named(NamedKey::ArrowDown) => choices.advance(1),
-                Key::Named(NamedKey::Escape) => {
-                    self.handle_ui_action(UiAction::FailureRecipientCancel)
-                }
-                Key::Named(NamedKey::Enter) if !repeat => {
-                    self.handle_ui_action(UiAction::FailureRecipientConfirm);
-                }
-                _ => {}
-            }
-            self.request_redraw();
-            return;
-        }
-        if matches!(
-            overlay,
-            Some(
-                ActiveOverlay::SetupReview | ActiveOverlay::WorkspaceForm | ActiveOverlay::Settings
-            )
-        ) {
-            if overlay == Some(ActiveOverlay::Settings)
-                && self.modifiers.is_empty()
-                && let Some(viewport) = self.viewport_metrics()
-                && self.state.settings.scroll_output_key(
-                    logical_key,
-                    viewport.size.width as f32,
-                    viewport.size.height as f32,
-                    viewport.scale_factor,
-                )
-            {
-                self.key_repeats.suppress(physical_key);
-                self.request_redraw();
-                return;
-            }
-            if self
-                .key_repeats
-                .form_press(physical_key, logical_key, repeat)
-            {
-                if overlay == Some(ActiveOverlay::SetupReview) {
-                    self.setup_key(logical_key);
-                } else if overlay == Some(ActiveOverlay::WorkspaceForm) {
-                    self.workspace_form_key(logical_key);
-                } else {
-                    self.settings_key(logical_key);
-                }
-            }
-            return;
-        }
-        if overlay.is_none()
-            && (self.agent_board_key(logical_key, text, repeat)
-                || self.handle_recap_key(logical_key, repeat))
-        {
-            self.key_repeats.suppress(physical_key);
-            return;
-        }
-        let terminal_shortcut = if cfg!(target_os = "windows") && overlay.is_none() {
-            windows_terminal_shortcut(logical_key, self.modifiers)
-        } else {
-            None
-        };
-        let activate_find_control = overlay == Some(ActiveOverlay::Search)
-            && self
-                .state
-                .search
-                .as_ref()
-                .is_some_and(|search| search.focused_control() != SearchControl::Query)
-            && self.modifiers.difference(ModifiersState::SHIFT).is_empty()
-            && (matches!(
-                logical_key,
-                winit::keyboard::Key::Named(
-                    winit::keyboard::NamedKey::Enter | winit::keyboard::NamedKey::Space
-                )
-            ) || matches!(logical_key, winit::keyboard::Key::Character(text) if text == " "));
-        let shortcut = if activate_find_control {
-            Some(UiAction::SearchActivateControl)
-        } else {
-            terminal_shortcut
-        };
-        let action = shortcut.unwrap_or_else(|| {
-            let modes = self
-                .state
-                .focused_pane_id()
-                .and_then(|id| self.state.panes.get(&id))
-                .map_or_else(Default::default, |pane| pane.terminal_modes);
-            translate_overlay_key_with_modes(
-                logical_key,
-                text,
-                self.modifiers,
-                overlay,
-                cfg!(target_os = "macos"),
-                modes,
-            )
-        });
-        let action = self.key_repeats.press(physical_key, repeat, action);
-        self.handle_ui_action(action);
-    }
-
-    fn commit_text(&mut self, text: String) {
-        if self.state.active_overlay().is_none() {
-            self.retire_unpainted_recap_focus();
-            if self.state.focused_output_opener.take().is_some() {
-                self.request_redraw();
-            }
-        }
-        if self.state.active_overlay().is_none() && self.agent_board_text(&text) {
-            return;
-        }
-        match self.state.active_overlay() {
-            Some(ActiveOverlay::SetupReview) => {
-                self.state.setup_review.insert_text(&text);
-                self.request_redraw();
-            }
-            Some(ActiveOverlay::WorkspaceForm) => {
-                self.state.workspace_form.insert_text(&text);
-                self.request_redraw();
-            }
-            Some(ActiveOverlay::Settings) => {
-                self.state.settings.insert_text(&text);
-                self.request_redraw();
-            }
-            Some(ActiveOverlay::Worktree) => {
-                if let Some(cleaned) = filter_modal_text(&text, false) {
-                    self.handle_ui_action(UiAction::WorktreeModalText(cleaned));
-                }
-            }
-            Some(ActiveOverlay::Search) => {
-                if let Some(cleaned) = filter_modal_text(&text, true) {
-                    self.handle_ui_action(UiAction::SearchText(cleaned));
-                }
-            }
-            Some(ActiveOverlay::ActionPalette) => {
-                if let Some(cleaned) = filter_modal_text(&text, true) {
-                    self.handle_ui_action(UiAction::CommandPaletteText(cleaned));
-                }
-            }
-            Some(
-                ActiveOverlay::FailureRecipients
-                | ActiveOverlay::AgentPicker
-                | ActiveOverlay::CloseWorkspace
-                | ActiveOverlay::CloseTerminal
-                | ActiveOverlay::LocalAction,
-            ) => {}
-            None if self.state.recap.keyboard_row.is_none()
-                && self.state.agent_board.focused.is_none()
-                && self.state.focused_divider.is_none()
-                && !text.is_empty()
-                && !text.chars().all(char::is_control) =>
-            {
-                if text.chars().any(char::is_control) {
-                    self.handle_terminal_action(UiAction::SendBytes(text.into_bytes()));
-                } else {
-                    self.send_focused_terminal_input(|pane_id| UiCommand::SendTerminalText {
-                        pane_id,
-                        text,
-                    });
-                }
-            }
-            None => {}
-        }
-    }
-
-    fn handle_output_opener_key(
-        &mut self,
-        metrics: Option<ViewportMetrics>,
-        physical_key: winit::keyboard::PhysicalKey,
-        key: &winit::keyboard::Key,
-        repeat: bool,
-    ) -> bool {
-        use winit::keyboard::{Key, NamedKey};
-        if self.state.focused_output_opener.is_none() {
-            return false;
-        }
-        let target = metrics.and_then(|metrics| {
-            self.state
-                .output_focus_target(&self.layout_for(metrics))
-                .map(|(target, _)| target)
-        });
-        if let Some(target) = target
-            && self.modifiers.is_empty()
-        {
-            let activate = matches!(key, Key::Named(NamedKey::Enter | NamedKey::Space))
-                || matches!(key, Key::Character(text) if text == " ");
-            if activate || matches!(key, Key::Named(NamedKey::Escape)) {
-                self.key_repeats.suppress(physical_key);
-                if !repeat {
-                    self.state.focused_output_opener = None;
-                    if activate {
-                        match target {
-                            HitTarget::SidebarFailedRun(workspace) => {
-                                self.open_sidebar_failure(workspace)
-                            }
-                            _ => self.activate_session(target),
-                        }
-                    }
-                    self.request_redraw();
-                }
-                return true;
-            }
-        }
-        self.state.focused_output_opener = None;
-        self.request_redraw();
-        false
     }
 
     fn activate_session(&mut self, target: HitTarget) {
