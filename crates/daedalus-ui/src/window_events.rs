@@ -76,7 +76,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
         self.system_theme = window.theme();
         let theme_name = self.theme_preference.resolve(self.system_theme);
         self.ui_config.theme = theme_name;
-        self.state.settings.diagnostics.theme = theme_name;
+        self.state.set_theme(theme_name);
         let theme = Theme::from_preset(theme_name);
         let renderer = match GpuRenderer::new(
             Arc::clone(&window),

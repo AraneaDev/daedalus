@@ -81,7 +81,6 @@ impl DaedalusApp {
                 self.state
                     .settings
                     .set_sharing_workspace_label(sharing_destination);
-                self.state.settings.diagnostics.theme = self.ui_config.theme;
                 self.initialize_preferences_dialog();
                 self.state.settings.cargo_shortcuts_available =
                     self.state.daemon_features.workbench || self.state.cargo_shortcuts_available();

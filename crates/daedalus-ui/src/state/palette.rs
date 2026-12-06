@@ -50,7 +50,7 @@ impl AppState {
             (CloseTerminal, connected && terminal && !image_selected),
             (CloseImagePreview, terminal && image_selected),
             (ForwardControlK, connected && terminal),
-            (SwitchTheme(self.settings.diagnostics.theme), true),
+            (SwitchTheme(self.theme()), true),
             (ToggleWorkspaceSidebar, true),
         ]
         .into_iter()
