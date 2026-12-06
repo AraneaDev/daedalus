@@ -1,12 +1,14 @@
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use daedalus_proto::{ClientMessage, PaneId, RecentProject, ResponsePayload};
 use tokio::sync::mpsc;
-use tokio::task::JoinSet;
+use tokio::task::{Id, JoinSet};
 use tracing::warn;
 
+use super::lane_failure::{LaneFailure, settle};
 use super::rpc::RpcConnection;
 use super::task_join::joined;
 use super::{
@@ -31,6 +33,9 @@ pub(super) struct Lanes<'a> {
     recents: JoinSet<Result<Vec<RecentProject>, String>>,
     action_feed: JoinSet<UiEvent>,
     agent_board: JoinSet<Option<UiEvent>>,
+    /// Reply data for running worktree, action feed and agent board tasks, keyed by
+    /// task id, so a panicked task still answers. Removed when the task finishes.
+    pending_failures: HashMap<Id, LaneFailure>,
     inspections: inspection::Lane,
     terminal_reads: terminal_reads::Lane<'a>,
     widgets: widget_lane::WidgetLane<'a>,
@@ -77,6 +82,7 @@ impl<'a> Lanes<'a> {
             recents: JoinSet::new(),
             action_feed: JoinSet::new(),
             agent_board: JoinSet::new(),
+            pending_failures: HashMap::new(),
             inspections: inspection::Lane::default(),
             terminal_reads,
             widgets,
@@ -128,8 +134,9 @@ impl<'a> Lanes<'a> {
 
     /// Waits for the next lane result and emits its event, in fixed lane priority.
     ///
-    /// Returns without emitting when a lane task failed to join. A panic is logged with
-    /// the lane name; a cancellation from `abort_all` is expected and stays silent.
+    /// A panicked task is logged with the lane name. The agent board, action feed and
+    /// worktree lanes then emit their usual error reply; the other lanes emit nothing.
+    /// A cancellation from `abort_all` is expected and stays silent.
     pub(super) async fn drain_completed(&mut self) {
         let sink = self.sink;
         tokio::select! {
@@ -145,18 +152,26 @@ impl<'a> Lanes<'a> {
                 }
             }
             _ = self.repo_status.join_next(), if self.repo_status.has_job() => {}
-            Some(result) = self.agent_board.join_next(), if !self.agent_board.is_empty() => {
-                if let Some(Some(event)) = joined("agent board", result) {
+            Some(result) = self.agent_board.join_next_with_id(), if !self.agent_board.is_empty() => {
+                let event = settle("agent board", result, &mut self.pending_failures)
+                    .unwrap_or_else(|failure| failure.and_then(LaneFailure::event));
+                if let Some(event) = event {
                     sink.emit(event);
                 }
             }
-            Some(result) = self.action_feed.join_next(), if !self.action_feed.is_empty() => {
-                if let Some(event) = joined("workbench activity", result) {
+            Some(result) = self.action_feed.join_next_with_id(), if !self.action_feed.is_empty() => {
+                let event = settle("workbench activity", result, &mut self.pending_failures)
+                    .map(Some)
+                    .unwrap_or_else(|failure| failure.and_then(LaneFailure::event));
+                if let Some(event) = event {
                     sink.emit(event);
                 }
             }
-            Some(result) = self.worktrees.join_next(), if !self.worktrees.is_empty() => {
-                if let Some(event) = joined("worktree discovery", result) {
+            Some(result) = self.worktrees.join_next_with_id(), if !self.worktrees.is_empty() => {
+                let event = settle("worktree discovery", result, &mut self.pending_failures)
+                    .map(Some)
+                    .unwrap_or_else(|failure| failure.and_then(LaneFailure::event));
+                if let Some(event) = event {
                     sink.emit(event);
                 }
             }
@@ -226,7 +241,7 @@ impl<'a> Lanes<'a> {
             let request = conn.prepare_background(ClientMessage::DiscoverWorktrees { repo_dir });
             let endpoint = endpoint.to_owned();
             let auth_token = auth_token.map(str::to_owned);
-            self.worktrees.spawn(async move {
+            let task = self.worktrees.spawn(async move {
                 let operation = background_rpc::request(
                     &endpoint,
                     auth_token.as_deref(),
@@ -241,6 +256,8 @@ impl<'a> Lanes<'a> {
                 };
                 UiEvent::WorktreesDiscovered { session, result }
             });
+            self.pending_failures
+                .insert(task.id(), LaneFailure::Worktrees { session });
             return None;
         }
         if let UiCommand::PreviewImage {
@@ -270,7 +287,7 @@ impl<'a> Lanes<'a> {
         if let UiCommand::ReadActionEvents { token, after } = cmd {
             let endpoint = endpoint.to_owned();
             let auth_token = auth_token.map(str::to_owned);
-            self.action_feed.spawn(async move {
+            let task = self.action_feed.spawn(async move {
                 let operation = background_rpc::request(
                     &endpoint,
                     auth_token.as_deref(),
@@ -285,6 +302,8 @@ impl<'a> Lanes<'a> {
                 };
                 UiEvent::ActionFeedPage { token, result }
             });
+            self.pending_failures
+                .insert(task.id(), LaneFailure::ActionFeed { token });
             return None;
         }
         let transport = agent_board::Transport {
@@ -299,7 +318,9 @@ impl<'a> Lanes<'a> {
         } = cmd
         {
             if let Some(operation) = transport.managed(ticket, request, scope) {
-                self.agent_board.spawn(operation.run());
+                let failure = operation.failure();
+                let task = self.agent_board.spawn(operation.run());
+                self.pending_failures.insert(task.id(), failure);
             }
             return None;
         }
@@ -312,9 +333,12 @@ impl<'a> Lanes<'a> {
         } = cmd
         {
             let operation = transport.standalone(workspace_id, ticket, request, check, scope);
+            let failure = operation.failure();
             let sink = Arc::clone(sink);
-            self.agent_board
+            let task = self
+                .agent_board
                 .spawn(operation.run(move |event| sink.emit(event)));
+            self.pending_failures.insert(task.id(), failure);
             return None;
         }
         let prepare = |request| match (&cmd, &request) {
