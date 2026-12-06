@@ -278,7 +278,12 @@ export function createTerminalView({
       terminal.grid = null;
       return;
     }
-    if (grid && terminal.grid?.history_generation !== grid.history_generation && terminal.grid) resetHistory();
+    // Switching screens erases no history, but the rows on display belong to the other screen.
+    const switchedScreen = Boolean(terminal.grid?.terminal_modes?.alternate_screen) !==
+      Boolean(grid?.terminal_modes?.alternate_screen);
+    if (grid && terminal.grid && (terminal.grid.history_generation !== grid.history_generation || switchedScreen)) {
+      resetHistory();
+    }
     terminal.grid = grid;
     updateTerminalMeta();
     if (update.snapshot || update.deltas.length) {

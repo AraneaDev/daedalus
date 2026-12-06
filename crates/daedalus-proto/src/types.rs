@@ -591,6 +591,11 @@ pub struct TerminalModes {
     pub bracketed_paste: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub application_cursor: bool,
+    /// The alternate screen (DECSET 1049) is active. Clients reset scroll,
+    /// selection and Find when it changes, because the visible rows belong to
+    /// another screen even though saved history was not erased.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alternate_screen: bool,
 }
 
 impl TerminalModes {

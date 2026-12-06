@@ -9,6 +9,12 @@ use daedalus_proto::{
 };
 use native::{Info, Terminal};
 
+/// Alternate-screen rows are numbered in their own range. Primary row IDs are
+/// positional (`first_primary + y`), so they cannot skip past rows an alternate
+/// screen used; a disjoint range keeps a stale alternate anchor from resolving
+/// to a later primary row.
+const FIRST_ALTERNATE_ROW: u64 = 1 << 62;
+
 pub struct GhosttyVt {
     terminal: Terminal,
     modes: crate::terminal_modes::ModeObserver,
@@ -16,6 +22,10 @@ pub struct GhosttyVt {
     limit: usize,
     first_primary: u64,
     next_abs_row: u64,
+    alternate_base: u64,
+    next_alternate_row: u64,
+    /// Primary history length when the alternate screen was entered.
+    primary_history: usize,
     generation: u64,
     emitted: Option<GridSnapshot>,
     changed: bool,
@@ -34,6 +44,9 @@ impl GhosttyVt {
             limit: config.scrollback_limit,
             first_primary: 0,
             next_abs_row: u64::from(info.rows),
+            alternate_base: FIRST_ALTERNATE_ROW,
+            next_alternate_row: FIRST_ALTERNATE_ROW,
+            primary_history: 0,
             generation: 0,
             emitted: None,
             changed: true,
@@ -42,7 +55,7 @@ impl GhosttyVt {
 
     fn base(&self) -> u64 {
         if self.info.alternate {
-            0
+            self.alternate_base
         } else {
             self.first_primary
         }
@@ -125,10 +138,22 @@ impl GhosttyVt {
                 _ => {}
             }
         }
+        let switched = previous.alternate != self.info.alternate;
+        if self.info.alternate && (switched || full_reset) {
+            self.alternate_base = self.next_alternate_row;
+        }
+        if switched && self.info.alternate {
+            self.primary_history = previous.history;
+        }
+        // Switching screens erases no saved lines. Row IDs are not tracked while
+        // the alternate screen is active, so a primary history that comes back
+        // with another length may have been pruned: treat that as erased.
+        let primary_changed =
+            switched && !self.info.alternate && self.info.history != self.primary_history;
         if full_reset
             || cleared
-            || previous.alternate != self.info.alternate
-            || previous.history > self.info.history
+            || primary_changed
+            || (!switched && previous.history > self.info.history)
         {
             self.generation = self.generation.wrapping_add(1);
         }
@@ -137,9 +162,12 @@ impl GhosttyVt {
     }
 
     fn remember_row_ids(&mut self) {
-        self.next_abs_row = self
-            .next_abs_row
-            .max(self.base().saturating_add(self.total() as u64));
+        let end = self.base().saturating_add(self.total() as u64);
+        if self.info.alternate {
+            self.next_alternate_row = self.next_alternate_row.max(end);
+        } else {
+            self.next_abs_row = self.next_abs_row.max(end);
+        }
     }
 }
 
@@ -190,6 +218,7 @@ impl VtEngine for GhosttyVt {
         let mut modes = self.modes.modes();
         modes.bracketed_paste = self.info.bracketed_paste;
         modes.application_cursor = self.info.application_cursor;
+        modes.alternate_screen = self.info.alternate;
         modes
     }
 

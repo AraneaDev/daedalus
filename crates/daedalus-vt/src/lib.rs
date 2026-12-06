@@ -498,7 +498,8 @@ mod tests {
             scrollback_limit: 4,
         });
         vt.feed(b"A\x1b7\x1b[2;3H\x1b[?1049hALT\x1b7\x1b[3;4H\x1b8B");
-        assert_eq!(vt.row_text_from(0, 0).trim_end(), "ALTB");
+        // The alternate screen numbers its rows after the primary rows 0..=2.
+        assert_eq!(vt.row_text_from(3, 0).trim_end(), "ALTB");
         vt.feed(b"\x1b[?1049l\x1b8C");
         assert_eq!(vt.row_text_from(0, 0).trim_end(), "AC");
     }
@@ -731,6 +732,84 @@ mod tests {
         check(&mut BuiltinVt::new(config));
     }
 
+    fn retained_ids(vt: &dyn VtEngine) -> Vec<u64> {
+        vt.scrollback_window(0, 64)
+            .into_iter()
+            .map(|row| row.abs_row)
+            .collect()
+    }
+
+    #[test]
+    fn alternate_screen_round_trip_keeps_primary_anchors() {
+        fn check(vt: &mut dyn VtEngine) {
+            let pane = PaneId::new();
+            vt.feed(b"anchor-line\r\nsecond\r\nthird\r\nfourth\r\n");
+            let anchor = vt.search("anchor-line", true)[0].abs_row;
+            let generation = vt.history_generation();
+            let primary = retained_ids(vt);
+            assert!(vt.history_offset_at(anchor, 2).is_some());
+
+            vt.feed(b"\x1b[?1049h");
+            assert!(vt.snapshot(pane, 1).terminal_modes.alternate_screen);
+            vt.feed(b"alt-one\r\nalt-two\r\nalt-three\r\nalt-four");
+            let alternate = retained_ids(vt);
+            assert_eq!(vt.history_generation(), generation);
+            assert!(alternate.iter().all(|row| !primary.contains(row)));
+
+            vt.feed(b"\x1b[?1049l");
+            let restored = vt.take_dirty_delta(pane, 2).unwrap();
+            assert!(!restored.terminal_modes.alternate_screen);
+            assert_eq!(restored.history_generation, generation);
+            assert_eq!(vt.search("anchor-line", true)[0].abs_row, anchor);
+            assert_eq!(vt.row_text_from(anchor, 0), "anchor-line");
+            assert!(vt.history_offset_at(anchor, 2).is_some());
+
+            vt.feed(b"after-one\r\nafter-two\r\nafter-three\r\nafter-four");
+            let after = retained_ids(vt);
+            assert!(after.contains(&anchor));
+            assert!(alternate.iter().all(|row| !after.contains(row)));
+            for &row in &alternate {
+                assert_eq!(vt.history_offset_at(row, 2), None);
+            }
+        }
+        let config = VtConfig {
+            cols: 16,
+            rows: 3,
+            scrollback_limit: 20,
+        };
+        check(&mut BuiltinVt::new(config));
+        #[cfg(feature = "ghostty-vt")]
+        check(&mut ghostty::GhosttyVt::new(config));
+    }
+
+    #[test]
+    fn erasing_saved_lines_still_invalidates_anchors_after_an_alternate_screen() {
+        fn check(vt: &mut dyn VtEngine) {
+            vt.feed(b"anchor-line\r\nsecond\r\nthird\r\nfourth\r\n");
+            vt.feed(b"\x1b[?1049h");
+            vt.feed(b"alt");
+            vt.feed(b"\x1b[?1049l");
+            let anchor = vt.search("anchor-line", true)[0].abs_row;
+            let generation = vt.history_generation();
+
+            vt.feed(b"\x1b[3J");
+            assert_ne!(vt.history_generation(), generation);
+            assert_eq!(vt.history_offset_at(anchor, 2), None);
+
+            let erased = vt.history_generation();
+            vt.feed(b"\x1bc");
+            assert_ne!(vt.history_generation(), erased);
+        }
+        let config = VtConfig {
+            cols: 16,
+            rows: 3,
+            scrollback_limit: 20,
+        };
+        check(&mut BuiltinVt::new(config));
+        #[cfg(feature = "ghostty-vt")]
+        check(&mut ghostty::GhosttyVt::new(config));
+    }
+
     #[test]
     fn builtin_full_reset_retires_prior_history_and_saved_screen() {
         let pane = PaneId::new();
@@ -912,25 +991,27 @@ mod tests {
 
         vt.feed(b"\x1b[?1049halternate-marker");
         let alternate = vt.take_dirty_delta(pane, 2).unwrap();
-        assert!(alternate.history_generation > primary.history_generation);
+        assert_eq!(alternate.history_generation, primary.history_generation);
+        assert!(alternate.terminal_modes.alternate_screen);
         assert_eq!(alternate.scrollback_len, Some(0));
         assert!(vt.search("primary-marker", true).is_empty());
-        assert_eq!(vt.search("alternate-marker", true)[0].abs_row, 0);
+        assert_eq!(vt.search("alternate-marker", true)[0].abs_row, 4);
         let ids: Vec<_> = vt
             .scrollback_window(0, 10)
             .into_iter()
             .map(|row| row.abs_row)
             .collect();
-        assert_eq!(ids, [0, 1, 2]);
+        assert_eq!(ids, [4, 5, 6]);
         vt.feed(b"\r\nother\r\nmore\r\nlast\x1b[3J\x1b[?1049l");
 
         let restored = vt.take_dirty_delta(pane, 3).unwrap();
-        assert!(restored.history_generation > alternate.history_generation);
+        assert_eq!(restored.history_generation, alternate.history_generation);
+        assert!(!restored.terminal_modes.alternate_screen);
         assert_eq!(restored.scrollback_len, Some(1));
         assert_eq!(vt.search("primary-marker", true)[0].abs_row, 0);
         assert!(vt.search("alternate-marker", true).is_empty());
         vt.feed(b"\r\nnew-primary");
-        assert_eq!(vt.search("new-primary", true)[0].abs_row, 4);
+        assert_eq!(vt.search("new-primary", true)[0].abs_row, 8);
     }
 
     #[test]
