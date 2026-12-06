@@ -436,12 +436,9 @@ impl DaedalusApp {
             PlanAction::OpenLeadTerminal(id) => {
                 if let Some(pane) = plans::created_goal(&panel.plans, id).and_then(|plan| {
                     plan_queries::online_lead_terminal(panel.plans.board.as_ref()?, plan)
-                }) && self
-                    .state
-                    .active_workspace()
-                    .is_some_and(|workspace| workspace.panes.contains(&pane))
+                }) && self.can_focus_board_pane(pane)
                 {
-                    self.activate_agent_board(Action::Focus(pane));
+                    self.focus_pane(pane);
                 }
             }
             PlanAction::CopyLeadBrief(id) => {
