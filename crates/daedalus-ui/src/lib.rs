@@ -20,6 +20,7 @@ pub mod sidebar_content;
 pub mod state;
 pub mod text_edit;
 pub mod theme;
+pub mod ui_commands;
 pub mod widget_editor;
 pub mod workspace_form;
 pub mod workspace_widgets;

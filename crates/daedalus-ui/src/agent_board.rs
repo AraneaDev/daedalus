@@ -1,4 +1,5 @@
 use crate::state::AppState;
+pub use crate::ui_commands::WorkspaceScope;
 pub use daedalus_proto::agent_bus::TaskStage as Stage;
 use daedalus_proto::agent_bus::{
     ApprovalMode, Board, Event, EventKind, Outcome, Participant, Request, Task,
@@ -6,10 +7,6 @@ use daedalus_proto::agent_bus::{
 use daedalus_proto::{PaneId, PaneRole, WorkspaceId};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
     time::Instant,
 };
 use unicode_segmentation::UnicodeSegmentation;
@@ -183,19 +180,6 @@ pub struct ApprovalDraft {
 pub struct ParticipantRoster {
     pub orchestrator: Option<String>,
     pub participants: Vec<Participant>,
-}
-
-#[derive(Debug, Default, Clone)]
-pub struct WorkspaceScope(Arc<AtomicBool>);
-
-impl WorkspaceScope {
-    pub fn retire(&self) {
-        self.0.store(true, Ordering::Release);
-    }
-
-    pub fn is_current(&self) -> bool {
-        !self.0.load(Ordering::Acquire)
-    }
 }
 
 #[derive(Debug, Default)]

@@ -136,12 +136,12 @@ pub enum UiCommand {
         ticket: uuid::Uuid,
         request: daedalus_proto::agent_bus::Request,
         check: AgentBoardCheck,
-        scope: crate::agent_board::WorkspaceScope,
+        scope: crate::ui_commands::WorkspaceScope,
     },
     AgentPlan {
         ticket: uuid::Uuid,
         request: daedalus_proto::actions_v2::ActionRequest,
-        scope: crate::agent_board::WorkspaceScope,
+        scope: crate::ui_commands::WorkspaceScope,
     },
     Workbench {
         workspace_id: WorkspaceId,
@@ -290,7 +290,7 @@ pub enum UiCommand {
         workspace_id: WorkspaceId,
         old_pane_id: Option<PaneId>,
         role: daedalus_proto::PaneRole,
-        options: crate::settings::TerminalLaunchOptions,
+        options: crate::ui_commands::TerminalLaunchOptions,
         ticket: uuid::Uuid,
         cols: u16,
         rows: u16,

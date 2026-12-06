@@ -1,16 +1,10 @@
 use super::{Control, SettingsAction, SettingsDialog};
 use crate::agent_preset::AgentPreset;
 use crate::assignments::Assignment;
+pub use crate::ui_commands::TerminalLaunchOptions;
 use daedalus_proto::{PaneId, PaneRole, WorkspaceId};
 use std::collections::HashMap;
 use uuid::Uuid;
-
-#[derive(Clone, Debug)]
-pub struct TerminalLaunchOptions {
-    pub command: Option<Vec<String>>,
-    pub shell: Option<String>,
-    pub env: HashMap<String, String>,
-}
 
 #[derive(Clone, Copy, Debug)]
 pub enum TerminalLaunchMode {

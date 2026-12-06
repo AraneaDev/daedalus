@@ -991,7 +991,7 @@ mod tests {
             workspace_id,
             old_pane_id: None,
             role: PaneRole::Runner,
-            options: crate::settings::TerminalLaunchOptions {
+            options: crate::ui_commands::TerminalLaunchOptions {
                 command: Some(vec!["local-check".into(), "with spaces".into(), "".into()]),
                 shell: Some("/bin/sh".into()),
                 env: HashMap::from([("MODE".into(), "local review".into())]),

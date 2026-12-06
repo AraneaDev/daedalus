@@ -1,5 +1,5 @@
 use daedalus_proto::actions_v2::ActionRequest;
-use daedalus_proto::agent_bus::{ApprovalMode, Board, Reply, Request};
+use daedalus_proto::agent_bus::{ApprovalMode, Board, Reply, Request, TaskStage};
 use daedalus_proto::{ClientMessage, ResponsePayload, WorkspaceId};
 use std::{
     path::{Path, PathBuf},
@@ -8,14 +8,14 @@ use std::{
 use uuid::Uuid;
 
 use super::{UiEvent, background_rpc, rpc::RpcConnection, typed_actions};
-use crate::agent_board::{Stage, WorkspaceScope};
+use crate::ui_commands::WorkspaceScope;
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AgentBoardCheck {
     pub mode: Option<ApprovalMode>,
     pub reconnect: bool,
     pub offline_task: bool,
-    pub cancel_stage: Option<Stage>,
+    pub cancel_stage: Option<TaskStage>,
 }
 
 pub(super) struct Transport<'a> {
