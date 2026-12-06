@@ -30,7 +30,7 @@ function planSelection(workspace) {
 }
 
 function renderPlanSurfaces(view) {
-  renderPlanBoard(view);
+  updatePlanBoard(view);
   if (view.state && view.section === "participants") renderMembers(view, boardActions);
 }
 
@@ -52,7 +52,7 @@ function readPlanBoard(view) {
     }).catch((error) => {
       if (isCurrentBoard(view)) {
         view.planError = error.message;
-        renderPlanBoard(view);
+        updatePlanBoard(view);
       }
       throw error;
     }).finally(() => { view.planRead = null; });
@@ -248,7 +248,7 @@ function openAttentionPlan(view, target, origin) {
   view.attentionPlan = { planId: target.planId, taskKey, origin };
   view.planSelection.expandedPlan = target.planId;
   view.planSelection.expandedTask = taskKey;
-  renderPlanBoard(view);
+  updatePlanBoard(view);
   focusPlanControl(taskKey ?? target.planId, taskKey ? "task-details" : "plan-details");
 }
 
@@ -257,7 +257,7 @@ function closeAttentionPlan(view, { focus = true, hidePlan = false } = {}) {
   view.attentionPlan = null;
   if (taskKey) view.planSelection.expandedTask = null;
   if (!taskKey || hidePlan) view.planSelection.expandedPlan = null;
-  renderPlanBoard(view);
+  updatePlanBoard(view);
   if (focus) focusAttention(view, origin);
 }
 
@@ -266,7 +266,7 @@ function closePlanDetail(view, { hidePlan = false } = {}) {
   const task = !hidePlan && expandedTask;
   if (!task) view.planSelection.expandedPlan = null;
   view.planSelection.expandedTask = null;
-  renderPlanBoard(view);
+  updatePlanBoard(view);
   focusPlanControl(task || expandedPlan, task ? "task-details" : "plan-details");
 }
 
@@ -276,19 +276,15 @@ function openStopConfirmation(view, pane) {
   }, () => ({ kind: "confirm_stopped", pane }), "Write hold released.");
 }
 
-function planTaskCard(view, plan, task, active) {
+function planTaskCard(view, plan, task, active, actions) {
   const card = element("article");
   const key = plan.id + "/" + task.spec.id;
   card.dataset.focusGroup = key;
   const access = task.spec.access === "write" ? "Write" : "Read-only";
   const open = view.planSelection.expandedTask === key;
   card.className = "plan-task-row";
-  const toggle = button(access + " · " + task.spec.assignee + " · " + task.spec.goal, () => {
-    if (open && view.attentionPlan?.taskKey === key) return closeAttentionPlan(view);
-    if (view.attentionPlan?.taskKey) view.attentionPlan = null;
-    view.planSelection.expandedTask = open ? null : key;
-    renderPlanBoard(view);
-  });
+  const toggle = button(access + " · " + task.spec.assignee + " · " + task.spec.goal,
+    () => actions.toggleTaskDetails(view, key, open));
   toggle.dataset.focusKey = "task-details";
   toggle.setAttribute("aria-expanded", String(open));
   card.append(toggle);
@@ -302,7 +298,7 @@ function planTaskCard(view, plan, task, active) {
   return card;
 }
 
-function planTaskGroups(view, plan, active, { expanded = false } = {}) {
+function planTaskGroups(view, plan, active, actions, { expanded = false } = {}) {
   const groups = element("div");
   groups.className = "plan-task-groups";
   const summary = element("ul");
@@ -316,7 +312,7 @@ function planTaskGroups(view, plan, active, { expanded = false } = {}) {
       const group = element("section");
       const cards = element("div");
       cards.className = "product-list";
-      cards.append(...tasks.map((task) => planTaskCard(view, plan, task, active)));
+      cards.append(...tasks.map((task) => planTaskCard(view, plan, task, active, actions)));
       group.append(element("h3", title), cards);
       groups.append(group);
     } else summary.append(element("li", title));
@@ -343,7 +339,7 @@ function nextGoalAction(plan) {
   return "";
 }
 
-function renderPlan(view, plan, active) {
+function renderPlan(view, plan, active, actions) {
   const card = element("article");
   card.className = "plan-overview";
   card.dataset.focusGroup = plan.id;
@@ -372,7 +368,7 @@ function renderPlan(view, plan, active) {
     card.append(planHandoff(view, plan));
   }
   card.append(...planSummary(view, plan, active, open));
-  const expand = planExpandButton(view, plan, active, open, reviewing);
+  const expand = planExpandButton(view, plan, active, open, reviewing, actions);
   if (open) {
     const bar = element("header");
     bar.className = "plan-detail-bar";
@@ -382,13 +378,13 @@ function renderPlan(view, plan, active) {
   if (open) {
     if (reviewing) {
       card.dataset.review = "";
-      card.append(revisionReview(view, plan, active));
+      card.append(revisionReview(view, plan, active, actions));
     } else {
       card.append(element("h3", "Team"), planTerminalRows(view, plan));
-      if (plan.tasks.length) card.append(planTaskGroups(view, plan, active, { expanded: true }));
+      if (plan.tasks.length) card.append(planTaskGroups(view, plan, active, actions, { expanded: true }));
     }
     if (active && !reviewing) card.append(planCli(view, plan), cancelPlanButton(view, plan));
-  } else if (plan.tasks.length && !reviewing) card.append(planTaskGroups(view, plan, active, { expanded: false }));
+  } else if (plan.tasks.length && !reviewing) card.append(planTaskGroups(view, plan, active, actions, { expanded: false }));
   return card;
 }
 
@@ -409,22 +405,16 @@ function planSummary(view, plan, active, open) {
   return lines;
 }
 
-function planExpandButton(view, plan, active, open, reviewing) {
-  const expand = button(open ? "Hide plan details" : reviewing ? "Review revision " + plan.revision : "View plan details", () => {
-    if (open && view.attentionPlan?.planId === plan.id) return closeAttentionPlan(view, { focus: true, hidePlan: true });
-    if (open) return closePlanDetail(view, { hidePlan: true });
-    view.attentionPlan = null;
-    view.planSelection.expandedPlan = plan.id;
-    view.planSelection.expandedTask = null;
-    renderPlanBoard(view);
-  });
+function planExpandButton(view, plan, active, open, reviewing, actions) {
+  const expand = button(open ? "Hide plan details" : reviewing ? "Review revision " + plan.revision : "View plan details",
+    () => actions.togglePlanDetails(view, plan, open));
   expand.setAttribute("aria-expanded", String(open));
   expand.dataset.focusKey = "plan-details";
   if (!active) expand.setAttribute("aria-label", expand.textContent + " · " + plan.goal);
   return expand;
 }
 
-function revisionReview(view, plan, active) {
+function revisionReview(view, plan, active, actions) {
   const review = element("section");
   review.className = "plan-revision-review";
   review.setAttribute("aria-label", "Revision review");
@@ -435,7 +425,7 @@ function revisionReview(view, plan, active) {
   const online = new Set(view.plans.participants.filter(({ online }) => online).map(({ name }) => name));
   for (const task of plan.tasks) {
     const { spec } = task;
-    const row = planTaskCard(view, plan, task, active);
+    const row = planTaskCard(view, plan, task, active, actions);
     const caption = element("p", (spec.access === "write" ? "Write" : "Read-only") +
       " · " + spec.assignee + " · " + (online.has(spec.assignee) ? "Online" : "Offline"));
     caption.className = "plan-meta";
@@ -449,8 +439,8 @@ function revisionReview(view, plan, active) {
     tasks.append(row);
   }
   review.append(element("h3", "Proposed tasks"), tasks);
-  const actions = revisionDecisionActions(view, plan);
-  review.append(planCli(view, plan), cancelPlanButton(view, plan), actions);
+  const decision = revisionDecisionActions(view, plan);
+  review.append(planCli(view, plan), cancelPlanButton(view, plan), decision);
   return review;
 }
 
@@ -497,7 +487,7 @@ function clearPlanSelection(view) {
 function collapsePlanSelection(view) {
   if (!view.planSelection.expandedPlan) return;
   clearPlanSelection(view);
-  renderPlanBoard(view);
+  updatePlanBoard(view);
 }
 
 function setPlanOverview(view, open, focus = true) {
@@ -508,12 +498,41 @@ function setPlanOverview(view, open, focus = true) {
   }
   view.planOverview = open;
   clearPlanSelection(view);
-  renderPlanBoard(view);
+  updatePlanBoard(view);
   updateBoardPanel();
   if (focus) byId("board-plan-overview")?.focus();
 }
 
-function renderPlanBoard(view) {
+function toggleTaskDetails(view, key, open) {
+  if (open && view.attentionPlan?.taskKey === key) return closeAttentionPlan(view);
+  if (view.attentionPlan?.taskKey) view.attentionPlan = null;
+  view.planSelection.expandedTask = open ? null : key;
+  updatePlanBoard(view);
+}
+
+function togglePlanDetails(view, plan, open) {
+  if (open && view.attentionPlan?.planId === plan.id) return closeAttentionPlan(view, { focus: true, hidePlan: true });
+  if (open) return closePlanDetail(view, { hidePlan: true });
+  view.attentionPlan = null;
+  view.planSelection.expandedPlan = plan.id;
+  view.planSelection.expandedTask = null;
+  updatePlanBoard(view);
+}
+
+function setPlanHistory(view, show) {
+  view.planSelection.showPlanHistory = show;
+  updatePlanBoard(view);
+}
+
+// What the plan views may do. Views call these; they never name the controller directly.
+const planActions = { beginGoalDraft, setPlanHistory, setPlanOverview, toggleTaskDetails, togglePlanDetails };
+
+// The plan board's one render entry: controllers call this, never the view directly.
+function updatePlanBoard(view) {
+  renderPlanBoard(view, planActions);
+}
+
+function renderPlanBoard(view, actions) {
   renderAttention(view, boardActions);
   const { plans, planError, planOverview } = view;
   const { expandedPlan, expandedTask, showPlanHistory } = view.planSelection;
@@ -530,7 +549,7 @@ function renderPlanBoard(view) {
     Boolean(view.state), session.activeWorkspace?.panes.map(({ id }) => id), goalSetup]), () => {
     if (!plans) return [element("p", planError ? "Goal plans unavailable · " + planError : "Loading goal plan…")];
     const overview = button(planOverview ? "Back" : "Goals",
-      () => setPlanOverview(view, !planOverview), null, planOverview ? "chevron-left" : "board");
+      () => actions.setPlanOverview(view, !planOverview), null, planOverview ? "chevron-left" : "board");
     overview.id = "board-plan-overview";
     overview.dataset.focusKey = "plan-overview";
     const nodes = [];
@@ -542,7 +561,7 @@ function renderPlanBoard(view) {
       nodes.push(header);
     } else nodes.push(overview);
     if (planError) nodes.push(element("p", "Could not refresh goal plans · " + planError));
-    if (plans.active) nodes.push(renderPlan(view, plans.active, true));
+    if (plans.active) nodes.push(renderPlan(view, plans.active, true, actions));
     for (const hold of plans.write_holds) {
       const current = plans.active?.tasks.some(({ spec, attempts, status }) => spec.access === "write" &&
         ["running", "interrupted"].includes(status) && attempts.at(-1)?.pane === hold.pane);
@@ -558,16 +577,14 @@ function renderPlanBoard(view) {
       nodes.push(notice);
     }
     if (plans.history.length && planOverview) {
-      nodes.push(element("h2", "Recent goals"), ...plans.history.map((plan) => renderPlan(view, plan, false)));
+      nodes.push(element("h2", "Recent goals"), ...plans.history.map((plan) => renderPlan(view, plan, false, actions)));
     } else if (plans.history.length) {
-      const history = button(showPlanHistory ? "Hide plan history" : "Plan history", () => {
-        view.planSelection.showPlanHistory = !showPlanHistory;
-        renderPlanBoard(view);
-      });
+      const history = button(showPlanHistory ? "Hide plan history" : "Plan history",
+        () => actions.setPlanHistory(view, !showPlanHistory));
       history.dataset.focusKey = "plan-history";
       history.setAttribute("aria-expanded", String(showPlanHistory));
       nodes.push(history);
-      if (showPlanHistory) nodes.push(...plans.history.map((plan) => renderPlan(view, plan, false)));
+      if (showPlanHistory) nodes.push(...plans.history.map((plan) => renderPlan(view, plan, false, actions)));
     }
     if (planOverview && !planError && !plans.active && !plans.history.length && !plans.write_holds.length) {
       const empty = element("p", "No goals yet.");
@@ -577,7 +594,7 @@ function renderPlanBoard(view) {
     if (showGoalEntry) {
       if (goalSetup) nodes.push(element("p", goalSetup.detail),
         button(goalSetup.label, (event) => openBoardSetup(view, event.currentTarget, true)));
-      else nodes.push(button("New goal", (event) => beginGoalDraft(view, event.currentTarget)));
+      else nodes.push(button("New goal", (event) => actions.beginGoalDraft(view, event.currentTarget)));
     }
     return nodes;
   }, 'button, summary, [data-focus-key="goal-heading"]');
@@ -693,7 +710,7 @@ function openGoalDraft(view, draft) {
     const team = element("fieldset");
     teammates = element("div");
     team.append(element("legend", "Teammates"), teammates);
-    addTerminal = button("Add existing terminal", () => openGoalRegistration(view, draft));
+    addTerminal = button("Add existing terminal", () => openGoalRegistration(view, draft, () => openGoalDraft(view, draft)));
     issue = element("p");
     issue.className = "plan-meta";
     issue.setAttribute("role", "status");
@@ -711,7 +728,7 @@ function openGoalDraft(view, draft) {
     origin: draft.origin,
     shouldClose: ({ board }) => board.active?.id === draft.planId,
   });
-  if (reconcileGoalCreate(view)) renderPlanBoard(view);
+  if (reconcileGoalCreate(view)) updatePlanBoard(view);
 }
 
 function reconcileGoalCreate(view) {
@@ -752,7 +769,7 @@ function focusGoalHeading(view, planId) {
   });
 }
 
-function openGoalRegistration(view, draft) {
+function openGoalRegistration(view, draft, reopenDraft) {
   openBoardOperation(view, "Add existing terminal", "Register participant", "agent.join", (fields) => {
     requiredSelect(fields, "goal-terminal", "Agent terminal", [], "");
     const name = textInput();
@@ -761,11 +778,11 @@ function openGoalRegistration(view, draft) {
     labeledInput(fields, "Participant name", "goal-participant", name);
   }, () => registrationFields(view, valueOf("goal-participant").trim(), valueOf("goal-terminal")),
   (_, selected) => {
-    if (selected) openGoalDraft(view, draft);
+    if (selected) reopenDraft();
     return "Participant registered.";
   }, () => updateRequiredOptions("goal-terminal", paneOptions(availableAgentPanes(view)), "Choose a terminal"), {
     goalDraft: draft,
-    back: () => openGoalDraft(view, draft),
+    back: reopenDraft,
   });
 }
 
@@ -833,5 +850,5 @@ function openTaskRecovery(view, plan, task, attempt, alternatives, hold) {
 
 export {
   applyPlanWriteReply, closeAttentionPlan, closePlanDetail, collapsePlanSelection, openAttentionPlan, openStopConfirmation,
-  planAttentionItems, planSelection, readPlanBoard, renderGoalEntry, renderPlanBoard, setPlanOverview,
+  planAttentionItems, planSelection, readPlanBoard, renderGoalEntry, setPlanOverview, updatePlanBoard,
 };

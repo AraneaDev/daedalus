@@ -201,7 +201,7 @@ function showAgentBoard(focus = true) {
   byId("board-operation-fields").replaceChildren();
   byId("board-operation-submit").removeAttribute("aria-disabled");
   updateBoardPanel();
-  planActions.renderPlanBoard(view);
+  planActions.updatePlanBoard(view);
   boardStatus("Loading Agent Board…");
   const saved = terminalReturn?.section ?? readBrowserPreference("board-section." + session.workspaceId, "tasks");
   const section = saved === "agents" ? "participants" : saved === "timeline" ? "activity" : saved;
@@ -656,7 +656,7 @@ function renderBoard(view, actions) {
   const filter = byId("board-task-filter");
   fillSelect(filter, [["", "All participants"], ...participantOptions(state.participants)], view.filter);
   view.filter = filter.value;
-  planActions.renderPlanBoard(view);
+  planActions.updatePlanBoard(view);
   renderTasks(view, actions);
   participantActions.renderMembers(view, actions);
   renderTaskDetails(view, actions);
@@ -1056,7 +1056,7 @@ document.addEventListener("workbench:workspace", () => {
   if (view.state) {
     renderBoardSetup(view);
     participantActions.renderMembers(view, boardActions);
-    planActions.renderPlanBoard(view);
+    planActions.updatePlanBoard(view);
   }
   if (Date.now() - view.lastRead > 4500) void refreshBoard(view);
 });
