@@ -112,7 +112,7 @@ impl AppState {
         if let Some(workspace) = active {
             self.close_modal.refresh_workspace(workspace);
             self.close_modal.workspace_name =
-                crate::sidebar_content::workspace_display_label(workspace, &self.workspaces);
+                crate::workspace_labels::workspace_display_label(workspace, &self.workspaces);
         } else {
             self.close_modal.close();
         }

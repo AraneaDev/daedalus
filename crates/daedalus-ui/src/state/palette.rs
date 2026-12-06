@@ -170,7 +170,7 @@ impl AppState {
         self.close_search();
         self.close_modal.open_for_workspace(&ws);
         self.close_modal.workspace_name =
-            crate::sidebar_content::workspace_display_label(&ws, &self.workspaces);
+            crate::workspace_labels::workspace_display_label(&ws, &self.workspaces);
         true
     }
 }

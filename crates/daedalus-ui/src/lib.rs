@@ -28,6 +28,7 @@ pub mod theme;
 pub mod ui_commands;
 pub mod widget_editor;
 pub mod workspace_form;
+mod workspace_labels;
 pub mod workspace_widgets;
 
 pub mod action_feed;
