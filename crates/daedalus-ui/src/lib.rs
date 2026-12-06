@@ -19,6 +19,7 @@ pub mod setup_tools;
 pub mod sidebar_content;
 pub mod state;
 pub mod text_edit;
+mod text_measure;
 pub mod theme;
 pub mod ui_commands;
 pub mod widget_editor;

@@ -12,6 +12,7 @@ mod attention;
 mod editor;
 mod geometry;
 mod label_layout;
+pub(crate) use label_layout::BoardLabelCaches;
 pub mod plans;
 mod rows;
 #[cfg(test)]

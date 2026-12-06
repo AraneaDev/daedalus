@@ -38,7 +38,8 @@ pub use pane_widgets::{PaneWidgetGroup, PaneWidgetPreset};
 mod preferences;
 mod reading_text;
 pub(crate) use reading_text::{
-    OUTPUT_INSET, OUTPUT_ROW, REPORT_FONT, REPORT_INSET, REPORT_LINE, output_columns,
+    OUTPUT_INSET, OUTPUT_ROW, REPORT_FONT, REPORT_INSET, REPORT_LINE, WrappedTextCache,
+    output_columns,
 };
 mod workspace;
 pub use preferences::ProfilePreferences;

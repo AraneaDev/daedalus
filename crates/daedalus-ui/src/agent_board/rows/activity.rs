@@ -1,5 +1,7 @@
 use super::activity_label;
-use crate::agent_board::label_layout::{BOARD_LABEL_LAYOUT, BoardLabelLayout, board_label_width};
+use crate::agent_board::label_layout::{
+    BoardLabelLayout, board_label_width, with_board_label_layout,
+};
 use crate::agent_board::{
     ACTIVITY_REFRESH_LABEL, Action, ActivityType, AgentBoard, Appearance, Details, Rows, button,
     control, label, outcome_label,
@@ -9,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use uuid::Uuid;
 
 pub(in crate::agent_board) fn append_activity_event(
-    cache: &mut BoardLabelLayout,
+    cache: &mut BoardLabelLayout<'_>,
     rows: &mut Rows,
     event: &Event,
     briefs: &HashMap<Uuid, &Task>,
@@ -194,7 +196,7 @@ pub(in crate::agent_board) fn activity_rows(
         rows.push(vec![label(text, Appearance::SectionStatus { failed })]);
     }
     let width = board_label_width(span, scale);
-    BOARD_LABEL_LAYOUT.with_borrow_mut(|layout| {
+    with_board_label_layout(|layout| {
         layout.prepare(width, scale);
         for event in visible {
             append_activity_event(

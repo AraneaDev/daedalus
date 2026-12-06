@@ -1,5 +1,5 @@
 use super::activity_label;
-use crate::agent_board::label_layout::{BOARD_LABEL_LAYOUT, board_label_width};
+use crate::agent_board::label_layout::{board_label_width, with_board_label_layout};
 use crate::agent_board::{
     Action, AgentBoard, Appearance, Cell, EditorKind, Rows, button, control, label,
 };
@@ -99,7 +99,7 @@ pub(in crate::agent_board) fn inbox_rows(
                 )]);
             }
             let label_width = board_label_width(span, scale);
-            BOARD_LABEL_LAYOUT.with_borrow_mut(|layout| {
+            with_board_label_layout(|layout| {
                 layout.prepare(label_width, scale);
                 for task in &inbox.tasks {
                     let status = if task.claimed {

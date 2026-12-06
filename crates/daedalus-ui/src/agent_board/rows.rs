@@ -14,7 +14,7 @@ pub(super) use inbox::{inbox_compose, inbox_header, inbox_openers, inbox_rows};
 pub(super) use participants::{participant_heading, participant_refresh_rows, participants_rows};
 pub(super) use tasks::task_rows;
 
-use super::label_layout::{BOARD_LABEL_LAYOUT, board_label_width};
+use super::label_layout::{board_label_width, with_board_label_layout};
 use super::{Appearance, Rows, label, outcome_label, policy_label};
 use daedalus_proto::agent_bus::{EventKind, Task};
 use unicode_segmentation::UnicodeSegmentation;
@@ -97,7 +97,7 @@ pub(in crate::agent_board) fn append_brief_lines(
     scale: f32,
 ) {
     let width = board_label_width(span, scale);
-    BOARD_LABEL_LAYOUT.with_borrow_mut(|layout| {
+    with_board_label_layout(|layout| {
         layout.prepare(width, scale);
         for field in fields {
             layout.append(rows, &field, width, scale, Appearance::BriefLine);
