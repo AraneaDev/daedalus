@@ -348,7 +348,7 @@ impl<'a> Lanes<'a> {
 
 /// Unwraps a finished lane task. A panic is logged with the lane name, because the
 /// request it served gets no reply; a cancellation from `abort_all` stays silent.
-fn joined<T>(lane: &'static str, result: Result<T, JoinError>) -> Option<T> {
+pub(super) fn joined<T>(lane: &'static str, result: Result<T, JoinError>) -> Option<T> {
     match result {
         Ok(value) => Some(value),
         Err(error) => {
