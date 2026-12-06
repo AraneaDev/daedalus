@@ -55,6 +55,7 @@ pub(super) fn find(path: &str) -> Option<(&'static str, &'static [u8])> {
         "workbench-sharing.js",
         "workbench-split-layout.js",
         "workbench-status-editor.js",
+        "workbench-template-library-ui.js",
         "workbench-terminal-find.js",
         "workbench-terminal-input.js",
         "workbench-terminal-links.js",
@@ -66,6 +67,7 @@ pub(super) fn find(path: &str) -> Option<(&'static str, &'static [u8])> {
         "workbench-widget-surfaces.js",
         "workbench-widget-template-library.js",
         "workbench-workspace-close.js",
+        "workbench-workspace-surfaces.js",
         "workbench-workspace-tools.js",
         "workbench.js",
     ], icons: [

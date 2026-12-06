@@ -1,6 +1,7 @@
+import { readTomlFile } from "./workbench-client-local.js";
 import { stringifyWorkbenchJson } from "./workbench-json.js";
 import {
-  cachedSettingsState, captureSettingsSectionVisit, currentDefinition, readTomlFile, recordSettings,
+  cachedSettingsState, captureSettingsSectionVisit, currentDefinition, recordSettings,
   recordSettingsConflict, replaceSettingsDraft, revealSettingsFocus, showSettings,
 } from "./workbench-settings.js";
 import { byId, downloadToml, element, on, setValue, valueOf } from "./workbench-ui.js";

@@ -1,4 +1,7 @@
-// Evaluated first, sharing before status before journal, to keep their top-level listener order.
+// Evaluated first, settings and its surfaces before sharing before status before journal, to keep their
+// top-level listener order.
+import * as workspaceSurfaces from "./workbench-workspace-surfaces.js";
+import * as templateLibrary from "./workbench-template-library-ui.js";
 import { clearSharingReview, showSharing } from "./workbench-sharing.js";
 import { resetStatusEditor } from "./workbench-status-editor.js";
 import { syncWorkspaceRecap } from "./workbench-journal.js";
@@ -29,7 +32,7 @@ settings.startSettings({
   showSharing,
   resetStatusEditor,
   showAgentBoard,
-});
+}, workspaceSurfaces, templateLibrary);
 startAgentBoard(plans, operations, activity);
 operations.startAgentOperations(plans, activity);
 clipboard.startLocalClient();
