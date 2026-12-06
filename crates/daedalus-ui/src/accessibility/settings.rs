@@ -227,7 +227,7 @@ pub(super) fn fields(
                 .chain(&preview.standalone)
             {
                 let mut node =
-                    super::terminals::widget_cell_node(cell.bounds, &cell.text, cell.kind);
+                    super::widget_footer::widget_cell_node(cell.bounds, &cell.text, cell.kind);
                 if node.role() == Role::Button {
                     node.clear_actions();
                     node.set_disabled();

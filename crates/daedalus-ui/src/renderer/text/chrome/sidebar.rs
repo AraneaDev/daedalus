@@ -7,9 +7,10 @@ use super::super::{
 };
 use super::recap_heading;
 use crate::layout::sidebar_workspace_close_rect;
+use crate::presentation::active_external_detail_preview;
 use crate::renderer::sidebar::{Badge, BadgeKind, Card, SidebarSections};
 use crate::renderer::workbench_icons::WorkbenchIcon;
-use crate::renderer::{SidebarCards, active_external_detail_preview, external_status_color};
+use crate::renderer::{SidebarCards, external_status_color};
 use crate::state::WorkspaceView;
 
 fn workspace_disclosure_labels(

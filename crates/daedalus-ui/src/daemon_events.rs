@@ -8,6 +8,13 @@ use daedalus_ui::{
 mod snapshot_recovery;
 pub(crate) use snapshot_recovery::LiveSnapshotRetry;
 
+/// What the prelude of `handle_daemon_event` records for its epilogue.
+struct EventCtx {
+    refresh_status_targets: bool,
+    previous_workspace: Option<WorkspaceId>,
+    search_generation: Option<u64>,
+}
+
 impl DaedalusApp {
     fn register_created_workspace(&mut self, workspace: WorkspaceInfo, select: bool) {
         let id = workspace.id;
@@ -167,33 +174,9 @@ impl DaedalusApp {
     }
 
     pub(super) fn handle_daemon_event(&mut self, event: UiEvent) {
-        let refresh_status_targets =
-            !matches!(&event, UiEvent::ServerEvent(ServerEvent::GridDelta(_)));
-        let previous_workspace = self.state.active_workspace_id;
-        let search_generation = self.state.search.as_ref().map(|search| search.generation);
-        self.state
-            .recap
-            .observe(&event, &self.state.workspaces, &self.state.panes);
-        if let Some(id) = self.history_workspace_for_event(&event) {
-            self.history.changed(id);
-        }
-        self.sync_history_visit();
+        let ctx = self.before_daemon_event(&event);
         match event {
-            UiEvent::LocalPrompt(prompt) => {
-                if self
-                    .state
-                    .local_prompt
-                    .prompt
-                    .as_ref()
-                    .map(|value| value.approval_id)
-                    != prompt.as_ref().map(|value| value.approval_id)
-                {
-                    self.state.local_prompt.approve_focused = false;
-                    self.state.local_prompt.scroll = 0;
-                    self.state.local_prompt.scroll_limit = 0;
-                }
-                self.state.local_prompt.prompt = prompt;
-            }
+            UiEvent::LocalPrompt(prompt) => self.on_local_prompt(prompt),
             UiEvent::RunLocalAction(prompt) => self.run_local_action(*prompt),
             UiEvent::AgentBoardDetail {
                 workspace_id,
@@ -209,23 +192,7 @@ impl DaedalusApp {
             } => {
                 self.receive_agent_board(workspace_id, ticket, *result);
             }
-            UiEvent::AgentPlanCapability(supported) => {
-                let panel = &mut self.state.agent_board;
-                panel.plans_supported = supported;
-                if !supported {
-                    panel.plans = Default::default();
-                    panel.suspended_goal = None;
-                    if let Some(editor) = &mut panel.editor {
-                        if editor.kind.is_plan() {
-                            panel.editor = None;
-                            panel.focused = None;
-                        } else {
-                            editor.goal_parent = None;
-                        }
-                    }
-                    self.state.sync_agent_board_attention_focus();
-                }
-            }
+            UiEvent::AgentPlanCapability(supported) => self.on_agent_plan_capability(supported),
             UiEvent::AgentPlan {
                 workspace_id,
                 ticket,
@@ -245,35 +212,7 @@ impl DaedalusApp {
                 pane_id,
                 token,
                 result,
-            } => {
-                if self
-                    .state
-                    .image_preview
-                    .pending
-                    .as_ref()
-                    .is_some_and(|(pane, request, _)| (*pane, *request) == (pane_id, token))
-                {
-                    let (_, _, path) = self.state.image_preview.pending.take().unwrap();
-                    if self.state.focused_pane_id() == Some(pane_id)
-                        && let Some(workspace) = self.state.active_workspace_id
-                    {
-                        match result {
-                            Ok(image) if image.valid() => {
-                                self.state.close_search();
-                                self.state.image_preview.current = Some(WorkspaceImageTab {
-                                    id: token,
-                                    workspace,
-                                    path,
-                                    image,
-                                    selected: true,
-                                });
-                            }
-                            Ok(_) => self.show_toast("Invalid preview received.", true),
-                            Err(error) => self.show_toast(error, true),
-                        }
-                    }
-                }
-            }
+            } => self.on_image_preview(pane_id, token, result),
             UiEvent::ActionFeedCapability(supported) => self.action_feed.connection(supported),
             UiEvent::ActionFeedPage { token, result } => {
                 if self.action_feed.received(token, result) {
@@ -308,18 +247,7 @@ impl DaedalusApp {
                 self.state.daemon_features.worktree_discovery = supported;
             }
             UiEvent::WorktreesDiscovered { session, result } => {
-                let modal = &mut self.state.worktree_modal;
-                if modal.open && modal.session() == session {
-                    modal.discovery_pending = false;
-                    modal.reset_checkouts();
-                    match result {
-                        Ok(worktrees) => {
-                            modal.worktrees = worktrees;
-                            modal.discovery_error = None;
-                        }
-                        Err(error) => modal.discovery_error = Some(error),
-                    }
-                }
+                self.on_worktrees_discovered(session, result)
             }
             UiEvent::DaemonCapabilities {
                 persistence_health,
@@ -398,32 +326,7 @@ impl DaedalusApp {
             } => {
                 self.receive_runner_failure(pane_id, ticket, *result);
             }
-            UiEvent::ActivityRead { token, page } => {
-                use daedalus_ui::activity_history::PageUpdate;
-                let update = self.history.received(token, &page);
-                if self.state.daemon_features.workspace_activity
-                    && self
-                        .state
-                        .workspaces
-                        .iter()
-                        .any(|workspace| workspace.id == page.workspace_id)
-                {
-                    self.workspace_activity
-                        .observe(page.workspace_id, page.cursor);
-                }
-                match update {
-                    Some(PageUpdate::Recap { first, gap }) => {
-                        self.state
-                            .recap
-                            .journal(&page, first, gap, &self.state.panes)
-                    }
-                    Some(PageUpdate::Foreground(count)) => self
-                        .state
-                        .recap
-                        .foreground_activity(page.workspace_id, count),
-                    None => {}
-                }
-            }
+            UiEvent::ActivityRead { token, page } => self.on_activity_read(token, page),
             UiEvent::ActivityReadFailed(token) => self.history.failed(token),
             UiEvent::WorkspaceActivityRead {
                 workspace_id,
@@ -442,10 +345,10 @@ impl DaedalusApp {
                     self.state.close_modal.submitting = false;
                 }
             }
-            UiEvent::WorkspacesLoaded(workspaces) => self.apply_workspace_list(workspaces, true),
+            UiEvent::WorkspacesLoaded(workspaces) => self.load_workspaces(workspaces),
             UiEvent::WorkspaceMembershipLoaded(workspaces)
             | UiEvent::WorkspaceCloseFailed(workspaces) => {
-                self.apply_workspace_list(workspaces, false);
+                self.refresh_workspace_membership(workspaces);
             }
             UiEvent::SetupInspected { session, result } => self.setup_inspected(session, result),
             UiEvent::SetupInstallerStarted {
@@ -464,21 +367,7 @@ impl DaedalusApp {
                 error,
             } => self.setup_applied(workspace_id, error),
             UiEvent::WorktreeSubmission { session, result } => {
-                let error = result.as_ref().err().cloned();
-                let current = self.state.worktree_modal.finish_submission(session, error);
-                if let Ok(workspace) = result {
-                    let message = current.then(|| {
-                        if workspace.root_dir.as_os_str().is_empty() {
-                            "Worktree opened.".into()
-                        } else {
-                            format!("Worktree opened · {}", workspace.root_dir.display())
-                        }
-                    });
-                    self.register_created_workspace(workspace, current);
-                    if let Some(message) = message {
-                        self.show_toast(message, false);
-                    }
-                }
+                self.on_worktree_submission(session, result)
             }
             UiEvent::WorkspaceOnlyResult { session, result } => {
                 let error = result.as_ref().err().cloned();
@@ -503,27 +392,7 @@ impl DaedalusApp {
             UiEvent::PaneSpawned {
                 summary,
                 select_tab,
-            } => {
-                match select_tab {
-                    PaneSelection::Unspecified => self.state.register_pane(summary, false),
-                    PaneSelection::Select => self.state.register_pane(summary, true),
-                    PaneSelection::IfCurrent(navigation)
-                        if self
-                            .state
-                            .launch_selection_is_current(summary.workspace_id, navigation) =>
-                    {
-                        let (workspace, role, pane) =
-                            (summary.workspace_id, summary.role, summary.id);
-                        self.state.register_pane(summary, false);
-                        self.state
-                            .select_session_automatically(workspace, role, pane);
-                    }
-                    PaneSelection::Preserve | PaneSelection::IfCurrent(_) => {
-                        self.state.register_pane_preserving_tab(summary);
-                    }
-                }
-                self.schedule_resize_flush();
-            }
+            } => self.on_pane_spawned(summary, select_tab),
             UiEvent::AssignmentStarted {
                 workspace_id,
                 pane_id,
@@ -539,23 +408,7 @@ impl DaedalusApp {
                     .terminal_close_modal
                     .fail_submission(pane_id, session, message);
             }
-            UiEvent::PaneClosed { pane_id } => {
-                self.resize_requests.remove(&pane_id);
-                self.deferred_snapshot_needed.remove(&pane_id);
-                self.live_snapshot_retries.remove(&pane_id);
-                self.setup_installer_finished(pane_id, None);
-                self.state.remove_session(pane_id);
-                if let Some(daedalus_ui::agent_board::Action::Attention(target)) =
-                    &self.state.agent_board.focused
-                    && target.resolve(&self.state).is_none()
-                {
-                    self.state.agent_board.focused = Some(daedalus_ui::agent_board::Action::Tab(
-                        daedalus_ui::agent_board::Tab::Tasks,
-                    ));
-                    self.state.agent_board.list_offset = 0.;
-                }
-                self.schedule_resize_flush();
-            }
+            UiEvent::PaneClosed { pane_id } => self.on_pane_closed(pane_id),
             UiEvent::Snapshot(snapshot) => {
                 let pane_id = snapshot.pane_id;
                 if let Some(pane_id) = self.state.apply_grid_snapshot(snapshot) {
@@ -670,20 +523,43 @@ impl DaedalusApp {
             }
         }
 
+        self.after_daemon_event(ctx);
+    }
+
+    fn before_daemon_event(&mut self, event: &UiEvent) -> EventCtx {
+        let refresh_status_targets =
+            !matches!(event, UiEvent::ServerEvent(ServerEvent::GridDelta(_)));
+        let previous_workspace = self.state.active_workspace_id;
+        let search_generation = self.state.search.as_ref().map(|search| search.generation);
+        self.state
+            .recap
+            .observe(event, &self.state.workspaces, &self.state.panes);
+        if let Some(id) = self.history_workspace_for_event(event) {
+            self.history.changed(id);
+        }
+        self.sync_history_visit();
+        EventCtx {
+            refresh_status_targets,
+            previous_workspace,
+            search_generation,
+        }
+    }
+
+    fn after_daemon_event(&mut self, ctx: EventCtx) {
         if let Some(search) = &self.state.search
-            && Some(search.generation) != search_generation
+            && Some(search.generation) != ctx.search_generation
         {
             self.run_pane_search();
         }
         self.state.recap.select(self.state.active_workspace_id);
-        if previous_workspace != self.state.active_workspace_id {
+        if ctx.previous_workspace != self.state.active_workspace_id {
             self.cancel_divider_drag();
             self.prepare_active_workbench_layout();
             self.sync_bridge_workspace();
             self.state.clear_divider_focus();
             self.reveal_active_workspace();
         }
-        if refresh_status_targets {
+        if ctx.refresh_status_targets {
             self.state.refresh_command_palette();
             if self.state.settings.open {
                 self.sync_status_targets();
@@ -695,17 +571,209 @@ impl DaedalusApp {
         self.request_redraw();
     }
 
-    fn apply_workspace_list(&mut self, workspaces: Vec<WorkspaceInfo>, initialize: bool) {
-        let previously_active = self.state.active_workspace_id;
-        let new_panes = if initialize {
-            Vec::new()
-        } else {
-            workspaces
+    fn on_local_prompt(
+        &mut self,
+        prompt: Option<Box<daedalus_proto::actions_v2::client_local::Prompt>>,
+    ) {
+        if self
+            .state
+            .local_prompt
+            .prompt
+            .as_ref()
+            .map(|value| value.approval_id)
+            != prompt.as_ref().map(|value| value.approval_id)
+        {
+            self.state.local_prompt.approve_focused = false;
+            self.state.local_prompt.scroll = 0;
+            self.state.local_prompt.scroll_limit = 0;
+        }
+        self.state.local_prompt.prompt = prompt;
+    }
+
+    fn on_agent_plan_capability(&mut self, supported: bool) {
+        let panel = &mut self.state.agent_board;
+        panel.plans_supported = supported;
+        if !supported {
+            panel.plans = Default::default();
+            panel.suspended_goal = None;
+            if let Some(editor) = &mut panel.editor {
+                if editor.kind.is_plan() {
+                    panel.editor = None;
+                    panel.focused = None;
+                } else {
+                    editor.goal_parent = None;
+                }
+            }
+            self.state.sync_agent_board_attention_focus();
+        }
+    }
+
+    fn on_image_preview(
+        &mut self,
+        pane_id: PaneId,
+        token: uuid::Uuid,
+        result: Result<daedalus_proto::rpc::ImagePreview, String>,
+    ) {
+        if self
+            .state
+            .image_preview
+            .pending
+            .as_ref()
+            .is_some_and(|(pane, request, _)| (*pane, *request) == (pane_id, token))
+        {
+            let (_, _, path) = self.state.image_preview.pending.take().unwrap();
+            if self.state.focused_pane_id() == Some(pane_id)
+                && let Some(workspace) = self.state.active_workspace_id
+            {
+                match result {
+                    Ok(image) if image.valid() => {
+                        self.state.close_search();
+                        self.state.image_preview.current = Some(WorkspaceImageTab {
+                            id: token,
+                            workspace,
+                            path,
+                            image,
+                            selected: true,
+                        });
+                    }
+                    Ok(_) => self.show_toast("Invalid preview received.", true),
+                    Err(error) => self.show_toast(error, true),
+                }
+            }
+        }
+    }
+
+    fn on_worktrees_discovered(
+        &mut self,
+        session: u64,
+        result: Result<Vec<daedalus_proto::GitWorktreeInfo>, String>,
+    ) {
+        let modal = &mut self.state.worktree_modal;
+        if modal.open && modal.session() == session {
+            modal.discovery_pending = false;
+            modal.reset_checkouts();
+            match result {
+                Ok(worktrees) => {
+                    modal.worktrees = worktrees;
+                    modal.discovery_error = None;
+                }
+                Err(error) => modal.discovery_error = Some(error),
+            }
+        }
+    }
+
+    fn on_activity_read(&mut self, token: u64, page: daedalus_proto::ActivityPage) {
+        use daedalus_ui::activity_history::PageUpdate;
+        let update = self.history.received(token, &page);
+        if self.state.daemon_features.workspace_activity
+            && self
+                .state
+                .workspaces
                 .iter()
-                .flat_map(|workspace| &workspace.panes)
-                .filter_map(|pane| (!self.state.panes.contains_key(&pane.id)).then_some(pane.id))
-                .collect()
-        };
+                .any(|workspace| workspace.id == page.workspace_id)
+        {
+            self.workspace_activity
+                .observe(page.workspace_id, page.cursor);
+        }
+        match update {
+            Some(PageUpdate::Recap { first, gap }) => {
+                self.state
+                    .recap
+                    .journal(&page, first, gap, &self.state.panes)
+            }
+            Some(PageUpdate::Foreground(count)) => self
+                .state
+                .recap
+                .foreground_activity(page.workspace_id, count),
+            None => {}
+        }
+    }
+
+    fn on_worktree_submission(&mut self, session: u64, result: Result<WorkspaceInfo, String>) {
+        let error = result.as_ref().err().cloned();
+        let current = self.state.worktree_modal.finish_submission(session, error);
+        if let Ok(workspace) = result {
+            let message = current.then(|| {
+                if workspace.root_dir.as_os_str().is_empty() {
+                    "Worktree opened.".into()
+                } else {
+                    format!("Worktree opened · {}", workspace.root_dir.display())
+                }
+            });
+            self.register_created_workspace(workspace, current);
+            if let Some(message) = message {
+                self.show_toast(message, false);
+            }
+        }
+    }
+
+    fn on_pane_spawned(&mut self, summary: daedalus_proto::PaneSummary, select_tab: PaneSelection) {
+        match select_tab {
+            PaneSelection::Unspecified => self.state.register_pane(summary, false),
+            PaneSelection::Select => self.state.register_pane(summary, true),
+            PaneSelection::IfCurrent(navigation)
+                if self
+                    .state
+                    .launch_selection_is_current(summary.workspace_id, navigation) =>
+            {
+                let (workspace, role, pane) = (summary.workspace_id, summary.role, summary.id);
+                self.state.register_pane(summary, false);
+                self.state
+                    .select_session_automatically(workspace, role, pane);
+            }
+            PaneSelection::Preserve | PaneSelection::IfCurrent(_) => {
+                self.state.register_pane_preserving_tab(summary);
+            }
+        }
+        self.schedule_resize_flush();
+    }
+
+    fn on_pane_closed(&mut self, pane_id: PaneId) {
+        self.resize_requests.remove(&pane_id);
+        self.deferred_snapshot_needed.remove(&pane_id);
+        self.live_snapshot_retries.remove(&pane_id);
+        self.setup_installer_finished(pane_id, None);
+        self.state.remove_session(pane_id);
+        if let Some(daedalus_ui::agent_board::Action::Attention(target)) =
+            &self.state.agent_board.focused
+            && target.resolve(&self.state).is_none()
+        {
+            self.state.agent_board.focused = Some(daedalus_ui::agent_board::Action::Tab(
+                daedalus_ui::agent_board::Tab::Tasks,
+            ));
+            self.state.agent_board.list_offset = 0.;
+        }
+        self.schedule_resize_flush();
+    }
+
+    /// Takes in the full workspace list the daemon sends on connect.
+    fn load_workspaces(&mut self, workspaces: Vec<WorkspaceInfo>) {
+        self.absorb_workspaces(workspaces);
+        self.refresh_inactive_layout_saves();
+        self.offer_first_workspace();
+        self.ensure_active_workspace_panes();
+        self.schedule_resize_flush();
+    }
+
+    /// Takes in a later workspace list and recovers panes this client has not seen yet.
+    fn refresh_workspace_membership(&mut self, workspaces: Vec<WorkspaceInfo>) {
+        let previously_active = self.state.active_workspace_id;
+        let new_panes: Vec<PaneId> = workspaces
+            .iter()
+            .flat_map(|workspace| &workspace.panes)
+            .filter_map(|pane| (!self.state.panes.contains_key(&pane.id)).then_some(pane.id))
+            .collect();
+        self.absorb_workspaces(workspaces);
+        if self.state.active_workspace_id != previously_active {
+            self.ensure_active_workspace_panes();
+        }
+        for pane_id in new_panes {
+            self.request_recovery_snapshot(pane_id);
+        }
+        self.schedule_resize_flush();
+    }
+
+    fn absorb_workspaces(&mut self, workspaces: Vec<WorkspaceInfo>) {
         self.project_setups.absorb(&workspaces);
         for migration in self.project_setups.migrations(&workspaces) {
             self.send_setup_migration(migration);
@@ -719,17 +787,6 @@ impl DaedalusApp {
         self.retire_inactive_snapshot_retries();
         self.prune_layout_saves();
         self.reconcile_setup_installer();
-        if initialize {
-            self.refresh_inactive_layout_saves();
-            self.offer_first_workspace();
-        }
-        if initialize || self.state.active_workspace_id != previously_active {
-            self.ensure_active_workspace_panes();
-        }
-        for pane_id in new_panes {
-            self.request_recovery_snapshot(pane_id);
-        }
-        self.schedule_resize_flush();
     }
 
     fn agent_output_pane(&self, event: &ServerEvent) -> Option<PaneId> {

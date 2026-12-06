@@ -75,7 +75,9 @@ pub(crate) fn action(
     if state.has_input_overlay() || request.target_tree != TreeId::ROOT {
         return None;
     }
-    let base = controls.divider_base(state.active_workspace_id?)?;
+    let base = controls
+        .modal_ids
+        .divider_base(state.active_workspace_id?)?;
     let divider = layout
         .dividers(1.)
         .into_iter()

@@ -1,0 +1,152 @@
+use super::{GlobalCommand, SessionAction, WorkspaceLaunchAction};
+use crate::state::remove_last_grapheme;
+use daedalus_proto::{CustomAction, PaneId, WorkspaceId};
+
+#[derive(Debug, Clone, Default)]
+pub struct ActionPaletteState {
+    pub open: bool,
+    pub selected_index: usize,
+    pub session_actions: Option<Vec<SessionAction>>,
+    pub global: bool,
+    pub query: String,
+    pub query_focused: bool,
+    pub commands: Vec<GlobalCommand>,
+    pub manifest_actions: Vec<CustomAction>,
+    pub context: (Option<WorkspaceId>, Option<PaneId>),
+    pub workspace_launch_origin: Option<(WorkspaceId, WorkspaceLaunchAction)>,
+    session: u64,
+}
+
+impl ActionPaletteState {
+    pub fn is_terminal_actions_picker(&self) -> bool {
+        matches!(
+            self.session_actions
+                .as_deref()
+                .and_then(|actions| actions.first()),
+            Some(SessionAction::Terminal { .. })
+        )
+    }
+
+    pub fn open(&mut self) {
+        self.session = self.session.wrapping_add(1);
+        self.open = true;
+        self.selected_index = 0;
+        self.session_actions = None;
+        self.global = false;
+        self.query.clear();
+        self.query_focused = true;
+        self.commands.clear();
+        self.manifest_actions.clear();
+        self.context = (None, None);
+        self.workspace_launch_origin = None;
+    }
+
+    pub fn session(&self) -> u64 {
+        self.session
+    }
+
+    pub fn is_saved_runner_picker(&self) -> bool {
+        matches!(
+            self.session_actions
+                .as_deref()
+                .and_then(|actions| actions.first()),
+            Some(SessionAction::RunSavedRunner { .. })
+        )
+    }
+
+    pub fn is_workspace_actions_picker(&self) -> bool {
+        matches!(
+            self.session_actions
+                .as_deref()
+                .and_then(|actions| actions.first()),
+            Some(SessionAction::Workspace { .. })
+        )
+    }
+
+    pub fn is_replace_agent_picker(&self) -> bool {
+        matches!(
+            self.session_actions
+                .as_deref()
+                .and_then(|actions| actions.first()),
+            Some(SessionAction::ReplaceAgent { .. })
+        )
+    }
+
+    pub fn is_workspace_activity(&self) -> bool {
+        matches!(
+            self.session_actions
+                .as_deref()
+                .and_then(|actions| actions.first()),
+            Some(SessionAction::WorkspaceActivity { .. })
+        )
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+        self.session_actions = None;
+        self.global = false;
+        self.query.clear();
+        self.commands.clear();
+        self.manifest_actions.clear();
+        self.context = (None, None);
+        self.workspace_launch_origin = None;
+    }
+
+    pub fn set_query(&mut self, query: String) {
+        self.query = query.chars().take(240).collect();
+        self.query_focused = true;
+        self.selected_index = 0;
+    }
+
+    pub fn edit_query(&mut self, append: Option<&str>) {
+        match append {
+            Some(text) => self.query.extend(
+                text.chars()
+                    .take(240_usize.saturating_sub(self.query.chars().count())),
+            ),
+            None => {
+                remove_last_grapheme(&mut self.query);
+            }
+        }
+        self.query_focused = true;
+        self.selected_index = 0;
+    }
+
+    pub fn move_up(&mut self, len: usize) {
+        self.selected_index = if len == 0 {
+            0
+        } else if self.selected_index == 0 {
+            len - 1
+        } else {
+            (self.selected_index - 1).min(len - 1)
+        };
+    }
+
+    pub fn move_down(&mut self, len: usize) {
+        self.selected_index = if len == 0 {
+            0
+        } else {
+            (self.selected_index + 1) % len
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn action_palette_wraps_for_nonempty_and_empty_workspaces() {
+        let mut palette = ActionPaletteState::default();
+        palette.open();
+        palette.move_up(32);
+        assert_eq!(palette.selected_index, 31);
+        palette.move_down(32);
+        assert_eq!(palette.selected_index, 0);
+        palette.move_up(0);
+        palette.move_down(0);
+        assert_eq!(palette.selected_index, 0);
+        palette.close();
+        assert!(!palette.open);
+    }
+}
