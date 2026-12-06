@@ -130,7 +130,7 @@ struct DaedalusApp {
     action_feed: daedalus_ui::action_feed::ActionFeed,
     preferences: daedalus_ui::view_preferences::ViewPreferences,
     diagnostic_ticket: Option<(WorkspaceId, uuid::Uuid)>,
-    runner_failure_ticket: Option<dialog_actions::RunnerFailureReview>,
+    runner_failure_ticket: Option<runner_failure::RunnerFailureReview>,
     diagnostic_report: Option<(WorkspaceId, daedalus_ui::bridge::DiagnosticReport)>,
     diagnostic_refresh: Option<(WorkspaceId, std::time::SystemTime)>,
     focused: bool,

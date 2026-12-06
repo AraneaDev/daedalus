@@ -118,7 +118,7 @@ impl DaedalusApp {
                     && !self.request_runner_failure_review(
                         workspace,
                         pane,
-                        super::dialog_actions::FailureReviewOrigin::Sessions,
+                        super::runner_failure::FailureReviewOrigin::Sessions,
                     )
                 {
                     self.show_toast("Reconnect to inspect failed runs.", true);

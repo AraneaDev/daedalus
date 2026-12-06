@@ -1,5 +1,6 @@
+use super::runner_failure::FailureReviewOrigin;
 use super::{DaedalusApp, FALLBACK_PANE_COLS, FALLBACK_PANE_ROWS};
-use daedalus_proto::{Assignment, FailureTrace, PaneId, PaneRole, PaneStatus, WorkspaceId};
+use daedalus_proto::{Assignment, PaneId, PaneRole, PaneStatus, WorkspaceId};
 use daedalus_ui::bridge::{AssignmentLaunch, UiCommand};
 use daedalus_ui::input::UiAction;
 use daedalus_ui::settings::TerminalLaunchMode;
@@ -7,20 +8,6 @@ use daedalus_ui::state::{
     AgentPickerChoice, AgentPreset, AgentReplacement, ConnectionState, SessionAction,
     WorkspaceLaunchAction, WorktreeControl,
 };
-
-pub(super) struct RunnerFailureReview {
-    workspace: WorkspaceId,
-    pane: PaneId,
-    ticket: uuid::Uuid,
-    navigation: u64,
-    origin: FailureReviewOrigin,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum FailureReviewOrigin {
-    Sessions,
-    WorkspaceRail,
-}
 
 impl DaedalusApp {
     pub(super) fn open_agent_picker(&mut self) {
@@ -770,83 +757,6 @@ impl DaedalusApp {
         };
         if !sent {
             self.show_toast("Reconnect to manage sessions.", true);
-        }
-    }
-
-    pub(super) fn has_runner_failure(&self, workspace: WorkspaceId, pane: PaneId) -> bool {
-        self.state.panes.get(&pane).is_some_and(|pane| {
-            let summary = &pane.summary;
-            summary.workspace_id == workspace
-                && summary.role == PaneRole::Runner
-                && summary.has_failure_trace
-        })
-    }
-
-    pub(super) fn request_runner_failure_review(
-        &mut self,
-        workspace: WorkspaceId,
-        pane: PaneId,
-        origin: FailureReviewOrigin,
-    ) -> bool {
-        let ticket = uuid::Uuid::new_v4();
-        if !self.send_command(UiCommand::InspectFailureTrace {
-            pane_id: pane,
-            ticket,
-        }) {
-            return false;
-        }
-        self.runner_failure_ticket = Some(RunnerFailureReview {
-            workspace,
-            pane,
-            ticket,
-            navigation: self.state.terminal_navigation(),
-            origin,
-        });
-        true
-    }
-
-    pub(super) fn receive_runner_failure(
-        &mut self,
-        pane: PaneId,
-        ticket: uuid::Uuid,
-        result: Result<Option<FailureTrace>, String>,
-    ) {
-        let Some(review) = self
-            .runner_failure_ticket
-            .take_if(|review| (review.pane, review.ticket) == (pane, ticket))
-        else {
-            return;
-        };
-        if !self
-            .state
-            .launch_selection_is_current(review.workspace, review.navigation)
-            || !self.has_runner_failure(review.workspace, pane)
-            || self.state.has_input_overlay()
-            || daedalus_ui::agent_board::is_visible(&self.state)
-            || (review.origin == FailureReviewOrigin::WorkspaceRail
-                && self
-                    .state
-                    .active_workspace()
-                    .and_then(|workspace| self.state.sidebar_failed_runner(workspace))
-                    != Some(pane))
-        {
-            return;
-        }
-        match result {
-            Ok(Some(trace)) if trace.pane_id == pane => {
-                self.state.open_runner_report(review.workspace, trace);
-                if review.origin == FailureReviewOrigin::WorkspaceRail {
-                    self.state.settings.output_opener =
-                        Some(daedalus_ui::state::OutputOpener::FailedRun {
-                            workspace: review.workspace,
-                            pane,
-                            navigation: review.navigation,
-                        });
-                }
-                self.request_redraw();
-            }
-            Ok(_) => self.show_toast("This Runner failure is no longer available.", false),
-            Err(error) => self.show_toast(error, true),
         }
     }
 
