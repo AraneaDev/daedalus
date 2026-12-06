@@ -134,8 +134,11 @@ pub struct SettingsDialog {
 }
 
 impl SettingsDialog {
-    /// Hides the dialog. The output opener stays in place; `cancel_settings`
-    /// takes it first to return focus, and the next `begin` resets it.
+    /// Hides the dialog and leaves focus to the caller. The output opener
+    /// stays in place; `cancel_settings` takes it first to return focus, and
+    /// the next `begin` resets it. Every other close follows a navigation
+    /// (to the agent board, another workspace or a runner) that moves focus
+    /// itself, so returning it to the opener there would undo that move.
     pub fn close(&mut self) {
         self.open = false;
     }
