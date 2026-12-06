@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.44](https://github.com/AraneaDev/daedalus/compare/v0.0.43...v0.0.44) (2026-12-06)
+
+
+### Refactoring
+
+* break the UI import cycle and split oversized UI and daemon modules ([#125](https://github.com/AraneaDev/daedalus/issues/125)) ([62d9ca2](https://github.com/AraneaDev/daedalus/commit/62d9ca2a784f18879d1e0aa6d1f938635f152604))
+
 ## [0.0.43](https://github.com/AraneaDev/daedalus/compare/v0.0.42...v0.0.43) (2026-12-05)
 
 
