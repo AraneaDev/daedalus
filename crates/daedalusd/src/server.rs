@@ -16,6 +16,7 @@ use connection::{constant_time_eq, handle_client};
 use dispatch::dispatch_request;
 use task_exit::{join_worker, report_task_exit};
 
+use crate::accept_backoff::AcceptBackoff;
 use crate::external_hook::ExternalHookServer;
 use crate::persistence::StateStore;
 #[cfg(unix)]
@@ -311,6 +312,7 @@ impl DaemonServer {
         tokio::pin!(shutdown);
         let mut client_tasks = JoinSet::new();
         let mut local_expiry = tokio::time::interval(Duration::from_secs(1));
+        let mut backoff = AcceptBackoff::new("rpc");
         loop {
             tokio::select! {
                 biased;
@@ -334,9 +336,13 @@ impl DaemonServer {
                 result = join_worker(&mut web_handle) => {
                     report_task_exit("web_workbench", true, false, result);
                 }
-                accept_res = self.listener.accept(), if client_tasks.len() < connection_limit => {
+                _ = backoff.wait(), if backoff.is_paused() => {}
+                accept_res = self.listener.accept(),
+                    if client_tasks.len() < connection_limit && !backoff.is_paused() =>
+                {
                     match accept_res {
                         Ok(stream) => {
+                            backoff.succeeded();
                             let reg = Arc::clone(&self.registry);
                             let credentials = Arc::clone(&self.credentials);
                             client_tasks.spawn(handle_client(
@@ -347,9 +353,7 @@ impl DaemonServer {
                                 Instant::now() + RPC_HANDSHAKE_TIMEOUT,
                             ));
                         }
-                        Err(e) => {
-                            error!(error = %e, "accept failed");
-                        }
+                        Err(e) => backoff.failed(&e),
                     }
                 }
             }

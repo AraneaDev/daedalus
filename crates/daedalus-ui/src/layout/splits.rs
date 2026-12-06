@@ -1,18 +1,5 @@
+use super::types::Divider;
 use super::{AGENT_WIDTH_RATIO, Rect, WorkspaceLayout};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Divider {
-    Column,
-    RightRow,
-    UpperRow,
-    LowerRow,
-}
-
-impl Divider {
-    pub fn is_column(self) -> bool {
-        self == Self::Column
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DividerChange {

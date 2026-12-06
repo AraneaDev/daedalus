@@ -1,6 +1,6 @@
 use super::{Recap, RecapEntry, replay::excerpt};
 use crate::bridge::UiEvent;
-use crate::state::{PaneViewState, WorkspaceView};
+use crate::pane_view::PaneViewState;
 use daedalus_proto::{AgentState, PaneId, PaneRole, ServerEvent};
 use std::collections::HashMap;
 
@@ -15,7 +15,7 @@ impl Recap {
     pub(super) fn observe_live(
         &mut self,
         event: &UiEvent,
-        workspaces: &[WorkspaceView],
+        workspaces: &[daedalus_proto::types::Workspace<PaneId>],
         panes: &HashMap<PaneId, PaneViewState>,
     ) {
         let workspace = |id| workspaces.iter().find(|ws| ws.id == id);

@@ -1,28 +1,14 @@
+pub use super::model::AttentionTarget;
+use super::model::Target;
 use super::{
     Action, AgentBoard, Appearance, EditorKind, PlanAction, PlanView, Rows, Tab, control,
-    is_visible, label, plans,
+    is_visible, label, plan_queries,
 };
 use crate::state::AppState;
 use daedalus_proto::agent_bus::Board;
 use daedalus_proto::agent_plan::{PlanStatus, TaskAccess, TaskStatus};
-use daedalus_proto::{PaneId, WorkspaceId};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AttentionTarget {
-    workspace: WorkspaceId,
-    kind: Target,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Target {
-    Task(Uuid),
-    Revision(Uuid, u64),
-    Recovery(Uuid, String, Uuid),
-    Reconnect(String),
-    Writer(PaneId),
-}
 
 struct Item {
     target: AttentionTarget,
@@ -270,7 +256,7 @@ fn items(panel: &AgentBoard, board: &Board) -> Vec<Item> {
     }
 
     if let Some(plan_board) = plan_board {
-        for hold in plans::cancelled_writer_holds(plan_board)
+        for hold in plan_queries::cancelled_writer_holds(plan_board)
             .filter(|hold| !covered_holds.contains(&hold.pane))
         {
             let terminal = plan_board

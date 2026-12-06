@@ -1,0 +1,194 @@
+use crate::state::WorkspaceView;
+use daedalus_proto::WorkspaceId;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CloseWorkspaceControl {
+    Compose,
+    Worktree,
+    Force,
+    #[default]
+    Cancel,
+    Confirm,
+}
+
+impl CloseWorkspaceControl {
+    pub const ALL: [Self; 5] = [
+        Self::Compose,
+        Self::Worktree,
+        Self::Force,
+        Self::Cancel,
+        Self::Confirm,
+    ];
+
+    pub fn enabled(self, modal: &CloseWorkspaceModalState, connected: bool) -> bool {
+        modal.open
+            && !modal.submitting
+            && match self {
+                Self::Compose => !modal.compose_teardown_unavailable,
+                Self::Worktree => modal.is_worktree,
+                Self::Force => modal.is_worktree && modal.is_dirty && modal.remove_worktree,
+                Self::Cancel => true,
+                Self::Confirm => connected && modal.workspace_id.is_some(),
+            }
+    }
+}
+
+/// State of the centered "Close Workspace" confirmation & worktree cleanup modal (`Ctrl+Shift+D` or sidebar `×`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CloseWorkspaceModalState {
+    session: u64,
+    focus: CloseWorkspaceControl,
+    pub submitting: bool,
+    pub open: bool,
+    pub workspace_id: Option<WorkspaceId>,
+    pub workspace_name: String,
+    pub root_dir: std::path::PathBuf,
+    pub branch: Option<String>,
+    pub is_worktree: bool,
+    pub is_dirty: bool,
+    pub has_compose: bool,
+    pub compose_teardown_unavailable: bool,
+    pub compose_down: bool,
+    pub remove_worktree: bool,
+    pub force_remove_worktree: bool,
+}
+
+impl CloseWorkspaceModalState {
+    pub fn target_context(&self) -> String {
+        let path = self.root_dir.display();
+        match &self.branch {
+            Some(branch) if !self.root_dir.as_os_str().is_empty() => format!("{branch} · {path}"),
+            Some(branch) => branch.clone(),
+            None => path.to_string(),
+        }
+    }
+
+    pub fn impact(&self) -> String {
+        let compose = if self.compose_down {
+            "Stop Compose"
+        } else {
+            "Compose unchanged"
+        };
+        if !self.is_worktree {
+            return compose.into();
+        }
+        let checkout = match (
+            self.remove_worktree,
+            self.is_dirty,
+            self.force_remove_worktree,
+        ) {
+            (false, _, _) => "Keep checkout",
+            (true, false, _) => "Remove checkout",
+            (true, true, false) => "Removal needs confirmation",
+            (true, true, true) => "Remove dirty checkout",
+        };
+        format!("{compose} · {checkout}")
+    }
+    pub fn focused_control(&self, connected: bool) -> Option<CloseWorkspaceControl> {
+        [self.focus, CloseWorkspaceControl::Cancel]
+            .into_iter()
+            .find(|control| control.enabled(self, connected))
+    }
+
+    pub fn focus_control(&mut self, control: CloseWorkspaceControl, connected: bool) {
+        if control.enabled(self, connected) {
+            self.focus = control;
+        }
+    }
+
+    pub fn cycle_focus(&mut self, backwards: bool, connected: bool) {
+        let Some(current) = self.focused_control(connected) else {
+            return;
+        };
+        let available: Vec<_> = CloseWorkspaceControl::ALL
+            .into_iter()
+            .filter(|control| control.enabled(self, connected))
+            .collect();
+        let index = available
+            .iter()
+            .position(|&control| control == current)
+            .unwrap_or_default();
+        let step = if backwards { available.len() - 1 } else { 1 };
+        self.focus = available[(index + step) % available.len()];
+    }
+
+    pub fn session(&self) -> u64 {
+        self.session
+    }
+
+    pub fn can_stop_compose(ws: &WorkspaceView) -> bool {
+        ws.compose_teardown_available != Some(false)
+    }
+
+    pub(in crate::state) fn update_compose_availability(&mut self, available: bool) {
+        self.compose_teardown_unavailable = !available;
+        self.compose_down &= available;
+    }
+
+    pub(in crate::state) fn refresh_workspace(&mut self, workspace: &WorkspaceView) {
+        let is_worktree = workspace.git_status.is_some_and(|git| git.is_worktree);
+        let is_dirty = workspace.git_status.is_some_and(|git| git.dirty);
+        let checkout_changed = workspace.root_dir != self.root_dir;
+        if checkout_changed
+            || is_worktree != self.is_worktree
+            || is_dirty != self.is_dirty
+            || workspace.git_branch != self.branch
+        {
+            self.force_remove_worktree = false;
+        }
+        self.root_dir.clone_from(&workspace.root_dir);
+        self.branch.clone_from(&workspace.git_branch);
+        self.is_worktree = is_worktree;
+        self.is_dirty = is_dirty;
+        self.remove_worktree &= is_worktree && !checkout_changed;
+        self.update_compose_availability(Self::can_stop_compose(workspace));
+    }
+
+    /// Opens the modal populated with defaults for `ws`.
+    pub fn open_for_workspace(&mut self, ws: &WorkspaceView) {
+        self.session += 1;
+        self.focus = CloseWorkspaceControl::Cancel;
+        self.submitting = false;
+        self.open = true;
+        self.workspace_id = Some(ws.id);
+        self.workspace_name = ws.name.clone();
+        self.root_dir = ws.root_dir.clone();
+        self.branch = ws.git_branch.clone();
+        self.is_worktree = ws.git_status.map(|g| g.is_worktree).unwrap_or(false);
+        self.is_dirty = ws.git_status.map(|g| g.dirty).unwrap_or(false);
+        self.has_compose = ws.compose_project_name.is_some();
+        self.compose_down = ws.compose_teardown_available.unwrap_or(self.has_compose);
+        self.update_compose_availability(Self::can_stop_compose(ws));
+        self.remove_worktree = false;
+        self.force_remove_worktree = false;
+    }
+
+    pub fn close(&mut self) {
+        *self = Self {
+            session: self.session,
+            ..Self::default()
+        };
+    }
+
+    pub fn toggle_compose(&mut self) {
+        if !self.submitting && !self.compose_teardown_unavailable {
+            self.compose_down = !self.compose_down;
+        }
+    }
+
+    pub fn toggle_worktree(&mut self) {
+        if self.submitting || !self.is_worktree {
+            return;
+        }
+        self.remove_worktree = !self.remove_worktree;
+        if !self.remove_worktree {
+            self.force_remove_worktree = false;
+        }
+    }
+
+    pub fn toggle_force(&mut self) {
+        if !self.submitting && self.is_worktree && self.is_dirty && self.remove_worktree {
+            self.force_remove_worktree = !self.force_remove_worktree;
+        }
+    }
+}

@@ -1,3 +1,4 @@
+use super::task_join::joined;
 use super::{UiCommand, UiEvent, UiEventSink, WorkbenchOperation, background_rpc};
 use daedalus_proto::{ClientMessage, ResponsePayload, WorkspaceId};
 use std::path::Path;
@@ -65,7 +66,8 @@ impl<'a> RepoStatusLane<'a> {
     }
 
     pub(super) async fn join_next(&mut self) {
-        if let Some(Ok((check, Some(response)))) = self.job.join_next().await
+        if let Some(result) = self.job.join_next().await
+            && let Some((check, Some(response))) = joined("repo status", result)
             && self
                 .pending
                 .as_ref()

@@ -1,10 +1,13 @@
-use crate::layout::{
-    LayoutMetrics, Rect, SCROLLBAR_GUTTER, SIDEBAR_NEW_BTN_LOGICAL_HEIGHT,
-    SIDEBAR_ROW_LOGICAL_HEIGHT, SidebarList, sidebar_new_workspace_rect, sidebar_new_worktree_rect,
-    vertical_scrollbar,
+use crate::geometry::{Rect, SCROLLBAR_GUTTER, vertical_scrollbar};
+use crate::layout_metrics::{
+    LayoutMetrics, SIDEBAR_NEW_BTN_LOGICAL_HEIGHT, SIDEBAR_ROW_LOGICAL_HEIGHT,
 };
+use crate::sidebar_geometry::{SidebarList, sidebar_new_workspace_rect, sidebar_new_worktree_rect};
+pub use crate::sidebar_panel::SidebarPanel;
 use crate::state::{AppState, WorkspaceView};
 pub(crate) use crate::text_edit::path_suffixes;
+pub use crate::workspace_labels::workspace_display_label;
+pub(crate) use crate::workspace_labels::{repository_groups, workspace_namesakes};
 use daedalus_proto::{
     AgentState, ContainerHealth, ExternalStatus, GitWorkspaceStatus, PaneRole, PaneStatus,
     StatusLevel,
@@ -23,37 +26,6 @@ pub enum SidebarRow {
     Recap(crate::recap::RecapEntry),
     Disclosure(SidebarPanel, bool),
     PanelLine(SidebarPanel, String, Option<StatusLevel>),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SidebarPanel {
-    Details,
-    RecentActions,
-}
-
-impl SidebarPanel {
-    pub const ALL: [Self; 2] = [Self::Details, Self::RecentActions];
-
-    pub const fn index(self) -> usize {
-        match self {
-            Self::Details => 0,
-            Self::RecentActions => 1,
-        }
-    }
-
-    pub const fn title(self) -> &'static str {
-        match self {
-            Self::Details => "Workspace details",
-            Self::RecentActions => "Recent actions",
-        }
-    }
-
-    pub const fn default_label(self) -> &'static str {
-        match self {
-            Self::Details => "Open workspace details by default",
-            Self::RecentActions => "Open recent actions by default",
-        }
-    }
 }
 
 impl SidebarRow {
@@ -133,27 +105,6 @@ pub fn workspace_publisher_detail(workspace: &WorkspaceView) -> Option<(&str, &s
 pub(crate) struct WorkspaceLocation {
     pub text: String,
     pub short_id: String,
-}
-
-fn workspace_namesakes<'a>(
-    workspace: &'a WorkspaceView,
-    workspaces: &'a [WorkspaceView],
-) -> impl Iterator<Item = &'a WorkspaceView> + Clone {
-    workspaces
-        .iter()
-        .filter(|other| other.id != workspace.id && other.name == workspace.name)
-}
-
-pub fn workspace_display_label(workspace: &WorkspaceView, workspaces: &[WorkspaceView]) -> String {
-    let mut namesakes = workspace_namesakes(workspace, workspaces).peekable();
-    if namesakes.peek().is_none() {
-        return workspace.name.clone();
-    }
-    let mut label = format!("{} · {}", workspace.name, workspace.root_dir.display());
-    if namesakes.any(|other| other.root_dir == workspace.root_dir) {
-        label.push_str(&format!(" · {}", workspace.id));
-    }
-    label
 }
 
 fn workspace_location(
@@ -327,22 +278,6 @@ pub struct SidebarContent {
     pub max_scroll: f32,
     pub new_workspace: Rect,
     pub new_worktree: Rect,
-}
-
-/// First-seen repository order, with daemon order preserved inside each group.
-pub(crate) fn repository_groups(workspaces: &[WorkspaceView]) -> Vec<(Option<&Path>, Vec<usize>)> {
-    let mut groups: Vec<(Option<&Path>, Vec<usize>)> = Vec::new();
-    let mut by_repo: HashMap<Option<&Path>, usize> = HashMap::new();
-    for (i, ws) in workspaces.iter().enumerate() {
-        let repo = ws.project.repository.as_deref();
-        if let Some(group) = by_repo.get(&repo) {
-            groups[*group].1.push(i);
-        } else {
-            by_repo.insert(repo, groups.len());
-            groups.push((repo, vec![i]));
-        }
-    }
-    groups
 }
 
 fn repository_label(path: &Path, suffix_counts: &HashMap<&Path, usize>) -> String {
@@ -536,7 +471,8 @@ impl SidebarContent {
             (0..count).map(SidebarRow::Workspace).collect(),
             &[],
             sidebar,
-            first as f32 * (SIDEBAR_ROW_LOGICAL_HEIGHT + crate::layout::SIDEBAR_ROW_LOGICAL_GAP),
+            first as f32
+                * (SIDEBAR_ROW_LOGICAL_HEIGHT + crate::layout_metrics::SIDEBAR_ROW_LOGICAL_GAP),
             scale,
         )
     }
@@ -720,7 +656,7 @@ mod tests {
             };
             assert!(heading.bottom() < card.y);
             let visible = card.intersection(list.viewport).unwrap();
-            assert!(visible.height >= crate::layout::HEADER_LOGICAL_HEIGHT * scale);
+            assert!(visible.height >= crate::layout_metrics::HEADER_LOGICAL_HEIGHT * scale);
             assert!(visible.height < card.height);
             assert!(visible.bottom() < list.new_workspace.y);
         }

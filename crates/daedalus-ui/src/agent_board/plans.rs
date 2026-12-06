@@ -1,62 +1,21 @@
+pub use super::model::{Pending, PlanAction, PlanView, Plans};
+use super::plan_queries::{
+    cancelled_writer_holds, find_plan, goal_summary, next_goal_action, online_lead_terminal,
+    plan_status, recovery_candidates, task_status,
+};
 use super::{
     Action, AgentBoard, Appearance, Cell, Editor, EditorKind, Rows, SetupStep, append_wrapped,
     button, control, eligible_panes, label, pane_name, setup_step,
 };
 use crate::state::AppState;
 use daedalus_proto::actions::ActionOrigin;
-use daedalus_proto::agent_bus::{Outcome, Participant};
+use daedalus_proto::agent_bus::Outcome;
 use daedalus_proto::agent_plan::{
     self, ArtifactKind, Plan, PlanStatus, Task, TaskAccess, TaskStatus,
 };
-use daedalus_proto::{PaneId, WorkspaceId};
-use std::time::Instant;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 use uuid::Uuid;
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum PlanView {
-    Overview,
-    Plan(Uuid),
-    Task(Uuid, String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PlanAction {
-    Open(PlanView),
-    Close,
-    NewGoal,
-    RegisterTerminal(Uuid, PaneId),
-    GoalLeadPicker(Uuid),
-    SelectLead(Uuid, String),
-    ToggleTeammate(Uuid, String),
-    SelectAssignee(Uuid, Option<String>),
-    ConfirmStopped(Uuid),
-    Approve { plan_id: Uuid, revision: u64 },
-    CopyLeadCommand,
-    OpenLeadTerminal(Uuid),
-    CopyLeadBrief(Uuid),
-}
-
-#[derive(Debug, Default)]
-pub struct Plans {
-    pub board: Option<agent_plan::Board>,
-    pub view: Option<PlanView>,
-    pub created_goal: Option<Uuid>,
-    pub feedback_draft: Option<(Uuid, String)>,
-    pub pending: Option<Pending>,
-    pub checking: bool,
-    pub refresh_at: Option<Instant>,
-    pub error: Option<String>,
-    pub write_error: bool,
-}
-
-#[derive(Debug)]
-pub struct Pending {
-    pub ticket: Uuid,
-    pub editor_session: Option<Uuid>,
-    pub write: bool,
-}
 
 impl Plans {
     pub fn disconnected(&mut self) {
@@ -73,29 +32,8 @@ impl Plans {
     }
 }
 
-pub fn find_plan(board: &agent_plan::Board, id: Uuid) -> Option<&Plan> {
-    board
-        .active
-        .iter()
-        .chain(&board.history)
-        .find(|plan| plan.id == id)
-}
-
 fn find_task<'a>(plan: &'a Plan, id: &str) -> Option<&'a Task> {
     plan.tasks.iter().find(|task| task.spec.id == id)
-}
-
-pub fn lead_command(workspace: WorkspaceId) -> String {
-    format!("daedalus-ctl agent plan status --workspace {workspace}")
-}
-
-pub fn lead_brief(workspace: WorkspaceId, plan: &Plan) -> String {
-    format!(
-        "{}\nWorkspace: {workspace}\nPlan: {}\n\n{}",
-        plan.goal,
-        plan.id,
-        lead_command(workspace)
-    )
 }
 
 pub fn created_goal(plans: &Plans, id: Uuid) -> Option<&Plan> {
@@ -105,38 +43,6 @@ pub fn created_goal(plans: &Plans, id: Uuid) -> Option<&Plan> {
         .active
         .as_ref()
         .filter(|plan| plan.id == id && plans.created_goal == Some(id))
-}
-
-pub fn online_lead_terminal(board: &agent_plan::Board, plan: &Plan) -> Option<PaneId> {
-    board
-        .participants
-        .iter()
-        .find(|member| member.name == plan.lead && member.online)
-        .map(|member| member.pane)
-}
-
-fn plan_status(status: PlanStatus) -> &'static str {
-    match status {
-        PlanStatus::WaitingForPlan => "Waiting for plan",
-        PlanStatus::AwaitingApproval => "Awaiting approval",
-        PlanStatus::Running => "In progress",
-        PlanStatus::Completed => "Completed",
-        PlanStatus::Cancelled => "Cancelled",
-    }
-}
-
-fn task_status(status: TaskStatus) -> &'static str {
-    match status {
-        TaskStatus::WaitingOnPrerequisites => "Waiting on prerequisites",
-        TaskStatus::WaitingForAssignee => "Waiting for assignee",
-        TaskStatus::WaitingForWriter => "Waiting for writer",
-        TaskStatus::Ready => "Ready",
-        TaskStatus::Running => "In progress",
-        TaskStatus::Blocked => "Blocked",
-        TaskStatus::Interrupted => "Interrupted",
-        TaskStatus::Done => "Done",
-        TaskStatus::Cancelled => "Cancelled",
-    }
 }
 
 fn action_origin(origin: &ActionOrigin) -> &'static str {
@@ -157,57 +63,6 @@ fn access_label(access: TaskAccess) -> &'static str {
         TaskAccess::Read => "Read-only",
         TaskAccess::Write => "Write",
     }
-}
-
-fn next_goal_action(plan: &Plan) -> Option<String> {
-    match plan.status {
-        PlanStatus::WaitingForPlan => Some(format!("{} proposes a plan", plan.lead)),
-        PlanStatus::AwaitingApproval => {
-            Some(format!("Operator reviews revision {}", plan.revision))
-        }
-        PlanStatus::Completed | PlanStatus::Cancelled => None,
-        PlanStatus::Running => {
-            let priority = [
-                TaskStatus::Blocked,
-                TaskStatus::Interrupted,
-                TaskStatus::Ready,
-                TaskStatus::Running,
-                TaskStatus::WaitingForAssignee,
-                TaskStatus::WaitingForWriter,
-                TaskStatus::WaitingOnPrerequisites,
-            ];
-            let task = priority
-                .iter()
-                .find_map(|status| plan.tasks.iter().find(|task| task.status == *status))?;
-            let assignee = &task.spec.assignee;
-            let next = match task.status {
-                TaskStatus::Blocked | TaskStatus::Interrupted => {
-                    "Operator reviews task recovery".to_string()
-                }
-                TaskStatus::Ready => format!("{assignee} can start a task"),
-                TaskStatus::Running => format!("{assignee} is working"),
-                TaskStatus::WaitingForAssignee => format!("{assignee} needs to reconnect"),
-                TaskStatus::WaitingForWriter => "Waiting for a write terminal".to_string(),
-                TaskStatus::WaitingOnPrerequisites => "Waiting for prerequisite tasks".to_string(),
-                TaskStatus::Done | TaskStatus::Cancelled => return None,
-            };
-            Some(next)
-        }
-    }
-}
-
-fn goal_summary(plan: &Plan) -> String {
-    let done = plan
-        .tasks
-        .iter()
-        .filter(|task| task.status == TaskStatus::Done)
-        .count();
-    format!(
-        "{} · {done}/{} done · {}",
-        plan_status(plan.status),
-        plan.tasks.len(),
-        plan.goal
-    )
 }
 
 pub(super) fn compact_rows(panel: &AgentBoard, width: usize) -> Rows {
@@ -411,25 +266,6 @@ fn overview(list: &mut List, state: &AppState, board: &agent_plan::Board) {
             );
         }
     }
-}
-
-pub fn cancelled_writer_holds(
-    board: &agent_plan::Board,
-) -> impl Iterator<Item = &agent_plan::WriteHold> + Clone {
-    board.write_holds.iter().filter(move |hold| {
-        !board
-            .active
-            .iter()
-            .flat_map(|plan| &plan.tasks)
-            .any(|task| {
-                task.spec.access == TaskAccess::Write
-                    && matches!(task.status, TaskStatus::Running | TaskStatus::Interrupted)
-                    && task
-                        .attempts
-                        .last()
-                        .is_some_and(|attempt| attempt.pane == hold.pane)
-            })
-    })
 }
 
 fn plan_rows(list: &mut List, panel: &AgentBoard, board: &agent_plan::Board, plan: &Plan) {
@@ -732,16 +568,6 @@ fn result_rows(list: &mut List, result: &agent_plan::TaskResult) {
         };
         list.text(&format!("{kind} · {}", artifact.value), Appearance::Muted);
     }
-}
-
-pub fn recovery_candidates<'a>(
-    board: &'a agent_plan::Board,
-    plan: &'a Plan,
-) -> impl Iterator<Item = &'a Participant> {
-    board
-        .participants
-        .iter()
-        .filter(move |member| member.name == plan.lead || plan.team.contains(&member.name))
 }
 
 pub(super) fn editor_rows(state: &AppState, editor: &Editor, width: usize) -> (Vec<Cell>, Rows) {

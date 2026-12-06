@@ -8,7 +8,7 @@ impl AppState {
 
         let workspace = self.active_workspace().is_some();
         let connected = self.connection == ConnectionState::Connected;
-        let board = crate::agent_board::is_visible(self);
+        let board = self.agent_board_visible();
         let terminal = !board && self.focused_pane_id().is_some();
         let image_selected = self.image_preview_selected();
         let query = self.action_palette.query.trim().to_lowercase();
@@ -28,11 +28,11 @@ impl AppState {
             (NextWorkspace, self.workspaces.len() > 1),
             (PreviousWorkspace, self.workspaces.len() > 1),
             (
-                SidebarPanel(crate::sidebar_content::SidebarPanel::Details),
+                SidebarPanel(crate::sidebar_panel::SidebarPanel::Details),
                 workspace,
             ),
             (
-                SidebarPanel(crate::sidebar_content::SidebarPanel::RecentActions),
+                SidebarPanel(crate::sidebar_panel::SidebarPanel::RecentActions),
                 workspace,
             ),
             (SearchTerminal, connected && terminal),
@@ -85,8 +85,8 @@ impl AppState {
         }
     }
 
-    pub fn terminal_tool_enabled(&self, tool: crate::layout::TerminalTool) -> bool {
-        use crate::layout::TerminalTool;
+    pub fn terminal_tool_enabled(&self, tool: crate::layout::types::TerminalTool) -> bool {
+        use crate::layout::types::TerminalTool;
         let Some(pane) = self.pane_for_role(self.focused_role) else {
             return false;
         };
@@ -170,7 +170,7 @@ impl AppState {
         self.close_search();
         self.close_modal.open_for_workspace(&ws);
         self.close_modal.workspace_name =
-            crate::sidebar_content::workspace_display_label(&ws, &self.workspaces);
+            crate::workspace_labels::workspace_display_label(&ws, &self.workspaces);
         true
     }
 }
