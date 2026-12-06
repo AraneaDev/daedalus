@@ -1,11 +1,14 @@
 import {
-  browserSettings, cachedSettingsState, currentWidgetSettingsView, isCurrentSettingsView, loadSettingsState,
-  recordSettings, renderWidgetSettings, sharedStates, syncPaneWidgetActions, syncSettingsBoardShortcut,
+  browserSettings, cachedSettingsState, currentWidgetSettingsView, forgetSettingsCache, isCurrentSettingsView,
+  loadSettingsState, recordSettings, renderWidgetSettings, syncPaneWidgetActions, syncSettingsBoardShortcut,
   syncWidgetEditorTemplates, widgetSurfaces,
 } from "./workbench-settings.js";
 import { clearSplitPaneCache, renderSplitLayout } from "./workbench-split-layout.js";
 import { refreshLibrary, renderLibrary } from "./workbench-template-library-ui.js";
 import { createPaneFooter } from "./workbench-pane-footer.js";
+import {
+  beginWidgetResultRead, currentWidgetResultCache, resetWidgetResults, storeWidgetResults,
+} from "./workbench-widget-results.js";
 import { renderWidgetStatus } from "./workbench-widget-surfaces.js";
 import { syncLibraryConnection } from "./workbench-widget-template-library.js";
 import {
@@ -18,49 +21,16 @@ const paneFooter = createPaneFooter({
   paneSessionName, paneSummary, refreshWorkspace, renderWidgetStatus, roleLabels, session, setPane, terminalSize,
 });
 
-let widgetResultCache;
 let surfaceRequest = 0;
 let surfaceWorkspace = null;
 let surfaceWorkspaceGeneration = -1;
 let surfaceLastRead = 0;
 
-function currentWidgetResultCache() {
-  if (widgetResultCache?.workspace !== session.workspaceId || widgetResultCache?.generation !== session.workspaceGeneration) {
-    widgetResultCache = {
-      workspace: session.workspaceId, generation: session.workspaceGeneration, results: new Map(), orders: new Map(),
-      readAt: new Map(), sequence: 0, manual: null,
-    };
-  }
-  return widgetResultCache;
-}
-function beginWidgetResultRead(workspace, state, target = null) {
-  const cache = currentWidgetResultCache();
-  if (cache.workspace !== workspace || cachedSettingsState(workspace)?.revision !== state.revision) return null;
-  return { cache, revision: state.revision, ids: state.document.widgets.map(({ id }) => id), order: ++cache.sequence, target };
-}
 function adoptWidgetResults(read, snapshots, replace) {
-  const { cache, revision, ids, order } = read;
-  if (cache !== currentWidgetResultCache() || cachedSettingsState(cache.workspace)?.revision !== revision) return false;
-  if (snapshots.some(({ workbench_revision: origin }) => origin != null && origin !== revision)) return false;
-  const incoming = new Map(snapshots.map(({ id, result }) => [id, result]));
-  for (const id of ids) {
-    const forced = cache.manual === read && read.target === id;
-    if (!forced && cache.manual?.target === id && cache.manual.revision === revision) continue;
-    if (order <= (cache.orders.get(id) ?? 0) || (!replace && !incoming.has(id))) continue;
-    if (incoming.has(id)) {
-      cache.results.set(id, incoming.get(id));
-      cache.readAt.set(id, new Date().toISOString().slice(11, 19) + " UTC");
-    } else {
-      cache.results.delete(id);
-      cache.readAt.delete(id);
-    }
-    // Reads started while this forced refresh was pending may have sampled
-    // the previous value. A later read may supersede the manual result.
-    cache.orders.set(id, forced ? cache.sequence : order);
-  }
+  if (!storeWidgetResults(read, snapshots, replace)) return false;
   renderWorkspaceSurfaces();
   if (currentWidgetSettingsView()) renderWidgetSettings();
-  if (read.target !== null && !incoming.has(read.target)) {
+  if (read.target !== null && !snapshots.some(({ id }) => id === read.target)) {
     throw new Error("The widget returned no result. Refresh again to retry.");
   }
   return true;
@@ -110,8 +80,8 @@ document.addEventListener("workbench:events", ({ detail }) => {
     }
   }
   if (detail.gap) {
-    sharedStates.clear();
-    widgetResultCache = null;
+    forgetSettingsCache();
+    resetWidgetResults();
     clearSplitPaneCache();
   }
   if (session.workspaceId && (detail.gap || detail.events.some(({ workspace_id: workspace, action }) => workspace === session.workspaceId &&
@@ -143,7 +113,4 @@ function renderPaneWidgetSummary() {
   });
 }
 
-export {
-  adoptWidgetResults, beginWidgetResultRead, currentWidgetResultCache, readWidgetResults, refreshWorkspaceSurface,
-  renderWorkspaceSurfaces,
-};
+export { adoptWidgetResults, readWidgetResults, refreshWorkspaceSurface, renderWorkspaceSurfaces };

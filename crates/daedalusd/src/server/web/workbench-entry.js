@@ -20,6 +20,7 @@ import * as clipboard from "./workbench-client-local.js";
 import * as settings from "./workbench-settings.js";
 import * as setup from "./workbench-setup.js";
 import { startSplitLayout } from "./workbench-split-layout.js";
+import { startWidgetResults } from "./workbench-widget-results.js";
 import { actionRpc, paneSummary, scheduleResize, session, setTheme, startWorkbench } from "./workbench.js";
 
 const coordination = {
@@ -29,6 +30,7 @@ const coordination = {
 startBrowserPreferences({ setTheme, scheduleResize });
 
 // Connect feature callbacks before any polling begins.
+startWidgetResults(session, settings.cachedSettingsState);
 startSplitLayout({ cachedSettingsState: settings.cachedSettingsState, recordSettings: settings.recordSettings });
 settings.startSettings({
   clearSharingReview,
