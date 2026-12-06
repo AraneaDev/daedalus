@@ -33,7 +33,22 @@ impl Registry {
             .await
     }
 
-    pub(crate) async fn edit_workbench(
+    /// Seeds a workspace with a document from a legacy client, keeping the
+    /// pane assignments the daemon already holds.
+    pub(crate) async fn seed_legacy_workbench(
+        &self,
+        id: WorkspaceId,
+        document: WorkspaceDocument,
+    ) -> Result<Change<WorkbenchState>, ProtoError> {
+        self.edit_workbench(id, None, |current| {
+            let assignments = std::mem::take(&mut current.assignments);
+            *current = document;
+            current.assignments = assignments;
+        })
+        .await
+    }
+
+    async fn edit_workbench(
         &self,
         id: WorkspaceId,
         revision: Option<u64>,
