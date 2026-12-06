@@ -201,7 +201,7 @@ impl WorkspaceControls {
                 .map_or_else(|| next_control_group(serial), |(_, id)| id);
             *slot = Some((workspace, id));
             let group_id = NodeId(id.0 + 1);
-            let open = state.sidebar_panels[panel.index()];
+            let open = state.sidebar.panels[panel.index()];
             if let Some(rect) = header {
                 let mut button = named(Role::Button, panel.title());
                 button.set_bounds(bounds(rect));

@@ -65,8 +65,8 @@ impl DaedalusApp {
             let saved = id
                 .map(|id| self.preferences.workspace(id))
                 .unwrap_or_default();
-            self.state.sidebar_override = saved.sidebar.or(if initial {
-                self.state.sidebar_override
+            self.state.sidebar.override_panel = saved.sidebar.or(if initial {
+                self.state.sidebar.override_panel
             } else {
                 None
             });

@@ -655,10 +655,10 @@ impl TextRenderer {
                 self.build_picker_items(state, theme, screen_w, screen_h);
             } else if overlay == Some(ActiveOverlay::Worktree) {
                 self.build_worktree_modal_items(state, theme, screen_w, screen_h);
-            } else if let Some(prompt) = &state.local_prompt {
+            } else if let Some(prompt) = &state.local_prompt.prompt {
                 self.build_local_action_items(
                     prompt,
-                    state.local_prompt_scroll,
+                    state.local_prompt.scroll,
                     theme,
                     screen_w,
                     screen_h,

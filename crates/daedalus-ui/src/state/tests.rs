@@ -1496,3 +1496,20 @@ fn global_palette_filters_commands_and_resets_selection() {
         ["New workspace"]
     );
 }
+
+#[test]
+fn new_state_keeps_initial_view_values() {
+    let state = AppState::new();
+    assert_eq!(state.hover.workspace_control, None);
+    assert!(!state.hover.sidebar_sharing);
+    assert!(!state.hover.sidebar_activity);
+    assert_eq!(state.hover.diagnostic_action, None);
+    assert_eq!(state.hover.terminal_tool, None);
+    assert_eq!(state.sidebar.override_panel, None);
+    assert_eq!(state.sidebar.panels, [false; 2]);
+    assert_eq!(state.sidebar.scroll, 0.);
+    assert!(state.local_prompt.prompt.is_none());
+    assert!(!state.local_prompt.approve_focused);
+    assert_eq!(state.local_prompt.scroll, 0);
+    assert_eq!(state.local_prompt.scroll_limit, 0);
+}

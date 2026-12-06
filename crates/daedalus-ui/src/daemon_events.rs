@@ -52,7 +52,7 @@ impl DaedalusApp {
     fn on_daemon_disconnected(&mut self) {
         self.deferred_snapshot_needed.clear();
         self.live_snapshot_retries.clear();
-        self.state.local_prompt = None;
+        self.state.local_prompt.prompt = None;
         self.state.settings.interrupt_terminal_launch();
         self.state.persistence_health = None;
         let board = &mut self.state.agent_board;
@@ -183,15 +183,16 @@ impl DaedalusApp {
                 if self
                     .state
                     .local_prompt
+                    .prompt
                     .as_ref()
                     .map(|value| value.approval_id)
                     != prompt.as_ref().map(|value| value.approval_id)
                 {
-                    self.state.local_prompt_approve_focused = false;
-                    self.state.local_prompt_scroll = 0;
-                    self.state.local_prompt_scroll_limit = 0;
+                    self.state.local_prompt.approve_focused = false;
+                    self.state.local_prompt.scroll = 0;
+                    self.state.local_prompt.scroll_limit = 0;
                 }
-                self.state.local_prompt = prompt;
+                self.state.local_prompt.prompt = prompt;
             }
             UiEvent::RunLocalAction(prompt) => self.run_local_action(*prompt),
             UiEvent::AgentBoardDetail {

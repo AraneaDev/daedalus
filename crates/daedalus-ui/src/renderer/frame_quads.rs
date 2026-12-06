@@ -363,7 +363,7 @@ pub(super) fn collect_prepared_quads(
                         5. * s,
                     );
                     push_focus_underline(&mut quads, rect, s, theme.border_focused);
-                } else if state.hovered_workspace_control == Some(control) {
+                } else if state.hover.workspace_control == Some(control) {
                     quads.push(
                         QuadInstance::new(rect, theme.border_focused.with_alpha(0.055)).rounded(
                             5. * s,

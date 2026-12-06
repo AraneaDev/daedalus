@@ -12,7 +12,7 @@ use daedalus_ui::state::{ActiveOverlay, AppState};
 
 pub(super) fn describe(state: &AppState) -> Option<(NodeId, Node)> {
     let overlay = state.active_overlay();
-    if let Some(prompt) = &state.local_prompt {
+    if let Some(prompt) = &state.local_prompt.prompt {
         let mut dialog = named(Role::Dialog, prompt.title());
         dialog.set_modal();
         dialog.set_description(format!(

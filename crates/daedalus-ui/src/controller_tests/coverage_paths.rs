@@ -26,7 +26,7 @@ fn workspace_sidebar_disclosures_share_bounds_and_profile_defaults() {
     let workspace = workspace("Orbit panels");
     let folder = format!("Folder · {}", workspace.root_dir.display());
     w.app.state.set_workspaces(vec![workspace]);
-    w.app.state.sidebar_override = Some(true);
+    w.app.state.sidebar.override_panel = Some(true);
     let layout = w.app.layout_for(metrics());
     let list = layout.sidebar_content.as_ref().unwrap();
     let details = list.rows[list.visible.clone()]
@@ -70,7 +70,7 @@ fn workspace_sidebar_disclosures_share_bounds_and_profile_defaults() {
         .settings
         .activate(Control::PreferenceSidebarPanel(SidebarPanel::RecentActions));
     w.app.handle_settings_action(action);
-    assert!(w.app.state.sidebar_panels[SidebarPanel::RecentActions.index()]);
+    assert!(w.app.state.sidebar.panels[SidebarPanel::RecentActions.index()]);
     assert!(
         w.app
             .preferences
@@ -87,13 +87,13 @@ fn sidebar_paging_and_card_controls_target_the_visible_workspace() {
             .map(|index| workspace(&format!("Workspace {index}")))
             .collect(),
     );
-    app.state.sidebar_override = Some(true);
+    app.state.sidebar.override_panel = Some(true);
     let before = app.layout_for(metrics()).sidebar_content.unwrap();
     let (up, down) = before.arrows.unwrap();
     click(app, down);
-    assert!(app.state.sidebar_scroll > before.scroll_offset);
+    assert!(app.state.sidebar.scroll > before.scroll_offset);
     click(app, up);
-    assert_eq!(app.state.sidebar_scroll, before.scroll_offset);
+    assert_eq!(app.state.sidebar.scroll, before.scroll_offset);
     let layout = app.layout_for(metrics()).sidebar_content.unwrap();
     let (index, card) = layout.rows[layout.visible.clone()]
         .iter()
@@ -119,7 +119,7 @@ fn pointer_routes_search_and_preview_controls_to_the_active_pane() {
     let mut workbench = Workbench::new();
     let ws = workspace("Search and preview");
     workbench.app.state.set_workspaces(vec![ws]);
-    workbench.app.state.sidebar_override = Some(true);
+    workbench.app.state.sidebar.override_panel = Some(true);
     workbench.app.handle_ui_action(UiAction::ToggleSearch);
     let app = &mut workbench.app;
     let layout = app.layout_for(metrics());
@@ -174,7 +174,7 @@ fn pointer_opens_workspace_settings_from_the_toolbar() {
     let app = &mut workbench.app;
     app.state
         .set_workspaces(vec![workspace("Toolbar controls")]);
-    app.state.sidebar_override = Some(true);
+    app.state.sidebar.override_panel = Some(true);
 
     let layout = app.layout_for(metrics());
     let toolbar = layout.workspace_toolbar(1.).unwrap();

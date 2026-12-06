@@ -390,7 +390,7 @@ impl SidebarContent {
             rows.push(SidebarRow::Heading(recap_label.into()));
             rows.extend(recap.into_iter().map(SidebarRow::Recap));
             for panel in SidebarPanel::ALL {
-                let open = state.sidebar_panels[panel.index()];
+                let open = state.sidebar.panels[panel.index()];
                 rows.push(SidebarRow::Disclosure(panel, open));
                 if open {
                     match panel {
@@ -416,7 +416,7 @@ impl SidebarContent {
             rows,
             &state.workspaces,
             sidebar,
-            state.sidebar_scroll,
+            state.sidebar.scroll,
             scale,
         )
     }

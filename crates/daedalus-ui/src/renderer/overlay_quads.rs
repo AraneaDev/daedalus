@@ -764,7 +764,7 @@ impl OverlayQuads<'_> {
                 0.,
             ),
         );
-        let focused = if self.state.local_prompt_approve_focused {
+        let focused = if self.state.local_prompt.approve_focused {
             approve
         } else {
             decline

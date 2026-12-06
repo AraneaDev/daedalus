@@ -14,6 +14,7 @@ mod palette;
 mod pane;
 mod search;
 mod terminals;
+mod view;
 mod widgets;
 mod workspace_navigation;
 
@@ -25,6 +26,7 @@ pub use dialogs::{
 };
 pub use pane::PaneViewState;
 pub use search::{SearchControl, SearchState};
+pub use view::{HoverState, LocalPromptView, SidebarView};
 pub use widgets::WidgetActionOrigin;
 
 #[derive(Clone, Debug)]
@@ -167,20 +169,14 @@ pub struct AppState {
     selected_panes: HashMap<(WorkspaceId, PaneRole), PaneId>,
     terminal_navigation: u64,
     terminal_tab_scroll: Option<(TerminalTabScope, f32)>,
-    pub hovered_workspace_control: Option<crate::layout::WorkspaceControl>,
-    pub hovered_sidebar_sharing: bool,
-    pub hovered_sidebar_activity: bool,
-    pub hovered_diagnostic_action: Option<crate::settings::Control>,
-    pub hovered_terminal_tool: Option<crate::layout::TerminalTool>,
+    pub hover: HoverState,
     pub image_preview: Option<WorkspaceImageTab>,
     pub pending_image_preview: Option<(PaneId, uuid::Uuid, String)>,
     pub terminal_resize_ownership: bool,
     pub worktree_discovery_supported: bool,
     pub focused_divider: Option<crate::layout::Divider>,
     pub focused_output_opener: Option<OutputOpener>,
-    pub sidebar_override: Option<bool>,
-    pub sidebar_panels: [bool; 2],
-    pub sidebar_scroll: f32,
+    pub sidebar: SidebarView,
     pub zoomed: bool,
     pub remote_host: Option<String>,
     pub failure_recipients: Option<FailureRecipients>,
@@ -203,10 +199,7 @@ pub struct AppState {
     pub worktree_modal: WorktreeModalState,
     pub close_modal: CloseWorkspaceModalState,
     pub terminal_close_modal: CloseTerminalModalState,
-    pub local_prompt: Option<Box<daedalus_proto::actions_v2::client_local::Prompt>>,
-    pub local_prompt_approve_focused: bool,
-    pub local_prompt_scroll: usize,
-    pub local_prompt_scroll_limit: usize,
+    pub local_prompt: LocalPromptView,
     pub search: Option<SearchState>,
     pub spawning_workspaces: HashSet<WorkspaceId>,
     pub toast: Option<(String, bool, Instant)>,
@@ -231,7 +224,10 @@ impl AppState {
     /// Frontmost input surface in the same order as visual overlays.
     pub fn active_overlay(&self) -> Option<ActiveOverlay> {
         [
-            (self.local_prompt.is_some(), ActiveOverlay::LocalAction),
+            (
+                self.local_prompt.prompt.is_some(),
+                ActiveOverlay::LocalAction,
+            ),
             (
                 self.failure_recipients.is_some(),
                 ActiveOverlay::FailureRecipients,
@@ -273,20 +269,14 @@ impl AppState {
             active_workspace_id: None,
             panes: HashMap::new(),
             focused_role: PaneRole::Agent,
-            hovered_workspace_control: None,
-            hovered_sidebar_sharing: false,
-            hovered_sidebar_activity: false,
-            hovered_diagnostic_action: None,
-            hovered_terminal_tool: None,
+            hover: HoverState::default(),
             image_preview: None,
             pending_image_preview: None,
             terminal_resize_ownership: false,
             worktree_discovery_supported: false,
             focused_divider: None,
             focused_output_opener: None,
-            sidebar_override: None,
-            sidebar_panels: [false; 2],
-            sidebar_scroll: 0.,
+            sidebar: SidebarView::default(),
             workspace_focus: HashMap::new(),
             selected_panes: HashMap::new(),
             terminal_navigation: 0,
@@ -313,10 +303,7 @@ impl AppState {
             worktree_modal: WorktreeModalState::default(),
             close_modal: CloseWorkspaceModalState::default(),
             terminal_close_modal: CloseTerminalModalState::default(),
-            local_prompt: None,
-            local_prompt_approve_focused: false,
-            local_prompt_scroll: 0,
-            local_prompt_scroll_limit: 0,
+            local_prompt: LocalPromptView::default(),
             search: None,
             spawning_workspaces: HashSet::new(),
             toast: None,

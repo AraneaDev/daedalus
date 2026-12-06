@@ -319,14 +319,14 @@ fn local_approval_enter_uses_focused_choice_and_new_prompts_start_on_decline() {
     let fourth = uuid::Uuid::new_v4();
     w.app.handle_daemon_event(prompt(third));
     press(&mut w.app, KeyCode::Tab, NamedKey::Tab);
-    w.app.state.local_prompt_scroll_limit = 10;
+    w.app.state.local_prompt.scroll_limit = 10;
     press(&mut w.app, KeyCode::PageDown, NamedKey::PageDown);
-    assert_eq!(w.app.state.local_prompt_scroll, 6);
+    assert_eq!(w.app.state.local_prompt.scroll, 6);
     press(&mut w.app, KeyCode::End, NamedKey::End);
-    assert_eq!(w.app.state.local_prompt_scroll, 10);
+    assert_eq!(w.app.state.local_prompt.scroll, 10);
     assert!(w.idle(), "reviewing details must not decide the approval");
     w.app.handle_daemon_event(prompt(fourth));
-    assert_eq!(w.app.state.local_prompt_scroll, 0);
+    assert_eq!(w.app.state.local_prompt.scroll, 0);
     press(&mut w.app, KeyCode::Enter, NamedKey::Enter);
     assert!(
         matches!(w.command(), UiCommand::DecideLocalAction { approval_id, approved: false } if approval_id == fourth)
@@ -601,7 +601,7 @@ fn covering_surfaces_preserve_unread_terminal_attention() {
             "local" => {
                 use daedalus_proto::actions::ActionOrigin;
                 use daedalus_proto::actions_v2::{ActionRequest, client_local::Prompt};
-                w.app.state.local_prompt = Some(Box::new(Prompt {
+                w.app.state.local_prompt.prompt = Some(Box::new(Prompt {
                     approval_id: uuid::Uuid::new_v4(),
                     requester: ActionOrigin::DaemonRpc,
                     request: ActionRequest::ClipboardReadText {},

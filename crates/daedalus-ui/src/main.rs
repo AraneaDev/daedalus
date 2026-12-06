@@ -210,7 +210,7 @@ impl DaedalusApp {
         }
         let mut state = AppState::new();
         for panel in daedalus_ui::sidebar_content::SidebarPanel::ALL {
-            state.sidebar_panels[panel.index()] = preferences.sidebar_panel_default(panel);
+            state.sidebar.panels[panel.index()] = preferences.sidebar_panel_default(panel);
         }
         state.reduced_motion = ui_config.reduced_motion;
         state.settings.diagnostics.theme = ui_config.theme;
@@ -393,14 +393,14 @@ impl DaedalusApp {
             && let Some(index) = list.rows.iter().position(|row| matches!(row,
                 SidebarRow::Workspace(i) if Some(self.state.workspaces[*i].id) == self.state.active_workspace_id))
         {
-            self.state.sidebar_scroll = list.reveal(index);
+            self.state.sidebar.scroll = list.reveal(index);
         }
     }
 
     fn scroll_sidebar(&mut self, list: &daedalus_ui::sidebar_content::SidebarContent, offset: f32) {
         let offset = offset.clamp(0., list.max_scroll);
-        if self.state.sidebar_scroll != offset {
-            self.state.sidebar_scroll = offset;
+        if self.state.sidebar.scroll != offset {
+            self.state.sidebar.scroll = offset;
             self.request_redraw();
         }
     }
@@ -410,12 +410,12 @@ impl DaedalusApp {
         if self.state.active_workspace_id.is_none() {
             return;
         }
-        self.state.sidebar_panels[panel.index()] = !self.state.sidebar_panels[panel.index()];
+        self.state.sidebar.panels[panel.index()] = !self.state.sidebar.panels[panel.index()];
         if self
             .compute_current_layout()
             .is_some_and(|layout| layout.sidebar.is_none())
         {
-            self.state.sidebar_override = Some(true);
+            self.state.sidebar.override_panel = Some(true);
             self.sync_divider_layout();
             self.schedule_resize_flush();
         }
@@ -425,7 +425,7 @@ impl DaedalusApp {
                 .iter()
                 .position(|row| matches!(row, SidebarRow::Disclosure(kind, _) if *kind == panel))
         {
-            self.state.sidebar_scroll = list.reveal(index);
+            self.state.sidebar.scroll = list.reveal(index);
         }
         self.request_redraw();
     }
@@ -520,22 +520,22 @@ impl DaedalusApp {
     fn handle_ui_action(&mut self, action: UiAction) {
         match action {
             UiAction::DecideLocalAction(approved) => {
-                if let Some(prompt) = &self.state.local_prompt {
+                if let Some(prompt) = &self.state.local_prompt.prompt {
                     self.decide_local_action(prompt.approval_id, approved);
                 }
             }
             UiAction::FocusLocalAction(approve) => {
-                if self.state.local_prompt.is_some() {
-                    self.state.local_prompt_approve_focused =
-                        approve.unwrap_or(!self.state.local_prompt_approve_focused);
+                if self.state.local_prompt.prompt.is_some() {
+                    self.state.local_prompt.approve_focused =
+                        approve.unwrap_or(!self.state.local_prompt.approve_focused);
                     self.request_redraw();
                 }
             }
             UiAction::ActivateLocalAction => {
-                if let Some(prompt) = &self.state.local_prompt {
+                if let Some(prompt) = &self.state.local_prompt.prompt {
                     self.decide_local_action(
                         prompt.approval_id,
-                        self.state.local_prompt_approve_focused,
+                        self.state.local_prompt.approve_focused,
                     );
                 }
             }
@@ -586,7 +586,7 @@ impl DaedalusApp {
             UiAction::ToggleSidebar => {
                 if let Some(layout) = self.compute_current_layout() {
                     let visible = layout.sidebar.is_none();
-                    self.state.sidebar_override = Some(visible);
+                    self.state.sidebar.override_panel = Some(visible);
                     self.sync_divider_layout();
                     self.save_workspace_view(|view| view.sidebar = Some(visible));
                     self.reveal_active_workspace();

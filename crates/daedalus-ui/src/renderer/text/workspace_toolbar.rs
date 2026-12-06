@@ -83,7 +83,7 @@ impl TextRenderer {
         let Some(toolbar) = toolbar else { return };
         for (control, rect) in toolbar.controls {
             let ink = if control.is_selected_view(layout.agent_board.is_some())
-                || state.hovered_workspace_control == Some(control)
+                || state.hover.workspace_control == Some(control)
             {
                 theme.border_focused
             } else {

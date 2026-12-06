@@ -362,7 +362,7 @@ fn workbench_launch_opens_saved_sessions_and_stops_live_panes_without_saving() {
 
     for (zoomed, dpi) in [(false, 1), (true, 2)] {
         w.app.state.zoomed = zoomed;
-        w.app.state.sidebar_override = Some(true);
+        w.app.state.sidebar.override_panel = Some(true);
         w.app.state.test_workspaces.insert(id);
         let metrics = metrics(320, dpi);
         let layout = w.app.layout_for(metrics);
@@ -756,7 +756,7 @@ fn workspace_rail_activity_and_sharing_have_distinct_targets() {
     let workspace = workspace("Workspace rail activity");
     let workspace_id = workspace.id;
     w.app.state.set_workspaces(vec![workspace]);
-    w.app.state.sidebar_override = Some(true);
+    w.app.state.sidebar.override_panel = Some(true);
     w.app.handle_daemon_event(UiEvent::JournalCapability(true));
     w.app.state.workbench_capable = true;
     for scale in [1, 2] {

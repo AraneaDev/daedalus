@@ -369,12 +369,12 @@ impl TextRenderer {
                 (
                     layout.sidebar_sharing,
                     WorkbenchIcon::Sharing,
-                    state.hovered_sidebar_sharing,
+                    state.hover.sidebar_sharing,
                 ),
                 (
                     layout.sidebar_activity,
                     WorkbenchIcon::Activity,
-                    state.hovered_sidebar_activity,
+                    state.hover.sidebar_activity,
                 ),
             ] {
                 if let Some((_, rect)) = control {

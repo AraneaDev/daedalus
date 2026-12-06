@@ -640,22 +640,22 @@ impl DaedalusApp {
                     .then_some(control)
                 })
         });
-        if self.state.hovered_diagnostic_action != action {
-            self.state.hovered_diagnostic_action = action;
+        if self.state.hover.diagnostic_action != action {
+            self.state.hover.diagnostic_action = action;
             self.request_redraw();
         }
     }
 
     fn update_terminal_tool_hover(&mut self, tool: Option<daedalus_ui::layout::TerminalTool>) {
-        if self.state.hovered_terminal_tool != tool {
-            self.state.hovered_terminal_tool = tool;
+        if self.state.hover.terminal_tool != tool {
+            self.state.hover.terminal_tool = tool;
             self.request_redraw();
         }
     }
 
     fn update_workspace_control_hover(&mut self, control: Option<WorkspaceControl>) {
-        if self.state.hovered_workspace_control != control {
-            self.state.hovered_workspace_control = control;
+        if self.state.hover.workspace_control != control {
+            self.state.hover.workspace_control = control;
             self.request_redraw();
         }
     }
@@ -663,11 +663,11 @@ impl DaedalusApp {
     fn update_sidebar_action_hover(&mut self, target: HitTarget) {
         let sharing = matches!(target, HitTarget::SidebarSharing(_));
         let activity = matches!(target, HitTarget::SidebarActivity(_));
-        if self.state.hovered_sidebar_sharing != sharing
-            || self.state.hovered_sidebar_activity != activity
+        if self.state.hover.sidebar_sharing != sharing
+            || self.state.hover.sidebar_activity != activity
         {
-            self.state.hovered_sidebar_sharing = sharing;
-            self.state.hovered_sidebar_activity = activity;
+            self.state.hover.sidebar_sharing = sharing;
+            self.state.hover.sidebar_activity = activity;
             self.request_redraw();
         }
     }

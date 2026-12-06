@@ -147,7 +147,7 @@ impl DaedalusApp {
             scale_factor,
             cell_w,
             cell_h,
-            sidebar_override: self.state.sidebar_override,
+            sidebar_override: self.state.sidebar.override_panel,
             has_top_banner: self.has_top_banner(),
             zoomed: self.state.zoomed && !board_open,
             focused_role: self.state.focused_role,
@@ -323,7 +323,7 @@ impl DaedalusApp {
             let recent = self
                 .state
                 .active_workspace_id
-                .filter(|_| self.state.sidebar_panels[SidebarPanel::RecentActions.index()])
+                .filter(|_| self.state.sidebar.panels[SidebarPanel::RecentActions.index()])
                 .map_or_else(Vec::new, |id| self.action_feed.sidebar_rows(id));
             let mut list =
                 SidebarContent::for_workbench(&self.state, sidebar, scale_factor, recent);

@@ -171,7 +171,8 @@ impl TextRenderer {
             .is_diagnostics_page()
             .then(|| {
                 state
-                    .hovered_diagnostic_action
+                    .hover
+                    .diagnostic_action
                     .or(Some(dialog.focus))
                     .filter(|control| {
                         matches!(

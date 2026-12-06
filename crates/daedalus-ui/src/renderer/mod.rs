@@ -325,7 +325,7 @@ fn chrome_tooltip(
         state.agent_board.hovered_action.as_ref() == Some(action)
             || state.agent_board.focused.as_ref() == Some(action)
     });
-    let (label, button, header, inline) = if let Some(tool) = state.hovered_terminal_tool {
+    let (label, button, header, inline) = if let Some(tool) = state.hover.terminal_tool {
         let (_, button) = layout
             .terminal_tools
             .iter()
@@ -336,7 +336,7 @@ fn chrome_tooltip(
             layout.pane(state.focused_role)?.header,
             false,
         )
-    } else if state.hovered_sidebar_sharing {
+    } else if state.hover.sidebar_sharing {
         let (_, button) = layout.sidebar_sharing?;
         let sidebar = layout.sidebar?;
         (
@@ -359,7 +359,7 @@ fn chrome_tooltip(
             inline,
         )
     } else {
-        let control = state.hovered_workspace_control?;
+        let control = state.hover.workspace_control?;
         let header = layout.workspace_header?;
         let toolbar = layout.workspace_toolbar(scale)?;
         if control.is_view_tab() && toolbar.tabs_labeled {
@@ -722,10 +722,11 @@ impl GpuRenderer {
             screen_h,
             cards.as_ref(),
         );
-        state.local_prompt_scroll_limit = self.text_renderer.local_prompt_scroll_limit;
-        state.local_prompt_scroll = state
-            .local_prompt_scroll
-            .min(state.local_prompt_scroll_limit);
+        state.local_prompt.scroll_limit = self.text_renderer.local_prompt_scroll_limit;
+        state.local_prompt.scroll = state
+            .local_prompt
+            .scroll
+            .min(state.local_prompt.scroll_limit);
         let board_icons = &self.text_renderer.board_icon_quads;
         if !board_icons.is_empty() {
             let at = base_quad_count as usize;

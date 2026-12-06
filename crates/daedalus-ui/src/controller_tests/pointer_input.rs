@@ -822,7 +822,7 @@ fn workspace_rail_scrollbar_drags_without_activating_a_workspace() {
         .collect();
     w.app
         .handle_daemon_event(UiEvent::WorkspacesLoaded(workspaces));
-    w.app.state.sidebar_override = Some(true);
+    w.app.state.sidebar.override_panel = Some(true);
     let active = w.app.state.active_workspace_id;
     let pane = w.app.state.focused_pane_id();
     let layout = w.app.layout_for(metrics);
@@ -835,14 +835,14 @@ fn workspace_rail_scrollbar_drags_without_activating_a_workspace() {
     w.app.click_at(metrics);
     w.app
         .move_pointer(gutter_x, sidebar.bottom(), Some(metrics));
-    assert_eq!(w.app.state.sidebar_scroll, list.max_scroll);
+    assert_eq!(w.app.state.sidebar.scroll, list.max_scroll);
     assert!(list.max_scroll > 0.);
     w.app.handle_left_mouse_up();
     w.app.move_pointer(gutter_x, top, Some(metrics));
-    assert_eq!(w.app.state.sidebar_scroll, list.max_scroll);
+    assert_eq!(w.app.state.sidebar.scroll, list.max_scroll);
 
     w.app.click_at(metrics);
-    assert_eq!(w.app.state.sidebar_scroll, 0.);
+    assert_eq!(w.app.state.sidebar.scroll, 0.);
     w.app.handle_left_mouse_up();
     assert_eq!(w.app.state.active_workspace_id, active);
     assert_eq!(w.app.state.focused_pane_id(), pane);
@@ -874,7 +874,7 @@ fn overflowing_tall_workspace_cards_leave_creation_controls_reachable() {
         .collect();
     w.app
         .handle_daemon_event(UiEvent::WorkspacesLoaded(workspaces));
-    w.app.state.sidebar_override = Some(true);
+    w.app.state.sidebar.override_panel = Some(true);
     let layout = w.app.layout_for(metrics);
     let rail = layout.sidebar_content.as_ref().unwrap();
     assert!(rail.max_scroll > 0.);
@@ -919,10 +919,10 @@ fn wheel_gestures_target_hovered_panel_and_modal_without_scrolling_the_terminal_
         app.scroll_at(Some(metrics), MouseScrollDelta::LineDelta(0., lines))
     };
     wheel(&mut w.app, -1.);
-    assert!(w.app.state.sidebar_scroll > 0.);
+    assert!(w.app.state.sidebar.scroll > 0.);
     assert!(w.idle());
     wheel(&mut w.app, 1.);
-    assert_eq!(w.app.state.sidebar_scroll, 0.);
+    assert_eq!(w.app.state.sidebar.scroll, 0.);
     let viewport = layout.pane(PaneRole::Agent).unwrap().viewport;
     w.app.pointer.position = (viewport.x + 3., viewport.y + 3.);
     wheel(&mut w.app, 1.);
@@ -1018,7 +1018,7 @@ fn workspace_rail_moves_on_a_subrow_trackpad_delta() {
         .collect();
     w.app
         .handle_daemon_event(UiEvent::WorkspacesLoaded(workspaces));
-    w.app.state.sidebar_override = Some(true);
+    w.app.state.sidebar.override_panel = Some(true);
     let initial = w.app.layout_for(metrics).sidebar_content.unwrap();
     let row = initial.rects[0];
     w.app.pointer.position = (row.x + 8., row.y + 32.);
