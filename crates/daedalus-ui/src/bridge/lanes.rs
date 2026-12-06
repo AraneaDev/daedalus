@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use daedalus_proto::{ClientMessage, PaneId, RecentProject, ResponsePayload};
 use tokio::sync::mpsc;
-use tokio::task::JoinSet;
+use tokio::task::{JoinError, JoinSet};
 use tracing::warn;
 
 use super::rpc::RpcConnection;
@@ -127,13 +127,15 @@ impl<'a> Lanes<'a> {
 
     /// Waits for the next lane result and emits its event, in fixed lane priority.
     ///
-    /// Returns without emitting when every enabled lane yielded a result that its
-    /// pattern rejects, such as a failed task join.
+    /// Returns without emitting when a lane task failed to join. A panic is logged with
+    /// the lane name; a cancellation from `abort_all` is expected and stays silent.
     pub(super) async fn drain_completed(&mut self) {
         let sink = self.sink;
         tokio::select! {
             biased;
-            _ = self.hydration.join_next(), if !self.hydration.is_empty() => {}
+            Some(result) = self.hydration.join_next(), if !self.hydration.is_empty() => {
+                joined("deferred hydration", result);
+            }
             _ = self.widgets.join_next(), if self.widgets.has_jobs() => {}
             _ = self.terminal_reads.complete_next(), if self.terminal_reads.has_jobs() => {}
             result = self.inspections.complete(), if self.inspections.has_jobs() => {
@@ -142,12 +144,18 @@ impl<'a> Lanes<'a> {
                 }
             }
             _ = self.repo_status.join_next(), if self.repo_status.has_job() => {}
-            Some(Ok(event)) = self.agent_board.join_next(), if !self.agent_board.is_empty() => {
-                if let Some(event) = event { sink.emit(event); }
-            },
-            Some(Ok(event)) = self.action_feed.join_next(), if !self.action_feed.is_empty() => sink.emit(event),
+            Some(result) = self.agent_board.join_next(), if !self.agent_board.is_empty() => {
+                if let Some(Some(event)) = joined("agent board", result) {
+                    sink.emit(event);
+                }
+            }
+            Some(result) = self.action_feed.join_next(), if !self.action_feed.is_empty() => {
+                if let Some(event) = joined("workbench activity", result) {
+                    sink.emit(event);
+                }
+            }
             Some(result) = self.worktrees.join_next(), if !self.worktrees.is_empty() => {
-                if let Ok(event) = result {
+                if let Some(event) = joined("worktree discovery", result) {
                     sink.emit(event);
                 }
             }
@@ -335,5 +343,68 @@ impl<'a> Lanes<'a> {
             return None;
         }
         Some(cmd)
+    }
+}
+
+/// Unwraps a finished lane task. A panic is logged with the lane name, because the
+/// request it served gets no reply; a cancellation from `abort_all` stays silent.
+fn joined<T>(lane: &'static str, result: Result<T, JoinError>) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(error) => {
+            if error.is_panic() {
+                warn!(lane, %error, "bridge lane task panicked");
+            }
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{self, Write};
+    use std::sync::Mutex;
+
+    struct Capture(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Capture {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn lane_join_warns_on_panic_but_not_on_cancellation() {
+        let mut tasks = JoinSet::new();
+        tasks.spawn(async { panic!("lane fixture panic") });
+        let panicked = tasks.join_next().await.unwrap();
+        tasks.spawn(std::future::pending::<()>());
+        tasks.abort_all();
+        let cancelled = tasks.join_next().await.unwrap();
+
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let buffer = Arc::clone(&captured);
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .without_time()
+            .with_writer(move || Capture(Arc::clone(&buffer)))
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            assert_eq!(joined::<()>("worktree discovery", panicked), None);
+            assert_eq!(joined::<()>("workbench activity", cancelled), None);
+            assert_eq!(joined("agent board", Ok(7)), Some(7));
+        });
+        let output = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
+        assert!(
+            output.contains("WARN") && output.contains("worktree discovery"),
+            "{output}"
+        );
+        assert!(!output.contains("workbench activity"), "{output}");
+        assert!(!output.contains("agent board"), "{output}");
     }
 }

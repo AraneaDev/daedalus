@@ -91,7 +91,12 @@ impl ExternalHookServer {
                     debug!(socket = %self.listener.local_endpoint().display(), "shutting down external status hook");
                     break;
                 }
-                Some(_) = connections.join_next(), if !connections.is_empty() => {}
+                Some(result) = connections.join_next(), if !connections.is_empty() => {
+                    if result.as_ref().is_err_and(|error| error.is_panic()) {
+                        // The panic payload can include paths or data from the connection.
+                        warn!(task = "external_status_hook_client", reason = "panic", "hook connection task exited unexpectedly");
+                    }
+                }
                 _ = backoff.wait(), if backoff.is_paused() => {}
                 accept_res = self.listener.accept(),
                     if connections.len() < MAX_HOOK_CONNECTIONS && !backoff.is_paused() =>
