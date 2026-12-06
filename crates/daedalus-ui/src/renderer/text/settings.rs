@@ -2,9 +2,10 @@ use super::{
     AppState, CHROME_FONT_SIZE_LOGICAL, CHROME_SUB_FONT_SIZE_LOGICAL, ChromeLineSpec, Rect,
     TextRenderer, Theme,
 };
-use crate::layout::overlays::modal_choice_box;
 use crate::renderer::workbench_icons::WorkbenchIcon;
-use crate::settings::{Control, OUTPUT_INSET, OUTPUT_ROW, output_columns};
+use crate::settings::{Control, SettingsDialog, SettingsLayout};
+
+mod controls;
 
 fn navigation_icon(control: Control) -> Option<WorkbenchIcon> {
     Some(match control {
@@ -24,6 +25,35 @@ fn navigation_icon(control: Control) -> Option<WorkbenchIcon> {
     })
 }
 
+/// What every part of the settings dialog reads while it is drawn.
+#[derive(Clone, Copy)]
+struct SettingsCx<'a> {
+    state: &'a AppState,
+    theme: &'a Theme,
+    dialog: &'a SettingsDialog,
+    layout: &'a SettingsLayout,
+    scale: f32,
+    glyph_width: f32,
+    assignments: bool,
+    assignment_caption_width: f32,
+    status_caption_width: f32,
+    preference_caption_width: f32,
+    editor_page: Option<Control>,
+    widget_editor: bool,
+    compact_elements: bool,
+    runner_output: bool,
+    output: bool,
+}
+
+/// Icons and labels the control loop collects and draws after the rest of the dialog.
+#[derive(Default)]
+struct DeferredIcons {
+    output_actions: Vec<(Control, Rect, WorkbenchIcon)>,
+    navigation_icons: Vec<(WorkbenchIcon, Rect, crate::theme::Rgba)>,
+    navigation_labels: Vec<(String, Rect, f32, crate::theme::Rgba)>,
+    labeled_actions: Vec<(String, Rect, WorkbenchIcon, crate::theme::Rgba)>,
+}
+
 impl TextRenderer {
     pub(super) fn build_settings_items(&mut self, state: &AppState, theme: &Theme, w: f32, h: f32) {
         let dpi = self.scale_factor;
@@ -31,16 +61,96 @@ impl TextRenderer {
         let dialog = &state.settings;
         let layout = dialog.layout(modal, dpi);
         let scale = layout.unit;
-        let assignments = dialog.is_assignments_page();
-        let assignment_caption_width = 136. * scale;
-        let status_caption_width = (124. * scale).min(layout.section.width * 0.44);
-        let preference_caption_width = (236. * scale).min(layout.section.width * 0.64);
         let editor_page = dialog.widget_editor_page();
-        let widget_editor = editor_page.is_some();
-        let compact_elements =
-            editor_page == Some(Control::CustomElements) && layout.section.width / scale < 420.;
-        let runner_output = dialog.is_runner_output();
-        let output = dialog.is_standalone_output();
+        let cx = SettingsCx {
+            state,
+            theme,
+            dialog,
+            layout: &layout,
+            scale,
+            glyph_width: self.cell_w * (CHROME_FONT_SIZE_LOGICAL * scale)
+                / (self.font_size_logical * dpi),
+            assignments: dialog.is_assignments_page(),
+            assignment_caption_width: 136. * scale,
+            status_caption_width: (124. * scale).min(layout.section.width * 0.44),
+            preference_caption_width: (236. * scale).min(layout.section.width * 0.64),
+            editor_page,
+            widget_editor: editor_page.is_some(),
+            compact_elements: editor_page == Some(Control::CustomElements)
+                && layout.section.width / scale < 420.,
+            runner_output: dialog.is_runner_output(),
+            output: dialog.is_standalone_output(),
+        };
+        let section_icon = self.push_settings_header(&cx, modal);
+        self.push_guidance(&cx);
+        self.push_group_headings(&cx);
+        let mut deferred = DeferredIcons::default();
+        for &(c, r) in &layout.controls {
+            self.render_control(&cx, &mut deferred, c, r);
+        }
+        self.push_settings_hint(&cx);
+        self.push_report_readings(&cx);
+        if let Some((icon, rect)) = section_icon {
+            self.modal_icon(icon, rect, 14. * scale, theme.text_primary);
+        }
+        self.flush_deferred_icons(&cx, deferred);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn settings_line(
+        &mut self,
+        scale: f32,
+        text: &str,
+        rect: Rect,
+        size: f32,
+        color: crate::theme::Rgba,
+        monospace: bool,
+        centered: bool,
+    ) {
+        let dpi = self.scale_factor;
+        let inset = 11.0 * scale;
+        let spec = ChromeLineSpec {
+            text,
+            left: rect.x + inset,
+            top: rect.y + (rect.height - size * 1.4 * scale) * 0.5,
+            max_w: (rect.width - 2.0 * inset).max(1.0),
+            bounds: rect,
+            font_size_logical: size * scale / dpi,
+            line_height_logical: size * 1.4 * scale / dpi,
+            color,
+            bold: false,
+        };
+        if monospace {
+            if let Some(item) =
+                self.build_chrome_text_in_family(spec, false, false, glyphon::Family::Monospace)
+            {
+                self.modal_items.push(item);
+            }
+        } else if centered {
+            self.push_modal_button(spec);
+        } else {
+            self.push_modal_line(spec);
+        }
+    }
+
+    /// Draws the dialog title, the section heading and the position label. Returns
+    /// the section icon, which is drawn after the controls.
+    fn push_settings_header(
+        &mut self,
+        cx: &SettingsCx<'_>,
+        modal: Rect,
+    ) -> Option<(WorkbenchIcon, Rect)> {
+        let SettingsCx {
+            theme,
+            dialog,
+            layout,
+            scale,
+            widget_editor,
+            runner_output,
+            output,
+            ..
+        } = *cx;
+        let dpi = self.scale_factor;
         let icon = if runner_output {
             WorkbenchIcon::Warning
         } else if output {
@@ -65,37 +175,6 @@ impl TextRenderer {
             theme.text_primary,
             title_end,
         );
-        let glyph_width =
-            self.cell_w * (CHROME_FONT_SIZE_LOGICAL * scale) / (self.font_size_logical * dpi);
-        let line =
-            |renderer: &mut Self, text: &str, rect: Rect, size: f32, color, monospace, centered| {
-                let inset = 11.0 * scale;
-                let spec = ChromeLineSpec {
-                    text,
-                    left: rect.x + inset,
-                    top: rect.y + (rect.height - size * 1.4 * scale) * 0.5,
-                    max_w: (rect.width - 2.0 * inset).max(1.0),
-                    bounds: rect,
-                    font_size_logical: size * scale / dpi,
-                    line_height_logical: size * 1.4 * scale / dpi,
-                    color,
-                    bold: false,
-                };
-                if monospace {
-                    if let Some(item) = renderer.build_chrome_text_in_family(
-                        spec,
-                        false,
-                        false,
-                        glyphon::Family::Monospace,
-                    ) {
-                        renderer.modal_items.push(item);
-                    }
-                } else if centered {
-                    renderer.push_modal_button(spec);
-                } else {
-                    renderer.push_modal_line(spec);
-                }
-            };
         let section = layout.section;
         let position = dialog.position_label();
         let count_width = if position.is_empty() {
@@ -130,8 +209,8 @@ impl TextRenderer {
         } else {
             0.
         };
-        line(
-            self,
+        self.settings_line(
+            scale,
             &dialog.heading(),
             Rect {
                 x: section_left + status_inset,
@@ -152,8 +231,8 @@ impl TextRenderer {
             false,
         );
         if !position.is_empty() {
-            line(
-                self,
+            self.settings_line(
+                scale,
                 &position,
                 Rect {
                     x: section.right() - count_width,
@@ -166,6 +245,26 @@ impl TextRenderer {
                 true,
             );
         }
+        section_icon.map(|icon| {
+            let rect = Rect::new(
+                section_left + 11. * scale,
+                section.y,
+                14. * scale,
+                section.height,
+            );
+            (icon, rect)
+        })
+    }
+
+    fn push_guidance(&mut self, cx: &SettingsCx<'_>) {
+        let SettingsCx {
+            state,
+            theme,
+            dialog,
+            layout,
+            scale,
+            ..
+        } = *cx;
         let line_height = layout.guidance.height * 0.5;
         let diagnostic_hint = dialog
             .is_diagnostics_page()
@@ -191,8 +290,8 @@ impl TextRenderer {
             |status| [status, report_freshness.as_deref().unwrap_or_default()],
         );
         for (index, message) in guidance.into_iter().enumerate() {
-            line(
-                self,
+            self.settings_line(
+                scale,
                 if index == 0 {
                     diagnostic_hint.as_deref().unwrap_or(message)
                 } else {
@@ -211,10 +310,19 @@ impl TextRenderer {
                 false,
             );
         }
+    }
+
+    fn push_group_headings(&mut self, cx: &SettingsCx<'_>) {
+        let SettingsCx {
+            theme,
+            layout,
+            scale,
+            ..
+        } = *cx;
         for group in &layout.pane_widget_groups {
             if let Some(heading) = group.heading {
-                line(
-                    self,
+                self.settings_line(
+                    scale,
                     group.group.label(),
                     heading,
                     CHROME_SUB_FONT_SIZE_LOGICAL,
@@ -225,8 +333,8 @@ impl TextRenderer {
             }
         }
         for group in &layout.widget_appearance_groups {
-            line(
-                self,
+            self.settings_line(
+                scale,
                 group.group.label(),
                 Rect {
                     x: group.heading.x - 8. * scale,
@@ -239,770 +347,19 @@ impl TextRenderer {
                 false,
             );
         }
-        let appearance_sample = layout
-            .preview
-            .and_then(|preview| dialog.appearance_sample(preview, scale));
-        let mut output_actions = Vec::new();
-        let mut navigation_icons = Vec::new();
-        let mut navigation_labels = Vec::new();
-        let mut labeled_actions = Vec::new();
-        for &(c, r) in &layout.controls {
-            if c == Control::CustomDetail(0) && layout.live_widget_preview.is_some() {
-                continue;
-            }
-            let stacked_caption = layout
-                .field_captions
-                .iter()
-                .find_map(|&(control, rect)| (c == control).then_some(rect));
-            let pane_widget_caption_width = (120. * scale).min(r.width * 0.60);
-            if c == Control::CloseSettings {
-                output_actions.push((c, r, WorkbenchIcon::Close));
-                continue;
-            }
-            if let Some(checked) = dialog.checkbox_checked(c) {
-                let square = modal_choice_box(r, scale);
-                let square = if c == Control::CustomPin {
-                    Rect {
-                        x: square.x + 9. * scale,
-                        ..square
-                    }
-                } else {
-                    square
-                };
-                if checked {
-                    line(
-                        self,
-                        "✓",
-                        Rect::new(
-                            square.x - 11. * scale,
-                            square.y,
-                            square.width + 22. * scale,
-                            square.height,
-                        ),
-                        12.,
-                        theme.bg_pane,
-                        false,
-                        true,
-                    );
-                }
-                let inset = square.x - r.x + square.width - 3. * scale;
-                let color = if dialog.enabled(c) {
-                    theme.text_primary
-                } else {
-                    theme.text_muted
-                };
-                line(
-                    self,
-                    &dialog.label(c),
-                    Rect::new(r.x + inset, r.y, r.width - inset, r.height),
-                    CHROME_FONT_SIZE_LOGICAL,
-                    color,
-                    false,
-                    false,
-                );
-                continue;
-            }
-            if c == Control::RunnerRecipient {
-                let caption_width = 110. * scale;
-                let glyph_width = 14. * scale;
-                let end_padding = 10. * scale;
-                line(
-                    self,
-                    "Send to agent",
-                    Rect {
-                        width: caption_width,
-                        ..r
-                    },
-                    CHROME_SUB_FONT_SIZE_LOGICAL,
-                    theme.text_muted,
-                    false,
-                    false,
-                );
-                line(
-                    self,
-                    &state.runner_report_recipient_name(),
-                    Rect::new(
-                        r.x + caption_width,
-                        r.y,
-                        (r.width - caption_width - glyph_width - end_padding).max(0.),
-                        r.height,
-                    ),
-                    CHROME_SUB_FONT_SIZE_LOGICAL,
-                    theme.text_primary,
-                    false,
-                    false,
-                );
-                self.modal_icon(
-                    WorkbenchIcon::ChevronDown,
-                    Rect::new(
-                        r.right() - end_padding - glyph_width,
-                        r.y,
-                        glyph_width,
-                        r.height,
-                    ),
-                    glyph_width,
-                    theme.text_muted,
-                );
-                continue;
-            }
-            if output {
-                let icon = match c {
-                    Control::Cancel => Some(WorkbenchIcon::Close),
-                    Control::ForwardOutput => Some(WorkbenchIcon::Forward),
-                    Control::SharingChooseImport => Some(WorkbenchIcon::Folder),
-                    Control::SharingChooseExport => Some(WorkbenchIcon::Save),
-                    Control::RerunOutput => Some(WorkbenchIcon::Refresh),
-                    _ => None,
-                };
-                if let Some(icon) = icon {
-                    output_actions.push((c, r, icon));
-                    continue;
-                }
-            }
-            if dialog.is_widget_report_text(c) {
-                continue;
-            }
-            if let Control::CustomDetail(index) = c
-                && let Some(row) = dialog.output_row(index)
-                && let Some(reading) = layout
-                    .output_readings
-                    .iter()
-                    .find(|reading| reading.control == c)
-            {
-                let mut x = r.x;
-                for column in output_columns(row, r.width, scale) {
-                    let rect = Rect {
-                        x,
-                        width: column.width,
-                        ..r
-                    };
-                    x += column.width;
-                    if reading.first_line > 0 && reading.first_line >= column.line_count(scale) {
-                        continue;
-                    }
-                    self.push_modal_wrapped_text(
-                        ChromeLineSpec {
-                            text: column.text,
-                            left: rect.x + OUTPUT_INSET * scale,
-                            top: rect.y,
-                            max_w: column.text_width(scale),
-                            bounds: rect,
-                            font_size_logical: column.font_size * scale / dpi,
-                            line_height_logical: OUTPUT_ROW * scale / dpi,
-                            color: if column.muted {
-                                theme.text_muted
-                            } else {
-                                theme.text_primary
-                            },
-                            bold: false,
-                        },
-                        column.family,
-                        reading.first_line,
-                    );
-                }
-                continue;
-            }
-            let heading = dialog
-                .diagnostic_section(c)
-                .map(|section| {
-                    use crate::settings::DiagnosticSection::*;
-                    let icon = match section {
-                        Workspace => WorkbenchIcon::Folder,
-                        DaemonSession => WorkbenchIcon::Activity,
-                        RecentActivity | CachedActivity => WorkbenchIcon::History,
-                    };
-                    (section.title(), icon)
-                })
-                .or_else(|| {
-                    let icon = match c {
-                        Control::StatusExternalHeading => WorkbenchIcon::Activity,
-                        Control::StatusAgentHeading => WorkbenchIcon::TerminalActions,
-                        Control::StatusSourcesHeading => WorkbenchIcon::History,
-                        _ => return None,
-                    };
-                    Some((c.status_heading()?, icon))
-                });
-            if let Some((title, icon)) = heading {
-                let indent = 21. * scale;
-                navigation_icons.push((
-                    icon,
-                    Rect::new(r.x + 11. * scale, r.y, 14. * scale, r.height),
-                    theme.text_muted,
-                ));
-                line(
-                    self,
-                    title,
-                    Rect::new(r.x + indent, r.y, r.width - indent, r.height),
-                    CHROME_FONT_SIZE_LOGICAL,
-                    theme.text_primary,
-                    false,
-                    false,
-                );
-                continue;
-            }
-            let selected = dialog.page_selected(c);
-            if let Some(icon) = navigation_icon(c) {
-                let inset = if layout.rail.is_some() { 9. } else { 5. } * scale;
-                let color = if !dialog.enabled(c) {
-                    theme.text_muted
-                } else if selected {
-                    theme.border_focused
-                } else {
-                    theme.text_primary
-                };
-                navigation_icons.push((
-                    icon,
-                    Rect::new(r.x + inset, r.y, 14. * scale, r.height),
-                    color,
-                ));
-                navigation_labels.push((dialog.label(c), r, inset + 21. * scale, color));
-                continue;
-            }
+    }
 
-            if let Some(caption) = c.field_label() {
-                if c.is_text_editor() {
-                    let caption_height = crate::settings::DEFINITION_CAPTION_HEIGHT * scale;
-                    line(
-                        self,
-                        &caption,
-                        Rect::new(r.x, r.y, r.width, caption_height),
-                        CHROME_SUB_FONT_SIZE_LOGICAL,
-                        theme.text_muted,
-                        false,
-                        false,
-                    );
-                    let columns = ((r.width - 22. * scale) / glyph_width).max(1.) as usize;
-                    for (index, text) in dialog
-                        .multiline_display_lines(c, columns, r.height / scale)
-                        .into_iter()
-                        .enumerate()
-                    {
-                        line(
-                            self,
-                            &text,
-                            Rect::new(
-                                r.x,
-                                r.y + caption_height
-                                    + index as f32 * crate::settings::ARGUMENT_LINE_HEIGHT * scale,
-                                r.width,
-                                crate::settings::ARGUMENT_FIELD_HEIGHT * scale,
-                            ),
-                            CHROME_FONT_SIZE_LOGICAL,
-                            theme.text_primary,
-                            true,
-                            false,
-                        );
-                    }
-                    continue;
-                }
-                let caption_width = if stacked_caption.is_some() {
-                    0.
-                } else if assignments {
-                    assignment_caption_width
-                } else if dialog.is_workspace_page() {
-                    (182. * scale).min(r.width * 0.53)
-                } else if dialog.is_preferences_page() {
-                    preference_caption_width
-                } else if dialog.is_pane_widgets_page() {
-                    pane_widget_caption_width
-                } else if dialog.is_status_page() {
-                    status_caption_width
-                } else if dialog.is_custom_page() || widget_editor {
-                    // Line up the editor's values even when neighboring captions differ in length.
-                    // The standalone import path carries a longer description.
-                    let width = match c {
-                        crate::settings::Control::CustomRoot => {
-                            caption.chars().count() as f32 * 8.0 + 24.0
-                        }
-                        Control::CustomAdvancedField(
-                            crate::settings::AdvancedField::PrimaryAction,
-                        ) => 136.,
-                        Control::CustomAdvancedField(_) => 84.,
-                        _ => 160.0,
-                    };
-                    let fraction = if editor_page == Some(Control::CustomEditorDefinition) {
-                        0.56
-                    } else {
-                        0.68
-                    };
-                    (width * scale).min(r.width * fraction)
-                } else {
-                    (100.0 * scale).min(r.width * 0.38)
-                };
-                let value = Rect::new(r.x + caption_width, r.y, r.width - caption_width, r.height);
-                let columns = ((value.width - 22.0 * scale) / glyph_width).max(1.0) as usize;
-                if matches!(c, Control::Argument(_)) {
-                    line(
-                        self,
-                        &caption,
-                        stacked_caption.unwrap_or(Rect::new(
-                            r.x,
-                            r.y,
-                            caption_width,
-                            crate::settings::ARGUMENT_FIELD_HEIGHT * scale,
-                        )),
-                        CHROME_SUB_FONT_SIZE_LOGICAL,
-                        theme.text_muted,
-                        false,
-                        false,
-                    );
-                    for (index, text) in dialog
-                        .multiline_display_lines(c, columns, r.height / scale)
-                        .into_iter()
-                        .enumerate()
-                    {
-                        line(
-                            self,
-                            &text,
-                            Rect::new(
-                                value.x,
-                                r.y + index as f32 * crate::settings::ARGUMENT_LINE_HEIGHT * scale,
-                                value.width,
-                                crate::settings::ARGUMENT_FIELD_HEIGHT * scale,
-                            ),
-                            CHROME_FONT_SIZE_LOGICAL,
-                            theme.text_primary,
-                            false,
-                            false,
-                        );
-                    }
-                    continue;
-                }
-                let display = dialog.visible_label(c, columns + caption.len() + 3);
-                let value_text = display
-                    .strip_prefix(&format!("{caption}   "))
-                    .unwrap_or(&display);
-                let placeholder = c.field_placeholder();
-                let code = placeholder.is_some() || c == Control::CustomArguments;
-                let visible_caption = match c {
-                    Control::CustomPaneWidgetPreset(_) => "Custom preset",
-                    Control::ServiceLabel | Control::RunnerLabel => "Label",
-                    _ => &caption,
-                };
-                line(
-                    self,
-                    visible_caption,
-                    stacked_caption.unwrap_or(Rect::new(r.x, r.y, caption_width, r.height)),
-                    CHROME_SUB_FONT_SIZE_LOGICAL,
-                    theme.text_muted,
-                    false,
-                    false,
-                );
-                line(
-                    self,
-                    value_text,
-                    value,
-                    CHROME_FONT_SIZE_LOGICAL,
-                    theme.text_primary,
-                    code,
-                    false,
-                );
-                if let Some(text) = placeholder
-                    && dialog.value(c) == Some("")
-                {
-                    let inset = if value_text.is_empty() {
-                        0.
-                    } else {
-                        6. * scale
-                    };
-                    line(
-                        self,
-                        text,
-                        Rect::new(
-                            value.x + inset,
-                            value.y,
-                            (value.width - inset).max(0.),
-                            value.height,
-                        ),
-                        CHROME_SUB_FONT_SIZE_LOGICAL,
-                        theme.text_muted,
-                        true,
-                        false,
-                    );
-                }
-                continue;
-            }
-            let compact_template_action = r.width <= 190. * scale;
-            let mut label = match c {
-                Control::ReviewLibraryTemplate if compact_template_action => "Review file".into(),
-                Control::ExportLibraryTemplate if compact_template_action => "Export TOML".into(),
-                Control::RemoveLibraryTemplate if compact_template_action => "Remove".into(),
-                Control::Launch if r.width < 150. * scale && dialog.is_assignments_page() => {
-                    dialog.assignment_launch_button(true)
-                }
-                _ => dialog.label(c),
-            };
-            if widget_editor && r.width < 150. * scale {
-                use crate::settings::Control::*;
-                label = match c {
-                    CustomBack if r.width < 140. * scale => "Back".into(),
-                    CustomPreview if r.width < 115. * scale => "Preview".into(),
-                    CustomSave if r.width < 105. * scale => "Save".into(),
-                    CustomDiscardDefinition if r.width < 115. * scale => "Discard".into(),
-                    CustomDiscardDefinition => "Discard JSON".into(),
-                    CustomApplyDefinition if r.width < 115. * scale => "Apply".into(),
-                    CustomApplyDefinition => "Apply draft".into(),
-                    _ => label,
-                };
-            }
-            if matches!(
-                c,
-                crate::settings::Control::ServiceWidget | crate::settings::Control::RunnerWidget
-            ) && r.width < 170. * scale
-                && label.starts_with("Remove ")
-            {
-                // The controls above identify the role on narrow layouts.
-                // AccessKit still exposes the full label.
-                label = "Remove".into();
-            }
-            let read_only = dialog.is_read_only_text(c);
-            let enabled = dialog.enabled(c) && !state.settings_widget_action_pending(c);
-            let color = if c.element_base() == Control::CustomElementPosition {
-                theme.text_muted
-            } else if read_only {
-                theme.text_primary
-            } else if !enabled {
-                theme.text_muted
-            } else if c == Control::CustomDiscardDraft {
-                theme.status_err
-            } else if c.primary() || selected {
-                theme.border_focused
-            } else {
-                theme.text_primary
-            };
-            if matches!(c, Control::ChooseStatusAgent(_))
-                && let Some((name, suffix)) = label.rsplit_once(" · ")
-            {
-                // Keep the pane ID visible even when the Agent name is shortened.
-                let columns = ((r.width - 44. * scale) / glyph_width).floor().max(1.) as usize;
-                label = super::label_with_trailing_detail(name, suffix, columns);
-            }
-            let picker = dialog.picker_expanded(c).filter(|_| c.picker() == Some(c));
-            if let Some(expanded) = picker {
-                let icon = if expanded {
-                    WorkbenchIcon::ChevronUp
-                } else {
-                    WorkbenchIcon::ChevronDown
-                };
-                navigation_icons.push((
-                    icon,
-                    Rect::new(r.right() - 24. * scale, r.y, 14. * scale, r.height),
-                    theme.text_muted,
-                ));
-            }
-            let pane_caption = match c {
-                Control::PaneWidgetVisibility(_) => Some("Enabled"),
-                Control::ServicePreset | Control::RunnerPreset => Some("Preset"),
-                Control::RunnerDuration => Some("Show duration"),
-                Control::RunnerWarnings => Some("Show warnings"),
-                _ => None,
-            };
-            let aligned_assignment =
-                assignments && matches!(c, Control::Role | Control::ExecutablePreset);
-            let aligned_status = matches!(
-                c,
-                Control::StatusLevelChoice | Control::StatusAgentPane | Control::AgentStateChoice
-            );
-            let aligned_preferences =
-                matches!(c, Control::PreferenceTheme | Control::PreferenceAgent);
-            let aligned_widget = matches!(
-                c.element_base(),
-                Control::CustomTemplate
-                    | Control::CustomOutput
-                    | Control::CustomPrimaryAction
-                    | Control::CustomElementTarget
-                    | Control::CustomElementType
-                    | Control::CustomElementAction
-            );
-            let arrow_space = if c == Control::CustomTemplate {
-                // The shared text inset supplies the rest of the space before the chevron.
-                13. * scale
-            } else if picker.is_some() {
-                22. * scale
-            } else {
-                0.
-            };
-            if (pane_caption.is_some()
-                || aligned_assignment
-                || aligned_status
-                || aligned_preferences
-                || aligned_widget)
-                && let Some((caption, value)) = label.split_once(" · ")
-            {
-                let caption_width = if stacked_caption.is_some() {
-                    0.
-                } else if aligned_assignment {
-                    assignment_caption_width
-                } else if aligned_status {
-                    status_caption_width
-                } else if aligned_preferences {
-                    preference_caption_width
-                } else if c == Control::CustomTemplate {
-                    (60. * scale).min(r.width * 0.48)
-                } else if c == Control::CustomElementTarget {
-                    (116. * scale).min(r.width * 0.56)
-                } else if aligned_widget {
-                    (160. * scale).min(r.width * 0.48)
-                } else {
-                    pane_widget_caption_width
-                };
-                let value_width = r.width - caption_width - arrow_space;
-                let value = if pane_caption.is_some()
-                    && value_width < 112. * scale
-                    && value == "Project default"
-                {
-                    "Default"
-                } else {
-                    value
-                };
-                line(
-                    self,
-                    pane_caption.unwrap_or(caption),
-                    stacked_caption.unwrap_or(Rect {
-                        width: if c == Control::CustomTemplate {
-                            // Share the value's leading inset without moving the value.
-                            caption_width + 18. * scale
-                        } else {
-                            caption_width
-                        },
-                        ..r
-                    }),
-                    CHROME_SUB_FONT_SIZE_LOGICAL,
-                    theme.text_muted,
-                    false,
-                    false,
-                );
-                let shortened_agent;
-                let value = if c == Control::StatusAgentPane
-                    && let Some((name, suffix)) = value.rsplit_once(" · ")
-                {
-                    let columns =
-                        ((value_width - 22. * scale) / glyph_width).floor().max(1.) as usize;
-                    shortened_agent = super::label_with_trailing_detail(name, suffix, columns);
-                    &shortened_agent
-                } else {
-                    value
-                };
-                line(
-                    self,
-                    value,
-                    Rect::new(r.x + caption_width, r.y, value_width, r.height),
-                    if c == Control::CustomTemplate {
-                        super::MODAL_BUTTON_FONT_SIZE_LOGICAL
-                    } else {
-                        CHROME_FONT_SIZE_LOGICAL
-                    },
-                    color,
-                    false,
-                    false,
-                );
-                continue;
-            }
-            if picker.is_some() {
-                line(
-                    self,
-                    &label,
-                    Rect {
-                        width: r.width - arrow_space,
-                        ..r
-                    },
-                    super::MODAL_BUTTON_FONT_SIZE_LOGICAL,
-                    color,
-                    false,
-                    false,
-                );
-                continue;
-            }
-            if let Some(selected) = dialog.picker_option_selected(c) {
-                if selected {
-                    navigation_icons.push((
-                        WorkbenchIcon::Check,
-                        Rect::new(r.x + 11. * scale, r.y, 14. * scale, r.height),
-                        color,
-                    ));
-                }
-                let inset = 21. * scale;
-                line(
-                    self,
-                    &label,
-                    Rect::new(r.x + inset, r.y, r.width - inset, r.height),
-                    super::MODAL_BUTTON_FONT_SIZE_LOGICAL,
-                    color,
-                    false,
-                    false,
-                );
-                continue;
-            }
-            if matches!(
-                c,
-                Control::ClearListedStatus(_) | Control::ClearAllStatusSources
-            ) {
-                let inset = 21. * scale;
-                navigation_icons.push((
-                    WorkbenchIcon::Close,
-                    Rect::new(r.x + 11. * scale, r.y, 14. * scale, r.height),
-                    color,
-                ));
-                line(
-                    self,
-                    &label,
-                    Rect::new(r.x + inset, r.y, r.width - inset, r.height),
-                    super::MODAL_BUTTON_FONT_SIZE_LOGICAL,
-                    color,
-                    false,
-                    false,
-                );
-                continue;
-            }
-            if matches!(c, Control::DropArgument(_)) {
-                navigation_icons.push((WorkbenchIcon::Close, r, color));
-                continue;
-            }
-            let base = c.element_base();
-            match base {
-                Control::CustomElementPrev => label = "Previous".into(),
-                Control::CustomElementNext => label = "Next".into(),
-                Control::CustomElementRemove if compact_elements => label = "Remove".into(),
-                _ => {}
-            }
-            let icon = match base {
-                Control::AddArgument => Some(WorkbenchIcon::Add),
-                Control::Add
-                | Control::Agy
-                | Control::Claude
-                | Control::Codex
-                | Control::CustomNew
-                | Control::CustomElementAddLabel
-                | Control::CustomElementAddStatus
-                | Control::CustomElementAddCounter
-                | Control::CustomElementAddProgress
-                | Control::CustomElementAddButton => {
-                    if let Some(text) = label.strip_prefix("+ ") {
-                        label = text.to_owned();
-                    }
-                    Some(WorkbenchIcon::Add)
-                }
-                Control::ReviewLibraryTemplate => Some(WorkbenchIcon::Folder),
-                Control::CustomSharing | Control::ExportLibraryTemplate => {
-                    Some(WorkbenchIcon::Sharing)
-                }
-                Control::CustomEdit | Control::EditLibraryTemplate | Control::CustomKeepEditing => {
-                    Some(WorkbenchIcon::Edit)
-                }
-                Control::CustomOpenDefinition => Some(WorkbenchIcon::Output),
-                Control::UseTemplate | Control::NewLibraryTemplate => Some(WorkbenchIcon::Add),
-                Control::CustomInspect => Some(WorkbenchIcon::Output),
-                Control::CustomDuplicate => Some(WorkbenchIcon::Copy),
-                Control::CustomPin => Some(WorkbenchIcon::Pin),
-                Control::CustomMove | Control::CustomElementEarlier => {
-                    Some(WorkbenchIcon::ChevronUp)
-                }
-                Control::CustomMoveLater | Control::CustomElementLater => {
-                    Some(WorkbenchIcon::ChevronDown)
-                }
-                Control::GoToWidgetElement => Some(WorkbenchIcon::Forward),
-                Control::ToggleAllWidgetElements => Some(WorkbenchIcon::Split),
-                Control::CustomRefresh | Control::RetryPresetLaunch => Some(WorkbenchIcon::Refresh),
-                Control::Remove
-                | Control::CustomRemove
-                | Control::CustomElementRemove
-                | Control::CustomDiscardDefinition
-                | Control::CustomDiscardDraft
-                | Control::RemoveLibraryTemplate => Some(WorkbenchIcon::Close),
-                Control::ServiceWidget | Control::RunnerWidget => {
-                    if let Some(text) = label.strip_prefix("+ ") {
-                        label = text.to_owned();
-                        Some(WorkbenchIcon::Add)
-                    } else {
-                        Some(WorkbenchIcon::Close)
-                    }
-                }
-                Control::Save | Control::CustomSave | Control::CustomSaveTemplate => {
-                    Some(WorkbenchIcon::Save)
-                }
-                Control::Launch if dialog.is_assignments_page() => None,
-                Control::Launch | Control::LaunchCustomTerminal => Some(WorkbenchIcon::Launch),
-                Control::Prev
-                | Control::CustomBack
-                | Control::StatusBack
-                | Control::CustomElementPrev => Some(WorkbenchIcon::ChevronLeft),
-                Control::Next | Control::CustomElementNext | Control::SelectAssignment(_) => {
-                    Some(WorkbenchIcon::ChevronRight)
-                }
-                Control::TogglePresetList | Control::TerminalLaunchAdvanced => {
-                    Some(if dialog.picker_expanded(c) == Some(true) {
-                        WorkbenchIcon::ChevronUp
-                    } else {
-                        WorkbenchIcon::ChevronDown
-                    })
-                }
-                Control::PublishStatus | Control::SetAgentStatus | Control::ApplyPreferenceFont => {
-                    Some(WorkbenchIcon::Check)
-                }
-                Control::ClearStatus => Some(WorkbenchIcon::Close),
-                Control::CustomPreview => Some(WorkbenchIcon::Search),
-                Control::LoadWidgetTemplate => Some(WorkbenchIcon::Copy),
-                Control::CustomReloadDefinition | Control::WorkspaceLoadCurrent => {
-                    Some(WorkbenchIcon::History)
-                }
-                Control::DiagnosticRefresh | Control::DiagnosticCopy => {
-                    let icon = if c == Control::DiagnosticRefresh {
-                        WorkbenchIcon::Refresh
-                    } else {
-                        WorkbenchIcon::Copy
-                    };
-                    navigation_icons.push((icon, r, color));
-                    continue;
-                }
-                Control::CustomApplyDefinition | Control::CustomApplyImport => {
-                    Some(WorkbenchIcon::Check)
-                }
-                Control::Cancel => Some(WorkbenchIcon::Close),
-                _ if dialog.is_standard_button(c) => Some(WorkbenchIcon::ChevronRight),
-                _ => None,
-            };
-            if let Some(icon) = icon {
-                if compact_elements
-                    && matches!(
-                        base,
-                        Control::CustomElementEarlier | Control::CustomElementLater
-                    )
-                {
-                    navigation_icons.push((icon, r, color));
-                } else {
-                    labeled_actions.push((label, r, icon, color));
-                }
-                continue;
-            }
-            if c.widget_appearance_group().is_some() {
-                let font = super::MODAL_BUTTON_FONT_SIZE_LOGICAL * scale / dpi;
-                self.push_modal_button(ChromeLineSpec {
-                    text: &label,
-                    left: r.x,
-                    top: r.y,
-                    max_w: (r.width - 8. * scale).max(0.),
-                    bounds: r,
-                    font_size_logical: font,
-                    line_height_logical: 1.4 * font,
-                    color,
-                    bold: false,
-                });
-                continue;
-            }
-            line(
-                self,
-                &label,
-                r,
-                if read_only {
-                    CHROME_FONT_SIZE_LOGICAL
-                } else {
-                    super::MODAL_BUTTON_FONT_SIZE_LOGICAL
-                },
-                color,
-                false,
-                !read_only && !matches!(c, Control::SelectWidget(_) | Control::SelectTemplate(_)),
-            );
-        }
+    fn push_settings_hint(&mut self, cx: &SettingsCx<'_>) {
+        let SettingsCx {
+            state,
+            theme,
+            dialog,
+            layout,
+            scale,
+            runner_output,
+            ..
+        } = *cx;
+        let dpi = self.scale_factor;
         let refresh_feedback = dialog.widget_report_refresh_feedback();
         let inline_result = dialog.inline_widget_output();
         let inline_summary = inline_result.map(|result| result.status_text());
@@ -1083,8 +440,8 @@ impl TextRenderer {
                     0,
                 );
             } else {
-                line(
-                    self,
+                self.settings_line(
+                    scale,
                     hint,
                     layout.hint,
                     CHROME_SUB_FONT_SIZE_LOGICAL,
@@ -1112,6 +469,17 @@ impl TextRenderer {
                 0,
             );
         }
+    }
+
+    fn push_report_readings(&mut self, cx: &SettingsCx<'_>) {
+        let SettingsCx {
+            theme,
+            dialog,
+            layout,
+            scale,
+            ..
+        } = *cx;
+        let dpi = self.scale_factor;
         for reading in &layout.report_readings {
             let control = reading.control;
             let rect = reading.bounds;
@@ -1166,15 +534,27 @@ impl TextRenderer {
                 );
             }
         }
-        if let Some(icon) = section_icon {
-            let rect = Rect::new(
-                section_left + 11. * scale,
-                section.y,
-                14. * scale,
-                section.height,
-            );
-            self.modal_icon(icon, rect, 14. * scale, theme.text_primary);
-        }
+    }
+
+    /// Draws what the control loop deferred. The widget previews sit between the
+    /// navigation icons and the action buttons, so that draw order is kept.
+    fn flush_deferred_icons(&mut self, cx: &SettingsCx<'_>, deferred: DeferredIcons) {
+        let SettingsCx {
+            theme,
+            dialog,
+            layout,
+            scale,
+            runner_output,
+            output,
+            ..
+        } = *cx;
+        let dpi = self.scale_factor;
+        let DeferredIcons {
+            output_actions,
+            navigation_icons,
+            navigation_labels,
+            labeled_actions,
+        } = deferred;
         for (icon, rect, color) in navigation_icons {
             self.modal_icon(icon, rect, 14. * scale, color);
         }
@@ -1198,6 +578,43 @@ impl TextRenderer {
                 self.modal_items.push(item);
             }
         }
+        self.push_widget_previews(cx);
+        for (label, rect, icon, color) in labeled_actions {
+            self.modal_icon_button(&label, rect, icon, scale, color);
+        }
+        for (control, rect, icon) in output_actions {
+            let header_close = control == Control::CloseSettings
+                || (control == Control::Cancel && output && !runner_output);
+            let color = if !dialog.enabled(control) {
+                theme.text_muted
+            } else if control.primary() {
+                theme.border_focused
+            } else if header_close && dialog.focus != control {
+                theme.text_muted
+            } else {
+                theme.text_primary
+            };
+            if header_close {
+                self.modal_icon(icon, rect, 14. * dpi, color);
+            } else if control == Control::Cancel {
+                self.modal_icon(icon, rect, 14. * scale, color);
+            } else {
+                self.modal_icon_button(&dialog.label(control), rect, icon, scale, color);
+            }
+        }
+    }
+
+    fn push_widget_previews(&mut self, cx: &SettingsCx<'_>) {
+        let SettingsCx {
+            theme,
+            dialog,
+            layout,
+            scale,
+            ..
+        } = *cx;
+        let appearance_sample = layout
+            .preview
+            .and_then(|preview| dialog.appearance_sample(preview, scale));
         if let Some(sample) = appearance_sample {
             let widget = crate::renderer::footer_widget::FooterWidget::appearance_sample(
                 &sample.name,
@@ -1223,29 +640,6 @@ impl TextRenderer {
             for row in &preview.rows {
                 let items = self.widget_row_text(row, theme, scale, false);
                 self.modal_items.extend(items);
-            }
-        }
-        for (label, rect, icon, color) in labeled_actions {
-            self.modal_icon_button(&label, rect, icon, scale, color);
-        }
-        for (control, rect, icon) in output_actions {
-            let header_close = control == Control::CloseSettings
-                || (control == Control::Cancel && output && !runner_output);
-            let color = if !dialog.enabled(control) {
-                theme.text_muted
-            } else if control.primary() {
-                theme.border_focused
-            } else if header_close && dialog.focus != control {
-                theme.text_muted
-            } else {
-                theme.text_primary
-            };
-            if header_close {
-                self.modal_icon(icon, rect, 14. * dpi, color);
-            } else if control == Control::Cancel {
-                self.modal_icon(icon, rect, 14. * scale, color);
-            } else {
-                self.modal_icon_button(&dialog.label(control), rect, icon, scale, color);
             }
         }
     }
