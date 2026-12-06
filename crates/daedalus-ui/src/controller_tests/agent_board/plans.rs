@@ -232,7 +232,7 @@ fn send_back_requires_a_note_and_refresh_preserves_it_for_a_new_review() {
     assert!(shown(&w, "Copy lead command"));
     assert!(!shown(&w, "Approve revision"));
     assert_eq!(
-        daedalus_ui::agent_board::plans::lead_command(id),
+        daedalus_ui::agent_board::plan_queries::lead_command(id),
         format!("daedalus-ctl agent plan status --workspace {id}"),
     );
 }
@@ -1714,7 +1714,7 @@ fn goal_draft_survives_a_competing_plan_and_offline_roster() {
     confirmed.team.clear();
     confirmed.tasks.clear();
     assert_eq!(
-        daedalus_ui::agent_board::plans::lead_brief(id, &confirmed),
+        daedalus_ui::agent_board::plan_queries::lead_brief(id, &confirmed),
         format!(
             "Document the rollout\nWorkspace: {id}\nPlan: {session}\n\ndaedalus-ctl agent plan status --workspace {id}"
         )

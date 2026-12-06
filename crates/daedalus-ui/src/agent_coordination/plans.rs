@@ -4,7 +4,7 @@ use daedalus_proto::actions_v2::ActionRequest;
 use daedalus_proto::agent_plan::{self, Command, PlanStatus};
 use daedalus_ui::agent_board::plans::back_action;
 use daedalus_ui::agent_board::{
-    EditorKind, Field, PlanAction, PlanView, eligible_panes, is_visible, plans,
+    EditorKind, Field, PlanAction, PlanView, eligible_panes, is_visible, plan_queries, plans,
 };
 use daedalus_ui::bridge::UiCommand;
 use daedalus_ui::state::ConnectionState;
@@ -131,7 +131,9 @@ impl DaedalusApp {
                     if editor.kind == EditorKind::NewGoal {
                         let confirms_create =
                             succeeded || (!pending.write && editor.goal_submitted);
-                        if confirms_create && plans::find_plan(&board, editor.session).is_some() {
+                        if confirms_create
+                            && plan_queries::find_plan(&board, editor.session).is_some()
+                        {
                             let id = editor.session;
                             panel.plans.created_goal = board
                                 .active
@@ -461,8 +463,8 @@ impl DaedalusApp {
                             return false;
                         };
                         panel.plans.board.as_ref().is_some_and(|board| {
-                            plans::find_plan(board, plan_id).is_some_and(|plan| {
-                                plans::recovery_candidates(board, plan)
+                            plan_queries::find_plan(board, plan_id).is_some_and(|plan| {
+                                plan_queries::recovery_candidates(board, plan)
                                     .any(|candidate| candidate.name == name)
                             })
                         })
@@ -510,12 +512,12 @@ impl DaedalusApp {
                 }
             }
             PlanAction::OpenLeadTerminal(id) => {
-                if let Some(pane) = plans::created_goal(&panel.plans, id)
-                    .and_then(|plan| plans::online_lead_terminal(panel.plans.board.as_ref()?, plan))
-                    && self
-                        .state
-                        .active_workspace()
-                        .is_some_and(|workspace| workspace.panes.contains(&pane))
+                if let Some(pane) = plans::created_goal(&panel.plans, id).and_then(|plan| {
+                    plan_queries::online_lead_terminal(panel.plans.board.as_ref()?, plan)
+                }) && self
+                    .state
+                    .active_workspace()
+                    .is_some_and(|workspace| workspace.panes.contains(&pane))
                 {
                     self.activate_agent_board(Action::Focus(pane));
                 }
@@ -524,13 +526,16 @@ impl DaedalusApp {
                 if let Some(workspace) = self.state.active_workspace_id
                     && let Some(plan) = plans::created_goal(&panel.plans, id)
                 {
-                    let brief = plans::lead_brief(workspace, plan);
+                    let brief = plan_queries::lead_brief(workspace, plan);
                     self.copy_board_text(brief, "Lead brief copied.");
                 }
             }
             PlanAction::CopyLeadCommand => {
                 if let Some(workspace) = self.state.active_workspace_id {
-                    self.copy_board_text(plans::lead_command(workspace), "Lead command copied.");
+                    self.copy_board_text(
+                        plan_queries::lead_command(workspace),
+                        "Lead command copied.",
+                    );
                 }
             }
         }
@@ -616,9 +621,8 @@ fn editor_matches(kind: &EditorKind, board: &agent_plan::Board) -> bool {
                     None => true,
                 }
             }),
-        EditorKind::ConfirmPlanStopped(pane) => {
-            plans::cancelled_writer_holds(board).any(|hold| hold.pane == *pane && hold.can_confirm)
-        }
+        EditorKind::ConfirmPlanStopped(pane) => plan_queries::cancelled_writer_holds(board)
+            .any(|hold| hold.pane == *pane && hold.can_confirm),
         _ => false,
     }
 }

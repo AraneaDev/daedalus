@@ -1,6 +1,6 @@
 use super::{
     Action, AgentBoard, Appearance, EditorKind, PlanAction, PlanView, Rows, Tab, control,
-    is_visible, label, plans,
+    is_visible, label, plan_queries,
 };
 use crate::state::AppState;
 use daedalus_proto::agent_bus::Board;
@@ -270,7 +270,7 @@ fn items(panel: &AgentBoard, board: &Board) -> Vec<Item> {
     }
 
     if let Some(plan_board) = plan_board {
-        for hold in plans::cancelled_writer_holds(plan_board)
+        for hold in plan_queries::cancelled_writer_holds(plan_board)
             .filter(|hold| !covered_holds.contains(&hold.pane))
         {
             let terminal = plan_board
