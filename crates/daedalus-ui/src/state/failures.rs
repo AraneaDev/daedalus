@@ -225,7 +225,7 @@ impl AppState {
                     PaneStatus::Exited { code: Some(code) } => Some(code),
                     _ => pane.last_exit_code,
                 };
-                // The daemon can retain a historical trace after a successful run.
+                // Older daemons retain a historical trace after a successful run.
                 code.map_or(pane.has_failure_trace, |code| code != 0)
             })
             .map(|pane| pane.id)
