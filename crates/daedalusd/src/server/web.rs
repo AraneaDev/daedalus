@@ -586,6 +586,7 @@ impl CatalogScope {
 }
 
 /// Reads a JSON action body of at most `limit` bytes within five seconds.
+#[allow(clippy::result_large_err)]
 async fn read_json_body<B>(
     request: Request<B>,
     limit: usize,

@@ -362,17 +362,17 @@ impl Registry {
         &self.runner_completions
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn set_workbench_store(&mut self, store: WorkbenchStore) {
         self.workbench_store = store;
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn workbench_cold_reads(&self) -> usize {
         self.workbench_store.cold_workspace_reads()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn evict_workbench_workspace(&self, id: WorkspaceId) {
         self.workbench_store.evict_workspace(id);
     }

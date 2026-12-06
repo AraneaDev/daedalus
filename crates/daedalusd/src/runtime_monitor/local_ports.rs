@@ -8,7 +8,10 @@ use crate::process::inventory::ProcessTree;
 use crate::process::inventory::descendant_pids_including_roots;
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 use crate::process::inventory::descendant_pids_with_comms;
-use daedalus_proto::{PortMapping, PortSource};
+#[cfg(all(unix, not(target_os = "macos")))]
+use daedalus_proto::PortMapping;
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+use daedalus_proto::PortSource;
 #[cfg(all(unix, not(target_os = "macos")))]
 use std::collections::BTreeMap;
 use std::collections::HashMap;
