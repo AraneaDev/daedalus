@@ -371,18 +371,45 @@ function renderPlan(view, plan, active) {
     heading.tabIndex = -1;
     card.append(planHandoff(view, plan));
   }
+  card.append(...planSummary(view, plan, active, open));
+  const expand = planExpandButton(view, plan, active, open, reviewing);
+  if (open) {
+    const bar = element("header");
+    bar.className = "plan-detail-bar";
+    bar.append(element("h2", "Goal details"), expand);
+    card.prepend(bar);
+  } else if (!reviewing || view.planOverview || !view.state) card.append(expand);
+  if (open) {
+    if (reviewing) {
+      card.dataset.review = "";
+      card.append(revisionReview(view, plan, active));
+    } else {
+      card.append(element("h3", "Team"), planTerminalRows(view, plan));
+      if (plan.tasks.length) card.append(planTaskGroups(view, plan, active, { expanded: true }));
+    }
+    if (active && !reviewing) card.append(planCli(view, plan), cancelPlanButton(view, plan));
+  } else if (plan.tasks.length && !reviewing) card.append(planTaskGroups(view, plan, active, { expanded: false }));
+  return card;
+}
+
+function planSummary(view, plan, active, open) {
+  const lines = [];
   const team = plan.team.filter((name) => name !== plan.lead);
-  if (!open) card.append(element("p", "Lead " + plan.lead + (team.length ? " · Team " + team.join(", ") : "")));
-  if (plan.revision && (!open || plan.approval)) card.append(element("p", "Revision " + plan.revision +
+  if (!open) lines.push(element("p", "Lead " + plan.lead + (team.length ? " · Team " + team.join(", ") : "")));
+  if (plan.revision && (!open || plan.approval)) lines.push(element("p", "Revision " + plan.revision +
     (plan.approval ? " · Approved by " + (originLabels[plan.approval.origin] ?? plan.approval.origin) : "")));
-  if (plan.feedback) card.append(element("p", "Feedback · " + plan.feedback));
-  if (plan.cancellation_reason) card.append(element("p", "Reason · " + plan.cancellation_reason));
+  if (plan.feedback) lines.push(element("p", "Feedback · " + plan.feedback));
+  if (plan.cancellation_reason) lines.push(element("p", "Reason · " + plan.cancellation_reason));
   if (active && plan.status === "waiting_for_plan") {
     const instruction = element("p");
     instruction.append(document.createTextNode("Lead checks the goal with "),
       element("code", "daedalus-ctl agent plan status --workspace " + view.workspace));
-    card.append(instruction);
+    lines.push(instruction);
   }
+  return lines;
+}
+
+function planExpandButton(view, plan, active, open, reviewing) {
   const expand = button(open ? "Hide plan details" : reviewing ? "Review revision " + plan.revision : "View plan details", () => {
     if (open && view.attentionPlan?.planId === plan.id) return closeAttentionPlan(view, { focus: true, hidePlan: true });
     if (open) return closePlanDetail(view, true);
@@ -394,70 +421,63 @@ function renderPlan(view, plan, active) {
   expand.setAttribute("aria-expanded", String(open));
   expand.dataset.focusKey = "plan-details";
   if (!active) expand.setAttribute("aria-label", expand.textContent + " · " + plan.goal);
-  if (open) {
-    const bar = element("header");
-    bar.className = "plan-detail-bar";
-    bar.append(element("h2", "Goal details"), expand);
-    card.prepend(bar);
-  } else if (!reviewing || view.planOverview || !view.state) card.append(expand);
-  if (open) {
-    if (reviewing) {
-      card.dataset.review = "";
-      const review = element("section");
-      review.className = "plan-revision-review";
-      review.setAttribute("aria-label", "Revision review");
-      review.append(element("h3", "Revision " + plan.revision));
-      const tasks = element("div");
-      tasks.className = "product-list";
-      const titles = new Map(plan.tasks.map(({ spec }) => [spec.id, spec.goal]));
-      const online = new Set(view.plans.participants.filter(({ online }) => online).map(({ name }) => name));
-      for (const task of plan.tasks) {
-        const { spec } = task;
-        const row = planTaskCard(view, plan, task, active);
-        const caption = element("p", (spec.access === "write" ? "Write" : "Read-only") +
-          " · " + spec.assignee + " · " + (online.has(spec.assignee) ? "Online" : "Offline"));
-        caption.className = "plan-meta";
-        const dependencies = spec.dependencies.map((id) => titles.get(id) ?? id);
-        const prerequisite = element("p", dependencies.length ? "Depends on " + dependencies.join(", ") : "No prerequisites");
-        prerequisite.className = "plan-meta";
-        const details = row.querySelector("button");
-        details.textContent = "Details";
-        details.setAttribute("aria-label", "Task details · " + spec.goal);
-        row.prepend(element("h4", spec.goal), caption, prerequisite);
-        tasks.append(row);
-      }
-      review.append(element("h3", "Proposed tasks"), tasks);
-      const actions = element("div");
-      actions.className = "controls plan-review-actions";
-      actions.setAttribute("aria-label", "Revision decision");
-      const update = { plan_id: plan.id, revision: plan.revision };
-      const approve = button("Approve revision " + plan.revision, () => {
-        void writeBoard(view, "agent.plan.apply", () => planCommand(view, { kind: "approve", ...update }),
-          () => "Revision " + plan.revision + " approved.");
-      }, "agent.plan.apply");
-      approve.className = "approve-action";
-      actions.append(approve, button("Send back", () => {
-        const draft = view.planFeedback?.planId === plan.id ? view.planFeedback : { planId: plan.id, note: "" };
-        openBoardOperation(view, "Send back revision " + plan.revision, "Send back", "agent.plan.apply", (fields) => {
-          const note = requiredText(fields, "plan-feedback", "Feedback", 2048, draft.note);
-          note.addEventListener("input", () => {
-            draft.note = note.value;
-            view.planFeedback = draft;
-          });
-        }, () => planCommand(view, { kind: "send_back", ...update, note: valueOf("plan-feedback").trim() }), () => {
-          if (view.planFeedback === draft) view.planFeedback = null;
-          return "Revision sent back to the lead.";
-        });
-      }, "agent.plan.apply"));
-      review.append(planCli(view, plan), cancelPlanButton(view, plan), actions);
-      card.append(review);
-    } else {
-      card.append(element("h3", "Team"), planTerminalRows(view, plan));
-      if (plan.tasks.length) card.append(planTaskGroups(view, plan, active, { expanded: true }));
-    }
-    if (active && !reviewing) card.append(planCli(view, plan), cancelPlanButton(view, plan));
-  } else if (plan.tasks.length && !reviewing) card.append(planTaskGroups(view, plan, active, { expanded: false }));
-  return card;
+  return expand;
+}
+
+function revisionReview(view, plan, active) {
+  const review = element("section");
+  review.className = "plan-revision-review";
+  review.setAttribute("aria-label", "Revision review");
+  review.append(element("h3", "Revision " + plan.revision));
+  const tasks = element("div");
+  tasks.className = "product-list";
+  const titles = new Map(plan.tasks.map(({ spec }) => [spec.id, spec.goal]));
+  const online = new Set(view.plans.participants.filter(({ online }) => online).map(({ name }) => name));
+  for (const task of plan.tasks) {
+    const { spec } = task;
+    const row = planTaskCard(view, plan, task, active);
+    const caption = element("p", (spec.access === "write" ? "Write" : "Read-only") +
+      " · " + spec.assignee + " · " + (online.has(spec.assignee) ? "Online" : "Offline"));
+    caption.className = "plan-meta";
+    const dependencies = spec.dependencies.map((id) => titles.get(id) ?? id);
+    const prerequisite = element("p", dependencies.length ? "Depends on " + dependencies.join(", ") : "No prerequisites");
+    prerequisite.className = "plan-meta";
+    const details = row.querySelector("button");
+    details.textContent = "Details";
+    details.setAttribute("aria-label", "Task details · " + spec.goal);
+    row.prepend(element("h4", spec.goal), caption, prerequisite);
+    tasks.append(row);
+  }
+  review.append(element("h3", "Proposed tasks"), tasks);
+  const actions = revisionDecisionActions(view, plan);
+  review.append(planCli(view, plan), cancelPlanButton(view, plan), actions);
+  return review;
+}
+
+function revisionDecisionActions(view, plan) {
+  const actions = element("div");
+  actions.className = "controls plan-review-actions";
+  actions.setAttribute("aria-label", "Revision decision");
+  const update = { plan_id: plan.id, revision: plan.revision };
+  const approve = button("Approve revision " + plan.revision, () => {
+    void writeBoard(view, "agent.plan.apply", () => planCommand(view, { kind: "approve", ...update }),
+      () => "Revision " + plan.revision + " approved.");
+  }, "agent.plan.apply");
+  approve.className = "approve-action";
+  actions.append(approve, button("Send back", () => {
+    const draft = view.planFeedback?.planId === plan.id ? view.planFeedback : { planId: plan.id, note: "" };
+    openBoardOperation(view, "Send back revision " + plan.revision, "Send back", "agent.plan.apply", (fields) => {
+      const note = requiredText(fields, "plan-feedback", "Feedback", 2048, draft.note);
+      note.addEventListener("input", () => {
+        draft.note = note.value;
+        view.planFeedback = draft;
+      });
+    }, () => planCommand(view, { kind: "send_back", ...update, note: valueOf("plan-feedback").trim() }), () => {
+      if (view.planFeedback === draft) view.planFeedback = null;
+      return "Revision sent back to the lead.";
+    });
+  }, "agent.plan.apply"));
+  return actions;
 }
 
 function cancelPlanButton(view, plan) {

@@ -829,21 +829,7 @@ function renderWidgetSettings() {
   const widget = widgets[selected];
   if (visibleSettingsWidget?.id !== widget?.id) visibleSettingsWidget = { id: widget?.id };
   widgetSurfaces.syncWidgetActionProgress();
-  picker.hidden = !widget;
-  const choices = widgets.map(({ id, name }) => [id, name]);
-  stableList(picker, JSON.stringify(choices), () => choices.map(([id, name]) => {
-    const choice = button(name, () => {
-      if (browserSettings.widgetSelection !== id) {
-        browserSettings.widgetReportToReveal = null;
-        settingsStatus("");
-      }
-      browserSettings.widgetSelection = id;
-      renderWidgetSettings();
-    });
-    choice.dataset.focusKey = id;
-    choice.setAttribute("aria-controls", parent.id);
-    return choice;
-  }), "button", byId("new-widget"));
+  renderWidgetPicker(picker, parent, widgets, widget);
   if (!widget) {
     const message = state ? "This workspace has no widgets." : "Load workspace settings to manage widgets.";
     stableList(parent, message, () => [element("p", message)], undefined, byId("new-widget"));
@@ -872,55 +858,13 @@ function renderWidgetSettings() {
     disclosure.className = "widget-manage";
     disclosure.open = browserSettings.widgetReportToReveal !== widget.id;
     disclosure.append(element("summary", "Manage"));
-    const management = element("div");
-    management.className = "controls widget-management";
-    management.setAttribute("role", "group");
-    management.setAttribute("aria-label", "Manage widget");
+    const definition = currentDefinition(state.document, widget);
+    const management = widgetManagementControls(widget, definition, selected, widgets.length);
     const controls = element("div");
     controls.className = "controls";
-    const move = (position) => (event) => widgetOperation("widget.move", { widget_id: widget.id, position }, event.currentTarget, "Widget moved.");
-    const earlier = button("Move earlier", move(selected), "widget.move", "chevron-up");
-    earlier.dataset.focusKey = "move-earlier";
-    earlier.disabled = selected === 0;
-    const later = button("Move later", move(selected + 2), "widget.move", "chevron-down");
-    later.dataset.focusKey = "move-later";
-    later.disabled = selected === widgets.length - 1;
-    const definition = currentDefinition(state.document, widget);
-    management.append(
-      button("Edit widget", () => openWidgetEditor("widget", widget, definition), "widget.update", "edit"),
-      button("Duplicate", (event) => widgetOperation("widget.duplicate", { widget_id: widget.id, new_id: crypto.randomUUID() }, event.currentTarget, "Widget duplicated."), "widget.duplicate", "copy"),
-      button(widget.pinned ? "Unpin" : "Pin to bar", (event) =>
-        widgetOperation("widget.pin", { widget_id: widget.id, pinned: !widget.pinned }, event.currentTarget, widget.pinned ? "Widget unpinned." : "Widget pinned."), "widget.pin", "pin"),
-      earlier, later,
-      button("Save as template", () => openWidgetEditor("template", { name: widget.name, definition }), "widget.template.update", "save"),
-      button("Remove widget", (event) => widgetOperation("widget.remove", { widget_id: widget.id }, event.currentTarget, "Widget removed."), "widget.remove", "close"),
-    );
     disclosure.append(management);
     controls.append(button("Refresh result", () => void refreshSettingsWidgetResult(widget.id), "widget.refresh", "refresh"));
-    if (definition?.actions?.length) {
-      const { elements = [], primary_action: primary } = definition.display ?? {};
-      const buttonActions = new Set(elements.filter(({ kind }) => kind === "button").map(({ action }) => action));
-      const direct = element("details");
-      direct.append(element("summary", "Other declared actions"));
-      const list = element("div");
-      list.className = "button-list";
-      for (const action of definition.actions) {
-        const elementAction = buttonActions.has(action.id);
-        if (elementAction || action.id === primary) {
-          controls.append(widgetSurfaces.bindActionWorkspace(button(action.label, () => void widgetSurfaces.invokeWidget(
-            widget.id, state.revision, elementAction ? action.id : null, browserSettings.workspace
-          ), "widget.activate"), browserSettings.workspace));
-        } else {
-          list.append(widgetSurfaces.bindActionWorkspace(button(action.label, () => void widgetSurfaces.invokeWidget(
-            widget.id, state.revision, action.id, browserSettings.workspace, { direct: true }
-          ), "widget.invoke"), browserSettings.workspace));
-        }
-      }
-      if (list.children.length) {
-        direct.append(list);
-        card.append(direct);
-      }
-    }
+    declaredActionButtons(card, controls, widget, definition, state.revision);
     const refreshStatus = element("p");
     refreshStatus.className = "widget-action-progress widget-refresh-status dialog-icon";
     refreshStatus.dataset.icon = "refresh";
@@ -928,16 +872,92 @@ function renderWidgetSettings() {
     card.append(controls, refreshStatus, disclosure);
     return [card];
   }, undefined, picker.children[selected]);
+  syncWidgetRefreshState(parent, cache, widget, state.revision);
+  const readAt = results ? cache.readAt.get(widget.id) : null;
+  renderWidgetResultSection(parent, picker.children[selected], widget, value, elements, readAt);
+}
+
+function renderWidgetPicker(picker, parent, widgets, widget) {
+  picker.hidden = !widget;
+  const choices = widgets.map(({ id, name }) => [id, name]);
+  stableList(picker, JSON.stringify(choices), () => choices.map(([id, name]) => {
+    const choice = button(name, () => {
+      if (browserSettings.widgetSelection !== id) {
+        browserSettings.widgetReportToReveal = null;
+        settingsStatus("");
+      }
+      browserSettings.widgetSelection = id;
+      renderWidgetSettings();
+    });
+    choice.dataset.focusKey = id;
+    choice.setAttribute("aria-controls", parent.id);
+    return choice;
+  }), "button", byId("new-widget"));
+}
+
+function widgetManagementControls(widget, definition, selected, count) {
+  const management = element("div");
+  management.className = "controls widget-management";
+  management.setAttribute("role", "group");
+  management.setAttribute("aria-label", "Manage widget");
+  const move = (position) => (event) => widgetOperation("widget.move", { widget_id: widget.id, position }, event.currentTarget, "Widget moved.");
+  const earlier = button("Move earlier", move(selected), "widget.move", "chevron-up");
+  earlier.dataset.focusKey = "move-earlier";
+  earlier.disabled = selected === 0;
+  const later = button("Move later", move(selected + 2), "widget.move", "chevron-down");
+  later.dataset.focusKey = "move-later";
+  later.disabled = selected === count - 1;
+  management.append(
+    button("Edit widget", () => openWidgetEditor("widget", widget, definition), "widget.update", "edit"),
+    button("Duplicate", (event) => widgetOperation("widget.duplicate", { widget_id: widget.id, new_id: crypto.randomUUID() }, event.currentTarget, "Widget duplicated."), "widget.duplicate", "copy"),
+    button(widget.pinned ? "Unpin" : "Pin to bar", (event) =>
+      widgetOperation("widget.pin", { widget_id: widget.id, pinned: !widget.pinned }, event.currentTarget, widget.pinned ? "Widget unpinned." : "Widget pinned."), "widget.pin", "pin"),
+    earlier, later,
+    button("Save as template", () => openWidgetEditor("template", { name: widget.name, definition }), "widget.template.update", "save"),
+    button("Remove widget", (event) => widgetOperation("widget.remove", { widget_id: widget.id }, event.currentTarget, "Widget removed."), "widget.remove", "close"),
+  );
+  return management;
+}
+
+function declaredActionButtons(card, controls, widget, definition, revision) {
+  if (!definition?.actions?.length) return;
+  const { elements = [], primary_action: primary } = definition.display ?? {};
+  const buttonActions = new Set(elements.filter(({ kind }) => kind === "button").map(({ action }) => action));
+  const direct = element("details");
+  direct.append(element("summary", "Other declared actions"));
+  const list = element("div");
+  list.className = "button-list";
+  for (const action of definition.actions) {
+    const elementAction = buttonActions.has(action.id);
+    if (elementAction || action.id === primary) {
+      controls.append(widgetSurfaces.bindActionWorkspace(button(action.label, () => void widgetSurfaces.invokeWidget(
+        widget.id, revision, elementAction ? action.id : null, browserSettings.workspace
+      ), "widget.activate"), browserSettings.workspace));
+    } else {
+      list.append(widgetSurfaces.bindActionWorkspace(button(action.label, () => void widgetSurfaces.invokeWidget(
+        widget.id, revision, action.id, browserSettings.workspace, { direct: true }
+      ), "widget.invoke"), browserSettings.workspace));
+    }
+  }
+  if (list.children.length) {
+    direct.append(list);
+    card.append(direct);
+  }
+}
+
+function syncWidgetRefreshState(parent, cache, widget, revision) {
   const refresh = parent.querySelector('[data-agent-action="widget.refresh"]');
   if (cache.manual) refresh.setAttribute("aria-disabled", "true");
   else refresh.removeAttribute("aria-disabled");
   const refreshStatus = parent.querySelector(".widget-refresh-status");
-  const pending = cache.manual?.target === widget.id && cache.manual.revision === state.revision
+  const pending = cache.manual?.target === widget.id && cache.manual.revision === revision
     ? "Refreshing widget result…" : "";
   if (refreshStatus.textContent !== pending) refreshStatus.textContent = pending;
+}
+
+function renderWidgetResultSection(parent, pickerChoice, widget, value, elements, readAt) {
   const result = parent.querySelector(".widget-result");
   const open = result.querySelector("details")?.open;
-  const readAt = results ? cache.readAt.get(widget.id) : null;
   stableList(result, stringifyWorkbenchJson([value, elements, readAt]), () => {
     const update = renderWidgetResult(value, "light_and_text", { showDetails: false });
     const freshness = element("p", "Last read · " + (readAt ?? "Unavailable"));
@@ -950,7 +970,7 @@ function renderWidgetSettings() {
       update.append(details);
     }
     return [...update.childNodes];
-  }, "summary", parent.querySelector('[data-agent-action="widget.refresh"]:enabled') ?? picker.children[selected]);
+  }, "summary", parent.querySelector('[data-agent-action="widget.refresh"]:enabled') ?? pickerChoice);
   if (browserSettings.widgetReportToReveal === widget.id && currentWidgetSettingsView()) {
     const details = result.querySelector("details");
     if (details) {
