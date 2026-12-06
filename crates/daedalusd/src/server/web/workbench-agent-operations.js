@@ -1,11 +1,17 @@
 import {
-  activeTask, boardActions, boardBrief, boardDestination, boardParticipants, closeTaskDetails, currentBoardView,
-  dispatchLabel, focusAttention, member, onlineMembers, orchestrator, participantOptions, policyDescription, proposalById,
-  readNonEmpty, renderDispatchEntry, renderTaskDetails, requireBoard, requiredSelect, requiredText, setBoardDraftControls,
-  taskById, updateBoardPanel, updateRequiredOptions, writeBoard,
+  boardActions, boardDestination, currentBoardView, renderDispatchEntry, writeBoard,
 } from "./workbench-agent-board.js";
+import { readNonEmpty, requiredSelect, requiredText, updateRequiredOptions } from "./workbench-agent-forms.js";
+import { focusAttention } from "./workbench-agent-inbox.js";
+import {
+  activeTask, boardParticipants, dispatchLabel, member, onlineMembers, orchestrator, participantOptions, policyDescription,
+  proposalById, requireBoard, taskById,
+} from "./workbench-agent-model.js";
 import { availableAgentPanes, requireAvailablePane } from "./workbench-agent-participants.js";
 import { paneOptions } from "./workbench-agent-picker.js";
+import {
+  boardBrief, closeTaskDetails, renderTaskDetails, setBoardDraftControls, updateBoardPanel,
+} from "./workbench-agent-tasks.js";
 import { argumentLines, byId, element, labeledArea, on, valueOf } from "./workbench-ui.js";
 
 let planActions;

@@ -1,7 +1,6 @@
-import {
-  boardDestination, boardStatus, currentBoardView, isCurrentBoard, member, onlineMembers, policyLabel, requireBoard,
-  requiredSelect, writeBoard,
-} from "./workbench-agent-board.js";
+import { boardDestination, boardStatus, currentBoardView, isCurrentBoard, writeBoard } from "./workbench-agent-board.js";
+import { requiredSelect } from "./workbench-agent-forms.js";
+import { member, onlineMembers, policyLabel, requireBoard } from "./workbench-agent-model.js";
 import { eligibleAgentPanes, paneOptions, updateAgentPicker } from "./workbench-agent-picker.js";
 import { readBrowserPreference, writeBrowserPreference } from "./workbench-browser-preferences.js";
 import { button, byId, element, labeledInput, on, stableList, textInput, valueOf } from "./workbench-ui.js";
