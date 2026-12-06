@@ -1,4 +1,5 @@
 use crate::state::AppState;
+pub use daedalus_proto::agent_bus::TaskStage as Stage;
 use daedalus_proto::agent_bus::{
     ApprovalMode, Board, Event, EventKind, Outcome, Participant, Request, Task,
 };
@@ -132,41 +133,24 @@ pub enum Details {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Stage {
-    Proposal,
-    Queued,
-    Claimed,
-}
-
-pub fn stage(board: &Board, id: Uuid) -> Option<Stage> {
-    if board.proposals.iter().any(|proposal| proposal.id == id) {
-        Some(Stage::Proposal)
-    } else {
-        board.tasks.iter().find(|task| task.id == id).map(|task| {
-            if task.claimed {
-                Stage::Claimed
-            } else {
-                Stage::Queued
-            }
-        })
-    }
-}
-
 pub fn cancellation_blocker(
     board: &Board,
     id: Uuid,
     expected: Stage,
     redispatch: bool,
 ) -> Option<&'static str> {
-    if stage(board, id) != Some(expected) {
+    if board.stage(id) != Some(expected) {
         Some("The task changed. Return to review its current state.")
-    } else if redispatch && task(board, id).is_some_and(|task| online(board, &task.to)) {
+    } else if redispatch
+        && board
+            .task(id)
+            .is_some_and(|task| board.participant_online(&task.to))
+    {
         Some("The participant reconnected. Review the current assignment.")
     } else if !board
         .orchestrator
         .as_ref()
-        .is_some_and(|name| online(board, name))
+        .is_some_and(|name| board.participant_online(name))
     {
         Some("Select an online orchestrator in Participants before canceling.")
     } else {
@@ -292,8 +276,8 @@ impl AgentBoard {
             && !self.checking
             && !self.refresh_queued
             && !self.plans.checking
-            && !self.active_request.as_ref().is_some_and(is_write)
-            && !self.deferred.as_ref().is_some_and(is_write)
+            && !self.active_request.as_ref().is_some_and(Request::is_write)
+            && !self.deferred.as_ref().is_some_and(Request::is_write)
             && !self.plans.busy()
             && (self.supported || self.plans.pending.is_none())
     }
@@ -394,7 +378,7 @@ impl AgentBoard {
                         && self
                             .snapshot
                             .as_ref()
-                            .and_then(|board| task(board, id))
+                            .and_then(|board| board.task(id))
                             .is_some_and(|task| {
                                 self.filter.as_ref().is_none_or(|name| task.to == *name)
                             }) =>
@@ -555,28 +539,6 @@ fn button(text: impl Into<String>, action: Action) -> Cell {
     control(text, action, Appearance::Button)
 }
 
-pub fn is_write(request: &Request) -> bool {
-    !matches!(
-        request,
-        Request::List | Request::Board | Request::Inbox { .. } | Request::Timeline { .. }
-    )
-}
-
-pub fn online(board: &Board, name: &str) -> bool {
-    board
-        .participants
-        .iter()
-        .any(|member| member.name == name && member.online)
-}
-
-pub fn task(board: &Board, id: Uuid) -> Option<&Task> {
-    board
-        .proposals
-        .iter()
-        .chain(&board.tasks)
-        .find(|task| task.id == id)
-}
-
 pub fn result_event(panel: &AgentBoard, sequence: u64) -> Option<&EventKind> {
     panel
         .timeline
@@ -717,7 +679,7 @@ fn task_rows(panel: &AgentBoard, board: &Board, wide: bool) -> Rows {
         && !board
             .orchestrator
             .as_deref()
-            .is_some_and(|name| online(board, name))
+            .is_some_and(|name| board.participant_online(name))
     {
         return rows;
     }
@@ -809,18 +771,12 @@ fn task_rows(panel: &AgentBoard, board: &Board, wide: bool) -> Rows {
     rows
 }
 
-pub(crate) fn can_bind_pane(board: &Board, pane: PaneId, returning_owner: Option<&str>) -> bool {
-    board.participants.iter().all(|member| {
-        member.pane != pane || !member.online && returning_owner == Some(member.name.as_str())
-    })
-}
-
 pub fn eligible_panes<'a>(
     state: &'a AppState,
     board: &'a Board,
     returning_owner: Option<&'a str>,
 ) -> impl Iterator<Item = PaneId> + 'a {
-    agent_panes(state).filter(move |pane| can_bind_pane(board, *pane, returning_owner))
+    agent_panes(state).filter(move |pane| board.can_bind_pane(*pane, returning_owner))
 }
 
 pub enum SetupStep {
@@ -1694,7 +1650,7 @@ fn details_rows(
             }
         }
         Details::Task(id) | Details::Cancel { task: id, .. } => {
-            if let Some(task) = task(board, id) {
+            if let Some(task) = board.task(id) {
                 append_brief_lines(&mut rows, brief_fields(task), None, span, scale);
                 if let Details::Cancel {
                     redispatch,
@@ -1729,7 +1685,7 @@ fn details_rows(
                         )]);
                     }
                 } else {
-                    if !online(board, &task.to) {
+                    if !board.participant_online(&task.to) {
                         append_wrapped_as(
                             &mut rows,
                             "The recipient is offline. Reconnect them in Participants to keep the assignment.",
@@ -1759,7 +1715,7 @@ fn details_rows(
                             control("Approve task", Action::Approve(id), Appearance::Approval),
                             button("Reject task", Action::Reject(id)),
                         ]);
-                    } else if task.claimed && online(board, &task.to) {
+                    } else if task.claimed && board.participant_online(&task.to) {
                         rows.push(vec![control(
                             "Report result",
                             Action::Edit(EditorKind::Finish {
@@ -1772,7 +1728,7 @@ fn details_rows(
                     if board
                         .orchestrator
                         .as_ref()
-                        .is_some_and(|name| online(board, name))
+                        .is_some_and(|name| board.participant_online(name))
                     {
                         rows.push(vec![button(
                             "Cancel task",
@@ -1781,7 +1737,7 @@ fn details_rows(
                                 redispatch: false,
                             },
                         )]);
-                        if !online(board, &task.to) {
+                        if !board.participant_online(&task.to) {
                             rows.push(vec![button(
                                 "Cancel and redispatch",
                                 Action::ConfirmCancel {

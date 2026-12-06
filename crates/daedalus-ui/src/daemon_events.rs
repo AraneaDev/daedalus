@@ -73,7 +73,7 @@ impl DaedalusApp {
         let interrupted_write = board
             .active_request
             .as_ref()
-            .is_some_and(daedalus_ui::agent_board::is_write);
+            .is_some_and(daedalus_proto::agent_bus::Request::is_write);
         board.pending = None;
         board.active_request = None;
         board.write_view = None;

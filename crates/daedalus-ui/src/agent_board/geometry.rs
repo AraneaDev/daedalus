@@ -6,8 +6,8 @@ use super::{
     PlanView, Rows, Tab, activity_rows, attention, button, control, details_header, details_rows,
     editor_rows, feedback, inbox_compose, inbox_header, inbox_openers, inbox_rows, label,
     label_layout::{finish_layout, measure_board_label, wrapped_label_lines},
-    navigation_row, online, participant_heading, participant_refresh_rows, participants_rows,
-    plans, policy_label, setup_step, submit_label, task, task_rows,
+    navigation_row, participant_heading, participant_refresh_rows, participants_rows, plans,
+    policy_label, setup_step, submit_label, task_rows,
 };
 use crate::{geometry::Rect, state::AppState};
 use daedalus_proto::agent_bus::Request;
@@ -63,7 +63,11 @@ impl Item {
         let Some(Action::TaskDetails(id)) = self.action else {
             return None;
         };
-        task(panel.snapshot.as_ref()?, id).map(|task| task.to.as_str())
+        panel
+            .snapshot
+            .as_ref()?
+            .task(id)
+            .map(|task| task.to.as_str())
     }
 }
 
@@ -725,7 +729,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         .filter(|_| current && (goal_editor.is_none() || split_goal))
     {
         let lead_name = snapshot.orchestrator.as_deref();
-        let lead_online = lead_name.is_some_and(|name| online(snapshot, name));
+        let lead_online = lead_name.is_some_and(|name| snapshot.participant_online(name));
         let lead = lead_name.map_or_else(
             || "No orchestrator selected".into(),
             |name| {

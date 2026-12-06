@@ -248,7 +248,7 @@ impl Editor {
             outcome: Outcome::Completed,
             mode: board.mode,
             brief: match &kind {
-                EditorKind::Finish { task, .. } => super::task(board, *task).cloned(),
+                EditorKind::Finish { task, .. } => board.task(*task).cloned(),
                 _ => None,
             },
             context: None,

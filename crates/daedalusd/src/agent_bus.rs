@@ -101,8 +101,8 @@ impl Store {
             if let Some(mode) = expected_mode {
                 state.require_approval_mode(mode)?;
             }
-            if let Some(reply) = state.read(&request, online) {
-                return reply.map(|reply| (reply, None));
+            if !request.is_write() {
+                return state.read(&request, online).map(|reply| (reply, None));
             }
             let mut next = state.clone();
             let reply = next.write(request, online)?;

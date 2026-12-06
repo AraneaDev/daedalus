@@ -205,7 +205,7 @@ impl DaedalusApp {
             }
             return;
         }
-        if panel.needs_review && agent_board::is_write(&request) {
+        if panel.needs_review && request.is_write() {
             panel.error = Some("Refresh the board to check the previous operation.".into());
             return;
         }
@@ -221,7 +221,7 @@ impl DaedalusApp {
         }
         panel.inbox_receipt = None;
         panel.confirmed = false;
-        if agent_board::is_write(&request) {
+        if request.is_write() {
             panel.refresh_queued = false;
             panel.notice = None;
             panel.write_view = Some((panel.tab, panel.details));
@@ -356,11 +356,7 @@ impl DaedalusApp {
             }
             _ => {}
         }
-        if panel
-            .active_request
-            .as_ref()
-            .is_some_and(agent_board::is_write)
-        {
+        if panel.active_request.as_ref().is_some_and(Request::is_write) {
             panel.confirmed = true;
         }
     }
@@ -415,7 +411,7 @@ impl DaedalusApp {
         let roster_ready = matches!(&result, Ok(Some(_)));
         let failed_refresh = confirmed && result.is_err();
         let succeeded =
-            confirmed || result.is_ok() && active.as_ref().is_some_and(agent_board::is_write);
+            confirmed || result.is_ok() && active.as_ref().is_some_and(Request::is_write);
         match result {
             Ok(Some(board)) => {
                 panel.participant_roster = None;
@@ -459,7 +455,7 @@ impl DaedalusApp {
                 let orchestrator_online = board
                     .orchestrator
                     .as_deref()
-                    .is_some_and(|name| agent_board::online(&board, name));
+                    .is_some_and(|name| board.participant_online(name));
                 let missing_action = match panel.focused {
                     Some(Action::SetupNext) if panel.supported && panel.plans.view.is_none() => {
                         orchestrator_online
@@ -483,7 +479,7 @@ impl DaedalusApp {
                 }
                 if panel.details.is_none()
                     && let Some(Action::TaskDetails(id)) = panel.focused
-                    && agent_board::task(&board, id).is_none_or(|task| {
+                    && board.task(id).is_none_or(|task| {
                         panel.filter.as_ref().is_some_and(|name| task.to != *name)
                     })
                 {
@@ -548,7 +544,7 @@ impl DaedalusApp {
                     panel.inspector_offset = visit.inspector_offset;
                     if let Some(agent_board::Details::Task(task)) = visit.details
                         && let Some(board) = &panel.snapshot
-                        && let Some(selected) = agent_board::task(board, task)
+                        && let Some(selected) = board.task(task)
                         && (board.proposals.iter().any(|proposal| proposal.id == task)
                             || panel
                                 .filter
@@ -634,8 +630,7 @@ impl DaedalusApp {
                 } else {
                     error
                 });
-                panel.needs_review |=
-                    confirmed || active.as_ref().is_some_and(agent_board::is_write);
+                panel.needs_review |= confirmed || active.as_ref().is_some_and(Request::is_write);
             }
         }
         if listing_succeeded {
@@ -728,7 +723,7 @@ impl DaedalusApp {
                 }
             });
         if let Some(request) = next {
-            if !panel.needs_review || !agent_board::is_write(&request) {
+            if !panel.needs_review || !request.is_write() {
                 self.request_agent_board(request);
             } else {
                 self.show_toast(
@@ -800,7 +795,7 @@ impl DaedalusApp {
                             board
                                 .orchestrator
                                 .as_deref()
-                                .is_some_and(|name| agent_board::online(board, name))
+                                .is_some_and(|name| board.participant_online(name))
                         })
                 }
             {
@@ -1285,11 +1280,8 @@ impl DaedalusApp {
                 if !visible
                     || panel.tab != Tab::Participants
                     || panel.editor.is_some()
-                    || panel
-                        .active_request
-                        .as_ref()
-                        .is_some_and(agent_board::is_write)
-                    || panel.deferred.as_ref().is_some_and(agent_board::is_write)
+                    || panel.active_request.as_ref().is_some_and(Request::is_write)
+                    || panel.deferred.as_ref().is_some_and(Request::is_write)
                 {
                     return;
                 }
@@ -1310,11 +1302,8 @@ impl DaedalusApp {
                 let Some(draft) = panel.approval_draft else {
                     return;
                 };
-                if panel
-                    .active_request
-                    .as_ref()
-                    .is_some_and(agent_board::is_write)
-                    || panel.deferred.as_ref().is_some_and(agent_board::is_write)
+                if panel.active_request.as_ref().is_some_and(Request::is_write)
+                    || panel.deferred.as_ref().is_some_and(Request::is_write)
                 {
                     return;
                 }
@@ -1340,7 +1329,7 @@ impl DaedalusApp {
                         .find(|member| member.pane == pane)?;
                     let task = match panel.details {
                         Some(agent_board::Details::Task(id)) => {
-                            agent_board::task(board, id).filter(|task| task.to == member.name)
+                            board.task(id).filter(|task| task.to == member.name)
                         }
                         _ => None,
                     };
