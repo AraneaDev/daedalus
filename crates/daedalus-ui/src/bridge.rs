@@ -3,6 +3,7 @@ pub use agent_board::AgentBoardCheck;
 mod background_rpc;
 mod image_requests;
 mod inspection;
+mod lane_failure;
 mod lanes;
 mod launch;
 mod local_client;
@@ -14,6 +15,7 @@ mod repo_status_lane;
 #[cfg(test)]
 mod repo_status_lane_tests;
 mod rpc;
+mod rpc_error;
 mod session_init;
 mod setup;
 mod task_join;

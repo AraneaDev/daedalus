@@ -7,7 +7,9 @@ use std::{
 };
 use uuid::Uuid;
 
-use super::{UiEvent, background_rpc, rpc::RpcConnection, typed_actions};
+use super::{
+    UiEvent, background_rpc, lane_failure::LaneFailure, rpc::RpcConnection, typed_actions,
+};
 use crate::ui_commands::WorkspaceScope;
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -100,6 +102,14 @@ pub(super) struct ManagedOperation {
 }
 
 impl ManagedOperation {
+    /// The reply data needed if the task running this operation panics.
+    pub(super) fn failure(&self) -> LaneFailure {
+        LaneFailure::AgentPlan {
+            workspace_id: self.workspace_id,
+            ticket: self.ticket,
+        }
+    }
+
     pub(super) async fn run(self) -> Option<UiEvent> {
         let operation = async {
             if !self.supported {
@@ -256,6 +266,15 @@ pub(super) struct Operation {
 }
 
 impl Operation {
+    /// The reply data needed if the task running this operation panics.
+    pub(super) fn failure(&self) -> LaneFailure {
+        LaneFailure::AgentBoard {
+            workspace_id: self.workspace_id,
+            ticket: self.ticket,
+            scope: self.scope.clone(),
+        }
+    }
+
     pub(super) async fn run(self, detail: impl FnOnce(UiEvent)) -> Option<UiEvent> {
         if !self.scope.is_current() {
             return None;

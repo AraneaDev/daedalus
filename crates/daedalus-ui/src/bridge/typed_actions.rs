@@ -1,4 +1,4 @@
-use super::rpc::RpcError;
+use super::rpc_error::RpcError;
 use daedalus_proto::WorkspaceId;
 use daedalus_proto::actions::ActionRequest as LegacyAction;
 use daedalus_proto::actions_v2::{ActionRequest, ActionValue, SettingsScope};
