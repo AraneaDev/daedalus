@@ -160,7 +160,7 @@ pub struct AppState {
     pub image_preview: ImagePreviewState,
     pub terminal_resize_ownership: bool,
     pub daemon_features: DaemonFeatures,
-    focused_divider: Option<crate::layout::Divider>,
+    focused_divider: Option<crate::layout::types::Divider>,
     pub focused_output_opener: Option<OutputOpener>,
     pub sidebar: SidebarView,
     zoomed: bool,

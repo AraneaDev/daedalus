@@ -5,10 +5,12 @@ pub mod picker;
 mod sidebar;
 mod splits;
 mod tabs;
+pub mod types;
 
 pub use hit_test::{HitTarget, hit_test};
-pub use splits::{Divider, DividerChange, DividerGeometry, PaneSplits};
+pub use splits::{DividerChange, DividerGeometry, PaneSplits};
 pub use tabs::{NamedTab, TabKind, TerminalTabScroll};
+pub use types::{Divider, TerminalTool, WorkspaceControl};
 
 #[cfg(test)]
 pub use sidebar::sidebar_workspace_rect;
@@ -137,26 +139,6 @@ impl PaneRect {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TerminalTool {
-    Find,
-    Older,
-    Live,
-    Actions,
-    TakeSize,
-}
-
-impl TerminalTool {
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Find => "Find",
-            Self::Older => "Older output",
-            Self::Live => "Live output",
-            Self::Actions => "Terminal actions",
-            Self::TakeSize => "Take control of size",
-        }
-    }
-}
 pub(crate) fn tab_label_padding(tab: Rect, scale: f32) -> f32 {
     (TAB_LABEL_PADDING * scale).min(tab.width * 0.14)
 }
@@ -596,26 +578,7 @@ impl WorkspaceLayout {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WorkspaceControl {
-    Terminals,
-    AgentBoard,
-    SearchCommands,
-    TerminalLayout,
-    Theme,
-    Settings,
-}
-
 impl WorkspaceControl {
-    pub const ALL: [Self; 6] = [
-        Self::Terminals,
-        Self::AgentBoard,
-        Self::SearchCommands,
-        Self::TerminalLayout,
-        Self::Theme,
-        Self::Settings,
-    ];
-
     pub fn label(self, state: &crate::state::AppState) -> &'static str {
         match self {
             Self::Terminals => "Terminals",
@@ -636,18 +599,6 @@ impl WorkspaceControl {
             Self::AgentBoard => HitTarget::OpenAgentBoard,
             Self::Theme => HitTarget::ToggleTheme,
             Self::Settings => HitTarget::WorkspaceSettings,
-        }
-    }
-
-    pub fn is_view_tab(self) -> bool {
-        matches!(self, Self::Terminals | Self::AgentBoard)
-    }
-
-    pub fn is_selected_view(self, board_open: bool) -> bool {
-        self == if board_open {
-            Self::AgentBoard
-        } else {
-            Self::Terminals
         }
     }
 }

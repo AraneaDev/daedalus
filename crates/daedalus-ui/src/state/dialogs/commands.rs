@@ -43,7 +43,7 @@ pub enum SessionAction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TerminalMenuAction {
-    Tool(crate::layout::TerminalTool),
+    Tool(crate::layout::types::TerminalTool),
     Interrupt,
     Copy,
     Paste,

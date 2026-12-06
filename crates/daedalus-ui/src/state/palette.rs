@@ -85,8 +85,8 @@ impl AppState {
         }
     }
 
-    pub fn terminal_tool_enabled(&self, tool: crate::layout::TerminalTool) -> bool {
-        use crate::layout::TerminalTool;
+    pub fn terminal_tool_enabled(&self, tool: crate::layout::types::TerminalTool) -> bool {
+        use crate::layout::types::TerminalTool;
         let Some(pane) = self.pane_for_role(self.focused_role) else {
             return false;
         };

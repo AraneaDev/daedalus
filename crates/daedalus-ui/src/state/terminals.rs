@@ -61,12 +61,12 @@ impl AppState {
         self.focused_role = role;
     }
 
-    pub fn focused_divider(&self) -> Option<crate::layout::Divider> {
+    pub fn focused_divider(&self) -> Option<crate::layout::types::Divider> {
         self.focused_divider
     }
 
     /// Moves keyboard focus to `divider`, or off every divider for `None`.
-    pub fn focus_divider(&mut self, divider: Option<crate::layout::Divider>) {
+    pub fn focus_divider(&mut self, divider: Option<crate::layout::types::Divider>) {
         self.focused_divider = divider;
     }
 
@@ -78,7 +78,7 @@ impl AppState {
     /// Keeps the focused divider on the matching handle after the layout stacks or unstacks,
     /// and drops it when the layout no longer shows three panes.
     pub fn reconcile_divider_focus(&mut self, layout: &crate::layout::WorkspaceLayout) {
-        use crate::layout::Divider;
+        use crate::layout::types::Divider;
         self.focused_divider = self
             .focused_divider
             .filter(|_| layout.panes.len() == 3)
