@@ -50,6 +50,7 @@ pub(super) fn find(path: &str) -> Option<(&'static str, &'static [u8])> {
         "workbench-terminal-find.js",
         "workbench-terminal-input.js",
         "workbench-terminal-links.js",
+        "workbench-terminal-menu.js",
         "workbench-terminal-render.js",
         "workbench-terminal-state.js",
         "workbench-ui.js",
