@@ -13,37 +13,27 @@ pub use splits::{DividerChange, DividerGeometry, PaneSplits};
 pub use tabs::{NamedTab, TabKind, TerminalTabScroll};
 pub use types::{Divider, TerminalTool, WorkspaceControl};
 
+pub use crate::sidebar_geometry::{
+    SidebarList, sidebar_new_workspace_rect, sidebar_new_worktree_rect,
+};
 #[cfg(test)]
 pub use sidebar::sidebar_workspace_rect;
-pub use sidebar::{
-    SidebarList, settings_button, sidebar_failed_run_rect, sidebar_new_workspace_rect,
-    sidebar_new_worktree_rect, sidebar_workspace_close_rect,
-};
+pub use sidebar::{settings_button, sidebar_failed_run_rect, sidebar_workspace_close_rect};
 
 use daedalus_proto::{PaneId, PaneRole, WorkspaceId};
 
-pub const SIDEBAR_LOGICAL_WIDTH: f32 = 240.0;
 pub const CARGO_BAR_LOGICAL_HEIGHT: f32 = 34.;
 pub const WIDGET_BUTTON_MIN_LOGICAL_WIDTH: f32 = daedalus_proto::workbench::MIN_WIDGET_WIDTH as f32;
 pub const WIDGET_BUTTON_GAP_LOGICAL: f32 = 5.;
-pub const HEADER_LOGICAL_HEIGHT: f32 = BUTTON_HEIGHT + 2.0;
 const FOCUSED_HEADER_LOGICAL_HEIGHT: f32 = 34.0;
 const TAB_LABEL_PADDING: f32 = 10.0;
 const TAB_CLOSE_LOGICAL_WIDTH: f32 = 28.0;
-pub const BANNER_LOGICAL_HEIGHT: f32 = 24.0;
 pub const PERSISTENCE_NOTICE_LINE_HEIGHT: f32 = 18.;
 pub const PERSISTENCE_NOTICE_HORIZONTAL_INSET: f32 = 12.;
 pub const PERSISTENCE_NOTICE_VERTICAL_INSET: f32 = 3.;
-pub const VIEWPORT_LOGICAL_PAD: f32 = 6.0;
 pub const AGENT_WIDTH_RATIO: f32 = 0.55;
 // Below this width the right column cannot comfortably fit the Runner title and action.
 const MIN_SPLIT_CANVAS_LOGICAL_WIDTH: f32 = 560.0;
-
-pub const SIDEBAR_HEADER_LOGICAL_HEIGHT: f32 = 32.0;
-pub const SIDEBAR_ROW_LOGICAL_HEIGHT: f32 = 64.0;
-pub const SIDEBAR_ROW_LOGICAL_GAP: f32 = 4.0;
-pub const SIDEBAR_PAD_LOGICAL: f32 = 6.0;
-pub const SIDEBAR_NEW_BTN_LOGICAL_HEIGHT: f32 = BUTTON_HEIGHT;
 
 const AGENT_PILL_LOGICAL_WIDTH: f32 = 116.0;
 const RUNNER_PILL_LOGICAL_WIDTH: f32 = 176.0;
@@ -54,43 +44,11 @@ pub(crate) use crate::geometry::{
     modal_header_action, modal_header_content, modal_header_height, vertical_scrollbar,
 };
 pub use crate::geometry::{Rect, relative_rect};
-
-/// Physical-pixel layout metrics derived from a window's HiDPI `scale_factor`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct LayoutMetrics {
-    pub scale_factor: f32,
-    pub sidebar_width: f32,
-    pub header_height: f32,
-    pub banner_height: f32,
-    pub viewport_pad: f32,
-    pub sidebar_header_height: f32,
-    pub sidebar_row_height: f32,
-    pub sidebar_row_gap: f32,
-    pub sidebar_pad: f32,
-    pub sidebar_new_btn_height: f32,
-}
-
-impl LayoutMetrics {
-    pub fn for_scale(scale_factor: f32) -> Self {
-        let s = if scale_factor.is_finite() && scale_factor > 0.0 {
-            scale_factor
-        } else {
-            1.0
-        };
-        Self {
-            scale_factor: s,
-            sidebar_width: SIDEBAR_LOGICAL_WIDTH * s,
-            header_height: HEADER_LOGICAL_HEIGHT * s,
-            banner_height: BANNER_LOGICAL_HEIGHT * s,
-            viewport_pad: VIEWPORT_LOGICAL_PAD * s,
-            sidebar_header_height: SIDEBAR_HEADER_LOGICAL_HEIGHT * s,
-            sidebar_row_height: SIDEBAR_ROW_LOGICAL_HEIGHT * s,
-            sidebar_row_gap: SIDEBAR_ROW_LOGICAL_GAP * s,
-            sidebar_pad: SIDEBAR_PAD_LOGICAL * s,
-            sidebar_new_btn_height: SIDEBAR_NEW_BTN_LOGICAL_HEIGHT * s,
-        }
-    }
-}
+pub use crate::layout_metrics::{
+    BANNER_LOGICAL_HEIGHT, HEADER_LOGICAL_HEIGHT, LayoutMetrics, SIDEBAR_HEADER_LOGICAL_HEIGHT,
+    SIDEBAR_LOGICAL_WIDTH, SIDEBAR_NEW_BTN_LOGICAL_HEIGHT, SIDEBAR_PAD_LOGICAL,
+    SIDEBAR_ROW_LOGICAL_GAP, SIDEBAR_ROW_LOGICAL_HEIGHT, VIEWPORT_LOGICAL_PAD,
+};
 
 /// Geometry and terminal cell dimensions for a single semantic pane.
 #[derive(Debug, Clone, Copy, PartialEq)]

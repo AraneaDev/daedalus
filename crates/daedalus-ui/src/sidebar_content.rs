@@ -1,8 +1,8 @@
-use crate::layout::{
-    LayoutMetrics, Rect, SCROLLBAR_GUTTER, SIDEBAR_NEW_BTN_LOGICAL_HEIGHT,
-    SIDEBAR_ROW_LOGICAL_HEIGHT, SidebarList, sidebar_new_workspace_rect, sidebar_new_worktree_rect,
-    vertical_scrollbar,
+use crate::geometry::{Rect, SCROLLBAR_GUTTER, vertical_scrollbar};
+use crate::layout_metrics::{
+    LayoutMetrics, SIDEBAR_NEW_BTN_LOGICAL_HEIGHT, SIDEBAR_ROW_LOGICAL_HEIGHT,
 };
+use crate::sidebar_geometry::{SidebarList, sidebar_new_workspace_rect, sidebar_new_worktree_rect};
 pub use crate::sidebar_panel::SidebarPanel;
 use crate::state::{AppState, WorkspaceView};
 pub(crate) use crate::text_edit::path_suffixes;
@@ -471,7 +471,8 @@ impl SidebarContent {
             (0..count).map(SidebarRow::Workspace).collect(),
             &[],
             sidebar,
-            first as f32 * (SIDEBAR_ROW_LOGICAL_HEIGHT + crate::layout::SIDEBAR_ROW_LOGICAL_GAP),
+            first as f32
+                * (SIDEBAR_ROW_LOGICAL_HEIGHT + crate::layout_metrics::SIDEBAR_ROW_LOGICAL_GAP),
             scale,
         )
     }
@@ -655,7 +656,7 @@ mod tests {
             };
             assert!(heading.bottom() < card.y);
             let visible = card.intersection(list.viewport).unwrap();
-            assert!(visible.height >= crate::layout::HEADER_LOGICAL_HEIGHT * scale);
+            assert!(visible.height >= crate::layout_metrics::HEADER_LOGICAL_HEIGHT * scale);
             assert!(visible.height < card.height);
             assert!(visible.bottom() < list.new_workspace.y);
         }
