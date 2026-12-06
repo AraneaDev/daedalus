@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.0.44](https://github.com/AraneaDev/daedalus/compare/v0.0.43...v0.0.44) (2026-12-06)
+
+
+### Bug Fixes
+
+* keep listeners and lane tasks resilient and split oversized UI, daemon and workbench modules ([#127](https://github.com/AraneaDev/daedalus/issues/127)) ([f47a317](https://github.com/AraneaDev/daedalus/commit/f47a317b202a2051e95d39b77b1fa133e637885b))
+* send lane failure events when a bridge lane task panics ([#128](https://github.com/AraneaDev/daedalus/issues/128)) ([e33aea7](https://github.com/AraneaDev/daedalus/commit/e33aea72de7990dc0e00e81d5bdba3e7441e24e2))
+
+
+### Refactoring
+
+* break the UI import cycle and split oversized UI and daemon modules ([#125](https://github.com/AraneaDev/daedalus/issues/125)) ([62d9ca2](https://github.com/AraneaDev/daedalus/commit/62d9ca2a784f18879d1e0aa6d1f938635f152604))
+
 ## [0.0.43](https://github.com/AraneaDev/daedalus/compare/v0.0.42...v0.0.43) (2026-12-05)
 
 
