@@ -2,7 +2,8 @@ use super::daemon_updates::MAX_EXTERNAL_STATUSES;
 use super::test_support::*;
 use super::*;
 use daedalus_proto::{
-    CursorState, ExternalStatus, GridDelta, GridSnapshot, SearchMatch, ServerEvent, WorkspaceInfo,
+    AgentState, CursorState, ExternalStatus, GitWorkspaceStatus, GridDelta, GridSnapshot,
+    SearchMatch, ServerEvent, WorkspaceInfo,
 };
 use std::path::PathBuf;
 
