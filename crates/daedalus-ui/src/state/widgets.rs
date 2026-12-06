@@ -1,4 +1,4 @@
-use super::{AppState, OutputOpener};
+use super::{ActiveOverlay, AppState, OutputOpener};
 use crate::assignments::CargoPreset;
 use crate::layout::{
     HitTarget, Rect, WorkspaceLayout,
@@ -373,5 +373,53 @@ impl AppState {
         self.focused_widget_label(role)
             .and_then(|label| label.strip_suffix(" · Failed").map(str::to_owned))
             .is_some_and(|name| super::terminal_title(name, status) == tab_label)
+    }
+
+    pub fn widget_actions_pending(&self) -> bool {
+        self.active_workspace_id
+            .is_some_and(|workspace| self.pending_widget_actions.contains_key(&workspace))
+    }
+
+    pub fn settings_widget_action_pending(&self, control: crate::settings::Control) -> bool {
+        matches!(control, crate::settings::Control::CustomViewAction(_))
+            && self.widget_actions_pending()
+    }
+
+    pub fn widget_action_in_view(&self) -> bool {
+        use crate::workbench_operation::WorkbenchOperation::{WidgetAction, WidgetButton};
+        let Some(workspace) = self.active_workspace_id else {
+            return false;
+        };
+        let Some(operation) = self.pending_widget_actions.get(&workspace) else {
+            return false;
+        };
+        match operation {
+            WidgetButton { navigation, .. } => {
+                !self.has_input_overlay()
+                    && self.launch_selection_is_current(workspace, *navigation)
+            }
+            WidgetAction {
+                widget,
+                detail_session,
+                navigation,
+                ..
+            } => {
+                self.active_overlay() == Some(ActiveOverlay::Settings)
+                    && self
+                        .settings
+                        .custom
+                        .matches_detail_session(widget, *detail_session)
+                    && self.launch_selection_is_current(workspace, *navigation)
+            }
+            _ => false,
+        }
+    }
+
+    pub fn show_widget_outcome(&mut self, result: &daedalus_proto::workbench::WidgetResult) {
+        self.show_toast(
+            result.status_text(),
+            result.level == daedalus_proto::StatusLevel::Error,
+        );
+        self.toast.widget_level = Some(result.level);
     }
 }

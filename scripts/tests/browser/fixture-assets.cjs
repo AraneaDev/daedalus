@@ -21,6 +21,11 @@ const moduleProbes = {
   "/workbench-split-layout.js": ["renderSplitLayout"],
   "/workbench-agent-board.js": ["boardView", "refreshBoard"],
 };
+// workbench.js keeps this state in its session store, not in module-level bindings.
+const sessionProbes = new Set(["activeWorkspace", "daemonEpoch", "eventCursor", "workspaceId"]);
+const probeSource = (path, name) =>
+  path === "/workbench.js" && sessionProbes.has(name) ? `session.${name}` : name;
+
 const probeModule = Object.keys(moduleProbes).flatMap((path, index) => [
   `import { fixtureProbe as probe${index} } from "${path}";`,
   `Object.defineProperties(window, Object.getOwnPropertyDescriptors(probe${index}));`,
@@ -52,7 +57,8 @@ function serveFixtureAsset(path, response, exposeBindings) {
       response.end(source.toString().replace("</head>",
         '<script type="module" src="/fixture-probes.js"></script></head>'));
     } else if (exposeBindings && Object.hasOwn(moduleProbes, path)) {
-      const accessors = moduleProbes[path].map((name) => `get ${name}() { return ${name}; }`);
+      const accessors = moduleProbes[path].map((name) =>
+        `get ${name}() { return ${probeSource(path, name)}; }`);
       response.end(source.toString() + `\nexport const fixtureProbe = { ${accessors.join(", ")} };\n`);
     } else {
       response.end(source);

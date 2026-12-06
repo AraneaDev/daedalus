@@ -163,7 +163,7 @@ async fn v2_gateway_reconciles_retries_and_attributes_legacy_and_typed_writes_on
 
     let legacy = super::super::dispatch_request(
         &router.registry,
-        &super::super::Subscription::default(),
+        &super::super::subscription::Subscription::default(),
         ClientMessage::CloseWorkspace {
             id: workspace_id,
             compose_down: false,
@@ -252,7 +252,7 @@ async fn v2_http_and_legacy_ipc_apply_the_same_settings_transition() {
         json_ok(workbench.call(&call(), &workbench.bearer).await);
     let legacy = super::super::dispatch_request(
         registry,
-        &super::super::Subscription::default(),
+        &super::super::subscription::Subscription::default(),
         ClientMessage::UpdateWorkbench {
             workspace_id: ipc_workspace,
             revision: 0,

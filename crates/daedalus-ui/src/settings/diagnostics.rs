@@ -1,6 +1,6 @@
 use super::{Control, SettingsAction, SettingsDialog};
-use crate::bridge::WorkbenchOperation;
 use crate::theme::ThemeName;
+use crate::workbench_operation::WorkbenchOperation;
 use daedalus_proto::{
     AgentState, ClientMessage, ExternalStatus, PaneId, ResponsePayload, StatusLevel, WorkspaceId,
 };

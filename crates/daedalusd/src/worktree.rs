@@ -2,11 +2,14 @@ mod failure_context;
 mod git_command;
 mod observation;
 
+#[cfg(test)]
 pub use failure_context::git_failure_context;
 pub(crate) use failure_context::workspace_git_failure_context;
 use git_command::{GIT_TIMEOUT, run_git_with_timeout, run_git_with_timeout_for};
+#[cfg(test)]
+pub use observation::git_workspace_status;
 pub(crate) use observation::{GitObservation, git_observation, probe_git_status_and_branch};
-pub use observation::{current_branch, git_workspace_status, git_workspace_status_and_branch};
+pub use observation::{current_branch, git_workspace_status_and_branch};
 
 use daedalus_proto::GitWorktreeInfo;
 use std::ffi::OsStr;
@@ -223,6 +226,7 @@ fn list_worktrees(repo_dir: &Path, timeout: Duration) -> Result<Vec<WorktreeEntr
 }
 
 /// Creates a new Git worktree for `branch` under `<base_dir>/<repo_name>/<slug>` and returns its metadata.
+#[cfg(test)]
 pub fn create_worktree(
     repo_dir: &Path,
     branch: &str,

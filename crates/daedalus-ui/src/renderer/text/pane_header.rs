@@ -33,7 +33,8 @@ impl TextRenderer {
         {
             Some(context) if title.is_empty() => context,
             Some(context)
-                if (state.zoomed || pane_rect.has_split_tabs) && !layout.named_tabs.is_empty() =>
+                if (state.zoomed() || pane_rect.has_split_tabs)
+                    && !layout.named_tabs.is_empty() =>
             {
                 format!("{context} · {title}")
             }
@@ -109,7 +110,7 @@ impl TextRenderer {
         layout: &WorkspaceLayout,
     ) -> f32 {
         let s = self.scale_factor;
-        if (state.zoomed || pane_rect.has_split_tabs)
+        if (state.zoomed() || pane_rect.has_split_tabs)
             && let Some(last) = layout.named_tabs.last()
         {
             for tab in &layout.named_tabs {
@@ -120,7 +121,7 @@ impl TextRenderer {
                 .map_or(last.rect.right(), |tab| tab.rect.right());
             return end + 4. * s;
         }
-        if state.zoomed {
+        if state.zoomed() {
             let tabs = session_tabs(pane_rect, s);
             for (role, rect) in tabs {
                 let padding = tab_label_padding(rect, s);
@@ -178,14 +179,14 @@ impl TextRenderer {
             );
         }
 
-        let padding = if state.zoomed {
+        let padding = if state.zoomed() {
             tab_label_padding(rect, s)
         } else {
             (7. * s).min(rect.width * 0.12)
         };
         let label_room = rect.width - close.map_or(0., |(_, button)| button.width) - 2. * padding;
         let dot_inset = 16. * s;
-        let has_dot_space = if state.zoomed {
+        let has_dot_space = if state.zoomed() {
             label_room - dot_inset >= 40. * s
         } else {
             rect.width >= 53. * s
@@ -367,7 +368,7 @@ fn pane_title(
         .map(|distance| format!("  [SCROLL -{distance}]"))
         .unwrap_or_default();
 
-    let title = if state.zoomed || (pane_rect.has_split_tabs && pane_state.is_some()) {
+    let title = if state.zoomed() || (pane_rect.has_split_tabs && pane_state.is_some()) {
         format!("{cwd_suffix}{scroll_suffix}")
             .trim_start()
             .to_owned()
@@ -385,7 +386,7 @@ fn pane_title(
         })
     };
     match pane_state {
-        Some(pane) if !state.zoomed && !pane_rect.has_split_tabs => {
+        Some(pane) if !state.zoomed() && !pane_rect.has_split_tabs => {
             crate::state::terminal_title(title, pane.summary.status)
         }
         _ => title,
@@ -399,7 +400,7 @@ fn pane_agent_status(
     theme: &Theme,
     scale: f32,
 ) -> Option<(Rect, &'static str, Rgba)> {
-    if pane_rect.role != PaneRole::Agent || state.zoomed {
+    if pane_rect.role != PaneRole::Agent || state.zoomed() {
         return None;
     }
     let (label, color) = agent_state_badge(pane_state?.summary.agent_state?, theme);

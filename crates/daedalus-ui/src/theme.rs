@@ -1,6 +1,6 @@
 use std::fmt;
 
-use daedalus_proto::{CellFlags, Color, PaneRole};
+use daedalus_proto::{CellFlags, Color};
 
 /// Linear/normalized RGBA color in `[0.0, 1.0]` used by the GPU quad renderer and UI chrome.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -436,19 +436,6 @@ impl Theme {
         Self::from_preset(ThemeName::DaedalusDark)
     }
 
-    pub const fn role_accent(&self, role: PaneRole) -> Rgba {
-        match role {
-            PaneRole::Agent => self.border_focused,
-            PaneRole::Service => self.status_ok,
-            PaneRole::Runner => self.status_busy,
-        }
-    }
-
-    /// Maps an xterm 256-color palette index (`0..=255`) using this theme's 16 ANSI colors.
-    pub fn ansi_indexed_color(&self, idx: u8) -> Rgba {
-        ansi_indexed_color_with_palette(idx, &self.ansi_16)
-    }
-
     /// Resolves a terminal cell's `(fg, bg)` colors and `CellFlags` using this theme's palette.
     pub fn resolve_cell_colors(
         &self,
@@ -494,6 +481,7 @@ fn ansi_indexed_color_with_palette(idx: u8, ansi_16: &[Rgba; 16]) -> Rgba {
 /// - `0..=15`: standard + bright ANSI colors
 /// - `16..=231`: 6×6×6 RGB color cube (`0, 95, 135, 175, 215, 255`)
 /// - `232..=255`: 24-step grayscale ramp (`8, 18, ..., 238`)
+#[cfg(test)]
 pub fn ansi_indexed_color(idx: u8) -> Rgba {
     ansi_indexed_color_with_palette(idx, &ANSI_16)
 }
@@ -569,6 +557,7 @@ fn resolve_cell_colors_with_theme(
 ///   `TEXT_PRIMARY` and `BG_PANE` respectively).
 /// - `CellFlags::DIM` scales foreground luminance to 60% (`DIM_FACTOR`).
 /// - Theme-default foreground on an explicit background uses contrasting ink when needed.
+#[cfg(test)]
 pub fn resolve_cell_colors(fg: Color, bg: Color, flags: CellFlags) -> (Rgba, Option<Rgba>) {
     resolve_cell_colors_with_theme(&DAEDALUS_DARK_THEME, fg, bg, flags)
 }

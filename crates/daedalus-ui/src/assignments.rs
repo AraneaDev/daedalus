@@ -69,6 +69,7 @@ impl CargoPreset {
     }
 }
 
+#[cfg(test)]
 pub fn setup_runner(entries: &[Assignment]) -> Option<&Assignment> {
     entries
         .iter()

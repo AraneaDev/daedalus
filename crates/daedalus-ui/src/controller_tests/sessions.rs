@@ -4,7 +4,7 @@ use daedalus_ui::{
     bridge::{AssignmentLaunch, PaneSelection},
     layout::{
         Rect, WorkspaceControl,
-        overlays::{action_palette_layout, picker_item_rect},
+        picker::{action_palette_layout, picker_item_rect},
     },
     project_setups::ProjectSetups,
 };
@@ -52,7 +52,7 @@ fn scrolling_terminal_tabs_leaves_the_active_terminal_until_a_tab_is_selected() 
     w.app
         .state
         .select_session(workspace_id, PaneRole::Agent, original);
-    w.app.state.zoomed = true;
+    w.app.state.set_zoomed(true);
     let far_tab = w
         .app
         .state
@@ -207,7 +207,7 @@ fn split_session_tabs_follow_focus_and_switch_between_same_role_terminals() {
     w.app
         .state
         .select_session(workspace, PaneRole::Runner, runner);
-    w.app.state.zoomed = false;
+    w.app.state.set_zoomed(false);
     for scale in [1, 2] {
         let metrics = metrics(1440, scale);
         let layout = w.app.layout_for(metrics);
@@ -361,8 +361,8 @@ fn workbench_launch_opens_saved_sessions_and_stops_live_panes_without_saving() {
     w.app.state.set_workspaces(vec![ws]);
 
     for (zoomed, dpi) in [(false, 1), (true, 2)] {
-        w.app.state.zoomed = zoomed;
-        w.app.state.sidebar_override = Some(true);
+        w.app.state.set_zoomed(zoomed);
+        w.app.state.sidebar.override_panel = Some(true);
         w.app.state.test_workspaces.insert(id);
         let metrics = metrics(320, dpi);
         let layout = w.app.layout_for(metrics);
@@ -569,7 +569,16 @@ fn project_action_confirmation_revalidates_the_displayed_manifest_action() {
     manifest(&mut w.app)[0].command = "updated-lint".into();
     w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
     assert!(w.idle());
-    assert!(w.app.state.toast.as_ref().unwrap().0.contains("changed"));
+    assert!(
+        w.app
+            .state
+            .toast
+            .current
+            .as_ref()
+            .unwrap()
+            .0
+            .contains("changed")
+    );
 }
 
 #[test]
@@ -588,7 +597,7 @@ fn reopening_launch_reads_current_setup_and_rejects_stale_choices() {
         .workspace_changed(id, vec![updated.clone()]);
     w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
     assert!(w.idle());
-    assert!(w.app.state.toast.is_some());
+    assert!(w.app.state.toast.current.is_some());
     w.app.handle_ui_action(UiAction::OpenSessions);
     w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
     assert!(
@@ -606,7 +615,7 @@ fn retiring_a_workspace_closes_its_launch_dialogs_and_ignores_discovery() {
         w.app
             .state
             .set_workspaces(vec![original, replacement.clone()]);
-        w.app.state.worktree_discovery_supported = true;
+        w.app.state.daemon_features.worktree_discovery = true;
 
         let session = if worktree {
             w.app.handle_ui_action(UiAction::ToggleWorktreeModal);
@@ -756,9 +765,9 @@ fn workspace_rail_activity_and_sharing_have_distinct_targets() {
     let workspace = workspace("Workspace rail activity");
     let workspace_id = workspace.id;
     w.app.state.set_workspaces(vec![workspace]);
-    w.app.state.sidebar_override = Some(true);
+    w.app.state.sidebar.override_panel = Some(true);
     w.app.handle_daemon_event(UiEvent::JournalCapability(true));
-    w.app.state.workbench_capable = true;
+    w.app.state.daemon_features.workbench = true;
     for scale in [1, 2] {
         let viewport = metrics(1000, scale);
         let layout = w.app.layout_for(viewport);
@@ -1752,7 +1761,7 @@ fn terminal_actions_replace_the_selected_agent_with_a_pointer() {
     let (menu, _) = action_palette_layout(1000., 550., 1., actions.len(), 0);
     click(&mut w.app, viewport, picker_item_rect(menu, replace, 1.));
     assert!(w.app.state.action_palette.is_replace_agent_picker());
-    let picker = daedalus_ui::layout::overlays::choice_picker_layout(
+    let picker = daedalus_ui::layout::picker::choice_picker_layout(
         1000.,
         550.,
         1.,
@@ -2112,12 +2121,13 @@ fn forwarding_a_reviewed_runner_failure_keeps_its_source_and_chosen_agent() {
         .activate(daedalus_ui::settings::Control::RunnerRecipient);
     w.app.handle_settings_action(action);
     assert!(w.app.state.settings.open);
-    let choices = w.app.state.failure_recipients.as_mut().unwrap();
+    let choices = w.app.state.failure_recipients().unwrap();
     assert_eq!(choices.runner, runner);
-    choices.selected = choices.agents.iter().position(|&id| id == agent).unwrap();
+    let index = choices.agents.iter().position(|&id| id == agent).unwrap();
+    w.app.state.select_failure_recipient(index);
     w.app.handle_ui_action(UiAction::FailureRecipientConfirm);
     assert!(w.app.state.settings.open);
-    assert!(w.app.state.failure_recipients.is_none());
+    assert!(w.app.state.failure_recipients().is_none());
     assert!(w.idle(), "choosing a recipient must not forward the report");
     let tree = crate::accessibility::workbench_tree(
         &w.app.state,

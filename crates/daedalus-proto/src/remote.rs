@@ -341,11 +341,6 @@ impl SshTunnel {
     pub fn local_endpoint(&self) -> &Path {
         &self.local_endpoint
     }
-
-    /// Returns the parsed SSH target metadata.
-    pub fn target(&self) -> &SshTarget {
-        &self.target
-    }
 }
 
 impl Drop for SshTunnel {

@@ -47,7 +47,7 @@ impl ViewportMetrics {
 
 impl DaedalusApp {
     pub(super) fn claim_focused_terminal_size(&mut self) {
-        self.state.focused_divider = None;
+        self.state.clear_divider_focus();
         if self.state.terminal_resize_ownership
             && self.state.connection == ConnectionState::Connected
             && let Some(pane_id) = self.state.focused_pane_id()
@@ -80,7 +80,7 @@ impl DaedalusApp {
     pub(super) fn has_top_banner(&self) -> bool {
         self.state.workspace_banner_allowed()
             && (self.state.connection != ConnectionState::Connected
-                || self.state.toast.is_some()
+                || self.state.toast.current.is_some()
                 || (!self.state.has_input_overlay() && self.state.widget_action_in_view()))
     }
 
@@ -147,9 +147,9 @@ impl DaedalusApp {
             scale_factor,
             cell_w,
             cell_h,
-            sidebar_override: self.state.sidebar_override,
+            sidebar_override: self.state.sidebar.override_panel,
             has_top_banner: self.has_top_banner(),
-            zoomed: self.state.zoomed && !board_open,
+            zoomed: self.state.zoomed() && !board_open,
             focused_role: self.state.focused_role,
             runner_has_failure: self.state.runner_has_failure(),
         };
@@ -165,7 +165,7 @@ impl DaedalusApp {
         } else {
             compute_split_layout(&input, &self.pointer.splits)
         };
-        if self.state.toast.is_none()
+        if self.state.toast.current.is_none()
             && self.state.connection == ConnectionState::Connected
             && !self.state.has_input_overlay()
             && self.state.widget_action_in_view()
@@ -175,8 +175,8 @@ impl DaedalusApp {
             banner.x = banner.right() - width;
             banner.width = width;
         } else if self.state.connection == ConnectionState::Connected
-            && self.state.toast_widget_level.is_some()
-            && let Some((text, ..)) = &self.state.toast
+            && self.state.toast.widget_level.is_some()
+            && let Some((text, ..)) = &self.state.toast.current
             && let Some(banner) = &mut layout.banner
         {
             let width = ((unicode_width::UnicodeWidthStr::width(text.as_str()) as f32 * 7.8 + 41.)
@@ -230,7 +230,7 @@ impl DaedalusApp {
         let role = self.state.focused_role;
         let focused_pane = self.state.pane_for_role(role);
         let agent_badge = |layout: &WorkspaceLayout| {
-            if self.state.zoomed || role != PaneRole::Agent {
+            if self.state.zoomed() || role != PaneRole::Agent {
                 return None;
             }
             let status = focused_pane?.summary.agent_state?;
@@ -258,7 +258,7 @@ impl DaedalusApp {
             let badge = agent_badge(layout);
             layout.place_preview_tab(role, badge, scale_factor);
         }
-        if self.state.zoomed
+        if self.state.zoomed()
             && let Some(ws) = self.state.active_workspace()
         {
             let entries = self.state.terminal_tabs(ws);
@@ -288,7 +288,7 @@ impl DaedalusApp {
                 .collect();
             layout.reserve_insights(&roles, scale_factor, metrics.cell.1);
         }
-        if !self.state.zoomed
+        if !self.state.zoomed()
             && let Some(ws) = self.state.active_workspace()
         {
             let badge = agent_badge(layout);
@@ -323,15 +323,15 @@ impl DaedalusApp {
             let recent = self
                 .state
                 .active_workspace_id
-                .filter(|_| self.state.sidebar_panels[SidebarPanel::RecentActions.index()])
+                .filter(|_| self.state.sidebar.panels[SidebarPanel::RecentActions.index()])
                 .map_or_else(Vec::new, |id| self.action_feed.sidebar_rows(id));
             let mut list =
                 SidebarContent::for_workbench(&self.state, sidebar, scale_factor, recent);
             if self.state.connection == ConnectionState::Connected
                 && let Some(workspace) = self.state.active_workspace_id
             {
-                let sharing = self.state.workbench_capable;
-                let activity = self.state.workspace_activity_supported;
+                let sharing = self.state.daemon_features.workbench;
+                let activity = self.state.daemon_features.workspace_activity;
                 let controls = usize::from(sharing) + usize::from(activity);
                 let gap = 3. * scale_factor;
                 let width = 24. * scale_factor;

@@ -1,0 +1,148 @@
+use super::*;
+
+#[test]
+fn activity_rows_use_the_shared_event_labels() {
+    #[derive(serde::Deserialize)]
+    struct Case {
+        event: Event,
+        label: String,
+    }
+
+    let cases: Vec<Case> = serde_json::from_str(include_str!(
+        "../../../../scripts/tests/fixtures/agent-board-activity.json"
+    ))
+    .unwrap();
+    let panel = AgentBoard {
+        timeline: cases.iter().map(|case| case.event.clone()).collect(),
+        ..AgentBoard::default()
+    };
+    let rows = activity_rows(&panel, &Board::default(), 900., 1.);
+    for case in cases {
+        assert!(
+            rows.iter().flatten().any(|(label, _, action)| {
+                label == &case.label
+                    && if matches!(case.event.kind, EventKind::TaskFinished { .. }) {
+                        *action == Some(Action::ResultDetails(case.event.sequence))
+                    } else {
+                        action.is_none()
+                    }
+            }),
+            "missing Activity row: {}",
+            case.label
+        );
+    }
+    assert!(
+        rows.iter()
+            .flatten()
+            .any(|(label, _, _)| label == "Suite failed")
+    );
+}
+
+#[test]
+fn board_activity_filters_keep_retained_results_and_resolve_captured_task_titles() {
+    let events: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+        "../../../../scripts/tests/fixtures/agent-board-activity.json"
+    ))
+    .unwrap();
+    let mut panel = AgentBoard {
+        timeline: events
+            .iter()
+            .map(|case| serde_json::from_value(case["event"].clone()).unwrap())
+            .collect(),
+        ..AgentBoard::default()
+    };
+    let expired = Uuid::parse_str("abcdef12-0000-4000-8000-000000000002").unwrap();
+    panel.timeline.push(Event {
+        sequence: 13,
+        kind: EventKind::TaskFinished {
+            name: "observer".into(),
+            task: expired,
+            outcome: Outcome::Blocked,
+            result: "Older blocked result".into(),
+        },
+    });
+    let board = Board::default();
+    let rows = activity_rows(&panel, &board, 900., 1.);
+    for expected in [
+        "All",
+        "Results",
+        "Messages",
+        "Activity participant · Everyone",
+    ] {
+        assert!(
+            rows.iter()
+                .flatten()
+                .any(|(label, _, action)| label == expected && action.is_some()),
+            "missing Activity control: {expected}"
+        );
+    }
+    let has =
+        |rows: &Rows, expected: &str| rows.iter().flatten().any(|(label, _, _)| label == expected);
+    panel.activity_type = ActivityType::Messages;
+    let rows = activity_rows(&panel, &board, 900., 1.);
+    assert!(has(&rows, "reviewer → lead · Build log attached"));
+    assert!(!has(&rows, "Suite failed"));
+
+    panel.activity_type = ActivityType::Results;
+    panel.activity_participant = Some("reviewer".into());
+    let rows = activity_rows(&panel, &board, 900., 1.);
+    assert!(rows.iter().flatten().any(|(label, _, action)| {
+        label == "Blocked · reviewer · Check release notes"
+            && *action == Some(Action::ResultDetails(12))
+    }));
+    assert!(!has(&rows, "Older blocked result"));
+
+    panel.activity_participant = Some("observer".into());
+    let rows = activity_rows(&panel, &board, 900., 1.);
+    assert!(has(&rows, &format!("Blocked · observer · Task {expired}")));
+    assert!(!has(&rows, "Suite failed"));
+    assert!(result_event(&panel, 13).is_some());
+    assert!(retained_brief(&panel, expired).is_none());
+}
+
+#[test]
+fn inbox_messages_wrap_at_word_boundaries_and_keep_authored_lines() {
+    let board = Board {
+        participants: vec![Participant {
+            name: "worker".into(),
+            pane: PaneId::new(),
+            online: true,
+        }],
+        ..Board::default()
+    };
+    let mut panel = AgentBoard {
+        inbox_member: Some("worker".into()),
+        ..AgentBoard::default()
+    };
+    panel.inboxes.insert(
+        "worker".into(),
+        Inbox {
+            events: vec![Event {
+                sequence: 1,
+                kind: EventKind::Message {
+                    from: "lead".into(),
+                    to: "worker".into(),
+                    text: "Verify this longer message.\r\n\nLast line\n".into(),
+                },
+            }],
+            ..Inbox::default()
+        },
+    );
+    let rows = inbox_rows(&panel, &board, 150., 1.);
+    let body: Vec<_> = rows
+        .iter()
+        .flatten()
+        .filter_map(|(text, appearance, _)| {
+            (*appearance == Appearance::MessageBody).then_some(text.as_str())
+        })
+        .collect();
+    assert!(body.len() >= 5, "expected wrapped text and authored lines");
+    let (wrapped, end) = body.split_at(body.len() - 3);
+    assert_eq!(end, ["", "Last line", ""]);
+    assert_eq!(wrapped.concat(), "Verify this longer message.");
+    assert!(
+        wrapped[..wrapped.len() - 1]
+            .iter()
+            .all(|line| line.ends_with(' '))
+    );
+}

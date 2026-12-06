@@ -1,5 +1,5 @@
-use super::Registry;
 use super::actions::{send_terminal_input, validate_dimensions};
+use super::{Registry, WorktreeRemoval};
 use crate::pane_actor::PaneHandle;
 use daedalus_proto::actions::{PaneProvisionOutcome, ProvisionState};
 use daedalus_proto::actions_v2::{ActionRequest, ActionValue, BranchIntent, ProvisionedWorkspace};
@@ -83,18 +83,9 @@ impl Registry {
                 remove_worktree,
                 force_remove_worktree,
             } => {
-                if force_remove_worktree && !remove_worktree {
-                    return Err(ProtoError::InvalidRequest(
-                        "Force removal requires requesting worktree removal.".into(),
-                    ));
-                }
-                self.close_workspace(
-                    workspace_id,
-                    compose_down,
-                    remove_worktree,
-                    force_remove_worktree,
-                )
-                .await?;
+                let worktree = WorktreeRemoval::from_flags(remove_worktree, force_remove_worktree)?;
+                self.close_workspace(workspace_id, compose_down, worktree)
+                    .await?;
                 (Reply::Ok.into(), Some(workspace_id), true)
             }
             DiscoverWorktrees { repo_dir } => (

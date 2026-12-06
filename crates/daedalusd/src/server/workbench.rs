@@ -53,7 +53,7 @@ pub(super) async fn dispatch(
             Ok(workbench_response(result))
         }
         ClientMessage::ListWidgetTemplates => Ok(ResponsePayload::WidgetLibrary(
-            registry.workbench_store.library().await?,
+            registry.workbench_library().await?,
         )),
         ClientMessage::UpdateWidgetTemplates {
             revision,
@@ -62,8 +62,7 @@ pub(super) async fn dispatch(
             use crate::workbench::store::Change;
             Ok(
                 match registry
-                    .workbench_store
-                    .update_library(revision, templates)
+                    .update_workbench_library(revision, templates)
                     .await?
                 {
                     Change::Applied(library) => ResponsePayload::WidgetLibrary(library),

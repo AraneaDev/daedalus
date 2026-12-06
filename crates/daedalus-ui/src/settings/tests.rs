@@ -132,12 +132,12 @@ fn widget_editor_uses_its_own_section_rail_and_keeps_draft_when_switching() {
         ] {
             assert_eq!(
                 bounds(control).height,
-                crate::layout::BUTTON_HEIGHT * layout.unit
+                crate::geometry::BUTTON_HEIGHT * layout.unit
             );
         }
         assert_eq!(
             bounds(CustomExecutable).height,
-            crate::layout::FIELD_HEIGHT * layout.unit
+            crate::geometry::FIELD_HEIGHT * layout.unit
         );
         assert!(
             !layout
@@ -160,7 +160,7 @@ fn widget_editor_uses_its_own_section_rail_and_keeps_draft_when_switching() {
         assert_eq!(dialog.value(CustomName), Some("Build"));
         for (w, h) in [(1050., 800.), (320., 460.)] {
             let layout = dialog.layout(dialog.modal_rect(w, h, 1.), 1.);
-            assert_eq!(layout.title.height, crate::layout::MODAL_HEADER_HEIGHT);
+            assert_eq!(layout.title.height, crate::geometry::MODAL_HEADER_HEIGHT);
             if w > 1000. {
                 let rail = layout.rail.unwrap();
                 assert_eq!(rail.width, 186.);
@@ -376,7 +376,7 @@ fn advanced_widget_definition_edits_multiple_lines_and_returns_to_invalid_json()
     };
     let apply = bounds(CustomApplyDefinition);
     let save = bounds(CustomSave);
-    assert_eq!(apply.height, crate::layout::BUTTON_HEIGHT);
+    assert_eq!(apply.height, crate::geometry::BUTTON_HEIGHT);
     assert_eq!(apply.y, bounds(CustomDiscardDefinition).y);
     assert_eq!(save.y, bounds(CustomPreview).y);
     assert!(bounds(CustomDefinition).bottom() <= apply.y);
@@ -592,7 +592,7 @@ fn settings_keeps_navigation_and_header_positions_across_pages() {
                     *rect == close
                         && rect.y >= layout.title.y
                         && rect.bottom() <= layout.title.bottom()
-                        && (rect.height - crate::layout::BUTTON_HEIGHT * dpi).abs() < 0.001
+                        && (rect.height - crate::geometry::BUTTON_HEIGHT * dpi).abs() < 0.001
                         && (rect.width - rect.height).abs() < 0.001
                         && (layout.modal.right() - rect.right() - 13. * dpi).abs() <= 1.
                 } else if control.is_settings_navigation()
@@ -640,9 +640,9 @@ fn settings_keeps_standard_control_sizes_in_a_tall_compact_window() {
             .height
     };
     assert_eq!(layout.unit, 1.);
-    assert_eq!(size(WorkspacePage), crate::layout::BUTTON_HEIGHT);
-    assert_eq!(size(CloseSettings), crate::layout::BUTTON_HEIGHT);
-    assert_eq!(size(WorkspaceName), crate::layout::FIELD_HEIGHT);
+    assert_eq!(size(WorkspacePage), crate::geometry::BUTTON_HEIGHT);
+    assert_eq!(size(CloseSettings), crate::geometry::BUTTON_HEIGHT);
+    assert_eq!(size(WorkspaceName), crate::geometry::FIELD_HEIGHT);
 }
 
 #[test]
@@ -727,7 +727,7 @@ fn standalone_output_scrolls_through_a_compact_viewport() {
         .find(|(control, _)| *control == Cancel)
         .unwrap()
         .1;
-    let size = crate::layout::BUTTON_HEIGHT * start.unit;
+    let size = crate::geometry::BUTTON_HEIGHT * start.unit;
     assert_eq!((close.width, close.height), (size, size));
     assert_eq!(footer(&start).height, size);
     let forward = footer(&start);
@@ -900,7 +900,7 @@ fn launch_presets_scroll_to_choices_beyond_the_first_four() {
         .iter()
         .find(|(control, _)| *control == last)
         .expect("the last preset is visible");
-    assert_eq!(preset.height, crate::layout::BUTTON_HEIGHT * layout.unit);
+    assert_eq!(preset.height, crate::geometry::BUTTON_HEIGHT * layout.unit);
     assert!(layout.controls.contains(&(Save, save)));
     dialog.activate(last);
     assert_eq!(dialog.value(Name), Some("Checks 9"));

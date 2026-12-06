@@ -1,4 +1,4 @@
-use crate::layout::{BUTTON_HEIGHT, MODAL_HEADER_INSET, Rect};
+use crate::geometry::{BUTTON_HEIGHT, MODAL_HEADER_INSET, Rect};
 use crate::settings::Control;
 
 const WIDE_WIDTH: f32 = 720.;

@@ -5,7 +5,7 @@ impl DaedalusApp {
     pub(super) fn focus_recap(&mut self, row: Option<RecapEntry>) {
         let mut changed = self.state.recap.keyboard_row != row;
         if row.is_some() {
-            changed |= self.state.focused_divider.take().is_some();
+            changed |= self.state.clear_divider_focus();
             changed |= self.state.agent_board.focused.take().is_some();
         }
         self.state.recap.keyboard_row = row;

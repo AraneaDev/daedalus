@@ -1,6 +1,6 @@
 use super::footer_widget::FooterWidget;
 use super::{
-    approval_style, banner_appearance, overlay_quads::collect_overlay_quads, pane,
+    approval_style, banner_appearance, overlay_quads::collect_overlay_quads, paint_scrollbar, pane,
     push_chrome_badge, push_control, push_focus_underline, quads::QuadInstance, sidebar,
     sidebar::SidebarCards,
 };
@@ -8,20 +8,6 @@ use crate::layout::overlays::sanitize_scale;
 use crate::layout::{Rect, WorkspaceLayout};
 use crate::state::AppState;
 use crate::theme::{Rgba, Theme};
-
-pub(super) fn paint_scrollbar(
-    quads: &mut Vec<QuadInstance>,
-    track: Rect,
-    thumb: Rect,
-    theme: &Theme,
-    scale: f32,
-) {
-    quads.push(QuadInstance::new(
-        track,
-        theme.border_unfocused.with_alpha(0.35),
-    ));
-    quads.push(QuadInstance::new(thumb, theme.text_muted).rounded(2. * scale, 0., 0.));
-}
 
 /// Pure Pass 1 quad collector (headless-testable without a GPU).
 ///
@@ -170,7 +156,7 @@ pub(super) fn collect_prepared_quads(
 
     if state.active_workspace_id.is_some()
         && let Some(pane) = layout.pane(state.focused_role)
-        && (state.zoomed || pane.has_split_tabs)
+        && (state.zoomed() || pane.has_split_tabs)
     {
         let selected = if state.image_preview_selected() {
             layout.preview_tab.map(|tab| tab.rect)
@@ -199,7 +185,7 @@ pub(super) fn collect_prepared_quads(
                 *background += (text - *background) * 0.08;
             }
             quads.push(QuadInstance::new(surface, Rgba(fill)).rounded(5.0 * s, 0.0, 0.0));
-            if state.zoomed {
+            if state.zoomed() {
                 quads.push(
                     QuadInstance::from_xywh(
                         surface.x + 3.0 * s,
@@ -222,7 +208,7 @@ pub(super) fn collect_prepared_quads(
     if state.active_workspace_id.is_some() {
         for handle in layout.dividers(s) {
             let grip = handle.grip(s);
-            let focused = state.focused_divider == Some(handle.divider);
+            let focused = state.focused_divider() == Some(handle.divider);
             if focused {
                 quads.push(QuadInstance::new(
                     handle.bounds,
@@ -363,7 +349,7 @@ pub(super) fn collect_prepared_quads(
                         5. * s,
                     );
                     push_focus_underline(&mut quads, rect, s, theme.border_focused);
-                } else if state.hovered_workspace_control == Some(control) {
+                } else if state.hover.workspace_control == Some(control) {
                     quads.push(
                         QuadInstance::new(rect, theme.border_focused.with_alpha(0.055)).rounded(
                             5. * s,
@@ -456,7 +442,7 @@ pub(super) fn collect_prepared_quads(
         && let (fill, Some((text, color))) = banner_appearance(state, theme)
     {
         let border =
-            if text != crate::state::WIDGET_ACTION_PROGRESS && state.toast_widget_level.is_none() {
+            if text != crate::state::WIDGET_ACTION_PROGRESS && state.toast.widget_level.is_none() {
                 color
             } else {
                 theme.border_unfocused

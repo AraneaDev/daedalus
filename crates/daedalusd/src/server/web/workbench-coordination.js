@@ -9,11 +9,9 @@ import {
   button, byId, downloadToml, element, on, setValue, stableList, storageGet, storageSet, valueOf,
 } from "./workbench-ui.js";
 import {
-  actionRpc, activeWorkspace, announce, captureTerminalHistoryRequest, captureTerminalNavigation,
-  chooseWorkspace, currentTerminalGrid, daemonEpoch,
-  eventCursor, execute, focusTerminalCapture, inDialog, paneId, paneSessionName, paneSummary,
-  refreshWorkspace, roleLabels, rpc, screen, setPane, showDialog, showTerminalRow, showTerminalSurface,
-  viewport, workspaceGeneration, workspaceId,
+  actionRpc, announce, captureTerminalHistoryRequest, captureTerminalNavigation, chooseWorkspace,
+  currentTerminalGrid, execute, focusTerminalCapture, inDialog, paneSessionName, paneSummary, refreshWorkspace,
+  roleLabels, rpc, screen, session, setPane, showDialog, showTerminalRow, showTerminalSurface, viewport,
 } from "./workbench.js";
 
 let sharingTarget;
@@ -24,7 +22,7 @@ let sharingPreservesSettingsDraft = false;
 let sharingBack;
 
 function sharingWorkspaceLabel(target) {
-  const workspace = activeWorkspace?.id === target ? activeWorkspace : null;
+  const workspace = session.activeWorkspace?.id === target ? session.activeWorkspace : null;
   return workspace ? [workspace.name, workspace.root_dir].filter(Boolean).join(" · ") : target ? "Current workspace" : "";
 }
 
@@ -61,13 +59,13 @@ function showSharing(opener, previousControl) {
   if (!settings.open || current?.dataset.settingsSection !== "sharing") {
     const section = settings.open ? current?.dataset.settingsSection : null;
     sharingBack = {
-      section: section || (workspaceId ? "widgets" : "preferences"),
+      section: section || (session.workspaceId ? "widgets" : "preferences"),
       control: previousControl || (settings.open && section ? current : null),
     };
   }
   sharingOpening++;
   sharingPreservesSettingsDraft = settings.open;
-  sharingTarget = workspaceId;
+  sharingTarget = session.workspaceId;
   byId("sharing-form").reset();
   byId("sharing-target").options[0].disabled = !sharingTarget;
   setValue("sharing-target", sharingTarget ? "current" : "new");
@@ -87,10 +85,10 @@ function showSharing(opener, previousControl) {
 function captureSharingView(target, reviewScoped = false) {
   const opening = sharingOpening;
   const generation = sharingGeneration;
-  const selection = workspaceGeneration;
+  const selection = session.workspaceGeneration;
   const sectionIsCurrent = captureSettingsSectionVisit("sharing");
-  return () => sectionIsCurrent() && sharingTarget === target && workspaceId === target &&
-    sharingOpening === opening && workspaceGeneration === selection &&
+  return () => sectionIsCurrent() && sharingTarget === target && session.workspaceId === target &&
+    sharingOpening === opening && session.workspaceGeneration === selection &&
     (!reviewScoped || sharingGeneration === generation);
 }
 function inSharing(trigger, run, pendingMessage = "") {
@@ -118,7 +116,7 @@ on("open-sharing", "click", () => showSharing());
 on("open-settings-sharing", "click", (event) => showSharing(undefined, event.currentTarget));
 on("workspace-menu-sharing", "click", () => showSharing("workspace-menu"));
 on("sharing-back", "click", () => {
-  const section = sharingBack?.section || (workspaceId ? "shared" : "preferences");
+  const section = sharingBack?.section || (session.workspaceId ? "shared" : "preferences");
   void showSettings(section);
   const control = sharingBack?.control ?? (section === "widgets" ? byId("open-settings-sharing") :
     byId("settings-sections").querySelector('[data-settings-section="' + section + '"]'));
@@ -132,7 +130,7 @@ on("export-workspace", "click", (event) => {
   const target = sharingTarget;
   const isCurrent = captureSharingView(target);
   void inSharing(event.currentTarget, async () => {
-    if (!target || target !== workspaceId) throw new Error("Open Sharing in the workspace you want to export.");
+    if (!target || target !== session.workspaceId) throw new Error("Open Sharing in the workspace you want to export.");
     const text = await actionRpc("sharing.export", { workspace_id: target }, "WorkbenchToml");
     if (isCurrent()) downloadToml(text, "daedalus-workspace.toml");
   });
@@ -275,7 +273,7 @@ function renderSharingReview() {
 }
 function applyImportFields(review) {
   const { preview, choices } = review;
-  if (preview.workspace_id !== workspaceId) throw new Error("The workspace changed. Preview the import again.");
+  if (preview.workspace_id !== session.workspaceId) throw new Error("The workspace changed. Preview the import again.");
   return {
     workspace_id: preview.workspace_id, revision: preview.revision, incoming: preview.incoming,
     linked: preview.linked, resolutions: choices,
@@ -317,7 +315,7 @@ on("apply-sharing", "click", (event) => {
         if (!isCurrent()) return;
         clearSharingReview();
         await chooseWorkspace(workspace.id);
-        if (!sectionIsCurrent() || sharingOpening !== opening || workspaceId !== workspace.id) return;
+        if (!sectionIsCurrent() || sharingOpening !== opening || session.workspaceId !== workspace.id) return;
         if (!sharingTarget) sharingBack = { section: "widgets", control: byId("open-settings-sharing") };
         sharingTarget = workspace.id;
         void showSettings("sharing");
@@ -368,7 +366,7 @@ on("apply-sharing", "click", (event) => {
   }, "Applying reviewed import…");
 });
 
-function eligibleAgentPanes(workspace = activeWorkspace) {
+function eligibleAgentPanes(workspace = session.activeWorkspace) {
   return workspace?.panes.filter(({ role, status }) => role === "agent" && typeof status === "string") ?? [];
 }
 
@@ -418,12 +416,12 @@ function ownsStatusTarget(target) {
   const settings = target?.settings;
   return settings && target === statusTarget && settings === currentSettingsView() &&
     target.workspace === settings.workspace && target.generation === settings.generation &&
-    target.workspace === workspaceId && target.generation === workspaceGeneration &&
-    activeWorkspace?.id === target.workspace;
+    target.workspace === session.workspaceId && target.generation === session.workspaceGeneration &&
+    session.activeWorkspace?.id === target.workspace;
 }
 
 function showWorkspaceStatus() {
-  if (!workspaceId) return;
+  if (!session.workspaceId) return;
   if (byId("settings").open && !isCurrentSettingsView(currentSettingsView())) {
     showSettingsSection("status-editor");
   } else {
@@ -435,8 +433,8 @@ function showWorkspaceStatus() {
 function resetStatusEditor() {
   const settings = currentSettingsView();
   const sameSettings = settings && statusTarget?.settings === settings &&
-    statusTarget.workspace === workspaceId && statusTarget.generation === workspaceGeneration;
-  statusTarget = { workspace: workspaceId, generation: workspaceGeneration, settings,
+    statusTarget.workspace === session.workspaceId && statusTarget.generation === session.workspaceGeneration;
+  statusTarget = { workspace: session.workspaceId, generation: session.workspaceGeneration, settings,
     agentInitialized: Boolean(sameSettings && statusTarget.agentInitialized) };
   if (!sameSettings) {
     byId("publish-status-form").reset();
@@ -458,7 +456,7 @@ on("status-editor-back", "click", () => {
 function renderStatusEditor() {
   if (!ownsStatusTarget(statusTarget)) {
     const settings = statusTarget?.settings;
-    if (settings && (settings.workspace !== workspaceId || settings.generation !== workspaceGeneration)) {
+    if (settings && (settings.workspace !== session.workspaceId || settings.generation !== session.workspaceGeneration)) {
       const feedback = byId("status-editor-feedback");
       const message = "Workspace changed. Reopen Settings to edit status.";
       if (feedback.textContent !== message) feedback.textContent = message;
@@ -467,8 +465,8 @@ function renderStatusEditor() {
     updateStatusControls();
     return;
   }
-  updateStatusAgentPicker(activeWorkspace);
-  const statuses = activeWorkspace.external_statuses;
+  updateStatusAgentPicker(session.activeWorkspace);
+  const statuses = session.activeWorkspace.external_statuses;
   const parent = byId("clear-status-controls");
   stableList(parent, JSON.stringify(statuses), () => {
     const clear = (source, label) => {
@@ -498,7 +496,7 @@ function updateStatusAgentPicker(workspace) {
   });
   updateAgentPicker("status-agent-pane", choices, "Choose an Agent");
   if (!statusTarget.agentInitialized && agents.length) {
-    const active = workspace.panes.find(({ id, role }) => id === paneId && role === "agent");
+    const active = workspace.panes.find(({ id, role }) => id === session.paneId && role === "agent");
     const remembered = workspaceSplitSelection(workspace.id)?.agent;
     const preferred = active ?? workspace.panes.find(({ id, role }) => id === remembered && role === "agent") ??
       workspace.panes.findLast(({ role }) => role === "agent");
@@ -539,9 +537,9 @@ async function runStatusAction(run, focusField = "external-status-source") {
   const view = statusTarget;
   const isCurrent = () => isStatusEditorVisible() && ownsStatusTarget(view);
   if (!isCurrent() || statusActionPending) return;
-  const epoch = eventCursor?.epoch ?? daemonEpoch;
+  const epoch = session.eventCursor?.epoch ?? session.daemonEpoch;
   const checkConnection = (replyEpoch) => {
-    if (epoch && [eventCursor?.epoch, daemonEpoch, replyEpoch].some((observed) => observed && observed !== epoch)) {
+    if (epoch && [session.eventCursor?.epoch, session.daemonEpoch, replyEpoch].some((observed) => observed && observed !== epoch)) {
       throw new Error("Connection changed before the status update was confirmed. Check the current status before retrying.");
     }
   };
@@ -631,8 +629,8 @@ const journalReplays = new Map();
 let journal;
 let journalSelection;
 function isCurrentJournal(view) {
-  return view === journal && view.workspace === workspaceId &&
-    view.generation === workspaceGeneration && byId("workspace-journal").open;
+  return view === journal && view.workspace === session.workspaceId &&
+    view.generation === session.workspaceGeneration && byId("workspace-journal").open;
 }
 function renderJournal(view) {
   const list = byId("journal-list");
@@ -685,9 +683,9 @@ function observeJournalWorkspace(workspace) {
   }
 }
 function showJournal() {
-  if (!workspaceId) return;
-  const replay = journalReplay(workspaceId);
-  journal = { workspace: workspaceId, generation: workspaceGeneration, replay, loading: false };
+  if (!session.workspaceId) return;
+  const replay = journalReplay(session.workspaceId);
+  journal = { workspace: session.workspaceId, generation: session.workspaceGeneration, replay, loading: false };
   delete byId("journal-list").dataset.signature;
   renderJournal(journal);
   byId("journal-status").textContent = "Loading workspace activity…";
@@ -749,12 +747,12 @@ function recapCursor(workspace) {
   return null;
 }
 function isCurrentRecap(visit) {
-  return recapVisit === visit && activeWorkspace?.id === visit.workspace && workspaceId === visit.workspace &&
-    workspaceGeneration === visit.generation && daemonEpoch === visit.epoch && !document.hidden && document.hasFocus();
+  return recapVisit === visit && session.activeWorkspace?.id === visit.workspace && session.workspaceId === visit.workspace &&
+    session.workspaceGeneration === visit.generation && session.daemonEpoch === visit.epoch && !document.hidden && document.hasFocus();
 }
 function syncWorkspaceRecap(workspace) {
   const section = byId("workspace-recap");
-  if (!workspace || workspace.id !== workspaceId) {
+  if (!workspace || workspace.id !== session.workspaceId) {
     recapVisit = null;
     section.hidden = true;
     return;
@@ -765,7 +763,7 @@ function syncWorkspaceRecap(workspace) {
     return;
   }
   if (!recapVisit || !isCurrentRecap(recapVisit)) {
-    recapVisit = { workspace: workspace.id, generation: workspaceGeneration, epoch: daemonEpoch,
+    recapVisit = { workspace: workspace.id, generation: session.workspaceGeneration, epoch: session.daemonEpoch,
       cursor: recapCursor(workspace.id), initial: true, loading: false, nextRead: 0, updates: 0 };
     byId("workspace-recap-entries").replaceChildren();
     byId("workspace-recap-status").textContent = "Reading workspace activity…";
@@ -860,7 +858,7 @@ function activityRow(view, { entry, kind, data, key, canOpen }) {
   return item;
 }
 function openRecordedActivity(workspace, kind, data) {
-  if (workspace !== workspaceId || !paneSummary(data.pane_id)) return;
+  if (workspace !== session.workspaceId || !paneSummary(data.pane_id)) return;
   showTerminalSurface();
   setPane(data.pane_id);
   journalSelection = kind === "AgentOutput" ? {
@@ -873,7 +871,7 @@ function openRecordedActivity(workspace, kind, data) {
 async function applyJournalSelection() {
   const selected = journalSelection;
   if (!selected) return;
-  if (!selected.isCurrent() || selected.target !== paneId) {
+  if (!selected.isCurrent() || selected.target !== session.paneId) {
     journalSelection = null;
     return;
   }
@@ -884,7 +882,7 @@ async function applyJournalSelection() {
     announce("The terminal no longer retains that output.", true);
     return;
   }
-  const isCurrent = () => selected.isCurrent() && paneId === selected.target && currentTerminalGrid()?.history_generation === selected.history;
+  const isCurrent = () => selected.isCurrent() && session.paneId === selected.target && currentTerminalGrid()?.history_generation === selected.history;
   const showing = showTerminalRow(selected.row, isCurrent, true);
   const historyRequestIsCurrent = captureTerminalHistoryRequest();
   if (!(await showing) || !isCurrent() || !historyRequestIsCurrent()) return;
@@ -900,15 +898,15 @@ document.addEventListener("workbench:pane", () => {
   if (journalSelection && !journalSelection.isCurrent()) journalSelection = null;
 });
 document.addEventListener("workbench:workspace", ({ detail }) => {
-  if (detail?.id === workspaceId && workspaceId) observeJournalWorkspace(workspaceId);
+  if (detail?.id === session.workspaceId && session.workspaceId) observeJournalWorkspace(session.workspaceId);
   syncWorkspaceRecap(detail);
   if (journal && byId("workspace-journal").open) {
     if (isCurrentJournal(journal)) renderJournal(journal);
     else byId("workspace-journal").close();
   }
 });
-document.addEventListener("visibilitychange", () => syncWorkspaceRecap(activeWorkspace));
-window.addEventListener("focus", () => syncWorkspaceRecap(activeWorkspace));
+document.addEventListener("visibilitychange", () => syncWorkspaceRecap(session.activeWorkspace));
+window.addEventListener("focus", () => syncWorkspaceRecap(session.activeWorkspace));
 window.addEventListener("blur", () => { recapVisit = null; });
 
 export {

@@ -13,6 +13,7 @@ pub(super) fn append(
 ) -> NodeId {
     let prompt = state
         .local_prompt
+        .prompt
         .as_ref()
         .expect("visible approval prompt");
     let base = controls.register_local_prompt(prompt.approval_id);
@@ -31,7 +32,7 @@ pub(super) fn append(
         dialog.push_child(id);
         nodes.push((id, button));
     }
-    NodeId(base.0 + u64::from(state.local_prompt_approve_focused))
+    NodeId(base.0 + u64::from(state.local_prompt.approve_focused))
 }
 
 pub(super) fn action(
@@ -39,7 +40,7 @@ pub(super) fn action(
     request: &ActionRequest,
     controls: &TerminalControls,
 ) -> Option<UiAction> {
-    let base = controls.local_prompt_base(state.local_prompt.as_ref()?.approval_id)?;
+    let base = controls.local_prompt_base(state.local_prompt.prompt.as_ref()?.approval_id)?;
     let approve = if request.target_node == base {
         false
     } else if request.target_node == NodeId(base.0 + 1) {

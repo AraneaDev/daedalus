@@ -1,5 +1,6 @@
+use super::common::print_persistence_warning;
 use super::document_io::{edit_text, read_input, write_output};
-use super::workspace::{persistence_warning, print_persistence_warning};
+use super::workspace::persistence_warning;
 use super::workspace_target::Target;
 use crate::client::{ClientError, DaemonClient};
 use crate::unexpected_response;

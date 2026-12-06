@@ -134,6 +134,11 @@ fn named(role: Role, name: impl Into<String>) -> Node {
     node
 }
 
+fn next_control_group(serial: &mut u64) -> NodeId {
+    *serial += 1;
+    NodeId((1 << 61) + *serial * 8)
+}
+
 fn bounds(rect: Rect) -> accesskit::Rect {
     accesskit::Rect {
         x0: rect.x.into(),
@@ -278,7 +283,7 @@ pub(super) fn workbench_tree_with_layout(
         status_text.push_str(message);
     }
     if state.workspace_banner_allowed()
-        && let Some((message, error, _)) = &state.toast
+        && let Some((message, error, _)) = &state.toast.current
         && (state.connection == ConnectionState::Connected || *error)
     {
         status_text.push_str(". ");
@@ -418,7 +423,7 @@ mod tests {
         use daedalus_proto::GitWorktreeInfo;
         let mut state = agent_workspace();
         state.connection = ConnectionState::Connected;
-        state.worktree_discovery_supported = true;
+        state.daemon_features.worktree_discovery = true;
         state.worktree_modal.open();
         state.worktree_modal.worktrees = ["main", "feature"]
             .into_iter()
@@ -629,7 +634,7 @@ mod tests {
             Divider, DividerChange, LayoutInput, PaneSplits, compute_split_layout,
         };
         let mut state = agent_workspace();
-        state.zoomed = false;
+        state.set_zoomed(false);
         let input = LayoutInput {
             window_w: 1100.,
             window_h: 760.,
@@ -645,7 +650,7 @@ mod tests {
         let mut splits = PaneSplits::default();
         let layout = compute_split_layout(&input, &splits);
         let first = layout.dividers(1.)[0];
-        state.focused_divider = Some(first.divider);
+        state.focus_divider(Some(first.divider));
         let mut controls = TerminalControls::default();
         let rendered =
             workbench_tree_with_layout(&state, 1100., 760., 1., &mut controls, None, Some(&layout));
@@ -2076,7 +2081,7 @@ mod tests {
             cell_h: cell.1,
             sidebar_override: Some(true),
             has_top_banner: false,
-            zoomed: state.zoomed,
+            zoomed: state.zoomed(),
             focused_role: state.focused_role,
             runner_has_failure: false,
         });

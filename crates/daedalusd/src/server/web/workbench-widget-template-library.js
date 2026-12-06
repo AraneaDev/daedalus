@@ -1,9 +1,9 @@
-import { eventCursor, execute, rpc } from "./workbench.js";
+import { execute, rpc, session } from "./workbench.js";
 
 let templateLibrary = { epoch: null, library: null, read: null };
 
 function currentLibraryConnection() {
-  const epoch = eventCursor?.epoch;
+  const epoch = session.eventCursor?.epoch;
   if (epoch && templateLibrary.epoch !== epoch) {
     if (templateLibrary.epoch) templateLibrary = { epoch, library: null, read: null };
     else templateLibrary.epoch = epoch;

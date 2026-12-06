@@ -1,7 +1,7 @@
+use crate::{agent_preset::AgentPreset, theme::ThemePreference};
 use crate::{
     assignments::Assignment, widget_editor::WidgetEditor, workspace_widgets::WorkspaceWidgets,
 };
-use crate::{state::AgentPreset, theme::ThemePreference};
 use daedalus_proto::workbench::{
     WidgetDensity, WidgetStatusPresentation, WidgetStyle, WidgetSurface,
 };
@@ -38,7 +38,8 @@ pub use pane_widgets::{PaneWidgetGroup, PaneWidgetPreset};
 mod preferences;
 mod reading_text;
 pub(crate) use reading_text::{
-    OUTPUT_INSET, OUTPUT_ROW, REPORT_FONT, REPORT_INSET, REPORT_LINE, output_columns,
+    OUTPUT_INSET, OUTPUT_ROW, REPORT_FONT, REPORT_INSET, REPORT_LINE, WrappedTextCache,
+    output_columns,
 };
 mod workspace;
 pub use preferences::ProfilePreferences;
@@ -78,7 +79,7 @@ pub enum SettingsAction {
     SetSidebarPanelDefault(crate::sidebar_content::SidebarPanel, bool),
     ClearPublishedStatus(WorkspaceId, Option<String>),
     Workbench {
-        operation: crate::bridge::WorkbenchOperation,
+        operation: crate::workbench_operation::WorkbenchOperation,
         request: Box<daedalus_proto::ClientMessage>,
     },
 }
@@ -893,6 +894,7 @@ impl SettingsDialog {
         }
     }
 
+    #[cfg(test)]
     pub fn accessibility_description(&self) -> String {
         let mut description = format!("{}. Focused: {}.", self.heading(), self.label(self.focus));
         if self.select_all && self.focus.field_label().is_some() {
@@ -922,7 +924,7 @@ impl SettingsDialog {
         if control == self.focus
             && let (Some(label), Some(text)) = (control.field_label(), self.value(control))
         {
-            return crate::renderer::text::editable_label(
+            return crate::text_edit::editable_label(
                 &label,
                 text,
                 text.len() - self.from_end,

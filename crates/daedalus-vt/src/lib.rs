@@ -5,6 +5,7 @@ mod runner;
 mod search;
 pub mod semantic;
 mod terminal_modes;
+mod text_util;
 
 use daedalus_proto::{
     CursorState, GridDelta, GridRow, GridSnapshot, HistoryPageBounds, PaneId, SearchMatch,
@@ -14,9 +15,9 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 pub use builtin::BuiltinVt;
-pub use builtin::grid::MAX_TRACE_BYTES;
 pub use search::MAX_SEARCH_MATCHES;
 pub use semantic::{CommandTracker, TrackedOutcome};
+pub use text_util::MAX_TRACE_BYTES;
 
 const MAX_SCROLLBACK_BYTES: usize = 128 * 1024 * 1024;
 

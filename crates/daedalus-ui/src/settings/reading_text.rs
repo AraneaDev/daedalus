@@ -1,4 +1,5 @@
 use super::OutputRow;
+use crate::text_measure::{TextMeasure, with_text_measure};
 use glyphon::Family;
 use std::collections::HashMap;
 
@@ -13,20 +14,12 @@ pub(crate) const REPORT_INSET: f32 = 11.;
 
 type WrappedTextStyle = (u32, u32, u32, bool);
 
-struct WrappedTextMeasure {
-    fonts: glyphon::FontSystem,
+/// Wrapped line counts, kept in the shared [`TextMeasure`].
+#[derive(Default)]
+pub(crate) struct WrappedTextCache {
     lines: HashMap<WrappedTextStyle, HashMap<String, usize>>,
     cached_lines: usize,
     cached_bytes: usize,
-}
-
-thread_local! {
-    static WRAPPED_TEXT: std::cell::RefCell<WrappedTextMeasure> = std::cell::RefCell::new(WrappedTextMeasure {
-        fonts: glyphon::FontSystem::new(),
-        lines: Default::default(),
-        cached_lines: 0,
-        cached_bytes: 0,
-    });
 }
 
 pub(super) fn wrapped_lines(
@@ -38,7 +31,12 @@ pub(super) fn wrapped_lines(
 ) -> usize {
     use glyphon::{Attrs, Buffer, Metrics, Shaping, cosmic_text::Wrap};
 
-    WRAPPED_TEXT.with_borrow_mut(|cache| {
+    with_text_measure(|measure| {
+        let TextMeasure {
+            fonts,
+            wrapped_text: cache,
+            ..
+        } = measure;
         let style = (
             width.to_bits(),
             font.to_bits(),
@@ -48,7 +46,7 @@ pub(super) fn wrapped_lines(
         if let Some(lines) = cache.lines.get(&style).and_then(|lines| lines.get(text)) {
             return *lines;
         }
-        let mut buffer = Buffer::new(&mut cache.fonts, Metrics::new(font, line_height));
+        let mut buffer = Buffer::new(fonts, Metrics::new(font, line_height));
         buffer.set_wrap(Wrap::WordOrGlyph);
         buffer.set_size(Some(width.max(1.)), None);
         let family = if monospace {
@@ -57,7 +55,7 @@ pub(super) fn wrapped_lines(
             Family::SansSerif
         };
         buffer.set_text(text, &Attrs::new().family(family), Shaping::Advanced, None);
-        buffer.shape_until_scroll(&mut cache.fonts, false);
+        buffer.shape_until_scroll(fonts, false);
         let lines = buffer.layout_runs().count().max(1);
         const CACHE_BYTES: usize = 1024 * 1024;
         if cache.cached_lines == 65_536 || cache.cached_bytes + text.len() > CACHE_BYTES {

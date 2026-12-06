@@ -72,6 +72,7 @@ impl Selection {
 }
 
 /// Normalizes a `Selection` into `(start, end)` ordered by `(abs_row, col)`.
+#[cfg(test)]
 pub fn normalize_selection(selection: &Selection) -> (CellPos, CellPos) {
     selection.normalized()
 }

@@ -1,12 +1,12 @@
 use super::{action_auth::Credentials, actions, constant_time_eq, report_task_exit};
 use crate::registry::Registry;
 use daedalus_proto::actions::{ActionOrigin, ActionRequest, VERSION, catalog, error_code};
-use daedalus_proto::actions_v2::client_local::{self, ClientCommand};
+use daedalus_proto::actions_v2::client_local::{self, ClientCommand, ClientType};
 use daedalus_proto::actions_v2::{ActionCall, ActionRequest as V2Request, EventCursor};
 use daedalus_proto::{ProtoError, WorkspaceId};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Body, Bytes};
-use hyper::{Method, Request, Response, StatusCode, header};
+use hyper::{HeaderMap, Method, Request, Response, StatusCode, header};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::{Value, json};
 use std::convert::Infallible;
@@ -108,23 +108,8 @@ impl Routes {
         B: Body<Data = Bytes>,
         B::Error: Into<Box<dyn Error + Send + Sync>>,
     {
-        let headers = request.headers();
-        if headers.get(header::HOST).and_then(|v| v.to_str().ok()) != Some(self.host.as_str()) {
-            return error(
-                StatusCode::MISDIRECTED_REQUEST,
-                "bad_host",
-                "Use the workbench's local address.",
-            );
-        }
-        if headers
-            .get(header::ORIGIN)
-            .is_some_and(|origin| origin != self.origin.as_str())
-        {
-            return error(
-                StatusCode::FORBIDDEN,
-                "bad_origin",
-                "Requests must come from the workbench.",
-            );
+        if let Err(rejection) = self.check_host_origin(request.headers()) {
+            return rejection;
         }
         let path = request.uri().path();
         if request.method() == Method::GET
@@ -133,51 +118,9 @@ impl Routes {
             return response(StatusCode::OK, kind, Bytes::from_static(content));
         }
         if path.starts_with("/api/v2/client/") {
-            if request.method() != Method::POST
-                || headers
-                    .get(header::ORIGIN)
-                    .is_none_or(|value| value != self.origin.as_str())
-                || headers
-                    .get(header::CONTENT_TYPE)
-                    .is_none_or(|value| value != "application/json")
-            {
-                return error(
-                    StatusCode::FORBIDDEN,
-                    "unauthorized",
-                    "Use the same-origin workbench.",
-                );
-            }
-            let credential = headers
-                .get(header::AUTHORIZATION)
-                .and_then(|value| value.as_bytes().strip_prefix(b"Bearer "));
-            return match path {
-                "/api/v2/client/register"
-                    if credential
-                        .is_some_and(|token| constant_time_eq(token, self.token.as_bytes())) =>
-                {
-                    self.register_browser(request).await
-                }
-                "/api/v2/client/command" => {
-                    let key = credential.and_then(|key| Uuid::try_parse_ascii(key).ok());
-                    match key {
-                        Some(key) => self.browser_command(request, key).await,
-                        None => browser_unauthorized(),
-                    }
-                }
-                _ => browser_unauthorized(),
-            };
+            return self.route_browser_client(request).await;
         }
-        let authorized = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|header| header.as_bytes().strip_prefix(b"Bearer "))
-            .and_then(|token| {
-                if constant_time_eq(token, self.token.as_bytes()) {
-                    Some(ActionOrigin::Http)
-                } else {
-                    self.credentials.authenticate(token)
-                }
-            });
-        let Some(origin) = authorized else {
+        let Some(origin) = self.authorize(request.headers()) else {
             return error(
                 StatusCode::UNAUTHORIZED,
                 "unauthorized",
@@ -248,62 +191,11 @@ impl Routes {
                 StatusCode::OK,
                 json!({"workspaces": self.registry.workspace_action_index().await}),
             ),
-            (&Method::POST, path)
-                if path.starts_with("/api/v1/actions/") || path.starts_with("/api/v2/actions/") =>
-            {
-                let v2 = path.starts_with("/api/v2/");
-                let prefix = if v2 {
-                    "/api/v2/actions/"
-                } else {
-                    "/api/v1/actions/"
-                };
-                let action_id = path.trim_start_matches(prefix).to_owned();
-                if headers
-                    .get(header::CONTENT_TYPE)
-                    .and_then(|v| v.to_str().ok())
-                    != Some("application/json")
-                {
-                    return error(
-                        StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                        "invalid_content_type",
-                        "Send application/json.",
-                    );
-                }
-                let body_limit = if v2 {
-                    MAX_V2_ACTION_BYTES
-                } else {
-                    MAX_V1_ACTION_BYTES
-                };
-                let read_body = Limited::new(request.into_body(), body_limit).collect();
-                let Ok(Ok(body)) = tokio::time::timeout(Duration::from_secs(5), read_body).await
-                else {
-                    return error(
-                        StatusCode::BAD_REQUEST,
-                        "invalid_body",
-                        if v2 {
-                            "Send a complete JSON body of at most 2 MiB."
-                        } else {
-                            "Send a complete JSON body of at most 32 KiB."
-                        },
-                    );
-                };
-                let body = body.to_bytes();
-                if v2 {
-                    return match ActionCall::from_json(&body) {
-                        Ok(call) if call.request.id() == action_id => {
-                            self.execute_v2(call, origin).await
-                        }
-                        _ => invalid_action(),
-                    };
-                }
-                match serde_json::from_slice::<ActionRequest>(&body) {
-                    Ok(action) if action.id() == action_id => self.execute(action, origin).await,
-                    _ => error(
-                        StatusCode::BAD_REQUEST,
-                        "invalid_request",
-                        "Input does not match the action schema.",
-                    ),
-                }
+            (&Method::POST, path) if path.starts_with("/api/v1/actions/") => {
+                self.post_action_v1(request, origin).await
+            }
+            (&Method::POST, path) if path.starts_with("/api/v2/actions/") => {
+                self.post_action_v2(request, origin).await
             }
             (&Method::GET, path) => {
                 let workspace = workspace_state_path(path, "/api/v1/workspaces/");
@@ -327,6 +219,151 @@ impl Routes {
         }
     }
 
+    /// Rejects requests that did not address the workbench's own host and origin.
+    // The rejection is the finished response, built once on a cold path.
+    #[allow(clippy::result_large_err)]
+    fn check_host_origin(&self, headers: &HeaderMap) -> Result<(), Response<Full<Bytes>>> {
+        if headers.get(header::HOST).and_then(|v| v.to_str().ok()) != Some(self.host.as_str()) {
+            return Err(error(
+                StatusCode::MISDIRECTED_REQUEST,
+                "bad_host",
+                "Use the workbench's local address.",
+            ));
+        }
+        if headers
+            .get(header::ORIGIN)
+            .is_some_and(|origin| origin != self.origin.as_str())
+        {
+            return Err(error(
+                StatusCode::FORBIDDEN,
+                "bad_origin",
+                "Requests must come from the workbench.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Routes `/api/v2/client/*`, which authenticates with the launch token or a
+    /// browser client key rather than the main credentials.
+    async fn route_browser_client<B>(&self, request: Request<B>) -> Response<Full<Bytes>>
+    where
+        B: Body<Data = Bytes>,
+        B::Error: Into<Box<dyn Error + Send + Sync>>,
+    {
+        let headers = request.headers();
+        if request.method() != Method::POST
+            || headers
+                .get(header::ORIGIN)
+                .is_none_or(|value| value != self.origin.as_str())
+            || headers
+                .get(header::CONTENT_TYPE)
+                .is_none_or(|value| value != "application/json")
+        {
+            return error(
+                StatusCode::FORBIDDEN,
+                "unauthorized",
+                "Use the same-origin workbench.",
+            );
+        }
+        let credential = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.as_bytes().strip_prefix(b"Bearer "));
+        match request.uri().path() {
+            "/api/v2/client/register"
+                if credential
+                    .is_some_and(|token| constant_time_eq(token, self.token.as_bytes())) =>
+            {
+                self.register_browser(request).await
+            }
+            "/api/v2/client/command" => {
+                let key = credential.and_then(|key| Uuid::try_parse_ascii(key).ok());
+                match key {
+                    Some(key) => self.browser_command(request, key).await,
+                    None => browser_unauthorized(),
+                }
+            }
+            _ => browser_unauthorized(),
+        }
+    }
+
+    /// Accepts the launch token as an HTTP origin, then the configured credentials.
+    fn authorize(&self, headers: &HeaderMap) -> Option<ActionOrigin> {
+        headers
+            .get(header::AUTHORIZATION)
+            .and_then(|header| header.as_bytes().strip_prefix(b"Bearer "))
+            .and_then(|token| {
+                if constant_time_eq(token, self.token.as_bytes()) {
+                    Some(ActionOrigin::Http)
+                } else {
+                    self.credentials.authenticate(token)
+                }
+            })
+    }
+
+    async fn post_action_v1<B>(
+        &self,
+        request: Request<B>,
+        origin: ActionOrigin,
+    ) -> Response<Full<Bytes>>
+    where
+        B: Body<Data = Bytes>,
+        B::Error: Into<Box<dyn Error + Send + Sync>>,
+    {
+        let action_id = request
+            .uri()
+            .path()
+            .trim_start_matches("/api/v1/actions/")
+            .to_owned();
+        let body = match read_json_body(
+            request,
+            MAX_V1_ACTION_BYTES,
+            "Send a complete JSON body of at most 32 KiB.",
+        )
+        .await
+        {
+            Ok(body) => body,
+            Err(rejection) => return rejection,
+        };
+        match serde_json::from_slice::<ActionRequest>(&body) {
+            Ok(action) if action.id() == action_id => self.execute(action, origin).await,
+            _ => error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "Input does not match the action schema.",
+            ),
+        }
+    }
+
+    async fn post_action_v2<B>(
+        &self,
+        request: Request<B>,
+        origin: ActionOrigin,
+    ) -> Response<Full<Bytes>>
+    where
+        B: Body<Data = Bytes>,
+        B::Error: Into<Box<dyn Error + Send + Sync>>,
+    {
+        let action_id = request
+            .uri()
+            .path()
+            .trim_start_matches("/api/v2/actions/")
+            .to_owned();
+        let body = match read_json_body(
+            request,
+            MAX_V2_ACTION_BYTES,
+            "Send a complete JSON body of at most 2 MiB.",
+        )
+        .await
+        {
+            Ok(body) => body,
+            Err(rejection) => return rejection,
+        };
+        match ActionCall::from_json(&body) {
+            Ok(call) if call.request.id() == action_id => self.execute_v2(call, origin).await,
+            _ => invalid_action(),
+        }
+    }
+
     async fn register_browser<B>(&self, request: Request<B>) -> Response<Full<Bytes>>
     where
         B: Body<Data = Bytes>,
@@ -343,7 +380,6 @@ impl Routes {
         };
         match self
             .registry
-            .client_local
             .register_browser(registration.session_id, registration.clipboard)
         {
             Ok(credential) => json_response(StatusCode::OK, json!({"credential": credential})),
@@ -361,7 +397,11 @@ impl Routes {
         else {
             return invalid_action();
         };
-        match self.registry.client_local_command(key, true, command).await {
+        match self
+            .registry
+            .client_local_command(key, ClientType::Browser, command)
+            .await
+        {
             Ok(reply) => json_response(StatusCode::OK, json!(reply)),
             Err(ProtoError::Unauthorized(_)) => browser_unauthorized(),
             Err(_) => invalid_action(),
@@ -397,7 +437,7 @@ impl Routes {
                     scope
                         .session
                         .map_or(Some("Select a connected client window or tab."), |id| {
-                            self.registry.client_local.unavailable(id, &definition.id)
+                            self.registry.client_local_unavailable(id, &definition.id)
                         })
                 } else if definition.id == "terminal.preview_image" && !cfg!(unix) {
                     Some("Image previews are unavailable on this daemon host.")
@@ -543,6 +583,36 @@ impl CatalogScope {
         }
         Ok(scope)
     }
+}
+
+/// Reads a JSON action body of at most `limit` bytes within five seconds.
+#[allow(clippy::result_large_err)]
+async fn read_json_body<B>(
+    request: Request<B>,
+    limit: usize,
+    invalid_body: &'static str,
+) -> Result<Bytes, Response<Full<Bytes>>>
+where
+    B: Body<Data = Bytes>,
+    B::Error: Into<Box<dyn Error + Send + Sync>>,
+{
+    if request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        != Some("application/json")
+    {
+        return Err(error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "invalid_content_type",
+            "Send application/json.",
+        ));
+    }
+    let read_body = Limited::new(request.into_body(), limit).collect();
+    let Ok(Ok(body)) = tokio::time::timeout(Duration::from_secs(5), read_body).await else {
+        return Err(error(StatusCode::BAD_REQUEST, "invalid_body", invalid_body));
+    };
+    Ok(body.to_bytes())
 }
 
 async fn read_client_body<B, T>(request: Request<B>, limit: usize) -> Option<T>

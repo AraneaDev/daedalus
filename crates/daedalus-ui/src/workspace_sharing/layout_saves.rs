@@ -97,7 +97,8 @@ impl DaedalusApp {
     }
 
     pub(crate) fn prepare_active_workbench_layout(&mut self) {
-        if !self.state.workbench_capable || self.layout_workspace == self.state.active_workspace_id
+        if !self.state.daemon_features.workbench
+            || self.layout_workspace == self.state.active_workspace_id
         {
             return;
         }
@@ -124,13 +125,13 @@ impl DaedalusApp {
     }
 
     pub(crate) fn save_workbench_layout(&mut self) {
-        if !self.state.workbench_capable {
+        if !self.state.daemon_features.workbench {
             return;
         }
         let Some(id) = self.state.active_workspace_id else {
             return;
         };
-        let desired = self.pointer.splits.portable(!self.state.zoomed);
+        let desired = self.pointer.splits.portable(!self.state.zoomed());
         let connected = self.state.connection == ConnectionState::Connected;
         let save = self.layout_saves.entry(id).or_insert_with(|| {
             let base = self
@@ -158,7 +159,9 @@ impl DaedalusApp {
     }
 
     pub(super) fn flush_workbench_layout(&mut self, id: WorkspaceId) {
-        if !self.state.workbench_capable || self.state.connection != ConnectionState::Connected {
+        if !self.state.daemon_features.workbench
+            || self.state.connection != ConnectionState::Connected
+        {
             return;
         }
         let initial = self
@@ -281,7 +284,7 @@ impl DaedalusApp {
     }
 
     pub(super) fn show_workbench_layout(&mut self, layout: &WorkbenchLayout) {
-        self.state.zoomed = !layout.split_view;
+        self.state.set_zoomed(!layout.split_view);
         self.pointer.splits = PaneSplits::from_portable(layout);
     }
 
@@ -301,7 +304,9 @@ impl DaedalusApp {
     }
 
     pub(crate) fn refresh_inactive_layout_saves(&mut self) {
-        if !self.state.workbench_capable || self.state.connection != ConnectionState::Connected {
+        if !self.state.daemon_features.workbench
+            || self.state.connection != ConnectionState::Connected
+        {
             return;
         }
         let reload: Vec<_> = self

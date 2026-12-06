@@ -9,8 +9,8 @@ import {
   selectOptions, stableList, textInput, valueOf,
 } from "./workbench-ui.js";
 import {
-  actionRpc, activeWorkspace, captureConnection, dialogs, execute, focusTerminalCapture,
-  invalidateTerminalNavigation, paneId, paneSummary, request, rpc, setPane, workspaceGeneration, workspaceId,
+  actionRpc, captureConnection, dialogs, execute, focusTerminalCapture, invalidateTerminalNavigation, paneSummary,
+  request, rpc, session, setPane,
 } from "./workbench.js";
 
 const boardTabs = ["tasks", "participants", "inbox", "activity"];
@@ -30,8 +30,8 @@ function captureBoardVisit() {
   const visit = boardView;
   return () => visit === boardView;
 }
-const isCurrentBoard = (view) => view === boardView && view.workspace === workspaceId &&
-  view.generation === workspaceGeneration;
+const isCurrentBoard = (view) => view === boardView && view.workspace === session.workspaceId &&
+  view.generation === session.workspaceGeneration;
 const agentRead = (view, action, fields = {}) =>
   actionRpc(action, { workspace_id: view.workspace, ...fields }, "AgentBus");
 function boardStatus(message, failed = false, source = "") {
@@ -63,13 +63,13 @@ const emptyEventPage = () => ({ cursor: 0, events: [], gap: false });
 let terminalBoardVisit = null;
 
 function isCurrentTerminalVisit(visit) {
-  return visit && visit.workspace === workspaceId && visit.generation === workspaceGeneration;
+  return visit && visit.workspace === session.workspaceId && visit.generation === session.workspaceGeneration;
 }
 
 function renderTerminalBoardContext() {
   const cue = byId("terminal-board-context");
   const visit = terminalBoardVisit;
-  const text = isCurrentTerminalVisit(visit) && visit.pane === paneId && paneSummary()?.role === "agent"
+  const text = isCurrentTerminalVisit(visit) && visit.pane === session.paneId && paneSummary()?.role === "agent"
     ? visit.context : "";
   cue.textContent = text;
   cue.title = text;
@@ -144,7 +144,7 @@ document.addEventListener("workbench:workspace-unavailable", () => {
 });
 
 function showAgentBoard(focus = true) {
-  if (!workspaceId || activeWorkspace?.id !== workspaceId) return;
+  if (!session.workspaceId || session.activeWorkspace?.id !== session.workspaceId) return;
   if (boardView && isCurrentBoard(boardView)) {
     if (focus) byId("board-heading").focus();
     return;
@@ -154,11 +154,11 @@ function showAgentBoard(focus = true) {
   renderTerminalBoardContext();
   const view = boardView = {
     terminalReturn,
-    workspace: workspaceId, generation: workspaceGeneration, state: null,
-    inbox: new Map(), inboxSelection: readBrowserPreference("inbox." + workspaceId, ""),
+    workspace: session.workspaceId, generation: session.workspaceGeneration, state: null,
+    inbox: new Map(), inboxSelection: readBrowserPreference("inbox." + session.workspaceId, ""),
     timeline: emptyEventPage(), timelineResults: new Map(), activityType: "all", activityParticipant: "",
     filter: terminalReturn?.filter ?? "", details: null, resultDetail: null, operation: null,
-    plans: null, planError: "", planOverview: false, planSelection: planActions.planSelection(workspaceId),
+    plans: null, planError: "", planOverview: false, planSelection: planActions.planSelection(session.workspaceId),
   };
   if (stopSplitDrag()) drawSplitValues(currentSplitValues());
   showWorkbenchView(true);
@@ -200,7 +200,7 @@ function showAgentBoard(focus = true) {
   updateBoardPanel();
   planActions.renderPlanBoard(view);
   boardStatus("Loading Agent Board…");
-  const saved = terminalReturn?.section ?? readBrowserPreference("board-section." + workspaceId, "tasks");
+  const saved = terminalReturn?.section ?? readBrowserPreference("board-section." + session.workspaceId, "tasks");
   const section = saved === "agents" ? "participants" : saved === "timeline" ? "activity" : saved;
   selectBoardSection(view, boardTabs.includes(section) ? section : "tasks", false);
   if (focus) byId("board-heading").focus();
@@ -228,8 +228,8 @@ function leaveAgentBoard(pane, restoreFocus = true) {
   if (!restoreFocus) return;
   if (pane && paneSummary(pane)) setPane(pane);
   renderTerminalBoardContext();
-  if (paneId) focusTerminalCapture();
-  else (activeWorkspace ? byId("back-to-terminals") : byId("new-workspace")).focus();
+  if (session.paneId) focusTerminalCapture();
+  else (session.activeWorkspace ? byId("back-to-terminals") : byId("new-workspace")).focus();
 }
 
 function boardDestination(view) {
@@ -955,11 +955,11 @@ function renderTaskDetails(view) {
   updateBoardPanel();
 }
 
-function availableAgentPanes(view, workspace = activeWorkspace) {
+function availableAgentPanes(view, workspace = session.activeWorkspace) {
   const bound = new Set((view.state?.participants ?? view.plans?.participants ?? []).map(({ pane }) => pane));
   return eligibleAgentPanes(workspace).filter(({ id }) => !bound.has(id));
 }
-function registrationOptions(view, workspace = activeWorkspace) {
+function registrationOptions(view, workspace = session.activeWorkspace) {
   const available = new Set(availableAgentPanes(view, workspace).map(({ id }) => id));
   return paneOptions(eligibleAgentPanes(workspace)).filter(([id]) => available.has(id));
 }
@@ -1814,7 +1814,7 @@ document.addEventListener("workbench:events", ({ detail }) => {
 document.addEventListener("workbench:workspace", () => {
   const view = boardView;
   if (!view) return;
-  if (!activeWorkspace) return leaveAgentBoard(null, false);
+  if (!session.activeWorkspace) return leaveAgentBoard(null, false);
   if (!isCurrentBoard(view)) return showAgentBoard(false);
   if (view.state) {
     renderBoardSetup(view);

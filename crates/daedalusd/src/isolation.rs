@@ -3,6 +3,7 @@ mod dotenv;
 mod ports;
 
 pub(crate) use compose::find_compose_file;
+#[cfg(test)]
 pub use compose::run_compose_down;
 pub(crate) use compose::run_compose_down_with_env;
 pub(crate) use compose::sanitize_compose_project;
@@ -70,6 +71,7 @@ pub(crate) fn available_compose_project(
 
 /// Computes a conflict-free port offset, rewrites `.env` port/URL variables,
 /// and generates `.daedalus/compose.override.yml` when a Compose file exists.
+#[cfg(test)]
 pub fn prepare_workspace_isolation(
     name: &str,
     root_dir: &Path,
@@ -88,6 +90,7 @@ pub fn prepare_workspace_isolation(
 /// Computes a conflict-free port offset while treating `reserved_ports` as unavailable,
 /// rewrites `.env` port/URL variables, and generates `.daedalus/compose.override.yml`
 /// when a Compose file exists.
+#[cfg(test)]
 pub fn prepare_workspace_isolation_with_reserved(
     name: &str,
     root_dir: &Path,
@@ -105,6 +108,7 @@ pub fn prepare_workspace_isolation_with_reserved(
     )
 }
 
+#[cfg(test)]
 /// Computes a conflict-free port offset while treating `reserved_ports` as unavailable
 /// and including `extra_ports` (e.g. from `.daedalus.toml` `[ports].extra`) in
 /// port reservation and offset remapping.

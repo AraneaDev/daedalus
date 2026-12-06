@@ -52,7 +52,7 @@ impl DaedalusApp {
     fn on_daemon_disconnected(&mut self) {
         self.deferred_snapshot_needed.clear();
         self.live_snapshot_retries.clear();
-        self.state.local_prompt = None;
+        self.state.local_prompt.prompt = None;
         self.state.settings.interrupt_terminal_launch();
         self.state.persistence_health = None;
         let board = &mut self.state.agent_board;
@@ -73,7 +73,7 @@ impl DaedalusApp {
         let interrupted_write = board
             .active_request
             .as_ref()
-            .is_some_and(daedalus_ui::agent_board::is_write);
+            .is_some_and(daedalus_proto::agent_bus::Request::is_write);
         board.pending = None;
         board.active_request = None;
         board.write_view = None;
@@ -93,9 +93,9 @@ impl DaedalusApp {
         }
         board.refresh_at = None;
         board.plans.disconnected();
-        self.state.pending_image_preview = None;
+        self.state.image_preview.pending = None;
         self.state.pending_widget_actions.clear();
-        self.state.toast_widget_level = None;
+        self.state.toast.widget_level = None;
         self.cancel_find_anchor();
         self.anchored_scrollback_supported = false;
         self.pause_layout_saves();
@@ -124,7 +124,7 @@ impl DaedalusApp {
                 Some("Connection lost before the widget save was confirmed.".into());
         }
         self.history.connection(false);
-        self.state.workspace_activity_supported = false;
+        self.state.daemon_features.workspace_activity = false;
         self.interrupt_workspace_activity();
         self.action_feed.connection(false);
         self.diagnostic_ticket = None;
@@ -183,15 +183,16 @@ impl DaedalusApp {
                 if self
                     .state
                     .local_prompt
+                    .prompt
                     .as_ref()
                     .map(|value| value.approval_id)
                     != prompt.as_ref().map(|value| value.approval_id)
                 {
-                    self.state.local_prompt_approve_focused = false;
-                    self.state.local_prompt_scroll = 0;
-                    self.state.local_prompt_scroll_limit = 0;
+                    self.state.local_prompt.approve_focused = false;
+                    self.state.local_prompt.scroll = 0;
+                    self.state.local_prompt.scroll_limit = 0;
                 }
-                self.state.local_prompt = prompt;
+                self.state.local_prompt.prompt = prompt;
             }
             UiEvent::RunLocalAction(prompt) => self.run_local_action(*prompt),
             UiEvent::AgentBoardDetail {
@@ -232,7 +233,9 @@ impl DaedalusApp {
             } => {
                 self.receive_agent_plan(workspace_id, ticket, *result);
             }
-            UiEvent::WorkbenchCapability(supported) => self.state.workbench_capable = supported,
+            UiEvent::WorkbenchCapability(supported) => {
+                self.state.daemon_features.workbench = supported
+            }
             UiEvent::Workbench {
                 workspace_id,
                 operation,
@@ -245,18 +248,19 @@ impl DaedalusApp {
             } => {
                 if self
                     .state
-                    .pending_image_preview
+                    .image_preview
+                    .pending
                     .as_ref()
                     .is_some_and(|(pane, request, _)| (*pane, *request) == (pane_id, token))
                 {
-                    let (_, _, path) = self.state.pending_image_preview.take().unwrap();
+                    let (_, _, path) = self.state.image_preview.pending.take().unwrap();
                     if self.state.focused_pane_id() == Some(pane_id)
                         && let Some(workspace) = self.state.active_workspace_id
                     {
                         match result {
                             Ok(image) if image.valid() => {
                                 self.state.close_search();
-                                self.state.image_preview = Some(WorkspaceImageTab {
+                                self.state.image_preview.current = Some(WorkspaceImageTab {
                                     id: token,
                                     workspace,
                                     path,
@@ -285,7 +289,7 @@ impl DaedalusApp {
             }
             UiEvent::JournalCapability(supported) => {
                 self.history.connection(supported);
-                self.state.workspace_activity_supported = supported;
+                self.state.daemon_features.workspace_activity = supported;
             }
             UiEvent::AnchoredScrollbackCapability(supported) => {
                 self.anchored_scrollback_supported = supported;
@@ -301,7 +305,7 @@ impl DaedalusApp {
                 self.terminal_resize_finished(pane_id, ticket, outcome);
             }
             UiEvent::WorktreeDiscoveryCapability(supported) => {
-                self.state.worktree_discovery_supported = supported;
+                self.state.daemon_features.worktree_discovery = supported;
             }
             UiEvent::WorktreesDiscovered { session, result } => {
                 let modal = &mut self.state.worktree_modal;
@@ -352,7 +356,7 @@ impl DaedalusApp {
                 root_dir,
                 assignments,
             } => {
-                if self.state.workbench_capable {
+                if self.state.daemon_features.workbench {
                     self.send_command(UiCommand::ReconcileWorkspaceMembership);
                 } else {
                     self.project_setup_changed(&root_dir, assignments);
@@ -397,7 +401,7 @@ impl DaedalusApp {
             UiEvent::ActivityRead { token, page } => {
                 use daedalus_ui::activity_history::PageUpdate;
                 let update = self.history.received(token, &page);
-                if self.state.workspace_activity_supported
+                if self.state.daemon_features.workspace_activity
                     && self
                         .state
                         .workspaces
@@ -676,7 +680,7 @@ impl DaedalusApp {
             self.cancel_divider_drag();
             self.prepare_active_workbench_layout();
             self.sync_bridge_workspace();
-            self.state.focused_divider = None;
+            self.state.clear_divider_focus();
             self.reveal_active_workspace();
         }
         if refresh_status_targets {

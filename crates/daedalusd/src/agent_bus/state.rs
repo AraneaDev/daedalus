@@ -42,8 +42,8 @@ impl State {
         &self,
         request: &Request,
         online: &HashSet<PaneId>,
-    ) -> Option<Result<Reply, ProtoError>> {
-        Some(match request {
+    ) -> Result<Reply, ProtoError> {
+        match request {
             Request::List => Ok(Reply::Members {
                 orchestrator: self.orchestrator.clone(),
                 participants: self.participants(online),
@@ -84,8 +84,10 @@ impl State {
             Request::Timeline { after } => self
                 .page(*after, |_| true)
                 .map(|page| Reply::Timeline { page }),
-            _ => return None,
-        })
+            _ => Err(ProtoError::Internal(
+                "Agent bus write cannot be served as a query".into(),
+            )),
+        }
     }
 
     fn participants(&self, online: &HashSet<PaneId>) -> Vec<Participant> {

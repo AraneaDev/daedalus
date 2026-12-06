@@ -5,19 +5,14 @@ use daedalus_proto::{PaneRole, TerminalModes, WorkspaceId};
 
 mod modal_keys;
 mod terminal_keys;
+#[cfg(test)]
 pub use crate::bridge::terminal::format_failure_trace_prompt;
 pub use modal_keys::filter_modal_text;
 use winit::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};
 
 pub use crate::state::FocusDirection;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SearchMove {
-    Left,
-    Right,
-    Home,
-    End,
-}
+pub use crate::text_edit::SearchMove;
 
 impl SearchControl {
     pub fn activation(self) -> Option<UiAction> {

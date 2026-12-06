@@ -1,5 +1,5 @@
 use super::{Control, NEXT_SAVE_REQUEST, PAGE_SIZE, SettingsDialog};
-use crate::{assignments::Assignment, bridge::PresetLaunchResult};
+use crate::{assignments::Assignment, workbench_operation::PresetLaunchResult};
 use daedalus_proto::WorkspaceId;
 use std::sync::atomic::Ordering;
 
