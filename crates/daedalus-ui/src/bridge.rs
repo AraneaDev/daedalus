@@ -3,6 +3,7 @@ pub use agent_board::AgentBoardCheck;
 mod background_rpc;
 mod image_requests;
 mod inspection;
+mod lane_failure;
 mod lanes;
 mod launch;
 mod local_client;
