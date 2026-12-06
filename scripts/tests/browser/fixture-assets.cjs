@@ -17,7 +17,9 @@ const moduleProbes = {
     "setPane", "setWorkspaceRail", "showDialog", "showTerminalRow", "stateFlight", "swapDialog", "terminal", "workspaceId",
   ],
   "/workbench-ui.js": ["byId"],
-  "/workbench-settings.js": ["recordSettings", "refreshLibrary", "refreshWorkspaceSurface"],
+  "/workbench-settings.js": ["recordSettings"],
+  "/workbench-template-library-ui.js": ["refreshLibrary"],
+  "/workbench-workspace-surfaces.js": ["refreshWorkspaceSurface"],
   "/workbench-split-layout.js": ["renderSplitLayout"],
   "/workbench-agent-board.js": ["boardView", "refreshBoard"],
 };

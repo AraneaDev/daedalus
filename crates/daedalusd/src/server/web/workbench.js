@@ -1063,6 +1063,7 @@ const {
   captureTerminalNavigation, resetPaneState, terminalSelectionRange, selectedTerminalText, drawTerminal,
   reconcileTerminalRows, terminalGridSize, updateTerminalMeta, followLive, followLiveForInput, resetHistory,
   pollTerminal, scrollHistory, showTerminalRow, metrics, terminalViewportSize, terminalSize, scheduleResize,
+  resizeOwnedTerminal,
 } = createTerminalView({
   session, sessionId, screen, viewport, capture, execute, rpc, request, announce, refreshWorkspace,
   focusTerminalCapture,
