@@ -318,6 +318,7 @@ function showParticipantTasks(view, name) {
 // What the board views may do. Views call these; they never name the controller directly.
 const boardActions = {
   closeTaskDetails, leaveAgentBoard, openAttention, showParticipantTasks, showTaskDetails, writeBoard,
+  openInbox: (view, name, fromParticipants) => activityActions.openInbox(view, name, fromParticipants),
   openRegistration: (view, pane) => participantActions.openRegistration(view, pane),
 };
 

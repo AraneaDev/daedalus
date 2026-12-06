@@ -80,7 +80,7 @@ function renderParticipantCards(view, { participants, orchestrator }, actions) {
       const tasks = button("Tasks · " + assigned.length, () => actions.showParticipantTasks(view, name), null, "tasks");
       tasks.setAttribute("aria-label", tasks.textContent + " for " + name);
       tasks.dataset.focusKey = "participant-tasks";
-      controls.append(tasks, activityActions.inboxOpener(view, name, true));
+      controls.append(tasks, activityActions.inboxOpener(view, name, actions, true));
       if (online && orchestrator !== name) {
         const lead = button("Set orchestrator", () =>
           void actions.writeBoard(view, "agent.select_orchestrator", () => {
@@ -136,7 +136,7 @@ function renderMembers(view, actions) {
     view.inboxSelection = participants[0]?.name ?? "";
     view.inboxRequest = null;
   }
-  activityActions.renderInboxChooser(view);
+  activityActions.renderInboxChooser(view, actions);
   if (view.section === "inbox") {
     if (previousInbox !== view.inboxSelection) void activityActions.readInbox(view);
     if ((focusedCompose && compose.hidden) || (focusedChoice && document.activeElement === chooser) ||
