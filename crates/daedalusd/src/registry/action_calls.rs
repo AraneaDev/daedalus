@@ -23,6 +23,11 @@ struct AcceptedCall {
 const RETAINED_PLAN_REPLIES: usize = 16;
 const RETAINED_ACTION_REPLIES: usize = 256;
 const RETAINED_REPLY_BYTES: usize = daedalus_proto::MAX_FRAME_SIZE;
+// Request IDs stay reserved after their reply expires, but not forever: a long-lived browser
+// session sends a fresh ID for every mutation, keystrokes included, so an unbounded set grows
+// for as long as the daemon runs. Evicting the oldest random UUIDv4 makes a reuse collision
+// negligible while bounding memory to a few MB.
+const RESERVED_REQUEST_IDS: usize = 65_536;
 
 #[derive(Default)]
 struct ReplyWindow {
@@ -30,17 +35,44 @@ struct ReplyWindow {
     bytes: usize,
 }
 
-#[derive(Default)]
 struct CallCache {
     by_id: HashMap<Uuid, AcceptedCall>,
+    // Reserved IDs in insertion order, so the oldest is evicted first.
+    reserved: VecDeque<Uuid>,
+    reserved_limit: usize,
     plan_replies: ReplyWindow,
     action_replies: ReplyWindow,
 }
 
 impl CallCache {
+    fn with_reserved_limit(reserved_limit: usize) -> Self {
+        Self {
+            by_id: HashMap::new(),
+            reserved: VecDeque::new(),
+            reserved_limit,
+            plan_replies: ReplyWindow::default(),
+            action_replies: ReplyWindow::default(),
+        }
+    }
+
+    fn reserve(&mut self, id: Uuid, call: AcceptedCall) {
+        self.by_id.insert(id, call);
+        self.reserved.push_back(id);
+        while self.reserved.len() > self.reserved_limit {
+            let evicted = self.reserved.pop_front().expect("over-limit request IDs");
+            // An evicted call may still be running; its waiters hold the reply cell, and
+            // `retain_reply` skips IDs that are no longer reserved.
+            self.by_id.remove(&evicted);
+        }
+    }
+
     fn retain_reply(&mut self, id: Uuid, is_plan: bool, bytes: Option<usize>) {
+        let Some(call) = self.by_id.get_mut(&id) else {
+            // Evicted while in flight: the reply goes to its waiters but is not cached.
+            return;
+        };
         let Some(bytes) = bytes.filter(|&bytes| bytes <= RETAINED_REPLY_BYTES) else {
-            self.by_id.get_mut(&id).expect("accepted action").reply = None;
+            call.reply = None;
             return;
         };
         let (window, limit) = if is_plan {
@@ -53,8 +85,11 @@ impl CallCache {
         while window.completed.len() > limit || window.bytes > RETAINED_REPLY_BYTES {
             let (expired, size) = window.completed.pop_front().expect("over-budget replies");
             window.bytes -= size;
-            // Keep the identity reserved even after releasing the result.
-            self.by_id.get_mut(&expired).expect("accepted action").reply = None;
+            // Keep the identity reserved even after releasing the result, unless the ID
+            // window has already evicted it.
+            if let Some(call) = self.by_id.get_mut(&expired) {
+                call.reply = None;
+            }
         }
     }
 }
@@ -80,12 +115,23 @@ fn reply_size(reply: &Reply) -> Option<usize> {
     Some(count.0)
 }
 
-#[derive(Default)]
 pub(super) struct ActionCalls {
     cache: Mutex<CallCache>,
 }
 
+impl Default for ActionCalls {
+    fn default() -> Self {
+        Self::with_reserved_limit(RESERVED_REQUEST_IDS)
+    }
+}
+
 impl ActionCalls {
+    fn with_reserved_limit(reserved_limit: usize) -> Self {
+        Self {
+            cache: Mutex::new(CallCache::with_reserved_limit(reserved_limit)),
+        }
+    }
+
     pub(super) async fn execute<F, Fut>(
         &self,
         call: &ActionCall,
@@ -109,6 +155,7 @@ impl ActionCalls {
         let is_plan = matches!(call.request, ActionRequest::AgentPlanApply { .. });
         let reply = {
             let mut cache = self.cache.lock().expect("action call cache");
+            let cache = &mut *cache;
             match cache.by_id.entry(id) {
                 Entry::Occupied(entry) => {
                     let cached = entry.get();
@@ -126,13 +173,16 @@ impl ActionCalls {
                         ProtoError::InvalidRequest(message.into())
                     })?)
                 }
-                Entry::Vacant(entry) => {
+                Entry::Vacant(_) => {
                     let reply = Arc::new(OnceCell::new());
-                    entry.insert(AcceptedCall {
-                        fingerprint,
-                        origin,
-                        reply: Some(Arc::clone(&reply)),
-                    });
+                    cache.reserve(
+                        id,
+                        AcceptedCall {
+                            fingerprint,
+                            origin,
+                            reply: Some(Arc::clone(&reply)),
+                        },
+                    );
                     reply
                 }
             }
@@ -225,6 +275,107 @@ mod tests {
                 .unwrap_err();
             assert!(error.to_string().contains("already in use"));
         }
+    }
+
+    #[tokio::test]
+    async fn oldest_request_id_is_released_past_the_reserved_window() {
+        const LIMIT: usize = 4;
+        let calls = ActionCalls::with_reserved_limit(LIMIT);
+        let earliest = ordinary_mutation();
+        calls
+            .execute(&earliest, ActionOrigin::Http, async || receipt())
+            .await
+            .unwrap();
+        let mut latest = earliest.clone();
+        for _ in 0..LIMIT {
+            latest.request_id = Some(Uuid::new_v4());
+            calls
+                .execute(&latest, ActionOrigin::Http, async || receipt())
+                .await
+                .unwrap();
+        }
+
+        let mut reused = earliest.clone();
+        reused.request = ordinary_mutation().request;
+        let executions = AtomicUsize::new(0);
+        assert_eq!(
+            calls
+                .execute(&reused, ActionOrigin::Http, async || {
+                    executions.fetch_add(1, Ordering::Relaxed);
+                    receipt()
+                })
+                .await,
+            receipt()
+        );
+        assert_eq!(executions.load(Ordering::Relaxed), 1);
+
+        let mut changed = latest.clone();
+        changed.request = ordinary_mutation().request;
+        let error = calls
+            .execute(&changed, ActionOrigin::Http, async || panic!("re-executed"))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("already in use"));
+    }
+
+    #[tokio::test]
+    async fn reserved_request_ids_stay_within_the_window() {
+        const LIMIT: usize = 4;
+        let calls = ActionCalls::with_reserved_limit(LIMIT);
+        let mut call = ordinary_mutation();
+        // Run past the reply window too, so expiring replies meet already evicted IDs.
+        for _ in 0..RETAINED_ACTION_REPLIES + LIMIT {
+            call.request_id = Some(Uuid::new_v4());
+            calls
+                .execute(&call, ActionOrigin::Http, async || receipt())
+                .await
+                .unwrap();
+            let inner = calls.cache.lock().unwrap();
+            assert!(inner.by_id.len() <= LIMIT);
+            assert_eq!(inner.reserved.len(), inner.by_id.len());
+            let window = &inner.action_replies;
+            assert_eq!(
+                window.bytes,
+                window
+                    .completed
+                    .iter()
+                    .map(|&(_, size)| size)
+                    .sum::<usize>()
+            );
+        }
+        assert_eq!(
+            calls.cache.lock().unwrap().action_replies.completed.len(),
+            RETAINED_ACTION_REPLIES
+        );
+    }
+
+    #[tokio::test]
+    async fn call_evicted_while_in_flight_still_answers_its_caller() {
+        let calls = ActionCalls::with_reserved_limit(1);
+        let pending = ordinary_mutation();
+        let started = Notify::new();
+        let finish = Notify::new();
+        let (first, ()) = tokio::join!(
+            calls.execute(&pending, ActionOrigin::Http, || async {
+                started.notify_one();
+                finish.notified().await;
+                receipt()
+            }),
+            async {
+                started.notified().await;
+                let mut later = pending.clone();
+                later.request_id = Some(Uuid::new_v4());
+                calls
+                    .execute(&later, ActionOrigin::Http, async || receipt())
+                    .await
+                    .unwrap();
+                finish.notify_one();
+            }
+        );
+        assert_eq!(first, receipt());
+        let inner = calls.cache.lock().unwrap();
+        assert!(!inner.by_id.contains_key(&pending.request_id.unwrap()));
+        assert_eq!(inner.action_replies.completed.len(), 1);
     }
 
     #[tokio::test]
