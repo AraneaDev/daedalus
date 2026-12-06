@@ -76,30 +76,7 @@ impl DaedalusApp {
                 Err("Reconnect to refresh the board.".into()),
             );
         }
-        let board = &mut self.state.agent_board;
-        let interrupted_write = board
-            .active_request
-            .as_ref()
-            .is_some_and(daedalus_proto::agent_bus::Request::is_write);
-        board.pending = None;
-        board.active_request = None;
-        board.write_view = None;
-        board.checking = false;
-        board.snapshot = None;
-        board.participant_roster = None;
-        board.participant_notice = None;
-        board.approval_draft = None;
-        board.submitted_editor = None;
-        board.redispatch = None;
-        board.cancel_stage = None;
-        if interrupted_write {
-            board.needs_review = true;
-            board.error = Some("The daemon did not confirm the operation. Reconnect and check the board before trying again.".into());
-        } else if !board.needs_review {
-            board.error = Some("Reconnect to review agent tasks.".into());
-        }
-        board.refresh_at = None;
-        board.plans.disconnected();
+        self.state.agent_board.disconnected();
         self.state.image_preview.pending = None;
         self.state.pending_widget_actions.clear();
         self.state.toast.widget_level = None;

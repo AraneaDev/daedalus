@@ -2,10 +2,10 @@ use super::DaedalusApp;
 use daedalus_proto::WorkspaceId;
 use daedalus_proto::agent_bus::{Board, Event, EventPage, Reply, Request, Task};
 use daedalus_ui::agent_board::{
-    self, Action, AgentBoard, Details, Editor, EditorKind, Field, InboxReceipt, ParticipantRoster,
-    Tab,
+    self, Action, AgentBoard, BeginOutcome, Details, Dispatch, Editor, EditorKind, Field,
+    InboxReceipt, ParticipantRoster, Tab,
 };
-use daedalus_ui::bridge::{AgentBoardCheck, UiCommand};
+use daedalus_ui::bridge::UiCommand;
 use daedalus_ui::state::ConnectionState;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -116,132 +116,34 @@ impl DaedalusApp {
     }
 
     pub(super) fn request_agent_board(&mut self, request: Request) {
-        let panel = &mut self.state.agent_board;
-        let Some(workspace_id) = self.state.active_workspace_id else {
-            return;
-        };
-        if panel.workspace != Some(workspace_id) || !panel.scope.is_current() || !panel.supported {
-            return;
-        }
-        let current_inbox = match &request {
-            Request::Inbox { name, .. }
-                if panel.tab == Tab::Inbox && panel.inbox_member.as_ref() == Some(name) =>
-            {
-                Some(name.clone())
-            }
-            _ => None,
-        };
-        if self.state.connection != ConnectionState::Connected {
-            if let Some(name) = current_inbox {
-                panel.fail_inbox(&name, "The connection is unavailable.");
-                self.request_redraw();
-            }
-            return;
-        }
-        if let Request::Leave { name } = &request
-            && let Some(blocker) = panel.participant_removal_blocker(name)
-        {
-            panel.error = Some(blocker.message().into());
-            if panel.tab == Tab::Participants
-                && panel.editor.is_none()
-                && panel.plans.view.is_none()
-            {
-                panel.focused = Some(Action::Tab(Tab::Participants));
-            }
-            self.request_redraw();
-            return;
-        }
-        let timeline = matches!(request, Request::Timeline { .. });
-        if timeline
-            && (matches!(panel.active_request, Some(Request::Timeline { .. }))
-                || matches!(panel.deferred, Some(Request::Timeline { .. })))
-        {
-            return;
-        }
-        if request == Request::List && panel.participant_refresh_pending() {
-            return;
-        }
-        if panel.pending.is_some() {
-            if request != Request::Board {
-                if panel.deferred.is_none() {
-                    panel.deferred = Some(request);
-                } else {
-                    self.show_toast("Wait for the current agent board changes to finish.", false);
-                }
-            }
-            return;
-        }
-        if panel.needs_review && request.is_write() {
-            panel.error = Some("Refresh the board to check the previous operation.".into());
-            return;
-        }
-        let ticket = Uuid::new_v4();
-        let current_activity = panel.tab == Tab::Activity && timeline;
-        panel.pending = Some(ticket);
-        panel.active_request = Some(request.clone());
-        if request == Request::Board
-            && panel.visible == Some(true)
-            && let Some(visit) = panel.terminal_visit.as_mut()
-        {
-            visit.refresh = Some(ticket);
-        }
-        panel.inbox_receipt = None;
-        panel.confirmed = false;
-        if request.is_write() {
-            panel.refresh_queued = false;
-            panel.notice = None;
-            panel.write_view = Some((panel.tab, panel.details));
-        }
-        let expected_mode = match &request {
-            Request::Dispatch { .. } => panel.editor.as_ref().map(|editor| editor.mode),
-            Request::SetApprovalMode { mode } => panel
-                .approval_draft
-                .filter(|draft| draft.mode == *mode)
-                .map(|draft| draft.reviewed),
-            _ => None,
-        };
-        panel.refresh_at = Some(Instant::now() + Duration::from_secs(2));
-        let scope = panel.scope.clone();
-        let check = AgentBoardCheck {
-            mode: expected_mode,
-            reconnect: panel
-                .editor
-                .as_ref()
-                .is_some_and(|editor| matches!(editor.kind, EditorKind::Rebind { .. })),
-            offline_task: panel.redispatch.is_some(),
-            cancel_stage: panel.cancel_stage,
-        };
-        if !self.send_command(UiCommand::AgentBoard {
-            workspace_id,
-            ticket,
+        let outcome = self.state.agent_board.begin_request(
+            self.state.active_workspace_id,
+            self.state.connection == ConnectionState::Connected,
             request,
-            check,
-            scope,
-        }) {
-            self.state.agent_board.pending = None;
-            self.state.agent_board.active_request = None;
-            self.state.agent_board.write_view = None;
-            self.state.agent_board.checking = false;
-            self.state.agent_board.submitted_editor = None;
-            self.state.agent_board.redispatch = None;
-            self.state.agent_board.cancel_stage = None;
-            if timeline {
-                self.state.agent_board.activity_refresh_pending = false;
-                self.state.agent_board.timeline_error =
-                    Some("Could not check for new events.".into());
+        );
+        match outcome {
+            BeginOutcome::Ignored => {}
+            BeginOutcome::Redraw => self.request_redraw(),
+            BeginOutcome::Busy => {
+                self.show_toast("Wait for the current agent board changes to finish.", false);
             }
-            if let Some(name) = current_inbox {
-                self.state
-                    .agent_board
-                    .fail_inbox(&name, "The connection is unavailable.");
-            }
-        } else {
-            self.state.agent_board.timeline_loading = timeline;
-            if current_inbox.is_some() {
-                self.state.agent_board.inbox_load_pending = false;
-            }
-            if current_activity {
-                self.state.agent_board.activity_refresh_pending = false;
+            BeginOutcome::Send(dispatch) => {
+                let Dispatch {
+                    workspace_id,
+                    ticket,
+                    request,
+                    check,
+                    scope,
+                    followup,
+                } = dispatch;
+                let sent = self.send_command(UiCommand::AgentBoard {
+                    workspace_id,
+                    ticket,
+                    request,
+                    check,
+                    scope,
+                });
+                self.state.agent_board.finish_request_send(followup, sent);
             }
         }
     }

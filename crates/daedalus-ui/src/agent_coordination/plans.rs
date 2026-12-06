@@ -1,7 +1,8 @@
 use super::{Action, DaedalusApp, Editor, Instant, Uuid};
 use daedalus_proto::WorkspaceId;
 use daedalus_proto::actions_v2::ActionRequest;
-use daedalus_proto::agent_plan::{self, Command, PlanStatus};
+use daedalus_proto::agent_plan::{self, Command};
+use daedalus_ui::agent_board::plan_queries::{current_proposal, editor_matches};
 use daedalus_ui::agent_board::plans::back_action;
 use daedalus_ui::agent_board::{
     EditorKind, Field, PlanAction, PlanView, eligible_panes, is_visible, plan_queries, plans,
@@ -115,7 +116,6 @@ impl DaedalusApp {
                 if checked && !panel.supported {
                     panel.notice = Some(("Board refreshed.".into(), false));
                 }
-                let mut closed_editor = false;
                 if pending.write {
                     panel.plans.refresh_at = Some(Instant::now());
                 }
@@ -126,87 +126,9 @@ impl DaedalusApp {
                     panel.plans.error = None;
                     panel.plans.write_error = false;
                 }
-                if let Some(editor) = panel.editor.as_ref().filter(|editor| editor.kind.is_plan()) {
-                    let succeeded = pending.editor_session == Some(editor.session);
-                    if editor.kind == EditorKind::NewGoal {
-                        let confirms_create =
-                            succeeded || (!pending.write && editor.goal_submitted);
-                        if confirms_create
-                            && plan_queries::find_plan(&board, editor.session).is_some()
-                        {
-                            let id = editor.session;
-                            panel.plans.created_goal = board
-                                .active
-                                .as_ref()
-                                .filter(|plan| plan.id == id)
-                                .map(|_| id);
-                            panel.plans.view = Some(PlanView::Plan(id));
-                            panel.plans.error = None;
-                            panel.plans.write_error = false;
-                            closed_editor = true;
-                        } else if succeeded {
-                            panel.inspector_offset = 0.;
-                            panel.plans.error =
-                                Some("The daemon did not confirm this goal.".into());
-                            panel.plans.write_error = true;
-                        }
-                    } else if succeeded || !editor_matches(&editor.kind, &board) {
-                        if let EditorKind::SendPlanBack { plan_id, .. } = editor.kind {
-                            if !succeeded
-                                && board.active.as_ref().is_some_and(|plan| plan.id == plan_id)
-                            {
-                                panel.plans.feedback_draft =
-                                    Some((plan_id, editor.value(Field::Note).to_owned()));
-                            } else if succeeded {
-                                panel.plans.feedback_draft = None;
-                            }
-                        }
-                        if !succeeded && panel.plans.error.is_none() {
-                            panel.plans.error =
-                                Some("The goal changed. Review its current revision.".into());
-                        }
-                        closed_editor = true;
-                    }
-                    if closed_editor {
-                        panel.editor = None;
-                        panel.list_offset = 0.;
-                        panel.focused = Some(back_action(panel));
-                    }
-                }
-                if let Some(Action::Plan(PlanAction::Approve { plan_id, revision })) =
-                    &panel.focused
-                    && !current_proposal(&board, *plan_id, *revision)
-                {
-                    panel.focused = Some(back_action(panel));
-                    panel.list_offset = 0.;
-                }
-                if let Some(editor) = panel
-                    .editor
-                    .as_mut()
-                    .filter(|editor| editor.kind == EditorKind::NewGoal)
-                {
-                    let available = board.participants.iter().any(|member| member.online);
-                    if !available {
-                        editor.plan_lead_open = false;
-                    }
-                    match &panel.focused {
-                        Some(Action::Plan(
-                            PlanAction::GoalLeadPicker(_) | PlanAction::SelectLead(..),
-                        )) if !available => {
-                            panel.focused = Some(Action::Field(Field::Goal, editor.session));
-                        }
-                        Some(Action::Plan(PlanAction::SelectLead(_, name)))
-                            if !board
-                                .participants
-                                .iter()
-                                .any(|member| member.online && member.name == *name) =>
-                        {
-                            panel.focused =
-                                Some(Action::Plan(PlanAction::GoalLeadPicker(editor.session)));
-                        }
-                        _ => {}
-                    }
-                }
+                let closed_editor = panel.reconcile_plan_editor(&board, &pending);
+                panel.drop_stale_approval_focus(&board);
+                panel.repair_goal_lead_focus(&board);
                 panel.plans.board = Some(board);
                 panel.sync_participant_removal_focus();
                 if closed_editor && panel.plans.view.is_none() {
@@ -568,61 +490,4 @@ fn plan_editor(
         .editor
         .as_mut()
         .filter(|editor| editor.session == session)
-}
-
-fn current_proposal(board: &agent_plan::Board, id: Uuid, revision: u64) -> bool {
-    board.active.as_ref().is_some_and(|plan| {
-        plan.id == id && plan.revision == revision && plan.status == PlanStatus::AwaitingApproval
-    })
-}
-
-fn editor_matches(kind: &EditorKind, board: &agent_plan::Board) -> bool {
-    match kind {
-        EditorKind::NewGoal => board.active.is_none(),
-        EditorKind::SendPlanBack { plan_id, revision } => {
-            current_proposal(board, *plan_id, *revision)
-        }
-        EditorKind::CancelPlan { plan_id, revision } => board
-            .active
-            .as_ref()
-            .is_some_and(|plan| plan.id == *plan_id && plan.revision == *revision),
-        EditorKind::RecoverPlan {
-            plan_id,
-            task_id,
-            attempt_id,
-            needs_confirmation,
-        } => board
-            .active
-            .as_ref()
-            .filter(|plan| plan.id == *plan_id)
-            .and_then(|plan| plan.tasks.iter().find(|task| task.spec.id == *task_id))
-            .filter(|task| {
-                matches!(
-                    task.status,
-                    agent_plan::TaskStatus::Blocked | agent_plan::TaskStatus::Interrupted
-                )
-            })
-            .and_then(|task| {
-                task.attempts
-                    .last()
-                    .filter(|attempt| attempt.id == *attempt_id)
-                    .map(|attempt| (task, attempt))
-            })
-            .is_some_and(|(task, attempt)| {
-                if task.spec.access != agent_plan::TaskAccess::Write {
-                    return true;
-                }
-                match board
-                    .write_holds
-                    .iter()
-                    .find(|hold| hold.pane == attempt.pane)
-                {
-                    Some(hold) => hold.can_confirm && *needs_confirmation,
-                    None => true,
-                }
-            }),
-        EditorKind::ConfirmPlanStopped(pane) => plan_queries::cancelled_writer_holds(board)
-            .any(|hold| hold.pane == *pane && hold.can_confirm),
-        _ => false,
-    }
 }

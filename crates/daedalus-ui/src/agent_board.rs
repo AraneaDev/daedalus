@@ -12,6 +12,7 @@ mod geometry;
 mod label_layout;
 pub(crate) mod model;
 pub mod plan_queries;
+mod requests;
 pub(crate) use label_layout::BoardLabelCaches;
 pub mod plans;
 mod rows;
@@ -25,6 +26,7 @@ pub use model::{
     ParticipantRoster, Tab, TerminalVisit,
 };
 pub use plans::{PlanAction, PlanView};
+pub use requests::{BeginOutcome, Dispatch, RequestFollowup};
 use rows::{
     activity_rows, append_wrapped, details_header, details_rows, editor_rows, event_participants,
     inbox_compose, inbox_header, inbox_openers, inbox_rows, participant_heading,
