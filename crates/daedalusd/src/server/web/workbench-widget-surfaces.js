@@ -551,6 +551,61 @@ export function createWidgetSurfaces({
     return output;
   }
 
+  // Builds the request now, so a runner launch reads the terminal size before
+  // the progress notice can change the footer height.
+  function callWidgetRpc(direct, fields) {
+    const method = direct ? "widget.invoke" : "widget.activate";
+    const payload = direct ? fields : { ...fields, ...terminalSize() };
+    return () => actionRpc(method, payload, "WidgetAction");
+  }
+
+  // Shows a widget action's output; returns the element to scroll into view, if any.
+  function showWidgetResult(result, { view, stillEditing, settingsViewport, notice, noticeKey, origin }) {
+    const settings = byId("settings");
+    if (result.Output && view) {
+      const output = result.Output;
+      const stayedAtAction = document.activeElement === settingsViewport.focus &&
+        settings.scrollTop === settingsViewport.dialogTop && settingsContent.scrollTop === settingsViewport.contentTop;
+      settingsOutputOwner = stillEditing;
+      settingsResultStatus.replaceChildren(renderWidgetStatus(widgetStatusText(output), output.level));
+      settingsResultBody.replaceChildren(renderWidgetActionDetails(output));
+      settingsOutput.hidden = !output.details?.length;
+      if (stayedAtAction) return settingsOutput.hidden ? settingsResultStatus : byId("widget-settings-output-heading");
+      return undefined;
+    }
+    if (result.Output && !result.Output.details?.length) {
+      const output = result.Output;
+      announce(widgetStatusText(output), output.level === "error", output.level);
+      if (output.level === "error") notice.dataset.widgetActionError = noticeKey();
+      return undefined;
+    }
+    if (result.OpenUrl) {
+      const href = safeTerminalLink(result.OpenUrl);
+      if (!href) throw new Error("Open a supported HTTP or HTTPS address.");
+      const link = element("a", "Open " + href);
+      link.href = href;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      outputBody.replaceChildren(link);
+      outputStatus.replaceChildren();
+      outputStatus.hidden = true;
+    } else if (result.Output) {
+      const output = result.Output;
+      outputStatus.replaceChildren(renderWidgetResult(output, "light_and_text", false));
+      outputStatus.hidden = false;
+      outputStatus.scrollTop = 0;
+      outputBody.replaceChildren(renderWidgetActionDetails(output));
+    } else throw new Error("The widget did not return output.");
+    outputBody.scrollTop = 0;
+    if (view) swapDialog("settings", "widget-result-dialog");
+    else {
+      pinnedOutputOrigin = origin;
+      showDialog("widget-result-dialog", resolvePinnedAction(origin) ?? document.activeElement);
+      updatePinnedOutputOrigin();
+    }
+    return undefined;
+  }
+
   async function invokeWidget(widgetId, revision, action, workspace, direct = false, trigger = null) {
     const settings = byId("settings");
     const view = currentWidgetSettingsView();
@@ -572,7 +627,7 @@ export function createWidgetSurfaces({
       else announce("");
     }
     const fields = { workspace_id: workspace, widget: widgetId, revision, action_id: action };
-    const payload = direct ? fields : { ...fields, ...terminalSize() };
+    const callRpc = callWidgetRpc(direct, fields);
     pendingActions.set(workspace, { view, isCurrent });
     syncWidgetActionProgress();
     const settingsViewport = view && {
@@ -580,7 +635,7 @@ export function createWidgetSurfaces({
     };
     let revealOutput;
     try {
-      const result = await actionRpc(direct ? "widget.invoke" : "widget.activate", payload, "WidgetAction");
+      const result = await callRpc();
       const pane = result.Pane ?? result.RunnerStarted?.id;
       if (pane) {
         if (workspace === workspaceId) await refreshWorkspace(true);
@@ -591,47 +646,7 @@ export function createWidgetSurfaces({
         return;
       }
       if (!isCurrent()) return;
-      if (result.Output && view) {
-        const output = result.Output;
-        const stayedAtAction = document.activeElement === settingsViewport.focus &&
-          settings.scrollTop === settingsViewport.dialogTop && settingsContent.scrollTop === settingsViewport.contentTop;
-        settingsOutputOwner = stillEditing;
-        settingsResultStatus.replaceChildren(renderWidgetStatus(widgetStatusText(output), output.level));
-        settingsResultBody.replaceChildren(renderWidgetActionDetails(output));
-        settingsOutput.hidden = !output.details?.length;
-        if (stayedAtAction) revealOutput = settingsOutput.hidden ? settingsResultStatus : byId("widget-settings-output-heading");
-        return;
-      }
-      if (result.Output && !result.Output.details?.length) {
-        const output = result.Output;
-        announce(widgetStatusText(output), output.level === "error", output.level);
-        if (output.level === "error") notice.dataset.widgetActionError = noticeKey();
-        return;
-      }
-      if (result.OpenUrl) {
-        const href = safeTerminalLink(result.OpenUrl);
-        if (!href) throw new Error("Open a supported HTTP or HTTPS address.");
-        const link = element("a", "Open " + href);
-        link.href = href;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        outputBody.replaceChildren(link);
-        outputStatus.replaceChildren();
-        outputStatus.hidden = true;
-      } else if (result.Output) {
-        const output = result.Output;
-        outputStatus.replaceChildren(renderWidgetResult(output, "light_and_text", false));
-        outputStatus.hidden = false;
-        outputStatus.scrollTop = 0;
-        outputBody.replaceChildren(renderWidgetActionDetails(output));
-      } else throw new Error("The widget did not return output.");
-      outputBody.scrollTop = 0;
-      if (view) swapDialog("settings", "widget-result-dialog");
-      else {
-        pinnedOutputOrigin = origin;
-        showDialog("widget-result-dialog", resolvePinnedAction(origin) ?? document.activeElement);
-        updatePinnedOutputOrigin();
-      }
+      revealOutput = showWidgetResult(result, { view, stillEditing, settingsViewport, notice, noticeKey, origin });
     } catch (error) {
       if (isCurrent()) {
         if (view) settingsStatus(error.message);

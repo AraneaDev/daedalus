@@ -1,4 +1,4 @@
-use crate::registry::Registry;
+use crate::registry::{Registry, WorktreeRemoval};
 use daedalus_proto::actions::ActionOrigin;
 use daedalus_proto::actions_v2::{
     ActionCall, ActionKind, ActionReply, ActionRequest, ActionValue, BoardSummary,
@@ -111,13 +111,9 @@ pub(super) async fn close_workspace(
             "Force removal requires requesting worktree removal.".into(),
         ));
     }
+    let worktree = WorktreeRemoval::from_flags(remove_worktree, force_remove_worktree);
     let (result, committed) = registry
-        .close_workspace_tracked(
-            workspace_id,
-            compose_down,
-            remove_worktree,
-            force_remove_worktree,
-        )
+        .close_workspace_tracked(workspace_id, compose_down, worktree)
         .await;
     let cursor = if committed {
         registry

@@ -267,6 +267,7 @@ impl WidgetWorkspace {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::registry::WorktreeRemoval;
     use crate::shell_integration::ShellIntegration;
     use crate::supervisor::{IsolationMode, Supervisor};
     use daedalus_proto::workbench::{
@@ -717,7 +718,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (registry, workspace, _, jobs) = hold_queued_refresh(dir.path()).await;
         registry
-            .close_workspace(workspace, false, false, false)
+            .close_workspace(workspace, false, WorktreeRemoval::Keep)
             .await
             .unwrap();
         assert_eq!(finish_held_refresh(dir.path(), jobs).await, "run\n");
@@ -1266,7 +1267,7 @@ mod tests {
             WidgetActionResult::Pane(service.id)
         );
         registry
-            .close_workspace(workspace, false, false, false)
+            .close_workspace(workspace, false, WorktreeRemoval::Keep)
             .await
             .unwrap();
     }
@@ -1415,7 +1416,7 @@ mod tests {
         assert_eq!(summaries["missing"], "Runner 'missing' unavailable");
         assert_eq!(summaries["latest"], "7");
         registry
-            .close_workspace(workspace.id, false, false, false)
+            .close_workspace(workspace.id, false, WorktreeRemoval::Keep)
             .await
             .unwrap();
     }

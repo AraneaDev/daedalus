@@ -203,6 +203,7 @@ pub(crate) fn spawn(
 mod tests {
     use super::super::test_support::{command_source, wait_for};
     use super::*;
+    use crate::registry::WorktreeRemoval;
     use crate::supervisor::{IsolationMode, Supervisor};
     use daedalus_proto::workbench::{WidgetSource, WorkbenchState, WorkspaceDocument};
     use std::io::{self, Write};
@@ -283,7 +284,7 @@ mod tests {
 
         assert_eq!(registry.workbench_cold_reads() - cold_reads, 5);
         registry
-            .close_workspace(id, false, false, false)
+            .close_workspace(id, false, WorktreeRemoval::Keep)
             .await
             .unwrap();
         reads.retain_registered(&registry.scheduled_widget_workspaces().await);

@@ -18,6 +18,8 @@ mod workspace_actions;
 mod workspace_close;
 mod workspace_registration;
 
+pub use self::workspace_close::WorktreeRemoval;
+
 use self::panes::DefaultPanes;
 use crate::isolation;
 use crate::journal::Journal;
@@ -286,21 +288,21 @@ impl Registry {
     pub(crate) async fn client_local_command(
         &self,
         owner: uuid::Uuid,
-        browser: bool,
+        client: daedalus_proto::actions_v2::client_local::ClientType,
         command: daedalus_proto::actions_v2::client_local::ClientCommand,
     ) -> Result<daedalus_proto::actions_v2::client_local::ClientReply, ProtoError> {
         use daedalus_proto::actions_v2::client_local::ClientCommand;
         if matches!(command, ClientCommand::Finish { .. }) {
             // Publish the result and its redacted event without yielding between them.
             let mut log = self.action_log.lock().await;
-            let (reply, event) = self.client_local.command(owner, browser, command)?;
+            let (reply, event) = self.client_local.command(owner, client, command)?;
             if let Some((action, origin)) = event {
                 log.record(None, action, origin);
             }
             return Ok(reply);
         }
         self.client_local
-            .command(owner, browser, command)
+            .command(owner, client, command)
             .map(|(reply, _)| reply)
     }
 

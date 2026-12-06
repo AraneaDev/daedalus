@@ -6,10 +6,28 @@ use daedalus_proto::{ProtoError, WorkspaceId};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+/// What closing a workspace does with its git worktree checkout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorktreeRemoval {
+    Keep,
+    Remove,
+    Force,
+}
+
+impl WorktreeRemoval {
+    /// Maps the request flags; callers reject force without remove first.
+    pub(crate) fn from_flags(remove: bool, force: bool) -> Self {
+        match (remove, force) {
+            (false, _) => Self::Keep,
+            (true, false) => Self::Remove,
+            (true, true) => Self::Force,
+        }
+    }
+}
+
 pub(super) struct WorkspaceCloseOptions {
     pub(super) compose_down: bool,
-    pub(super) remove_worktree: bool,
-    pub(super) force_remove_worktree: bool,
+    pub(super) worktree: WorktreeRemoval,
     pub(super) persist: bool,
 }
 
@@ -34,25 +52,18 @@ impl Registry {
         &self,
         workspace_id: WorkspaceId,
         compose_down: bool,
-        remove_worktree: bool,
-        force_remove_worktree: bool,
+        worktree: WorktreeRemoval,
     ) -> Result<(), ProtoError> {
-        self.close_workspace_tracked(
-            workspace_id,
-            compose_down,
-            remove_worktree,
-            force_remove_worktree,
-        )
-        .await
-        .0
+        self.close_workspace_tracked(workspace_id, compose_down, worktree)
+            .await
+            .0
     }
 
     pub(crate) async fn close_workspace_tracked(
         &self,
         workspace_id: WorkspaceId,
         compose_down: bool,
-        remove_worktree: bool,
-        force_remove_worktree: bool,
+        worktree: WorktreeRemoval,
     ) -> (Result<(), ProtoError>, bool) {
         let mut committed = false;
         let result = self
@@ -60,8 +71,7 @@ impl Registry {
                 workspace_id,
                 WorkspaceCloseOptions {
                     compose_down,
-                    remove_worktree,
-                    force_remove_worktree,
+                    worktree,
                     persist: true,
                 },
                 WorkspaceCleanupCommands::default(),
@@ -80,10 +90,11 @@ impl Registry {
     ) -> Result<(), ProtoError> {
         let WorkspaceCloseOptions {
             compose_down,
-            remove_worktree,
-            force_remove_worktree,
+            worktree,
             persist,
         } = options;
+        let remove_worktree = worktree != WorktreeRemoval::Keep;
+        let force_remove_worktree = worktree == WorktreeRemoval::Force;
         let create_guard = if remove_worktree || compose_down {
             Some(self.create_lock.clone().lock_owned().await)
         } else {
@@ -290,8 +301,7 @@ impl Registry {
                     id,
                     WorkspaceCloseOptions {
                         compose_down: false,
-                        remove_worktree: false,
-                        force_remove_worktree: false,
+                        worktree: WorktreeRemoval::Keep,
                         persist: false,
                     },
                     WorkspaceCleanupCommands::default(),

@@ -188,7 +188,7 @@ async fn timeline_rechecks_workspace_after_waiting_for_close() {
         .unwrap();
     let close = fixture
         .registry
-        .close_workspace(fixture.workspace, false, false, false);
+        .close_workspace(fixture.workspace, false, WorktreeRemoval::Keep);
     let timeline = fixture.bus(Request::Timeline { after: 0 });
     tokio::pin!(close, timeline);
     std::future::poll_fn(|cx| {

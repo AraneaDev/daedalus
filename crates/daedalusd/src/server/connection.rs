@@ -7,6 +7,7 @@ use super::wait_for_done;
 use crate::registry::Registry;
 use crate::registry::client_local::DesktopRegistration;
 use daedalus_proto::actions::ActionOrigin;
+use daedalus_proto::actions_v2::client_local::ClientType;
 use daedalus_proto::transport::{IpcReadHalf, IpcStream, IpcWriteHalf};
 use daedalus_proto::{
     ClientMessage, CodecError, MAX_FRAME_SIZE, ProtoError, Request, ResponsePayload, ServerEvent,
@@ -321,7 +322,7 @@ async fn dispatch_connection_message(
         ClientMessage::LocalClient(command) => match &state.local_registration {
             Some(registration) => state
                 .registry
-                .client_local_command(registration.owner, false, command)
+                .client_local_command(registration.owner, ClientType::Desktop, command)
                 .await
                 .map(ResponsePayload::LocalClient),
             None => Err(ProtoError::Unauthorized(

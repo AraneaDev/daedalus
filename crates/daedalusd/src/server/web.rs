@@ -1,7 +1,7 @@
 use super::{action_auth::Credentials, actions, constant_time_eq, report_task_exit};
 use crate::registry::Registry;
 use daedalus_proto::actions::{ActionOrigin, ActionRequest, VERSION, catalog, error_code};
-use daedalus_proto::actions_v2::client_local::{self, ClientCommand};
+use daedalus_proto::actions_v2::client_local::{self, ClientCommand, ClientType};
 use daedalus_proto::actions_v2::{ActionCall, ActionRequest as V2Request, EventCursor};
 use daedalus_proto::{ProtoError, WorkspaceId};
 use http_body_util::{BodyExt, Full, Limited};
@@ -397,7 +397,11 @@ impl Routes {
         else {
             return invalid_action();
         };
-        match self.registry.client_local_command(key, true, command).await {
+        match self
+            .registry
+            .client_local_command(key, ClientType::Browser, command)
+            .await
+        {
             Ok(reply) => json_response(StatusCode::OK, json!(reply)),
             Err(ProtoError::Unauthorized(_)) => browser_unauthorized(),
             Err(_) => invalid_action(),

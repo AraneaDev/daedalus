@@ -162,7 +162,7 @@ impl ClientLocal {
     pub(crate) fn command(
         &self,
         owner: Uuid,
-        browser: bool,
+        client: ClientType,
         command: ClientCommand,
     ) -> Result<CommandResult, ProtoError> {
         let now = Instant::now();
@@ -171,13 +171,10 @@ impl ClientLocal {
         let (id, session) = state
             .sessions
             .iter_mut()
-            .find(|(_, session)| {
-                session.owner == owner
-                    && (session.info.client_type == ClientType::Browser) == browser
-            })
+            .find(|(_, session)| session.owner == owner && session.info.client_type == client)
             .ok_or_else(|| denied("Unknown client registration."))?;
         let id = *id;
-        if browser {
+        if client == ClientType::Browser {
             session.lease = Some(now + BROWSER_LEASE);
         }
         if command == ClientCommand::Disconnect {
@@ -224,7 +221,7 @@ impl ClientLocal {
             ClientCommand::Finish { outcome, .. } if request.status == Status::Running => {
                 let status = match outcome {
                     Completion::Completed(output) => {
-                        validate_output(request.action, browser, &output)?;
+                        validate_output(request.action, client, &output)?;
                         event = Some((request.action, request.origin));
                         Status::Completed(output)
                     }
@@ -377,7 +374,11 @@ fn validate_input(request: &ActionRequest) -> Result<(), ProtoError> {
     }
 }
 
-fn validate_output(action: ActionKind, browser: bool, output: &Output) -> Result<(), ProtoError> {
+fn validate_output(
+    action: ActionKind,
+    client: ClientType,
+    output: &Output,
+) -> Result<(), ProtoError> {
     use ActionKind::*;
     let valid = match (action, output) {
         (ClipboardReadText, Output::ClipboardText { text }) => text.len() <= MAX_TEXT_BYTES,
@@ -385,7 +386,7 @@ fn validate_output(action: ActionKind, browser: bool, output: &Output) -> Result
             valid_basename(basename) && text.len() <= MAX_TEXT_BYTES
         }
         (ClipboardWriteText | OpenUrl | OpenEditor | PickSave, Output::Done) => true,
-        (PickSave, Output::DownloadStarted) => browser,
+        (PickSave, Output::DownloadStarted) => client == ClientType::Browser,
         _ => false,
     };
     if valid {
@@ -427,7 +428,7 @@ mod tests {
             panic!("receipt")
         };
         let (ClientReply::Prompt(Some(prompt)), None) = local
-            .command(owner.owner, false, ClientCommand::Poll)
+            .command(owner.owner, ClientType::Desktop, ClientCommand::Poll)
             .unwrap()
         else {
             panic!("prompt")
@@ -438,7 +439,7 @@ mod tests {
             local
                 .command(
                     owner.owner,
-                    false,
+                    ClientType::Desktop,
                     ClientCommand::Begin {
                         approval_id: prompt.approval_id
                     }
@@ -476,14 +477,18 @@ mod tests {
             panic!("receipt")
         };
         let (ClientReply::Prompt(Some(prompt)), _) = local
-            .command(owner.owner, false, ClientCommand::Poll)
+            .command(owner.owner, ClientType::Desktop, ClientCommand::Poll)
             .unwrap()
         else {
             panic!("prompt")
         };
         let approval_id = prompt.approval_id;
         local
-            .command(owner.owner, false, ClientCommand::Begin { approval_id })
+            .command(
+                owner.owner,
+                ClientType::Desktop,
+                ClientCommand::Begin { approval_id },
+            )
             .unwrap();
         let command = |text: String| ClientCommand::Finish {
             approval_id,
@@ -493,21 +498,21 @@ mod tests {
             local
                 .command(
                     owner.owner,
-                    false,
+                    ClientType::Desktop,
                     command("é".repeat(MAX_TEXT_BYTES / 2 + 1))
                 )
                 .is_err()
         );
         assert_eq!(
             local
-                .command(owner.owner, false, command("private".into()))
+                .command(owner.owner, ClientType::Desktop, command("private".into()))
                 .unwrap()
                 .1,
             Some((ActionKind::ClipboardReadText, origin))
         );
         assert!(
             local
-                .command(owner.owner, false, command("repeat".into()))
+                .command(owner.owner, ClientType::Desktop, command("repeat".into()))
                 .is_err()
         );
         let deadline = local.lock().requests[&call.request_id.unwrap()].deadline;
@@ -546,7 +551,7 @@ mod tests {
             panic!("receipt")
         };
         let (ClientReply::Prompt(Some(prompt)), _) = local
-            .command(credential, true, ClientCommand::Poll)
+            .command(credential, ClientType::Browser, ClientCommand::Poll)
             .unwrap()
         else {
             panic!("prompt")
@@ -554,11 +559,19 @@ mod tests {
         let approval_id = prompt.approval_id;
         assert!(
             local
-                .command(credential, false, ClientCommand::Begin { approval_id })
+                .command(
+                    credential,
+                    ClientType::Desktop,
+                    ClientCommand::Begin { approval_id }
+                )
                 .is_err()
         );
         local
-            .command(credential, true, ClientCommand::Begin { approval_id })
+            .command(
+                credential,
+                ClientType::Browser,
+                ClientCommand::Begin { approval_id },
+            )
             .unwrap();
         let deadline = local.lock().sessions[&id].lease.unwrap();
         local.lock().sweep(deadline);
@@ -579,7 +592,7 @@ mod tests {
             local
                 .command(
                     credential,
-                    true,
+                    ClientType::Browser,
                     ClientCommand::Finish {
                         approval_id,
                         outcome: Completion::Completed(Output::Done)
