@@ -912,7 +912,7 @@ function renderWidgetSettings() {
           ), "widget.activate"), browserSettings.workspace));
         } else {
           list.append(widgetSurfaces.bindActionWorkspace(button(action.label, () => void widgetSurfaces.invokeWidget(
-            widget.id, state.revision, action.id, browserSettings.workspace, true
+            widget.id, state.revision, action.id, browserSettings.workspace, { direct: true }
           ), "widget.invoke"), browserSettings.workspace));
         }
       }
@@ -939,7 +939,7 @@ function renderWidgetSettings() {
   const open = result.querySelector("details")?.open;
   const readAt = results ? cache.readAt.get(widget.id) : null;
   stableList(result, stringifyWorkbenchJson([value, elements, readAt]), () => {
-    const update = renderWidgetResult(value, "light_and_text", false);
+    const update = renderWidgetResult(value, "light_and_text", { showDetails: false });
     const freshness = element("p", "Last read · " + (readAt ?? "Unavailable"));
     freshness.className = "widget-result-freshness";
     update.append(freshness);

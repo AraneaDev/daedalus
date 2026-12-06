@@ -252,7 +252,7 @@ function openAttentionPlan(view, target, origin) {
   focusPlanControl(taskKey ?? target.planId, taskKey ? "task-details" : "plan-details");
 }
 
-function closeAttentionPlan(view, focus = true, hidePlan = false) {
+function closeAttentionPlan(view, { focus = true, hidePlan = false } = {}) {
   const { origin, taskKey } = view.attentionPlan;
   view.attentionPlan = null;
   if (taskKey) view.planSelection.expandedTask = null;
@@ -302,7 +302,7 @@ function planTaskCard(view, plan, task, active) {
   return card;
 }
 
-function planTaskGroups(view, plan, active, expanded) {
+function planTaskGroups(view, plan, active, { expanded = false } = {}) {
   const groups = element("div");
   groups.className = "plan-task-groups";
   const summary = element("ul");
@@ -384,7 +384,7 @@ function renderPlan(view, plan, active) {
     card.append(instruction);
   }
   const expand = button(open ? "Hide plan details" : reviewing ? "Review revision " + plan.revision : "View plan details", () => {
-    if (open && view.attentionPlan?.planId === plan.id) return closeAttentionPlan(view, true, true);
+    if (open && view.attentionPlan?.planId === plan.id) return closeAttentionPlan(view, { focus: true, hidePlan: true });
     if (open) return closePlanDetail(view, true);
     view.attentionPlan = null;
     view.planSelection.expandedPlan = plan.id;
@@ -453,10 +453,10 @@ function renderPlan(view, plan, active) {
       card.append(review);
     } else {
       card.append(element("h3", "Team"), planTerminalRows(view, plan));
-      if (plan.tasks.length) card.append(planTaskGroups(view, plan, active, true));
+      if (plan.tasks.length) card.append(planTaskGroups(view, plan, active, { expanded: true }));
     }
     if (active && !reviewing) card.append(planCli(view, plan), cancelPlanButton(view, plan));
-  } else if (plan.tasks.length && !reviewing) card.append(planTaskGroups(view, plan, active, false));
+  } else if (plan.tasks.length && !reviewing) card.append(planTaskGroups(view, plan, active, { expanded: false }));
   return card;
 }
 

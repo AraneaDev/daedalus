@@ -719,7 +719,7 @@ function renderAttention(view) {
     focusAttention(view, origin);
   }
   if (view.attentionPlan && !items.some(({ key }) => key === view.attentionPlan.origin.keys[0])) {
-    planActions.closeAttentionPlan(view, byId("board-plan").contains(document.activeElement));
+    planActions.closeAttentionPlan(view, { focus: byId("board-plan").contains(document.activeElement) });
   }
 }
 
