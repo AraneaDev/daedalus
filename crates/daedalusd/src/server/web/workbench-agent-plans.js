@@ -1,8 +1,8 @@
 import { closeResultDetails } from "./workbench-agent-activity.js";
 import {
-  boardDestination, boardSetupStep, boardStatus, clearBoardStatus, currentBoardView, closeTaskDetails, focusAttention,
-  isCurrentBoard, leaveAgentBoard, openBoardSetup, readNonEmpty, renderAttention, requireBoard, requiredSelect,
-  requiredText, updateBoardPanel, updateRequiredOptions, writeBoard,
+  boardActions, boardDestination, boardSetupStep, boardStatus, clearBoardStatus, currentBoardView, closeTaskDetails,
+  focusAttention, isCurrentBoard, leaveAgentBoard, openBoardSetup, readNonEmpty, renderAttention, requireBoard,
+  requiredSelect, requiredText, updateBoardPanel, updateRequiredOptions, writeBoard,
 } from "./workbench-agent-board.js";
 import { closeBoardOperation, openBoardOperation, updateBoardOperationOptions } from "./workbench-agent-operations.js";
 import { availableAgentPanes, registrationFields, renderMembers } from "./workbench-agent-participants.js";
@@ -31,7 +31,7 @@ function planSelection(workspace) {
 
 function renderPlanSurfaces(view) {
   renderPlanBoard(view);
-  if (view.state && view.section === "participants") renderMembers(view);
+  if (view.state && view.section === "participants") renderMembers(view, boardActions);
 }
 
 function applyPlanWriteReply(view, board) {
@@ -514,7 +514,7 @@ function setPlanOverview(view, open, focus = true) {
 }
 
 function renderPlanBoard(view) {
-  renderAttention(view);
+  renderAttention(view, boardActions);
   const { plans, planError, planOverview } = view;
   const { expandedPlan, expandedTask, showPlanHistory } = view.planSelection;
   renderGoalEntry(view);

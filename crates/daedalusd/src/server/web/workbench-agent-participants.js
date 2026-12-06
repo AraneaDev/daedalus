@@ -1,19 +1,17 @@
 import {
-  boardDestination, boardStatus, currentBoardView, isCurrentBoard, leaveAgentBoard, member, onlineMembers, policyLabel,
-  renderTasks, requireBoard, requiredSelect, selectBoardSection, writeBoard,
+  boardDestination, boardStatus, currentBoardView, isCurrentBoard, member, onlineMembers, policyLabel, requireBoard,
+  requiredSelect, writeBoard,
 } from "./workbench-agent-board.js";
 import { eligibleAgentPanes, paneOptions, updateAgentPicker } from "./workbench-agent-picker.js";
 import { readBrowserPreference, writeBrowserPreference } from "./workbench-browser-preferences.js";
 import { button, byId, element, labeledInput, on, stableList, textInput, valueOf } from "./workbench-ui.js";
 
-let planActions;
 let operationActions;
 let activityActions;
 let actionRpc;
 let session;
 
-function startAgentParticipants(plans, operations, activity, workbench) {
-  planActions = plans;
+function startAgentParticipants(operations, activity, workbench) {
   operationActions = operations;
   activityActions = activity;
   ({ actionRpc, session } = workbench);
@@ -46,7 +44,7 @@ function renderRegistrationEntries(view, workspace, actions) {
   if (!empty.hidden) empty.textContent = entries.length
     ? "No participants are registered." : "Start an Agent terminal to register a participant.";
 }
-function renderParticipantCards(view, { participants, orchestrator }) {
+function renderParticipantCards(view, { participants, orchestrator }, actions) {
   const active = view.plans?.active;
   stableList(byId("board-agent-list"), JSON.stringify([
     participants, orchestrator, view.state?.tasks, view.state?.proposals, active?.lead, active?.team,
@@ -74,26 +72,18 @@ function renderParticipantCards(view, { participants, orchestrator }) {
       const controls = element("div");
       controls.className = "controls";
       const primary = online
-        ? button("Open terminal", () => leaveAgentBoard(pane), "terminal.snapshot", "launch")
+        ? button("Open terminal", () => actions.leaveAgentBoard(pane), "terminal.snapshot", "launch")
         : button("Reconnect", () => operationActions.openReconnect(view, entry), "agent.join", "refresh");
       primary.classList.add("primary");
       primary.setAttribute("aria-label", (online ? "Open terminal" : "Reconnect participant") + " · " + name);
       controls.append(primary);
-      const tasks = button("Tasks · " + assigned.length, () => {
-        if (!isCurrentBoard(view) || view.section !== "participants" || !member(view, name)) return;
-        selectBoardSection(view, "tasks");
-        planActions.collapsePlanSelection(view);
-        const filter = byId("board-task-filter");
-        filter.value = view.filter = name;
-        renderTasks(view);
-        filter.focus();
-      }, null, "tasks");
+      const tasks = button("Tasks · " + assigned.length, () => actions.showParticipantTasks(view, name), null, "tasks");
       tasks.setAttribute("aria-label", tasks.textContent + " for " + name);
       tasks.dataset.focusKey = "participant-tasks";
       controls.append(tasks, activityActions.inboxOpener(view, name, true));
       if (online && orchestrator !== name) {
         const lead = button("Set orchestrator", () =>
-          void writeBoard(view, "agent.select_orchestrator", () => {
+          void actions.writeBoard(view, "agent.select_orchestrator", () => {
             requireBoard(member(view, name)?.online, "This participant is offline.");
             return { name };
           }, () => "Orchestrator selected."), "agent.select_orchestrator", "check");
@@ -101,7 +91,7 @@ function renderParticipantCards(view, { participants, orchestrator }) {
         lead.setAttribute("aria-label", lead.textContent + " · " + name);
         controls.append(lead);
       }
-      const leave = button("Remove", () => void writeBoard(view, "agent.leave", () => {
+      const leave = button("Remove", () => void actions.writeBoard(view, "agent.leave", () => {
         requireBoard(member(view, name), "This participant is no longer registered.");
         const blocker = participantRemovalBlocker(view, name);
         requireBoard(!blocker, blocker);
@@ -123,11 +113,11 @@ function renderParticipantCards(view, { participants, orchestrator }) {
       return card;
     }), "button", boardDestination(view));
 }
-function renderMembers(view) {
+function renderMembers(view, actions) {
   const { participants } = view.state;
   renderApprovalPolicy(view);
-  renderParticipantCards(view, view.state);
-  renderRegistrationEntries(view, undefined, { openRegistration });
+  renderParticipantCards(view, view.state, actions);
+  renderRegistrationEntries(view, undefined, actions);
   const compose = byId("send-agent-message");
   const focusedCompose = document.activeElement === compose;
   compose.disabled = !onlineMembers(view).length;

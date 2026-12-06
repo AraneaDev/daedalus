@@ -35,7 +35,7 @@ settings.startSettings({
   showAgentBoard,
 }, workspaceSurfaces, templateLibrary);
 startAgentBoard(plans, operations, activity, participants);
-participants.startAgentParticipants(plans, operations, activity, { actionRpc, session });
+participants.startAgentParticipants(operations, activity, { actionRpc, session });
 operations.startAgentOperations(plans, activity);
 clipboard.startLocalClient();
 startWorkbench({ board: { captureBoardVisit, leaveAgentBoard }, clipboard, coordination, settings, setup });

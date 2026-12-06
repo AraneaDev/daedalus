@@ -257,7 +257,7 @@ function selectBoardSection(view, section, load = true) {
   planActions.renderGoalEntry(view);
   if (!load) return;
   if (section === "participants") {
-    if (view.state) participantActions.renderMembers(view);
+    if (view.state) participantActions.renderMembers(view, boardActions);
     void readAgentList(view);
   }
   if (section === "inbox") void activityActions.readInbox(view);
@@ -305,13 +305,29 @@ function openBoardSetup(view, opener, goal = false) {
   }
 }
 
+function showParticipantTasks(view, name) {
+  if (!isCurrentBoard(view) || view.section !== "participants" || !member(view, name)) return;
+  selectBoardSection(view, "tasks");
+  planActions.collapsePlanSelection(view);
+  const filter = byId("board-task-filter");
+  filter.value = view.filter = name;
+  renderTasks(view, boardActions);
+  filter.focus();
+}
+
+// What the board views may do. Views call these; they never name the controller directly.
+const boardActions = {
+  closeTaskDetails, leaveAgentBoard, openAttention, showParticipantTasks, showTaskDetails, writeBoard,
+  openRegistration: (view, pane) => participantActions.openRegistration(view, pane),
+};
+
 function readBoard(view) {
   if (view.read) return view.read;
   view.lastRead = Date.now();
   view.read = agentRead(view, "agent.board").then((state) => {
     if (isCurrentBoard(view)) {
       view.state = state;
-      renderBoard(view);
+      renderBoard(view, boardActions);
       restoreTerminalBoardVisit(view);
     }
   }).finally(() => { view.read = null; });
@@ -400,9 +416,9 @@ function readAgentList(view, explicit = false) {
     if (!current() || view.state !== previous) return false;
     if (previous) {
       view.state = { ...previous, participants: roster.participants, orchestrator: roster.orchestrator };
-      renderBoard(view);
+      renderBoard(view, boardActions);
     } else {
-      participantActions.renderParticipantCards(view, roster);
+      participantActions.renderParticipantCards(view, roster, boardActions);
     }
     clearBoardStatus("participants-read");
     return true;
@@ -627,7 +643,7 @@ function renderDispatchEntry(view) {
   if (hadFocus && entry.hidden && !drafting) boardDestination(view)?.focus({ preventScroll: true });
 }
 
-function renderBoard(view) {
+function renderBoard(view, actions) {
   const state = view.state;
   const lead = orchestrator(view);
   renderDispatchEntry(view);
@@ -641,14 +657,14 @@ function renderBoard(view) {
   fillSelect(filter, [["", "All participants"], ...participantOptions(state.participants)], view.filter);
   view.filter = filter.value;
   planActions.renderPlanBoard(view);
-  renderTasks(view);
-  participantActions.renderMembers(view);
-  renderTaskDetails(view);
+  renderTasks(view, actions);
+  participantActions.renderMembers(view, actions);
+  renderTaskDetails(view, actions);
 }
 on("board-task-filter", "change", () => {
   boardView.filter = valueOf("board-task-filter");
   if (boardView.details && !boardView.operation) closeTaskDetails(boardView, false);
-  else renderTasks(boardView);
+  else renderTasks(boardView, boardActions);
 });
 
 function attentionItems(view) {
@@ -690,7 +706,7 @@ function focusAttention(view, origin) {
   (control ?? boardDestination(view))?.focus();
 }
 
-function renderAttention(view) {
+function renderAttention(view, actions) {
   const list = byId("board-attention-list");
   const active = document.activeElement;
   const origin = list.contains(active) ? attentionOrigin(list, active) : null;
@@ -705,7 +721,7 @@ function renderAttention(view) {
     const reason = element("p", item.reason);
     reason.className = "board-meta";
     reason.id = "board-attention-reason-" + index;
-    const action = button(item.action, (event) => openAttention(view, item.key, attentionOrigin(list, event.currentTarget)));
+    const action = button(item.action, (event) => actions.openAttention(view, item.key, attentionOrigin(list, event.currentTarget)));
     action.dataset.focusKey = "attention";
     if (item.kind === "reconnect") action.setAttribute("aria-label", item.action + " · " + item.participant);
     action.setAttribute("aria-describedby", title.id + " " + reason.id);
@@ -739,7 +755,7 @@ function openAttention(view, key, origin) {
   }
 }
 
-function renderTasks(view) {
+function renderTasks(view, actions) {
   const { proposals, tasks } = view.state;
   const assigned = ({ to }) => !view.filter || to === view.filter;
   const heading = byId("board-standalone-heading");
@@ -779,7 +795,7 @@ function renderTasks(view) {
         const card = element("article");
         card.className = "board-task-card";
         card.dataset.focusGroup = task.id;
-        const inspect = button(task.goal, () => showTaskDetails(view, task.id));
+        const inspect = button(task.goal, () => actions.showTaskDetails(view, task.id));
         inspect.setAttribute("aria-label", task.goal);
         inspect.setAttribute("aria-controls", "board-detail");
         if (view.details === task.id) inspect.setAttribute("aria-current", "true");
@@ -805,7 +821,7 @@ function renderTasks(view) {
       notice.className = "board-meta";
       return notice;
     }
-    return button("Claim next · " + name, () => void writeBoard(view, "agent.claim", () => {
+    return button("Claim next · " + name, () => void actions.writeBoard(view, "agent.claim", () => {
       const latestBlocker = managedClaimBlocker(view, name);
       requireBoard(!latestBlocker, latestBlocker);
       requireBoard(hasStandaloneWorkToClaim(view, name), "The participant can no longer claim queued work.");
@@ -899,9 +915,9 @@ function showTaskDetails(view, id, attentionOrigin = null) {
   if (!view.details) view.detailsAnchor = boardListAnchor();
   view.details = id;
   view.detailsAttentionOrigin = attentionOrigin;
-  renderAttention(view);
-  renderTasks(view);
-  renderTaskDetails(view);
+  renderAttention(view, boardActions);
+  renderTasks(view, boardActions);
+  renderTaskDetails(view, boardActions);
   byId("board-detail").scrollTop = 0;
   byId("board-task-heading").focus();
 }
@@ -916,8 +932,8 @@ function closeTaskDetails(view, focus = true) {
   byId("board-detail").hidden = true;
   updateBoardPanel();
   if (view.state) {
-    renderAttention(view);
-    renderTasks(view);
+    renderAttention(view, boardActions);
+    renderTasks(view, boardActions);
   }
   if (focus) restoreBoardListAnchor(anchor);
   if (focus && origin) focusAttention(view, origin);
@@ -928,7 +944,7 @@ function closeTaskDetails(view, focus = true) {
 }
 on("board-detail-back", "click", () => closeTaskDetails(boardView));
 
-function renderTaskDetails(view) {
+function renderTaskDetails(view, actions) {
   if (view.operation || !view.details) return;
   const task = taskById(view, view.details);
   const proposed = Boolean(proposalById(view, view.details));
@@ -951,11 +967,11 @@ function renderTaskDetails(view) {
         ["agent.approve", "Approve task", "Task approved.", "check"],
         ["agent.reject", "Reject task", "Task rejected.", "close"],
       ]) {
-        controls.append(button(label, () => void writeBoard(view, action, () => {
+        controls.append(button(label, () => void actions.writeBoard(view, action, () => {
           requireBoard(proposalById(view, task.id), "This proposal is no longer pending.");
           return { task: task.id };
         }, (_, selected) => {
-          if (selected) closeTaskDetails(view, byId("board-detail").contains(document.activeElement));
+          if (selected) actions.closeTaskDetails(view, byId("board-detail").contains(document.activeElement));
           return message;
         }), action, icon));
       }
@@ -973,7 +989,7 @@ function renderTaskDetails(view) {
     }
     if (terminal) controls.append(button("Open terminal", () => {
       const current = member(view, taskById(view, task.id)?.to);
-      if (current?.online && current.pane === terminal && isCurrentBoard(view)) leaveAgentBoard(terminal);
+      if (current?.online && current.pane === terminal && isCurrentBoard(view)) actions.leaveAgentBoard(terminal);
     }, "terminal.snapshot", "launch"));
     const state = element("p", proposed ? "Needs approval" : task.claimed ? "In progress" : "Queued");
     state.className = "sr-only";
@@ -1039,17 +1055,17 @@ document.addEventListener("workbench:workspace", () => {
   if (!isCurrentBoard(view)) return showAgentBoard(false);
   if (view.state) {
     renderBoardSetup(view);
-    participantActions.renderMembers(view);
+    participantActions.renderMembers(view, boardActions);
     planActions.renderPlanBoard(view);
   }
   if (Date.now() - view.lastRead > 4500) void refreshBoard(view);
 });
 
 export {
-  activeTask, agentRead, boardBrief, boardDestination, boardParticipants, boardSetupStep, boardStatus, captureBoardVisit,
+  activeTask, agentRead, boardActions, boardBrief, boardDestination, boardParticipants, boardSetupStep, boardStatus, captureBoardVisit,
   clearBoardStatus, closeTaskDetails, currentBoardView, dispatchLabel, emptyEventPage, focusAttention, isCurrentBoard,
   leaveAgentBoard, member, onlineMembers, openBoardSetup, orchestrator, participantOptions, policyDescription, policyLabel,
-  proposalById, readNonEmpty, renderAttention, renderDispatchEntry, renderTaskDetails, renderTasks, requireBoard,
+  proposalById, readNonEmpty, renderAttention, renderDispatchEntry, renderTaskDetails, requireBoard,
   requiredSelect, requiredText, selectBoardSection, setBoardDraftControls, showAgentBoard, startAgentBoard, taskById,
   updateBoardPanel, updateRequiredOptions, writeBoard,
 };

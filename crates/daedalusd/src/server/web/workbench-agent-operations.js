@@ -1,8 +1,8 @@
 import {
-  activeTask, boardBrief, boardDestination, boardParticipants, closeTaskDetails, currentBoardView, dispatchLabel,
-  focusAttention, member, onlineMembers, orchestrator, participantOptions, policyDescription, proposalById, readNonEmpty,
-  renderDispatchEntry, renderTaskDetails, requireBoard, requiredSelect, requiredText, setBoardDraftControls, taskById,
-  updateBoardPanel, updateRequiredOptions, writeBoard,
+  activeTask, boardActions, boardBrief, boardDestination, boardParticipants, closeTaskDetails, currentBoardView,
+  dispatchLabel, focusAttention, member, onlineMembers, orchestrator, participantOptions, policyDescription, proposalById,
+  readNonEmpty, renderDispatchEntry, renderTaskDetails, requireBoard, requiredSelect, requiredText, setBoardDraftControls,
+  taskById, updateBoardPanel, updateRequiredOptions, writeBoard,
 } from "./workbench-agent-board.js";
 import { availableAgentPanes, requireAvailablePane } from "./workbench-agent-participants.js";
 import { paneOptions } from "./workbench-agent-picker.js";
@@ -74,7 +74,7 @@ function closeBoardOperation(view, focus = true) {
   byId("board-operation").hidden = true;
   renderDispatchEntry(view);
   planActions.renderGoalEntry(view);
-  if (view.state) renderTaskDetails(view);
+  if (view.state) renderTaskDetails(view, boardActions);
   activityActions.renderResultDetails(view);
   if (focus && operation.attentionOrigin && !view.planOverview) focusAttention(view, operation.attentionOrigin);
   else if (focus) {
