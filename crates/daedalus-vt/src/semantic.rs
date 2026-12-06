@@ -1,5 +1,5 @@
-use crate::text_util::truncate_utf8_tail;
-use crate::{MAX_TRACE_BYTES, SemanticEvent, VtEngine};
+use crate::text_util::{MAX_TRACE_BYTES, truncate_utf8_tail};
+use crate::{SemanticEvent, VtEngine};
 use daedalus_proto::{FailureTrace, PaneId, PaneStatus};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};

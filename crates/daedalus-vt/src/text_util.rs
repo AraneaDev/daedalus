@@ -1,3 +1,5 @@
+pub const MAX_TRACE_BYTES: usize = 64 * 1024;
+
 pub fn truncate_utf8_tail(s: String, max_bytes: usize) -> String {
     if s.len() <= max_bytes {
         return s;

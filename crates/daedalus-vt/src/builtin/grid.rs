@@ -8,9 +8,8 @@ use std::collections::VecDeque;
 use unicode_width::UnicodeWidthChar;
 
 pub use crate::search::MAX_SEARCH_MATCHES;
-pub use crate::text_util::truncate_utf8_tail;
+pub use crate::text_util::{MAX_TRACE_BYTES, truncate_utf8_tail};
 
-pub const MAX_TRACE_BYTES: usize = 64 * 1024;
 // Combining input can arrive indefinitely without advancing the cursor.
 const MAX_CELL_TEXT_BYTES: usize = 256;
 
