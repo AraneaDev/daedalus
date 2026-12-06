@@ -1,3 +1,4 @@
+use crate::accept_backoff::AcceptBackoff;
 use crate::registry::Registry;
 use daedalus_proto::actions::ActionOrigin;
 use daedalus_proto::actions_v2::ActionKind;
@@ -10,7 +11,7 @@ use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
-use tracing::{debug, error, info, warn};
+use tracing::{debug, info, warn};
 
 const MAX_LINE_BYTES: usize = 65_536;
 const MAX_HOOK_CONNECTIONS: usize = 32;
@@ -81,6 +82,7 @@ impl ExternalHookServer {
         tokio::pin!(shutdown);
         let (stop_tx, stop_rx) = watch::channel(false);
         let mut connections = JoinSet::new();
+        let mut backoff = AcceptBackoff::new("external_status_hook");
 
         loop {
             tokio::select! {
@@ -90,16 +92,18 @@ impl ExternalHookServer {
                     break;
                 }
                 Some(_) = connections.join_next(), if !connections.is_empty() => {}
-                accept_res = self.listener.accept(), if connections.len() < MAX_HOOK_CONNECTIONS => {
+                _ = backoff.wait(), if backoff.is_paused() => {}
+                accept_res = self.listener.accept(),
+                    if connections.len() < MAX_HOOK_CONNECTIONS && !backoff.is_paused() =>
+                {
                     match accept_res {
                         Ok(stream) => {
+                            backoff.succeeded();
                             let reg = Arc::clone(&self.registry);
                             let stop = stop_rx.clone();
                             connections.spawn(handle_hook_client(stream, reg, stop));
                         }
-                        Err(e) => {
-                            error!(error = %e, "external hook accept failed");
-                        }
+                        Err(e) => backoff.failed(&e),
                     }
                 }
             }
