@@ -97,14 +97,22 @@ pub(crate) fn scroll_request<'a>(
     Some((region, scroll, offset))
 }
 
-pub(super) fn append(
+fn set_disclosure(node: &mut Node, expanded: bool) {
+    node.set_expanded(expanded);
+    node.add_action(if expanded {
+        AccessAction::Collapse
+    } else {
+        AccessAction::Expand
+    });
+}
+
+fn workspace_tabs(
     state: &AppState,
     layout: &WorkspaceLayout,
     scale: f32,
     root: &mut Node,
     nodes: &mut Vec<(NodeId, Node)>,
-) -> Option<NodeId> {
-    let workspace = state.active_workspace_id?;
+) {
     if let Some(toolbar) = layout.workspace_toolbar(scale) {
         let mut tabs = named(Role::TabList, "Workspace views");
         tabs.set_orientation(Orientation::Horizontal);
@@ -129,6 +137,128 @@ pub(super) fn append(
         root.push_child(WORKSPACE_TABS);
         nodes.push((WORKSPACE_TABS, tabs));
     }
+}
+
+fn editor_field_node(
+    field: agent_board::Field,
+    editor: &agent_board::Editor,
+    id: NodeId,
+    item: &Item,
+    next_editor_run: &mut u64,
+    nodes: &mut Vec<(NodeId, Node)>,
+) -> Node {
+    let value = editor.value(field);
+    let selection = editor.selection_endpoints(field);
+    let mut child = if field.is_multiline() {
+        let mut field_node =
+            editable_multiline_field(field.label(), value, selection, next_editor_run, nodes);
+        if field != agent_board::Field::Artifacts {
+            field_node.set_required();
+        }
+        field_node
+            .set_description("Shift+Enter adds a line. Page Up and Page Down show more lines.");
+        field_node
+    } else {
+        let run = NodeId(id.0 ^ 0x0100_0000_0000_0000);
+        editable_field(field.label(), value, run, selection, nodes)
+    };
+    child.set_bounds(bounds(item.visible_rect()));
+    child.add_action(AccessAction::Focus);
+    child
+}
+
+fn describe_action(
+    child: &mut Node,
+    action: &Action,
+    item: &Item,
+    state: &AppState,
+    has_lead_options: bool,
+) {
+    match action {
+        Action::WorkspacePicker => {
+            child.set_label(format!("{} · Switch workspace", item.label));
+            let expanded = state.agent_board.workspace_picker_return.is_some();
+            set_disclosure(child, expanded);
+        }
+        Action::CloseDetails if matches!(state.agent_board.details, Some(Details::Result(_))) => {
+            child.set_label("Back to Activity");
+        }
+        Action::Edit(EditorKind::Dispatch) => {
+            child.set_description("Send a standalone task to one participant.");
+        }
+        Action::ActivityParticipantPicker => {
+            child.set_label("Activity participant");
+            child.set_value(
+                item.label
+                    .strip_prefix("Activity participant · ")
+                    .unwrap_or(&item.label),
+            );
+            child.set_has_popup(HasPopup::Listbox);
+            let expanded = state.agent_board.activity_participant_open;
+            set_disclosure(child, expanded);
+        }
+        Action::InboxPicker => {
+            child.set_label("Inbox recipient");
+            if let Some(name) = &state.agent_board.inbox_member {
+                child.set_value(name);
+            }
+            child.set_has_popup(HasPopup::Listbox);
+            let expanded = state.agent_board.inbox_picker_open;
+            set_disclosure(child, expanded);
+        }
+        Action::TaskFilter => {
+            child.set_expanded(state.agent_board.task_filter_open);
+        }
+        Action::Plan(PlanAction::GoalLeadPicker(session)) => {
+            if let Some(editor) = state
+                .agent_board
+                .editor
+                .as_ref()
+                .filter(|editor| editor.session == *session)
+            {
+                child.set_label("Lead");
+                child.set_value(item.label.strip_prefix("Lead · ").unwrap_or(&item.label));
+                child.set_has_popup(HasPopup::Listbox);
+                set_disclosure(child, editor.plan_lead_open);
+                if has_lead_options {
+                    child.set_controls(vec![GOAL_LEAD_OPTIONS]);
+                }
+            }
+        }
+        Action::ParticipantPicker(field, session) => {
+            if let Some(editor) = state
+                .agent_board
+                .editor
+                .as_ref()
+                .filter(|editor| editor.session == *session)
+            {
+                child.set_expanded(editor.open_participant_picker == Some(*field));
+            }
+        }
+        Action::Lead(name)
+        | Action::Inbox(name)
+        | Action::ParticipantTasks(name)
+        | Action::Edit(EditorKind::Reconnect(name))
+        | Action::Request(Request::Claim { name } | Request::Leave { name }) => {
+            child.set_description(name.clone());
+        }
+        Action::Focus(pane)
+        | Action::Edit(EditorKind::Join(pane) | EditorKind::Rebind { pane, .. }) => {
+            child.set_description(agent_board::pane_name(state, *pane));
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn append(
+    state: &AppState,
+    layout: &WorkspaceLayout,
+    scale: f32,
+    root: &mut Node,
+    nodes: &mut Vec<(NodeId, Node)>,
+) -> Option<NodeId> {
+    let workspace = state.active_workspace_id?;
+    workspace_tabs(state, layout, scale, root, nodes);
     let mut focus = None;
     if let Some(board) = &layout.agent_board {
         let mut node = named(Role::Group, "Agent Board");
@@ -173,29 +303,8 @@ pub(super) fn append(
                     .as_ref()
                     .filter(|editor| editor.session == *session)
             {
-                let value = editor.value(*field);
-                let selection = editor.selection_endpoints(*field);
-                let mut child = if field.is_multiline() {
-                    let mut field_node = editable_multiline_field(
-                        field.label(),
-                        value,
-                        selection,
-                        &mut next_editor_run,
-                        nodes,
-                    );
-                    if *field != agent_board::Field::Artifacts {
-                        field_node.set_required();
-                    }
-                    field_node.set_description(
-                        "Shift+Enter adds a line. Page Up and Page Down show more lines.",
-                    );
-                    field_node
-                } else {
-                    let run = NodeId(id.0 ^ 0x0100_0000_0000_0000);
-                    editable_field(field.label(), value, run, selection, nodes)
-                };
-                child.set_bounds(bounds(item.visible_rect()));
-                child.add_action(AccessAction::Focus);
+                let child =
+                    editor_field_node(*field, editor, id, item, &mut next_editor_run, nodes);
                 if item.action == state.agent_board.focused {
                     focus = Some(id);
                 }
@@ -316,104 +425,7 @@ pub(super) fn append(
                     ));
                 }
                 child.add_action(AccessAction::Focus);
-                match action {
-                    Action::WorkspacePicker => {
-                        child.set_label(format!("{} · Switch workspace", item.label));
-                        let expanded = state.agent_board.workspace_picker_return.is_some();
-                        child.set_expanded(expanded);
-                        child.add_action(if expanded {
-                            AccessAction::Collapse
-                        } else {
-                            AccessAction::Expand
-                        });
-                    }
-                    Action::CloseDetails
-                        if matches!(state.agent_board.details, Some(Details::Result(_))) =>
-                    {
-                        child.set_label("Back to Activity");
-                    }
-                    Action::Edit(EditorKind::Dispatch) => {
-                        child.set_description("Send a standalone task to one participant.");
-                    }
-                    Action::ActivityParticipantPicker => {
-                        child.set_label("Activity participant");
-                        child.set_value(
-                            item.label
-                                .strip_prefix("Activity participant · ")
-                                .unwrap_or(&item.label),
-                        );
-                        child.set_has_popup(HasPopup::Listbox);
-                        let expanded = state.agent_board.activity_participant_open;
-                        child.set_expanded(expanded);
-                        child.add_action(if expanded {
-                            AccessAction::Collapse
-                        } else {
-                            AccessAction::Expand
-                        });
-                    }
-                    Action::InboxPicker => {
-                        child.set_label("Inbox recipient");
-                        if let Some(name) = &state.agent_board.inbox_member {
-                            child.set_value(name);
-                        }
-                        child.set_has_popup(HasPopup::Listbox);
-                        let expanded = state.agent_board.inbox_picker_open;
-                        child.set_expanded(expanded);
-                        child.add_action(if expanded {
-                            AccessAction::Collapse
-                        } else {
-                            AccessAction::Expand
-                        });
-                    }
-                    Action::TaskFilter => {
-                        child.set_expanded(state.agent_board.task_filter_open);
-                    }
-                    Action::Plan(PlanAction::GoalLeadPicker(session)) => {
-                        if let Some(editor) = state
-                            .agent_board
-                            .editor
-                            .as_ref()
-                            .filter(|editor| editor.session == *session)
-                        {
-                            child.set_label("Lead");
-                            child.set_value(
-                                item.label.strip_prefix("Lead · ").unwrap_or(&item.label),
-                            );
-                            child.set_has_popup(HasPopup::Listbox);
-                            child.set_expanded(editor.plan_lead_open);
-                            child.add_action(if editor.plan_lead_open {
-                                AccessAction::Collapse
-                            } else {
-                                AccessAction::Expand
-                            });
-                            if has_lead_options {
-                                child.set_controls(vec![GOAL_LEAD_OPTIONS]);
-                            }
-                        }
-                    }
-                    Action::ParticipantPicker(field, session) => {
-                        if let Some(editor) = state
-                            .agent_board
-                            .editor
-                            .as_ref()
-                            .filter(|editor| editor.session == *session)
-                        {
-                            child.set_expanded(editor.open_participant_picker == Some(*field));
-                        }
-                    }
-                    Action::Lead(name)
-                    | Action::Inbox(name)
-                    | Action::ParticipantTasks(name)
-                    | Action::Edit(EditorKind::Reconnect(name))
-                    | Action::Request(Request::Claim { name } | Request::Leave { name }) => {
-                        child.set_description(name.clone());
-                    }
-                    Action::Focus(pane)
-                    | Action::Edit(EditorKind::Join(pane) | EditorKind::Rebind { pane, .. }) => {
-                        child.set_description(agent_board::pane_name(state, *pane));
-                    }
-                    _ => {}
-                }
+                describe_action(&mut child, action, item, state, has_lead_options);
                 if focus.is_none() && item.action == state.agent_board.focused {
                     focus = Some(id);
                 }

@@ -1,4 +1,4 @@
-use super::pane::PaneViewState;
+use super::PaneViewState;
 use super::{
     AppState, ConnectionState, FocusDirection, TerminalTabScope, WorkspaceImageTab, WorkspaceView,
     terminal_title,
@@ -61,34 +61,18 @@ impl AppState {
         self.focused_role = role;
     }
 
-    pub fn focused_divider(&self) -> Option<crate::layout::Divider> {
+    pub fn focused_divider(&self) -> Option<crate::layout::types::Divider> {
         self.focused_divider
     }
 
     /// Moves keyboard focus to `divider`, or off every divider for `None`.
-    pub fn focus_divider(&mut self, divider: Option<crate::layout::Divider>) {
+    pub fn focus_divider(&mut self, divider: Option<crate::layout::types::Divider>) {
         self.focused_divider = divider;
     }
 
     /// Drops divider focus, reporting whether a divider had it.
     pub fn clear_divider_focus(&mut self) -> bool {
         self.focused_divider.take().is_some()
-    }
-
-    /// Keeps the focused divider on the matching handle after the layout stacks or unstacks,
-    /// and drops it when the layout no longer shows three panes.
-    pub fn reconcile_divider_focus(&mut self, layout: &crate::layout::WorkspaceLayout) {
-        use crate::layout::Divider;
-        self.focused_divider = self
-            .focused_divider
-            .filter(|_| layout.panes.len() == 3)
-            .map(|divider| match (layout.stacked, divider) {
-                (true, Divider::Column) => Divider::UpperRow,
-                (true, Divider::RightRow) => Divider::LowerRow,
-                (false, Divider::UpperRow) => Divider::Column,
-                (false, Divider::LowerRow) => Divider::RightRow,
-                _ => divider,
-            });
     }
 
     /// True when the focused role fills the workspace instead of the split view.

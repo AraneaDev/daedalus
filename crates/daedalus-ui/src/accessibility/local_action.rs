@@ -40,7 +40,9 @@ pub(super) fn action(
     request: &ActionRequest,
     controls: &TerminalControls,
 ) -> Option<UiAction> {
-    let base = controls.local_prompt_base(state.local_prompt.prompt.as_ref()?.approval_id)?;
+    let base = controls
+        .modal_ids
+        .local_prompt_base(state.local_prompt.prompt.as_ref()?.approval_id)?;
     let approve = if request.target_node == base {
         false
     } else if request.target_node == NodeId(base.0 + 1) {

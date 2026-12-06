@@ -1,4 +1,4 @@
-use super::AgentPreset;
+use crate::agent_preset::AgentPreset;
 use crate::selection::Selection;
 use daedalus_proto::{
     CursorState, FailureTrace, GridDelta, GridRow, GridSnapshot, HistoryPageBounds, PaneSummary,
@@ -21,7 +21,7 @@ enum ScrollbackRequest {
 #[derive(Debug, Clone)]
 pub struct PaneViewState {
     pub summary: PaneSummary,
-    pub(super) grid_received: bool,
+    pub(crate) grid_received: bool,
     pub cursor: CursorState,
     pub viewport_rows: Vec<GridRow>,
     pub scrollback_len: usize,
@@ -57,7 +57,7 @@ impl PaneViewState {
             .then_some((self.summary.cols, self.summary.rows))
     }
 
-    pub(super) fn agent_launch_preset(summary: &PaneSummary) -> Option<AgentPreset> {
+    pub(crate) fn agent_launch_preset(summary: &PaneSummary) -> Option<AgentPreset> {
         if summary.role != daedalus_proto::PaneRole::Agent {
             return None;
         }

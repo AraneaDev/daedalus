@@ -11,7 +11,7 @@ function widgetStatusText(result) {
   return (widgetLevels[result.level] ?? "Status") + " · " + result.label;
 }
 
-export function renderWidgetResult(result, presentation = "light_and_text", showDetails = true) {
+export function renderWidgetResult(result, presentation = "light_and_text", { showDetails = true } = {}) {
   const block = element("div");
   block.className = "widget-result";
   if (!result) {
@@ -271,7 +271,7 @@ export function createWidgetSurfaces({
     stableList(pinned, signature, () => [...widgets.map((widget) => {
       const canUse = () => workspace === session.workspaceId && cachedSettingsState(workspace)?.revision === state.revision;
       const card = renderWidgetStripItem(widget.name, currentDefinition(state.document, widget), results.get(widget.id),
-        (id, origin) => { if (canUse()) void invokeWidget(widget.id, state.revision, id, workspace, false, origin); },
+        (id, origin) => { if (canUse()) void invokeWidget(widget.id, state.revision, id, workspace, { trigger: origin }); },
         (origin) => { if (canUse()) openPinnedWidgetSettings(widget.id, origin); });
       card.dataset.focusGroup = `${workspace}:${widget.id}`;
       for (const control of card.querySelectorAll('button[data-agent-action="widget.activate"]')) bindActionWorkspace(control, workspace);
@@ -327,7 +327,7 @@ export function createWidgetSurfaces({
 
     let statusShown = !elements.some(({ kind }) => kind === "status");
     if (statusShown) {
-      const status = renderWidgetResult(result, presentation, !openDetails);
+      const status = renderWidgetResult(result, presentation, { showDetails: !openDetails });
       if (openDetails) sizeWidgetStatusCell(status, presentation);
       card.append(status);
     }
@@ -355,7 +355,7 @@ export function createWidgetSurfaces({
           break;
         }
         case "status": {
-          const status = renderWidgetResult(result, presentation, !openDetails && !statusShown);
+          const status = renderWidgetResult(result, presentation, { showDetails: !openDetails && !statusShown });
           sizeWidgetStatusCell(status, presentation);
           card.append(status);
           statusShown = true;
@@ -589,7 +589,7 @@ export function createWidgetSurfaces({
       outputStatus.hidden = true;
     } else if (result.Output) {
       const output = result.Output;
-      outputStatus.replaceChildren(renderWidgetResult(output, "light_and_text", false));
+      outputStatus.replaceChildren(renderWidgetResult(output, "light_and_text", { showDetails: false }));
       outputStatus.hidden = false;
       outputStatus.scrollTop = 0;
       outputBody.replaceChildren(renderWidgetActionDetails(output));
@@ -604,7 +604,7 @@ export function createWidgetSurfaces({
     return undefined;
   }
 
-  async function invokeWidget(widgetId, revision, action, workspace, direct = false, trigger = null) {
+  async function invokeWidget(widgetId, revision, action, workspace, { direct = false, trigger = null } = {}) {
     const settings = byId("settings");
     const view = currentWidgetSettingsView();
     const stillNavigating = captureTerminalNavigation(workspace);

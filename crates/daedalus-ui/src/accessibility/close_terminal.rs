@@ -57,7 +57,7 @@ pub(super) fn action(
     if modal.submitting {
         return None;
     }
-    let base = controls.terminal_close_base(modal.session())?;
+    let base = controls.modal_ids.terminal_close_base(modal.session())?;
     let confirm = request.target_node == NodeId(base.0 + 1);
     if confirm {
         if !state.can_close_terminal(modal.target?) {

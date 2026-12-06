@@ -1,4 +1,4 @@
-use super::{AppState, ChromeLineSpec, TextRenderer, Theme, WorkspaceLayout};
+use super::{AppState, ChromeLineSpec, Rect, TextRenderer, Theme, WorkspaceLayout};
 use crate::agent_board::{
     Action, Appearance, BOARD_CONTEXT_FONT_SIZE, BOARD_CONTEXT_LINE_HEIGHT,
     BOARD_CONTEXT_POLICY_FONT_SIZE, BOARD_CONTEXT_POLICY_LINE_HEIGHT, BOARD_EXPLANATION_FONT_SIZE,
@@ -12,6 +12,7 @@ use crate::renderer::{
     BOARD_ACTION_ICON_GAP, BOARD_ACTION_ICON_SIZE, QuadInstance, approval_style,
 };
 use crate::text_edit::argument_line_ranges;
+use crate::theme::Rgba;
 use daedalus_proto::agent_bus::{Outcome, Request};
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -65,6 +66,186 @@ fn editor_icons(kind: &EditorKind) -> Option<(WorkbenchIcon, WorkbenchIcon)> {
     }
 }
 
+struct LabelStyle {
+    font: f32,
+    fg: Rgba,
+    bold: bool,
+    line: f32,
+}
+
+fn label_style(
+    item: &Item,
+    theme: &Theme,
+    s: f32,
+    compact_navigation: bool,
+    approval_hovered: bool,
+) -> LabelStyle {
+    let (font, fg, bold) = match item.appearance {
+        Appearance::Title => (18., theme.text_primary, false),
+        Appearance::EditorTitle => (16., theme.text_primary, false),
+        Appearance::Section | Appearance::AttentionTitle => (14., theme.text_primary, false),
+        Appearance::Context | Appearance::ParticipantHeading { .. } => {
+            (BOARD_CONTEXT_FONT_SIZE, theme.text_primary, false)
+        }
+        Appearance::ContextPolicy => (BOARD_CONTEXT_POLICY_FONT_SIZE, theme.text_muted, false),
+        Appearance::AttentionReason
+        | Appearance::Explanation
+        | Appearance::SectionStatus { failed: false } => {
+            (BOARD_EXPLANATION_FONT_SIZE, theme.text_muted, false)
+        }
+        Appearance::BoardFeedback { failed: false } => {
+            (BOARD_EXPLANATION_FONT_SIZE, theme.text_primary, false)
+        }
+        Appearance::SectionStatus { failed: true } | Appearance::BoardFeedback { failed: true } => {
+            (BOARD_EXPLANATION_FONT_SIZE, theme.status_err, false)
+        }
+        Appearance::DisabledRemove(_)
+        | Appearance::DisabledAttention
+        | Appearance::DisabledPicker => (13., theme.text_primary.with_alpha(0.64), false),
+        Appearance::BoardMeta | Appearance::BriefLine => (BOARD_META_SIZE, theme.text_muted, false),
+        Appearance::ResultBody => (BOARD_RESULT_SIZE, theme.text_primary, false),
+        Appearance::MessageBody => (INBOX_MESSAGE_SIZE, theme.text_primary, false),
+        Appearance::Button if item.refresh_icon_only(s) => (13., theme.text_muted, false),
+        Appearance::Muted | Appearance::EditorFeedback => (12., theme.text_muted, false),
+        Appearance::Selected if compact_navigation => (12., theme.border_focused, false),
+        Appearance::Button if compact_navigation => (12., theme.text_primary, false),
+        Appearance::Primary | Appearance::Selected | Appearance::Task { selected: true } => {
+            (13., theme.border_focused, false)
+        }
+        Appearance::PendingChoice => (13., theme.branch_accent.unwrap_or(theme.text_muted), false),
+        Appearance::Approval if approval_hovered => (13., theme.border_focused, false),
+        _ => (13., theme.text_primary, false),
+    };
+    let font = if matches!(
+        item.action,
+        Some(Action::Mode(_) | Action::SaveMode | Action::Toggle)
+    ) {
+        12.
+    } else {
+        font
+    };
+    let line = match item.appearance {
+        Appearance::ResultBody => BOARD_RESULT_LINE_HEIGHT,
+        Appearance::MessageBody => INBOX_MESSAGE_LINE_HEIGHT,
+        Appearance::BoardMeta | Appearance::BriefLine => BOARD_META_LINE_HEIGHT,
+        Appearance::Context
+        | Appearance::AttentionTitle
+        | Appearance::ParticipantHeading { .. } => BOARD_CONTEXT_LINE_HEIGHT,
+        Appearance::ContextPolicy => BOARD_CONTEXT_POLICY_LINE_HEIGHT,
+        Appearance::AttentionReason
+        | Appearance::Explanation
+        | Appearance::SectionStatus { .. }
+        | Appearance::BoardFeedback { .. } => BOARD_EXPLANATION_LINE_HEIGHT,
+        _ => font * 1.35,
+    };
+    LabelStyle {
+        font,
+        fg,
+        bold,
+        line,
+    }
+}
+
+fn label_padding(
+    item: &Item,
+    state: &AppState,
+    s: f32,
+    board_width: f32,
+    is_navigation: bool,
+    compact_navigation: bool,
+    context_policy: bool,
+) -> f32 {
+    let compact_header_action = board_width <= COMPACT_NAVIGATION_WIDTH * s
+        && matches!(
+            item.action,
+            Some(Action::Edit(EditorKind::Dispatch) | Action::Plan(PlanAction::NewGoal))
+        );
+    let goal_submit = matches!(item.action, Some(Action::Submit))
+        && state
+            .agent_board
+            .editor
+            .as_ref()
+            .is_some_and(|editor| editor.kind == EditorKind::NewGoal);
+    let participant_action = state.agent_board.tab == Tab::Participants
+        && state.agent_board.editor.is_none()
+        && (matches!(item.appearance, Appearance::DisabledRemove(_))
+            || matches!(
+                item.action,
+                Some(
+                    Action::Inbox(_)
+                        | Action::ParticipantTasks(_)
+                        | Action::Lead(_)
+                        | Action::Focus(_)
+                        | Action::Edit(EditorKind::Reconnect(_))
+                        | Action::Request(Request::Leave { .. })
+                )
+            ));
+    (if context_policy {
+        0.
+    } else if compact_navigation {
+        1.
+    } else if is_navigation
+        || compact_header_action
+        || goal_submit
+        || participant_action
+        || matches!(
+            item.action,
+            Some(Action::Mode(_) | Action::SaveMode | Action::Toggle)
+        )
+    {
+        4.
+    } else if matches!(item.action, Some(Action::Attention(_)))
+        || item.appearance == Appearance::DisabledAttention
+    {
+        5.
+    } else {
+        BOARD_TEXT_INSET
+    }) * s
+}
+
+fn action_icon(item: &Item, state: &AppState) -> Option<(WorkbenchIcon, bool)> {
+    let icon = match item.action {
+        Some(Action::Lead(_)) => (WorkbenchIcon::Check, true),
+        Some(Action::Plan(PlanAction::Open(PlanView::Overview))) if item.label == "Goals" => {
+            (WorkbenchIcon::Board, true)
+        }
+        Some(Action::Approve(_)) => (WorkbenchIcon::Check, false),
+        Some(Action::ConfirmCancel {
+            redispatch: true, ..
+        }) => (WorkbenchIcon::Forward, true),
+        Some(Action::Reject(_) | Action::ConfirmCancel { .. } | Action::CancelTask { .. }) => {
+            (WorkbenchIcon::Close, true)
+        }
+        Some(Action::Edit(EditorKind::Finish { .. })) => (WorkbenchIcon::Output, true),
+        Some(Action::CloseDetails | Action::Plan(PlanAction::Close)) => {
+            (WorkbenchIcon::ChevronLeft, true)
+        }
+        Some(Action::Focus(_)) if state.agent_board.tab == Tab::Participants => {
+            (WorkbenchIcon::Launch, true)
+        }
+        Some(Action::CheckBoard | Action::Request(Request::List)) => (WorkbenchIcon::Refresh, true),
+        Some(Action::FollowUp(_) | Action::Edit(EditorKind::Dispatch | EditorKind::Message)) => {
+            (WorkbenchIcon::Forward, true)
+        }
+        Some(Action::Edit(EditorKind::Join(_)) | Action::Plan(PlanAction::NewGoal)) => {
+            (WorkbenchIcon::Add, true)
+        }
+        Some(Action::Inbox(_)) => (WorkbenchIcon::ChevronRight, true),
+        Some(Action::ResultDetails(_)) => (WorkbenchIcon::ChevronRight, false),
+        Some(Action::Mode(daedalus_proto::agent_bus::ApprovalMode::RequireApproval)) => {
+            (WorkbenchIcon::Check, true)
+        }
+        Some(Action::Mode(daedalus_proto::agent_bus::ApprovalMode::AutoStart)) => {
+            (WorkbenchIcon::Forward, true)
+        }
+        Some(Action::SaveMode) => (WorkbenchIcon::Save, true),
+        Some(Action::Toggle) => (WorkbenchIcon::ChevronLeft, true),
+        Some(Action::RefreshInbox(_) | Action::RefreshActivity) => (WorkbenchIcon::Refresh, true),
+        _ => return None,
+    };
+    Some(icon)
+}
+
 impl TextRenderer {
     pub(super) fn build_agent_board_items(
         &mut self,
@@ -113,117 +294,27 @@ impl TextRenderer {
         let compact_context =
             item.appearance == Appearance::Context && board_width <= COMPACT_CONTEXT_WIDTH * s;
         let context_policy = item.appearance == Appearance::ContextPolicy;
-        let (font, fg, bold) = match item.appearance {
-            Appearance::Title => (18., theme.text_primary, false),
-            Appearance::EditorTitle => (16., theme.text_primary, false),
-            Appearance::Section | Appearance::AttentionTitle => (14., theme.text_primary, false),
-            Appearance::Context | Appearance::ParticipantHeading { .. } => {
-                (BOARD_CONTEXT_FONT_SIZE, theme.text_primary, false)
-            }
-            Appearance::ContextPolicy => (BOARD_CONTEXT_POLICY_FONT_SIZE, theme.text_muted, false),
-            Appearance::AttentionReason
-            | Appearance::Explanation
-            | Appearance::SectionStatus { failed: false } => {
-                (BOARD_EXPLANATION_FONT_SIZE, theme.text_muted, false)
-            }
-            Appearance::BoardFeedback { failed: false } => {
-                (BOARD_EXPLANATION_FONT_SIZE, theme.text_primary, false)
-            }
-            Appearance::SectionStatus { failed: true }
-            | Appearance::BoardFeedback { failed: true } => {
-                (BOARD_EXPLANATION_FONT_SIZE, theme.status_err, false)
-            }
-            Appearance::DisabledRemove(_)
-            | Appearance::DisabledAttention
-            | Appearance::DisabledPicker => (13., theme.text_primary.with_alpha(0.64), false),
-            Appearance::BoardMeta | Appearance::BriefLine => {
-                (BOARD_META_SIZE, theme.text_muted, false)
-            }
-            Appearance::ResultBody => (BOARD_RESULT_SIZE, theme.text_primary, false),
-            Appearance::MessageBody => (INBOX_MESSAGE_SIZE, theme.text_primary, false),
-            Appearance::Button if item.refresh_icon_only(s) => (13., theme.text_muted, false),
-            Appearance::Muted | Appearance::EditorFeedback => (12., theme.text_muted, false),
-            Appearance::Selected if compact_navigation => (12., theme.border_focused, false),
-            Appearance::Button if compact_navigation => (12., theme.text_primary, false),
-            Appearance::Primary | Appearance::Selected | Appearance::Task { selected: true } => {
-                (13., theme.border_focused, false)
-            }
-            Appearance::PendingChoice => {
-                (13., theme.branch_accent.unwrap_or(theme.text_muted), false)
-            }
-            Appearance::Approval if approval.is_some_and(|style| style.hovered) => {
-                (13., theme.border_focused, false)
-            }
-            _ => (13., theme.text_primary, false),
-        };
-        let font = if matches!(
-            item.action,
-            Some(Action::Mode(_) | Action::SaveMode | Action::Toggle)
-        ) {
-            12.
-        } else {
-            font
-        };
-        let line = match item.appearance {
-            Appearance::ResultBody => BOARD_RESULT_LINE_HEIGHT,
-            Appearance::MessageBody => INBOX_MESSAGE_LINE_HEIGHT,
-            Appearance::BoardMeta | Appearance::BriefLine => BOARD_META_LINE_HEIGHT,
-            Appearance::Context
-            | Appearance::AttentionTitle
-            | Appearance::ParticipantHeading { .. } => BOARD_CONTEXT_LINE_HEIGHT,
-            Appearance::ContextPolicy => BOARD_CONTEXT_POLICY_LINE_HEIGHT,
-            Appearance::AttentionReason
-            | Appearance::Explanation
-            | Appearance::SectionStatus { .. }
-            | Appearance::BoardFeedback { .. } => BOARD_EXPLANATION_LINE_HEIGHT,
-            _ => font * 1.35,
-        };
-        let compact_header_action = board_width <= COMPACT_NAVIGATION_WIDTH * s
-            && matches!(
-                item.action,
-                Some(Action::Edit(EditorKind::Dispatch) | Action::Plan(PlanAction::NewGoal))
-            );
-        let goal_submit = matches!(item.action, Some(Action::Submit))
-            && state
-                .agent_board
-                .editor
-                .as_ref()
-                .is_some_and(|editor| editor.kind == EditorKind::NewGoal);
-        let participant_action = state.agent_board.tab == Tab::Participants
-            && state.agent_board.editor.is_none()
-            && (matches!(item.appearance, Appearance::DisabledRemove(_))
-                || matches!(
-                    item.action,
-                    Some(
-                        Action::Inbox(_)
-                            | Action::ParticipantTasks(_)
-                            | Action::Lead(_)
-                            | Action::Focus(_)
-                            | Action::Edit(EditorKind::Reconnect(_))
-                            | Action::Request(Request::Leave { .. })
-                    )
-                ));
-        let padding = if context_policy {
-            0.
-        } else if compact_navigation {
-            1.
-        } else if is_navigation
-            || compact_header_action
-            || goal_submit
-            || participant_action
-            || matches!(
-                item.action,
-                Some(Action::Mode(_) | Action::SaveMode | Action::Toggle)
-            )
-        {
-            4.
-        } else if matches!(item.action, Some(Action::Attention(_)))
-            || item.appearance == Appearance::DisabledAttention
-        {
-            5.
-        } else {
-            BOARD_TEXT_INSET
-        } * s;
+        let LabelStyle {
+            font,
+            fg,
+            bold,
+            line,
+        } = label_style(
+            item,
+            theme,
+            s,
+            compact_navigation,
+            approval.is_some_and(|style| style.hovered),
+        );
+        let padding = label_padding(
+            item,
+            state,
+            s,
+            board_width,
+            is_navigation,
+            compact_navigation,
+            context_policy,
+        );
         let trailing_padding = if compact_context { 0. } else { padding };
         let spec = ChromeLineSpec {
             text: &item.label,
@@ -236,86 +327,7 @@ impl TextRenderer {
             color: fg,
             bold,
         };
-        if let Appearance::ParticipantHeading { name_len, .. } = item.appearance {
-            let (name, status) = item.label.split_at(name_len);
-            let heading = self.build_chrome_text_with(
-                ChromeLineSpec {
-                    top: rect.y + 3. * s,
-                    ..spec
-                },
-                false,
-                true,
-                glyphon::Family::SansSerif,
-                |buffer, attrs, shaping| {
-                    buffer.set_rich_text(
-                        [
-                            (name, attrs.clone()),
-                            (
-                                status,
-                                attrs.clone().color(theme.text_muted.to_glyphon_color()),
-                            ),
-                        ],
-                        attrs,
-                        shaping,
-                        None,
-                    );
-                },
-            );
-            self.chrome_items.extend(heading);
-            return;
-        }
-        if let Appearance::Checkbox { checked } = item.appearance {
-            let square = item.checkbox_bounds(s);
-            if checked && square.width >= 6. * s {
-                self.workspace_glyph(
-                    WorkbenchIcon::Check,
-                    square.x + 2. * s,
-                    square.y + 2. * s,
-                    square.width - 4. * s,
-                    theme.border_focused,
-                );
-            }
-            let left = square.right() + 7. * s;
-            self.push_chrome_line(ChromeLineSpec {
-                text: item
-                    .label
-                    .strip_prefix("Teammate · ")
-                    .unwrap_or(&item.label),
-                left,
-                max_w: (rect.right() - padding - left).max(1.),
-                ..spec
-            });
-            return;
-        }
-        if let Some((heading, submit)) = state
-            .agent_board
-            .editor
-            .as_ref()
-            .and_then(|editor| editor_icons(&editor.kind))
-        {
-            let decoration = match item.action {
-                None if item.appearance == Appearance::EditorTitle => Some((heading, false)),
-                Some(Action::SetOutcome(Outcome::Completed)) => Some((WorkbenchIcon::Check, true)),
-                Some(Action::SetOutcome(Outcome::Blocked)) => Some((WorkbenchIcon::Warning, true)),
-                Some(Action::Submit) => Some((submit, true)),
-                _ => None,
-            };
-            if let Some((icon, centered)) = decoration {
-                self.board_editor_label(spec, icon, centered);
-                return;
-            }
-        }
-        if matches!(item.action, Some(Action::Request(Request::Leave { .. })))
-            || matches!(item.appearance, Appearance::DisabledRemove(_))
-        {
-            self.board_editor_label(
-                ChromeLineSpec {
-                    text: "Remove",
-                    ..spec
-                },
-                WorkbenchIcon::Close,
-                true,
-            );
+        if self.emit_appearance_label(item, state, theme, spec, rect, padding) {
             return;
         }
         match item.action {
@@ -330,28 +342,6 @@ impl TextRenderer {
             Some(Action::Tab(tab)) => self.board_icon_label(spec, tab, theme, compact_navigation),
             Some(Action::ParticipantTasks(_)) => {
                 self.board_icon_label(spec, Tab::Tasks, theme, false)
-            }
-            Some(Action::Lead(_)) => self.board_editor_label(spec, WorkbenchIcon::Check, true),
-            Some(Action::Plan(PlanAction::Open(PlanView::Overview))) if item.label == "Goals" => {
-                self.board_editor_label(spec, WorkbenchIcon::Board, true);
-            }
-            Some(Action::Approve(_)) => self.board_editor_label(spec, WorkbenchIcon::Check, false),
-            Some(Action::ConfirmCancel {
-                redispatch: true, ..
-            }) => {
-                self.board_editor_label(spec, WorkbenchIcon::Forward, true);
-            }
-            Some(Action::Reject(_) | Action::ConfirmCancel { .. } | Action::CancelTask { .. }) => {
-                self.board_editor_label(spec, WorkbenchIcon::Close, true);
-            }
-            Some(Action::Edit(EditorKind::Finish { .. })) => {
-                self.board_editor_label(spec, WorkbenchIcon::Output, true);
-            }
-            Some(Action::CloseDetails | Action::Plan(PlanAction::Close)) => {
-                self.board_editor_label(spec, WorkbenchIcon::ChevronLeft, true);
-            }
-            Some(Action::Focus(_)) if state.agent_board.tab == Tab::Participants => {
-                self.board_editor_label(spec, WorkbenchIcon::Launch, true);
             }
             Some(Action::Edit(EditorKind::Reconnect(_)))
                 if state.agent_board.tab == Tab::Participants =>
@@ -376,34 +366,6 @@ impl TextRenderer {
                     size,
                     fg,
                 );
-            }
-            Some(Action::CheckBoard | Action::Request(Request::List)) => {
-                self.board_editor_label(spec, WorkbenchIcon::Refresh, true);
-            }
-            Some(
-                Action::FollowUp(_) | Action::Edit(EditorKind::Dispatch | EditorKind::Message),
-            ) => {
-                self.board_editor_label(spec, WorkbenchIcon::Forward, true);
-            }
-            Some(Action::Edit(EditorKind::Join(_)) | Action::Plan(PlanAction::NewGoal)) => {
-                self.board_editor_label(spec, WorkbenchIcon::Add, true);
-            }
-            Some(Action::Inbox(_)) => {
-                self.board_editor_label(spec, WorkbenchIcon::ChevronRight, true);
-            }
-            Some(Action::ResultDetails(_)) => {
-                self.board_editor_label(spec, WorkbenchIcon::ChevronRight, false);
-            }
-            Some(Action::Mode(daedalus_proto::agent_bus::ApprovalMode::RequireApproval)) => {
-                self.board_editor_label(spec, WorkbenchIcon::Check, true);
-            }
-            Some(Action::Mode(daedalus_proto::agent_bus::ApprovalMode::AutoStart)) => {
-                self.board_editor_label(spec, WorkbenchIcon::Forward, true);
-            }
-            Some(Action::SaveMode) => self.board_editor_label(spec, WorkbenchIcon::Save, true),
-            Some(Action::Toggle) => self.board_editor_label(spec, WorkbenchIcon::ChevronLeft, true),
-            Some(Action::RefreshInbox(_) | Action::RefreshActivity) => {
-                self.board_editor_label(spec, WorkbenchIcon::Refresh, true);
             }
             None if matches!(
                 item.appearance,
@@ -572,8 +534,109 @@ impl TextRenderer {
             Some(Action::Filter(_) | Action::SelectParticipant(..)) | None => {
                 self.push_chrome_line(spec)
             }
-            Some(_) => self.push_chrome_button(spec),
+            Some(_) => {
+                if let Some((icon, centered)) = action_icon(item, state) {
+                    self.board_editor_label(spec, icon, centered);
+                } else {
+                    self.push_chrome_button(spec);
+                }
+            }
         }
+    }
+
+    fn emit_appearance_label(
+        &mut self,
+        item: &Item,
+        state: &AppState,
+        theme: &Theme,
+        spec: ChromeLineSpec<'_>,
+        rect: Rect,
+        padding: f32,
+    ) -> bool {
+        let s = self.scale_factor;
+        if let Appearance::ParticipantHeading { name_len, .. } = item.appearance {
+            let (name, status) = item.label.split_at(name_len);
+            let heading = self.build_chrome_text_with(
+                ChromeLineSpec {
+                    top: rect.y + 3. * s,
+                    ..spec
+                },
+                false,
+                true,
+                glyphon::Family::SansSerif,
+                |buffer, attrs, shaping| {
+                    buffer.set_rich_text(
+                        [
+                            (name, attrs.clone()),
+                            (
+                                status,
+                                attrs.clone().color(theme.text_muted.to_glyphon_color()),
+                            ),
+                        ],
+                        attrs,
+                        shaping,
+                        None,
+                    );
+                },
+            );
+            self.chrome_items.extend(heading);
+            return true;
+        }
+        if let Appearance::Checkbox { checked } = item.appearance {
+            let square = item.checkbox_bounds(s);
+            if checked && square.width >= 6. * s {
+                self.workspace_glyph(
+                    WorkbenchIcon::Check,
+                    square.x + 2. * s,
+                    square.y + 2. * s,
+                    square.width - 4. * s,
+                    theme.border_focused,
+                );
+            }
+            let left = square.right() + 7. * s;
+            self.push_chrome_line(ChromeLineSpec {
+                text: item
+                    .label
+                    .strip_prefix("Teammate · ")
+                    .unwrap_or(&item.label),
+                left,
+                max_w: (rect.right() - padding - left).max(1.),
+                ..spec
+            });
+            return true;
+        }
+        if let Some((heading, submit)) = state
+            .agent_board
+            .editor
+            .as_ref()
+            .and_then(|editor| editor_icons(&editor.kind))
+        {
+            let decoration = match item.action {
+                None if item.appearance == Appearance::EditorTitle => Some((heading, false)),
+                Some(Action::SetOutcome(Outcome::Completed)) => Some((WorkbenchIcon::Check, true)),
+                Some(Action::SetOutcome(Outcome::Blocked)) => Some((WorkbenchIcon::Warning, true)),
+                Some(Action::Submit) => Some((submit, true)),
+                _ => None,
+            };
+            if let Some((icon, centered)) = decoration {
+                self.board_editor_label(spec, icon, centered);
+                return true;
+            }
+        }
+        if matches!(item.action, Some(Action::Request(Request::Leave { .. })))
+            || matches!(item.appearance, Appearance::DisabledRemove(_))
+        {
+            self.board_editor_label(
+                ChromeLineSpec {
+                    text: "Remove",
+                    ..spec
+                },
+                WorkbenchIcon::Close,
+                true,
+            );
+            return true;
+        }
+        false
     }
 
     fn board_editor_label(

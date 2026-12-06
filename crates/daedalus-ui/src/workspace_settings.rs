@@ -2,7 +2,7 @@ mod assignments;
 mod settings_action;
 
 use super::DaedalusApp;
-use daedalus_proto::{ClientMessage, PaneRole, ProjectSetupBaseline, WorkspaceId};
+use daedalus_proto::{ClientMessage, PaneId, PaneRole, ProjectSetupBaseline, WorkspaceId};
 use daedalus_ui::{
     assignments::Assignment,
     bridge::{
@@ -198,20 +198,7 @@ impl DaedalusApp {
             SettingsAction::None => {
                 self.request_redraw();
             }
-            SettingsAction::Cancel => {
-                let local_preferences = self.state.settings.is_local_preferences();
-                self.state.focused_output_opener = self.state.settings.output_opener.take();
-                if self.state.focused_output_opener.is_some() {
-                    self.state.clear_divider_focus();
-                    self.state.recap.keyboard_row = None;
-                    self.state.agent_board.focused = None;
-                }
-                self.state.settings.open = false;
-                if local_preferences && self.state.workspace_list_loaded {
-                    self.offer_first_workspace();
-                }
-                self.request_redraw();
-            }
+            SettingsAction::Cancel => self.cancel_settings(),
             SettingsAction::OpenAgents => {
                 self.state.settings.open = false;
                 self.open_agent_board();
@@ -270,8 +257,7 @@ impl DaedalusApp {
                 self.request_redraw();
             }
             SettingsAction::RerunRunnerFailure(workspace, runner) => {
-                if !self.state.settings.open
-                    || self.state.settings.runner_output_source() != Some((workspace, runner))
+                if !self.runner_output_is_shown(workspace, runner)
                     || self.state.active_workspace_id != Some(workspace)
                     || !self.has_runner_failure(workspace, runner)
                 {
@@ -280,57 +266,17 @@ impl DaedalusApp {
                 let Some(assignment) = self.state.settings.runner_assignment().cloned() else {
                     return;
                 };
-                match self.project_setups.load(workspace) {
-                    Ok(saved) if saved.contains(&assignment) => {
-                        if self.launch_assignment(
-                            workspace,
-                            assignment,
-                            AssignmentLaunch::ReviewedRunner,
-                        ) {
-                            self.state.settings.open = false;
-                        } else {
-                            self.state.settings.error =
-                                Some("Reconnect to rerun this check.".into());
-                        }
-                    }
-                    Ok(_) => {
-                        self.state.settings.error = Some(
-                            "The saved runner changed. Review it in Launch before rerunning."
-                                .into(),
-                        )
-                    }
-                    Err(error) => self.state.settings.error = Some(error),
+                if let Err(error) = self.rerun_runner_failure(workspace, assignment) {
+                    self.state.settings.error = Some(error);
                 }
                 self.request_redraw();
             }
             SettingsAction::ForwardRunnerFailure(workspace, runner) => {
-                if !self.state.settings.open
-                    || self.state.settings.runner_output_source() != Some((workspace, runner))
-                {
+                if !self.runner_output_is_shown(workspace, runner) {
                     return;
                 }
-                match self.state.runner_report_recipient() {
-                    Ok(Some(agent)) => match self
-                        .state
-                        .failure_recipient_choices_for(workspace, runner)
-                    {
-                        Ok(mut choices) => {
-                            if let Some(index) = choices.agents.iter().position(|&id| id == agent) {
-                                choices.selected = index;
-                                match self.send_failure_to_recipient(choices) {
-                                    Ok(()) => self.state.settings.open = false,
-                                    Err(message) => {
-                                        self.state.settings.error = Some(message.into())
-                                    }
-                                }
-                            }
-                        }
-                        Err(message) => self.state.settings.error = Some(message.into()),
-                    },
-                    Ok(None) => self.handle_settings_action(SettingsAction::ChooseRunnerRecipient(
-                        workspace, runner,
-                    )),
-                    Err(message) => self.state.settings.error = Some(message.into()),
+                if let Err(message) = self.forward_runner_failure(workspace, runner) {
+                    self.state.settings.error = Some(message.into());
                 }
                 self.request_redraw();
             }
@@ -387,21 +333,7 @@ impl DaedalusApp {
                 self.request_redraw();
             }
             SettingsAction::ClearPublishedStatus(workspace, source) => {
-                let current = self.state.settings.open
-                    && self.state.settings.is_status_page()
-                    && self.state.settings.widget_workspace == Some(workspace)
-                    && self.state.active_workspace().is_some_and(|view| {
-                        view.id == workspace
-                            && source.as_ref().map_or_else(
-                                || !view.external_statuses.is_empty(),
-                                |source| {
-                                    view.external_statuses
-                                        .iter()
-                                        .any(|status| &status.source == source)
-                                },
-                            )
-                    });
-                if !current {
+                if !self.published_status_current(workspace, &source) {
                     self.sync_status_targets();
                     self.state.settings.error =
                         Some("The published sources changed. Review the current list.".into());
@@ -444,6 +376,83 @@ impl DaedalusApp {
                 self.forward_workbench_request(operation, request)
             }
         }
+    }
+
+    fn cancel_settings(&mut self) {
+        let local_preferences = self.state.settings.is_local_preferences();
+        self.state.focused_output_opener = self.state.settings.output_opener.take();
+        if self.state.focused_output_opener.is_some() {
+            self.state.clear_divider_focus();
+            self.state.recap.keyboard_row = None;
+            self.state.agent_board.focused = None;
+        }
+        self.state.settings.open = false;
+        if local_preferences && self.state.workspace_list_loaded {
+            self.offer_first_workspace();
+        }
+        self.request_redraw();
+    }
+
+    /// Settings is open and still shows this runner's output.
+    fn runner_output_is_shown(&self, workspace: WorkspaceId, runner: PaneId) -> bool {
+        self.state.settings.open
+            && self.state.settings.runner_output_source() == Some((workspace, runner))
+    }
+
+    fn rerun_runner_failure(
+        &mut self,
+        workspace: WorkspaceId,
+        assignment: Assignment,
+    ) -> Result<(), String> {
+        match self.project_setups.load(workspace) {
+            Ok(saved) if saved.contains(&assignment) => {
+                if self.launch_assignment(workspace, assignment, AssignmentLaunch::ReviewedRunner) {
+                    self.state.settings.open = false;
+                    Ok(())
+                } else {
+                    Err("Reconnect to rerun this check.".into())
+                }
+            }
+            Ok(_) => Err("The saved runner changed. Review it in Launch before rerunning.".into()),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn forward_runner_failure(
+        &mut self,
+        workspace: WorkspaceId,
+        runner: PaneId,
+    ) -> Result<(), &'static str> {
+        let Some(agent) = self.state.runner_report_recipient()? else {
+            self.handle_settings_action(SettingsAction::ChooseRunnerRecipient(workspace, runner));
+            return Ok(());
+        };
+        let mut choices = self
+            .state
+            .failure_recipient_choices_for(workspace, runner)?;
+        if let Some(index) = choices.agents.iter().position(|&id| id == agent) {
+            choices.selected = index;
+            self.send_failure_to_recipient(choices)?;
+            self.state.settings.open = false;
+        }
+        Ok(())
+    }
+
+    fn published_status_current(&self, workspace: WorkspaceId, source: &Option<String>) -> bool {
+        self.state.settings.open
+            && self.state.settings.is_status_page()
+            && self.state.settings.widget_workspace == Some(workspace)
+            && self.state.active_workspace().is_some_and(|view| {
+                view.id == workspace
+                    && source.as_ref().map_or_else(
+                        || !view.external_statuses.is_empty(),
+                        |source| {
+                            view.external_statuses
+                                .iter()
+                                .any(|status| &status.source == source)
+                        },
+                    )
+            })
     }
 
     fn save_workspace_details(&mut self) {

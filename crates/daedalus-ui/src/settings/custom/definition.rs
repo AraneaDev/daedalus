@@ -366,11 +366,9 @@ impl SettingsDialog {
         true
     }
 
-    pub(super) fn definition_command(
-        &mut self,
-        id: WorkspaceId,
-        control: Control,
-    ) -> Result<Option<ClientMessage>, String> {
+    /// Runs the checks that must pass before `control` submits the draft,
+    /// moving focus to the first invalid field.
+    fn validate_for_submit(&mut self, control: Control) -> Result<(), String> {
         if matches!(control, CustomOpenDefinition | CustomPreview | CustomSave) {
             self.commit_widget_advanced_fields()?;
         }
@@ -403,13 +401,9 @@ impl SettingsDialog {
                     AppearanceInputError::Accent => CustomAccent,
                     AppearanceInputError::Width => CustomWidth,
                 };
-                editor.advanced = false;
-                draft.advanced_fields = None;
                 draft.editing_appearance = true;
                 draft.set_elements_active(false);
-                self.focus = field;
-                self.select_all = true;
-                self.invalid_field = Some(field);
+                self.focus_invalid(field);
                 return Err(error.to_string());
             }
             if draft.show_all_elements
@@ -423,13 +417,9 @@ impl SettingsDialog {
                     })
             {
                 let field = ElementCard(index, ElementCardControl::Maximum);
-                editor.advanced = false;
-                draft.advanced_fields = None;
                 draft.editing_element = Some(index);
                 draft.editing_appearance = false;
-                self.focus = field;
-                self.select_all = true;
-                self.invalid_field = Some(field);
+                self.focus_invalid(field);
                 return Err(error);
             }
         }
@@ -438,6 +428,26 @@ impl SettingsDialog {
         {
             return Err(message.into());
         }
+        Ok(())
+    }
+
+    /// Leaves the JSON editor and focuses `field` as invalid.
+    fn focus_invalid(&mut self, field: Control) {
+        self.custom.advanced = false;
+        if let Some(draft) = &mut self.custom.draft {
+            draft.advanced_fields = None;
+        }
+        self.focus = field;
+        self.select_all = true;
+        self.invalid_field = Some(field);
+    }
+
+    pub(super) fn definition_command(
+        &mut self,
+        id: WorkspaceId,
+        control: Control,
+    ) -> Result<Option<ClientMessage>, String> {
+        self.validate_for_submit(control)?;
         let editor = &mut self.custom;
         match control {
             CustomReloadDefinition if self.template_edit.is_some() => {
@@ -480,41 +490,25 @@ impl SettingsDialog {
             CustomDensity => {
                 if let Some(draft) = &mut editor.draft {
                     let density = &mut draft.definition.display.appearance.density;
-                    *density = match *density {
-                        WidgetDensity::Compact => WidgetDensity::Standard,
-                        WidgetDensity::Standard => WidgetDensity::Spacious,
-                        WidgetDensity::Spacious => WidgetDensity::Compact,
-                    };
+                    *density = next_density(*density);
                 }
             }
             CustomSurface => {
                 if let Some(draft) = &mut editor.draft {
                     let surface = &mut draft.definition.display.appearance.surface;
-                    *surface = match *surface {
-                        WidgetSurface::Automatic => WidgetSurface::Flat,
-                        WidgetSurface::Flat => WidgetSurface::Outline,
-                        WidgetSurface::Outline => WidgetSurface::Automatic,
-                    };
+                    *surface = next_surface(*surface);
                 }
             }
             CustomStatusPresentation => {
                 if let Some(draft) = &mut editor.draft {
                     let status = &mut draft.definition.display.appearance.status;
-                    *status = match *status {
-                        WidgetStatusPresentation::LightAndText => WidgetStatusPresentation::Light,
-                        WidgetStatusPresentation::Light => WidgetStatusPresentation::Text,
-                        WidgetStatusPresentation::Text => WidgetStatusPresentation::LightAndText,
-                    };
+                    *status = next_status_presentation(*status);
                 }
             }
             CustomStyle => {
                 if let Some(draft) = &mut editor.draft {
                     let style = &mut draft.definition.display.style;
-                    *style = match *style {
-                        WidgetStyle::Badge => WidgetStyle::Button,
-                        WidgetStyle::Button => WidgetStyle::Led,
-                        WidgetStyle::Led => WidgetStyle::Badge,
-                    };
+                    *style = next_style(*style);
                 }
             }
             CustomOutput | CustomPrimaryAction => self.toggle_picker(control),
@@ -701,5 +695,37 @@ impl SettingsDialog {
             self.invalid_field = Some(control);
             message
         })
+    }
+}
+
+fn next_density(density: WidgetDensity) -> WidgetDensity {
+    match density {
+        WidgetDensity::Compact => WidgetDensity::Standard,
+        WidgetDensity::Standard => WidgetDensity::Spacious,
+        WidgetDensity::Spacious => WidgetDensity::Compact,
+    }
+}
+
+fn next_surface(surface: WidgetSurface) -> WidgetSurface {
+    match surface {
+        WidgetSurface::Automatic => WidgetSurface::Flat,
+        WidgetSurface::Flat => WidgetSurface::Outline,
+        WidgetSurface::Outline => WidgetSurface::Automatic,
+    }
+}
+
+fn next_status_presentation(status: WidgetStatusPresentation) -> WidgetStatusPresentation {
+    match status {
+        WidgetStatusPresentation::LightAndText => WidgetStatusPresentation::Light,
+        WidgetStatusPresentation::Light => WidgetStatusPresentation::Text,
+        WidgetStatusPresentation::Text => WidgetStatusPresentation::LightAndText,
+    }
+}
+
+fn next_style(style: WidgetStyle) -> WidgetStyle {
+    match style {
+        WidgetStyle::Badge => WidgetStyle::Button,
+        WidgetStyle::Button => WidgetStyle::Led,
+        WidgetStyle::Led => WidgetStyle::Badge,
     }
 }

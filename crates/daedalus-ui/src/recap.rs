@@ -5,7 +5,7 @@ pub use replay::activity_excerpt;
 use std::collections::{HashMap, VecDeque};
 
 use crate::bridge::UiEvent;
-use crate::state::{PaneViewState, WorkspaceView};
+use crate::pane_view::PaneViewState;
 use daedalus_proto::{PaneId, WorkspaceId};
 
 const MAX_EVENTS: usize = 4;
@@ -96,7 +96,7 @@ impl Recap {
     pub fn observe(
         &mut self,
         event: &UiEvent,
-        workspaces: &[WorkspaceView],
+        workspaces: &[daedalus_proto::types::Workspace<PaneId>],
         panes: &HashMap<PaneId, PaneViewState>,
     ) {
         match event {

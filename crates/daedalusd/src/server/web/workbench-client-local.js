@@ -49,6 +49,12 @@ async function localReadToml(file, limit = localTextLimit, preserveBOM = true) {
   }
 }
 
+async function readTomlFile(input, missing) {
+  const file = input.files?.[0];
+  if (!file) throw new Error(missing);
+  return localReadToml(file, 2 * 1024 * 1024, false);
+}
+
 async function localPickToml() {
   const input = byId("client-local-file");
   input.value = "";
@@ -316,5 +322,5 @@ function startLocalClient() {
 }
 
 export {
-  localClipboardRead, localClipboardWrite, localReadToml, startLocalClient,
+  localClipboardRead, localClipboardWrite, localReadToml, readTomlFile, startLocalClient,
 };

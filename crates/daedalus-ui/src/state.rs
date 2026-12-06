@@ -11,39 +11,24 @@ mod failures;
 pub(crate) mod line_cursor;
 mod membership;
 mod palette;
-mod pane;
 mod search;
 mod terminals;
 mod view;
 mod widgets;
 mod workspace_navigation;
 
+pub use crate::output_opener::{OutputOpener, WidgetActionOrigin};
+pub use crate::pane_view::PaneViewState;
 pub use activity::WorkspaceActivityRow;
 pub use dialogs::{
     ActionPaletteState, AgentPickerChoice, AgentReplacement, CloseTerminalModalState,
     CloseWorkspaceControl, CloseWorkspaceModalState, CommandGroup, GlobalCommand, PickerState,
     SessionAction, TerminalMenuAction, WorkspaceLaunchAction, WorktreeControl, WorktreeModalState,
 };
-pub use pane::PaneViewState;
 pub use search::{SearchControl, SearchState};
 pub use view::{
     DaemonFeatures, HoverState, ImagePreviewState, LocalPromptView, SidebarView, ToastState,
 };
-pub use widgets::WidgetActionOrigin;
-
-#[derive(Clone, Debug)]
-pub enum OutputOpener {
-    Widget(WidgetActionOrigin),
-    WidgetDetails {
-        workspace: WorkspaceId,
-        widget: Option<String>,
-    },
-    FailedRun {
-        workspace: WorkspaceId,
-        pane: PaneId,
-        navigation: u64,
-    },
-}
 
 /// Ordered workspace membership. Pane metadata lives in AppState::panes.
 pub type WorkspaceView = daedalus_proto::types::Workspace<PaneId>;
@@ -175,7 +160,7 @@ pub struct AppState {
     pub image_preview: ImagePreviewState,
     pub terminal_resize_ownership: bool,
     pub daemon_features: DaemonFeatures,
-    focused_divider: Option<crate::layout::Divider>,
+    pub(crate) focused_divider: Option<crate::layout::types::Divider>,
     pub focused_output_opener: Option<OutputOpener>,
     pub sidebar: SidebarView,
     zoomed: bool,
@@ -184,7 +169,7 @@ pub struct AppState {
     pub setup_review: crate::setup_review::SetupReview,
     pub workspace_form: crate::workspace_form::WorkspaceForm,
     pub settings: crate::settings::SettingsDialog,
-    pub agent_board: crate::agent_board::AgentBoard,
+    pub agent_board: crate::agent_board::model::AgentBoard,
     pub workspace_widgets: HashMap<WorkspaceId, crate::workspace_widgets::WorkspaceWidgets>,
     pub workbench: Option<(WorkspaceId, daedalus_proto::workbench::WorkbenchState)>,
     pub widget_results: Vec<daedalus_proto::workbench::WidgetSnapshot>,
@@ -244,6 +229,14 @@ impl AppState {
         ]
         .into_iter()
         .find_map(|(open, overlay)| open.then_some(overlay))
+    }
+
+    /// True when the agent board covers the active workspace.
+    pub fn agent_board_visible(&self) -> bool {
+        self.active_workspace_id.is_some()
+            && self.agent_board.workspace == self.active_workspace_id
+            && self.agent_board.scope.is_current()
+            && self.agent_board.visible == Some(true)
     }
 
     pub fn has_input_overlay(&self) -> bool {
@@ -364,6 +357,6 @@ impl AppState {
 }
 
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;

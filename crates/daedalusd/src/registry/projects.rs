@@ -52,6 +52,33 @@ async fn resolve_project_roots(
     resolved
 }
 
+/// Marks a recent-project folder as being checked until dropped, so a panicking check
+/// clears it too.
+struct InFlightCheck {
+    set: Arc<std::sync::Mutex<HashSet<PathBuf>>>,
+    path: PathBuf,
+}
+
+impl InFlightCheck {
+    /// `None` when a check for `path` is still running.
+    fn claim(set: &Arc<std::sync::Mutex<HashSet<PathBuf>>>, path: &Path) -> Option<Self> {
+        let mut paths = set.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        paths.insert(path.to_path_buf()).then(|| Self {
+            set: Arc::clone(set),
+            path: path.to_path_buf(),
+        })
+    }
+}
+
+impl Drop for InFlightCheck {
+    fn drop(&mut self) {
+        self.set
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.path);
+    }
+}
+
 fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -89,10 +116,16 @@ impl Registry {
 
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         for (index, entry) in candidates.iter().enumerate() {
-            let check = check.clone();
             let path = entry.root_dir.clone();
+            // A check stuck on a hung mount cannot be cancelled. Do not start another one
+            // for the same folder: it stays unanswered, as if it had timed out.
+            let Some(in_flight) = InFlightCheck::claim(&self.recent_checks_in_flight, &path) else {
+                continue;
+            };
+            let check = check.clone();
             let tx = tx.clone();
             tokio::task::spawn_blocking(move || {
+                let _in_flight = in_flight;
                 let canonical = check(&path).then(|| setup::canonical_setup_root(&path));
                 let _ = tx.send((index, canonical));
             });
@@ -587,5 +620,50 @@ mod tests {
         assert_eq!(names, ["fine"]);
         assert_eq!(reg.recent_projects.read().await.len(), 2);
         drop(release);
+    }
+
+    #[tokio::test]
+    async fn a_folder_still_being_checked_is_not_checked_again() {
+        let tmp = TempDir::new().unwrap();
+        let reg = registry_at(tmp.path(), tmp.path().join("state.json"));
+        let hung = folder(tmp.path(), "hung");
+        reg.record_recent_project("hung", &hung, &hung).await;
+        let (blocking, release) = blocking_check(hung.clone());
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let check: DirCheck = {
+            let calls = calls.clone();
+            let hung = hung.clone();
+            Arc::new(move |path: &Path| {
+                if path == hung {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                blocking(path)
+            })
+        };
+
+        for _ in 0..2 {
+            let listed = reg
+                .recent_projects_with(check.clone(), Duration::from_millis(200))
+                .await;
+            assert!(listed.is_empty());
+        }
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Dropping the sender releases the blocked check and every later one.
+        drop(release);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !reg.recent_checks_in_flight.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the released check must leave the in-flight set");
+
+        let listed = reg
+            .recent_projects_with(check, Duration::from_secs(5))
+            .await;
+        let names: Vec<&str> = listed.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["hung"]);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 }

@@ -1,23 +1,39 @@
+// Evaluated first, settings and its surfaces before sharing before status before journal, to keep their
+// top-level listener order.
+import * as workspaceSurfaces from "./workbench-workspace-surfaces.js";
+import * as templateLibrary from "./workbench-template-library-ui.js";
+import { clearSharingReview, showSharing } from "./workbench-sharing.js";
+import { resetStatusEditor } from "./workbench-status-editor.js";
+import { syncWorkspaceRecap } from "./workbench-journal.js";
+import {
+  eligibleAgentPanes, fillSelect, paneOptions, resetAgentPicker, updateAgentPicker,
+} from "./workbench-agent-picker.js";
 import { captureBoardVisit, leaveAgentBoard, showAgentBoard, startAgentBoard } from "./workbench-agent-board.js";
+import * as operations from "./workbench-agent-operations.js";
+import * as activity from "./workbench-agent-activity.js";
 import * as plans from "./workbench-agent-plans.js";
 import { startBrowserPreferences } from "./workbench-browser-preferences.js";
 import * as clipboard from "./workbench-client-local.js";
-import * as coordination from "./workbench-coordination.js";
 import * as settings from "./workbench-settings.js";
 import * as setup from "./workbench-setup.js";
 import { startSplitLayout } from "./workbench-split-layout.js";
 import { scheduleResize, setTheme, startWorkbench } from "./workbench.js";
+
+const coordination = {
+  eligibleAgentPanes, fillSelect, paneOptions, resetAgentPicker, syncWorkspaceRecap, updateAgentPicker,
+};
 
 startBrowserPreferences({ setTheme, scheduleResize });
 
 // Connect feature callbacks before any polling begins.
 startSplitLayout({ cachedSettingsState: settings.cachedSettingsState, recordSettings: settings.recordSettings });
 settings.startSettings({
-  clearSharingReview: coordination.clearSharingReview,
-  showSharing: coordination.showSharing,
-  resetStatusEditor: coordination.resetStatusEditor,
+  clearSharingReview,
+  showSharing,
+  resetStatusEditor,
   showAgentBoard,
-});
-startAgentBoard(plans);
+}, workspaceSurfaces, templateLibrary);
+startAgentBoard(plans, operations, activity);
+operations.startAgentOperations(plans, activity);
 clipboard.startLocalClient();
 startWorkbench({ board: { captureBoardVisit, leaveAgentBoard }, clipboard, coordination, settings, setup });

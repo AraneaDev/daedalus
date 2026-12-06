@@ -6,7 +6,9 @@ use crate::{
 use daedalus_proto::ResponsePayload;
 use daedalus_proto::actions::{DefaultAgent, PaneProvisionOptions, ProvisionState};
 use daedalus_proto::actions_v2::{ActionCall, ActionRequest, ActionValue};
-use daedalus_proto::{ClientMessage, WorkspaceId};
+use daedalus_proto::{ClientMessage, WorkspaceId, WorkspaceInfo};
+use std::collections::HashMap;
+use std::path::PathBuf;
 
 pub(super) async fn persistence_warning(
     client: &mut DaemonClient,
@@ -38,40 +40,7 @@ pub(crate) async fn execute(
             let env_map = parse_env_pairs(&env)?;
             let warning = persistence_warning(client).await?;
             if provision {
-                let request = ActionRequest::CreateWorkspace {
-                    name,
-                    root_dir,
-                    env: Some(env_map),
-                    options: PaneProvisionOptions {
-                        agent: DefaultAgent::Shell,
-                        cols: 80,
-                        rows: 24,
-                        launch_project_commands: true,
-                    },
-                };
-                if !supports_v2(client, Some(request.id())).await? {
-                    return Err("Update the daemon to use workspace create --provision.".into());
-                }
-                let reply = client
-                    .request(ClientMessage::ExecuteActionV2(Box::new(ActionCall {
-                        request_id: Some(uuid::Uuid::new_v4()),
-                        session_id: None,
-                        request,
-                    })))
-                    .await?;
-                if let ResponsePayload::ActionV2(reply) = reply
-                    && let ActionValue::Provisioned(workspace) = reply.result
-                {
-                    println!("{}", workspace.workspace_id);
-                    print_persistence_warning(warning);
-                    for outcome in workspace.outcomes {
-                        if outcome.state == ProvisionState::Failed {
-                            eprintln!("{} terminal still needs provisioning.", outcome.role);
-                        }
-                    }
-                    return Ok(());
-                }
-                return Err("Unexpected daemon reply while provisioning the workspace.".into());
+                return provision_workspace(client, name, root_dir, env_map, warning).await;
             }
             match client
                 .request(ClientMessage::CreateWorkspace {
@@ -90,47 +59,7 @@ pub(crate) async fn execute(
         }
         WorkspaceAction::List { json } => {
             match client.request(ClientMessage::ListWorkspaces).await? {
-                ResponsePayload::Workspaces(list) => {
-                    if json {
-                        let identities: Vec<_> = list
-                        .iter()
-                        .map(|workspace| {
-                            serde_json::json!({
-                                "id": workspace.id,
-                                "name": workspace.name,
-                                "root_dir": workspace.root_dir,
-                                "pane_ids": workspace.panes.iter().map(|pane| pane.id).collect::<Vec<_>>(),
-                            })
-                        })
-                        .collect();
-                        println!("{}", serde_json::to_string(&identities)?);
-                        return Ok(());
-                    }
-                    for ws in list {
-                        let mut line = format!(
-                            "{}  {}  ({})  panes={}",
-                            ws.id,
-                            ws.name,
-                            ws.root_dir.display(),
-                            ws.panes.len()
-                        );
-                        if let Some(branch) = &ws.git_branch {
-                            line.push_str(&format!("  branch={branch}"));
-                        }
-                        if ws.port_offset > 0 {
-                            line.push_str(&format!("  offset=+{}", ws.port_offset));
-                        }
-                        if !ws.external_statuses.is_empty() {
-                            let badges: Vec<String> = ws
-                                .external_statuses
-                                .iter()
-                                .map(|s| format!("{}:{}", s.source, s.label))
-                                .collect();
-                            line.push_str(&format!("  status=[{}]", badges.join(", ")));
-                        }
-                        println!("{line}");
-                    }
-                }
+                ResponsePayload::Workspaces(list) => print_workspace_list(list, json)?,
                 other => return Err(unexpected_response(other)),
             }
         }
@@ -179,4 +108,97 @@ pub(crate) async fn execute(
         }
     }
     Ok(())
+}
+
+async fn provision_workspace(
+    client: &mut DaemonClient,
+    name: String,
+    root_dir: PathBuf,
+    env_map: HashMap<String, String>,
+    warning: Option<&'static str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let request = ActionRequest::CreateWorkspace {
+        name,
+        root_dir,
+        env: Some(env_map),
+        options: PaneProvisionOptions {
+            agent: DefaultAgent::Shell,
+            cols: 80,
+            rows: 24,
+            launch_project_commands: true,
+        },
+    };
+    if !supports_v2(client, Some(request.id())).await? {
+        return Err("Update the daemon to use workspace create --provision.".into());
+    }
+    let reply = client
+        .request(ClientMessage::ExecuteActionV2(Box::new(ActionCall {
+            request_id: Some(uuid::Uuid::new_v4()),
+            session_id: None,
+            request,
+        })))
+        .await?;
+    if let ResponsePayload::ActionV2(reply) = reply
+        && let ActionValue::Provisioned(workspace) = reply.result
+    {
+        println!("{}", workspace.workspace_id);
+        print_persistence_warning(warning);
+        for outcome in workspace.outcomes {
+            if outcome.state == ProvisionState::Failed {
+                eprintln!("{} terminal still needs provisioning.", outcome.role);
+            }
+        }
+        return Ok(());
+    }
+    Err("Unexpected daemon reply while provisioning the workspace.".into())
+}
+
+fn print_workspace_list(
+    list: Vec<WorkspaceInfo>,
+    json: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if json {
+        let identities: Vec<_> = list
+            .iter()
+            .map(|workspace| {
+                serde_json::json!({
+                    "id": workspace.id,
+                    "name": workspace.name,
+                    "root_dir": workspace.root_dir,
+                    "pane_ids": workspace.panes.iter().map(|pane| pane.id).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        println!("{}", serde_json::to_string(&identities)?);
+        return Ok(());
+    }
+    for ws in list {
+        println!("{}", format_workspace_line(&ws));
+    }
+    Ok(())
+}
+
+fn format_workspace_line(ws: &WorkspaceInfo) -> String {
+    let mut line = format!(
+        "{}  {}  ({})  panes={}",
+        ws.id,
+        ws.name,
+        ws.root_dir.display(),
+        ws.panes.len()
+    );
+    if let Some(branch) = &ws.git_branch {
+        line.push_str(&format!("  branch={branch}"));
+    }
+    if ws.port_offset > 0 {
+        line.push_str(&format!("  offset=+{}", ws.port_offset));
+    }
+    if !ws.external_statuses.is_empty() {
+        let badges: Vec<String> = ws
+            .external_statuses
+            .iter()
+            .map(|s| format!("{}:{}", s.source, s.label))
+            .collect();
+        line.push_str(&format!("  status=[{}]", badges.join(", ")));
+    }
+    line
 }

@@ -16,6 +16,7 @@ mod repo_status_lane_tests;
 mod rpc;
 mod session_init;
 mod setup;
+mod task_join;
 pub(crate) mod terminal;
 mod terminal_reads;
 mod typed_actions;

@@ -1,7 +1,9 @@
+mod badges;
 mod footer_widget;
 mod frame_quads;
 mod image_preview;
 mod overlay_quads;
+mod paint;
 mod pane;
 mod sidebar;
 mod workbench_icons;
@@ -11,18 +13,27 @@ pub mod text;
 
 use std::sync::Arc;
 
-use daedalus_proto::{AgentState, ContainerHealth, PaneRole, PaneStatus, StatusLevel, WorkspaceId};
+use daedalus_proto::WorkspaceId;
 use winit::window::Window;
 
-use crate::layout::{PaneRect, Rect, WorkspaceLayout};
-use crate::state::ConnectionState;
-use crate::state::{AppState, WorkspaceView};
+use crate::layout::{Rect, WorkspaceLayout};
+use crate::state::AppState;
 use crate::theme::{Rgba, Theme};
 
+pub use self::badges::agent_state_badge;
+use self::badges::{
+    external_status_color, sidebar_branch_badge_rect, sidebar_docker_pill_rect,
+    sidebar_external_badge_rect, status_dot_color,
+};
 use self::frame_quads::collect_prepared_quads;
 pub use self::frame_quads::collect_quads;
 #[cfg(test)]
 use self::frame_quads::collect_sidebar_quads;
+use self::paint::{
+    BOARD_ACTION_ICON_GAP, BOARD_ACTION_ICON_SIZE, approval_style, banner_appearance,
+    chrome_tooltip, emit_cell_run_quad, paint_scrollbar, push_chrome_badge, push_control,
+    push_focus_underline, push_rect_border, selection_background,
+};
 use self::quads::{QuadInstance, QuadPipeline, rgba_to_wgpu_clear_color};
 use self::text::TextRenderer;
 
@@ -39,440 +50,6 @@ pub use crate::layout::picker::picker_modal_rect;
 pub use crate::layout::picker::{action_palette_layout, picker_item_rect, picker_row_stride};
 
 pub use crate::sidebar_content::format_git_status_suffix;
-
-/// Formats `(label, color)` for an [`AgentState`] badge.
-pub fn agent_state_badge(state: AgentState, theme: &Theme) -> (&'static str, Rgba) {
-    let color = match state {
-        AgentState::WaitingForApproval => theme.status_busy,
-        AgentState::Thinking => theme.border_focused,
-        AgentState::Idle => theme.status_ok,
-        AgentState::Error => theme.status_err,
-    };
-    (agent_state_label(state), color)
-}
-
-pub fn agent_state_label(state: AgentState) -> &'static str {
-    match state {
-        AgentState::WaitingForApproval => "Approval",
-        AgentState::Thinking => "Thinking",
-        AgentState::Idle => "Idle",
-        AgentState::Error => "Error",
-    }
-}
-
-/// Reserves space for Agent status text at the end of the tab strip.
-pub fn pane_agent_status_rect(
-    pane_rect: &PaneRect,
-    label: &str,
-    scale_factor: f32,
-) -> Option<Rect> {
-    if pane_rect.role != PaneRole::Agent {
-        return None;
-    }
-    let s = sanitize_scale(scale_factor);
-    let header = pane_rect.tab_strip(s);
-    let right_edge = header.right() - 6.0 * s;
-    let desired_w = ((label.chars().count() as f32) * 8.0 + 16.0) * s;
-    let max_w = (right_edge - header.x - 24.0 * s).max(0.0);
-    let label_w = desired_w.min(max_w);
-    let row_height = header.height;
-    let label_h = (row_height - 6.0 * s).clamp(0.0, 20.0 * s);
-    if label_w >= 24.0 * s && label_h > 0.0 {
-        Some(Rect::new(
-            right_edge - label_w,
-            header.y + (row_height - label_h) * 0.5,
-            label_w,
-            label_h,
-        ))
-    } else {
-        None
-    }
-}
-
-/// Formats a compact uppercase source tag for external tool badges (`[PHR]`, `[CAS]`, etc.).
-pub fn format_external_source_tag(source: &str) -> String {
-    let trimmed = source.trim();
-    match trimmed.to_ascii_lowercase().as_str() {
-        "phrourion" => "[PHR]".to_string(),
-        "cassandra" => "[CAS]".to_string(),
-        _ => {
-            let short: String = trimmed
-                .chars()
-                .filter(|c| !c.is_whitespace())
-                .take(3)
-                .flat_map(|c| c.to_uppercase())
-                .collect();
-            if short.is_empty() {
-                "[EXT]".to_string()
-            } else {
-                format!("[{short}]")
-            }
-        }
-    }
-}
-
-pub(super) fn active_external_detail_preview(ws: &WorkspaceView) -> Option<String> {
-    let (source, detail) = crate::sidebar_content::workspace_publisher_detail(ws)?;
-    Some(format!("{} {detail}", format_external_source_tag(source)))
-}
-
-pub(super) fn workspace_branch_badge(ws: &WorkspaceView) -> Option<(String, bool)> {
-    let is_wt = ws.slot_index > 0 || ws.git_status.is_some_and(|git| git.is_worktree);
-    crate::sidebar_content::workspace_branch_label(ws).map(|label| (label, is_wt))
-}
-
-pub(super) fn sidebar_branch_badge_rect(row_rect: Rect, scale_factor: f32) -> Rect {
-    let s = sanitize_scale(scale_factor);
-    let left = row_rect.x + 49. * s;
-    let width = (row_rect.right() - left - 6. * s).max(0.);
-    Rect::new(left, row_rect.y + 24. * s, width, 16. * s)
-}
-
-pub(super) fn format_docker_health(containers: &[ContainerHealth]) -> Option<(String, bool)> {
-    let (healthy, total) = crate::sidebar_content::docker_health_counts(containers)?;
-    if healthy == total {
-        Some((format!("{healthy}/{total} up"), true))
-    } else {
-        Some((format!("{healthy}/{total} up !"), false))
-    }
-}
-
-pub(super) fn sidebar_docker_pill_rect(row_rect: Rect, scale_factor: f32) -> Rect {
-    let s = sanitize_scale(scale_factor);
-    let w = 64.0 * s;
-    Rect::new(
-        row_rect.right() - w - 6.0 * s,
-        row_rect.y + 43. * s,
-        w,
-        15.0 * s,
-    )
-}
-
-pub(super) fn external_status_color(level: StatusLevel, theme: &Theme) -> Rgba {
-    match level {
-        StatusLevel::Info => theme.border_focused,
-        StatusLevel::Ok => theme.status_ok,
-        StatusLevel::Warn => theme.status_busy,
-        StatusLevel::Error => theme.status_err,
-    }
-}
-
-pub(super) fn sidebar_external_badge_rect(
-    row_rect: Rect,
-    badge_idx: usize,
-    badge_count: usize,
-    scale_factor: f32,
-) -> Rect {
-    let s = sanitize_scale(scale_factor);
-    let left_x = row_rect.x + 10.0 * s;
-    let total_w = (row_rect.right() - 8.0 * s - left_x).max(0.0);
-    let y = row_rect.y + 64.0 * s;
-    let h = 16.0 * s;
-    if badge_count <= 1 {
-        Rect::new(left_x, y, total_w, h)
-    } else {
-        let gap = 4.0 * s;
-        let w = ((total_w - gap) * 0.5).max(0.0);
-        Rect::new(left_x + (badge_idx as f32) * (w + gap), y, w, h)
-    }
-}
-
-fn push_rect_border(quads: &mut Vec<QuadInstance>, rect: Rect, thickness: f32, color: Rgba) {
-    if rect.width <= 0.0 || rect.height <= 0.0 || thickness <= 0.0 {
-        return;
-    }
-    let t = thickness.min(rect.width * 0.5).min(rect.height * 0.5);
-    // Top
-    quads.push(QuadInstance::from_xywh(
-        rect.x, rect.y, rect.width, t, color,
-    ));
-    // Bottom
-    quads.push(QuadInstance::from_xywh(
-        rect.x,
-        rect.bottom() - t,
-        rect.width,
-        t,
-        color,
-    ));
-    // Left
-    quads.push(QuadInstance::from_xywh(
-        rect.x,
-        rect.y + t,
-        t,
-        (rect.height - 2.0 * t).max(0.0),
-        color,
-    ));
-    // Right
-    quads.push(QuadInstance::from_xywh(
-        rect.right() - t,
-        rect.y + t,
-        t,
-        (rect.height - 2.0 * t).max(0.0),
-        color,
-    ));
-}
-
-/// Keep colored label ink on an opaque surface; reserve tint for the outline.
-fn push_chrome_badge(
-    quads: &mut Vec<QuadInstance>,
-    rect: Rect,
-    theme: &Theme,
-    border_w: f32,
-    accent: Rgba,
-) {
-    push_control(
-        quads,
-        rect,
-        theme.bg_pane,
-        accent,
-        border_w,
-        rect.height * 0.5,
-    );
-}
-
-fn selection_background(theme: &Theme) -> Rgba {
-    if *theme == Theme::dark() {
-        Rgba::from_rgb_u8(0x16, 0x2b, 0x23)
-    } else if *theme == Theme::from_preset(crate::theme::ThemeName::DaedalusLight) {
-        Rgba::from_rgb_u8(0xe5, 0xf3, 0xeb)
-    } else {
-        theme.border_focused.with_alpha(0.03)
-    }
-}
-
-fn push_control(
-    quads: &mut Vec<QuadInstance>,
-    rect: Rect,
-    fill: Rgba,
-    edge: Rgba,
-    stroke: f32,
-    radius: f32,
-) {
-    quads.push(QuadInstance::new(rect, fill).rounded(radius, 0.0, 0.04));
-    quads.push(QuadInstance::new(rect, edge).rounded(radius, stroke, 0.0));
-}
-
-const BOARD_ACTION_ICON_SIZE: f32 = 14.;
-const BOARD_ACTION_ICON_GAP: f32 = 7.;
-
-struct ApprovalStyle {
-    rect: Rect,
-    focused: bool,
-    hovered: bool,
-}
-
-fn approval_style(
-    item: &crate::agent_board::Item,
-    state: &AppState,
-    scale: f32,
-) -> Option<ApprovalStyle> {
-    use crate::agent_board::Appearance;
-    use unicode_width::UnicodeWidthStr;
-
-    if item.appearance != Appearance::Approval {
-        return None;
-    }
-    let action = item.action.as_ref()?;
-    // Keep the label and focus underline compact inside the full input target.
-    let hit = item.rect;
-    let icon_span = BOARD_ACTION_ICON_SIZE + BOARD_ACTION_ICON_GAP;
-    let width = hit
-        .width
-        .min((item.label.width() as f32 * 8. + 20. + icon_span) * scale);
-    let height = hit.height.min(23. * scale);
-    Some(ApprovalStyle {
-        rect: Rect::new(hit.x, hit.y + (hit.height - height) / 2., width, height),
-        focused: state.agent_board.focused.as_ref() == Some(action),
-        hovered: state.agent_board.hovered_action.as_ref() == Some(action),
-    })
-}
-
-fn push_focus_underline(quads: &mut Vec<QuadInstance>, rect: Rect, scale: f32, color: Rgba) {
-    let inset = (8. * scale).min(rect.width * 0.25);
-    let thickness = scale.max(1.).min(rect.height);
-    quads.push(QuadInstance::from_xywh(
-        rect.x + inset,
-        rect.bottom() - thickness,
-        rect.width - 2. * inset,
-        thickness,
-        color,
-    ));
-}
-
-fn paint_scrollbar(
-    quads: &mut Vec<QuadInstance>,
-    track: Rect,
-    thumb: Rect,
-    theme: &Theme,
-    scale: f32,
-) {
-    quads.push(QuadInstance::new(
-        track,
-        theme.border_unfocused.with_alpha(0.35),
-    ));
-    quads.push(QuadInstance::new(thumb, theme.text_muted).rounded(2. * scale, 0., 0.));
-}
-
-fn chrome_tooltip(
-    state: &AppState,
-    layout: &WorkspaceLayout,
-    scale: f32,
-) -> Option<(&'static str, Rect)> {
-    if state.has_input_overlay() {
-        return None;
-    }
-    use crate::agent_board::Action as BoardAction;
-    let refresh = [
-        (BoardAction::CheckBoard, "Refresh board", false),
-        (
-            BoardAction::Request(daedalus_proto::agent_bus::Request::List),
-            "Refresh participants",
-            true,
-        ),
-        (
-            BoardAction::RefreshActivity,
-            crate::agent_board::ACTIVITY_REFRESH_LABEL,
-            true,
-        ),
-    ]
-    .into_iter()
-    .find(|(action, _, _)| {
-        state.agent_board.hovered_action.as_ref() == Some(action)
-            || state.agent_board.focused.as_ref() == Some(action)
-    });
-    let (label, button, header, inline) = if let Some(tool) = state.hover.terminal_tool {
-        let (_, button) = layout
-            .terminal_tools
-            .iter()
-            .find(|(visible, _)| *visible == tool)?;
-        (
-            tool.label(),
-            *button,
-            layout.pane(state.focused_role)?.header,
-            false,
-        )
-    } else if state.hover.sidebar_sharing {
-        let (_, button) = layout.sidebar_sharing?;
-        let sidebar = layout.sidebar?;
-        (
-            "Sharing",
-            button,
-            Rect::new(sidebar.x, button.y, sidebar.width, button.height),
-            false,
-        )
-    } else if let Some((action, label, inline)) = refresh {
-        let board = layout.agent_board.as_ref()?;
-        let button = board
-            .items
-            .iter()
-            .find(|item| item.action.as_ref() == Some(&action) && item.refresh_icon_only(scale))?
-            .visible_rect();
-        (
-            label,
-            button,
-            Rect::new(board.bounds.x, button.y, board.bounds.width, button.height),
-            inline,
-        )
-    } else {
-        let control = state.hover.workspace_control?;
-        let header = layout.workspace_header?;
-        let toolbar = layout.workspace_toolbar(scale)?;
-        if control.is_view_tab() && toolbar.tabs_labeled {
-            return None;
-        }
-        (control.label(state), toolbar.rect(control), header, false)
-    };
-    let preferred_width = (label.len() as f32 * 7. + 20.) * scale;
-    let width = preferred_width.min(header.width);
-    let height = if width < preferred_width { 44. } else { 25. } * scale;
-    let after_button = button.right() + 4. * scale;
-    if inline && after_button + width <= header.right() {
-        return Some((
-            label,
-            Rect::new(
-                after_button,
-                button.y + (button.height - height) / 2.,
-                width,
-                height,
-            ),
-        ));
-    }
-    let left = (button.x + (button.width - width) / 2.).clamp(header.x, header.right() - width);
-    Some((
-        label,
-        Rect::new(left, header.bottom() + 2. * scale, width, height),
-    ))
-}
-
-fn status_dot_color(status: PaneStatus, theme: &Theme) -> Rgba {
-    match status {
-        PaneStatus::Idle => theme.status_ok.scale_luminance(0.75),
-        PaneStatus::Busy => theme.status_busy,
-        PaneStatus::Starting => theme.border_focused,
-        PaneStatus::Exited { .. } => theme.text_muted,
-    }
-}
-
-pub(super) fn banner_appearance(state: &AppState, theme: &Theme) -> (Rgba, Option<(String, Rgba)>) {
-    if !state.workspace_banner_allowed() {
-        return (theme.bg_header, None);
-    }
-    let message = if state.connection != ConnectionState::Connected {
-        if let Some((msg, true, _)) = &state.toast.current {
-            Some((msg.clone(), theme.status_err))
-        } else {
-            let label = if state.connection == ConnectionState::Connecting {
-                "Connecting to daedalusd…"
-            } else {
-                "Reconnecting to daedalusd…"
-            };
-            Some((label.to_owned(), theme.status_busy))
-        }
-    } else if let Some((message, error, _)) = &state.toast.current {
-        Some((
-            message.clone(),
-            if let Some(level) = state.toast.widget_level {
-                match level {
-                    StatusLevel::Info => theme.text_muted,
-                    _ => external_status_color(level, theme),
-                }
-            } else if *error {
-                theme.status_err
-            } else {
-                theme.status_ok
-            },
-        ))
-    } else if !state.has_input_overlay() && state.widget_action_in_view() {
-        Some((
-            crate::state::WIDGET_ACTION_PROGRESS.into(),
-            theme.text_muted,
-        ))
-    } else {
-        None
-    };
-    (theme.bg_header, message)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn emit_cell_run_quad(
-    quads: &mut Vec<QuadInstance>,
-    viewport: Rect,
-    row_y: f32,
-    start_col: usize,
-    end_col_excl: usize,
-    cell_w: f32,
-    cell_h: f32,
-    color: Rgba,
-) {
-    if end_col_excl <= start_col {
-        return;
-    }
-    let x = viewport.x + (start_col as f32) * cell_w;
-    let w = (((end_col_excl - start_col) as f32) * cell_w).min((viewport.right() - x).max(0.0));
-    if w > 0.0 {
-        quads.push(QuadInstance::from_xywh(x, row_y, w, cell_h, color));
-    }
-}
 
 /// Outcome when surface acquisition or presentation requires caller action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -845,8 +422,13 @@ impl GpuRenderer {
 pub(crate) mod tests {
     use super::*;
     use crate::layout::{LayoutInput, compute_layout, sidebar_workspace_rect};
+    use crate::presentation::{
+        format_docker_health, format_external_source_tag, pane_agent_status_rect,
+    };
     use crate::selection::{CellPos, Selection};
+    use crate::state::ConnectionState;
     use daedalus_proto::GitWorkspaceStatus;
+    use daedalus_proto::{AgentState, ContainerHealth, PaneRole, PaneStatus, StatusLevel};
     use daedalus_proto::{
         Cell, CellFlags, Color, CursorState, GridRow, GridSnapshot, PaneId, PaneSummary,
         WorkspaceId, WorkspaceInfo,
@@ -1077,30 +659,6 @@ pub(crate) mod tests {
         assert!(bar.width > 0.0 && bar.height > 0.0);
         assert!(bar.x >= pane.outer.x && bar.right() <= pane.outer.right());
         assert!(bar.y >= pane.header.bottom() && bar.bottom() <= pane.outer.bottom());
-    }
-
-    #[test]
-    fn connection_banner_distinguishes_startup_from_a_lost_session() {
-        let theme = Theme::dark();
-        let mut state = AppState::new();
-        assert_eq!(
-            banner_appearance(&state, &theme).1.unwrap().0,
-            "Connecting to daedalusd…"
-        );
-        state.connection = ConnectionState::Connected;
-        assert!(banner_appearance(&state, &theme).1.is_none());
-        state.persistence_health =
-            Some(daedalus_proto::PersistenceHealth::TemporarySnapshotRejected);
-        assert!(banner_appearance(&state, &theme).1.is_none());
-        state.show_toast("Workspace opened", false);
-        let message = banner_appearance(&state, &theme).1.unwrap().0;
-        assert_eq!(message, "Workspace opened");
-        state.toast.current = None;
-        state.connection = ConnectionState::Reconnecting;
-        assert_eq!(
-            banner_appearance(&state, &theme).1.unwrap().0,
-            "Reconnecting to daedalusd…"
-        );
     }
 
     #[test]

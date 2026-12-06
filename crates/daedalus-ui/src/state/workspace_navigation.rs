@@ -34,7 +34,7 @@ impl AppState {
     }
 
     pub fn workspaces_in_sidebar_order(&self) -> Vec<&WorkspaceView> {
-        crate::sidebar_content::repository_groups(&self.workspaces)
+        crate::workspace_labels::repository_groups(&self.workspaces)
             .into_iter()
             .flat_map(|(_, indices)| indices)
             .map(|index| &self.workspaces[index])

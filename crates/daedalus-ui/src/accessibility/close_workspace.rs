@@ -86,7 +86,7 @@ pub(super) fn action(
     controls: &TerminalControls,
 ) -> Option<UiAction> {
     let modal = &state.close_modal;
-    let base = controls.close_modal_base(modal.session())?;
+    let base = controls.modal_ids.close_modal_base(modal.session())?;
     let connected = state.connection == ConnectionState::Connected;
     let control = Control::ALL.into_iter().find(|&control| {
         request.target_node == control_id(control, base) && control.enabled(modal, connected)

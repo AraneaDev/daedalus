@@ -262,10 +262,6 @@ impl Grid {
         *self = reset;
     }
 
-    pub fn cols(&self) -> u16 {
-        self.cols
-    }
-
     pub fn rows(&self) -> u16 {
         self.rows
     }

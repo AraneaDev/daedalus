@@ -4,17 +4,20 @@ pub(super) use workspace_form::workspace_action;
 mod setup_review;
 pub(super) use setup_review::setup_action;
 mod active_workspace;
+mod cargo_controls;
 mod choice_dialogs;
 mod close_terminal;
 mod close_workspace;
 mod dividers;
 mod local_action;
+mod modal_ids;
 pub(super) use dividers::action as divider_action;
 mod overlays;
 mod recap;
 mod search;
 mod settings;
 mod terminals;
+mod widget_footer;
 mod workspace_controls;
 mod worktree;
 pub(super) use settings::{settings_action, settings_scroll_action};
@@ -83,10 +86,10 @@ pub(super) fn action(
                 return Some(UiAction::WorkspaceSettings);
             }
             node if state.workspace_list_loaded => {
-                if let Some(preset) = controls.cargo_preset(state, node) {
+                if let Some(preset) = controls.cargo_controls.cargo_preset(state, node) {
                     return Some(UiAction::RunCargo(preset));
                 }
-                if controls.is_run_tests(state, node) {
+                if controls.cargo_controls.is_run_tests(state, node) {
                     return Some(UiAction::RunTests);
                 }
                 if let Some(id) = controls.failed_run_workspace(state, node) {

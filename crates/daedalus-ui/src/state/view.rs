@@ -3,11 +3,11 @@
 /// Which control the pointer is over, for hover styling.
 #[derive(Debug, Default)]
 pub struct HoverState {
-    pub workspace_control: Option<crate::layout::WorkspaceControl>,
+    pub workspace_control: Option<crate::layout::types::WorkspaceControl>,
     pub sidebar_sharing: bool,
     pub sidebar_activity: bool,
     pub diagnostic_action: Option<crate::settings::Control>,
-    pub terminal_tool: Option<crate::layout::TerminalTool>,
+    pub terminal_tool: Option<crate::layout::types::TerminalTool>,
 }
 
 /// Sidebar visibility, open panels and scroll position.

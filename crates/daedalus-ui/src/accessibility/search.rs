@@ -111,7 +111,7 @@ pub(super) fn action(
         return None;
     }
     let search = state.search.as_ref()?;
-    let base = controls.search_base(search.session())?;
+    let base = controls.modal_ids.search_base(search.session())?;
     let control = SearchControl::ORDER.into_iter().find(|&control| {
         control_id(base, control) == request.target_node && search.control_enabled(control)
     })?;

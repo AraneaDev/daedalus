@@ -204,6 +204,8 @@ pub struct Registry {
     create_lock: Arc<Mutex<()>>,
     recent_projects: Arc<RwLock<Vec<PersistedRecentProject>>>,
     project_setups: Arc<RwLock<projects::ProjectSetupState>>,
+    /// Recent-project folders whose blocking check has not finished yet.
+    recent_checks_in_flight: Arc<std::sync::Mutex<HashSet<PathBuf>>>,
     worktrees_dir: std::sync::RwLock<Option<PathBuf>>,
     workspaces: Arc<RwLock<HashMap<WorkspaceId, WorkspaceRecord>>>,
     panes: RwLock<HashMap<PaneId, PaneHandle>>,
@@ -248,6 +250,7 @@ impl Registry {
             create_lock: Default::default(),
             recent_projects: Default::default(),
             project_setups: Default::default(),
+            recent_checks_in_flight: Default::default(),
             worktrees_dir: std::sync::RwLock::new(None),
             workspaces: Default::default(),
             panes: RwLock::new(HashMap::new()),

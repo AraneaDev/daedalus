@@ -8,6 +8,7 @@ use crate::process::monitor_root::MonitorRoot;
 use crate::terminal_wire::bound_history;
 use daedalus_proto::types::PaneTabActivity;
 use daedalus_proto::{PaneRole, PaneSummary, ProtoError, single_line_paste, wrap_bracketed_paste};
+use daedalus_vt::VtEngine;
 use portable_pty::PtySize;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
@@ -151,37 +152,13 @@ impl PaneCommands {
                 reply,
             } => {
                 let engine = output.tracker.engine();
-                let current_generation = engine.history_generation();
-                let anchor_offset = if history_generation == current_generation && count > 0 {
-                    engine.history_offset_at(abs_row, 1)
-                } else {
-                    None
-                };
-                let mut offset_from_bottom = anchor_offset.and_then(|anchor_offset| {
-                    let outside_live = anchor_offset >= usize::from(self.size.rows);
-                    engine
-                        .history_offset_at(abs_row, count)
-                        .map(|offset| offset.max(usize::from(outside_live)))
-                });
-                let (mut rows, mut page) = offset_from_bottom
-                    .map(|offset| engine.scrollback_page(offset, count))
-                    .unwrap_or_default();
-                if offset_from_bottom.is_some() && !rows.iter().any(|row| row.abs_row == abs_row) {
-                    offset_from_bottom = anchor_offset;
-                    (rows, page) = offset_from_bottom
-                        .map(|offset| engine.scrollback_page(offset, count))
-                        .unwrap_or_default();
-                }
-                bound_history(&mut rows);
-                let _ = reply.send(ScrollbackAt {
-                    history_generation: current_generation,
-                    total_scrollback: engine.scrollback_len(),
-                    offset_from_bottom: page
-                        .map(|page| page.offset_from_bottom)
-                        .or(offset_from_bottom),
-                    rows,
-                    page,
-                });
+                let _ = reply.send(scrollback_at(
+                    engine,
+                    abs_row,
+                    history_generation,
+                    count,
+                    self.size.rows,
+                ));
             }
             PaneCmd::Search {
                 query,
@@ -255,5 +232,45 @@ impl PaneCommands {
             PaneCmd::Close { reply } => return Some(reply),
         }
         None
+    }
+}
+
+fn scrollback_at(
+    engine: &dyn VtEngine,
+    abs_row: u64,
+    history_generation: u64,
+    count: usize,
+    live_rows: u16,
+) -> ScrollbackAt {
+    let current_generation = engine.history_generation();
+    let anchor_offset = if history_generation == current_generation && count > 0 {
+        engine.history_offset_at(abs_row, 1)
+    } else {
+        None
+    };
+    let mut offset_from_bottom = anchor_offset.and_then(|anchor_offset| {
+        let outside_live = anchor_offset >= usize::from(live_rows);
+        engine
+            .history_offset_at(abs_row, count)
+            .map(|offset| offset.max(usize::from(outside_live)))
+    });
+    let (mut rows, mut page) = offset_from_bottom
+        .map(|offset| engine.scrollback_page(offset, count))
+        .unwrap_or_default();
+    if offset_from_bottom.is_some() && !rows.iter().any(|row| row.abs_row == abs_row) {
+        offset_from_bottom = anchor_offset;
+        (rows, page) = offset_from_bottom
+            .map(|offset| engine.scrollback_page(offset, count))
+            .unwrap_or_default();
+    }
+    bound_history(&mut rows);
+    ScrollbackAt {
+        history_generation: current_generation,
+        total_scrollback: engine.scrollback_len(),
+        offset_from_bottom: page
+            .map(|page| page.offset_from_bottom)
+            .or(offset_from_bottom),
+        rows,
+        page,
     }
 }

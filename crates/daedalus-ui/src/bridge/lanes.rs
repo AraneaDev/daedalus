@@ -8,6 +8,7 @@ use tokio::task::JoinSet;
 use tracing::warn;
 
 use super::rpc::RpcConnection;
+use super::task_join::joined;
 use super::{
     UiCommand, UiEvent, UiEventSink, WorkbenchOperation, agent_board, background_rpc,
     image_requests, inspection, local_client, recent_projects, repo_status_lane, session_init,
@@ -127,13 +128,15 @@ impl<'a> Lanes<'a> {
 
     /// Waits for the next lane result and emits its event, in fixed lane priority.
     ///
-    /// Returns without emitting when every enabled lane yielded a result that its
-    /// pattern rejects, such as a failed task join.
+    /// Returns without emitting when a lane task failed to join. A panic is logged with
+    /// the lane name; a cancellation from `abort_all` is expected and stays silent.
     pub(super) async fn drain_completed(&mut self) {
         let sink = self.sink;
         tokio::select! {
             biased;
-            _ = self.hydration.join_next(), if !self.hydration.is_empty() => {}
+            Some(result) = self.hydration.join_next(), if !self.hydration.is_empty() => {
+                joined("deferred hydration", result);
+            }
             _ = self.widgets.join_next(), if self.widgets.has_jobs() => {}
             _ = self.terminal_reads.complete_next(), if self.terminal_reads.has_jobs() => {}
             result = self.inspections.complete(), if self.inspections.has_jobs() => {
@@ -142,12 +145,18 @@ impl<'a> Lanes<'a> {
                 }
             }
             _ = self.repo_status.join_next(), if self.repo_status.has_job() => {}
-            Some(Ok(event)) = self.agent_board.join_next(), if !self.agent_board.is_empty() => {
-                if let Some(event) = event { sink.emit(event); }
-            },
-            Some(Ok(event)) = self.action_feed.join_next(), if !self.action_feed.is_empty() => sink.emit(event),
+            Some(result) = self.agent_board.join_next(), if !self.agent_board.is_empty() => {
+                if let Some(Some(event)) = joined("agent board", result) {
+                    sink.emit(event);
+                }
+            }
+            Some(result) = self.action_feed.join_next(), if !self.action_feed.is_empty() => {
+                if let Some(event) = joined("workbench activity", result) {
+                    sink.emit(event);
+                }
+            }
             Some(result) = self.worktrees.join_next(), if !self.worktrees.is_empty() => {
-                if let Ok(event) = result {
+                if let Some(event) = joined("worktree discovery", result) {
                     sink.emit(event);
                 }
             }

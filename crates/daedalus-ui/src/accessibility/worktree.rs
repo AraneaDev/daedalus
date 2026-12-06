@@ -62,7 +62,9 @@ pub(super) fn action(
     {
         let modal = &state.worktree_modal;
         if !modal.submitting
-            && let Some(path) = controls.worktree_open_path(modal.session(), request.target_node)
+            && let Some(path) = controls
+                .modal_ids
+                .worktree_open_path(modal.session(), request.target_node)
             && modal.worktrees.iter().any(|tree| tree.path == path)
         {
             return Some(if request.action == Action::Focus {

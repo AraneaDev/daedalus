@@ -1,4 +1,4 @@
-use super::{AppState, ConnectionState, FailureRecipients, OutputOpener, WorkspaceView};
+use super::{AppState, FailureRecipients, WorkspaceView};
 use daedalus_proto::{PaneId, PaneRole, PaneStatus, PaneSummary, WorkspaceId};
 
 impl AppState {
@@ -213,42 +213,6 @@ impl AppState {
             return None;
         }
         self.failed_runner(ws)
-    }
-
-    pub fn output_focus_target(
-        &self,
-        layout: &crate::layout::WorkspaceLayout,
-    ) -> Option<(crate::layout::HitTarget, crate::layout::Rect)> {
-        use crate::layout::HitTarget;
-        match self.focused_output_opener.as_ref()? {
-            OutputOpener::Widget(_) => self.widget_focus_target(layout),
-            OutputOpener::WidgetDetails { workspace, widget } => {
-                self.widget_details_focus_target(layout, *workspace, widget.as_deref())
-            }
-            OutputOpener::FailedRun {
-                workspace,
-                pane,
-                navigation,
-            } => {
-                if self.has_input_overlay()
-                    || crate::agent_board::is_visible(self)
-                    || self.connection != ConnectionState::Connected
-                    || !self.launch_selection_is_current(*workspace, *navigation)
-                    || self
-                        .active_workspace()
-                        .and_then(|ws| self.sidebar_failed_runner(ws))
-                        != Some(*pane)
-                    || !self.panes.get(pane)?.summary.has_failure_trace
-                {
-                    return None;
-                }
-                layout
-                    .failed_run_buttons
-                    .iter()
-                    .find(|(id, _)| id == workspace)
-                    .map(|(_, rect)| (HitTarget::SidebarFailedRun(*workspace), *rect))
-            }
-        }
     }
 
     /// The last-listed runner whose latest known result failed, across all panes in the workspace.

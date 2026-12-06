@@ -1,5 +1,5 @@
 use super::{MAX_EVENTS, RecapEntry};
-use crate::state::PaneViewState;
+use crate::pane_view::PaneViewState;
 use daedalus_proto::{ActivityEntry, ActivityKind, ActivityPage, GridRow, PaneId, PaneRole};
 use std::collections::HashMap;
 

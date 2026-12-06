@@ -1,4 +1,5 @@
 use super::{action_auth::Credentials, actions, constant_time_eq, report_task_exit};
+use crate::accept_backoff::AcceptBackoff;
 use crate::registry::Registry;
 use daedalus_proto::actions::{ActionOrigin, ActionRequest, VERSION, catalog, error_code};
 use daedalus_proto::actions_v2::client_local::{self, ClientCommand, ClientType};
@@ -56,17 +57,25 @@ impl WebListener {
 
     pub(super) async fn serve(self, mut shutdown: watch::Receiver<bool>) -> std::io::Result<()> {
         let mut connections = JoinSet::new();
-        let result = loop {
+        let mut backoff = AcceptBackoff::new("web_workbench");
+        loop {
             tokio::select! {
-                _ = super::wait_for_done(&mut shutdown) => break Ok(()),
+                _ = super::wait_for_done(&mut shutdown) => break,
                 Some(result) = connections.join_next(), if !connections.is_empty() => {
                     report_task_exit("web_connection", false, false, result);
                 }
-                incoming = self.listener.accept(), if connections.len() < MAX_CONNECTIONS => {
+                _ = backoff.wait(), if backoff.is_paused() => {}
+                incoming = self.listener.accept(),
+                    if connections.len() < MAX_CONNECTIONS && !backoff.is_paused() =>
+                {
                     let (stream, _) = match incoming {
                         Ok(connection) => connection,
-                        Err(failure) => break Err(failure),
+                        Err(failure) => {
+                            backoff.failed(&failure);
+                            continue;
+                        }
                     };
+                    backoff.succeeded();
                     let router = Arc::clone(&self.routes);
                     connections.spawn(async move {
                         let service = hyper::service::service_fn(move |request| {
@@ -82,14 +91,14 @@ impl WebListener {
                     });
                 }
             }
-        };
+        }
         connections.abort_all();
         while let Some(result) = connections.join_next().await {
             report_task_exit("web_connection", false, true, result);
         }
         // Each accepted mutation owns a permit until its state change and event are settled.
         let _completed = self.routes.actions.acquire_many(MAX_ACTIONS).await;
-        result
+        Ok(())
     }
 }
 
