@@ -59,6 +59,66 @@ fn session_action_icon(action: &SessionAction) -> WorkbenchIcon {
     }
 }
 
+fn global_command_icon(command: GlobalCommand) -> Option<WorkbenchIcon> {
+    match command {
+        GlobalCommand::AgentBoard => Some(WorkbenchIcon::Board),
+        GlobalCommand::Terminals => Some(WorkbenchIcon::TerminalActions),
+        GlobalCommand::NewWorkspace => Some(WorkbenchIcon::Folder),
+        GlobalCommand::NewWorktree => Some(WorkbenchIcon::Branch),
+        GlobalCommand::AddTerminal => Some(WorkbenchIcon::Add),
+        GlobalCommand::WorkspaceActions => Some(WorkbenchIcon::Launch),
+        GlobalCommand::WorkspaceActivity => Some(WorkbenchIcon::Activity),
+        GlobalCommand::WorkspaceSettings => Some(WorkbenchIcon::Settings),
+        GlobalCommand::WorkspaceSessions | GlobalCommand::ToggleTerminalLayout => {
+            Some(WorkbenchIcon::Split)
+        }
+        GlobalCommand::ResizeTerminalSplits | GlobalCommand::TakeTerminalResizeOwnership => {
+            Some(WorkbenchIcon::TakeSize)
+        }
+        GlobalCommand::PreviousWorkspace => Some(WorkbenchIcon::ChevronLeft),
+        GlobalCommand::NextWorkspace => Some(WorkbenchIcon::ChevronRight),
+        GlobalCommand::ToggleWorkspaceSidebar => Some(WorkbenchIcon::Folder),
+        GlobalCommand::RunTests => Some(WorkbenchIcon::Launch),
+        GlobalCommand::ForwardControlK => Some(WorkbenchIcon::Forward),
+        GlobalCommand::SearchTerminal => Some(WorkbenchIcon::Search),
+        GlobalCommand::ShowImagePreview => Some(WorkbenchIcon::Image),
+        GlobalCommand::CloseTerminal => Some(WorkbenchIcon::Warning),
+        GlobalCommand::CloseImagePreview => Some(WorkbenchIcon::Close),
+        GlobalCommand::SwitchTheme(crate::theme::ThemeName::DaedalusDark) => {
+            Some(WorkbenchIcon::Moon)
+        }
+        GlobalCommand::SwitchTheme(_) => Some(WorkbenchIcon::Sun),
+        GlobalCommand::SidebarPanel(crate::sidebar_content::SidebarPanel::Details) => {
+            Some(WorkbenchIcon::Folder)
+        }
+        GlobalCommand::SidebarPanel(crate::sidebar_content::SidebarPanel::RecentActions) => {
+            Some(WorkbenchIcon::Activity)
+        }
+    }
+}
+
+fn picker_kind(state: &AppState, global: bool, palette: bool) -> PickerKind {
+    if global {
+        PickerKind::Global
+    } else if state.action_palette.is_replace_agent_picker() {
+        PickerKind::ReplacePreset
+    } else if state.action_palette.is_workspace_activity() {
+        PickerKind::WorkspaceActivity
+    } else if state.action_palette.is_saved_runner_picker() {
+        PickerKind::SavedRunners
+    } else if state.action_palette.is_workspace_actions_picker() {
+        PickerKind::WorkspaceActions
+    } else if state.action_palette.is_terminal_actions_picker() {
+        PickerKind::TerminalActions
+    } else if state.action_palette.session_actions.is_some() {
+        PickerKind::Sessions
+    } else if palette {
+        PickerKind::Action
+    } else {
+        PickerKind::Preset
+    }
+}
+
 impl TextRenderer {
     pub(super) fn build_picker_items(
         &mut self,
@@ -86,25 +146,7 @@ impl TextRenderer {
                 false,
             )
         };
-        let kind = if global {
-            PickerKind::Global
-        } else if state.action_palette.is_replace_agent_picker() {
-            PickerKind::ReplacePreset
-        } else if state.action_palette.is_workspace_activity() {
-            PickerKind::WorkspaceActivity
-        } else if state.action_palette.is_saved_runner_picker() {
-            PickerKind::SavedRunners
-        } else if state.action_palette.is_workspace_actions_picker() {
-            PickerKind::WorkspaceActions
-        } else if state.action_palette.is_terminal_actions_picker() {
-            PickerKind::TerminalActions
-        } else if sessions.is_some() {
-            PickerKind::Sessions
-        } else if palette {
-            PickerKind::Action
-        } else {
-            PickerKind::Preset
-        };
+        let kind = picker_kind(state, global, palette);
         let s = layout.unit;
         let font_scale = s / self.scale_factor;
         if global {
@@ -116,42 +158,7 @@ impl TextRenderer {
                 theme.text_primary,
                 layout.close().width,
             );
-            let query_rect = layout.query();
-            let text_x = query_rect.x + 24. * s;
-            let max_w = (query_rect.right() - text_x - 8. * s).max(0.);
-            let icon = Rect::new(
-                query_rect.x + 5. * s,
-                query_rect.y,
-                14. * s,
-                query_rect.height,
-            );
-            self.modal_icon(WorkbenchIcon::Search, icon, 14. * s, theme.text_muted);
-            let query = &state.action_palette.query;
-            let text = if query.is_empty() {
-                hint.to_owned()
-            } else if state.action_palette.query_focused {
-                let glyph_width = self.cell_w * CHROME_SUB_FONT_SIZE_LOGICAL * font_scale
-                    / self.font_size_logical;
-                let columns = ((max_w / glyph_width) as usize).saturating_sub(1);
-                format!("{}│", truncate_left_with_ellipsis(query, columns))
-            } else {
-                query.clone()
-            };
-            self.push_modal_line(ChromeLineSpec {
-                text: &text,
-                left: text_x,
-                top: query_rect.y + (query_rect.height - CHROME_SUB_LINE_HEIGHT_LOGICAL * s) * 0.5,
-                max_w,
-                bounds: query_rect,
-                color: if query.is_empty() {
-                    theme.text_muted
-                } else {
-                    theme.text_primary
-                },
-                font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL * font_scale,
-                line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL * font_scale,
-                bold: false,
-            });
+            self.push_palette_query(state, theme, layout.query(), hint, s, font_scale);
         } else {
             let impact = sessions.and_then(|rows| match rows.first()? {
                 SessionAction::ReplaceAgent { pane, .. } => {
@@ -248,40 +255,7 @@ impl TextRenderer {
                 _ => None,
             };
             let icon = if global {
-                match commands[idx] {
-                    GlobalCommand::AgentBoard => Some(WorkbenchIcon::Board),
-                    GlobalCommand::Terminals => Some(WorkbenchIcon::TerminalActions),
-                    GlobalCommand::NewWorkspace => Some(WorkbenchIcon::Folder),
-                    GlobalCommand::NewWorktree => Some(WorkbenchIcon::Branch),
-                    GlobalCommand::AddTerminal => Some(WorkbenchIcon::Add),
-                    GlobalCommand::WorkspaceActions => Some(WorkbenchIcon::Launch),
-                    GlobalCommand::WorkspaceActivity => Some(WorkbenchIcon::Activity),
-                    GlobalCommand::WorkspaceSettings => Some(WorkbenchIcon::Settings),
-                    GlobalCommand::WorkspaceSessions | GlobalCommand::ToggleTerminalLayout => {
-                        Some(WorkbenchIcon::Split)
-                    }
-                    GlobalCommand::ResizeTerminalSplits
-                    | GlobalCommand::TakeTerminalResizeOwnership => Some(WorkbenchIcon::TakeSize),
-                    GlobalCommand::PreviousWorkspace => Some(WorkbenchIcon::ChevronLeft),
-                    GlobalCommand::NextWorkspace => Some(WorkbenchIcon::ChevronRight),
-                    GlobalCommand::ToggleWorkspaceSidebar => Some(WorkbenchIcon::Folder),
-                    GlobalCommand::RunTests => Some(WorkbenchIcon::Launch),
-                    GlobalCommand::ForwardControlK => Some(WorkbenchIcon::Forward),
-                    GlobalCommand::SearchTerminal => Some(WorkbenchIcon::Search),
-                    GlobalCommand::ShowImagePreview => Some(WorkbenchIcon::Image),
-                    GlobalCommand::CloseTerminal => Some(WorkbenchIcon::Warning),
-                    GlobalCommand::CloseImagePreview => Some(WorkbenchIcon::Close),
-                    GlobalCommand::SwitchTheme(crate::theme::ThemeName::DaedalusDark) => {
-                        Some(WorkbenchIcon::Moon)
-                    }
-                    GlobalCommand::SwitchTheme(_) => Some(WorkbenchIcon::Sun),
-                    GlobalCommand::SidebarPanel(crate::sidebar_content::SidebarPanel::Details) => {
-                        Some(WorkbenchIcon::Folder)
-                    }
-                    GlobalCommand::SidebarPanel(
-                        crate::sidebar_content::SidebarPanel::RecentActions,
-                    ) => Some(WorkbenchIcon::Activity),
-                }
+                global_command_icon(commands[idx])
             } else if matches!(
                 session_action,
                 Some(SessionAction::WorkspaceActivity {
@@ -306,58 +280,118 @@ impl TextRenderer {
             } else {
                 theme.text_muted
             };
-            if let Some(icon) = icon {
-                let area = Rect::new(
-                    item_rect.x + 10.0 * s,
-                    item_rect.y,
-                    14.0 * s,
-                    item_rect.height,
-                );
-                self.modal_icon(
+            let shortcut = command
+                .and_then(|command| command.shortcut(cfg!(target_os = "macos"), on_board))
+                .filter(|_| item_rect.width >= 220. * s);
+            let icon = icon.map(|icon| {
+                (
                     icon,
-                    area,
-                    14.0 * s,
                     if terminal_action.is_some() || destructive {
                         ink
                     } else {
                         theme.text_muted
                     },
-                );
-            }
-            let inset = if icon.is_some() { 30.0 } else { 10.0 } * s;
-            let shortcut = command
-                .and_then(|command| command.shortcut(cfg!(target_os = "macos"), on_board))
-                .filter(|_| item_rect.width >= 220. * s);
-            let mut label_width = item_rect.width - inset - 10. * s;
-            if let Some(shortcut) = shortcut {
-                let shortcut_width =
-                    shortcut.len() as f32 * CHROME_SUB_FONT_SIZE_LOGICAL * 0.65 * s;
-                let shortcut_left = item_rect.right() - 10. * s - shortcut_width;
-                self.push_modal_line(ChromeLineSpec {
-                    text: shortcut,
-                    left: shortcut_left,
-                    top: item_rect.y
-                        + (item_rect.height - CHROME_SUB_LINE_HEIGHT_LOGICAL * s) * 0.5,
-                    max_w: shortcut_width,
-                    bounds: item_rect,
-                    color: theme.text_muted,
-                    font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL * font_scale,
-                    line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL * font_scale,
-                    bold: false,
-                });
-                label_width -= shortcut_width + 8. * s;
-            }
+                )
+            });
+            self.push_picker_row(theme, item_rect, &label, icon, ink, shortcut, s);
+        }
+    }
+
+    fn push_palette_query(
+        &mut self,
+        state: &AppState,
+        theme: &Theme,
+        query_rect: Rect,
+        hint: &str,
+        s: f32,
+        font_scale: f32,
+    ) {
+        let text_x = query_rect.x + 24. * s;
+        let max_w = (query_rect.right() - text_x - 8. * s).max(0.);
+        let icon = Rect::new(
+            query_rect.x + 5. * s,
+            query_rect.y,
+            14. * s,
+            query_rect.height,
+        );
+        self.modal_icon(WorkbenchIcon::Search, icon, 14. * s, theme.text_muted);
+        let query = &state.action_palette.query;
+        let text = if query.is_empty() {
+            hint.to_owned()
+        } else if state.action_palette.query_focused {
+            let glyph_width =
+                self.cell_w * CHROME_SUB_FONT_SIZE_LOGICAL * font_scale / self.font_size_logical;
+            let columns = ((max_w / glyph_width) as usize).saturating_sub(1);
+            format!("{}│", truncate_left_with_ellipsis(query, columns))
+        } else {
+            query.clone()
+        };
+        self.push_modal_line(ChromeLineSpec {
+            text: &text,
+            left: text_x,
+            top: query_rect.y + (query_rect.height - CHROME_SUB_LINE_HEIGHT_LOGICAL * s) * 0.5,
+            max_w,
+            bounds: query_rect,
+            color: if query.is_empty() {
+                theme.text_muted
+            } else {
+                theme.text_primary
+            },
+            font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL * font_scale,
+            line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL * font_scale,
+            bold: false,
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_picker_row(
+        &mut self,
+        theme: &Theme,
+        item_rect: Rect,
+        label: &str,
+        icon: Option<(WorkbenchIcon, crate::theme::Rgba)>,
+        ink: crate::theme::Rgba,
+        shortcut: Option<&str>,
+        s: f32,
+    ) {
+        let font_scale = s / self.scale_factor;
+        if let Some((icon, icon_color)) = icon {
+            let area = Rect::new(
+                item_rect.x + 10.0 * s,
+                item_rect.y,
+                14.0 * s,
+                item_rect.height,
+            );
+            self.modal_icon(icon, area, 14.0 * s, icon_color);
+        }
+        let inset = if icon.is_some() { 30.0 } else { 10.0 } * s;
+        let mut label_width = item_rect.width - inset - 10. * s;
+        if let Some(shortcut) = shortcut {
+            let shortcut_width = shortcut.len() as f32 * CHROME_SUB_FONT_SIZE_LOGICAL * 0.65 * s;
+            let shortcut_left = item_rect.right() - 10. * s - shortcut_width;
             self.push_modal_line(ChromeLineSpec {
-                text: &label,
-                left: item_rect.x + inset,
-                top: item_rect.y + (item_rect.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
-                max_w: label_width.max(1.),
+                text: shortcut,
+                left: shortcut_left,
+                top: item_rect.y + (item_rect.height - CHROME_SUB_LINE_HEIGHT_LOGICAL * s) * 0.5,
+                max_w: shortcut_width,
                 bounds: item_rect,
-                font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
-                line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
-                color: ink,
+                color: theme.text_muted,
+                font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL * font_scale,
+                line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL * font_scale,
                 bold: false,
             });
+            label_width -= shortcut_width + 8. * s;
         }
+        self.push_modal_line(ChromeLineSpec {
+            text: label,
+            left: item_rect.x + inset,
+            top: item_rect.y + (item_rect.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
+            max_w: label_width.max(1.),
+            bounds: item_rect,
+            font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
+            line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
+            color: ink,
+            bold: false,
+        });
     }
 }
