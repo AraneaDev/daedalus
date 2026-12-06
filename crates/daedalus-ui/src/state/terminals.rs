@@ -1,4 +1,4 @@
-use super::pane::PaneViewState;
+use super::PaneViewState;
 use super::{
     AppState, ConnectionState, FocusDirection, TerminalTabScope, WorkspaceImageTab, WorkspaceView,
     terminal_title,

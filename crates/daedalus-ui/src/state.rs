@@ -11,7 +11,6 @@ mod failures;
 pub(crate) mod line_cursor;
 mod membership;
 mod palette;
-mod pane;
 mod search;
 mod terminals;
 mod view;
@@ -19,13 +18,13 @@ mod widgets;
 mod workspace_navigation;
 
 pub use crate::output_opener::{OutputOpener, WidgetActionOrigin};
+pub use crate::pane_view::PaneViewState;
 pub use activity::WorkspaceActivityRow;
 pub use dialogs::{
     ActionPaletteState, AgentPickerChoice, AgentReplacement, CloseTerminalModalState,
     CloseWorkspaceControl, CloseWorkspaceModalState, CommandGroup, GlobalCommand, PickerState,
     SessionAction, TerminalMenuAction, WorkspaceLaunchAction, WorktreeControl, WorktreeModalState,
 };
-pub use pane::PaneViewState;
 pub use search::{SearchControl, SearchState};
 pub use view::{
     DaemonFeatures, HoverState, ImagePreviewState, LocalPromptView, SidebarView, ToastState,
@@ -350,6 +349,6 @@ impl AppState {
 }
 
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;

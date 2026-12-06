@@ -4,7 +4,7 @@ use daedalus_proto::{
 };
 use std::{collections::HashMap, path::PathBuf};
 
-pub(super) fn make_row(row_index: u16, abs_row: u64, text: &str) -> GridRow {
+pub(crate) fn make_row(row_index: u16, abs_row: u64, text: &str) -> GridRow {
     GridRow {
         links: Vec::new(),
         wraps: false,
@@ -24,11 +24,11 @@ pub(super) fn make_row(row_index: u16, abs_row: u64, text: &str) -> GridRow {
     }
 }
 
-pub(super) fn row_text(row: &GridRow) -> String {
+pub(crate) fn row_text(row: &GridRow) -> String {
     row.cells.iter().map(|c| c.text.as_str()).collect()
 }
 
-pub(super) fn make_pane_summary(ws_id: WorkspaceId, role: PaneRole) -> PaneSummary {
+pub(crate) fn make_pane_summary(ws_id: WorkspaceId, role: PaneRole) -> PaneSummary {
     PaneSummary {
         id: PaneId::new(),
         workspace_id: ws_id,

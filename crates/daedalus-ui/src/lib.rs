@@ -10,6 +10,7 @@ pub mod layout;
 pub mod links;
 pub mod local_document;
 pub mod output_opener;
+pub mod pane_view;
 pub mod presentation;
 pub mod project_setups;
 pub mod recap;
