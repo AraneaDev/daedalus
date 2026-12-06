@@ -1,9 +1,11 @@
+import { closeResultDetails } from "./workbench-agent-activity.js";
 import {
-  availableAgentPanes, boardDestination, boardSetupStep, boardStatus, clearBoardStatus, closeBoardOperation, closeResultDetails, currentBoardView,
-  closeTaskDetails, focusAttention, isCurrentBoard, leaveAgentBoard, openBoardOperation, openBoardSetup, readNonEmpty,
+  availableAgentPanes, boardDestination, boardSetupStep, boardStatus, clearBoardStatus, currentBoardView,
+  closeTaskDetails, focusAttention, isCurrentBoard, leaveAgentBoard, openBoardSetup, readNonEmpty,
   registrationFields, renderAttention, renderMembers, requireBoard, requiredSelect, requiredText,
-  updateBoardOperationOptions, updateBoardPanel, updateRequiredOptions, writeBoard,
+  updateBoardPanel, updateRequiredOptions, writeBoard,
 } from "./workbench-agent-board.js";
+import { closeBoardOperation, openBoardOperation, updateBoardOperationOptions } from "./workbench-agent-operations.js";
 import { localClipboardWrite } from "./workbench-client-local.js";
 import { fillSelect, paneOptions } from "./workbench-agent-picker.js";
 import {

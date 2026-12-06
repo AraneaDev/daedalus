@@ -6,6 +6,8 @@ import {
   eligibleAgentPanes, fillSelect, paneOptions, resetAgentPicker, updateAgentPicker,
 } from "./workbench-agent-picker.js";
 import { captureBoardVisit, leaveAgentBoard, showAgentBoard, startAgentBoard } from "./workbench-agent-board.js";
+import * as operations from "./workbench-agent-operations.js";
+import * as activity from "./workbench-agent-activity.js";
 import * as plans from "./workbench-agent-plans.js";
 import { startBrowserPreferences } from "./workbench-browser-preferences.js";
 import * as clipboard from "./workbench-client-local.js";
@@ -28,6 +30,7 @@ settings.startSettings({
   resetStatusEditor,
   showAgentBoard,
 });
-startAgentBoard(plans);
+startAgentBoard(plans, operations, activity);
+operations.startAgentOperations(plans, activity);
 clipboard.startLocalClient();
 startWorkbench({ board: { captureBoardVisit, leaveAgentBoard }, clipboard, coordination, settings, setup });

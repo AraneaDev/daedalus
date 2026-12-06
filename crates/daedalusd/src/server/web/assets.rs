@@ -31,7 +31,9 @@ macro_rules! embedded_assets {
 
 pub(super) fn find(path: &str) -> Option<(&'static str, &'static [u8])> {
     embedded_assets!(path, scripts: [
+        "workbench-agent-activity.js",
         "workbench-agent-board.js",
+        "workbench-agent-operations.js",
         "workbench-agent-picker.js",
         "workbench-agent-plans.js",
         "workbench-browser-preferences.js",
