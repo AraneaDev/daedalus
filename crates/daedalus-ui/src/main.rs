@@ -1,6 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod accessibility;
+mod accessibility_events;
 mod agent_coordination;
 mod agent_picker;
 mod daemon_events;
