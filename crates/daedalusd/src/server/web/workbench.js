@@ -3,6 +3,7 @@ import {
   activityLabel, originLabels, persistenceDescriptions, recentWorkspaceActions,
 } from "./workbench-diagnostics-report.js";
 import { createWorkbenchDialogs } from "./workbench-dialogs.js";
+import { createImagePreview, imageTabId } from "./workbench-image-preview.js";
 import { parseWorkbenchJson, stringifyWorkbenchJson } from "./workbench-json.js";
 import { createTerminalInput } from "./workbench-terminal-input.js";
 import { printedTerminalLinks, safeTerminalLink } from "./workbench-terminal-links.js";
@@ -667,7 +668,7 @@ function renderNavigation(id, entries, active, select) {
       attention.className = "terminal-tab-attention";
       attention.setAttribute("aria-hidden", "true");
       node.append(attention, state, name);
-      const close = id === imageTabId ? button("", closeImagePeek)
+      const close = id === imageTabId ? button("", () => imagePreview.closeImagePeek())
         : button("", () => askCloseTerminal(id, undefined, name.textContent, close), "terminal.close");
       if (id === imageTabId) {
         group.classList.add("image-preview-tab");
@@ -949,6 +950,7 @@ function renderTerminalTabs(workspace) {
     const detail = [pane.launch_preset, exited || status].filter(Boolean).join(" · ");
     return [pane.id, name, exited, detail, pane.role, failed, status, agentTabMark(pane, status)];
   });
+  const imageTab = imagePreview.tab();
   if (imageTab && imageTab.workspace === workspace?.id) {
     entries.push([imageTabId, imageTab.name, "", imageTab.path, "image"]);
   }
@@ -1091,8 +1093,8 @@ function updateInputAvailability() {
 function setPane(id, { automatic = false } = {}) {
   if (!automatic) {
     terminal.paneSelection++;
-    imageRequest++;
-    if (imageTabSelected) selectImageTab(false);
+    imagePreview.cancelRead();
+    if (imagePreview.selected()) imagePreview.selectImageTab(false);
   }
   if (paneId === id) {
     refreshVisitedAgentTab();
@@ -1101,12 +1103,9 @@ function setPane(id, { automatic = false } = {}) {
   const hadFocus = document.activeElement === capture || byId("terminal-area").contains(document.activeElement);
   const previewHadFocus = byId("image-peek").contains(document.activeElement);
   const outputHadFocus = automatic && screen.contains(document.activeElement);
-  if (automatic) imageRequest++;
-  if (!id || (imageTab && imageTab.workspace !== workspaceId)) {
-    imageTab = null;
-    imageTabSelected = false;
-    imagePeek.hidden = true;
-  }
+  if (automatic) imagePreview.cancelRead();
+  const imageTab = imagePreview.tab();
+  if (!id || (imageTab && imageTab.workspace !== workspaceId)) imagePreview.discardTab();
   paneId = id;
   byId("case-sensitive").checked = workspaceId != null && (findCasePreferences.get(workspaceId) ??
     storageGet(localStorage, findCaseKey(workspaceId)) === "true");
@@ -1572,7 +1571,7 @@ on("live-output", "click", () => {
 function toggleSearch(open = byId("search-form").hidden, restoreFocus = true) {
   if (!paneId) return;
   if (open === byId("search-form").hidden) changeFindScope();
-  if (open && imageTabSelected) selectImageTab(false);
+  if (open && imagePreview.selected()) imagePreview.selectImageTab(false);
   byId("search-form").hidden = !open;
   byId("toggle-search").setAttribute("aria-expanded", String(open));
   if (restoreFocus) (open ? byId("search") : byId("toggle-search")).focus();
@@ -2817,107 +2816,36 @@ on("failure-form", "submit", (event) => {
   }).finally(renderFailureAvailability);
 });
 
-const imagePeek = byId("image-peek");
-const imageTabId = "image-preview";
-const imageTargetChanged = "The terminal changed before the image opened.";
-let imageRequest = 0;
-let imageTab = null;
-let imageTabSelected = false;
+const imagePreview = createImagePreview({
+  currentPane: () => paneId,
+  currentWorkspace: () => activeWorkspace,
+  currentWorkspaceId: () => workspaceId,
+  terminal, screen, execute, rpc, announce, paneSummary, setPane, captureTerminalNavigation,
+  toggleSearch, renderTerminalTabs, focusTerminalCapture,
+});
 
 function currentTerminalTab() {
-  return imageTabSelected ? imageTabId : paneId;
+  return imagePreview.selected() ? imageTabId : paneId;
 }
 
 function selectTerminalTab(id) {
   if (id === imageTabId) {
     terminal.paneSelection++;
-    imageRequest++;
-    selectImageTab(true);
+    imagePreview.cancelRead();
+    imagePreview.selectImageTab(true);
   } else setPane(id);
 }
 
-function selectImageTab(selected) {
-  if (selected && !imageTab) return;
-  if (selected && !byId("search-form").hidden) toggleSearch(false, false);
-  imageTabSelected = selected;
-  imagePeek.hidden = !selected;
-  renderTerminalTabs(activeWorkspace);
-}
-
-function imagePreviewTarget(isCurrent) {
-  const workspace = workspaceId;
-  const generation = terminal.generation;
-  const request = ++imageRequest;
-  return { workspace, request, isCurrent: () => request === imageRequest && workspace === workspaceId
-    && generation === terminal.generation && (!isCurrent || isCurrent()) };
-}
-
-async function readImagePreview(target, path) {
-  if (!target?.isCurrent()) throw new Error(imageTargetChanged);
-  const image = rpc(await execute("terminal.preview_image", {
-    workspace_id: target.workspace, path,
-  }), "ImagePreview");
-  if (!target.isCurrent()) throw new Error(imageTargetChanged);
-  return image;
-}
-
-function showImagePreview(image, origin) {
-  const canvas = byId("image-preview");
-  canvas.width = image.width;
-  canvas.height = image.height;
-  canvas.style.setProperty("--image-preview-width", image.width * 2 + "px");
-  canvas.getContext("2d").putImageData(new ImageData(Uint8ClampedArray.from(image.rgba), image.width, image.height), 0, 0);
-  const name = origin.path.split("/").at(-1);
-  imageTab = { ...origin, workspace: workspaceId, name };
-  selectImageTab(true);
-  byId("close-image-peek")?.focus({ preventScroll: true });
-}
-
-document.addEventListener("click", async (event) => {
-  const link = event.target instanceof Element && event.target.closest("a[data-preview-image]");
-  if (!link || event.defaultPrevented) return;
-  event.preventDefault();
-  const targetPane = link.closest(".split-pane")?.dataset.pane ?? paneId;
-  if (!targetPane || !paneSummary(targetPane)) return;
-  const { previewImage: path, column } = link.dataset;
-  const origin = { path, column, pane: targetPane, row: link.closest(".terminal-row")?.dataset.row };
-  if (targetPane !== paneId) setPane(targetPane);
-  else terminal.paneSelection++;
-  const target = imagePreviewTarget(captureTerminalNavigation(workspaceId));
-  try {
-    showImagePreview(await readImagePreview(target, path), origin);
-  } catch (error) {
-    if (target.isCurrent()) announce(error.message, true);
-  }
-});
-
-function closeImagePeek() {
-  const origin = imageTab;
-  const wasSelected = imageTabSelected;
-  imageTab = null;
-  imageRequest++;
-  selectImageTab(false);
-  if (!wasSelected) {
-    byId("terminals").querySelector('[aria-current="true"]')?.focus({ preventScroll: true });
-    return;
-  }
-  const link = origin?.pane === paneId && [...screen.querySelectorAll("a[data-preview-image]")].find((candidate) =>
-    candidate.dataset.previewImage === origin.path && candidate.dataset.column === origin.column
-    && candidate.closest(".terminal-row")?.dataset.row === origin.row);
-  if (link) link.focus({ preventScroll: true });
-  else focusTerminalCapture();
-}
-
 function closeSelectedTerminal() {
-  if (imageTabSelected) closeImagePeek();
+  if (imagePreview.selected()) imagePreview.closeImagePeek();
   else askCloseTerminal();
 }
 
 on("terminal-area", "keydown", (event) => {
-  if (event.key !== "Escape" || !imageTabSelected) return;
+  if (event.key !== "Escape" || !imagePreview.selected()) return;
   event.preventDefault();
   event.stopPropagation();
-  closeImagePeek();
+  imagePreview.closeImagePeek();
 });
 
 function setUtilityAction(control, icon, label) {
@@ -3031,12 +2959,12 @@ function renderCommands() {
       ["Show image preview", () => {
         selectTerminalTab(imageTabId);
         byId("terminals").querySelector('[aria-current="true"]')?.focus({ preventScroll: true });
-      }, terminalView && imageTab != null, null, "", "image"],
+      }, terminalView && imagePreview.tab() != null, null, "", "image"],
       ["Terminal actions", showTerminalMenu, hasTerminal, null, "", "terminal-actions"],
       ["Inspect runner failure", showFailure, terminalView && paneSummary()?.role === "runner", "terminal.failure_trace"],
-      ["Close terminal", closeSelectedTerminal, hasTerminal && !imageTabSelected,
+      ["Close terminal", closeSelectedTerminal, hasTerminal && !imagePreview.selected(),
         "terminal.close", "", undefined, "Shift+X", "Stops the selected terminal process after confirmation."],
-      ["Close image preview", closeSelectedTerminal, hasTerminal && imageTabSelected, null, "close terminal", "close", "Shift+X"],
+      ["Close image preview", closeSelectedTerminal, hasTerminal && imagePreview.selected(), null, "close terminal", "close", "Shift+X"],
     ],
     App: [
       [byId("theme-tooltip").textContent, toggleTheme, true, null, "change theme", byId("theme").dataset.icon],
