@@ -537,7 +537,7 @@ impl DaedalusApp {
                                 choices.runner,
                                 agent,
                             ),
-                            Err(message) => self.state.settings.error = Some(message.into()),
+                            Err(message) => self.state.settings.show_error(message),
                         }
                     } else if let Err(message) = self.send_failure_to_recipient(choices) {
                         self.show_toast(message, true);

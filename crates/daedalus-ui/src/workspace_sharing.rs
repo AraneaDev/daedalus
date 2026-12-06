@@ -104,8 +104,9 @@ impl DaedalusApp {
             if template_write {
                 self.state.settings.interrupt_template_write();
             }
-            self.state.settings.error =
-                Some("Reconnect to the daemon to configure widgets.".into());
+            self.state
+                .settings
+                .show_error("Reconnect to the daemon to configure widgets.");
         }
         queued
     }
@@ -306,7 +307,7 @@ impl DaedalusApp {
                     let message =
                         "The workspace changed. Review the latest settings and try again.";
                     if settings {
-                        self.state.settings.error = Some(message.into());
+                        self.state.settings.show_error(message);
                     } else if !matches!(operation, WorkbenchOperation::Migration) {
                         self.show_toast(message, true);
                     }
@@ -314,7 +315,7 @@ impl DaedalusApp {
                 Ok(response) => {
                     self.workbench_auxiliary_response(id, settings, operation, response)
                 }
-                Err(error) if settings => self.state.settings.error = Some(error),
+                Err(error) if settings => self.state.settings.show_error(error),
                 Err(error) => self.show_toast(error, true),
             }
         }
@@ -432,12 +433,12 @@ impl DaedalusApp {
         use daedalus_ui::settings::Control;
         let settings = &mut self.state.settings;
         if let Some(hint) = settings.widget_recovery_hint() {
-            settings.error = Some(hint.into());
+            settings.show_error(hint);
             if settings.focus == Control::CustomSave {
                 settings.set_focus(Control::CustomReloadDefinition);
             }
         } else {
-            settings.error = Some(message.into());
+            settings.show_error(message);
         }
     }
 
@@ -478,9 +479,11 @@ impl DaedalusApp {
                 }
                 self.load_workbench(id, state);
             }
-            Err(error) if current => self.state.settings.error = Some(error),
+            Err(error) if current => self.state.settings.show_error(error),
             Ok(_) if current => {
-                self.state.settings.error = Some("Unexpected workspace settings reply.".into());
+                self.state
+                    .settings
+                    .show_error("Unexpected workspace settings reply.");
             }
             _ => {}
         }
@@ -509,12 +512,15 @@ impl DaedalusApp {
             }
             Ok(ResponsePayload::WorkbenchConflict(state)) => {
                 self.load_workbench(id, state);
-                self.state.settings.error = Some(
-                    "Workspace settings changed during the save. Try again to check your draft against the saved values.".into(),
+                self.state.settings.show_error(
+                    "Workspace settings changed during the save. Try again to check your draft against the saved values.",
                 );
             }
-            Err(error) => self.state.settings.error = Some(error),
-            Ok(_) => self.state.settings.error = Some("Unexpected widget settings reply.".into()),
+            Err(error) => self.state.settings.show_error(error),
+            Ok(_) => self
+                .state
+                .settings
+                .show_error("Unexpected widget settings reply."),
         }
     }
 

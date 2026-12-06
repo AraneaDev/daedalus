@@ -506,6 +506,16 @@ pub struct SettingsDialog {
 }
 
 impl SettingsDialog {
+    /// Hides the dialog. The output opener stays in place; `cancel_settings`
+    /// takes it first to return focus, and the next `begin` resets it.
+    pub fn close(&mut self) {
+        self.open = false;
+    }
+
+    pub fn show_error(&mut self, message: impl Into<String>) {
+        self.error = Some(message.into());
+    }
+
     pub fn is_saving(&self) -> bool {
         self.pending_save.is_some()
             || self.pending_pane_widgets.is_some()

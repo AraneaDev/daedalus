@@ -95,17 +95,20 @@ impl DaedalusApp {
             .interrupt_status_update(self.state.active_workspace_id);
         self.pane_widget_save_disconnected();
         if self.state.settings.custom.interrupt_previews() && self.state.settings.open {
-            self.state.settings.error =
-                Some("Connection lost. Run the preview again when reconnected.".into());
+            self.state
+                .settings
+                .show_error("Connection lost. Run the preview again when reconnected.");
         }
         if self.state.settings.custom.interrupt_template_import() && self.state.settings.open {
-            self.state.settings.error =
-                Some("Connection lost. Check the template library before trying again.".into());
+            self.state
+                .settings
+                .show_error("Connection lost. Check the template library before trying again.");
         }
         self.state.settings.template_library_disconnected();
         if self.state.settings.custom.cancel_widget_save(None) && self.state.settings.open {
-            self.state.settings.error =
-                Some("Connection lost before the widget save was confirmed.".into());
+            self.state
+                .settings
+                .show_error("Connection lost before the widget save was confirmed.");
         }
         self.history.connection(false);
         self.state.daemon_features.workspace_activity = false;

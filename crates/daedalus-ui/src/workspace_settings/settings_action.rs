@@ -18,7 +18,7 @@ impl DaedalusApp {
         assignment: Option<Assignment>,
     ) {
         if let Err(error) = self.validate_launch(workspace, mode, navigation, assignment.as_ref()) {
-            self.state.settings.error = Some(error);
+            self.state.settings.show_error(error);
         } else {
             let ticket = Uuid::new_v4();
             let size = self.terminal_pane_size(mode.role());
@@ -31,7 +31,9 @@ impl DaedalusApp {
                     .settings
                     .start_terminal_launch(ticket, navigation);
             } else {
-                self.state.settings.error = Some("Reconnect to launch the terminal.".into());
+                self.state
+                    .settings
+                    .show_error("Reconnect to launch the terminal.");
             }
         }
         self.request_redraw();
@@ -144,8 +146,9 @@ impl DaedalusApp {
             && !self.status_agent_still_valid(*pane_id, *workspace_id)
         {
             self.sync_status_targets();
-            self.state.settings.error =
-                Some("The selected Agent changed. Choose its status again.".into());
+            self.state
+                .settings
+                .show_error("The selected Agent changed. Choose its status again.");
             self.request_redraw();
             return;
         }
@@ -218,7 +221,7 @@ impl DaedalusApp {
             .widget_workspace
             .or(self.state.active_workspace_id)
         else {
-            self.state.settings.open = false;
+            self.state.settings.close();
             return;
         };
         let launch = entries
@@ -256,7 +259,7 @@ impl DaedalusApp {
                 }
                 self.complete_workspace_settings_save(workspace, launch);
             }
-            Err(error) => self.state.settings.error = Some(error),
+            Err(error) => self.state.settings.show_error(error),
         }
         self.request_redraw();
     }

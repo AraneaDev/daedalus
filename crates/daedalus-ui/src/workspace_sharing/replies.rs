@@ -47,7 +47,9 @@ impl DaedalusApp {
             }
             ResponsePayload::WidgetLibraryConflict(library) if settings => {
                 self.state.settings.receive_template_library(library);
-                self.state.settings.error = Some("The template library changed. Try again.".into());
+                self.state
+                    .settings
+                    .show_error("The template library changed. Try again.");
             }
             ResponsePayload::WidgetResult(result)
                 if settings && matches!(operation, WorkbenchOperation::WidgetPreview(_)) =>
@@ -132,7 +134,7 @@ impl DaedalusApp {
             _ => "Unexpected reply while importing a widget template.".into(),
         };
         editor.finish_template_import(token);
-        self.state.settings.error = Some(error);
+        self.state.settings.show_error(error);
     }
 
     fn workspace_sharing_response(
@@ -189,9 +191,7 @@ impl DaedalusApp {
                 if let WorkbenchOperation::Export(path) = operation {
                     match daedalus_ui::local_document::write_text(&path, &text) {
                         Ok(()) => self.show_toast(format!("Exported {}", path.display()), false),
-                        Err(error) if settings => {
-                            self.state.settings.error = Some(error.to_string())
-                        }
+                        Err(error) if settings => self.state.settings.show_error(error.to_string()),
                         Err(error) => self.show_toast(error.to_string(), true),
                     }
                 }
@@ -206,7 +206,7 @@ impl DaedalusApp {
         self.state.upsert_workspace(workspace);
         if select {
             self.state.select_workspace(id);
-            self.state.settings.open = false;
+            self.state.settings.close();
             self.ensure_active_workspace_panes();
         }
         self.schedule_resize_flush();
@@ -237,7 +237,7 @@ impl DaedalusApp {
                 self.register_widget_runner(pane);
                 if matches!(operation, WorkbenchOperation::WidgetAction { .. }) {
                     self.state.select_session(id, role, pane_id);
-                    self.state.settings.open = false;
+                    self.state.settings.close();
                 } else {
                     self.state.select_role_pane(id, role, pane_id);
                 }
@@ -246,7 +246,7 @@ impl DaedalusApp {
             WidgetActionResult::Pane(pane) => {
                 if let Some(role) = self.state.panes.get(&pane).map(|state| state.summary.role) {
                     self.state.select_session(id, role, pane);
-                    self.state.settings.open = false;
+                    self.state.settings.close();
                 }
             }
             WidgetActionResult::OpenUrl(url) => {

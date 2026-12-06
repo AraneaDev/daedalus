@@ -145,7 +145,7 @@ impl DaedalusApp {
                     match daedalus_ui::workspace_widgets::load(&self.widget_directory, id) {
                         Ok(widgets) => widgets.unwrap_or_default(),
                         Err(error) => {
-                            self.state.settings.error = Some(error);
+                            self.state.settings.show_error(error);
                             Default::default()
                         }
                     }
@@ -200,7 +200,7 @@ impl DaedalusApp {
             }
             SettingsAction::Cancel => self.cancel_settings(),
             SettingsAction::OpenAgents => {
-                self.state.settings.open = false;
+                self.state.settings.close();
                 self.open_agent_board();
             }
             SettingsAction::RefreshDiagnostics => {
@@ -252,7 +252,7 @@ impl DaedalusApp {
                         }
                         self.state.open_failure_recipients(choices);
                     }
-                    Err(message) => self.state.settings.error = Some(message.into()),
+                    Err(message) => self.state.settings.show_error(message),
                 }
                 self.request_redraw();
             }
@@ -267,7 +267,7 @@ impl DaedalusApp {
                     return;
                 };
                 if let Err(error) = self.rerun_runner_failure(workspace, assignment) {
-                    self.state.settings.error = Some(error);
+                    self.state.settings.show_error(error);
                 }
                 self.request_redraw();
             }
@@ -276,7 +276,7 @@ impl DaedalusApp {
                     return;
                 }
                 if let Err(message) = self.forward_runner_failure(workspace, runner) {
-                    self.state.settings.error = Some(message.into());
+                    self.state.settings.show_error(message);
                 }
                 self.request_redraw();
             }
@@ -335,8 +335,9 @@ impl DaedalusApp {
             SettingsAction::ClearPublishedStatus(workspace, source) => {
                 if !self.published_status_current(workspace, &source) {
                     self.sync_status_targets();
-                    self.state.settings.error =
-                        Some("The published sources changed. Review the current list.".into());
+                    self.state
+                        .settings
+                        .show_error("The published sources changed. Review the current list.");
                 } else {
                     self.request_status_update(
                         workspace,
@@ -364,7 +365,7 @@ impl DaedalusApp {
                             let action = self.state.settings.request_template_review(text);
                             self.handle_settings_action(action);
                         }
-                        Err(error) => self.state.settings.error = Some(error.to_string()),
+                        Err(error) => self.state.settings.show_error(error.to_string()),
                     }
                 }
                 self.request_redraw();
@@ -386,7 +387,7 @@ impl DaedalusApp {
             self.state.recap.keyboard_row = None;
             self.state.agent_board.focused = None;
         }
-        self.state.settings.open = false;
+        self.state.settings.close();
         if local_preferences && self.state.workspace_list_loaded {
             self.offer_first_workspace();
         }
@@ -407,7 +408,7 @@ impl DaedalusApp {
         match self.project_setups.load(workspace) {
             Ok(saved) if saved.contains(&assignment) => {
                 if self.launch_assignment(workspace, assignment, AssignmentLaunch::ReviewedRunner) {
-                    self.state.settings.open = false;
+                    self.state.settings.close();
                     Ok(())
                 } else {
                     Err("Reconnect to rerun this check.".into())
@@ -433,7 +434,7 @@ impl DaedalusApp {
         if let Some(index) = choices.agents.iter().position(|&id| id == agent) {
             choices.selected = index;
             self.send_failure_to_recipient(choices)?;
-            self.state.settings.open = false;
+            self.state.settings.close();
         }
         Ok(())
     }
@@ -461,11 +462,15 @@ impl DaedalusApp {
             .active_workspace_id
             .filter(|id| self.state.settings.widget_workspace == Some(*id))
         else {
-            self.state.settings.error = Some("This workspace is no longer open.".into());
+            self.state
+                .settings
+                .show_error("This workspace is no longer open.");
             return;
         };
         if self.state.connection != ConnectionState::Connected {
-            self.state.settings.error = Some("Reconnect to save workspace settings.".into());
+            self.state
+                .settings
+                .show_error("Reconnect to save workspace settings.");
             return;
         }
         let Some((_, snapshot)) = self
@@ -474,7 +479,9 @@ impl DaedalusApp {
             .as_ref()
             .filter(|(owner, _)| *owner == id)
         else {
-            self.state.settings.error = Some("Workspace settings are still loading.".into());
+            self.state
+                .settings
+                .show_error("Workspace settings are still loading.");
             return;
         };
         let Some(document) = self
@@ -494,15 +501,17 @@ impl DaedalusApp {
         let revision = snapshot.revision;
         let initial = (revision == 0).then(|| snapshot.document.clone());
         if changes_layout && self.workbench_layout_save_pending(id) {
-            self.state.settings.error =
-                Some("Wait for the terminal layout to finish saving.".into());
+            self.state
+                .settings
+                .show_error("Wait for the terminal layout to finish saving.");
             return;
         }
         if let Some(initial) = initial
             && !self.legacy_workbench_ready(id, &initial)
         {
-            self.state.settings.error =
-                Some("Wait for workspace settings to finish loading, then try again.".into());
+            self.state
+                .settings
+                .show_error("Wait for workspace settings to finish loading, then try again.");
             return;
         }
         let token = self.state.settings.start_workspace_settings_save(id);
@@ -520,7 +529,9 @@ impl DaedalusApp {
             self.state
                 .settings
                 .finish_workspace_settings_save(id, token);
-            self.state.settings.error = Some("Reconnect to save workspace settings.".into());
+            self.state
+                .settings
+                .show_error("Reconnect to save workspace settings.");
         }
     }
 
@@ -531,13 +542,17 @@ impl DaedalusApp {
             .widget_workspace
             .filter(|id| self.state.workspaces.iter().any(|ws| ws.id == *id))
         else {
-            self.state.settings.error = Some("This workspace is no longer open.".into());
+            self.state
+                .settings
+                .show_error("This workspace is no longer open.");
             return;
         };
 
         if self.state.daemon_features.workbench || self.state.settings.custom_supported {
             if self.state.connection != daedalus_ui::state::ConnectionState::Connected {
-                self.state.settings.error = Some("Reconnect to save the widget settings.".into());
+                self.state
+                    .settings
+                    .show_error("Reconnect to save the widget settings.");
                 return;
             }
             let Some((_, snapshot)) = self
@@ -546,7 +561,9 @@ impl DaedalusApp {
                 .as_ref()
                 .filter(|(owner, _)| *owner == id)
             else {
-                self.state.settings.error = Some("Workspace settings are still loading.".into());
+                self.state
+                    .settings
+                    .show_error("Workspace settings are still loading.");
                 return;
             };
             let saved_widgets = snapshot
@@ -562,7 +579,7 @@ impl DaedalusApp {
             {
                 Ok(widgets) => widgets,
                 Err(message) => {
-                    self.state.settings.error = Some(message.into());
+                    self.state.settings.show_error(message);
                     return;
                 }
             };
@@ -597,7 +614,7 @@ impl DaedalusApp {
                 self.state.settings.widgets_saved = true;
                 self.schedule_resize_flush();
             }
-            Err(error) => self.state.settings.error = Some(error),
+            Err(error) => self.state.settings.show_error(error),
         }
     }
 
@@ -620,7 +637,7 @@ impl DaedalusApp {
         };
         match result {
             Ok(()) => self.complete_workspace_settings_save(workspace, launch),
-            Err(message) => self.state.settings.error = Some(message),
+            Err(message) => self.state.settings.show_error(message),
         }
         self.request_redraw();
     }
@@ -709,7 +726,9 @@ impl DaedalusApp {
                 .settings
                 .start_status_update(workspace, token, success, focus);
         } else {
-            self.state.settings.error = Some("Reconnect before updating workspace status.".into());
+            self.state
+                .settings
+                .show_error("Reconnect before updating workspace status.");
         }
     }
 
@@ -755,7 +774,7 @@ impl DaedalusApp {
                     return;
                 }
                 Err(message) => {
-                    self.state.settings.error = Some(message);
+                    self.state.settings.show_error(message);
                     return;
                 }
             }
@@ -816,7 +835,7 @@ impl DaedalusApp {
             Ok(text) => Some(text),
             Err(err) => {
                 match self.state.active_overlay() {
-                    Some(ActiveOverlay::Settings) => self.state.settings.error = Some(err),
+                    Some(ActiveOverlay::Settings) => self.state.settings.show_error(err),
                     Some(ActiveOverlay::WorkspaceForm) => {
                         self.state.workspace_form.error = Some(err)
                     }

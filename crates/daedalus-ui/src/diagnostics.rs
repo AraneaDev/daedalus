@@ -47,7 +47,7 @@ impl DaedalusApp {
                 self.diagnostic_report = Some((workspace, report));
                 self.diagnostic_refresh = Some((workspace, std::time::SystemTime::now()));
             }
-            Err(message) => self.state.settings.error = Some(message),
+            Err(message) => self.state.settings.show_error(message),
         }
         self.update_diagnostics_rows();
     }
@@ -207,7 +207,7 @@ impl DaedalusApp {
         let report = self.state.settings.diagnostic_report_text();
         match self.write_clipboard_text(report) {
             Ok(()) => self.show_toast("Copied diagnostics to clipboard.", false),
-            Err(error) => self.state.settings.error = Some(error),
+            Err(error) => self.state.settings.show_error(error),
         }
         self.request_redraw();
     }
