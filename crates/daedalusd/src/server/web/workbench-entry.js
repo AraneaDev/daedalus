@@ -9,6 +9,7 @@ import {
   eligibleAgentPanes, fillSelect, paneOptions, resetAgentPicker, updateAgentPicker,
 } from "./workbench-agent-picker.js";
 import { captureBoardVisit, leaveAgentBoard, showAgentBoard, startAgentBoard } from "./workbench-agent-board.js";
+import * as participants from "./workbench-agent-participants.js";
 import * as operations from "./workbench-agent-operations.js";
 import * as activity from "./workbench-agent-activity.js";
 import * as plans from "./workbench-agent-plans.js";
@@ -17,7 +18,7 @@ import * as clipboard from "./workbench-client-local.js";
 import * as settings from "./workbench-settings.js";
 import * as setup from "./workbench-setup.js";
 import { startSplitLayout } from "./workbench-split-layout.js";
-import { scheduleResize, setTheme, startWorkbench } from "./workbench.js";
+import { actionRpc, scheduleResize, session, setTheme, startWorkbench } from "./workbench.js";
 
 const coordination = {
   eligibleAgentPanes, fillSelect, paneOptions, resetAgentPicker, syncWorkspaceRecap, updateAgentPicker,
@@ -33,7 +34,8 @@ settings.startSettings({
   resetStatusEditor,
   showAgentBoard,
 }, workspaceSurfaces, templateLibrary);
-startAgentBoard(plans, operations, activity);
+startAgentBoard(plans, operations, activity, participants);
+participants.startAgentParticipants(plans, operations, activity, { actionRpc, session });
 operations.startAgentOperations(plans, activity);
 clipboard.startLocalClient();
 startWorkbench({ board: { captureBoardVisit, leaveAgentBoard }, clipboard, coordination, settings, setup });

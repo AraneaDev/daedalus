@@ -1,9 +1,10 @@
 import {
-  activeTask, availableAgentPanes, boardBrief, boardDestination, boardParticipants, closeTaskDetails, currentBoardView,
-  dispatchLabel, focusAttention, member, onlineMembers, orchestrator, participantOptions, policyDescription, proposalById,
-  readNonEmpty, renderDispatchEntry, renderTaskDetails, requireAvailablePane, requireBoard, requiredSelect, requiredText,
-  setBoardDraftControls, taskById, updateBoardPanel, updateRequiredOptions, writeBoard,
+  activeTask, boardBrief, boardDestination, boardParticipants, closeTaskDetails, currentBoardView, dispatchLabel,
+  focusAttention, member, onlineMembers, orchestrator, participantOptions, policyDescription, proposalById, readNonEmpty,
+  renderDispatchEntry, renderTaskDetails, requireBoard, requiredSelect, requiredText, setBoardDraftControls, taskById,
+  updateBoardPanel, updateRequiredOptions, writeBoard,
 } from "./workbench-agent-board.js";
+import { availableAgentPanes, requireAvailablePane } from "./workbench-agent-participants.js";
 import { paneOptions } from "./workbench-agent-picker.js";
 import { argumentLines, byId, element, labeledArea, on, valueOf } from "./workbench-ui.js";
 
