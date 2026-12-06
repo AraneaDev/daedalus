@@ -5,13 +5,29 @@ use daedalus_ui::bridge::{DiagnosticReport, UiCommand};
 use daedalus_ui::{settings::DiagnosticSection, state::ConnectionState};
 use uuid::Uuid;
 
+/// The settings diagnostics page's daemon request and its last result.
+#[derive(Default)]
+pub(super) struct DiagnosticRequests {
+    pub(super) ticket: Option<(WorkspaceId, Uuid)>,
+    pub(super) report: Option<(WorkspaceId, DiagnosticReport)>,
+    pub(super) refresh: Option<(WorkspaceId, std::time::SystemTime)>,
+}
+
+impl DiagnosticRequests {
+    pub(super) fn disconnected(&mut self) {
+        self.ticket = None;
+        self.report = None;
+        self.refresh = None;
+    }
+}
+
 impl DaedalusApp {
     pub(super) fn refresh_diagnostics(&mut self) {
         let Some(workspace) = self.state.settings.widget_workspace else {
             return;
         };
-        self.diagnostic_report = None;
-        self.diagnostic_ticket = None;
+        self.diagnostics.report = None;
+        self.diagnostics.ticket = None;
         self.state.settings.error = None;
         if self.state.connection == ConnectionState::Connected {
             let ticket = Uuid::new_v4();
@@ -19,7 +35,7 @@ impl DaedalusApp {
                 workspace_id: workspace,
                 ticket,
             }) {
-                self.diagnostic_ticket = Some((workspace, ticket));
+                self.diagnostics.ticket = Some((workspace, ticket));
             }
         }
         self.update_diagnostics_rows();
@@ -33,7 +49,8 @@ impl DaedalusApp {
         result: Result<DiagnosticReport, String>,
     ) {
         if self
-            .diagnostic_ticket
+            .diagnostics
+            .ticket
             .take_if(|pending| *pending == (workspace, ticket))
             .is_none()
             || self.state.settings.widget_workspace != Some(workspace)
@@ -44,8 +61,8 @@ impl DaedalusApp {
         }
         match result {
             Ok(report) => {
-                self.diagnostic_report = Some((workspace, report));
-                self.diagnostic_refresh = Some((workspace, std::time::SystemTime::now()));
+                self.diagnostics.report = Some((workspace, report));
+                self.diagnostics.refresh = Some((workspace, std::time::SystemTime::now()));
             }
             Err(message) => self.state.settings.show_error(message),
         }
@@ -112,7 +129,8 @@ impl DaedalusApp {
             .iter()
             .find(|workspace| workspace.id == id);
         let report = self
-            .diagnostic_report
+            .diagnostics
+            .report
             .as_ref()
             .filter(|(target, _)| *target == id)
             .map(|(_, report)| report);
@@ -143,7 +161,8 @@ impl DaedalusApp {
         }
         let mut session_lines = vec![format!("Connection · {:?}", self.state.connection)];
         let last = self
-            .diagnostic_refresh
+            .diagnostics
+            .refresh
             .filter(|(workspace, _)| *workspace == id)
             .and_then(|(_, time)| time.duration_since(std::time::UNIX_EPOCH).ok())
             .map_or_else(
@@ -181,7 +200,8 @@ impl DaedalusApp {
                 report.daemon, report.terminal, report.isolation
             ));
         } else if self
-            .diagnostic_ticket
+            .diagnostics
+            .ticket
             .is_some_and(|(target, _)| target == id)
         {
             session_lines.push("Waiting for daemon diagnostics…".into());

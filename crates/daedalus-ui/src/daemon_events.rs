@@ -59,97 +59,28 @@ impl DaedalusApp {
     fn on_daemon_disconnected(&mut self) {
         self.deferred_snapshot_needed.clear();
         self.live_snapshot_retries.clear();
-        self.state.local_prompt.prompt = None;
-        self.state.settings.interrupt_terminal_launch();
-        self.state.persistence_health = None;
-        let board = &mut self.state.agent_board;
-        board.deferred = None;
-        board.refresh_queued = false;
-        board.activity_refresh_pending = false;
-        board.timeline_loading = false;
-        if board.confirmed
-            && let (Some(workspace), Some(ticket)) = (board.workspace, board.pending)
-        {
+        if let Some((workspace, ticket)) = self.state.daemon_disconnecting() {
             self.receive_agent_board(
                 workspace,
                 ticket,
                 Err("Reconnect to refresh the board.".into()),
             );
         }
-        self.state.agent_board.disconnected();
-        self.state.image_preview.pending = None;
-        self.state.pending_widget_actions.clear();
-        self.state.toast.widget_level = None;
+        self.state.daemon_disconnected();
         self.cancel_find_anchor();
         self.anchored_scrollback_supported = false;
         self.pause_layout_saves();
         self.seeding_workbench.clear();
         self.watched_workbench = None;
         self.widget_refresh_at = None;
-        self.state.settings.interrupt_widget_refreshes();
         self.setup_disconnected();
-        self.workspace_settings_disconnected();
-        self.state.settings.interrupt_workspace_settings_save();
-        self.state
-            .settings
-            .interrupt_status_update(self.state.active_workspace_id);
-        self.pane_widget_save_disconnected();
-        if self.state.settings.custom.interrupt_previews() && self.state.settings.open {
-            self.state
-                .settings
-                .show_error("Connection lost. Run the preview again when reconnected.");
-        }
-        if self.state.settings.custom.interrupt_template_import() && self.state.settings.open {
-            self.state
-                .settings
-                .show_error("Connection lost. Check the template library before trying again.");
-        }
-        self.state.settings.template_library_disconnected();
-        if self.state.settings.custom.cancel_widget_save(None) && self.state.settings.open {
-            self.state
-                .settings
-                .show_error("Connection lost before the widget save was confirmed.");
-        }
         self.history.connection(false);
-        self.state.daemon_features.workspace_activity = false;
         self.interrupt_workspace_activity();
         self.action_feed.connection(false);
-        self.diagnostic_ticket = None;
-        self.diagnostic_report = None;
-        self.diagnostic_refresh = None;
+        self.diagnostics.disconnected();
         self.runner_failure_ticket = None;
-        self.state.connection = ConnectionState::Reconnecting;
         self.update_diagnostics_rows();
-        self.state.workspace_list_loaded = false;
-        let form = &mut self.state.workspace_form;
-        form.finish_recent_refresh(form.session(), true);
-        form.finish_submission(
-            form.session(),
-            Some("Connection lost. Check the workspace list before retrying.".into()),
-        );
-        let worktree = &mut self.state.worktree_modal;
-        worktree.finish_submission(
-            worktree.session(),
-            Some("The daemon did not confirm the worktree. Check existing checkouts before retrying.".into()),
-        );
-        let terminal = &mut self.state.terminal_close_modal;
-        if let Some(pane) = terminal.target {
-            terminal.fail_submission(
-                pane,
-                terminal.session(),
-                "The daemon did not confirm closure. Check the terminal after reconnecting.".into(),
-            );
-        }
-        self.state.close_modal.submitting = false;
         self.resize_requests.clear();
-        if self.state.worktree_modal.discovery_pending {
-            self.state.worktree_modal.discovery_pending = false;
-            self.state.worktree_modal.discovery_error = Some("Reconnect to list worktrees.".into());
-        }
-        if let Some(search) = self.state.search.as_mut() {
-            search.disconnected();
-        }
-        self.state.spawning_workspaces.clear();
         self.schedule_resize_flush();
     }
 

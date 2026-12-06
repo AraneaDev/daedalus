@@ -116,7 +116,7 @@ impl DaedalusApp {
                 self.state.close_search();
                 self.state.action_palette.close();
                 self.state.picker.close();
-                self.diagnostic_ticket = None;
+                self.diagnostics.ticket = None;
                 self.state
                     .settings
                     .begin_with_setup_baseline(entries, baseline);
@@ -618,10 +618,6 @@ impl DaedalusApp {
         }
     }
 
-    pub(super) fn pane_widget_save_disconnected(&mut self) {
-        self.state.settings.fail_pane_widget_save();
-    }
-
     pub(super) fn workspace_settings_saved(
         &mut self,
         workspace: WorkspaceId,
@@ -671,13 +667,6 @@ impl DaedalusApp {
             }
             self.request_redraw();
         }
-    }
-
-    pub(super) fn workspace_settings_disconnected(&mut self) {
-        self.state.settings.fail_uncertain_preset_launch();
-        self.state.settings.fail_pending_save(
-            "Connection lost before the daemon confirmed the save. Reconnect and check the saved settings before retrying.".into(),
-        );
     }
 
     fn request_status_update(

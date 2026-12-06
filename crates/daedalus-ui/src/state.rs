@@ -5,6 +5,7 @@ use daedalus_proto::{PaneId, PaneRole, PaneStatus, WorkspaceId};
 use unicode_segmentation::UnicodeSegmentation;
 
 mod activity;
+mod connection;
 mod daemon_updates;
 mod dialogs;
 mod failures;
