@@ -169,7 +169,7 @@ pub struct AppState {
     pub setup_review: crate::setup_review::SetupReview,
     pub workspace_form: crate::workspace_form::WorkspaceForm,
     pub settings: crate::settings::SettingsDialog,
-    pub agent_board: crate::agent_board::AgentBoard,
+    pub agent_board: crate::agent_board::model::AgentBoard,
     pub workspace_widgets: HashMap<WorkspaceId, crate::workspace_widgets::WorkspaceWidgets>,
     pub workbench: Option<(WorkspaceId, daedalus_proto::workbench::WorkbenchState)>,
     pub widget_results: Vec<daedalus_proto::workbench::WidgetSnapshot>,

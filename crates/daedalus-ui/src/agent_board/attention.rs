@@ -1,3 +1,5 @@
+pub use super::model::AttentionTarget;
+use super::model::Target;
 use super::{
     Action, AgentBoard, Appearance, EditorKind, PlanAction, PlanView, Rows, Tab, control,
     is_visible, label, plan_queries,
@@ -5,24 +7,8 @@ use super::{
 use crate::state::AppState;
 use daedalus_proto::agent_bus::Board;
 use daedalus_proto::agent_plan::{PlanStatus, TaskAccess, TaskStatus};
-use daedalus_proto::{PaneId, WorkspaceId};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AttentionTarget {
-    workspace: WorkspaceId,
-    kind: Target,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Target {
-    Task(Uuid),
-    Revision(Uuid, u64),
-    Recovery(Uuid, String, Uuid),
-    Reconnect(String),
-    Writer(PaneId),
-}
 
 struct Item {
     target: AttentionTarget,

@@ -1,3 +1,4 @@
+pub use super::model::{Pending, PlanAction, PlanView, Plans};
 use super::plan_queries::{
     cancelled_writer_holds, find_plan, goal_summary, next_goal_action, online_lead_terminal,
     plan_status, recovery_candidates, task_status,
@@ -7,60 +8,14 @@ use super::{
     button, control, eligible_panes, label, pane_name, setup_step,
 };
 use crate::state::AppState;
-use daedalus_proto::PaneId;
 use daedalus_proto::actions::ActionOrigin;
 use daedalus_proto::agent_bus::Outcome;
 use daedalus_proto::agent_plan::{
     self, ArtifactKind, Plan, PlanStatus, Task, TaskAccess, TaskStatus,
 };
-use std::time::Instant;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 use uuid::Uuid;
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum PlanView {
-    Overview,
-    Plan(Uuid),
-    Task(Uuid, String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PlanAction {
-    Open(PlanView),
-    Close,
-    NewGoal,
-    RegisterTerminal(Uuid, PaneId),
-    GoalLeadPicker(Uuid),
-    SelectLead(Uuid, String),
-    ToggleTeammate(Uuid, String),
-    SelectAssignee(Uuid, Option<String>),
-    ConfirmStopped(Uuid),
-    Approve { plan_id: Uuid, revision: u64 },
-    CopyLeadCommand,
-    OpenLeadTerminal(Uuid),
-    CopyLeadBrief(Uuid),
-}
-
-#[derive(Debug, Default)]
-pub struct Plans {
-    pub board: Option<agent_plan::Board>,
-    pub view: Option<PlanView>,
-    pub created_goal: Option<Uuid>,
-    pub feedback_draft: Option<(Uuid, String)>,
-    pub pending: Option<Pending>,
-    pub checking: bool,
-    pub refresh_at: Option<Instant>,
-    pub error: Option<String>,
-    pub write_error: bool,
-}
-
-#[derive(Debug)]
-pub struct Pending {
-    pub ticket: Uuid,
-    pub editor_session: Option<Uuid>,
-    pub write: bool,
-}
 
 impl Plans {
     pub fn disconnected(&mut self) {

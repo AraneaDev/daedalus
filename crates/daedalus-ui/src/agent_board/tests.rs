@@ -1,4 +1,5 @@
 use super::*;
+use daedalus_proto::agent_bus::{Event, Participant};
 
 #[test]
 fn activity_rows_use_the_shared_event_labels() {
