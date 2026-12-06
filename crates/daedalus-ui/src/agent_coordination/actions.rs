@@ -2,7 +2,7 @@ use super::{DaedalusApp, close_goal_lead_picker_unless};
 use daedalus_proto::agent_bus::Request;
 use daedalus_proto::{PaneId, WorkspaceId};
 use daedalus_ui::agent_board::plans::back_action;
-use daedalus_ui::agent_board::{self, Action, Editor, EditorKind, Field, Tab};
+use daedalus_ui::agent_board::{self, Action, AgentBoard, Editor, EditorKind, Field, Tab};
 use daedalus_ui::layout::HitTarget;
 use daedalus_ui::state::ConnectionState;
 use std::time::Instant;
@@ -21,46 +21,7 @@ impl DaedalusApp {
         }
         let workspace = self.state.active_workspace_id;
         if matches!(action, Action::SetupNext | Action::FocusApprovals) {
-            let panel = &self.state.agent_board;
-            if !visible || workspace != panel.workspace || panel.workspace_picker_return.is_some() {
-                return;
-            }
-            if action == Action::FocusApprovals {
-                if let Some(Action::Attention(target)) = panel.first_task_approval()
-                    && target.resolve(&self.state).is_some()
-                {
-                    self.focus_agent_board(Action::Attention(target));
-                }
-                return;
-            }
-            let goal = panel.plans.view == Some(agent_board::PlanView::Overview)
-                || (!panel.supported && panel.plans.view.is_none());
-            if !self.setup_next_allowed(goal) {
-                return;
-            }
-            let step = panel
-                .snapshot
-                .as_ref()
-                .map_or(agent_board::SetupStep::OpenAgent, |snapshot| {
-                    agent_board::setup_step(&self.state, snapshot, goal)
-                });
-            let focus = match step {
-                agent_board::SetupStep::OpenAgent => {
-                    self.open_agent_picker();
-                    return;
-                }
-                agent_board::SetupStep::Register(pane) => Action::Edit(EditorKind::Join(pane)),
-                agent_board::SetupStep::ChooseOrchestrator(name) => Action::Lead(name),
-                agent_board::SetupStep::Reconnect(name) => {
-                    Action::Edit(EditorKind::Reconnect(name))
-                }
-            };
-            self.activate_agent_board(Action::Tab(Tab::Participants));
-            if matches!(focus, Action::Edit(EditorKind::Join(_))) {
-                self.activate_agent_board(focus);
-            } else {
-                self.focus_agent_board(focus);
-            }
+            self.activate_setup_step(&action, visible, workspace);
             return;
         }
         let panel = &mut self.state.agent_board;
@@ -69,42 +30,11 @@ impl DaedalusApp {
         if choosing_workspace && (!visible || self.state.workspaces.len() < 2) {
             return;
         }
-        if panel.editor_submitting()
-            && matches!(
-                action,
-                Action::Field(..)
-                    | Action::SetField(..)
-                    | Action::ParticipantPicker(..)
-                    | Action::SelectParticipant(..)
-                    | Action::SetOutcome(_)
-            )
-        {
+        if blocked_while_submitting(panel, &action) {
             return;
         }
         if !choosing_workspace {
-            if !matches!(action, Action::TaskFilter | Action::Filter(_)) {
-                panel.task_filter_open = false;
-            }
-            if !matches!(
-                action,
-                Action::ActivityParticipantPicker | Action::ActivityParticipant(_)
-            ) {
-                panel.activity_participant_open = false;
-            }
-            if !matches!(action, Action::InboxPicker | Action::Inbox(_)) {
-                panel.inbox_picker_open = false;
-            }
-            if matches!(
-                action,
-                Action::Tab(_)
-                    | Action::TaskDetails(_)
-                    | Action::Filter(_)
-                    | Action::ResultDetails(_)
-                    | Action::Inbox(_)
-            ) {
-                panel.terminal_visit = None;
-            }
-            close_goal_lead_picker_unless(&mut panel.editor, &action);
+            close_transient_pickers(panel, &action);
         }
         match action {
             Action::WorkspacePicker => {
@@ -357,6 +287,53 @@ impl DaedalusApp {
         }
         self.state.sync_agent_board_attention_focus();
         self.request_redraw();
+    }
+
+    /// Handles `SetupNext` and `FocusApprovals`, which never reach the main dispatch.
+    fn activate_setup_step(
+        &mut self,
+        action: &Action,
+        visible: bool,
+        workspace: Option<WorkspaceId>,
+    ) {
+        let panel = &self.state.agent_board;
+        if !visible || workspace != panel.workspace || panel.workspace_picker_return.is_some() {
+            return;
+        }
+        if *action == Action::FocusApprovals {
+            if let Some(Action::Attention(target)) = panel.first_task_approval()
+                && target.resolve(&self.state).is_some()
+            {
+                self.focus_agent_board(Action::Attention(target));
+            }
+            return;
+        }
+        let goal = panel.plans.view == Some(agent_board::PlanView::Overview)
+            || (!panel.supported && panel.plans.view.is_none());
+        if !self.setup_next_allowed(goal) {
+            return;
+        }
+        let step = panel
+            .snapshot
+            .as_ref()
+            .map_or(agent_board::SetupStep::OpenAgent, |snapshot| {
+                agent_board::setup_step(&self.state, snapshot, goal)
+            });
+        let focus = match step {
+            agent_board::SetupStep::OpenAgent => {
+                self.open_agent_picker();
+                return;
+            }
+            agent_board::SetupStep::Register(pane) => Action::Edit(EditorKind::Join(pane)),
+            agent_board::SetupStep::ChooseOrchestrator(name) => Action::Lead(name),
+            agent_board::SetupStep::Reconnect(name) => Action::Edit(EditorKind::Reconnect(name)),
+        };
+        self.activate_agent_board(Action::Tab(Tab::Participants));
+        if matches!(focus, Action::Edit(EditorKind::Join(_))) {
+            self.activate_agent_board(focus);
+        } else {
+            self.focus_agent_board(focus);
+        }
     }
 
     fn setup_next_allowed(&self, goal: bool) -> bool {
@@ -693,4 +670,42 @@ impl DaedalusApp {
         panel.details = None;
         self.activate_session(HitTarget::SelectSession(pane));
     }
+}
+
+fn blocked_while_submitting(panel: &AgentBoard, action: &Action) -> bool {
+    panel.editor_submitting()
+        && matches!(
+            action,
+            Action::Field(..)
+                | Action::SetField(..)
+                | Action::ParticipantPicker(..)
+                | Action::SelectParticipant(..)
+                | Action::SetOutcome(_)
+        )
+}
+
+fn close_transient_pickers(panel: &mut AgentBoard, action: &Action) {
+    if !matches!(action, Action::TaskFilter | Action::Filter(_)) {
+        panel.task_filter_open = false;
+    }
+    if !matches!(
+        action,
+        Action::ActivityParticipantPicker | Action::ActivityParticipant(_)
+    ) {
+        panel.activity_participant_open = false;
+    }
+    if !matches!(action, Action::InboxPicker | Action::Inbox(_)) {
+        panel.inbox_picker_open = false;
+    }
+    if matches!(
+        action,
+        Action::Tab(_)
+            | Action::TaskDetails(_)
+            | Action::Filter(_)
+            | Action::ResultDetails(_)
+            | Action::Inbox(_)
+    ) {
+        panel.terminal_visit = None;
+    }
+    close_goal_lead_picker_unless(&mut panel.editor, action);
 }
