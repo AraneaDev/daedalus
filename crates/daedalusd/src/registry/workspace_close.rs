@@ -15,12 +15,15 @@ pub enum WorktreeRemoval {
 }
 
 impl WorktreeRemoval {
-    /// Maps the request flags; callers reject force without remove first.
-    pub(crate) fn from_flags(remove: bool, force: bool) -> Self {
+    /// Maps the request flags, rejecting force without remove.
+    pub(crate) fn from_flags(remove: bool, force: bool) -> Result<Self, ProtoError> {
         match (remove, force) {
-            (false, _) => Self::Keep,
-            (true, false) => Self::Remove,
-            (true, true) => Self::Force,
+            (false, true) => Err(ProtoError::InvalidRequest(
+                "Force removal requires requesting worktree removal.".into(),
+            )),
+            (false, false) => Ok(Self::Keep),
+            (true, false) => Ok(Self::Remove),
+            (true, true) => Ok(Self::Force),
         }
     }
 }
