@@ -29,6 +29,7 @@ export const originLabels = {
   daemon_rpc: "Daemon RPC", desktop_declared: "Desktop (declared)", cli_declared: "CLI (declared)",
   http: "HTTP", human_authenticated: "Human (authenticated)",
   automation_authenticated: "Automation (authenticated)", daemon_background: "Daemon (background)",
+  local_hook: "Local status hook",
 };
 
 export const persistenceDescriptions = {

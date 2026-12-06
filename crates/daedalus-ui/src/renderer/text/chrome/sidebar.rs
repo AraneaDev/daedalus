@@ -1,7 +1,7 @@
 use super::super::{
     AppState, CHROME_BADGE_FONT_SIZE_LOGICAL, CHROME_BADGE_LINE_HEIGHT_LOGICAL,
     CHROME_BTN_FONT_SIZE_LOGICAL, CHROME_FONT_SIZE_LOGICAL, CHROME_LINE_HEIGHT_LOGICAL,
-    CHROME_SUB_FONT_SIZE_LOGICAL, CHROME_SUB_LINE_HEIGHT_LOGICAL, ChromeLineSpec, Rect,
+    CHROME_SUB_FONT_SIZE_LOGICAL, CHROME_SUB_LINE_HEIGHT_LOGICAL, ChromeLineSpec, ChromeText, Rect,
     TextRenderer, Theme, WorkspaceLayout, label_with_trailing_detail, rect_to_bounds,
     truncate_right_with_ellipsis,
 };
@@ -226,7 +226,7 @@ impl TextRenderer {
                     color: theme.text_primary,
                     bold: layout.workspace_toolbar(s).is_none(),
                 };
-                if let Some(item) = self.build_chrome_item(spec, false)
+                if let Some(item) = self.build_chrome_text(spec, ChromeText::START)
                     && item.buffer.layout_runs().all(|run| run.line_w <= max_w)
                 {
                     self.chrome_items.push(item);
@@ -549,9 +549,11 @@ impl TextRenderer {
                     color: badge.color,
                     bold: false,
                 };
-                if let Some(item) =
-                    self.build_chrome_text_in_family(spec, false, false, glyphon::Family::Monospace)
-                {
+                if let Some(item) = self.build_chrome_text_in_family(
+                    spec,
+                    ChromeText::START,
+                    glyphon::Family::Monospace,
+                ) {
                     self.chrome_items.push(item);
                 }
             } else if badge.kind == BadgeKind::FailedRun {
@@ -602,9 +604,11 @@ impl TextRenderer {
                 color: theme.text_muted,
                 bold: false,
             };
-            if let Some(item) =
-                self.build_chrome_text_in_family(spec, false, false, glyphon::Family::Monospace)
-            {
+            if let Some(item) = self.build_chrome_text_in_family(
+                spec,
+                ChromeText::START,
+                glyphon::Family::Monospace,
+            ) {
                 self.chrome_items.push(item);
             }
         }
@@ -710,7 +714,7 @@ mod tests {
             let actual = item.buffer.layout_runs().next().unwrap().line_w;
             let metrics = item.buffer.metrics();
             let full = renderer
-                .build_chrome_item(
+                .build_chrome_text(
                     ChromeLineSpec {
                         text: name,
                         left: 0.,
@@ -722,7 +726,7 @@ mod tests {
                         color: Theme::dark().text_primary,
                         bold: false,
                     },
-                    false,
+                    ChromeText::START,
                 )
                 .unwrap();
             assert_eq!(

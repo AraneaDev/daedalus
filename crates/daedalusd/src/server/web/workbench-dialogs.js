@@ -21,6 +21,16 @@ export function createWorkbenchDialogs({ focusWorkspaceRailControl, terminalTabC
     dialogOrigins.set(dialog, origin);
     dialog.showModal();
   }
+  // The control focus returns to when a dialog closes.
+  function setDialogOrigin(dialog, origin) {
+    dialogOrigins.set(dialog, origin);
+  }
+  function dialogOrigin(dialog) {
+    return dialogOrigins.get(dialog);
+  }
+  function forgetDialogOrigin(dialog) {
+    dialogOrigins.delete(dialog);
+  }
   function swapDialog(from, to) {
     const dialog = byId(from);
     const origin = dialogOrigins.get(dialog);
@@ -74,5 +84,5 @@ export function createWorkbenchDialogs({ focusWorkspaceRailControl, terminalTabC
     }
   }
 
-  return { dialogOrigins, dialogs, inDialog, showDialog, swapDialog };
+  return { dialogOrigin, dialogs, forgetDialogOrigin, inDialog, setDialogOrigin, showDialog, swapDialog };
 }

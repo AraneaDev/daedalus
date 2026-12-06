@@ -1,4 +1,5 @@
-use super::{Control, Control::*, Page, SettingsAction, SettingsDialog};
+use super::{Control, Control::*, Page, SettingsAction, SettingsDialog, WidgetAppearanceGroup};
+use crate::text_edit::apply_line_key;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 impl SettingsDialog {
@@ -289,21 +290,7 @@ impl SettingsDialog {
         }
         let appearance_group = self.focus.widget_appearance_group();
         match key {
-            Key::Named(NamedKey::Escape) => {
-                if self.widget_exit_confirmation.is_some() {
-                    return self.activate(CustomKeepEditing);
-                }
-                if let Some(trigger) = self.picker_trigger() {
-                    return self.activate(trigger);
-                }
-                if self.guard_definition_exit() || self.request_widget_exit(self.focus) {
-                    return SettingsAction::None;
-                }
-                if self.template_edit.is_some() {
-                    return self.activate(CustomBack);
-                }
-                return SettingsAction::Cancel;
-            }
+            Key::Named(NamedKey::Escape) => return self.escape(),
             Key::Named(NamedKey::Enter) if self.focus.is_multiline_field() => {
                 self.insert_text("\n");
             }
@@ -328,20 +315,8 @@ impl SettingsDialog {
                 | NamedKey::ArrowUp
                 | NamedKey::ArrowDown),
             ) if mods.is_empty() && appearance_group.is_some() => {
-                let choices: Vec<_> = self
-                    .control_order()
-                    .filter(|control| {
-                        control.widget_appearance_group() == appearance_group
-                            && self.enabled(*control)
-                    })
-                    .collect();
-                if let Some(index) = choices.iter().position(|&control| control == self.focus) {
-                    let step = if matches!(direction, NamedKey::ArrowRight | NamedKey::ArrowDown) {
-                        1
-                    } else {
-                        choices.len() - 1
-                    };
-                    return self.activate(choices[(index + step) % choices.len()]);
+                if let Some(action) = self.cycle_appearance_choice(appearance_group, *direction) {
+                    return action;
                 }
             }
             Key::Named(direction @ (NamedKey::ArrowDown | NamedKey::ArrowUp))
@@ -357,29 +332,7 @@ impl SettingsDialog {
             ) if self.focus.is_multiline_field() && !mods.control_key() && !mods.super_key() => {
                 self.move_multiline_caret(*direction);
             }
-            Key::Named(NamedKey::Tab) => {
-                self.navigation_focus_visible = true;
-                let enabled: Vec<_> = self
-                    .control_order()
-                    .filter(|&c| {
-                        self.enabled(c)
-                            && match c.widget_appearance_group() {
-                                Some(group) if appearance_group == Some(group) => c == self.focus,
-                                Some(_) => self.appearance_choice_selected(c),
-                                None => true,
-                            }
-                    })
-                    .collect();
-                let i = enabled.iter().position(|&c| c == self.focus).unwrap_or(0);
-                self.focus = enabled[(i + if mods.shift_key() {
-                    enabled.len() - 1
-                } else {
-                    1
-                }) % enabled.len()];
-                self.dismiss_picker_outside(self.focus);
-                self.select_all = self.focus.field_label().is_some();
-                self.from_end = 0;
-            }
+            Key::Named(NamedKey::Tab) => self.tab_focus(appearance_group, mods.shift_key()),
             Key::Named(direction @ (NamedKey::PageUp | NamedKey::PageDown))
                 if self.focus.is_text_editor() =>
             {
@@ -403,45 +356,12 @@ impl SettingsDialog {
             ) => {
                 let from_end = self.from_end;
                 let all = self.select_all;
-                let multiline = self.focus.is_multiline_field();
                 if self.focus.is_text_editor() {
                     self.editor_scroll_line = None;
                 }
                 if let Some(field) = self.field() {
                     let caret = field.len() - from_end;
-                    let prev = if multiline && field[..caret].ends_with("\r\n") {
-                        caret - 2
-                    } else {
-                        field[..caret]
-                            .char_indices()
-                            .next_back()
-                            .map_or(0, |(i, _)| i)
-                    };
-                    let next = if multiline && field[caret..].starts_with("\r\n") {
-                        caret + 2
-                    } else {
-                        caret + field[caret..].chars().next().map_or(0, char::len_utf8)
-                    };
-                    let new_caret = match key {
-                        NamedKey::ArrowLeft if all => 0,
-                        NamedKey::ArrowRight if all => field.len(),
-                        NamedKey::ArrowLeft => prev,
-                        NamedKey::ArrowRight => next,
-                        NamedKey::Home => 0,
-                        NamedKey::End => field.len(),
-                        _ if all => {
-                            field.clear();
-                            0
-                        }
-                        NamedKey::Backspace => {
-                            field.replace_range(prev..caret, "");
-                            prev
-                        }
-                        _ => {
-                            field.replace_range(caret..next, "");
-                            caret
-                        }
-                    };
+                    let new_caret = apply_line_key(field, caret, all, *key);
                     self.from_end = field.len() - new_caret;
                     if matches!(key, NamedKey::Delete | NamedKey::Backspace)
                         && self.is_assignments_page()
@@ -481,5 +401,66 @@ impl SettingsDialog {
             _ => {}
         }
         SettingsAction::None
+    }
+
+    /// Escape closes the innermost open layer: confirmation, picker, editor, then the dialog.
+    fn escape(&mut self) -> SettingsAction {
+        if self.widget_exit_confirmation.is_some() {
+            return self.activate(CustomKeepEditing);
+        }
+        if let Some(trigger) = self.picker_trigger() {
+            return self.activate(trigger);
+        }
+        if self.guard_definition_exit() || self.request_widget_exit(self.focus) {
+            return SettingsAction::None;
+        }
+        if self.template_edit.is_some() {
+            return self.activate(CustomBack);
+        }
+        SettingsAction::Cancel
+    }
+
+    /// Arrow keys move between the choices of the focused appearance group.
+    fn cycle_appearance_choice(
+        &mut self,
+        appearance_group: Option<WidgetAppearanceGroup>,
+        direction: NamedKey,
+    ) -> Option<SettingsAction> {
+        let choices: Vec<_> = self
+            .control_order()
+            .filter(|control| {
+                control.widget_appearance_group() == appearance_group && self.enabled(*control)
+            })
+            .collect();
+        if let Some(index) = choices.iter().position(|&control| control == self.focus) {
+            let step = if matches!(direction, NamedKey::ArrowRight | NamedKey::ArrowDown) {
+                1
+            } else {
+                choices.len() - 1
+            };
+            return Some(self.activate(choices[(index + step) % choices.len()]));
+        }
+        None
+    }
+
+    /// Tab moves focus through enabled controls, visiting each appearance group once.
+    fn tab_focus(&mut self, appearance_group: Option<WidgetAppearanceGroup>, backward: bool) {
+        self.navigation_focus_visible = true;
+        let enabled: Vec<_> = self
+            .control_order()
+            .filter(|&c| {
+                self.enabled(c)
+                    && match c.widget_appearance_group() {
+                        Some(group) if appearance_group == Some(group) => c == self.focus,
+                        Some(_) => self.appearance_choice_selected(c),
+                        None => true,
+                    }
+            })
+            .collect();
+        let i = enabled.iter().position(|&c| c == self.focus).unwrap_or(0);
+        self.focus = enabled[(i + if backward { enabled.len() - 1 } else { 1 }) % enabled.len()];
+        self.dismiss_picker_outside(self.focus);
+        self.select_all = self.focus.field_label().is_some();
+        self.from_end = 0;
     }
 }

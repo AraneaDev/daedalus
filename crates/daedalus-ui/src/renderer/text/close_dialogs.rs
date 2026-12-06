@@ -1,6 +1,6 @@
 use super::{
     AppState, CHROME_LINE_HEIGHT_LOGICAL, CHROME_SUB_FONT_SIZE_LOGICAL,
-    CHROME_SUB_LINE_HEIGHT_LOGICAL, ChromeLineSpec, Rect, TextRenderer, Theme,
+    CHROME_SUB_LINE_HEIGHT_LOGICAL, ChromeLineSpec, ChromeText, Rect, TextRenderer, Theme,
 };
 use crate::layout::overlays::{
     close_modal_cancel_rect, close_modal_compose_rect, close_modal_confirm_rect,
@@ -65,8 +65,7 @@ impl TextRenderer {
                     color: theme.branch_accent.unwrap_or(theme.text_muted),
                     bold: false,
                 },
-                false,
-                false,
+                ChromeText::START,
                 glyphon::Family::Monospace,
             ) {
                 self.modal_items.push(item);
@@ -311,8 +310,7 @@ impl TextRenderer {
                     color,
                     bold: false,
                 },
-                false,
-                true,
+                ChromeText::WRAP,
             ) {
                 top += (item.buffer.layout_runs().count() as f32 * line) + 3. * s;
                 self.modal_items.push(item);
@@ -355,7 +353,7 @@ impl TextRenderer {
                 color,
                 bold: false,
             };
-            if let Some(item) = self.build_chrome_item(label, true) {
+            if let Some(item) = self.build_chrome_text(label, ChromeText::CENTERED) {
                 if icon_space > 0. {
                     let icon = Rect::new(item.left - icon_space, rect.y, 14. * s, rect.height);
                     self.modal_icon(WorkbenchIcon::Close, icon, 14. * s, color);

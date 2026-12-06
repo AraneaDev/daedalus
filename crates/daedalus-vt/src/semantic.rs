@@ -211,6 +211,8 @@ impl CommandTracker {
                         });
                         true
                     } else {
+                        // A passing run supersedes the previous failure.
+                        self.last_failure_trace = None;
                         false
                     };
                     outcome

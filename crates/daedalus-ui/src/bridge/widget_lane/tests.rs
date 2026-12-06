@@ -226,6 +226,42 @@ async fn failed_poll_is_silent_but_unanswered_actions_report_failure() {
 }
 
 #[tokio::test]
+async fn panicked_manual_job_reports_failure_but_a_panicked_poll_stays_silent() {
+    let (_listener, endpoint) = listener().await;
+    let (sink, mut events) = ui();
+    let mut lane = WidgetLane::new(&endpoint, None, &sink);
+    let (manual_workspace, poll_workspace) = (WorkspaceId::new(), WorkspaceId::new());
+
+    for (workspace_id, manual) in [(poll_workspace, false), (manual_workspace, true)] {
+        let task = lane.jobs.spawn(async { panic!("widget fixture panic") });
+        let failure = manual.then_some(LaneFailure::Widget {
+            workspace_id,
+            operation: WorkbenchOperation::Read,
+        });
+        lane.active.insert(
+            workspace_id,
+            WidgetJob {
+                task,
+                manual,
+                failure,
+            },
+        );
+        bounded(lane.join_next()).await;
+        if manual {
+            assert!(matches!(
+                events.try_recv().unwrap(),
+                UiEvent::Workbench { workspace_id, response, .. }
+                    if workspace_id == manual_workspace
+                        && response.as_ref().as_ref().unwrap_err().contains("task failed unexpectedly")
+            ));
+        }
+        assert!(events.try_recv().is_err());
+    }
+    assert!(lane.active.is_empty());
+    assert!(!lane.has_jobs());
+}
+
+#[tokio::test]
 async fn widget_socket_surfaces_authentication_and_protocol_failures() {
     let (mut listener, endpoint) = listener().await;
     for (response, expected) in [

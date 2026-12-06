@@ -5,6 +5,8 @@ const MAX_TAIL_BYTES: usize = 2048;
 const APPROVAL_WINDOW_BYTES: usize = 384;
 const APPROVAL_WINDOW_LINES: usize = 4;
 const QUIET_IDLE_DURATION: Duration = Duration::from_millis(1500);
+/// Longest unterminated escape sequence carried over between reads; a longer one is dropped.
+const MAX_PENDING_ESCAPE_BYTES: usize = 4096;
 
 const INPUT_PROMPT_PATTERNS: &[&str] = &[
     "(y/n)",
@@ -32,44 +34,67 @@ const THINKING_MARKERS: &[&str] = &["thinking", "working", "analyzing", "generat
 /// Strips ANSI CSI (`ESC [ ... <final>`), OSC/DCS/PM/APC (`ESC ] ... BEL/ST`),
 /// and other 7-bit ESC sequences from raw PTY output while preserving UTF-8 text.
 pub fn strip_ansi_csi_osc(bytes: &[u8]) -> String {
+    let (out, _) = strip_escapes(bytes);
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Strips escape sequences like [`strip_ansi_csi_osc`] and also returns where an
+/// unterminated trailing escape sequence starts (`bytes.len()` when there is none),
+/// so a caller reading in chunks can carry it over to the next read.
+fn strip_escapes(bytes: &[u8]) -> (Vec<u8>, usize) {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == 0x1b {
+            let escape_start = i;
             i += 1;
             if i >= bytes.len() {
-                break;
+                return (out, escape_start);
             }
             match bytes[i] {
                 // CSI: ESC [ ... <0x40..=0x7E>
                 b'[' => {
                     i += 1;
+                    let mut terminated = false;
                     while i < bytes.len() {
                         let b = bytes[i];
                         i += 1;
                         if (0x40..=0x7e).contains(&b) {
+                            terminated = true;
                             break;
                         }
+                    }
+                    if !terminated {
+                        return (out, escape_start);
                     }
                 }
                 // OSC and string-terminated controls: ESC ] / P / X / ^ / _ ... (BEL or ESC \)
                 b']' | b'P' | b'X' | b'^' | b'_' => {
                     i += 1;
+                    let mut terminated = false;
                     while i < bytes.len() {
                         if bytes[i] == 0x07 {
                             i += 1;
+                            terminated = true;
                             break;
                         }
                         if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
                             i += 2;
+                            terminated = true;
                             break;
                         }
                         i += 1;
                     }
+                    if !terminated {
+                        return (out, escape_start);
+                    }
                 }
                 // Charset designation / 3-byte ESC sequences
                 b'(' | b')' | b'*' | b'+' | b'#' => {
-                    i = (i + 2).min(bytes.len());
+                    if i + 2 > bytes.len() {
+                        return (out, escape_start);
+                    }
+                    i += 2;
                 }
                 // Other 2-byte ESC sequences
                 _ => {
@@ -81,7 +106,7 @@ pub fn strip_ansi_csi_osc(bytes: &[u8]) -> String {
             i += 1;
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    (out, bytes.len())
 }
 
 fn contains_input_prompt(text: &str) -> bool {
@@ -120,6 +145,8 @@ fn recent_tail_window(tail: &str) -> &str {
 pub struct AgentStateDetector {
     state: AgentState,
     tail: String,
+    /// Unterminated escape sequence from the end of the previous read.
+    pending_escape: Vec<u8>,
     last_output: Instant,
     override_state: Option<(AgentState, Instant)>,
 }
@@ -141,6 +168,7 @@ impl AgentStateDetector {
         Self {
             state: AgentState::Idle,
             tail: String::new(),
+            pending_escape: Vec::new(),
             last_output: now,
             override_state: None,
         }
@@ -171,9 +199,22 @@ impl AgentStateDetector {
         }
     }
 
+    /// Strips escapes from one read, joining it to an escape sequence left
+    /// unterminated by the previous read and holding back one left by this read.
+    fn strip_chunk(&mut self, bytes: &[u8]) -> String {
+        let mut input = std::mem::take(&mut self.pending_escape);
+        input.extend_from_slice(bytes);
+        let (out, incomplete_at) = strip_escapes(&input);
+        let incomplete = &input[incomplete_at..];
+        if incomplete.len() <= MAX_PENDING_ESCAPE_BYTES {
+            self.pending_escape = incomplete.to_vec();
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
     /// Observes raw PTY output bytes at `now`, returning `Some(new_state)` only on transitions.
     pub fn observe_output(&mut self, bytes: &[u8], now: Instant) -> Option<AgentState> {
-        let clean = strip_ansi_csi_osc(bytes);
+        let clean = self.strip_chunk(bytes);
         if clean.is_empty() {
             return None;
         }
@@ -424,5 +465,33 @@ mod tests {
         det.observe_output(chunk.as_bytes(), t0);
         assert!(det.tail.len() <= MAX_TAIL_BYTES);
         assert!(std::str::from_utf8(det.tail.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn escape_sequences_split_across_reads_do_not_leak_into_text() {
+        let t0 = Instant::now();
+        let mut det = AgentStateDetector::with_now(t0);
+
+        // A CSI split after its parameters.
+        assert_eq!(det.observe_output(b"\x1b[38;5", t0), None);
+        assert_eq!(det.observe_output(b";214m\r\n", t0), None);
+        // A CSI split right after ESC.
+        assert_eq!(det.observe_output(b"\x1b", t0), None);
+        assert_eq!(det.observe_output(b"[2K\r\n", t0), None);
+        // An OSC title split mid-text, then its terminator split from ESC.
+        assert_eq!(det.observe_output(b"\x1b]0;agent ti", t0), None);
+        assert_eq!(det.observe_output(b"tle text\x1b", t0), None);
+        assert_eq!(det.observe_output(b"\\\r\n", t0), None);
+
+        assert_eq!(det.state(), AgentState::Idle);
+        assert!(!det.tail.contains("title"), "tail: {:?}", det.tail);
+        assert!(!det.tail.contains("214m"), "tail: {:?}", det.tail);
+        assert!(!det.tail.contains("2K"), "tail: {:?}", det.tail);
+
+        // Text after the completed sequences is still seen.
+        assert_eq!(
+            det.observe_output(b"real output", t0),
+            Some(AgentState::Thinking)
+        );
     }
 }

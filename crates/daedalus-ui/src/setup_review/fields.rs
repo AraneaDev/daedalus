@@ -1,7 +1,7 @@
 use super::{
     CommandLine, Control, Key, ModifiersState, NamedKey, PaneRole, ROLES, SetupReview, role_label,
 };
-use unicode_segmentation::UnicodeSegmentation;
+use crate::text_edit::apply_line_key;
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct CommandFields {
@@ -119,32 +119,27 @@ impl SetupReview {
     }
     pub(super) fn command_key(&mut self, key: &Key, mods: ModifiersState) {
         if let Control::Command(i) = self.focus {
-            let value = &self.fields.values[i];
-            let prev = value[..self.fields.caret]
-                .grapheme_indices(true)
-                .next_back()
-                .map_or(0, |(n, _)| n);
-            let next = self.fields.caret
-                + value[self.fields.caret..]
-                    .graphemes(true)
-                    .next()
-                    .map_or(0, str::len);
             match key {
                 Key::Named(
-                    NamedKey::Home | NamedKey::End | NamedKey::ArrowLeft | NamedKey::ArrowRight,
+                    named @ (NamedKey::Home
+                    | NamedKey::End
+                    | NamedKey::ArrowLeft
+                    | NamedKey::ArrowRight
+                    | NamedKey::Backspace
+                    | NamedKey::Delete),
                 ) => {
-                    self.fields.caret = match key {
-                        Key::Named(NamedKey::Home) => 0,
-                        Key::Named(NamedKey::End) => value.len(),
-                        Key::Named(NamedKey::ArrowLeft) if self.fields.selected => 0,
-                        Key::Named(NamedKey::ArrowRight) if self.fields.selected => value.len(),
-                        Key::Named(NamedKey::ArrowLeft) => prev,
-                        _ => next,
-                    };
+                    self.fields.caret = apply_line_key(
+                        &mut self.fields.values[i],
+                        self.fields.caret,
+                        self.fields.selected,
+                        *named,
+                    );
                     self.fields.selected = false;
+                    if matches!(named, NamedKey::Backspace | NamedKey::Delete) {
+                        self.tool_revision = self.tool_revision.wrapping_add(1);
+                        self.feedback.clear();
+                    }
                 }
-                Key::Named(NamedKey::Backspace) => self.replace(prev..self.fields.caret, ""),
-                Key::Named(NamedKey::Delete) => self.replace(self.fields.caret..next, ""),
                 Key::Named(NamedKey::Space) => self.insert_text(" "),
                 Key::Character(c) if mods.control_key() || mods.super_key() => {
                     if c.eq_ignore_ascii_case("a") {

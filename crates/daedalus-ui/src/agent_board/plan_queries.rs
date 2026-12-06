@@ -1,3 +1,4 @@
+use super::EditorKind;
 use daedalus_proto::agent_bus::Participant;
 use daedalus_proto::agent_plan::{self, Plan, PlanStatus, TaskAccess, TaskStatus};
 use daedalus_proto::{PaneId, WorkspaceId};
@@ -134,4 +135,62 @@ pub fn recovery_candidates<'a>(
         .participants
         .iter()
         .filter(move |member| member.name == plan.lead || plan.team.contains(&member.name))
+}
+
+pub fn current_proposal(board: &agent_plan::Board, id: Uuid, revision: u64) -> bool {
+    board.active.as_ref().is_some_and(|plan| {
+        plan.id == id && plan.revision == revision && plan.status == PlanStatus::AwaitingApproval
+    })
+}
+
+pub fn editor_matches(kind: &EditorKind, board: &agent_plan::Board) -> bool {
+    match kind {
+        EditorKind::NewGoal => board.active.is_none(),
+        EditorKind::SendPlanBack { plan_id, revision } => {
+            current_proposal(board, *plan_id, *revision)
+        }
+        EditorKind::CancelPlan { plan_id, revision } => board
+            .active
+            .as_ref()
+            .is_some_and(|plan| plan.id == *plan_id && plan.revision == *revision),
+        EditorKind::RecoverPlan {
+            plan_id,
+            task_id,
+            attempt_id,
+            needs_confirmation,
+        } => board
+            .active
+            .as_ref()
+            .filter(|plan| plan.id == *plan_id)
+            .and_then(|plan| plan.tasks.iter().find(|task| task.spec.id == *task_id))
+            .filter(|task| {
+                matches!(
+                    task.status,
+                    agent_plan::TaskStatus::Blocked | agent_plan::TaskStatus::Interrupted
+                )
+            })
+            .and_then(|task| {
+                task.attempts
+                    .last()
+                    .filter(|attempt| attempt.id == *attempt_id)
+                    .map(|attempt| (task, attempt))
+            })
+            .is_some_and(|(task, attempt)| {
+                if task.spec.access != agent_plan::TaskAccess::Write {
+                    return true;
+                }
+                match board
+                    .write_holds
+                    .iter()
+                    .find(|hold| hold.pane == attempt.pane)
+                {
+                    Some(hold) => hold.can_confirm && *needs_confirmation,
+                    None => true,
+                }
+            }),
+        EditorKind::ConfirmPlanStopped(pane) => {
+            cancelled_writer_holds(board).any(|hold| hold.pane == *pane && hold.can_confirm)
+        }
+        _ => false,
+    }
 }

@@ -221,7 +221,12 @@ impl ClientLocal {
             ClientCommand::Finish { outcome, .. } if request.status == Status::Running => {
                 let status = match outcome {
                     Completion::Completed(output) => {
-                        validate_output(request.action, client, &output)?;
+                        if let Err(error) = validate_output(request.action, client, &output) {
+                            // The client may already have acted, so the outcome is unknown;
+                            // settle it as a browser disconnect would, rather than leave it Running.
+                            request.settle(Status::Indeterminate, now);
+                            return Err(error);
+                        }
                         event = Some((request.action, request.origin));
                         Status::Completed(output)
                     }
@@ -494,15 +499,6 @@ mod tests {
             approval_id,
             outcome: Completion::Completed(Output::ClipboardText { text }),
         };
-        assert!(
-            local
-                .command(
-                    owner.owner,
-                    ClientType::Desktop,
-                    command("é".repeat(MAX_TEXT_BYTES / 2 + 1))
-                )
-                .is_err()
-        );
         assert_eq!(
             local
                 .command(owner.owner, ClientType::Desktop, command("private".into()))
@@ -599,6 +595,64 @@ mod tests {
                     }
                 )
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn client_local_refused_result_settles_the_request() {
+        let local = ClientLocal::default();
+        let id = Uuid::new_v4();
+        let owner = local.register_desktop(id).unwrap();
+        let call = call(id, ActionRequest::ClipboardReadText {});
+        let origin = ActionOrigin::DaemonRpc;
+        let ActionValue::ClientReceipt(receipt) = local.execute(call.clone(), origin).unwrap()
+        else {
+            panic!("receipt")
+        };
+        let (ClientReply::Prompt(Some(prompt)), _) = local
+            .command(owner.owner, ClientType::Desktop, ClientCommand::Poll)
+            .unwrap()
+        else {
+            panic!("prompt")
+        };
+        let approval_id = prompt.approval_id;
+        local
+            .command(
+                owner.owner,
+                ClientType::Desktop,
+                ClientCommand::Begin { approval_id },
+            )
+            .unwrap();
+        // An oversized result is refused.
+        assert!(
+            local
+                .command(
+                    owner.owner,
+                    ClientType::Desktop,
+                    ClientCommand::Finish {
+                        approval_id,
+                        outcome: Completion::Completed(Output::ClipboardText {
+                            text: "é".repeat(MAX_TEXT_BYTES / 2 + 1),
+                        }),
+                    }
+                )
+                .is_err()
+        );
+        let status = ActionCall {
+            session_id: None,
+            request_id: None,
+            request: ActionRequest::ClientRequestStatus { receipt },
+        };
+        assert_eq!(
+            local.execute(status.clone(), origin).unwrap(),
+            ActionValue::ClientStatus(Status::Indeterminate)
+        );
+        // The settled request expires like any other result instead of staying Running.
+        let deadline = local.lock().requests[&call.request_id.unwrap()].deadline;
+        local.lock().sweep(deadline);
+        assert_eq!(
+            local.execute(status, origin).unwrap(),
+            ActionValue::ClientStatus(Status::Expired)
         );
     }
 }

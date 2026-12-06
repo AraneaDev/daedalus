@@ -9,16 +9,16 @@ pub(super) async fn request(
     endpoint: &Path,
     auth_token: Option<&str>,
     connection: &str,
-    request: ClientMessage,
+    message: ClientMessage,
 ) -> Result<ResponsePayload, String> {
-    request_if(endpoint, auth_token, connection, request, || true).await
+    request_if(endpoint, auth_token, connection, message, || true).await
 }
 
 pub(super) async fn request_if(
     endpoint: &Path,
     auth_token: Option<&str>,
     connection: &str,
-    request: ClientMessage,
+    message: ClientMessage,
     current: impl FnOnce() -> bool,
 ) -> Result<ResponsePayload, String> {
     let mut stream = connect(endpoint, auth_token, connection).await?;
@@ -29,8 +29,8 @@ pub(super) async fn request_if(
         ));
     }
 
-    let typed = matches!(request, ClientMessage::ExecuteActionV2(_));
-    let reply = call(&mut stream, connection, 2, request).await?;
+    let typed = matches!(message, ClientMessage::ExecuteActionV2(_));
+    let reply = call(&mut stream, connection, 2, message).await?;
     if typed {
         if let ResponsePayload::ActionV2(reply) = reply {
             return super::typed_actions::rpc_value(reply.result)

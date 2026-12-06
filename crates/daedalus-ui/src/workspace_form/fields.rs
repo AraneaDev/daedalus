@@ -1,5 +1,5 @@
 use super::{Control, WorkspaceForm};
-use unicode_segmentation::UnicodeSegmentation;
+use crate::text_edit::apply_line_key;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 impl WorkspaceForm {
@@ -46,6 +46,11 @@ impl WorkspaceForm {
         };
         self.cursor = range.start + text.len();
         field.replace_range(range, text);
+        self.edited();
+    }
+
+    /// Clears the selection and error after the focused value changed.
+    fn edited(&mut self) {
         self.select_all = false;
         if self.focus == Control::Folder
             && self.name_is_fixed()
@@ -63,31 +68,29 @@ impl WorkspaceForm {
     }
 
     pub(super) fn edit_key(&mut self, key: &Key, mods: ModifiersState) {
-        let field = self.value(self.focus).unwrap_or("");
-        let prev = field[..self.cursor]
-            .grapheme_indices(true)
-            .next_back()
-            .map_or(0, |(i, _)| i);
-        let next = self.cursor
-            + field[self.cursor..]
-                .graphemes(true)
-                .next()
-                .map_or(0, str::len);
         match key {
-            Key::Named(NamedKey::Backspace) => self.replace(prev, self.cursor, ""),
-            Key::Named(NamedKey::Delete) => self.replace(self.cursor, next, ""),
             Key::Named(
-                NamedKey::Home | NamedKey::End | NamedKey::ArrowLeft | NamedKey::ArrowRight,
+                named @ (NamedKey::Home
+                | NamedKey::End
+                | NamedKey::ArrowLeft
+                | NamedKey::ArrowRight
+                | NamedKey::Backspace
+                | NamedKey::Delete),
             ) => {
-                self.cursor = match key {
-                    Key::Named(NamedKey::Home) => 0,
-                    Key::Named(NamedKey::End) => field.len(),
-                    Key::Named(NamedKey::ArrowLeft) if self.select_all => 0,
-                    Key::Named(NamedKey::ArrowRight) if self.select_all => field.len(),
-                    Key::Named(NamedKey::ArrowLeft) => prev,
-                    _ => next,
+                let editing = matches!(named, NamedKey::Backspace | NamedKey::Delete);
+                let mut empty = String::new();
+                let field = match self.focus {
+                    Control::Name => &mut self.name,
+                    Control::Folder => &mut self.folder,
+                    _ if editing => return,
+                    _ => &mut empty,
                 };
-                self.select_all = false;
+                self.cursor = apply_line_key(field, self.cursor, self.select_all, *named);
+                if editing {
+                    self.edited();
+                } else {
+                    self.select_all = false;
+                }
             }
             Key::Character(s) if mods.control_key() || mods.super_key() => {
                 if s.eq_ignore_ascii_case("a") {

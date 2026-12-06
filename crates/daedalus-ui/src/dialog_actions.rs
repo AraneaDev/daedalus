@@ -52,17 +52,19 @@ impl DaedalusApp {
         self.request_redraw();
     }
 
+    pub(super) fn toggle_action_palette(&mut self) {
+        if self.state.action_palette.open {
+            self.state.action_palette.close();
+        } else {
+            self.pointer.end_drag();
+            self.state.open_action_palette();
+        }
+        self.request_redraw();
+    }
+
     pub(super) fn handle_dialog_action(&mut self, action: UiAction) {
         match action {
-            UiAction::ToggleActionPalette => {
-                if self.state.action_palette.open {
-                    self.state.action_palette.close();
-                } else {
-                    self.pointer.end_drag();
-                    self.state.open_action_palette();
-                }
-                self.request_redraw();
-            }
+            UiAction::ToggleActionPalette => self.toggle_action_palette(),
             UiAction::ToggleCommandPalette => {
                 if self.state.action_palette.open && self.state.action_palette.global {
                     self.state.action_palette.close();

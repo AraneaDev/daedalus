@@ -1,3 +1,4 @@
+use super::lane_failure::{LaneFailure, reply, settle_one};
 use super::{DiagnosticReport, UiCommand, UiEvent, background_rpc, rpc::RpcConnection};
 use daedalus_proto::actions_v2::{ActionRequest, ActionValue};
 use daedalus_proto::transport::IpcStream;
@@ -18,11 +19,24 @@ pub(super) struct Lane {
     failure: Option<Inspection>,
 }
 
-struct Inspection(JoinHandle<UiEvent>);
+/// A running read, with the reply data to answer it if the task panics.
+struct Inspection {
+    task: JoinHandle<UiEvent>,
+    failure: Option<LaneFailure>,
+}
+
+impl Inspection {
+    fn new(task: JoinHandle<UiEvent>, failure: LaneFailure) -> Self {
+        Self {
+            task,
+            failure: Some(failure),
+        }
+    }
+}
 
 impl Drop for Inspection {
     fn drop(&mut self) {
-        self.0.abort();
+        self.task.abort();
     }
 }
 
@@ -36,17 +50,20 @@ impl Lane {
     }
 
     pub(super) async fn complete(&mut self) -> Option<UiEvent> {
-        async fn receive(slot: &mut Option<Inspection>) -> Option<UiEvent> {
-            let event = (&mut slot.as_mut()?.0).await.ok();
+        /// A panicked read answers with its kind's error reply; a cancelled one stays silent.
+        async fn receive(lane: &'static str, slot: &mut Option<Inspection>) -> Option<UiEvent> {
+            let inspection = slot.as_mut()?;
+            let result = (&mut inspection.task).await;
+            let failure = inspection.failure.take();
             *slot = None;
-            event
+            reply(settle_one(lane, result, failure))
         }
         tokio::select! {
-            event = receive(&mut self.setup), if self.setup.is_some() => event,
-            event = receive(&mut self.diagnostics), if self.diagnostics.is_some() => event,
-            event = receive(&mut self.activity), if self.activity.is_some() => event,
-            event = receive(&mut self.workspace_activity), if self.workspace_activity.is_some() => event,
-            event = receive(&mut self.failure), if self.failure.is_some() => event,
+            event = receive("setup inspection", &mut self.setup), if self.setup.is_some() => event,
+            event = receive("diagnostics", &mut self.diagnostics), if self.diagnostics.is_some() => event,
+            event = receive("activity", &mut self.activity), if self.activity.is_some() => event,
+            event = receive("workspace activity", &mut self.workspace_activity), if self.workspace_activity.is_some() => event,
+            event = receive("runner failure details", &mut self.failure), if self.failure.is_some() => event,
             else => None,
         }
     }
@@ -76,10 +93,14 @@ impl Lane {
                 let endpoint = endpoint.to_owned();
                 let auth_token = auth_token.map(str::to_owned);
                 // A new inspection supersedes the earlier read of the same kind.
-                self.setup = Some(Inspection(tokio::spawn(async move {
+                let task = tokio::spawn(async move {
                     let result = inspect_setup(request, &endpoint, auth_token.as_deref()).await;
                     UiEvent::SetupInspected { session, result }
-                })));
+                });
+                self.setup = Some(Inspection::new(
+                    task,
+                    LaneFailure::SetupInspection { session },
+                ));
             }
             UiCommand::InspectDiagnostics {
                 workspace_id,
@@ -89,7 +110,7 @@ impl Lane {
                 let request = DiagnosticsRequest::new(workspace_id, conn);
                 let endpoint = endpoint.to_owned();
                 let auth_token = auth_token.map(str::to_owned);
-                self.diagnostics = Some(Inspection(tokio::spawn(async move {
+                let task = tokio::spawn(async move {
                     let result = tokio::time::timeout(
                         INSPECTION_TIMEOUT,
                         request.read(&endpoint, auth_token.as_deref()),
@@ -101,7 +122,14 @@ impl Lane {
                         ticket,
                         result: Box::new(result),
                     }
-                })));
+                });
+                self.diagnostics = Some(Inspection::new(
+                    task,
+                    LaneFailure::Diagnostics {
+                        workspace_id,
+                        ticket,
+                    },
+                ));
             }
             UiCommand::ReadActivity {
                 workspace_id,
@@ -115,14 +143,15 @@ impl Lane {
                 });
                 let endpoint = endpoint.to_owned();
                 let auth_token = auth_token.map(str::to_owned);
-                self.activity = Some(Inspection(tokio::spawn(async move {
+                let task = tokio::spawn(async move {
                     match read_activity(&endpoint, auth_token.as_deref(), request, workspace_id)
                         .await
                     {
                         Ok(page) => UiEvent::ActivityRead { token, page },
                         Err(_) => UiEvent::ActivityReadFailed(token),
                     }
-                })));
+                });
+                self.activity = Some(Inspection::new(task, LaneFailure::Activity { token }));
             }
             UiCommand::ReadWorkspaceActivity {
                 workspace_id,
@@ -136,7 +165,7 @@ impl Lane {
                 });
                 let endpoint = endpoint.to_owned();
                 let auth_token = auth_token.map(str::to_owned);
-                self.workspace_activity = Some(Inspection(tokio::spawn(async move {
+                let task = tokio::spawn(async move {
                     let result =
                         read_activity(&endpoint, auth_token.as_deref(), request, workspace_id)
                             .await;
@@ -145,14 +174,21 @@ impl Lane {
                         ticket,
                         result,
                     }
-                })));
+                });
+                self.workspace_activity = Some(Inspection::new(
+                    task,
+                    LaneFailure::WorkspaceActivity {
+                        workspace_id,
+                        ticket,
+                    },
+                ));
             }
             UiCommand::InspectFailureTrace { pane_id, ticket } => {
                 let (pane_id, ticket) = (*pane_id, *ticket);
                 let request = conn.prepare_background(ClientMessage::GetFailureTrace { pane_id });
                 let endpoint = endpoint.to_owned();
                 let auth_token = auth_token.map(str::to_owned);
-                self.failure = Some(Inspection(tokio::spawn(async move {
+                let task = tokio::spawn(async move {
                     let read = background_rpc::request(
                         &endpoint,
                         auth_token.as_deref(),
@@ -174,7 +210,11 @@ impl Lane {
                         ticket,
                         result: Box::new(result),
                     }
-                })));
+                });
+                self.failure = Some(Inspection::new(
+                    task,
+                    LaneFailure::FailureTrace { pane_id, ticket },
+                ));
             }
             _ => return false,
         }
@@ -282,5 +322,68 @@ async fn diagnostic_action(
     match background_rpc::call(stream, "diagnostics", id, request).await? {
         ResponsePayload::ActionV2(reply) => Ok(reply.result),
         _ => Err("Unexpected reply on the diagnostics connection.".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use daedalus_proto::PaneId;
+
+    fn panicking() -> JoinHandle<UiEvent> {
+        tokio::spawn(async { panic!("inspection fixture panic") })
+    }
+
+    #[tokio::test]
+    async fn a_panicked_inspection_sends_its_kind_error_reply() {
+        let mut lane = Lane {
+            setup: Some(Inspection::new(
+                panicking(),
+                LaneFailure::SetupInspection { session: 4 },
+            )),
+            ..Lane::default()
+        };
+        assert!(matches!(
+            lane.complete().await,
+            Some(UiEvent::SetupInspected {
+                session: 4,
+                result: Err(_)
+            })
+        ));
+        assert!(!lane.has_jobs());
+
+        let pane_id = PaneId::new();
+        let ticket = Uuid::new_v4();
+        lane.failure = Some(Inspection::new(
+            panicking(),
+            LaneFailure::FailureTrace { pane_id, ticket },
+        ));
+        assert!(matches!(
+            lane.complete().await,
+            Some(UiEvent::RunnerFailureTrace { pane_id: p, ticket: t, result })
+                if p == pane_id && t == ticket && result.is_err()
+        ));
+
+        lane.activity = Some(Inspection::new(
+            panicking(),
+            LaneFailure::Activity { token: 9 },
+        ));
+        assert!(matches!(
+            lane.complete().await,
+            Some(UiEvent::ActivityReadFailed(9))
+        ));
+        assert!(!lane.has_jobs());
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_inspection_stays_silent() {
+        let task = tokio::spawn(std::future::pending::<UiEvent>());
+        task.abort();
+        let mut lane = Lane {
+            activity: Some(Inspection::new(task, LaneFailure::Activity { token: 1 })),
+            ..Lane::default()
+        };
+        assert!(lane.complete().await.is_none());
+        assert!(!lane.has_jobs());
     }
 }

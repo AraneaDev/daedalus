@@ -29,7 +29,7 @@ impl DaedalusApp {
         self.state.settings.profile_preferences.theme = preference;
         self.apply_theme(preference.resolve(self.system_theme));
         if let Err(error) = self.preferences.save_theme(preference) {
-            self.state.settings.error = Some(format!(
+            self.state.settings.show_error(format!(
                 "Theme changed for this session. Could not save it: {error}"
             ));
         }
@@ -61,7 +61,9 @@ impl DaedalusApp {
         }
         self.state.settings.profile_preferences.agent = preset;
         if let Err(error) = self.preferences.save_default_agent(preset) {
-            self.state.settings.error = Some(format!("Could not save the default agent: {error}"));
+            self.state
+                .settings
+                .show_error(format!("Could not save the default agent: {error}"));
         }
     }
 
@@ -70,8 +72,9 @@ impl DaedalusApp {
         self.state.settings.profile_preferences.font_size = size.to_string();
         self.set_font_size(size);
         if let Err(error) = self.preferences.save_terminal_font_size(size) {
-            self.state.settings.error =
-                Some(format!("Could not save the terminal font size: {error}"));
+            self.state
+                .settings
+                .show_error(format!("Could not save the terminal font size: {error}"));
         }
     }
 
@@ -83,8 +86,9 @@ impl DaedalusApp {
         self.state.settings.profile_preferences.sidebar_panels[panel.index()] = open;
         self.state.sidebar.panels[panel.index()] = open;
         if let Err(error) = self.preferences.save_sidebar_panel_default(panel, open) {
-            self.state.settings.error =
-                Some(format!("Could not save the sidebar preference: {error}"));
+            self.state
+                .settings
+                .show_error(format!("Could not save the sidebar preference: {error}"));
         }
     }
 

@@ -1,4 +1,4 @@
-use super::{AppState, ChromeLineSpec, Rect, TextRenderer, Theme, WorkspaceLayout};
+use super::{AppState, ChromeLineSpec, ChromeText, Rect, TextRenderer, Theme, WorkspaceLayout};
 use crate::agent_board::{
     Action, Appearance, BOARD_CONTEXT_FONT_SIZE, BOARD_CONTEXT_LINE_HEIGHT,
     BOARD_CONTEXT_POLICY_FONT_SIZE, BOARD_CONTEXT_POLICY_LINE_HEIGHT, BOARD_EXPLANATION_FONT_SIZE,
@@ -377,13 +377,12 @@ impl TextRenderer {
                         top: rect.y,
                         ..spec
                     },
-                    false,
-                    true,
+                    ChromeText::WRAP,
                 );
                 self.chrome_items.extend(text);
             }
             None if compact_context || context_policy => {
-                if let Some(mut item) = self.build_chrome_text(spec, false, true) {
+                if let Some(mut item) = self.build_chrome_text(spec, ChromeText::WRAP) {
                     let (rows, width) = item
                         .buffer
                         .layout_runs()
@@ -409,13 +408,15 @@ impl TextRenderer {
                     top: rect.y + 3. * s,
                     ..spec
                 };
-                let text = self.build_chrome_text(spec, false, true);
+                let text = self.build_chrome_text(spec, ChromeText::WRAP);
                 self.chrome_items.extend(text);
             }
             None if item.appearance == Appearance::MessageBody => {
-                if let Some(item) =
-                    self.build_chrome_text_in_family(spec, false, false, glyphon::Family::Monospace)
-                {
+                if let Some(item) = self.build_chrome_text_in_family(
+                    spec,
+                    ChromeText::START,
+                    glyphon::Family::Monospace,
+                ) {
                     self.chrome_items.push(item);
                 }
             }
@@ -432,43 +433,14 @@ impl TextRenderer {
                 | Action::ParticipantPicker(..)
                 | Action::Plan(PlanAction::GoalLeadPicker(_)),
             ) => {
-                let (caption, expanded) =
-                    match item.action {
-                        Some(Action::ParticipantPicker(field, _)) => (
-                            field.picker_label(),
-                            state.agent_board.editor.as_ref().is_some_and(|editor| {
-                                editor.open_participant_picker == Some(field)
-                            }),
-                        ),
-                        Some(Action::Plan(PlanAction::GoalLeadPicker(_))) => (
-                            "Lead",
-                            state
-                                .agent_board
-                                .editor
-                                .as_ref()
-                                .is_some_and(|editor| editor.plan_lead_open),
-                        ),
-                        _ => ("Standalone tasks for", state.agent_board.task_filter_open),
-                    };
-                let trailing =
-                    self.board_picker_indicator(rect, padding, expanded, theme.text_muted);
-                let (_, value) = item
-                    .label
-                    .split_once(" · ")
-                    .unwrap_or((caption, &item.label));
-                self.board_field_text(spec, caption, value, trailing, theme);
+                self.board_picker_field_label(item, state, theme, spec, rect, padding);
             }
-            Some(Action::InboxPicker) => {
-                let expanded = state.agent_board.inbox_picker_open;
-                let trailing =
-                    self.board_picker_indicator(rect, padding, expanded, theme.text_muted);
-                self.push_chrome_line(ChromeLineSpec {
-                    max_w: (spec.max_w - trailing).max(1.),
-                    ..spec
-                });
-            }
-            Some(Action::WorkspacePicker) => {
-                let expanded = state.agent_board.workspace_picker_return.is_some();
+            Some(Action::InboxPicker | Action::WorkspacePicker) => {
+                let expanded = if matches!(item.action, Some(Action::InboxPicker)) {
+                    state.agent_board.inbox_picker_open
+                } else {
+                    state.agent_board.workspace_picker_return.is_some()
+                };
                 let trailing =
                     self.board_picker_indicator(rect, padding, expanded, theme.text_muted);
                 self.push_chrome_line(ChromeLineSpec {
@@ -498,35 +470,7 @@ impl TextRenderer {
                 }
             }
             Some(Action::TaskDetails(_)) => {
-                let caption = item
-                    .task_recipient(&state.agent_board)
-                    .map(|recipient| format!("To {recipient}"));
-                if let Some(caption) = caption.as_deref()
-                    && let Some(mut label) = self.build_chrome_item(
-                        ChromeLineSpec {
-                            text: caption,
-                            max_w: (rect.width * 0.36).min(150. * s).max(1.),
-                            font_size_logical: 12.,
-                            color: theme.text_muted,
-                            ..spec
-                        },
-                        false,
-                    )
-                {
-                    let width = label
-                        .buffer
-                        .layout_runs()
-                        .next()
-                        .map_or(0., |run| run.line_w);
-                    label.left = rect.right() - padding - width;
-                    self.push_chrome_line(ChromeLineSpec {
-                        max_w: (label.left - spec.left - padding).max(1.),
-                        ..spec
-                    });
-                    self.chrome_items.push(label);
-                } else {
-                    self.push_chrome_line(spec);
-                }
+                self.board_task_details_label(item, state, theme, spec, rect, padding);
             }
             None if item.appearance == Appearance::DisabledAttention => {
                 self.push_chrome_button(spec)
@@ -541,6 +485,83 @@ impl TextRenderer {
                     self.push_chrome_button(spec);
                 }
             }
+        }
+    }
+
+    fn board_picker_field_label(
+        &mut self,
+        item: &Item,
+        state: &AppState,
+        theme: &Theme,
+        spec: ChromeLineSpec<'_>,
+        rect: Rect,
+        padding: f32,
+    ) {
+        let (caption, expanded) = match item.action {
+            Some(Action::ParticipantPicker(field, _)) => (
+                field.picker_label(),
+                state
+                    .agent_board
+                    .editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.open_participant_picker == Some(field)),
+            ),
+            Some(Action::Plan(PlanAction::GoalLeadPicker(_))) => (
+                "Lead",
+                state
+                    .agent_board
+                    .editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.plan_lead_open),
+            ),
+            _ => ("Standalone tasks for", state.agent_board.task_filter_open),
+        };
+        let trailing = self.board_picker_indicator(rect, padding, expanded, theme.text_muted);
+        let (_, value) = item
+            .label
+            .split_once(" · ")
+            .unwrap_or((caption, &item.label));
+        self.board_field_text(spec, caption, value, trailing, theme);
+    }
+
+    fn board_task_details_label(
+        &mut self,
+        item: &Item,
+        state: &AppState,
+        theme: &Theme,
+        spec: ChromeLineSpec<'_>,
+        rect: Rect,
+        padding: f32,
+    ) {
+        let s = self.scale_factor;
+        let caption = item
+            .task_recipient(&state.agent_board)
+            .map(|recipient| format!("To {recipient}"));
+        if let Some(caption) = caption.as_deref()
+            && let Some(mut label) = self.build_chrome_text(
+                ChromeLineSpec {
+                    text: caption,
+                    max_w: (rect.width * 0.36).min(150. * s).max(1.),
+                    font_size_logical: 12.,
+                    color: theme.text_muted,
+                    ..spec
+                },
+                ChromeText::START,
+            )
+        {
+            let width = label
+                .buffer
+                .layout_runs()
+                .next()
+                .map_or(0., |run| run.line_w);
+            label.left = rect.right() - padding - width;
+            self.push_chrome_line(ChromeLineSpec {
+                max_w: (label.left - spec.left - padding).max(1.),
+                ..spec
+            });
+            self.chrome_items.push(label);
+        } else {
+            self.push_chrome_line(spec);
         }
     }
 
@@ -561,8 +582,7 @@ impl TextRenderer {
                     top: rect.y + 3. * s,
                     ..spec
                 },
-                false,
-                true,
+                ChromeText::WRAP,
                 glyphon::Family::SansSerif,
                 |buffer, attrs, shaping| {
                     buffer.set_rich_text(
@@ -658,7 +678,7 @@ impl TextRenderer {
             });
             return;
         }
-        let Some(mut item) = self.build_chrome_item(spec, centered) else {
+        let Some(mut item) = self.build_chrome_text(spec, ChromeText::line(centered)) else {
             return;
         };
         let text_width = item
@@ -850,7 +870,7 @@ impl TextRenderer {
             max_w: spec.max_w.max(128. * scale),
             ..spec
         };
-        let Some(mut item) = self.build_chrome_item(full_spec, true) else {
+        let Some(mut item) = self.build_chrome_text(full_spec, ChromeText::CENTERED) else {
             return;
         };
         let label_width = item

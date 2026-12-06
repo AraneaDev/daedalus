@@ -102,7 +102,7 @@ impl AppState {
         self.failure_recipients = None;
         self.recap.select(Some(id));
         if !self.settings.is_local_preferences() {
-            self.settings.open = false;
+            self.settings.close();
         }
         self.action_palette.close();
         self.close_search();

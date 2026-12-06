@@ -900,7 +900,7 @@ fn layout_body(flags: &BoardFlags, b: &mut LayoutBuilder, state: &AppState) {
             editor
                 .kind
                 .is_plan()
-                .then(|| plans::editor_rows(state, editor, flags.width))
+                .then(|| plans::plan_editor_rows(state, editor, flags.width))
         } else if let Some(view) = &panel.plans.view {
             Some(plans::view_rows(state, view, flags.width, true))
         } else if !panel.supported {
@@ -1323,7 +1323,7 @@ fn layout_goal_editor(flags: &BoardFlags, b: &mut LayoutBuilder, state: &AppStat
     } else {
         flags.w
     };
-    let (header, mut draft) = plans::editor_rows(state, editor, flags.text_columns(span));
+    let (header, mut draft) = plans::plan_editor_rows(state, editor, flags.text_columns(span));
     if !flags.split_goal && !b.rows.is_empty() {
         b.rows.append(&mut draft);
         draft = std::mem::take(&mut b.rows);

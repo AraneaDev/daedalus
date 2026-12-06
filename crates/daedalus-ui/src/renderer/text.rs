@@ -204,6 +204,49 @@ struct ChromeLineSpec<'a> {
     bold: bool,
 }
 
+/// How a chrome text builder places its text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChromeAlign {
+    /// At the spec's `left` and `top`.
+    Start,
+    /// Centred in the spec's bounds.
+    Center,
+}
+
+/// Layout options for the chrome text builders.
+#[derive(Clone, Copy)]
+struct ChromeText {
+    align: ChromeAlign,
+    wrap: bool,
+}
+
+impl ChromeText {
+    /// One line at the spec's origin.
+    const START: Self = Self {
+        align: ChromeAlign::Start,
+        wrap: false,
+    };
+    /// One line centred in the bounds.
+    const CENTERED: Self = Self {
+        align: ChromeAlign::Center,
+        wrap: false,
+    };
+    /// Wrapped lines at the spec's origin.
+    const WRAP: Self = Self {
+        align: ChromeAlign::Start,
+        wrap: true,
+    };
+
+    /// One line, centred when `centered` is set.
+    const fn line(centered: bool) -> Self {
+        if centered {
+            Self::CENTERED
+        } else {
+            Self::START
+        }
+    }
+}
+
 struct VisiblePaneDraw {
     pane_id: PaneId,
     viewport: Rect,
@@ -692,7 +735,14 @@ impl TextRenderer {
                 color: theme.text_primary,
                 bold: false,
             };
-            if let Some(item) = self.build_chrome_text(spec, !wrap, wrap) {
+            if let Some(item) = self.build_chrome_text(
+                spec,
+                if wrap {
+                    ChromeText::WRAP
+                } else {
+                    ChromeText::CENTERED
+                },
+            ) {
                 self.modal_items.push(item);
             }
         }
@@ -775,31 +825,21 @@ impl TextRenderer {
         self.atlas.trim();
     }
 
-    fn build_chrome_item(
-        &mut self,
-        spec: ChromeLineSpec<'_>,
-        centered: bool,
-    ) -> Option<ChromeTextItem> {
-        self.build_chrome_text(spec, centered, false)
-    }
-
     fn build_chrome_text(
         &mut self,
         spec: ChromeLineSpec<'_>,
-        centered: bool,
-        wrap: bool,
+        layout: ChromeText,
     ) -> Option<ChromeTextItem> {
-        self.build_chrome_text_in_family(spec, centered, wrap, Family::SansSerif)
+        self.build_chrome_text_in_family(spec, layout, Family::SansSerif)
     }
 
     fn build_chrome_text_in_family(
         &mut self,
         spec: ChromeLineSpec<'_>,
-        centered: bool,
-        wrap: bool,
+        layout: ChromeText,
         family: Family<'_>,
     ) -> Option<ChromeTextItem> {
-        self.build_chrome_text_with(spec, centered, wrap, family, |buffer, attrs, shaping| {
+        self.build_chrome_text_with(spec, layout, family, |buffer, attrs, shaping| {
             buffer.set_text(spec.text, attrs, shaping, None);
         })
     }
@@ -807,11 +847,11 @@ impl TextRenderer {
     fn build_chrome_text_with(
         &mut self,
         spec: ChromeLineSpec<'_>,
-        centered: bool,
-        wrap: bool,
+        layout: ChromeText,
         family: Family<'_>,
         set_text: impl Fn(&mut Buffer, &Attrs<'_>, Shaping),
     ) -> Option<ChromeTextItem> {
+        let wrap = layout.wrap;
         if spec.max_w <= 1.0 || spec.bounds.width <= 0.0 || spec.bounds.height <= 0.0 {
             return None;
         }
@@ -857,7 +897,7 @@ impl TextRenderer {
             buffer.shape_until_scroll(&mut self.font_system, false);
         }
 
-        let (left, top) = if centered {
+        let (left, top) = if layout.align == ChromeAlign::Center {
             let width = buffer.layout_runs().next().map_or(0.0, |run| run.line_w);
             let inset = (spec.bounds.width - width.min(spec.max_w)) * 0.5;
             (
@@ -892,8 +932,7 @@ impl TextRenderer {
         let line_height = spec.line_height_logical * self.scale_factor;
         let Some(mut item) = self.build_chrome_text_with(
             spec,
-            false,
-            false,
+            ChromeText::START,
             Family::SansSerif,
             |buffer, attrs, shaping| {
                 buffer.set_ellipsize(Ellipsize::None);
@@ -972,25 +1011,25 @@ impl TextRenderer {
     }
 
     fn push_chrome_line(&mut self, spec: ChromeLineSpec<'_>) {
-        if let Some(item) = self.build_chrome_item(spec, false) {
+        if let Some(item) = self.build_chrome_text(spec, ChromeText::START) {
             self.chrome_items.push(item);
         }
     }
 
     fn push_chrome_button(&mut self, spec: ChromeLineSpec<'_>) {
-        if let Some(item) = self.build_chrome_item(spec, true) {
+        if let Some(item) = self.build_chrome_text(spec, ChromeText::CENTERED) {
             self.chrome_items.push(item);
         }
     }
 
     fn push_modal_button(&mut self, spec: ChromeLineSpec<'_>) {
-        if let Some(item) = self.build_chrome_item(spec, true) {
+        if let Some(item) = self.build_chrome_text(spec, ChromeText::CENTERED) {
             self.modal_items.push(item);
         }
     }
 
     fn push_modal_line(&mut self, spec: ChromeLineSpec<'_>) {
-        if let Some(item) = self.build_chrome_item(spec, false) {
+        if let Some(item) = self.build_chrome_text(spec, ChromeText::START) {
             self.modal_items.push(item);
         }
     }

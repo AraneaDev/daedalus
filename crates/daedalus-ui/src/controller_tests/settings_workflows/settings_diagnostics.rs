@@ -206,7 +206,7 @@ fn settings_scope_and_diagnostics_reject_stale_reports_and_scroll_to_attributed_
             .diagnostics
             .lines
             .iter()
-            .any(|line| line.ends_with("Authenticated human"))
+            .any(|line| line.ends_with("Human (authenticated)"))
     );
     assert!(
         settings
@@ -260,7 +260,7 @@ fn settings_scope_and_diagnostics_reject_stale_reports_and_scroll_to_attributed_
         .control_order()
         .find(|&control| {
             matches!(control, Control::DiagnosticLine(_))
-                && settings.label(control) == "status.publish · Authenticated automation"
+                && settings.label(control) == "status.publish · Automation (authenticated)"
         })
         .expect("attributed activity is in the continuous report");
     let (width, height, dpi) = (900., 420., 1.);

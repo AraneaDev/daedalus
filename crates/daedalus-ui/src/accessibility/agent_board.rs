@@ -250,6 +250,138 @@ fn describe_action(
     }
 }
 
+fn feedback_node(message: &str, failed: bool) -> Node {
+    let mut feedback = named(if failed { Role::Alert } else { Role::Status }, message);
+    feedback.set_live(if failed {
+        Live::Assertive
+    } else {
+        Live::Polite
+    });
+    feedback
+}
+
+fn item_role(item: &Item, is_outcome: bool, is_lead_option: bool) -> Role {
+    if is_outcome {
+        Role::RadioButton
+    } else if matches!(item.appearance, Appearance::Checkbox { .. }) {
+        Role::CheckBox
+    } else if is_lead_option {
+        Role::ListBoxOption
+    } else if item.appearance == Appearance::DisabledPicker
+        || matches!(
+            item.action,
+            Some(Action::Plan(PlanAction::GoalLeadPicker(_)) | Action::InboxPicker)
+        )
+    {
+        Role::ComboBox
+    } else if item.action.is_some()
+        || matches!(
+            item.appearance,
+            Appearance::DisabledRemove(_) | Appearance::DisabledAttention
+        )
+    {
+        Role::Button
+    } else if matches!(item.appearance, Appearance::SectionStatus { .. }) {
+        Role::Status
+    } else if matches!(
+        item.appearance,
+        Appearance::Title
+            | Appearance::EditorTitle
+            | Appearance::Section
+            | Appearance::ParticipantHeading { .. }
+            | Appearance::AttentionTitle
+            | Appearance::Context
+    ) {
+        Role::Heading
+    } else {
+        Role::Label
+    }
+}
+
+fn apply_action_state(
+    child: &mut Node,
+    action: &Action,
+    item: &Item,
+    state: &AppState,
+    is_outcome: bool,
+) {
+    let disabled = match action {
+        Action::CheckBoard => {
+            !state.agent_board.can_refresh_board() || state.connection != ConnectionState::Connected
+        }
+        Action::Request(Request::List) => {
+            state.agent_board.participant_refresh_pending()
+                || state.connection != ConnectionState::Connected
+        }
+        _ => false,
+    };
+    if disabled {
+        child.set_disabled();
+    } else {
+        child.add_action(AccessAction::Click);
+    }
+    if let Appearance::Checkbox { checked } = item.appearance {
+        child.set_toggled(checked.into());
+    } else if let Action::Mode(mode) = action {
+        let current = state.agent_board.snapshot.as_ref().map(|board| board.mode);
+        let choice = state
+            .agent_board
+            .approval_draft
+            .map(|draft| draft.mode)
+            .or(current);
+        child.set_selected(current == Some(*mode));
+        child.set_toggled((choice == Some(*mode)).into());
+        if item.appearance == Appearance::PendingChoice {
+            child.set_description("Unsaved selection");
+        }
+    } else if is_outcome
+        || matches!(action, Action::ActivityType(_))
+        || matches!(
+            action,
+            Action::Plan(
+                PlanAction::ToggleTeammate(..)
+                    | PlanAction::SelectAssignee(..)
+                    | PlanAction::ConfirmStopped(..)
+            )
+        )
+    {
+        child.set_toggled((item.appearance == Appearance::Selected).into());
+    } else {
+        child.set_selected(matches!(
+            item.appearance,
+            Appearance::Selected | Appearance::Task { selected: true }
+        ));
+    }
+    child.add_action(AccessAction::Focus);
+}
+
+fn board_scrollbar_node(region: BoardScrollRegion, scroll: &BoardScroll, track: Rect) -> Node {
+    let mut scrollbar = named(
+        Role::ScrollBar,
+        match region {
+            BoardScrollRegion::List => "Agent Board list",
+            BoardScrollRegion::Inspector => "Agent Board details",
+        },
+    );
+    scrollbar.set_bounds(bounds(track));
+    scrollbar.set_orientation(Orientation::Vertical);
+    scrollbar.set_min_numeric_value(0.);
+    scrollbar.set_max_numeric_value(100.);
+    scrollbar.set_numeric_value(100. * f64::from(scroll.offset / scroll.max_offset));
+    scrollbar
+        .set_numeric_value_step(100. * f64::from((scroll.page_step() / scroll.max_offset).min(1.)));
+    for action in [
+        AccessAction::SetValue,
+        AccessAction::Increment,
+        AccessAction::Decrement,
+        AccessAction::ScrollUp,
+        AccessAction::ScrollDown,
+    ] {
+        scrollbar.add_action(action);
+    }
+    scrollbar
+}
+
 pub(super) fn append(
     state: &AppState,
     layout: &WorkspaceLayout,
@@ -264,12 +396,7 @@ pub(super) fn append(
         let mut node = named(Role::Group, "Agent Board");
         node.set_bounds(bounds(board.bounds));
         let (message, failed) = agent_board::feedback(state).unwrap_or_default();
-        let mut feedback = named(if failed { Role::Alert } else { Role::Status }, message);
-        feedback.set_live(if failed {
-            Live::Assertive
-        } else {
-            Live::Polite
-        });
+        let mut feedback = feedback_node(message, failed);
         if let Some(item) = board
             .items
             .iter()
@@ -316,41 +443,7 @@ pub(super) fn append(
             let is_lead_option =
                 matches!(item.action, Some(Action::Plan(PlanAction::SelectLead(..))));
             let mut child = named(
-                if is_outcome {
-                    Role::RadioButton
-                } else if matches!(item.appearance, Appearance::Checkbox { .. }) {
-                    Role::CheckBox
-                } else if is_lead_option {
-                    Role::ListBoxOption
-                } else if item.appearance == Appearance::DisabledPicker
-                    || matches!(
-                        item.action,
-                        Some(Action::Plan(PlanAction::GoalLeadPicker(_)) | Action::InboxPicker)
-                    )
-                {
-                    Role::ComboBox
-                } else if item.action.is_some()
-                    || matches!(
-                        item.appearance,
-                        Appearance::DisabledRemove(_) | Appearance::DisabledAttention
-                    )
-                {
-                    Role::Button
-                } else if matches!(item.appearance, Appearance::SectionStatus { .. }) {
-                    Role::Status
-                } else if matches!(
-                    item.appearance,
-                    Appearance::Title
-                        | Appearance::EditorTitle
-                        | Appearance::Section
-                        | Appearance::ParticipantHeading { .. }
-                        | Appearance::AttentionTitle
-                        | Appearance::Context
-                ) {
-                    Role::Heading
-                } else {
-                    Role::Label
-                },
+                item_role(item, is_outcome, is_lead_option),
                 item.label.clone(),
             );
             child.set_bounds(bounds(item.visible_rect()));
@@ -376,55 +469,7 @@ pub(super) fn append(
                 child.set_description(format!("To {recipient}"));
             }
             if let Some(action) = &item.action {
-                let disabled = match action {
-                    Action::CheckBoard => {
-                        !state.agent_board.can_refresh_board()
-                            || state.connection != ConnectionState::Connected
-                    }
-                    Action::Request(Request::List) => {
-                        state.agent_board.participant_refresh_pending()
-                            || state.connection != ConnectionState::Connected
-                    }
-                    _ => false,
-                };
-                if disabled {
-                    child.set_disabled();
-                } else {
-                    child.add_action(AccessAction::Click);
-                }
-                if let Appearance::Checkbox { checked } = item.appearance {
-                    child.set_toggled(checked.into());
-                } else if let Action::Mode(mode) = action {
-                    let current = state.agent_board.snapshot.as_ref().map(|board| board.mode);
-                    let choice = state
-                        .agent_board
-                        .approval_draft
-                        .map(|draft| draft.mode)
-                        .or(current);
-                    child.set_selected(current == Some(*mode));
-                    child.set_toggled((choice == Some(*mode)).into());
-                    if item.appearance == Appearance::PendingChoice {
-                        child.set_description("Unsaved selection");
-                    }
-                } else if is_outcome
-                    || matches!(action, Action::ActivityType(_))
-                    || matches!(
-                        action,
-                        Action::Plan(
-                            PlanAction::ToggleTeammate(..)
-                                | PlanAction::SelectAssignee(..)
-                                | PlanAction::ConfirmStopped(..)
-                        )
-                    )
-                {
-                    child.set_toggled((item.appearance == Appearance::Selected).into());
-                } else {
-                    child.set_selected(matches!(
-                        item.appearance,
-                        Appearance::Selected | Appearance::Task { selected: true }
-                    ));
-                }
-                child.add_action(AccessAction::Focus);
+                apply_action_state(&mut child, action, item, state, is_outcome);
                 describe_action(&mut child, action, item, state, has_lead_options);
                 if focus.is_none() && item.action == state.agent_board.focused {
                     focus = Some(id);
@@ -457,42 +502,12 @@ pub(super) fn append(
             && board.editor_session.is_some()
             && let Some((message, failed)) = state.agent_board.editor_feedback()
         {
-            let mut feedback = named(if failed { Role::Alert } else { Role::Status }, message);
-            feedback.set_live(if failed {
-                Live::Assertive
-            } else {
-                Live::Polite
-            });
             node.push_child(EDITOR_FEEDBACK);
-            nodes.push((EDITOR_FEEDBACK, feedback));
+            nodes.push((EDITOR_FEEDBACK, feedback_node(message, failed)));
         }
         for (region, id, scroll, track) in scrollbars(state, board) {
-            let mut scrollbar = named(
-                Role::ScrollBar,
-                match region {
-                    BoardScrollRegion::List => "Agent Board list",
-                    BoardScrollRegion::Inspector => "Agent Board details",
-                },
-            );
-            scrollbar.set_bounds(bounds(track));
-            scrollbar.set_orientation(Orientation::Vertical);
-            scrollbar.set_min_numeric_value(0.);
-            scrollbar.set_max_numeric_value(100.);
-            scrollbar.set_numeric_value(100. * f64::from(scroll.offset / scroll.max_offset));
-            scrollbar.set_numeric_value_step(
-                100. * f64::from((scroll.page_step() / scroll.max_offset).min(1.)),
-            );
-            for action in [
-                AccessAction::SetValue,
-                AccessAction::Increment,
-                AccessAction::Decrement,
-                AccessAction::ScrollUp,
-                AccessAction::ScrollDown,
-            ] {
-                scrollbar.add_action(action);
-            }
             node.push_child(id);
-            nodes.push((id, scrollbar));
+            nodes.push((id, board_scrollbar_node(region, scroll, track)));
         }
         root.push_child(BOARD);
         nodes.push((BOARD, node));

@@ -2,7 +2,6 @@ use super::runner_failure::FailureReviewOrigin;
 use super::{DaedalusApp, FALLBACK_PANE_COLS, FALLBACK_PANE_ROWS};
 use daedalus_proto::{Assignment, PaneRole, PaneStatus, WorkspaceId};
 use daedalus_ui::bridge::{AssignmentLaunch, UiCommand};
-use daedalus_ui::input::UiAction;
 use daedalus_ui::settings::TerminalLaunchMode;
 use daedalus_ui::state::{ConnectionState, SessionAction, WorkspaceLaunchAction};
 
@@ -140,9 +139,7 @@ impl DaedalusApp {
             WorkspaceLaunchAction::Sessions => self.open_sessions(),
             WorkspaceLaunchAction::AddTerminal => self.open_terminal_form(),
             WorkspaceLaunchAction::RunTests => self.run_saved_tests(),
-            WorkspaceLaunchAction::ProjectActions => {
-                self.handle_dialog_action(UiAction::ToggleActionPalette);
-            }
+            WorkspaceLaunchAction::ProjectActions => self.toggle_action_palette(),
             WorkspaceLaunchAction::Settings => self.open_workspace_settings(),
             WorkspaceLaunchAction::Sharing => self.open_workspace_sharing(workspace),
             WorkspaceLaunchAction::Worktrees => self.open_worktree_modal(),

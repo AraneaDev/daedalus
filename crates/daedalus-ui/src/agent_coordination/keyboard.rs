@@ -554,8 +554,8 @@ impl DaedalusApp {
         {
             self.state.agent_board.list_offset = 0.;
         }
-        if matches!(action, Action::Field(..)) {
-            self.activate_agent_board(action);
+        if let Action::Field(field, session) = action {
+            self.activate_editor_field(field, session);
         } else {
             self.state.agent_board.focused = Some(action);
             self.request_redraw();

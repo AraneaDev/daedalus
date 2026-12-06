@@ -1331,3 +1331,68 @@ async fn client_local_http_registration_receipts_and_journal_are_isolated() {
     assert_eq!(page.events[0].workspace_id, None);
     web.stop().await;
 }
+
+/// Reads `const name = { key: "label", ... };` from an embedded browser module.
+fn browser_label_table(module: &str, name: &str) -> std::collections::BTreeMap<String, String> {
+    let (_, bytes) = super::assets::find(module).unwrap();
+    let source = std::str::from_utf8(bytes).unwrap();
+    let start = source.find(&format!("const {name} = {{")).unwrap();
+    let body = &source[start..];
+    let body = &body[body.find('{').unwrap() + 1..body.find("};").unwrap()];
+    body.split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            let (key, label) = entry.split_once(':').unwrap();
+            let unquote = |text: &str| text.trim().trim_matches('"').to_owned();
+            (unquote(key), unquote(label))
+        })
+        .collect()
+}
+
+#[test]
+fn browser_action_and_origin_labels_match_the_desktop() {
+    use daedalus_proto::actions::ACTION_LABELS;
+    let module = "/workbench-diagnostics-report.js";
+
+    let rust_actions: std::collections::BTreeMap<String, String> = ACTION_LABELS
+        .iter()
+        .map(|(id, label)| ((*id).to_owned(), (*label).to_owned()))
+        .collect();
+    assert_eq!(
+        rust_actions.len(),
+        ACTION_LABELS.len(),
+        "duplicate action id"
+    );
+    assert_eq!(browser_label_table(module, "actionLabels"), rust_actions);
+
+    // The match fails to compile when a variant is added without a label row here.
+    let every_origin = |origin: ActionOrigin| match origin {
+        ActionOrigin::DaemonRpc
+        | ActionOrigin::DesktopDeclared
+        | ActionOrigin::CliDeclared
+        | ActionOrigin::Http
+        | ActionOrigin::HumanAuthenticated
+        | ActionOrigin::AutomationAuthenticated
+        | ActionOrigin::DaemonBackground
+        | ActionOrigin::LocalHook => origin,
+    };
+    let rust_origins: std::collections::BTreeMap<String, String> = [
+        ActionOrigin::DaemonRpc,
+        ActionOrigin::DesktopDeclared,
+        ActionOrigin::CliDeclared,
+        ActionOrigin::Http,
+        ActionOrigin::HumanAuthenticated,
+        ActionOrigin::AutomationAuthenticated,
+        ActionOrigin::DaemonBackground,
+        ActionOrigin::LocalHook,
+    ]
+    .map(every_origin)
+    .into_iter()
+    .map(|origin| {
+        let key = serde_json::to_value(origin).unwrap();
+        (key.as_str().unwrap().to_owned(), origin.label().to_owned())
+    })
+    .collect();
+    assert_eq!(browser_label_table(module, "originLabels"), rust_origins);
+}

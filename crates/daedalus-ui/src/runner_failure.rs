@@ -1,7 +1,8 @@
 use super::DaedalusApp;
 use daedalus_proto::{FailureTrace, PaneId, PaneRole, WorkspaceId};
 use daedalus_ui::{
-    bridge::UiCommand,
+    assignments::Assignment,
+    bridge::{AssignmentLaunch, UiCommand},
     state::{ConnectionState, FailureRecipients},
 };
 
@@ -175,5 +176,72 @@ impl DaedalusApp {
             Ok(_) => self.show_toast("This Runner failure is no longer available.", false),
             Err(error) => self.show_toast(error, true),
         }
+    }
+
+    /// Settings is open and still shows this runner's output.
+    pub(super) fn runner_output_is_shown(&self, workspace: WorkspaceId, runner: PaneId) -> bool {
+        self.state.settings.open
+            && self.state.settings.runner_output_source() == Some((workspace, runner))
+    }
+
+    pub(super) fn rerun_runner_failure(
+        &mut self,
+        workspace: WorkspaceId,
+        assignment: Assignment,
+    ) -> Result<(), String> {
+        match self.project_setups.load(workspace) {
+            Ok(saved) if saved.contains(&assignment) => {
+                if self.launch_assignment(workspace, assignment, AssignmentLaunch::ReviewedRunner) {
+                    self.state.settings.close();
+                    Ok(())
+                } else {
+                    Err("Reconnect to rerun this check.".into())
+                }
+            }
+            Ok(_) => Err("The saved runner changed. Review it in Launch before rerunning.".into()),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(super) fn forward_runner_failure(
+        &mut self,
+        workspace: WorkspaceId,
+        runner: PaneId,
+    ) -> Result<(), &'static str> {
+        let Some(agent) = self.state.runner_report_recipient()? else {
+            self.choose_runner_recipient(workspace, runner);
+            return Ok(());
+        };
+        let mut choices = self
+            .state
+            .failure_recipient_choices_for(workspace, runner)?;
+        if let Some(index) = choices.agents.iter().position(|&id| id == agent) {
+            choices.selected = index;
+            self.send_failure_to_recipient(choices)?;
+            self.state.settings.close();
+        }
+        Ok(())
+    }
+
+    /// Opens the recipient picker for a runner failure that Settings still shows.
+    pub(super) fn choose_runner_recipient(&mut self, workspace: WorkspaceId, runner: PaneId) {
+        if !self.state.settings.open
+            || self.state.settings.runner_output_source() != Some((workspace, runner))
+        {
+            return;
+        }
+        match self.state.failure_recipient_choices_for(workspace, runner) {
+            Ok(mut choices) => {
+                choices.report_revision = Some(self.state.settings.revision());
+                if let Ok(Some(agent)) = self.state.runner_report_recipient()
+                    && let Some(index) = choices.agents.iter().position(|&id| id == agent)
+                {
+                    choices.selected = index;
+                }
+                self.state.open_failure_recipients(choices);
+            }
+            Err(message) => self.state.settings.show_error(message),
+        }
+        self.request_redraw();
     }
 }

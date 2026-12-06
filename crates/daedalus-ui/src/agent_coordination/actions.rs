@@ -6,16 +6,13 @@ use daedalus_ui::agent_board::{self, Action, AgentBoard, Editor, EditorKind, Fie
 use daedalus_ui::layout::HitTarget;
 use daedalus_ui::state::ConnectionState;
 use std::time::Instant;
+use uuid::Uuid;
 
 impl DaedalusApp {
     pub(crate) fn activate_agent_board(&mut self, action: Action) {
         let visible = agent_board::is_visible(&self.state);
         if let Action::Focus(pane) = &action
-            && (!visible
-                || !self
-                    .state
-                    .active_workspace()
-                    .is_some_and(|workspace| workspace.panes.contains(pane)))
+            && !self.can_focus_board_pane(*pane)
         {
             return;
         }
@@ -37,14 +34,7 @@ impl DaedalusApp {
             close_transient_pickers(panel, &action);
         }
         match action {
-            Action::WorkspacePicker => {
-                if let Some(first) = panel.workspace_picker_return.take() {
-                    panel.list_offset = first;
-                } else {
-                    panel.workspace_picker_return = Some(std::mem::take(&mut panel.list_offset));
-                }
-                panel.focused = Some(Action::WorkspacePicker);
-            }
+            Action::WorkspacePicker => toggle_workspace_picker(panel),
             Action::ChooseWorkspace(id) => {
                 if !self.choose_workspace(id, workspace) {
                     return;
@@ -142,18 +132,7 @@ impl DaedalusApp {
                 }
             }
             Action::Edit(kind) => self.open_editor(kind),
-            Action::Field(field, session) => {
-                if let Some(editor) = panel
-                    .editor
-                    .as_mut()
-                    .filter(|editor| editor.session == session)
-                {
-                    if panel.focused.as_ref() != Some(&Action::Field(field, session)) {
-                        editor.select_all(field);
-                    }
-                    panel.focused = Some(Action::Field(field, session));
-                }
-            }
+            Action::Field(field, session) => select_editor_field(panel, field, session),
             Action::SetField(field, session, text) => {
                 if let Some(editor) = panel
                     .editor
@@ -289,6 +268,29 @@ impl DaedalusApp {
         self.request_redraw();
     }
 
+    /// Whether `Action::Focus(pane)` may run: the board is visible and the pane is in the
+    /// active workspace.
+    pub(super) fn can_focus_board_pane(&self, pane: PaneId) -> bool {
+        agent_board::is_visible(&self.state)
+            && self
+                .state
+                .active_workspace()
+                .is_some_and(|workspace| workspace.panes.contains(&pane))
+    }
+
+    /// Runs `Action::Field` with the steps `activate_agent_board` applies to it.
+    pub(super) fn activate_editor_field(&mut self, field: Field, session: Uuid) {
+        let action = Action::Field(field, session);
+        let panel = &mut self.state.agent_board;
+        if blocked_while_submitting(panel, &action) {
+            return;
+        }
+        close_transient_pickers(panel, &action);
+        select_editor_field(panel, field, session);
+        self.state.sync_agent_board_attention_focus();
+        self.request_redraw();
+    }
+
     /// Handles `SetupNext` and `FocusApprovals`, which never reach the main dispatch.
     fn activate_setup_step(
         &mut self,
@@ -375,7 +377,7 @@ impl DaedalusApp {
             return false;
         }
         if workspace == Some(id) {
-            self.activate_agent_board(Action::WorkspacePicker);
+            toggle_workspace_picker(&mut self.state.agent_board);
         } else {
             self.activate_workspace(id);
         }
@@ -634,7 +636,7 @@ impl DaedalusApp {
         true
     }
 
-    fn focus_pane(&mut self, pane: PaneId) {
+    pub(super) fn focus_pane(&mut self, pane: PaneId) {
         let panel = &mut self.state.agent_board;
         let context = panel.snapshot.as_ref().and_then(|board| {
             let member = board
@@ -669,6 +671,28 @@ impl DaedalusApp {
         panel.discard_approval_draft();
         panel.details = None;
         self.activate_session(HitTarget::SelectSession(pane));
+    }
+}
+
+fn toggle_workspace_picker(panel: &mut AgentBoard) {
+    if let Some(first) = panel.workspace_picker_return.take() {
+        panel.list_offset = first;
+    } else {
+        panel.workspace_picker_return = Some(std::mem::take(&mut panel.list_offset));
+    }
+    panel.focused = Some(Action::WorkspacePicker);
+}
+
+fn select_editor_field(panel: &mut AgentBoard, field: Field, session: Uuid) {
+    if let Some(editor) = panel
+        .editor
+        .as_mut()
+        .filter(|editor| editor.session == session)
+    {
+        if panel.focused.as_ref() != Some(&Action::Field(field, session)) {
+            editor.select_all(field);
+        }
+        panel.focused = Some(Action::Field(field, session));
     }
 }
 

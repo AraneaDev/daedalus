@@ -1,7 +1,7 @@
 use super::TextRenderer;
 use super::{
     AppState, CHROME_FONT_SIZE_LOGICAL, CHROME_LINE_HEIGHT_LOGICAL, CHROME_SUB_FONT_SIZE_LOGICAL,
-    CHROME_SUB_LINE_HEIGHT_LOGICAL, ChromeLineSpec, MODAL_TITLE_FONT_SIZE_LOGICAL,
+    CHROME_SUB_LINE_HEIGHT_LOGICAL, ChromeLineSpec, ChromeText, MODAL_TITLE_FONT_SIZE_LOGICAL,
     MODAL_TITLE_LINE_HEIGHT_LOGICAL, Rect, Theme, label_with_trailing_detail,
 };
 use crate::layout::modal_header_content;
@@ -295,8 +295,7 @@ impl TextRenderer {
                 font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
                 line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
             },
-            false,
-            true,
+            ChromeText::WRAP,
         ) {
             let total_rows = item.buffer.layout_runs().count();
             let mut visible_bounds = target_bounds;

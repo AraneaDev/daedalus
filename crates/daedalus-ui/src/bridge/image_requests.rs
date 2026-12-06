@@ -2,7 +2,7 @@ use super::{UiEvent, background_rpc};
 use daedalus_proto::{ClientMessage, PaneId, ResponsePayload, WorkspaceId, rpc::ImagePreview};
 use std::path::Path;
 use std::time::Duration;
-use tokio::task::JoinSet;
+use tokio::task::{Id, JoinSet};
 use uuid::Uuid;
 
 pub(super) struct ImageRequest {
@@ -19,7 +19,7 @@ pub(super) fn start(
     request: ClientMessage,
     pane_id: PaneId,
     token: Uuid,
-) {
+) -> Id {
     let endpoint = endpoint.to_path_buf();
     let auth_token = auth_token.map(str::to_owned);
     jobs.spawn(async move {
@@ -29,7 +29,8 @@ pub(super) fn start(
             token,
             result,
         }
-    });
+    })
+    .id()
 }
 
 async fn fetch(

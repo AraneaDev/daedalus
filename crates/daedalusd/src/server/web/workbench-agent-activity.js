@@ -30,8 +30,8 @@ function describeAgentEvent(event) {
     default: return "Agent Board updated";
   }
 }
-function inboxOpener(view, name, fromParticipants = false) {
-  const open = button("Open inbox", () => openInbox(view, name, fromParticipants), "agent.inbox", "chevron-right");
+function inboxOpener(view, name, actions, fromParticipants = false) {
+  const open = button("Open inbox", () => actions.openInbox(view, name, fromParticipants), "agent.inbox", "chevron-right");
   open.setAttribute("aria-label", "Open inbox · " + name);
   return open;
 }
@@ -44,7 +44,7 @@ function openInbox(view, name, fromParticipants, focusThread = true) {
   }
   writeBrowserPreference("inbox." + view.workspace, name);
   if (fromParticipants) selectBoardSection(view, "inbox", false);
-  renderInboxChooser(view);
+  renderInboxChooser(view, inboxActions);
   void readInbox(view);
   if (focusThread) byId("inbox-thread-heading").focus({ preventScroll: true });
   byId("inbox-thread").scrollIntoView({ block: "nearest" });
@@ -54,7 +54,10 @@ on("inbox-recipient", "change", (event) => {
   if (view?.section === "inbox") openInbox(view, event.currentTarget.value, false, false);
 });
 
-function renderInboxChooser(view) {
+// What the inbox views may do. Views call these; they never name the controller directly.
+const inboxActions = { openInbox };
+
+function renderInboxChooser(view, actions) {
   const participants = boardParticipants(view);
   const names = participants.map(({ name }) => name);
   const picker = byId("inbox-recipient");
@@ -64,7 +67,7 @@ function renderInboxChooser(view) {
   stableList(list, JSON.stringify(names), () => names.map((name) => {
     const row = element("li");
     row.dataset.focusGroup = name;
-    row.append(element("span", name), inboxOpener(view, name));
+    row.append(element("span", name), inboxOpener(view, name, actions));
     return row;
   }), "button");
   for (const row of list.children) {
@@ -330,5 +333,5 @@ on("board-activity-participant", "change", (event) => {
 on("refresh-timeline", "click", () => void readTimeline(currentBoardView()));
 
 export {
-  closeResultDetails, inboxOpener, readInbox, readTimeline, renderInboxChooser, renderResultDetails,
+  closeResultDetails, inboxOpener, openInbox, readInbox, readTimeline, renderInboxChooser, renderResultDetails,
 };

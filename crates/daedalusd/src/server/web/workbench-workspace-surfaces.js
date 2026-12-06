@@ -5,9 +5,18 @@ import {
 } from "./workbench-settings.js";
 import { clearSplitPaneCache, renderSplitLayout } from "./workbench-split-layout.js";
 import { refreshLibrary, renderLibrary } from "./workbench-template-library-ui.js";
+import { createPaneFooter } from "./workbench-pane-footer.js";
+import { renderWidgetStatus } from "./workbench-widget-surfaces.js";
 import { syncLibraryConnection } from "./workbench-widget-template-library.js";
-import { actionRpc, currentTerminalGrid, paneSummary, session } from "./workbench.js";
+import {
+  actionRpc, announce, captureTerminalNavigation, currentTerminalGrid, dialogs, invalidateTerminalNavigation,
+  labeledPanes, paneSessionName, paneSummary, refreshWorkspace, roleLabels, session, setPane, terminalSize,
+} from "./workbench.js";
 
+const paneFooter = createPaneFooter({
+  actionRpc, announce, captureTerminalNavigation, dialogs, invalidateTerminalNavigation, labeledPanes,
+  paneSessionName, paneSummary, refreshWorkspace, renderWidgetStatus, roleLabels, session, setPane, terminalSize,
+});
 
 let widgetResultCache;
 let surfaceRequest = 0;
@@ -119,14 +128,14 @@ document.addEventListener("workbench:grid", renderPaneWidgetSummary);
 function renderWorkspaceSurfaces() {
   renderSplitLayout();
   const state = cachedSettingsState(session.workspaceId);
-  widgetSurfaces.renderCargoShortcuts(session.activeWorkspace, state?.document.pane_widgets ?? {});
+  paneFooter.renderCargoShortcuts(session.activeWorkspace, state?.document.pane_widgets ?? {});
   widgetSurfaces.renderPinnedWidgets(session.workspaceId, state, currentWidgetResultCache().results);
   renderPaneWidgetSummary();
 }
 
 function renderPaneWidgetSummary() {
   const grid = currentTerminalGrid();
-  widgetSurfaces.renderPaneSummary({
+  paneFooter.renderPaneSummary({
     workspace: session.activeWorkspace,
     config: cachedSettingsState(session.workspaceId)?.document.pane_widgets ?? {},
     pane: paneSummary(),

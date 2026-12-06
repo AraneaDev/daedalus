@@ -1,6 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod accessibility;
+mod accessibility_events;
 mod agent_coordination;
 mod agent_picker;
 mod daemon_events;
@@ -131,10 +132,8 @@ struct DaedalusApp {
     workspace_activity: workspace_activity::WorkspaceActivity,
     action_feed: daedalus_ui::action_feed::ActionFeed,
     preferences: daedalus_ui::view_preferences::ViewPreferences,
-    diagnostic_ticket: Option<(WorkspaceId, uuid::Uuid)>,
+    diagnostics: diagnostics::DiagnosticRequests,
     runner_failure_ticket: Option<runner_failure::RunnerFailureReview>,
-    diagnostic_report: Option<(WorkspaceId, daedalus_ui::bridge::DiagnosticReport)>,
-    diagnostic_refresh: Option<(WorkspaceId, std::time::SystemTime)>,
     focused: bool,
     occluded: bool,
     proxy: Option<EventLoopProxy<AppEvent>>,
@@ -235,10 +234,8 @@ impl DaedalusApp {
             workspace_activity: Default::default(),
             action_feed: daedalus_ui::action_feed::ActionFeed::new(profile, &config.socket_path),
             preferences,
-            diagnostic_ticket: None,
+            diagnostics: Default::default(),
             runner_failure_ticket: None,
-            diagnostic_report: None,
-            diagnostic_refresh: None,
             focused: false,
             occluded: false,
             config,
@@ -537,7 +534,7 @@ impl DaedalusApp {
                                 choices.runner,
                                 agent,
                             ),
-                            Err(message) => self.state.settings.error = Some(message.into()),
+                            Err(message) => self.state.settings.show_error(message),
                         }
                     } else if let Err(message) = self.send_failure_to_recipient(choices) {
                         self.show_toast(message, true);

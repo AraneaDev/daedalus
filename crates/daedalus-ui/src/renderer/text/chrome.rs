@@ -1,6 +1,7 @@
 use super::{
     AppState, CHROME_FONT_SIZE_LOGICAL, CHROME_LINE_HEIGHT_LOGICAL, CHROME_SUB_FONT_SIZE_LOGICAL,
-    CHROME_SUB_LINE_HEIGHT_LOGICAL, ChromeLineSpec, Rect, TextRenderer, Theme, WorkspaceLayout,
+    CHROME_SUB_LINE_HEIGHT_LOGICAL, ChromeLineSpec, ChromeText, Rect, TextRenderer, Theme,
+    WorkspaceLayout,
 };
 use crate::layout::PaneRect;
 use crate::renderer::workbench_icons::WorkbenchIcon;
@@ -136,9 +137,11 @@ impl TextRenderer {
                     color: theme.text_muted,
                     bold: false,
                 };
-                if let Some(item) =
-                    self.build_chrome_text_in_family(spec, false, false, glyphon::Family::Monospace)
-                {
+                if let Some(item) = self.build_chrome_text_in_family(
+                    spec,
+                    ChromeText::START,
+                    glyphon::Family::Monospace,
+                ) {
                     self.chrome_items.push(item);
                 }
             }
@@ -283,7 +286,7 @@ impl TextRenderer {
             color: theme.status_busy,
             bold: false,
         };
-        if let Some(item) = self.build_chrome_text(spec, false, true) {
+        if let Some(item) = self.build_chrome_text(spec, ChromeText::WRAP) {
             self.chrome_items.push(item);
         }
     }
