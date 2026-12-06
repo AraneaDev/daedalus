@@ -261,7 +261,7 @@ function closeAttentionPlan(view, { focus = true, hidePlan = false } = {}) {
   if (focus) focusAttention(view, origin);
 }
 
-function closePlanDetail(view, hidePlan = false) {
+function closePlanDetail(view, { hidePlan = false } = {}) {
   const { expandedTask, expandedPlan } = view.planSelection;
   const task = !hidePlan && expandedTask;
   if (!task) view.planSelection.expandedPlan = null;
@@ -412,7 +412,7 @@ function planSummary(view, plan, active, open) {
 function planExpandButton(view, plan, active, open, reviewing) {
   const expand = button(open ? "Hide plan details" : reviewing ? "Review revision " + plan.revision : "View plan details", () => {
     if (open && view.attentionPlan?.planId === plan.id) return closeAttentionPlan(view, { focus: true, hidePlan: true });
-    if (open) return closePlanDetail(view, true);
+    if (open) return closePlanDetail(view, { hidePlan: true });
     view.attentionPlan = null;
     view.planSelection.expandedPlan = plan.id;
     view.planSelection.expandedTask = null;
