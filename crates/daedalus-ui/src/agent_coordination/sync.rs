@@ -1,8 +1,9 @@
 use super::DaedalusApp;
 use daedalus_proto::WorkspaceId;
-use daedalus_proto::agent_bus::{Board, Event, EventPage, Reply, Request};
+use daedalus_proto::agent_bus::{Board, Event, EventPage, Reply, Request, Task};
 use daedalus_ui::agent_board::{
-    self, Action, Details, Editor, EditorKind, Field, InboxReceipt, ParticipantRoster, Tab,
+    self, Action, AgentBoard, Details, Editor, EditorKind, Field, InboxReceipt, ParticipantRoster,
+    Tab,
 };
 use daedalus_ui::bridge::{AgentBoardCheck, UiCommand};
 use daedalus_ui::state::ConnectionState;
@@ -350,260 +351,22 @@ impl DaedalusApp {
         {
             return;
         }
-        panel.pending = None;
-        let active = panel.active_request.take();
-        let inbox_receipt = panel.inbox_receipt.take();
-        let active_inbox = match &active {
-            Some(Request::Inbox { name, .. }) => Some(name),
-            _ => None,
-        };
-        let listing = active == Some(Request::List);
-        let listing_succeeded = listing && result.is_ok();
-        // A timeline reply arrives before its accompanying board snapshot.
-        let timeline_missing = matches!(active, Some(Request::Timeline { .. }))
-            && std::mem::take(&mut panel.timeline_loading);
-        let checked = std::mem::take(&mut panel.checking);
-        let same_selection = panel.write_view.take() == Some((panel.tab, panel.details));
-        let submitted_editor = panel.submitted_editor.take();
-        let redispatch = panel.redispatch.take();
-        panel.cancel_stage = None;
-        let confirmed = std::mem::take(&mut panel.confirmed);
-        panel.refresh_at = Some(Instant::now() + Duration::from_secs(2));
-        let next = panel.deferred.take();
-        let queued_policy =
-            panel.approval_draft.is_some() && matches!(next, Some(Request::SetApprovalMode { .. }));
+        let context = take_reply_context(panel, &result);
         let mut removed_inbox = None;
-        let roster_ready = matches!(&result, Ok(Some(_)));
-        let failed_refresh = confirmed && result.is_err();
-        let succeeded =
-            confirmed || result.is_ok() && active.as_ref().is_some_and(Request::is_write);
         match result {
             Ok(Some(board)) => {
-                panel.participant_roster = None;
-                panel.inbox_roster_refresh = false;
-                let policy_matches = panel
-                    .approval_draft
-                    .is_some_and(|draft| draft.mode == board.mode);
-                if policy_matches {
-                    panel.approval_draft = None;
-                    if panel.focused == Some(Action::SaveMode) {
-                        panel.focused = Some(Action::Mode(board.mode));
-                    }
-                }
-                if timeline_missing {
-                    panel.timeline_error = Some("Unexpected Activity response.".into());
-                }
-                let inbox_focus_removed = matches!(&panel.focused, Some(Action::Inbox(name) | Action::RefreshInbox(name))
-                    if !board.participants.iter().any(|member| member.name == *name))
-                    || (panel.focused == Some(Action::InboxPicker)
-                        && board.participants.is_empty());
-                if board.participants.is_empty() {
-                    panel.inbox_picker_open = false;
-                }
-                if let Some(editor) = &mut panel.editor
-                    && let Err(error) = editor.refresh_policy(&board)
-                {
-                    editor.error = Some(error);
-                }
-                if let Some(name) = &panel.inbox_member
-                    && !board.participants.iter().any(|member| member.name == *name)
-                {
-                    panel.inboxes.remove(name);
-                    removed_inbox = panel.inbox_member.take();
-                    panel.inbox_selections.remove(&workspace);
-                }
-                if panel.filter.as_ref().is_some_and(|name| {
-                    !board.participants.iter().any(|member| member.name == *name)
-                }) {
-                    panel.filter = None;
-                }
-                let orchestrator_online = board
-                    .orchestrator
-                    .as_deref()
-                    .is_some_and(|name| board.participant_online(name));
-                let missing_action = match panel.focused {
-                    Some(Action::SetupNext) if panel.supported && panel.plans.view.is_none() => {
-                        orchestrator_online
-                    }
-                    Some(Action::Edit(EditorKind::Dispatch)) => !orchestrator_online,
-                    _ => false,
-                };
-                if missing_action {
-                    panel.focused = Some(Action::Tab(panel.tab));
-                }
-                if board.participants.is_empty() {
-                    if matches!(panel.focused, Some(Action::TaskFilter | Action::Filter(_))) {
-                        panel.focused = Some(Action::Tab(Tab::Tasks));
-                        panel.list_offset = 0.;
-                    }
-                    panel.task_filter_open = false;
-                } else if let Some(Action::Filter(Some(name))) = &panel.focused
-                    && !board.participants.iter().any(|member| member.name == *name)
-                {
-                    panel.focused = Some(Action::TaskFilter);
-                }
-                if panel.details.is_none()
-                    && let Some(Action::TaskDetails(id)) = panel.focused
-                    && board.task(id).is_none_or(|task| {
-                        panel.filter.as_ref().is_some_and(|name| task.to != *name)
-                    })
-                {
-                    panel.focused = Some(if board.participants.is_empty() {
-                        Action::Tab(Tab::Tasks)
-                    } else {
-                        Action::TaskFilter
-                    });
-                    panel.list_offset = 0.;
-                }
-                let latest = board.recent.last().map_or(0, |event| event.sequence);
-                let more_history = match &active {
-                    Some(Request::Timeline { after }) if panel.tab == Tab::Activity => {
-                        *after < panel.timeline_cursor && panel.timeline_cursor < latest
-                    }
-                    Some(Request::Inbox { name, after })
-                        if inbox_receipt == Some(InboxReceipt::Applied)
-                            && panel.tab == Tab::Inbox
-                            && panel.inbox_member.as_ref() == Some(name) =>
-                    {
-                        panel
-                            .inboxes
-                            .get(name)
-                            .is_some_and(|inbox| *after < inbox.cursor && inbox.cursor < latest)
-                    }
-                    _ => false,
-                };
-                if more_history {
-                    panel.refresh_at = Some(Instant::now());
-                }
-                let first_snapshot = panel.snapshot.is_none();
-                panel.snapshot = Some(board);
-                if inbox_receipt.is_none()
-                    && let Some(name) = active_inbox
-                    && panel.tab == Tab::Inbox
-                    && panel.inbox_member.as_ref() == Some(name)
-                {
-                    panel.fail_inbox(name, "Unexpected inbox response.");
-                }
-                panel.sync_participant_removal_focus();
-                if panel.select_default_inbox() || first_snapshot && panel.tab == Tab::Inbox {
-                    panel.inbox_load_pending = panel.inbox_member.is_some();
-                }
-                if inbox_focus_removed {
-                    panel.focused = Some(match (&panel.focused, &panel.inbox_member) {
-                        (Some(Action::Inbox(_)), Some(name)) => Action::Inbox(name.clone()),
-                        (Some(Action::RefreshInbox(_)), Some(name)) => {
-                            Action::RefreshInbox(name.clone())
-                        }
-                        _ => Action::Tab(panel.tab),
-                    });
-                    panel.list_offset = 0.;
-                }
-                if visible
-                    && panel
-                        .terminal_visit
-                        .as_ref()
-                        .is_some_and(|visit| visit.refresh == Some(ticket))
-                    && let Some(visit) = panel.terminal_visit.take()
-                {
-                    panel.list_offset = visit.list_offset;
-                    panel.inspector_offset = visit.inspector_offset;
-                    if let Some(agent_board::Details::Task(task)) = visit.details
-                        && let Some(board) = &panel.snapshot
-                        && let Some(selected) = board.task(task)
-                        && (board.proposals.iter().any(|proposal| proposal.id == task)
-                            || panel
-                                .filter
-                                .as_ref()
-                                .is_none_or(|name| selected.to == *name))
-                    {
-                        panel.details = Some(agent_board::Details::Task(task));
-                        panel.attention_return = visit.attention.filter(|target| {
-                            target.opens_task(task)
-                                && board.proposals.iter().any(|proposal| proposal.id == task)
-                        });
-                        panel.reveal_inspected_entry = true;
-                        panel.focused = Some(Action::CloseDetails);
-                    } else if visit.details.is_some() && panel.tab == Tab::Tasks {
-                        panel.focused = Some(if panel.filter.is_some() {
-                            Action::TaskFilter
-                        } else {
-                            Action::Tab(Tab::Tasks)
-                        });
-                    } else {
-                        panel.focused = Some(Action::Tab(panel.tab));
-                    }
-                }
-                if checked {
-                    let message = if panel.needs_review {
-                        "Board refreshed. Check the current assignments before taking another action."
-                    } else {
-                        "Board refreshed."
-                    };
-                    if !panel.notice.as_ref().is_some_and(|(_, failed)| *failed) {
-                        panel.notice = Some((message.into(), false));
-                    }
-                    if panel.tab == Tab::Inbox {
-                        panel.inbox_load_pending = panel.inbox_member.is_some();
-                    } else if panel.tab == Tab::Activity {
-                        panel.activity_refresh_pending = true;
-                    }
-                }
-                if visible && queued_policy && policy_matches {
-                    panel.notice = Some(("Approval mode is already current.".into(), false));
-                }
-                if !listing && (checked || !panel.needs_review) {
-                    panel.error = None;
-                    panel.needs_review = false;
-                }
+                removed_inbox =
+                    apply_board_snapshot(panel, board, &context, workspace, ticket, visible);
             }
             Ok(None) => {}
-            Err(error) if listing => {
-                panel.participant_notice =
-                    Some((format!("Could not refresh participants. {error}"), true));
-            }
-            Err(error) if timeline_missing => {
-                panel.timeline_error = Some(error);
-            }
-            Err(error) if active_inbox.is_some() => {
-                if let Some(name) = active_inbox
-                    && panel.tab == Tab::Inbox
-                    && panel.inbox_member.as_ref() == Some(name)
-                {
-                    match inbox_receipt {
-                        Some(InboxReceipt::Applied) => {
-                            panel.error =
-                                Some(format!("Inbox refreshed. Could not refresh board. {error}"));
-                        }
-                        Some(InboxReceipt::Discarded) => {
-                            panel.error = Some(format!("Could not refresh board. {error}"));
-                        }
-                        None => {
-                            // The participant may have left since the last roster read.
-                            panel.fail_inbox(name, &error);
-                            panel.refresh_at = Some(Instant::now());
-                        }
-                    }
-                }
-            }
-            Err(error) => {
-                panel.error = Some(if confirmed {
-                    format!(
-                        "Operation succeeded. Refresh the board to see the latest state. {error}"
-                    )
-                } else if checked {
-                    format!("Could not refresh board. {error}")
-                } else {
-                    error
-                });
-                panel.needs_review |= confirmed || active.as_ref().is_some_and(Request::is_write);
-            }
+            Err(error) => apply_board_error(panel, error, &context),
         }
-        if listing_succeeded {
+        if context.listing_succeeded {
             panel.participant_notice = Some(("Participants refreshed.".into(), false));
         }
-        if succeeded {
-            if !failed_refresh {
-                let notice = match active {
+        if context.succeeded {
+            if !context.failed_refresh {
+                let notice = match context.active {
                     Some(Request::Approve { .. }) => Some("Task approved."),
                     Some(Request::Reject { .. }) => Some("Task rejected."),
                     Some(Request::Cancel { .. }) => Some("Task canceled."),
@@ -615,15 +378,15 @@ impl DaedalusApp {
                     panel.notice = Some((notice.into(), false));
                 }
             }
-            if matches!(active, Some(Request::Join { .. })) && panel.plans_supported {
+            if matches!(context.active, Some(Request::Join { .. })) && panel.plans_supported {
                 panel.plans.refresh_at = Some(Instant::now());
             }
-            if submitted_editor.is_some()
-                && panel.editor.as_ref().map(|editor| editor.session) == submitted_editor
+            if context.submitted_editor.is_some()
+                && panel.editor.as_ref().map(|editor| editor.session) == context.submitted_editor
                 && !panel.restore_goal_draft(Some(workspace))
             {
                 panel.editor = None;
-                if matches!(active, Some(Request::Finish { .. })) {
+                if matches!(context.active, Some(Request::Finish { .. })) {
                     panel.details = None;
                 }
                 if !panel.restore_attention_focus() {
@@ -635,21 +398,21 @@ impl DaedalusApp {
                 }
                 panel.list_offset = 0.;
             }
-            if same_selection
+            if context.same_selection
                 && matches!(
-                    active,
+                    context.active,
                     Some(Request::Cancel { .. } | Request::Approve { .. } | Request::Reject { .. })
                 )
             {
                 if panel.editor.is_none() {
-                    panel.dismiss_details(roster_ready);
+                    panel.dismiss_details(context.roster_ready);
                 } else {
                     panel.details = None;
                     panel.attention_return = None;
                 }
             }
-            if same_selection
-                && let Some(task) = redispatch
+            if context.same_selection
+                && let Some(task) = context.redispatch
                 && panel.editor.is_none()
                 && let Some(board) = &panel.snapshot
             {
@@ -667,6 +430,33 @@ impl DaedalusApp {
         {
             panel.refresh_at = None;
         }
+        self.dispatch_follow_up(
+            context.next,
+            context.queued_policy,
+            visible,
+            context.roster_ready,
+            context.failed_refresh,
+        );
+        if let Some(name) = removed_inbox {
+            self.save_workspace_view(|view| {
+                if view.board_inbox.as_ref() == Some(&name) {
+                    view.board_inbox = None;
+                }
+            });
+        }
+        self.state.sync_agent_board_attention_focus();
+        self.request_redraw();
+    }
+
+    fn dispatch_follow_up(
+        &mut self,
+        next: Option<Request>,
+        queued_policy: bool,
+        visible: bool,
+        roster_ready: bool,
+        failed_refresh: bool,
+    ) {
+        let panel = &mut self.state.agent_board;
         let queued_refresh = visible && panel.refresh_queued;
         let next = next
             .filter(|_| !queued_policy || visible && panel.approval_draft.is_some())
@@ -704,15 +494,6 @@ impl DaedalusApp {
                 true,
             );
         }
-        if let Some(name) = removed_inbox {
-            self.save_workspace_view(|view| {
-                if view.board_inbox.as_ref() == Some(&name) {
-                    view.board_inbox = None;
-                }
-            });
-        }
-        self.state.sync_agent_board_attention_focus();
-        self.request_redraw();
     }
 }
 
@@ -731,4 +512,309 @@ fn merge_events(events: &mut Vec<Event>, page: EventPage) -> u64 {
         events.drain(..events.len() - RETAINED_EVENTS);
     }
     page.cursor
+}
+
+/// What `complete_agent_board` reads and clears from the panel before applying a reply.
+struct ReplyContext {
+    active: Option<Request>,
+    inbox_receipt: Option<InboxReceipt>,
+    listing: bool,
+    listing_succeeded: bool,
+    timeline_missing: bool,
+    checked: bool,
+    same_selection: bool,
+    submitted_editor: Option<Uuid>,
+    redispatch: Option<Task>,
+    confirmed: bool,
+    next: Option<Request>,
+    queued_policy: bool,
+    roster_ready: bool,
+    failed_refresh: bool,
+    succeeded: bool,
+}
+
+impl ReplyContext {
+    fn active_inbox(&self) -> Option<&String> {
+        match &self.active {
+            Some(Request::Inbox { name, .. }) => Some(name),
+            _ => None,
+        }
+    }
+}
+
+fn take_reply_context(
+    panel: &mut AgentBoard,
+    result: &Result<Option<Board>, String>,
+) -> ReplyContext {
+    panel.pending = None;
+    let active = panel.active_request.take();
+    let inbox_receipt = panel.inbox_receipt.take();
+    let listing = active == Some(Request::List);
+    let listing_succeeded = listing && result.is_ok();
+    // A timeline reply arrives before its accompanying board snapshot.
+    let timeline_missing = matches!(active, Some(Request::Timeline { .. }))
+        && std::mem::take(&mut panel.timeline_loading);
+    let checked = std::mem::take(&mut panel.checking);
+    let same_selection = panel.write_view.take() == Some((panel.tab, panel.details));
+    let submitted_editor = panel.submitted_editor.take();
+    let redispatch = panel.redispatch.take();
+    panel.cancel_stage = None;
+    let confirmed = std::mem::take(&mut panel.confirmed);
+    panel.refresh_at = Some(Instant::now() + Duration::from_secs(2));
+    let next = panel.deferred.take();
+    let queued_policy =
+        panel.approval_draft.is_some() && matches!(next, Some(Request::SetApprovalMode { .. }));
+    let roster_ready = matches!(result, Ok(Some(_)));
+    let failed_refresh = confirmed && result.is_err();
+    let succeeded = confirmed || result.is_ok() && active.as_ref().is_some_and(Request::is_write);
+    ReplyContext {
+        active,
+        inbox_receipt,
+        listing,
+        listing_succeeded,
+        timeline_missing,
+        checked,
+        same_selection,
+        submitted_editor,
+        redispatch,
+        confirmed,
+        next,
+        queued_policy,
+        roster_ready,
+        failed_refresh,
+        succeeded,
+    }
+}
+
+/// Applies a fresh board snapshot and returns the inbox it removed, if any.
+fn apply_board_snapshot(
+    panel: &mut AgentBoard,
+    board: Board,
+    context: &ReplyContext,
+    workspace: WorkspaceId,
+    ticket: Uuid,
+    visible: bool,
+) -> Option<String> {
+    let mut removed_inbox = None;
+    panel.participant_roster = None;
+    panel.inbox_roster_refresh = false;
+    let policy_matches = panel
+        .approval_draft
+        .is_some_and(|draft| draft.mode == board.mode);
+    if policy_matches {
+        panel.approval_draft = None;
+        if panel.focused == Some(Action::SaveMode) {
+            panel.focused = Some(Action::Mode(board.mode));
+        }
+    }
+    if context.timeline_missing {
+        panel.timeline_error = Some("Unexpected Activity response.".into());
+    }
+    let inbox_focus_removed = matches!(&panel.focused, Some(Action::Inbox(name) | Action::RefreshInbox(name))
+        if !board.participants.iter().any(|member| member.name == *name))
+        || (panel.focused == Some(Action::InboxPicker) && board.participants.is_empty());
+    if board.participants.is_empty() {
+        panel.inbox_picker_open = false;
+    }
+    if let Some(editor) = &mut panel.editor
+        && let Err(error) = editor.refresh_policy(&board)
+    {
+        editor.error = Some(error);
+    }
+    if let Some(name) = &panel.inbox_member
+        && !board.participants.iter().any(|member| member.name == *name)
+    {
+        panel.inboxes.remove(name);
+        removed_inbox = panel.inbox_member.take();
+        panel.inbox_selections.remove(&workspace);
+    }
+    if panel
+        .filter
+        .as_ref()
+        .is_some_and(|name| !board.participants.iter().any(|member| member.name == *name))
+    {
+        panel.filter = None;
+    }
+    repair_focus_after_snapshot(panel, &board);
+    let latest = board.recent.last().map_or(0, |event| event.sequence);
+    let more_history = match &context.active {
+        Some(Request::Timeline { after }) if panel.tab == Tab::Activity => {
+            *after < panel.timeline_cursor && panel.timeline_cursor < latest
+        }
+        Some(Request::Inbox { name, after })
+            if context.inbox_receipt == Some(InboxReceipt::Applied)
+                && panel.tab == Tab::Inbox
+                && panel.inbox_member.as_ref() == Some(name) =>
+        {
+            panel
+                .inboxes
+                .get(name)
+                .is_some_and(|inbox| *after < inbox.cursor && inbox.cursor < latest)
+        }
+        _ => false,
+    };
+    if more_history {
+        panel.refresh_at = Some(Instant::now());
+    }
+    let first_snapshot = panel.snapshot.is_none();
+    panel.snapshot = Some(board);
+    if context.inbox_receipt.is_none()
+        && let Some(name) = context.active_inbox()
+        && panel.tab == Tab::Inbox
+        && panel.inbox_member.as_ref() == Some(name)
+    {
+        panel.fail_inbox(name, "Unexpected inbox response.");
+    }
+    panel.sync_participant_removal_focus();
+    if panel.select_default_inbox() || first_snapshot && panel.tab == Tab::Inbox {
+        panel.inbox_load_pending = panel.inbox_member.is_some();
+    }
+    if inbox_focus_removed {
+        panel.focused = Some(match (&panel.focused, &panel.inbox_member) {
+            (Some(Action::Inbox(_)), Some(name)) => Action::Inbox(name.clone()),
+            (Some(Action::RefreshInbox(_)), Some(name)) => Action::RefreshInbox(name.clone()),
+            _ => Action::Tab(panel.tab),
+        });
+        panel.list_offset = 0.;
+    }
+    restore_terminal_visit(panel, visible, ticket);
+    if context.checked {
+        let message = if panel.needs_review {
+            "Board refreshed. Check the current assignments before taking another action."
+        } else {
+            "Board refreshed."
+        };
+        if !panel.notice.as_ref().is_some_and(|(_, failed)| *failed) {
+            panel.notice = Some((message.into(), false));
+        }
+        if panel.tab == Tab::Inbox {
+            panel.inbox_load_pending = panel.inbox_member.is_some();
+        } else if panel.tab == Tab::Activity {
+            panel.activity_refresh_pending = true;
+        }
+    }
+    if visible && context.queued_policy && policy_matches {
+        panel.notice = Some(("Approval mode is already current.".into(), false));
+    }
+    if !context.listing && (context.checked || !panel.needs_review) {
+        panel.error = None;
+        panel.needs_review = false;
+    }
+    removed_inbox
+}
+
+/// Moves focus off actions that the incoming snapshot no longer offers.
+fn repair_focus_after_snapshot(panel: &mut AgentBoard, board: &Board) {
+    let orchestrator_online = board
+        .orchestrator
+        .as_deref()
+        .is_some_and(|name| board.participant_online(name));
+    let missing_action = match panel.focused {
+        Some(Action::SetupNext) if panel.supported && panel.plans.view.is_none() => {
+            orchestrator_online
+        }
+        Some(Action::Edit(EditorKind::Dispatch)) => !orchestrator_online,
+        _ => false,
+    };
+    if missing_action {
+        panel.focused = Some(Action::Tab(panel.tab));
+    }
+    if board.participants.is_empty() {
+        if matches!(panel.focused, Some(Action::TaskFilter | Action::Filter(_))) {
+            panel.focused = Some(Action::Tab(Tab::Tasks));
+            panel.list_offset = 0.;
+        }
+        panel.task_filter_open = false;
+    } else if let Some(Action::Filter(Some(name))) = &panel.focused
+        && !board.participants.iter().any(|member| member.name == *name)
+    {
+        panel.focused = Some(Action::TaskFilter);
+    }
+    if panel.details.is_none()
+        && let Some(Action::TaskDetails(id)) = panel.focused
+        && board
+            .task(id)
+            .is_none_or(|task| panel.filter.as_ref().is_some_and(|name| task.to != *name))
+    {
+        panel.focused = Some(if board.participants.is_empty() {
+            Action::Tab(Tab::Tasks)
+        } else {
+            Action::TaskFilter
+        });
+        panel.list_offset = 0.;
+    }
+}
+
+/// Returns to the view saved before visiting a terminal, once its board refresh lands.
+fn restore_terminal_visit(panel: &mut AgentBoard, visible: bool, ticket: Uuid) {
+    if visible
+        && panel
+            .terminal_visit
+            .as_ref()
+            .is_some_and(|visit| visit.refresh == Some(ticket))
+        && let Some(visit) = panel.terminal_visit.take()
+    {
+        panel.list_offset = visit.list_offset;
+        panel.inspector_offset = visit.inspector_offset;
+        if let Some(agent_board::Details::Task(task)) = visit.details
+            && let Some(board) = &panel.snapshot
+            && let Some(selected) = board.task(task)
+            && (board.proposals.iter().any(|proposal| proposal.id == task)
+                || panel
+                    .filter
+                    .as_ref()
+                    .is_none_or(|name| selected.to == *name))
+        {
+            panel.details = Some(agent_board::Details::Task(task));
+            panel.attention_return = visit.attention.filter(|target| {
+                target.opens_task(task)
+                    && board.proposals.iter().any(|proposal| proposal.id == task)
+            });
+            panel.reveal_inspected_entry = true;
+            panel.focused = Some(Action::CloseDetails);
+        } else if visit.details.is_some() && panel.tab == Tab::Tasks {
+            panel.focused = Some(if panel.filter.is_some() {
+                Action::TaskFilter
+            } else {
+                Action::Tab(Tab::Tasks)
+            });
+        } else {
+            panel.focused = Some(Action::Tab(panel.tab));
+        }
+    }
+}
+
+fn apply_board_error(panel: &mut AgentBoard, error: String, context: &ReplyContext) {
+    if context.listing {
+        panel.participant_notice = Some((format!("Could not refresh participants. {error}"), true));
+    } else if context.timeline_missing {
+        panel.timeline_error = Some(error);
+    } else if let Some(name) = context.active_inbox() {
+        if panel.tab == Tab::Inbox && panel.inbox_member.as_ref() == Some(name) {
+            match context.inbox_receipt {
+                Some(InboxReceipt::Applied) => {
+                    panel.error =
+                        Some(format!("Inbox refreshed. Could not refresh board. {error}"));
+                }
+                Some(InboxReceipt::Discarded) => {
+                    panel.error = Some(format!("Could not refresh board. {error}"));
+                }
+                None => {
+                    // The participant may have left since the last roster read.
+                    panel.fail_inbox(name, &error);
+                    panel.refresh_at = Some(Instant::now());
+                }
+            }
+        }
+    } else {
+        panel.error = Some(if context.confirmed {
+            format!("Operation succeeded. Refresh the board to see the latest state. {error}")
+        } else if context.checked {
+            format!("Could not refresh board. {error}")
+        } else {
+            error
+        });
+        panel.needs_review |=
+            context.confirmed || context.active.as_ref().is_some_and(Request::is_write);
+    }
 }
