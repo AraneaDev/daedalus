@@ -68,7 +68,7 @@ impl Drop for DesktopRegistration {
 
 impl ClientLocal {
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        self.0.lock().expect("client-local state lock")
+        self.0.lock().unwrap_or_else(|err| err.into_inner())
     }
 
     pub(crate) fn register_desktop(&self, id: Uuid) -> Result<DesktopRegistration, ProtoError> {

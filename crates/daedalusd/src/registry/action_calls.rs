@@ -154,7 +154,7 @@ impl ActionCalls {
         let fingerprint = Sha256::digest(canonical.to_string()).into();
         let is_plan = matches!(call.request, ActionRequest::AgentPlanApply { .. });
         let reply = {
-            let mut cache = self.cache.lock().expect("action call cache");
+            let mut cache = self.cache.lock().unwrap_or_else(|err| err.into_inner());
             let cache = &mut *cache;
             match cache.by_id.entry(id) {
                 Entry::Occupied(entry) => {
@@ -193,7 +193,7 @@ impl ActionCalls {
                 let bytes = reply_size(&reply);
                 self.cache
                     .lock()
-                    .expect("action call cache")
+                    .unwrap_or_else(|err| err.into_inner())
                     .retain_reply(id, is_plan, bytes);
                 reply
             })

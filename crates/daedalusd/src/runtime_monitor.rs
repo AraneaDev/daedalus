@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
-use tracing::debug;
+use tracing::{debug, warn};
 
 const RUNTIME_POLL_INTERVAL: Duration = Duration::from_secs(3);
 const DOCKER_POLL_TIMEOUT: Duration = Duration::from_secs(2);
@@ -252,7 +252,13 @@ async fn monitor_docker(
             docker_client = tokio::select! {
                 biased;
                 _ = wait_for_shutdown(&mut shutdown) => return,
-                result = tokio::task::spawn_blocking(connect.clone()) => result.unwrap_or_default(),
+                result = tokio::task::spawn_blocking(connect.clone()) => match result {
+                    Ok(client) => client,
+                    Err(error) => {
+                        warn!(%error, "docker connect task failed");
+                        Default::default()
+                    }
+                },
             };
         }
         let Some(docker) = &docker_client else {

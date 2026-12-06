@@ -32,14 +32,20 @@ pub(crate) struct RunnerCompletions {
 
 impl RunnerCompletions {
     fn record(&self, workspace: WorkspaceId) {
-        if self.pending.lock().unwrap().insert(workspace) {
+        if self
+            .pending
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .insert(workspace)
+        {
             self.ready.notify_one();
         }
     }
 
     pub(crate) async fn next(&self) -> HashSet<WorkspaceId> {
         loop {
-            let pending = std::mem::take(&mut *self.pending.lock().unwrap());
+            let pending =
+                std::mem::take(&mut *self.pending.lock().unwrap_or_else(|err| err.into_inner()));
             if !pending.is_empty() {
                 return pending;
             }
