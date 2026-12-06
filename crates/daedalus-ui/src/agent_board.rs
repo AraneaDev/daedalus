@@ -12,6 +12,7 @@ mod geometry;
 mod label_layout;
 pub(crate) mod model;
 pub mod plan_queries;
+pub mod reply;
 mod requests;
 pub(crate) use label_layout::BoardLabelCaches;
 pub mod plans;
