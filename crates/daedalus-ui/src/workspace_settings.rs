@@ -37,8 +37,7 @@ pub(super) fn initial_assignments(
                 PaneRole::Agent => targets
                     .selected_preset
                     .unwrap_or(default_agent.short_name()),
-                PaneRole::Service => "Service",
-                PaneRole::Runner => "Runner",
+                PaneRole::Service | PaneRole::Runner => role.label(),
             };
             target.into_assignment(role, format!("default-{role}"), name)
         })

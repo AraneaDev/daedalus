@@ -2,7 +2,7 @@ import { mergeTerminalGrid } from "./workbench-terminal-state.js";
 import { button, byId, element, on } from "./workbench-ui.js";
 import {
   announce, execute, focusTerminalCapture, forgetDialogOrigin, labeledPanes, currentPaneRequest, reconcileTerminalRows,
-  revealTerminalTab, rpc, session, setPane, setUtilityAction, terminalGridSize, terminalTabCloseFocus,
+  revealTerminalTab, roleLabels, rpc, session, setPane, setUtilityAction, terminalGridSize, terminalTabCloseFocus,
   terminalViewportSize,
 } from "./workbench.js";
 
@@ -14,7 +14,6 @@ const splitNames = {
 const splitHolder = byId("terminal-layout");
 const splitHandles = [byId("terminal-divider"), byId("terminal-row-divider")];
 const splitRoles = ["agent", "service", "runner"];
-const splitRoleNames = { agent: "Agent", service: "Service", runner: "Runner" };
 const splitSelections = new Map();
 let sharedLayout;
 
@@ -238,8 +237,8 @@ function createEmptySplitCard(role) {
   const card = element("section");
   card.className = "split-empty";
   card.dataset.slot = role;
-  card.setAttribute("aria-label", splitRoleNames[role] + " terminal");
-  card.append(element("header", splitRoleNames[role]));
+  card.setAttribute("aria-label", roleLabels[role] + " terminal");
+  card.append(element("header", roleLabels[role]));
   return card;
 }
 

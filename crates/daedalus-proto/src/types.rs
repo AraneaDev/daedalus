@@ -63,6 +63,17 @@ pub enum PaneRole {
     Runner,
 }
 
+impl PaneRole {
+    /// The capitalised name shown for this role in pane headers and settings.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Agent => "Agent",
+            Self::Service => "Service",
+            Self::Runner => "Runner",
+        }
+    }
+}
+
 impl fmt::Display for PaneRole {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
