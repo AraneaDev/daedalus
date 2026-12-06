@@ -1,3 +1,4 @@
+use super::AppState;
 use super::line_cursor::LineCursor;
 use daedalus_proto::{PaneId, SearchMatch};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -329,6 +330,48 @@ impl SearchState {
             .saturating_add(live_rows.saturating_sub(page_rows.div_ceil(2)))
             .min(oldest);
         Some(offset)
+    }
+}
+
+impl AppState {
+    /// Toggles the scrollback search overlay for `pane_id`, closing modals if opening.
+    pub fn toggle_search(&mut self, pane_id: PaneId) {
+        self.advance_terminal_navigation();
+        if self
+            .search
+            .as_ref()
+            .is_some_and(|search| search.pane_id == pane_id)
+        {
+            self.search = None;
+        } else {
+            self.action_palette.close();
+            self.picker.close();
+            self.worktree_modal.close();
+            self.close_modal.close();
+            self.search = Some(SearchState::new(pane_id));
+        }
+    }
+
+    pub fn close_search(&mut self) {
+        self.search = None;
+    }
+
+    /// Applies `SearchResults` to `self.search` only when `pane_id` and `generation` match
+    /// an active non-empty query.
+    pub fn apply_search_results(
+        &mut self,
+        pane_id: PaneId,
+        generation: u64,
+        total_scrollback: usize,
+        matches: Vec<SearchMatch>,
+    ) -> bool {
+        let Some(ref mut search) = self.search else {
+            return false;
+        };
+        if search.pane_id != pane_id {
+            return false;
+        }
+        search.apply_results(generation, total_scrollback, matches)
     }
 }
 
