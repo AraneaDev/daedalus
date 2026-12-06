@@ -433,16 +433,88 @@ on("refresh-participants", "click", async () => {
   }
 });
 
-async function writeBoard(view, action, fields, success, operation = null) {
-  if (!isCurrentBoard(view) || view.writing) return;
+function boardWriteStatus(view, operation) {
   const operationStatus = byId("board-operation-status");
-  const status = (message, failed = false) => {
+  return (message, failed = false) => {
     if (!isCurrentBoard(view)) return;
     if (operation && view.operation === operation) {
       operationStatus.toggleAttribute("data-error", failed);
       operationStatus.textContent = message;
     } else boardStatus(message, failed);
   };
+}
+
+// Only a dispatch probes for the checked variant. Every other action gets `false` without a promise,
+// so its write reaches the pending-read wait without an extra await.
+function resolveDispatchAction(action) {
+  return action === "agent.dispatch" && request("/api/v2/actions")
+    .then(({ actions }) => actions.some(({ id }) => id === "agent.dispatch_checked"));
+}
+
+async function dispatchBoardWrite(view, action, values, planAction, operation) {
+  try {
+    return rpc(await execute(action, {
+      workspace_id: view.workspace, ...values,
+    }, { replayUnconfirmed: false }), planAction ? "AgentPlan" : "AgentBus");
+  } catch (error) {
+    if (error.unconfirmed || !error.code) {
+      const draft = operation?.goalDraft;
+      if (isCurrentBoard(view) && draft && view.operation?.goalDraft === draft && values.command?.kind === "create") {
+        draft.unconfirmedCreate = values.command.plan_id;
+      }
+      view.requireCheck = planAction ? "plan" : "tasks";
+      throw new Error("The daemon did not confirm the action. Refresh board to check whether it took effect.");
+    }
+    throw error;
+  }
+}
+
+async function refreshAfterWrite(view, action, reply, message, section, sameSelection) {
+  const planAction = action === "agent.plan.apply";
+  if (planAction) {
+    planActions.applyPlanWriteReply(view, reply.board);
+  } else {
+    const pendingPlanRead = action === "agent.join" ? view.planRead : null;
+    if (pendingPlanRead) {
+      void pendingPlanRead.catch(() => {}).then(() => {
+        if (isCurrentBoard(view)) return planActions.readPlanBoard(view);
+      }).catch(() => {});
+    } else {
+      void planActions.readPlanBoard(view).catch(() => {});
+    }
+  }
+  try {
+    await (planAction ? planActions.readPlanBoard(view) : readBoard(view));
+  } catch {
+    if (isCurrentBoard(view)) {
+      view.requireCheck = planAction ? "plan" : "tasks";
+      boardStatus(message + " The board could not refresh. Use Refresh board to check the latest state.");
+    }
+    return;
+  }
+  if (!isCurrentBoard(view)) return;
+  if (action === "agent.claim" && reply.task && section === "tasks" && !view.planOverview && sameSelection()) {
+    showTaskDetails(view, reply.task.id);
+  }
+  if (view.section === "inbox") void activityActions.readInbox(view);
+  if (view.section === "activity") void activityActions.readTimeline(view);
+}
+
+function restoreWriteControls(view, operation, progress, showBoardProgress) {
+  view.writing = false;
+  if (isCurrentBoard(view)) {
+    if (showBoardProgress && byId("board-status").textContent === progress) boardStatus("");
+    if (!showBoardProgress && view.operation === operation && byId("board-operation-status").textContent === progress) {
+      boardWriteStatus(view, operation)("");
+    }
+    if (view.requireCheck) setBoardDraftControls(true);
+    byId("board-operation-submit").removeAttribute("aria-disabled");
+  }
+}
+
+async function writeBoard(view, action, fields, success, operation = null) {
+  if (!isCurrentBoard(view) || view.writing) return;
+  const status = boardWriteStatus(view, operation);
   if (view.requireCheck) {
     setBoardDraftControls(true);
     status("Refresh board and check the latest state before submitting.");
@@ -468,10 +540,10 @@ async function writeBoard(view, action, fields, success, operation = null) {
   } else status(progress);
   let dispatched = false;
   let confirmed = false;
-  let checkedDispatchRejected = false;
+  let checkedDispatch = false;
   try {
-    const checkedDispatch = action === "agent.dispatch" && (await request("/api/v2/actions")).actions
-      .some(({ id }) => id === "agent.dispatch_checked");
+    const dispatchCheck = resolveDispatchAction(action);
+    checkedDispatch = dispatchCheck && await dispatchCheck;
     const pendingRead = planAction ? view.planRead : view.read;
     if (pendingRead) await pendingRead.catch(() => {});
     if (!isCurrentBoard(view)) return;
@@ -482,59 +554,19 @@ async function writeBoard(view, action, fields, success, operation = null) {
     // A preflight can confirm the requested state without a write.
     if (values === null || !isCurrentBoard(view) || (operation && view.operation !== operation)) return;
     requireCurrentConnection();
-    let reply;
-    try {
-      dispatched = true;
-      reply = rpc(await execute(checkedDispatch ? "agent.dispatch_checked" : action, {
-        workspace_id: view.workspace, ...values,
-      }, { replayUnconfirmed: false }), planAction ? "AgentPlan" : "AgentBus");
-    } catch (error) {
-      if (error.unconfirmed || !error.code) {
-        const draft = operation?.goalDraft;
-        if (isCurrentBoard(view) && draft && view.operation?.goalDraft === draft && values.command?.kind === "create") {
-          draft.unconfirmedCreate = values.command.plan_id;
-        }
-        view.requireCheck = planAction ? "plan" : "tasks";
-        throw new Error("The daemon did not confirm the action. Refresh board to check whether it took effect.");
-      }
-      checkedDispatchRejected = checkedDispatch;
-      throw error;
-    }
+    dispatched = true;
+    const reply = await dispatchBoardWrite(view, checkedDispatch ? "agent.dispatch_checked" : action, values, planAction, operation);
     confirmed = true;
     if (!isCurrentBoard(view)) return;
     const selected = sameSelection();
     if (operation && selected && operation.shouldClose?.(reply) !== false) operationActions.closeBoardOperation(view);
     const message = success(reply, selected);
     boardStatus(message);
-    if (planAction) {
-      planActions.applyPlanWriteReply(view, reply.board);
-    } else {
-      const pendingPlanRead = action === "agent.join" ? view.planRead : null;
-      if (pendingPlanRead) {
-        void pendingPlanRead.catch(() => {}).then(() => {
-          if (isCurrentBoard(view)) return planActions.readPlanBoard(view);
-        }).catch(() => {});
-      } else {
-        void planActions.readPlanBoard(view).catch(() => {});
-      }
-    }
-    try {
-      await readCurrent();
-    } catch {
-      if (isCurrentBoard(view)) {
-        view.requireCheck = planAction ? "plan" : "tasks";
-        boardStatus(message + " The board could not refresh. Use Refresh board to check the latest state.");
-      }
-      return;
-    }
-    if (!isCurrentBoard(view)) return;
-    if (action === "agent.claim" && reply.task && section === "tasks" && !view.planOverview && sameSelection()) {
-      showTaskDetails(view, reply.task.id);
-    }
-    if (view.section === "inbox") void activityActions.readInbox(view);
-    if (view.section === "activity") void activityActions.readTimeline(view);
+    await refreshAfterWrite(view, action, reply, message, section, sameSelection);
   } catch (error) {
     if (!dispatched && operation && view.operation !== operation) return;
+    // Only the daemon rejecting the write rethrows an error with a code. An unconfirmed write throws a new one.
+    const checkedDispatchRejected = checkedDispatch && dispatched && !confirmed && Boolean(error.code);
     status(error.message, true);
     if (!confirmed && !view.requireCheck && isCurrentBoard(view)) {
       // Catch transitions made between preflight and the daemon applying the write.
@@ -543,13 +575,7 @@ async function writeBoard(view, action, fields, success, operation = null) {
       }).catch(() => {});
     }
   } finally {
-    view.writing = false;
-    if (isCurrentBoard(view)) {
-      if (showBoardProgress && byId("board-status").textContent === progress) boardStatus("");
-      if (!showBoardProgress && view.operation === operation && operationStatus.textContent === progress) status("");
-      if (view.requireCheck) setBoardDraftControls(true);
-      submit.removeAttribute("aria-disabled");
-    }
+    restoreWriteControls(view, operation, progress, showBoardProgress);
   }
 }
 
