@@ -301,6 +301,7 @@ impl SearchState {
 
     /// Computes the desired `scrollback_offset` using an optional explicit `live_start_abs_row`
     /// (supporting panes where oldest scrollback rows have been evicted past the history cap).
+    #[cfg(test)]
     pub fn target_scroll_offset_with_live_start(
         &self,
         viewport_rows: usize,

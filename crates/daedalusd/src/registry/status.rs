@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const MAX_EXTERNAL_STATUSES: usize = 16;
 
 impl Registry {
+    #[cfg(test)]
     pub async fn set_agent_state(
         &self,
         pane_id: Option<PaneId>,

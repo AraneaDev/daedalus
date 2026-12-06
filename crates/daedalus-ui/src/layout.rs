@@ -6,9 +6,11 @@ mod tabs;
 
 pub use tabs::{NamedTab, TabKind, TerminalTabScroll};
 
+#[cfg(test)]
+pub use sidebar::sidebar_workspace_rect;
 pub use sidebar::{
     SidebarList, settings_button, sidebar_failed_run_rect, sidebar_new_workspace_rect,
-    sidebar_new_worktree_rect, sidebar_workspace_close_rect, sidebar_workspace_rect,
+    sidebar_new_worktree_rect, sidebar_workspace_close_rect,
 };
 
 use crate::sidebar_content::{SidebarContent, SidebarRow};

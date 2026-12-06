@@ -28,6 +28,7 @@ impl Rect {
         self.y + self.height
     }
 
+    #[cfg(test)]
     pub fn area(&self) -> f32 {
         self.width.max(0.0) * self.height.max(0.0)
     }

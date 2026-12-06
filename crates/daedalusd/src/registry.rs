@@ -208,6 +208,7 @@ pub struct Registry {
 }
 
 impl Registry {
+    #[cfg(test)]
     pub fn new(
         supervisor: Supervisor,
         shell_integration: ShellIntegration,

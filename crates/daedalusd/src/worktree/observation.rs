@@ -191,6 +191,7 @@ fn has_repository_marker(path: &Path) -> Result<bool, String> {
 }
 
 /// Queries [`GitWorkspaceStatus`] for `path` with a 2s timeout, returning `None` if not a git repo.
+#[cfg(test)]
 pub fn git_workspace_status(path: &Path) -> Option<GitWorkspaceStatus> {
     git_workspace_status_and_branch(path).map(|(status, _)| status)
 }

@@ -557,6 +557,7 @@ fn resolve_cell_colors_with_theme(
 ///   `TEXT_PRIMARY` and `BG_PANE` respectively).
 /// - `CellFlags::DIM` scales foreground luminance to 60% (`DIM_FACTOR`).
 /// - Theme-default foreground on an explicit background uses contrasting ink when needed.
+#[cfg(test)]
 pub fn resolve_cell_colors(fg: Color, bg: Color, flags: CellFlags) -> (Rgba, Option<Rgba>) {
     resolve_cell_colors_with_theme(&DAEDALUS_DARK_THEME, fg, bg, flags)
 }

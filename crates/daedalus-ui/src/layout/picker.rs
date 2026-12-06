@@ -2,6 +2,7 @@ use super::{
     BUTTON_HEIGHT, FIELD_HEIGHT, MODAL_HEADER_HEIGHT, Rect, modal_header_action,
     overlays::sanitize_scale,
 };
+#[cfg(test)]
 use crate::agent_preset::AgentPreset;
 use crate::state::{AppState, CommandGroup};
 
@@ -164,6 +165,7 @@ pub fn action_palette_choices_layout(
     layout
 }
 
+#[cfg(test)]
 pub fn picker_modal_rect(width: f32, height: f32, scale: f32) -> Rect {
     preset_picker_layout(width, height, scale, 0).0
 }
@@ -179,6 +181,7 @@ pub fn action_palette_layout(
     (layout.modal, layout.visible)
 }
 
+#[cfg(test)]
 pub fn preset_picker_layout(
     width: f32,
     height: f32,

@@ -3,12 +3,12 @@ use std::path::PathBuf;
 mod detect;
 mod opener;
 
-pub use detect::{
-    browser_link_at, detect_link_at, detect_link_in_row, detect_url_in_row, workspace_png_at,
-};
-pub use opener::{
-    build_open_command, default_system_opener, default_system_opener_for_os, open_link,
-};
+#[cfg(test)]
+pub use detect::detect_link_at;
+pub use detect::{browser_link_at, detect_link_in_row, detect_url_in_row, workspace_png_at};
+#[cfg(test)]
+pub use opener::default_system_opener;
+pub use opener::{build_open_command, default_system_opener_for_os, open_link};
 
 /// Target detected under a clicked terminal cell.
 #[derive(Debug, Clone, PartialEq, Eq)]

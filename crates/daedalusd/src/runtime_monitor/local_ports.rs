@@ -11,7 +11,7 @@ use crate::process::inventory::descendant_pids_with_comms;
 use daedalus_proto::{PortMapping, PortSource};
 #[cfg(all(unix, not(target_os = "macos")))]
 use std::collections::BTreeMap;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::HashMap;
 #[cfg(target_os = "linux")]
 use std::io::ErrorKind;
 #[cfg(target_os = "linux")]
@@ -116,61 +116,6 @@ pub fn parse_lsof_listen_output(output: &str) -> Vec<(u32, u16, Option<String>)>
     }
 
     out
-}
-
-/// Parses Windows `netstat -ano -p TCP` output and returns deduplicated [`PortMapping`] entries
-/// for `LISTENING` sockets whose PID is present in `pid_filter`.
-pub fn parse_windows_netstat_output(output: &str, pid_filter: &HashSet<u32>) -> Vec<PortMapping> {
-    if pid_filter.is_empty() {
-        return Vec::new();
-    }
-
-    let mut ports = BTreeSet::new();
-    for raw_line in output.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let mut cols = line.split_whitespace();
-        let (Some(proto), Some(local_addr), Some(_foreign_addr), Some(state), Some(pid_str), None) = (
-            cols.next(),
-            cols.next(),
-            cols.next(),
-            cols.next(),
-            cols.next(),
-            cols.next(),
-        ) else {
-            continue;
-        };
-        if !proto.eq_ignore_ascii_case("TCP") || !state.eq_ignore_ascii_case("LISTENING") {
-            continue;
-        }
-        let Ok(pid) = pid_str.parse::<u32>() else {
-            continue;
-        };
-        if pid == 0 || !pid_filter.contains(&pid) {
-            continue;
-        }
-        let Some((_, port_str)) = local_addr.rsplit_once(':') else {
-            continue;
-        };
-        let Ok(port) = port_str.parse::<u16>() else {
-            continue;
-        };
-        if port > 0 {
-            ports.insert(port);
-        }
-    }
-
-    ports
-        .into_iter()
-        .map(|host_port| PortMapping {
-            host_port,
-            container_port: None,
-            service: None,
-            source: PortSource::LocalProcess,
-        })
-        .collect()
 }
 
 #[cfg(target_os = "macos")]
@@ -612,48 +557,5 @@ n127.0.0.1:9000
                 (9999, 9000, None),
             ]
         );
-    }
-
-    #[test]
-    fn parse_windows_netstat_output_filters_listening_tcp_and_pids() {
-        let sample = "\
-Active Connections
-
-  Proto  Local Address          Foreign Address        State           PID
-  TCP    0.0.0.0:5432           0.0.0.0:0              LISTENING       1234
-  TCP    127.0.0.1:3000         0.0.0.0:0              LISTENING       1234
-  TCP    [::1]:8080             [::]:0                 LISTENING       5678
-  TCP    [::]:8080              [::]:0                 LISTENING       5678
-  TCP    127.0.0.1:3000         127.0.0.1:51234        ESTABLISHED     1234
-  TCP    0.0.0.0:9999           0.0.0.0:0              LISTENING       9999
-  UDP    0.0.0.0:5353           *:*                                    1234
-  TCP    0.0.0.0:0              0.0.0.0:0              LISTENING       1234
-  malformed line
-";
-        let pid_filter = HashSet::from([1234, 5678]);
-        assert_eq!(
-            parse_windows_netstat_output(sample, &pid_filter),
-            vec![
-                PortMapping {
-                    host_port: 3000,
-                    container_port: None,
-                    service: None,
-                    source: PortSource::LocalProcess,
-                },
-                PortMapping {
-                    host_port: 5432,
-                    container_port: None,
-                    service: None,
-                    source: PortSource::LocalProcess,
-                },
-                PortMapping {
-                    host_port: 8080,
-                    container_port: None,
-                    service: None,
-                    source: PortSource::LocalProcess,
-                },
-            ]
-        );
-        assert!(parse_windows_netstat_output(sample, &HashSet::new()).is_empty());
     }
 }

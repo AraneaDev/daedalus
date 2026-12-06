@@ -27,6 +27,7 @@ pub(super) enum ParsedPortEntry {
 }
 
 /// Runs `docker compose -p <compose_project_name> down` inside `root_dir` with a 15-second timeout.
+#[cfg(test)]
 pub fn run_compose_down(root_dir: &Path, compose_project_name: &str) -> Result<(), String> {
     run_compose_down_with_env(root_dir, compose_project_name, &HashMap::new())
 }

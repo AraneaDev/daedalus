@@ -81,6 +81,7 @@ pub fn default_system_opener_for_os(is_macos: bool, is_windows: bool) -> &'stati
 }
 
 /// Returns the platform's default system opener binary (`open` on macOS, `xdg-open` on Linux).
+#[cfg(test)]
 pub fn default_system_opener(is_macos: bool) -> &'static str {
     default_system_opener_for_os(is_macos, false)
 }

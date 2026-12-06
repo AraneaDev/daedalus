@@ -5,6 +5,7 @@ use daedalus_proto::{PaneRole, TerminalModes, WorkspaceId};
 
 mod modal_keys;
 mod terminal_keys;
+#[cfg(test)]
 pub use crate::bridge::terminal::format_failure_trace_prompt;
 pub use modal_keys::filter_modal_text;
 use winit::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};

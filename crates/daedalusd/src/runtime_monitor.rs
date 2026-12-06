@@ -7,7 +7,6 @@ pub use crate::process::inventory::{
 pub use docker::{connect_docker_client, discover_docker_socket_candidates, poll_workspace_docker};
 pub use local_ports::{
     discover_local_ports_for_roots, parse_lsof_listen_output, parse_proc_net_tcp,
-    parse_windows_netstat_output,
 };
 
 use crate::process::monitor_root::MonitorRoot;

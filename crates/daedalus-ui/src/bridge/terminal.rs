@@ -2,9 +2,9 @@ use super::rpc::{RpcConnection, RpcError};
 use super::{UiEvent, UiEventSink};
 use daedalus_proto::actions::{ActionRequest, ActionResult, ClientActionSource, VERSION};
 use daedalus_proto::actions_v2::{ActionRequest as ActionV2, ActionValue};
-use daedalus_proto::{
-    ClientMessage, FailureTrace, PaneId, ProtoError, ResponsePayload, wrap_bracketed_paste,
-};
+#[cfg(test)]
+use daedalus_proto::wrap_bracketed_paste;
+use daedalus_proto::{ClientMessage, FailureTrace, PaneId, ProtoError, ResponsePayload};
 use std::sync::Arc;
 use tracing::warn;
 
@@ -486,6 +486,7 @@ mod tests {
 /// Formats a `FailureTrace` into the diagnostic prompt defined in spec §6.1 and
 /// wraps it with `daedalus_proto::wrap_bracketed_paste` (which strips embedded
 /// breakout sequences).
+#[cfg(test)]
 pub fn format_failure_trace_prompt(trace: &FailureTrace) -> Vec<u8> {
     wrap_bracketed_paste(failure_trace_text(trace).as_bytes())
 }

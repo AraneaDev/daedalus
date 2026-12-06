@@ -361,6 +361,7 @@ impl PaneHandle {
         self.assignment.as_deref()
     }
 
+    #[cfg(test)]
     pub fn root_pid(&self) -> Option<u32> {
         self.monitor_root.as_ref()?.live_pid()
     }
