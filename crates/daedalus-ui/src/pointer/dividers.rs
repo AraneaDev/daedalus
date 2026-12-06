@@ -48,7 +48,7 @@ impl DividerDrag {
 
 impl DaedalusApp {
     pub(crate) fn sync_divider_layout(&mut self) {
-        if (self.state.focused_divider.is_some() || self.pointer.dragging_divider())
+        if (self.state.focused_divider().is_some() || self.pointer.dragging_divider())
             && let Some(layout) = self.compute_current_layout()
         {
             self.reconcile_dividers(&layout);
@@ -63,21 +63,11 @@ impl DaedalusApp {
 
     pub(crate) fn reconcile_dividers(&mut self, layout: &WorkspaceLayout) {
         self.cancel_divider_drag();
-        self.state.focused_divider = self
-            .state
-            .focused_divider
-            .filter(|_| layout.panes.len() == 3)
-            .map(|divider| match (layout.stacked, divider) {
-                (true, Divider::Column) => Divider::UpperRow,
-                (true, Divider::RightRow) => Divider::LowerRow,
-                (false, Divider::UpperRow) => Divider::Column,
-                (false, Divider::LowerRow) => Divider::RightRow,
-                _ => divider,
-            });
+        self.state.reconcile_divider_focus(layout);
     }
 
     pub(crate) fn focus_divider(&mut self, divider: Option<Divider>) {
-        self.state.focused_divider = divider;
+        self.state.focus_divider(divider);
         self.state.agent_board.focused = None;
         self.state.recap.keyboard_row = None;
         self.request_redraw();
@@ -101,7 +91,7 @@ impl DaedalusApp {
         use NamedKey::*;
         let cycle = matches!(key, Key::Named(F6))
             && self.modifiers.difference(ModifiersState::SHIFT).is_empty();
-        let current = self.state.focused_divider;
+        let current = self.state.focused_divider();
         if (!cycle && current.is_none()) || self.state.active_workspace_id.is_none() {
             return false;
         }
@@ -130,7 +120,7 @@ impl DaedalusApp {
         let Some(divider) =
             current.filter(|divider| handles.iter().any(|handle| handle.divider == *divider))
         else {
-            self.state.focused_divider = None;
+            self.state.clear_divider_focus();
             return false;
         };
         let change = match key {

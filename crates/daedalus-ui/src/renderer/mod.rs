@@ -30,12 +30,13 @@ use self::text::TextRenderer;
 use crate::layout::overlays::close_modal_dirty_banner_rect;
 use crate::layout::overlays::sanitize_scale;
 pub use crate::layout::overlays::{
-    action_palette_layout, close_modal_cancel_rect, close_modal_compose_rect,
-    close_modal_confirm_rect, close_modal_force_rect, close_modal_worktree_rect,
-    close_workspace_modal_rect, picker_item_rect, picker_modal_rect, picker_row_stride,
-    preset_picker_layout, search_bar_rect, search_controls, worktree_button_rects,
-    worktree_input_rect, worktree_modal_rect,
+    close_modal_cancel_rect, close_modal_compose_rect, close_modal_confirm_rect,
+    close_modal_force_rect, close_modal_worktree_rect, close_workspace_modal_rect, search_bar_rect,
+    search_controls, worktree_button_rects, worktree_input_rect, worktree_modal_rect,
 };
+#[cfg(test)]
+pub use crate::layout::picker::picker_modal_rect;
+pub use crate::layout::picker::{action_palette_layout, picker_item_rect, picker_row_stride};
 
 pub use crate::sidebar_content::format_git_status_suffix;
 
@@ -298,6 +299,20 @@ fn push_focus_underline(quads: &mut Vec<QuadInstance>, rect: Rect, scale: f32, c
     ));
 }
 
+fn paint_scrollbar(
+    quads: &mut Vec<QuadInstance>,
+    track: Rect,
+    thumb: Rect,
+    theme: &Theme,
+    scale: f32,
+) {
+    quads.push(QuadInstance::new(
+        track,
+        theme.border_unfocused.with_alpha(0.35),
+    ));
+    quads.push(QuadInstance::new(thumb, theme.text_muted).rounded(2. * scale, 0., 0.));
+}
+
 fn chrome_tooltip(
     state: &AppState,
     layout: &WorkspaceLayout,
@@ -325,7 +340,7 @@ fn chrome_tooltip(
         state.agent_board.hovered_action.as_ref() == Some(action)
             || state.agent_board.focused.as_ref() == Some(action)
     });
-    let (label, button, header, inline) = if let Some(tool) = state.hovered_terminal_tool {
+    let (label, button, header, inline) = if let Some(tool) = state.hover.terminal_tool {
         let (_, button) = layout
             .terminal_tools
             .iter()
@@ -336,7 +351,7 @@ fn chrome_tooltip(
             layout.pane(state.focused_role)?.header,
             false,
         )
-    } else if state.hovered_sidebar_sharing {
+    } else if state.hover.sidebar_sharing {
         let (_, button) = layout.sidebar_sharing?;
         let sidebar = layout.sidebar?;
         (
@@ -359,7 +374,7 @@ fn chrome_tooltip(
             inline,
         )
     } else {
-        let control = state.hovered_workspace_control?;
+        let control = state.hover.workspace_control?;
         let header = layout.workspace_header?;
         let toolbar = layout.workspace_toolbar(scale)?;
         if control.is_view_tab() && toolbar.tabs_labeled {
@@ -403,7 +418,7 @@ pub(super) fn banner_appearance(state: &AppState, theme: &Theme) -> (Rgba, Optio
         return (theme.bg_header, None);
     }
     let message = if state.connection != ConnectionState::Connected {
-        if let Some((msg, true, _)) = &state.toast {
+        if let Some((msg, true, _)) = &state.toast.current {
             Some((msg.clone(), theme.status_err))
         } else {
             let label = if state.connection == ConnectionState::Connecting {
@@ -413,10 +428,10 @@ pub(super) fn banner_appearance(state: &AppState, theme: &Theme) -> (Rgba, Optio
             };
             Some((label.to_owned(), theme.status_busy))
         }
-    } else if let Some((message, error, _)) = &state.toast {
+    } else if let Some((message, error, _)) = &state.toast.current {
         Some((
             message.clone(),
-            if let Some(level) = state.toast_widget_level {
+            if let Some(level) = state.toast.widget_level {
                 match level {
                     StatusLevel::Info => theme.text_muted,
                     _ => external_status_color(level, theme),
@@ -680,9 +695,14 @@ impl GpuRenderer {
         self.presented_recap.visible_for(workspace)
     }
 
+    /// Furthest the local prompt can scroll, as measured by the last prepared frame.
+    pub fn local_prompt_scroll_limit(&self) -> usize {
+        self.text_renderer.local_prompt_scroll_limit
+    }
+
     pub fn render(
         &mut self,
-        state: &mut AppState,
+        state: &AppState,
         layout: &WorkspaceLayout,
     ) -> Result<FrameStatus, RenderError> {
         let screen_w = self.config.width as f32;
@@ -722,10 +742,6 @@ impl GpuRenderer {
             screen_h,
             cards.as_ref(),
         );
-        state.local_prompt_scroll_limit = self.text_renderer.local_prompt_scroll_limit;
-        state.local_prompt_scroll = state
-            .local_prompt_scroll
-            .min(state.local_prompt_scroll_limit);
         let board_icons = &self.text_renderer.board_icon_quads;
         if !board_icons.is_empty() {
             let at = base_quad_count as usize;
@@ -933,7 +949,7 @@ pub(crate) mod tests {
         });
         pane.selection = Some(Selection::new(CellPos::new(0, 0), CellPos::new(2, 0)));
 
-        state.zoomed = false;
+        state.set_zoomed(false);
         let layout = compute_layout(&LayoutInput {
             window_w: 1200.0,
             window_h: 800.0,
@@ -1079,7 +1095,7 @@ pub(crate) mod tests {
         state.show_toast("Workspace opened", false);
         let message = banner_appearance(&state, &theme).1.unwrap().0;
         assert_eq!(message, "Workspace opened");
-        state.toast = None;
+        state.toast.current = None;
         state.connection = ConnectionState::Reconnecting;
         assert_eq!(
             banner_appearance(&state, &theme).1.unwrap().0,
@@ -1176,7 +1192,7 @@ pub(crate) mod tests {
         );
         let selected = state.picker.choice_count() - 1;
         state.picker.selected_index = selected;
-        let picker = crate::layout::overlays::choice_picker_layout(
+        let picker = crate::layout::picker::choice_picker_layout(
             width,
             height,
             1.,

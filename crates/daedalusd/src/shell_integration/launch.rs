@@ -54,6 +54,7 @@ fn default_shell_path() -> String {
 }
 
 impl ShellIntegration {
+    #[cfg(test)]
     pub fn build_launch_spec(
         &self,
         command: Option<&[String]>,

@@ -2,7 +2,8 @@ use super::daemon_updates::MAX_EXTERNAL_STATUSES;
 use super::test_support::*;
 use super::*;
 use daedalus_proto::{
-    CursorState, ExternalStatus, GridDelta, GridSnapshot, ServerEvent, WorkspaceInfo,
+    AgentState, CursorState, ExternalStatus, GitWorkspaceStatus, GridDelta, GridSnapshot,
+    SearchMatch, ServerEvent, WorkspaceInfo,
 };
 use std::path::PathBuf;
 
@@ -311,10 +312,10 @@ fn snapshot_and_delta_patching_tracks_dirty_rows() {
 
     let pane = state.panes.get_mut(&agent_id).unwrap();
     pane.apply_snapshot(snapshot);
-    assert_eq!(pane.dirty_row_indices, vec![0, 1, 2]);
+    assert_eq!(pane.dirty_rows_since(0), vec![0, 1, 2]);
     assert_eq!(pane.scrollback_len, 10);
-    assert_eq!(pane.take_dirty_rows(), vec![0, 1, 2]);
-    assert!(pane.dirty_row_indices.is_empty());
+    let drawn = pane.row_generation();
+    assert!(pane.dirty_rows_since(drawn).is_empty());
 
     let delta = GridDelta {
         terminal_modes: Default::default(),
@@ -339,7 +340,7 @@ fn snapshot_and_delta_patching_tracks_dirty_rows() {
     );
 
     let pane = state.panes.get(&agent_id).unwrap();
-    assert_eq!(pane.dirty_row_indices, vec![1]);
+    assert_eq!(pane.dirty_rows_since(drawn), vec![1]);
     assert_eq!(row_text(&pane.visible_rows()[0]), "line zero");
     assert_eq!(row_text(&pane.visible_rows()[1]), "PATCHED!");
     assert_eq!(row_text(&pane.visible_rows()[2]), "line two");
@@ -1494,4 +1495,34 @@ fn global_palette_filters_commands_and_resets_selection() {
             .collect::<Vec<_>>(),
         ["New workspace"]
     );
+}
+
+#[test]
+fn new_state_keeps_initial_view_values() {
+    let state = AppState::new();
+    assert_eq!(state.hover.workspace_control, None);
+    assert!(!state.hover.sidebar_sharing);
+    assert!(!state.hover.sidebar_activity);
+    assert_eq!(state.hover.diagnostic_action, None);
+    assert_eq!(state.hover.terminal_tool, None);
+    assert_eq!(state.sidebar.override_panel, None);
+    assert_eq!(state.sidebar.panels, [false; 2]);
+    assert_eq!(state.sidebar.scroll, 0.);
+    assert!(state.local_prompt.prompt.is_none());
+    assert!(!state.local_prompt.approve_focused);
+    assert_eq!(state.local_prompt.scroll, 0);
+    assert_eq!(state.local_prompt.scroll_limit, 0);
+}
+
+#[test]
+fn new_state_keeps_initial_feedback_values() {
+    let state = AppState::new();
+    assert!(state.image_preview.current.is_none());
+    assert!(state.image_preview.pending.is_none());
+    assert!(state.toast.current.is_none());
+    assert_eq!(state.toast.widget_level, None);
+    assert!(state.toast.paused_at.is_none());
+    assert!(!state.daemon_features.worktree_discovery);
+    assert!(!state.daemon_features.workbench);
+    assert!(!state.daemon_features.workspace_activity);
 }

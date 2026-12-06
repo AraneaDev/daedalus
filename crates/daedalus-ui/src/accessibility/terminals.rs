@@ -4,7 +4,8 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::choice_dialogs::{ChoiceControls, FailureRecipientControls};
 use super::{
-    active_workspace::agent_state_description, bounds, named, workspace_controls::WorkspaceControls,
+    active_workspace::agent_state_description, bounds, named, next_control_group,
+    workspace_controls::WorkspaceControls,
 };
 use accesskit::{Action, ActionRequest, Node, NodeId, Role, TreeId};
 use daedalus_proto::{PaneId, PaneRole, PaneStatus, WorkspaceId};
@@ -49,11 +50,6 @@ pub(crate) struct TerminalControls {
     choices: ChoiceControls,
     failure_recipients: FailureRecipientControls,
     pub(super) recap: super::recap::RecapControls,
-}
-
-pub(super) fn next_control_group(serial: &mut u64) -> NodeId {
-    *serial += 1;
-    NodeId((1 << 61) + *serial * 8)
 }
 
 fn append_text_line(line: &str, mut append: impl FnMut(Node)) {
@@ -660,7 +656,7 @@ impl TerminalControls {
         if ws.panes.is_empty() {
             return None;
         }
-        if state.zoomed
+        if state.zoomed()
             && state.focused_role == daedalus_proto::PaneRole::Agent
             && state.widget_diagnostic().is_some()
             && let Some(runner) = state.pane_id_for_role(daedalus_proto::PaneRole::Runner)
@@ -1057,7 +1053,7 @@ impl TerminalControls {
             .and_then(|id| self.panes.get(&id))
             .is_some_and(|base| request.target_node == NodeId(base + 4))
             && request.action == Action::Click
-            && state.zoomed
+            && state.zoomed()
             && state.focused_role == daedalus_proto::PaneRole::Agent
             && state.widget_diagnostic().is_some()
         {

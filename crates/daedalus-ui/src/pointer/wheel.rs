@@ -3,7 +3,7 @@ use crate::{DaedalusApp, agent_coordination::BoardScrollRegion, viewport::Viewpo
 use daedalus_proto::PaneId;
 use daedalus_ui::layout::{
     HitTarget, SIDEBAR_ROW_LOGICAL_GAP, SIDEBAR_ROW_LOGICAL_HEIGHT, hit_test,
-    overlays::picker_row_stride,
+    picker::picker_row_stride,
 };
 use daedalus_ui::state::ActiveOverlay;
 use winit::event::MouseScrollDelta;
@@ -82,13 +82,13 @@ impl DaedalusApp {
                 self.scroll_local_prompt(steps.saturating_neg());
             }
             ActiveOverlay::FailureRecipients => {
-                if let Some(choices) = &mut self.state.failure_recipients {
+                if self.state.failure_recipients().is_some() {
                     let steps = self.wheel_scroll.steps(
                         ScrollTarget::Recipients,
                         delta,
                         picker_row_stride(scale),
                     );
-                    choices.advance(steps.saturating_neg());
+                    self.state.advance_failure_recipient(steps.saturating_neg());
                     self.request_redraw();
                 }
             }

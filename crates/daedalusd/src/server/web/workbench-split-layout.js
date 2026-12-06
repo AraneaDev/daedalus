@@ -1,9 +1,9 @@
 import { mergeTerminalGrid } from "./workbench-terminal-state.js";
 import { button, byId, element, on } from "./workbench-ui.js";
 import {
-  activeWorkspace, announce, dialogOrigins, execute, focusTerminalCapture, labeledPanes, paneId,
-  paneRequest, reconcileTerminalRows, revealTerminalTab, rpc, setPane, setUtilityAction, terminalGridSize,
-  terminalTabCloseFocus, terminalViewportSize, workspaceGeneration, workspaceId,
+  announce, dialogOrigins, execute, focusTerminalCapture, labeledPanes, currentPaneRequest, reconcileTerminalRows,
+  revealTerminalTab, rpc, session, setPane, setUtilityAction, terminalGridSize, terminalTabCloseFocus,
+  terminalViewportSize,
 } from "./workbench.js";
 
 const splitDefaults = { column: 550, right_row: 500, upper: 500, lower: 750 };
@@ -57,8 +57,8 @@ function readSplitValues(layout) {
 function currentSplitPercent(layout) { return readSplitValues(layout).column / 10; }
 function currentSplitValues() {
   const values = {
-    ...readSplitValues(sharedLayout.cachedSettingsState(workspaceId)?.document.layout),
-    ...splitWrites.get(workspaceId)?.values,
+    ...readSplitValues(sharedLayout.cachedSettingsState(session.workspaceId)?.document.layout),
+    ...splitWrites.get(session.workspaceId)?.values,
   };
   if (splitDrag) values[splitDrag.key] = splitDrag.value;
   return readSplitValues({ splits: values });
@@ -91,7 +91,7 @@ function stopSplitDrag() {
 function syncSplitHandles(active) {
   const stacked = getComputedStyle(splitHolder).getPropertyValue("--split-stacked").trim() === "1";
   const keys = stacked ? ["upper", "lower"] : ["column", "right_row"];
-  if (splitDrag && (!active || splitDrag.workspace !== workspaceId || splitDrag.generation !== workspaceGeneration ||
+  if (splitDrag && (!active || splitDrag.workspace !== session.workspaceId || splitDrag.generation !== session.workspaceGeneration ||
     splitDrag.key !== keys[splitHandles.indexOf(splitDrag.handle)])) stopSplitDrag();
   for (const [index, handle] of splitHandles.entries()) {
     const key = keys[index];
@@ -105,9 +105,9 @@ function syncSplitHandles(active) {
 }
 let layoutOverride;
 on("toggle-split", "click", () => {
-  const state = sharedLayout.cachedSettingsState(workspaceId);
+  const state = sharedLayout.cachedSettingsState(session.workspaceId);
   layoutOverride = {
-    workspace: workspaceId,
+    workspace: session.workspaceId,
     savedSplit: Boolean(state?.document.layout?.split_view),
     visible: byId("terminal-layout").dataset.split !== "true",
   };
@@ -121,17 +121,17 @@ function renderSplitLayout() {
   const focused = paneArea.contains(document.activeElement) ? document.activeElement : null;
   const addAgentFocused = document.activeElement === addAgentButton;
   const closeFocused = document.activeElement?.matches(".terminal-tab-close") ? document.activeElement : null;
-  const state = sharedLayout.cachedSettingsState(workspaceId);
-  const panes = labeledPanes(activeWorkspace?.panes ?? []);
-  const livePane = panes.find(([pane]) => pane.id === paneId)?.[0];
+  const state = sharedLayout.cachedSettingsState(session.workspaceId);
+  const panes = labeledPanes(session.activeWorkspace?.panes ?? []);
+  const livePane = panes.find(([pane]) => pane.id === session.paneId)?.[0];
   const liveRole = livePane?.role;
-  const selected = splitSelections.get(workspaceId) ?? {};
+  const selected = splitSelections.get(session.workspaceId) ?? {};
   if (liveRole) {
-    selected[liveRole] = paneId;
-    splitSelections.set(workspaceId, selected);
+    selected[liveRole] = session.paneId;
+    splitSelections.set(session.workspaceId, selected);
   }
   const savedSplit = Boolean(state?.document.layout?.split_view);
-  if (layoutOverride && (layoutOverride.workspace !== workspaceId || (state && layoutOverride.savedSplit !== savedSplit))) {
+  if (layoutOverride && (layoutOverride.workspace !== session.workspaceId || (state && layoutOverride.savedSplit !== savedSplit))) {
     layoutOverride = undefined;
   }
   const dividerFocused = splitHandles.includes(document.activeElement);
@@ -154,7 +154,7 @@ function renderSplitLayout() {
     delete holder.dataset.activeRole;
     placeAddAgentButton(liveRole === "agent" ? liveTerminalHeader : null);
     if (addAgentFocused && !addAgentButton.hidden) addAgentButton.focus({ preventScroll: true });
-    else if (focused || dividerFocused) (canSplit ? toggle : paneId ? byId("terminal-capture") : byId("workbench")).focus({ preventScroll: true });
+    else if (focused || dividerFocused) (canSplit ? toggle : session.paneId ? byId("terminal-capture") : byId("workbench")).focus({ preventScroll: true });
     return;
   }
   holder.dataset.activeRole = liveRole;
@@ -162,17 +162,17 @@ function renderSplitLayout() {
     panes.find(([pane]) => pane.role === role && pane.id === selected[role]) ??
     panes.findLast(([pane]) => pane.role === role));
   const primaryIds = new Set(representatives.filter(Boolean).map(([pane]) => pane.id));
-  const passive = panes.filter(([pane]) => pane.id !== paneId);
+  const passive = panes.filter(([pane]) => pane.id !== session.paneId);
   const activeIds = new Set(passive.map(([pane]) => pane.id));
   for (const id of splitPaneCache.keys()) {
     if (!activeIds.has(id)) splitPaneCache.delete(id);
   }
   const headers = passive.map(([pane, name]) => splitPaneHeader(pane, name, state.document.pane_widgets));
-  const signature = JSON.stringify([workspaceId, workspaceGeneration, liveRole, [...primaryIds], headers]);
+  const signature = JSON.stringify([session.workspaceId, session.workspaceGeneration, liveRole, [...primaryIds], headers]);
   const changed = paneArea.dataset.signature !== signature;
   if (changed) {
     paneArea.dataset.signature = signature;
-    const selection = JSON.stringify([workspaceId, workspaceGeneration]);
+    const selection = JSON.stringify([session.workspaceId, session.workspaceGeneration]);
     if (paneArea.dataset.workspace !== selection) {
       paneArea.dataset.workspace = selection;
       paneArea.replaceChildren(extrasArea);
@@ -221,7 +221,8 @@ function placeAddAgentButton(header) {
   const target = header ?? liveTerminalHeader;
   if (addAgentButton.parentElement !== target) target.append(addAgentButton);
   addAgentButton.hidden = !header;
-  if (paneRequest?.agentOnly && paneRequest.generation !== workspaceGeneration) {
+  const paneRequest = currentPaneRequest();
+  if (paneRequest?.agentOnly && paneRequest.generation !== session.workspaceGeneration) {
     dialogOrigins.delete(byId("pane-dialog"));
   }
 }
@@ -245,7 +246,7 @@ function createEmptySplitCard(role) {
 function splitPaneHeader(pane, fallback, preferences) {
   const role = pane.role;
   const override = preferences?.[role]?.label?.trim();
-  const manifest = activeWorkspace?.manifest?.[role + "_widget"]?.label?.trim();
+  const manifest = session.activeWorkspace?.manifest?.[role + "_widget"]?.label?.trim();
   const name = preferences?.[role + "_enabled"] === false ? fallback : override || manifest || fallback;
   const status = typeof pane.status === "string" ? pane.status : "exited";
   const exitCode = pane.status?.exited?.code;
@@ -317,8 +318,8 @@ document.addEventListener("workbench:workspace", renderSplitLayout);
 function refreshSplitPanes() {
   const area = byId("split-terminals");
   if (area.hidden || document.hidden) return;
-  const workspace = workspaceId;
-  const generation = workspaceGeneration;
+  const workspace = session.workspaceId;
+  const generation = session.workspaceGeneration;
   for (const card of area.querySelectorAll(".split-pane")) {
     if (!splitFlights.has(card)) void refreshSplitPane(card, workspace, generation);
   }
@@ -327,8 +328,8 @@ function refreshSplitPanes() {
 async function refreshSplitPane(card, workspace, generation) {
   const target = card.dataset.pane;
   const previous = splitPaneCache.get(target);
-  const isCurrent = () => card.isConnected && !byId("split-terminals").hidden && target !== paneId &&
-    workspace === workspaceId && generation === workspaceGeneration;
+  const isCurrent = () => card.isConnected && !byId("split-terminals").hidden && target !== session.paneId &&
+    workspace === session.workspaceId && generation === session.workspaceGeneration;
   splitFlights.add(card);
   try {
     const update = await execute("terminal.updates", { pane_id: target, after: previous?.seq ?? null });
@@ -372,7 +373,7 @@ function updateSplitDimensions() {
 setInterval(() => void refreshSplitPanes(), 1100);
 
 function queueSplitWrite(key, value) {
-  const workspace = workspaceId;
+  const workspace = session.workspaceId;
   if (!workspace || splitHolder.dataset.split !== "true" || byId("terminals-view").hidden ||
     currentSplitValues()[key] === value) return;
   let queue = splitWrites.get(workspace);
@@ -415,15 +416,15 @@ async function flushSplitWrites(workspace, queue) {
       if (!result) continue;
       const conflict = result.WorkbenchConflict;
       sharedLayout.recordSettings(workspace, conflict ?? rpc(result, "Workbench"));
-      if (conflict && workspace === workspaceId) {
+      if (conflict && workspace === session.workspaceId) {
         announce("The shared layout changed. Adjust the divider again to save its position.", true);
       }
     }
   } catch (error) {
-    if (workspace === workspaceId) announce(error.message, true);
+    if (workspace === session.workspaceId) announce(error.message, true);
   } finally {
     splitWrites.delete(workspace);
-    if (workspace === workspaceId) renderSplitLayout();
+    if (workspace === session.workspaceId) renderSplitLayout();
   }
 }
 
@@ -441,7 +442,7 @@ function splitDragExtent(key) {
 
 function activeSplitDrag(event) {
   return splitDrag?.handle === event.currentTarget && splitDrag.pointer === event.pointerId &&
-    splitDrag.workspace === workspaceId && splitDrag.generation === workspaceGeneration &&
+    splitDrag.workspace === session.workspaceId && splitDrag.generation === session.workspaceGeneration &&
     splitHolder.dataset.split === "true" && !byId("terminals-view").hidden;
 }
 
@@ -468,7 +469,7 @@ for (const handle of splitHandles) {
     handle.focus({ preventScroll: true });
     const value = currentSplitValues()[key];
     splitDrag = {
-      handle, key, workspace: workspaceId, generation: workspaceGeneration, pointer: event.pointerId,
+      handle, key, workspace: session.workspaceId, generation: session.workspaceGeneration, pointer: event.pointerId,
       start: key === "column" ? event.clientX : event.clientY, extent, initial: value, value,
     };
   });

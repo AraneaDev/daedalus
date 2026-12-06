@@ -187,6 +187,7 @@ fn deduplicate_projects(recent: &mut Vec<PersistedRecentProject>) {
 mod tests {
     use super::*;
     use crate::persistence::StateStore;
+    use crate::registry::WorktreeRemoval;
     use crate::shell_integration::ShellIntegration;
     use crate::supervisor::{IsolationMode, Supervisor};
     use daedalus_proto::{
@@ -240,10 +241,10 @@ mod tests {
         assert!(reg.recent_projects().await.is_empty());
 
         // Create recorded a then b, so b is ahead until the closes reorder them.
-        reg.close_workspace(b.id, false, false, false)
+        reg.close_workspace(b.id, false, WorktreeRemoval::Keep)
             .await
             .unwrap();
-        reg.close_workspace(a.id, false, false, false)
+        reg.close_workspace(a.id, false, WorktreeRemoval::Keep)
             .await
             .unwrap();
 
@@ -277,7 +278,7 @@ mod tests {
         for i in 0..MAX_RECENT_PROJECTS {
             let name = format!("project-{i}");
             let workspace = open(&reg, &name, &folder(tmp.path(), &name)).await;
-            reg.close_workspace(workspace.id, false, false, false)
+            reg.close_workspace(workspace.id, false, WorktreeRemoval::Keep)
                 .await
                 .unwrap();
         }
@@ -287,7 +288,7 @@ mod tests {
             .join(format!("project-{}", MAX_RECENT_PROJECTS - 1));
         std::os::unix::fs::symlink(&newest, &alias).unwrap();
         let workspace = open(&reg, "project-alias", &alias).await;
-        reg.close_workspace(workspace.id, false, false, false)
+        reg.close_workspace(workspace.id, false, WorktreeRemoval::Keep)
             .await
             .unwrap();
         assert_eq!(reg.recent_projects().await.len(), MAX_RECENT_PROJECTS);
@@ -306,7 +307,7 @@ mod tests {
         reg.restore_persisted_workspaces().await.unwrap();
         std::fs::rename(&offline_alias, &alias).unwrap();
         let workspace = open(&reg, "physical-path", &newest).await;
-        reg.close_workspace(workspace.id, false, false, false)
+        reg.close_workspace(workspace.id, false, WorktreeRemoval::Keep)
             .await
             .unwrap();
         drop(reg);
@@ -322,7 +323,7 @@ mod tests {
         std::fs::rename(&newest, &moved).unwrap();
         std::os::unix::fs::symlink(&moved, &newest).unwrap();
         let workspace = open(&reg, "moved-project", &moved).await;
-        reg.close_workspace(workspace.id, false, false, false)
+        reg.close_workspace(workspace.id, false, WorktreeRemoval::Keep)
             .await
             .unwrap();
         let recent = reg.recent_projects().await;
@@ -346,7 +347,7 @@ mod tests {
         let reg = registry_at(tmp.path(), state_path.clone());
         let dir = folder(tmp.path(), "gone");
         let ws = open(&reg, "gone", &dir).await;
-        reg.close_workspace(ws.id, false, false, false)
+        reg.close_workspace(ws.id, false, WorktreeRemoval::Keep)
             .await
             .unwrap();
         assert_eq!(reg.recent_projects().await.len(), 1);
@@ -393,7 +394,7 @@ mod tests {
         let by_dir = reg.workspace_for_directory(dir.clone()).await.unwrap();
         assert_eq!(by_dir.setup.as_ref(), Some(&setup));
 
-        reg.close_workspace(ws.id, false, false, false)
+        reg.close_workspace(ws.id, false, WorktreeRemoval::Keep)
             .await
             .unwrap();
         let recent = reg.recent_projects().await;
@@ -501,7 +502,7 @@ mod tests {
         let ws = open(&reg1, "a", &folder(tmp.path(), "a")).await;
         let setup = vec![assignment("a1")];
         reg1.set_project_setup(ws.id, setup.clone()).await.unwrap();
-        reg1.close_workspace(ws.id, false, false, false)
+        reg1.close_workspace(ws.id, false, WorktreeRemoval::Keep)
             .await
             .unwrap();
         let before = reg1.recent_projects().await;

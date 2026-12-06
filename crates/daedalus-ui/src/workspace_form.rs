@@ -192,7 +192,7 @@ impl WorkspaceForm {
 
     /// One recent row with a project name, folder, and time last used.
     pub(crate) fn recent_label(&self, index: usize, columns: usize, now: u64) -> String {
-        use crate::renderer::text::{truncate_left_with_ellipsis, truncate_right_with_ellipsis};
+        use crate::text_edit::{truncate_left_with_ellipsis, truncate_right_with_ellipsis};
         use unicode_width::UnicodeWidthStr;
         let Some(project) = self.recent.get(index) else {
             return String::new();
@@ -204,7 +204,7 @@ impl WorkspaceForm {
             .filter(|other| other.name == project.name && other.root_dir != project.root_dir)
             .map(|other| other.root_dir.as_path());
         if other_folders.clone().next().is_some() {
-            use crate::sidebar_content::path_suffixes;
+            use crate::text_edit::path_suffixes;
             let folder = path_suffixes(&project.root_dir)
                 .find(|candidate| {
                     !other_folders.clone().any(|other| {
@@ -427,7 +427,7 @@ impl WorkspaceForm {
             Control::RetryRecent => return "Retry".into(),
         };
         if control == self.focus {
-            crate::renderer::text::editable_label(label, text, self.cursor, columns)
+            crate::text_edit::editable_label(label, text, self.cursor, columns)
         } else {
             format!("{label}   {text}")
         }
@@ -451,7 +451,7 @@ impl WorkspaceForm {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::Rect;
+    use crate::geometry::Rect;
 
     #[test]
     fn returning_to_a_created_workspace_preserves_its_committed_name() {
@@ -678,11 +678,11 @@ mod tests {
         let save = rect(&form, Control::Save).unwrap();
         assert_eq!(
             rect(&form, Control::Recent(0)).unwrap().height,
-            crate::layout::BUTTON_HEIGHT,
+            crate::geometry::BUTTON_HEIGHT,
         );
         assert_eq!(
             rect(&form, Control::Folder).unwrap().height,
-            crate::layout::FIELD_HEIGHT,
+            crate::geometry::FIELD_HEIGHT,
         );
         assert!(rect(&form, last).is_none());
         form.set_focus(Control::Recent(0));
@@ -789,7 +789,7 @@ mod tests {
             (folder.x, 160.8),
             (folder.y, 235.8),
             (folder.width, 478.4),
-            (folder.height, crate::layout::FIELD_HEIGHT),
+            (folder.height, crate::geometry::FIELD_HEIGHT),
         ] {
             assert!((got - want).abs() < 0.01, "{got} != {want}");
         }
@@ -800,7 +800,7 @@ mod tests {
         assert!(taller.height > modal.height);
         // Adding recent projects keeps the fields the same height.
         let name = form.controls(taller)[1].1;
-        assert!((name.height - crate::layout::FIELD_HEIGHT).abs() < 0.01);
+        assert!((name.height - crate::geometry::FIELD_HEIGHT).abs() < 0.01);
         // A small window shrinks the dialog instead of pushing it off screen.
         let small = form.modal_rect(320.0, 240.0, 1.0);
         assert!(small.y >= 0.0 && small.bottom() <= 240.0);

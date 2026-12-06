@@ -48,7 +48,7 @@ impl EventPublisher {
             ServerEvent::GridDelta(delta) => retained_delta_bytes(delta),
             _ => 0,
         };
-        let mut history = self.history.lock().unwrap();
+        let mut history = self.history.lock().unwrap_or_else(|err| err.into_inner());
         let position = history.next;
         if bytes != 0 {
             // The ring retains a suffix of sends. Count control messages in

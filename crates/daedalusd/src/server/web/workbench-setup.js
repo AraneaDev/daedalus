@@ -3,9 +3,9 @@ import {
   button, byId, element, labeledInput, on, stableList, storageGet, storageSet,
 } from "./workbench-ui.js";
 import {
-  actionRpc, activeWorkspace, announce, captureTerminalNavigation, chooseWorkspace, distinctWorkspacePath, errorLabels, execute,
-  inDialog, paneSummary, parseEnvironment, refreshWorkspace, roleLabels, rpc, setPane, showDialog,
-  swapDialog, terminalSize, workspaceGeneration, workspaceId,
+  actionRpc, announce, captureTerminalNavigation, chooseWorkspace, distinctWorkspacePath, errorLabels, execute,
+  inDialog, paneSummary, parseEnvironment, refreshWorkspace, roleLabels, rpc, session, setPane, showDialog,
+  swapDialog, terminalSize,
 } from "./workbench.js";
 
 const reviewLabels = { agent: "Coding agent", service: "Development server", runner: "Tests" };
@@ -32,11 +32,11 @@ function matchesSavedAssignment(current, reviewed) {
 }
 
 async function launchSavedRunner(target, generation, assignment) {
-  if (activeWorkspace?.id !== target || workspaceId !== target || workspaceGeneration !== generation) {
+  if (session.activeWorkspace?.id !== target || session.workspaceId !== target || session.workspaceGeneration !== generation) {
     announce("The workspace changed. Open Launch again.", true);
     return;
   }
-  const current = activeWorkspace.setup?.find(({ id }) => id === assignment.id);
+  const current = session.activeWorkspace.setup?.find(({ id }) => id === assignment.id);
   if (current?.role !== "runner" || !matchesSavedAssignment(current, assignment)) {
     announce("This saved runner changed. Open Launch again.", true);
     return;
@@ -632,19 +632,19 @@ on("retry-launches", "click", (event) => {
 
 on("open-setup", "click", async (event) => {
   const control = event.currentTarget;
-  const workspace = activeWorkspace;
+  const workspace = session.activeWorkspace;
   if (!workspace || control.disabled) return;
   control.disabled = true;
   try {
     const inspection = await setupInspection(workspace.root_dir, [...new Set([...setupTools, ...(workspace.setup ?? []).map(({ argv }) => argv[0])])]);
-    if (workspaceId === workspace.id && byId("workspace-menu").open) {
+    if (session.workspaceId === workspace.id && byId("workspace-menu").open) {
       startReview({ workspace, name: workspace.name, root: workspace.root_dir, preset: "shell", inspection, from: "workspace-menu" });
     }
   } catch (error) { announce(error.message, true); }
   finally { control.disabled = false; }
 });
 on("provision", "click", async (event) => {
-  const workspace = activeWorkspace;
+  const workspace = session.activeWorkspace;
   if (!workspace) return;
   const control = event.currentTarget;
   control.disabled = true;

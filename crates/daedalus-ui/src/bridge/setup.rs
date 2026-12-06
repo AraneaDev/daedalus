@@ -5,8 +5,8 @@ use super::{
     AssignmentLaunch, DEFAULT_PANE_COLS, DEFAULT_PANE_ROWS, PaneSelection, SettingsPresetLaunch,
     UiEvent, UiEventSink,
 };
+use crate::agent_preset::AgentPreset;
 use crate::assignments::{self, Assignment};
-use crate::state::AgentPreset;
 use daedalus_proto::actions_v2::{ActionRequest, ActionValue, SetupLaunch};
 use daedalus_proto::{
     ClientMessage, PaneId, PaneRole, PaneSummary, ProjectSetupBaseline, ProtoError,

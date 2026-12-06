@@ -26,7 +26,7 @@ fn workspace_sidebar_disclosures_share_bounds_and_profile_defaults() {
     let workspace = workspace("Orbit panels");
     let folder = format!("Folder · {}", workspace.root_dir.display());
     w.app.state.set_workspaces(vec![workspace]);
-    w.app.state.sidebar_override = Some(true);
+    w.app.state.sidebar.override_panel = Some(true);
     let layout = w.app.layout_for(metrics());
     let list = layout.sidebar_content.as_ref().unwrap();
     let details = list.rows[list.visible.clone()]
@@ -70,7 +70,7 @@ fn workspace_sidebar_disclosures_share_bounds_and_profile_defaults() {
         .settings
         .activate(Control::PreferenceSidebarPanel(SidebarPanel::RecentActions));
     w.app.handle_settings_action(action);
-    assert!(w.app.state.sidebar_panels[SidebarPanel::RecentActions.index()]);
+    assert!(w.app.state.sidebar.panels[SidebarPanel::RecentActions.index()]);
     assert!(
         w.app
             .preferences
@@ -87,13 +87,13 @@ fn sidebar_paging_and_card_controls_target_the_visible_workspace() {
             .map(|index| workspace(&format!("Workspace {index}")))
             .collect(),
     );
-    app.state.sidebar_override = Some(true);
+    app.state.sidebar.override_panel = Some(true);
     let before = app.layout_for(metrics()).sidebar_content.unwrap();
     let (up, down) = before.arrows.unwrap();
     click(app, down);
-    assert!(app.state.sidebar_scroll > before.scroll_offset);
+    assert!(app.state.sidebar.scroll > before.scroll_offset);
     click(app, up);
-    assert_eq!(app.state.sidebar_scroll, before.scroll_offset);
+    assert_eq!(app.state.sidebar.scroll, before.scroll_offset);
     let layout = app.layout_for(metrics()).sidebar_content.unwrap();
     let (index, card) = layout.rows[layout.visible.clone()]
         .iter()
@@ -119,7 +119,7 @@ fn pointer_routes_search_and_preview_controls_to_the_active_pane() {
     let mut workbench = Workbench::new();
     let ws = workspace("Search and preview");
     workbench.app.state.set_workspaces(vec![ws]);
-    workbench.app.state.sidebar_override = Some(true);
+    workbench.app.state.sidebar.override_panel = Some(true);
     workbench.app.handle_ui_action(UiAction::ToggleSearch);
     let app = &mut workbench.app;
     let layout = app.layout_for(metrics());
@@ -129,7 +129,7 @@ fn pointer_routes_search_and_preview_controls_to_the_active_pane() {
     assert!(app.state.search.as_ref().unwrap().case_sensitive);
     app.state.close_search();
 
-    app.state.image_preview = Some(daedalus_ui::state::WorkspaceImageTab {
+    app.state.image_preview.current = Some(daedalus_ui::state::WorkspaceImageTab {
         id: uuid::Uuid::new_v4(),
         workspace: app.state.active_workspace_id.unwrap(),
         path: "image.png".into(),
@@ -145,7 +145,7 @@ fn pointer_routes_search_and_preview_controls_to_the_active_pane() {
     assert!(app.state.image_preview_selected());
     let close = app.layout_for(metrics()).preview_tab.unwrap().close;
     click(app, close);
-    assert!(app.state.image_preview.is_none());
+    assert!(app.state.image_preview.current.is_none());
 
     let agent_header = app
         .layout_for(metrics())
@@ -174,7 +174,7 @@ fn pointer_opens_workspace_settings_from_the_toolbar() {
     let app = &mut workbench.app;
     app.state
         .set_workspaces(vec![workspace("Toolbar controls")]);
-    app.state.sidebar_override = Some(true);
+    app.state.sidebar.override_panel = Some(true);
 
     let layout = app.layout_for(metrics());
     let toolbar = layout.workspace_toolbar(1.).unwrap();
@@ -189,7 +189,7 @@ fn pointer_switches_layout_and_focus_and_releases_resized_divider() {
     app.state.set_workspaces(vec![workspace("Split controls")]);
 
     let layout = app.layout_for(metrics());
-    assert!(app.state.zoomed);
+    assert!(app.state.zoomed());
     click(
         app,
         layout
@@ -197,7 +197,7 @@ fn pointer_switches_layout_and_focus_and_releases_resized_divider() {
             .unwrap()
             .rect(daedalus_ui::layout::WorkspaceControl::TerminalLayout),
     );
-    assert!(!app.state.zoomed);
+    assert!(!app.state.zoomed());
 
     let layout = app.layout_for(metrics());
     assert!(!layout.stacked);
@@ -234,7 +234,7 @@ fn split_divider_focus_survives_stacking_and_cancels_the_old_drag() {
     let app = &mut workbench.app;
     app.state
         .set_workspaces(vec![workspace("Resize split controls")]);
-    app.state.zoomed = false;
+    app.state.set_zoomed(false);
     let wide = app.layout_for(metrics());
     let column = wide
         .dividers(1.)
@@ -255,12 +255,12 @@ fn split_divider_focus_survives_stacking_and_cancels_the_old_drag() {
     });
     assert!(stacked.stacked);
     app.reconcile_dividers(&stacked);
-    assert_eq!(app.state.focused_divider, Some(Divider::UpperRow));
+    assert_eq!(app.state.focused_divider(), Some(Divider::UpperRow));
     assert_eq!(app.pointer.splits.fraction(Divider::Column), initial);
     assert!(!app.pointer.dragging_divider());
     app.focus_divider(Some(Divider::LowerRow));
     app.reconcile_dividers(&wide);
-    assert_eq!(app.state.focused_divider, Some(Divider::RightRow));
+    assert_eq!(app.state.focused_divider(), Some(Divider::RightRow));
 }
 
 #[test]
@@ -275,8 +275,8 @@ fn shared_layout_and_workspace_changes_retire_an_old_divider_drag() {
     let second = workspace("Other workspace");
     app.state
         .set_workspaces(vec![first.clone(), second.clone()]);
-    app.state.workbench_capable = true;
-    app.state.zoomed = false;
+    app.state.daemon_features.workbench = true;
+    app.state.set_zoomed(false);
     let begin = |app: &mut DaedalusApp| {
         let layout = app.layout_for(metrics());
         let handle = layout.dividers(1.)[0];
@@ -363,7 +363,7 @@ fn terminal_copy_and_paste_use_the_real_clipboard_and_focused_pane() {
     let agent = ws.panes[0].id;
     workbench.app.state.set_workspaces(vec![ws]);
     workbench.app.handle_ui_action(UiAction::CopySelection);
-    assert!(workbench.app.state.toast.is_none());
+    assert!(workbench.app.state.toast.current.is_none());
 
     let pane = workbench.app.state.panes.get_mut(&agent).unwrap();
     pane.viewport_rows = vec![GridRow {

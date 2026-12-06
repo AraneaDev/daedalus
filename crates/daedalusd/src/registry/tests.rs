@@ -156,7 +156,7 @@ async fn pane_shell_bootstrap_preserves_effective_zsh_and_fish_paths() {
         }
     }
     registry
-        .close_workspace(workspace.id, false, false, false)
+        .close_workspace(workspace.id, false, WorktreeRemoval::Keep)
         .await
         .unwrap();
 }
@@ -190,13 +190,13 @@ async fn workspace_create_list_and_close_lifecycle() {
     assert_eq!(listed[0].id, ws.id);
 
     registry
-        .close_workspace(ws.id, false, false, false)
+        .close_workspace(ws.id, false, WorktreeRemoval::Keep)
         .await
         .unwrap();
     assert!(registry.list_workspaces().await.is_empty());
 
     let err = registry
-        .close_workspace(ws.id, false, false, false)
+        .close_workspace(ws.id, false, WorktreeRemoval::Keep)
         .await
         .unwrap_err();
     assert!(matches!(err, ProtoError::WorkspaceNotFound(_)));
@@ -252,8 +252,7 @@ async fn compose_only_cleanup_rejects_a_retargeted_alias_before_draining() {
                 workspace.id,
                 WorkspaceCloseOptions {
                     compose_down: true,
-                    remove_worktree: false,
-                    force_remove_worktree: false,
+                    worktree: WorktreeRemoval::Keep,
                     persist: true,
                 },
                 WorkspaceCleanupCommands {
@@ -296,7 +295,7 @@ async fn compose_only_cleanup_rejects_a_retargeted_alias_before_draining() {
     std::fs::remove_file(&alias).unwrap();
     symlink(&target, &alias).unwrap();
     registry
-        .close_workspace(ordinary.id, false, false, false)
+        .close_workspace(ordinary.id, false, WorktreeRemoval::Keep)
         .await
         .unwrap();
 }
@@ -335,8 +334,7 @@ async fn check_removal_with_moved_alias(restart: bool) {
                 id,
                 WorkspaceCloseOptions {
                     compose_down: false,
-                    remove_worktree: true,
-                    force_remove_worktree: false,
+                    worktree: WorktreeRemoval::Remove,
                     persist: true,
                 },
                 WorkspaceCleanupCommands {
@@ -452,7 +450,7 @@ async fn check_removal_with_moved_alias(restart: bool) {
     assert!(original.is_dir() && replacement.is_dir());
 
     registry
-        .close_workspace(workspace.id, false, false, false)
+        .close_workspace(workspace.id, false, WorktreeRemoval::Keep)
         .await
         .unwrap();
     let stable = registry
@@ -488,7 +486,7 @@ async fn check_removal_with_moved_alias(restart: bool) {
         assert!(!committed);
         assert!(!dir.path().join("removal-record").exists());
         legacy_alias
-            .close_workspace(workspace.id, false, false, false)
+            .close_workspace(workspace.id, false, WorktreeRemoval::Keep)
             .await
             .unwrap();
         drop(legacy_alias);
@@ -566,7 +564,7 @@ async fn checkout_removal_respects_shared_and_pending_registrations() {
     std::fs::create_dir(&alias).unwrap();
 
     let create_guard = registry.create_lock.lock().await;
-    let close = registry.close_workspace(first.id, false, true, false);
+    let close = registry.close_workspace(first.id, false, WorktreeRemoval::Remove);
     tokio::pin!(close);
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(100), &mut close)
@@ -587,7 +585,7 @@ async fn checkout_removal_respects_shared_and_pending_registrations() {
     assert_eq!(registry.list_workspaces().await.len(), 2);
 
     registry
-        .close_workspace(first.id, false, false, false)
+        .close_workspace(first.id, false, WorktreeRemoval::Keep)
         .await
         .unwrap();
     assert!(checkout.is_dir());
@@ -612,7 +610,7 @@ async fn checkout_removal_respects_shared_and_pending_registrations() {
         .await
         .unwrap();
     let error = registry
-        .close_workspace(sibling.id, false, true, false)
+        .close_workspace(sibling.id, false, WorktreeRemoval::Remove)
         .await
         .unwrap_err();
     assert!(matches!(error, ProtoError::InvalidRequest(message) if message.contains("nested")));
@@ -620,7 +618,7 @@ async fn checkout_removal_respects_shared_and_pending_registrations() {
     #[cfg(unix)]
     let mut deferred = registry.workspaces.read().await[&descendant.id].to_persisted();
     registry
-        .close_workspace(descendant.id, false, false, false)
+        .close_workspace(descendant.id, false, WorktreeRemoval::Keep)
         .await
         .unwrap();
     #[cfg(unix)]
@@ -637,8 +635,7 @@ async fn checkout_removal_respects_shared_and_pending_registrations() {
                 sibling.id,
                 WorkspaceCloseOptions {
                     compose_down: false,
-                    remove_worktree: true,
-                    force_remove_worktree: false,
+                    worktree: WorktreeRemoval::Remove,
                     persist: true,
                 },
                 WorkspaceCleanupCommands {
@@ -657,7 +654,7 @@ async fn checkout_removal_respects_shared_and_pending_registrations() {
         registry.deferred_workspaces.write().await.clear();
     }
     registry
-        .close_workspace(sibling.id, false, true, false)
+        .close_workspace(sibling.id, false, WorktreeRemoval::Remove)
         .await
         .unwrap();
     assert!(!checkout.exists());
@@ -778,7 +775,7 @@ async fn slot_allocation_reuses_lowest_freed_slot() {
     assert_eq!(ws2.slot_index, 2);
 
     registry
-        .close_workspace(ws1.id, false, false, false)
+        .close_workspace(ws1.id, false, WorktreeRemoval::Keep)
         .await
         .unwrap();
     let ws_reused = registry
@@ -845,7 +842,7 @@ async fn compose_ports_are_disjoint_when_slot_zero_is_reused() {
     );
 
     registry
-        .close_workspace(primary.id, false, false, false)
+        .close_workspace(primary.id, false, WorktreeRemoval::Keep)
         .await
         .unwrap();
     let replacement_dir = dir.path().join("replacement");
@@ -1451,7 +1448,7 @@ async fn pane_spawn_send_input_snapshot_resize_and_workspace_close() {
     assert_eq!(handle.summary().await.unwrap().cols, 100);
 
     registry
-        .close_workspace(ws.id, false, false, false)
+        .close_workspace(ws.id, false, WorktreeRemoval::Keep)
         .await
         .unwrap();
     let err = registry.get_pane(summary.id).await.unwrap_err();
@@ -1806,7 +1803,7 @@ async fn concurrent_spawn_pane_and_close_workspace_does_not_leak_pane() {
             24,
             HashMap::new(),
         );
-        let close_fut = reg_close.close_workspace(ws.id, false, false, false);
+        let close_fut = reg_close.close_workspace(ws.id, false, WorktreeRemoval::Keep);
 
         let (spawn_res, close_res) = tokio::join!(spawn_fut, close_fut);
         assert!(close_res.is_ok());
@@ -1955,7 +1952,7 @@ async fn failed_lifecycle_snapshot_keeps_registration_retriable_and_consistent()
         .create_workspace("unpublished".into(), other.clone(), HashMap::new())
         .await;
     let failed_close = registry
-        .close_workspace(saved.id, false, false, false)
+        .close_workspace(saved.id, false, WorktreeRemoval::Keep)
         .await;
     assert!(
         matches!(failed_create, Err(ProtoError::IoError(_))),
@@ -1984,7 +1981,7 @@ async fn failed_lifecycle_snapshot_keeps_registration_retriable_and_consistent()
         saved.id
     );
     registry
-        .close_workspace(saved.id, false, false, false)
+        .close_workspace(saved.id, false, WorktreeRemoval::Keep)
         .await
         .unwrap();
     let created = registry
@@ -2299,7 +2296,7 @@ async fn legacy_compose_collisions_are_retired_without_renaming_other_projects()
             names.get(&workspace.id)
         );
         registry
-            .close_workspace(workspace.id, false, false, false)
+            .close_workspace(workspace.id, false, WorktreeRemoval::Keep)
             .await
             .unwrap();
     }
@@ -2384,8 +2381,7 @@ async fn compose_teardown_requires_available_workspace_environment_after_restore
             transient.id,
             WorkspaceCloseOptions {
                 compose_down: true,
-                remove_worktree: false,
-                force_remove_worktree: false,
+                worktree: WorktreeRemoval::Keep,
                 persist: true,
             },
             WorkspaceCleanupCommands {
@@ -2636,8 +2632,7 @@ async fn close_retry_does_not_repeat_successful_compose_teardown() {
                 workspace.id,
                 WorkspaceCloseOptions {
                     compose_down: true,
-                    remove_worktree: true,
-                    force_remove_worktree: true,
+                    worktree: WorktreeRemoval::Force,
                     persist: true,
                 },
                 WorkspaceCleanupCommands {
@@ -2738,7 +2733,7 @@ async fn failed_worktree_snapshot_rolls_back_creation_and_allows_close_retry() {
 
     block_save();
     let error = registry
-        .close_workspace(worktree.id, false, true, false)
+        .close_workspace(worktree.id, false, WorktreeRemoval::Remove)
         .await
         .unwrap_err();
     assert!(
@@ -2750,7 +2745,7 @@ async fn failed_worktree_snapshot_rolls_back_creation_and_allows_close_retry() {
     assert_eq!(registry.list_workspaces().await.len(), 2);
     recover();
     registry
-        .close_workspace(worktree.id, false, true, false)
+        .close_workspace(worktree.id, false, WorktreeRemoval::Remove)
         .await
         .unwrap();
     let loaded = StateStore::new(state_path).load().unwrap();
@@ -2805,8 +2800,7 @@ async fn closing_workspace_releases_publication_before_waiting_for_workbench_evi
                 closing,
                 WorkspaceCloseOptions {
                     compose_down: true,
-                    remove_worktree: false,
-                    force_remove_worktree: false,
+                    worktree: WorktreeRemoval::Keep,
                     persist: true,
                 },
                 WorkspaceCleanupCommands {
@@ -2962,7 +2956,7 @@ async fn agent_bus_snapshot_follows_the_durable_workspace_registration() {
     std::fs::create_dir(&state_path).unwrap();
     assert!(
         registry
-            .close_workspace(workspace.id, false, false, false)
+            .close_workspace(workspace.id, false, WorktreeRemoval::Keep)
             .await
             .is_err()
     );
@@ -2979,7 +2973,7 @@ async fn agent_bus_snapshot_follows_the_durable_workspace_registration() {
         Reply::Members { participants, .. } if participants.len() == 1 && participants[0].name == "worker"
     ));
     restarted
-        .close_workspace(workspace.id, false, false, false)
+        .close_workspace(workspace.id, false, WorktreeRemoval::Keep)
         .await
         .unwrap();
     assert!(!snapshot.exists());
@@ -3036,7 +3030,7 @@ async fn cancelled_agent_bus_request_keeps_workspace_lifecycle_locked() {
     drop(writer);
 
     registry
-        .close_workspace(id, false, false, false)
+        .close_workspace(id, false, WorktreeRemoval::Keep)
         .await
         .unwrap();
     assert!(still_locked);
@@ -3068,7 +3062,7 @@ async fn rejected_snapshots_survive_workspace_mutations() {
             Err(ProtoError::IoError(_))
         ));
         registry
-            .close_workspace(ws.id, false, false, false)
+            .close_workspace(ws.id, false, WorktreeRemoval::Keep)
             .await
             .unwrap();
         assert_eq!(std::fs::read(state_file).unwrap(), original);
@@ -3347,7 +3341,7 @@ async fn persistence_saves_on_create_close_and_restores_dormant_skipping_deleted
     assert_ne!(reloaded.workspaces[0].id, ws_drop.id);
 
     // Closing workspace removes it from state.json.
-    reg2.close_workspace(ws_keep.id, false, false, false)
+    reg2.close_workspace(ws_keep.id, false, WorktreeRemoval::Keep)
         .await
         .unwrap();
     let after_close = StateStore::new(state_path).load().unwrap();

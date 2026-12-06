@@ -1,5 +1,5 @@
 use super::{Control, Page, PaneWidgetPreset, PresetExecutable, SettingsDialog};
-use crate::state::AgentPreset;
+use crate::agent_preset::AgentPreset;
 use daedalus_proto::workbench::{CommandOutput, WidgetElement};
 use daedalus_proto::{AgentState, PaneRole, StatusLevel};
 

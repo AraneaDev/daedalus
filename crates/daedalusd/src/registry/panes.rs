@@ -410,9 +410,11 @@ impl Registry {
 
         let previous = {
             let mut workspaces = self.workspaces.write().await;
-            let ws = workspaces
-                .get_mut(&workspace_id)
-                .expect("workspace lifecycle lock held");
+            let Some(ws) = workspaces.get_mut(&workspace_id) else {
+                drop(workspaces);
+                handle.close().await;
+                return Err(ProtoError::WorkspaceNotFound(workspace_id));
+            };
             let mut panes = self.panes.write().await;
             let previous = old_pane_id.and_then(|old| {
                 ws.pane_ids.retain(|id| *id != old);

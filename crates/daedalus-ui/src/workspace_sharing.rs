@@ -111,8 +111,8 @@ impl DaedalusApp {
     }
 
     pub(super) fn prepare_workbench_settings(&mut self, id: WorkspaceId) {
-        self.state.settings.custom_supported = self.state.workbench_capable;
-        if !self.state.workbench_capable {
+        self.state.settings.custom_supported = self.state.daemon_features.workbench;
+        if !self.state.daemon_features.workbench {
             return;
         }
         if let Some((_, state)) = self
@@ -131,7 +131,9 @@ impl DaedalusApp {
     }
 
     pub(super) fn poll_workbench(&mut self) {
-        if !self.state.workbench_capable || self.state.connection != ConnectionState::Connected {
+        if !self.state.daemon_features.workbench
+            || self.state.connection != ConnectionState::Connected
+        {
             self.widget_refresh_at = None;
             return;
         }

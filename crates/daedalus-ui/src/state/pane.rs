@@ -6,6 +6,8 @@ use daedalus_proto::{
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_SCROLLBACK_GENERATION: AtomicU64 = AtomicU64::new(1);
+// Shared by every pane so a stamp never repeats, even for a pane id that is closed and reopened.
+static NEXT_ROW_GENERATION: AtomicU64 = AtomicU64::new(1);
 // The daemon caps the typed TerminalScrollback request at 256 rows.
 const MAX_HISTORY_PAGE_ROWS: usize = 256;
 
@@ -33,7 +35,10 @@ pub struct PaneViewState {
     live_view_start: usize,
     pub(crate) history_generation: u64,
     pub scrolled_rows: Option<Vec<GridRow>>,
-    pub dirty_row_indices: Vec<usize>,
+    /// Generation at which each visible row last changed, indexed by visible row.
+    row_generations: Vec<u64>,
+    /// Newest generation stamped on any row of this pane.
+    row_generation: u64,
     pub selection: Option<Selection>,
     pub agent_preset: Option<AgentPreset>,
     pub cargo_preset: Option<crate::assignments::CargoPreset>,
@@ -86,7 +91,8 @@ impl PaneViewState {
             live_view_start: 0,
             history_generation: 0,
             scrolled_rows: None,
-            dirty_row_indices: Vec::new(),
+            row_generations: Vec::new(),
+            row_generation: 0,
             selection: None,
             agent_preset: preset,
             cargo_preset,
@@ -212,10 +218,8 @@ impl PaneViewState {
                 }
             }
             self.viewport_rows[idx] = row;
-            if let Some(visible_index) = idx.checked_sub(self.live_view_start)
-                && !self.dirty_row_indices.contains(&visible_index)
-            {
-                self.dirty_row_indices.push(visible_index);
+            if let Some(visible_index) = idx.checked_sub(self.live_view_start) {
+                self.mark_row_dirty(visible_index);
             }
         }
 
@@ -481,14 +485,38 @@ impl PaneViewState {
         self.set_live_view_start(0);
     }
 
-    /// Drains and returns dirty row indices that need `glyphon` re-shaping.
-    pub fn take_dirty_rows(&mut self) -> Vec<usize> {
-        std::mem::take(&mut self.dirty_row_indices)
+    /// Newest row generation; pass it to `dirty_rows_since` to see later changes only.
+    pub fn row_generation(&self) -> u64 {
+        self.row_generation
+    }
+
+    /// Visible row indices that changed after `generation` and need `glyphon` re-shaping.
+    pub fn dirty_rows_since(&self, generation: u64) -> Vec<usize> {
+        self.row_generations
+            .iter()
+            .enumerate()
+            .filter(|&(_, &row)| row > generation)
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    fn next_row_generation(&mut self) -> u64 {
+        self.row_generation = NEXT_ROW_GENERATION.fetch_add(1, Ordering::Relaxed);
+        self.row_generation
+    }
+
+    fn mark_row_dirty(&mut self, visible_index: usize) {
+        let generation = self.next_row_generation();
+        if self.row_generations.len() <= visible_index {
+            self.row_generations.resize(visible_index + 1, 0);
+        }
+        self.row_generations[visible_index] = generation;
     }
 
     pub fn mark_all_visible_dirty(&mut self) {
         let len = self.visible_rows().len();
-        self.dirty_row_indices = (0..len).collect();
+        let generation = self.next_row_generation();
+        self.row_generations = vec![generation; len];
     }
 }
 
@@ -539,7 +567,7 @@ mod tests {
             history_generation: 0,
             scrollback_len: 0,
         });
-        let _ = pane.take_dirty_rows();
+        let drawn = pane.row_generation();
 
         // Older (seq < last_seq) and duplicate (seq == last_seq) deltas must be ignored
         for stale_seq in [4, 5] {
@@ -563,7 +591,7 @@ mod tests {
             assert_eq!(pane.last_seq, 5);
             assert_eq!(row_text(&pane.visible_rows()[0]), "fresh-row");
             assert_eq!(pane.cursor.col, 1);
-            assert!(pane.dirty_row_indices.is_empty());
+            assert!(pane.dirty_rows_since(drawn).is_empty());
         }
 
         // Newer delta (seq > last_seq) applies normally
@@ -587,7 +615,7 @@ mod tests {
         assert_eq!(pane.last_seq, 6);
         assert_eq!(row_text(&pane.visible_rows()[0]), "newer-row");
         assert_eq!(pane.cursor.col, 4);
-        assert_eq!(pane.dirty_row_indices, vec![0]);
+        assert_eq!(pane.dirty_rows_since(drawn), vec![0]);
     }
 
     #[test]

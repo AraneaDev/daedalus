@@ -1,7 +1,8 @@
 use super::rpc::{RpcConnection, RpcError};
 use super::typed_actions;
 use super::{DEFAULT_PANE_COLS, DEFAULT_PANE_ROWS, PaneSelection, UiEvent, UiEventSink};
-use crate::state::{AgentPreset, AgentReplacement};
+use crate::agent_preset::AgentPreset;
+use crate::ui_commands::AgentReplacement;
 use daedalus_proto::actions::{
     ActionRequest, ActionResult, ClientActionSource, DefaultAgent, PaneProvisionOptions,
     PaneProvisionOutcome, ProvisionState, VERSION,
@@ -990,7 +991,7 @@ mod tests {
             workspace_id,
             old_pane_id: None,
             role: PaneRole::Runner,
-            options: crate::settings::TerminalLaunchOptions {
+            options: crate::ui_commands::TerminalLaunchOptions {
                 command: Some(vec!["local-check".into(), "with spaces".into(), "".into()]),
                 shell: Some("/bin/sh".into()),
                 env: HashMap::from([("MODE".into(), "local review".into())]),

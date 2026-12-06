@@ -266,6 +266,7 @@ impl ProcessHandle {
         }
     }
 
+    #[cfg(test)]
     pub fn wait_exit(&mut self) -> Option<i32> {
         self.child.wait().ok().map(|s| s.exit_code() as i32)
     }

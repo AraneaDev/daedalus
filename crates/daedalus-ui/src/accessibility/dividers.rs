@@ -57,7 +57,7 @@ pub(super) fn append(
         ] {
             node.add_action(action);
         }
-        if state.focused_divider == Some(divider) {
+        if state.focused_divider() == Some(divider) {
             focus = Some(id);
         }
         root.push_child(id);

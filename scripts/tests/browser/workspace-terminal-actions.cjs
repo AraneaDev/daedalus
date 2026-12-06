@@ -619,6 +619,34 @@ test("a delayed PNG link cannot replace a newer Find session", async (t) => {
   assert.equal(await page.locator("#image-peek").isVisible(), false);
 });
 
+test("switching pane closes the image preview and ignores its late reply", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  let received = false;
+  const { page } = await start(t, userWorkspace, async (page, state) => {
+    state.copyRows = [row("reports/plot.png", 0, 12)];
+    await page.route("**/api/v2/actions/terminal.preview_image", async (route) => {
+      const response = await route.fetch();
+      received = true;
+      await held;
+      await route.fulfill({ response });
+    });
+  });
+  const output = page.locator('#screen a[data-preview-image="reports/plot.png"]').first();
+  await output.waitFor();
+  await output.press("Enter");
+  await poll(() => received);
+  await page.getByTestId("terminal-" + secondPane).click();
+  await poll(async () => (await page.locator("#pane-id").textContent()) === secondPane);
+  const reply = page.waitForResponse((response) => response.url().endsWith("/terminal.preview_image"));
+  release();
+  await afterBrowserReply(page, await reply);
+  assert.equal(await page.locator("#pane-id").textContent(), secondPane);
+  assert.equal(await page.locator("#image-peek").isVisible(), false);
+  assert.equal(await page.getByTestId("terminal-image-preview").count(), 0);
+});
+
 test("tall PNG previews stay inside the active Split pane at desktop and phone widths", async (t) => {
   const { page } = await start(t, userWorkspace, async (page, state) => {
     state.settings.document.layout = { split_view: true, splits: { right_row: 850, upper: 450, lower: 850 } };

@@ -1,8 +1,10 @@
 pub mod activity_history;
 pub mod agent_board;
+pub mod agent_preset;
 pub mod assignments;
 pub mod bridge;
 pub mod config;
+pub mod geometry;
 pub mod input;
 pub mod layout;
 pub mod links;
@@ -16,10 +18,14 @@ pub mod setup_review;
 pub mod setup_tools;
 pub mod sidebar_content;
 pub mod state;
+pub mod text_edit;
+mod text_measure;
 pub mod theme;
+pub mod ui_commands;
 pub mod widget_editor;
 pub mod workspace_form;
 pub mod workspace_widgets;
 
 pub mod action_feed;
 pub mod view_preferences;
+pub mod workbench_operation;

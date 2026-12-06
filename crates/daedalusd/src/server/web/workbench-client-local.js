@@ -1,5 +1,5 @@
 import { byId, downloadToml, on } from "./workbench-ui.js";
-import { announce, originLabels, sessionId, showDialog, token } from "./workbench.js";
+import { announce, originLabels, session as workbenchSession, sessionId, showDialog } from "./workbench.js";
 
 const localTextLimit = 256 * 1024;
 const localCommandPath = "/api/v2/client/command";
@@ -199,7 +199,7 @@ async function pollLocalClient(generation) {
   const session = localCredential;
   try {
     if (!session) {
-      const reply = await localPost("/api/v2/client/register", token, {
+      const reply = await localPost("/api/v2/client/register", workbenchSession.token, {
         session_id: sessionId, clipboard: Boolean(navigator.clipboard?.readText && navigator.clipboard?.writeText),
       });
       if (generation === localPollGeneration) localCredential = reply.credential;
@@ -306,13 +306,13 @@ window.addEventListener("pagehide", () => {
   }
 });
 window.addEventListener("pageshow", (event) => {
-  if (event.persisted && token) {
+  if (event.persisted && workbenchSession.token) {
     localPageActive = true;
     void pollLocalClient(++localPollGeneration);
   }
 });
 function startLocalClient() {
-  if (token) void pollLocalClient(++localPollGeneration);
+  if (workbenchSession.token) void pollLocalClient(++localPollGeneration);
 }
 
 export {

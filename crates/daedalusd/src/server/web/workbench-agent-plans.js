@@ -9,7 +9,7 @@ import { fillSelect, paneOptions } from "./workbench-coordination.js";
 import {
   button, byId, element, labeledInput, on, stableList, textInput, valueOf,
 } from "./workbench-ui.js";
-import { actionRpc, activeWorkspace, originLabels, paneSummary } from "./workbench.js";
+import { actionRpc, originLabels, paneSummary, session } from "./workbench.js";
 
 const planStatus = {
   waiting_for_plan: "Waiting for plan", awaiting_approval: "Awaiting approval", running: "In progress",
@@ -505,7 +505,7 @@ function renderPlanBoard(view) {
   const showGoalEntry = planOverview && plans && !plans.active && !planError;
   const goalSetup = showGoalEntry && !canCreateGoal(view) ? boardSetupStep(view, true) : null;
   stableList(panel, JSON.stringify([plans, planError, planOverview, expandedPlan, expandedTask, showPlanHistory, view.goalHandoff,
-    Boolean(view.state), activeWorkspace?.panes.map(({ id }) => id), goalSetup]), () => {
+    Boolean(view.state), session.activeWorkspace?.panes.map(({ id }) => id), goalSetup]), () => {
     if (!plans) return [element("p", planError ? "Goal plans unavailable · " + planError : "Loading goal plan…")];
     const overview = button(planOverview ? "Back" : "Goals",
       () => setPlanOverview(view, !planOverview), null, planOverview ? "chevron-left" : "board");

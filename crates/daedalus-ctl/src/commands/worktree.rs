@@ -1,4 +1,5 @@
-use super::workspace::{persistence_warning, print_persistence_warning};
+use super::common::print_persistence_warning;
+use super::workspace::persistence_warning;
 use crate::client::DaemonClient;
 use crate::{WorktreeAction, parse_env_pairs, unexpected_response};
 use daedalus_proto::ClientMessage;

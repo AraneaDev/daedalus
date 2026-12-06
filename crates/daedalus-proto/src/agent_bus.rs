@@ -60,6 +60,16 @@ pub enum Request {
     },
 }
 
+impl Request {
+    /// Whether this request changes bus state, as opposed to reading it.
+    pub fn is_write(&self) -> bool {
+        !matches!(
+            self,
+            Self::List | Self::Board | Self::Inbox { .. } | Self::Timeline { .. }
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalMode {
@@ -105,6 +115,52 @@ pub struct Board {
     pub managed_busy: Vec<String>,
     /// Recent workspace events in chronological order.
     pub recent: Vec<Event>,
+}
+
+/// Where a task sits on the board.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskStage {
+    Proposal,
+    Queued,
+    Claimed,
+}
+
+impl Board {
+    pub fn participant_online(&self, name: &str) -> bool {
+        self.participants
+            .iter()
+            .any(|member| member.name == name && member.online)
+    }
+
+    /// Finds a proposal or a queued task by ID.
+    pub fn task(&self, id: Uuid) -> Option<&Task> {
+        self.proposals
+            .iter()
+            .chain(&self.tasks)
+            .find(|task| task.id == id)
+    }
+
+    pub fn stage(&self, id: Uuid) -> Option<TaskStage> {
+        if self.proposals.iter().any(|proposal| proposal.id == id) {
+            Some(TaskStage::Proposal)
+        } else {
+            self.tasks.iter().find(|task| task.id == id).map(|task| {
+                if task.claimed {
+                    TaskStage::Claimed
+                } else {
+                    TaskStage::Queued
+                }
+            })
+        }
+    }
+
+    /// A pane can be bound unless a participant holds it, except an offline
+    /// `returning_owner` reclaiming its own pane.
+    pub fn can_bind_pane(&self, pane: PaneId, returning_owner: Option<&str>) -> bool {
+        self.participants.iter().all(|member| {
+            member.pane != pane || !member.online && returning_owner == Some(member.name.as_str())
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

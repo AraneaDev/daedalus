@@ -135,7 +135,7 @@ impl TextRenderer {
                     (layout.run_tests_button, "Run tests"),
                     (
                         layout.layout_button,
-                        if state.zoomed { "Split" } else { "Focus" },
+                        if state.zoomed() { "Split" } else { "Focus" },
                     ),
                 ] {
                     let Some(target) = target else { continue };
@@ -369,12 +369,12 @@ impl TextRenderer {
                 (
                     layout.sidebar_sharing,
                     WorkbenchIcon::Sharing,
-                    state.hovered_sidebar_sharing,
+                    state.hover.sidebar_sharing,
                 ),
                 (
                     layout.sidebar_activity,
                     WorkbenchIcon::Activity,
-                    state.hovered_sidebar_activity,
+                    state.hover.sidebar_activity,
                 ),
             ] {
                 if let Some((_, rect)) = control {

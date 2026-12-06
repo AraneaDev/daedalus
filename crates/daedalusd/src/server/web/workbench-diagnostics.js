@@ -2,7 +2,7 @@ import { localClipboardWrite } from "./workbench-client-local.js";
 import { diagnosticsSections } from "./workbench-diagnostics-report.js";
 import { byId, element, on } from "./workbench-ui.js";
 import {
-  actionEvents, daemonEpoch, eventCursor, execute, inspectSession, observePersistence, workspaceGeneration, workspaceId,
+  execute, inspectSession, observePersistence, session,
 } from "./workbench.js";
 
 let diagnosticsRequest = 0;
@@ -13,7 +13,7 @@ const diagnosticsWorkspaceMessage = "The workspace changed. Refresh diagnostics 
 
 function showDiagnosticsFreshness() {
   const last = diagnosticsFreshness;
-  const time = last?.epoch === eventCursor?.epoch && (!daemonEpoch || last?.epoch === daemonEpoch) && last?.workspace === workspaceId
+  const time = last?.epoch === session.eventCursor?.epoch && (!session.daemonEpoch || last?.epoch === session.daemonEpoch) && last?.workspace === session.workspaceId
     ? last?.time : null;
   byId("diagnostics-freshness").textContent = "Last successful refresh · " + (time ?? "Unavailable");
 }
@@ -34,16 +34,16 @@ async function refreshDiagnostics(captureSettingsPanel) {
   const dialog = byId("settings");
   if (!dialog.open || byId("settings-diagnostics").hidden) return;
   const settingsPanelIsCurrent = captureSettingsPanel();
-  const target = workspaceId;
-  const generation = workspaceGeneration;
+  const target = session.workspaceId;
+  const generation = session.workspaceGeneration;
   const ticket = ++diagnosticsRequest;
   const isCurrentPanel = () => settingsPanelIsCurrent() && ticket === diagnosticsRequest;
-  const isCurrentWorkspace = () => target === workspaceId && generation === workspaceGeneration;
+  const isCurrentWorkspace = () => target === session.workspaceId && generation === session.workspaceGeneration;
   const isCurrent = () => isCurrentPanel() && isCurrentWorkspace();
-  const startingEpoch = eventCursor?.epoch;
-  const startingConnectionEpoch = daemonEpoch;
+  const startingEpoch = session.eventCursor?.epoch;
+  const startingConnectionEpoch = session.daemonEpoch;
   const connectionChanged = (...replyEpochs) => new Set([
-    startingEpoch, startingConnectionEpoch, eventCursor?.epoch, daemonEpoch, ...replyEpochs,
+    startingEpoch, startingConnectionEpoch, session.eventCursor?.epoch, session.daemonEpoch, ...replyEpochs,
   ].filter(Boolean)).size > 1;
   const results = byId("diagnostic-results");
   const status = byId("diagnostics-status");
@@ -65,7 +65,7 @@ async function refreshDiagnostics(captureSettingsPanel) {
     observePersistence(inspection);
     diagnosticsFreshness = { workspace: target, epoch: inspection.epoch, time: new Date().toISOString().slice(11, 19) + " UTC" };
     showDiagnosticsFreshness();
-    const sections = diagnosticsSections(inspection.session, workspace?.value, actionEvents);
+    const sections = diagnosticsSections(inspection.session, workspace?.value, session.actionEvents);
     results.replaceChildren(...sections.map(([title, lines, icon], index) => {
       const section = element("section");
       const heading = element("h3", title);

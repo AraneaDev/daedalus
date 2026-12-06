@@ -5,12 +5,14 @@ use super::{
     BOARD_RESULT_SIZE, BOARD_TEXT_INSET, INBOX_MESSAGE_LINE_HEIGHT, INBOX_MESSAGE_SIZE, Rows,
     label,
 };
+use crate::text_measure::{TextMeasure, with_text_measure};
 use glyphon::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping};
-use std::{cell::RefCell, collections::HashMap};
+use std::collections::HashMap;
 use unicode_segmentation::UnicodeSegmentation;
 
-pub(super) struct BoardLabelLayout {
-    fonts: FontSystem,
+/// Board label measurements, kept in the shared [`TextMeasure`].
+#[derive(Default)]
+pub(crate) struct BoardLabelCaches {
     geometry: Option<(f32, f32)>,
     labels: HashMap<String, BoardLabelLines>,
     messages: HashMap<String, BoardLabelLines>,
@@ -41,18 +43,23 @@ struct ResultLabel {
     lines: Vec<String>,
 }
 
-thread_local! {
-    pub(super) static BOARD_LABEL_LAYOUT: RefCell<BoardLabelLayout> = RefCell::new(BoardLabelLayout {
-        fonts: FontSystem::new(),
-        geometry: None,
-        labels: HashMap::new(),
-        messages: HashMap::new(),
-        result: None,
-        context: None,
-        context_policy: None,
-        section_status: None,
-        explanations: HashMap::new(),
-    });
+pub(super) struct BoardLabelLayout<'a> {
+    fonts: &'a mut FontSystem,
+    caches: &'a mut BoardLabelCaches,
+}
+
+pub(super) fn with_board_label_layout<R>(f: impl FnOnce(&mut BoardLabelLayout<'_>) -> R) -> R {
+    with_text_measure(|measure| {
+        let TextMeasure {
+            fonts,
+            board_labels,
+            ..
+        } = measure;
+        f(&mut BoardLabelLayout {
+            fonts,
+            caches: board_labels,
+        })
+    })
 }
 
 pub(super) fn wrapped_label_lines(
@@ -72,15 +79,19 @@ pub(super) fn measure_board_label(
 ) -> (usize, f32) {
     use glyphon::cosmic_text::Wrap;
 
-    BOARD_LABEL_LAYOUT.with_borrow_mut(|layout| {
-        let BoardLabelLayout {
+    with_text_measure(|measure| {
+        let TextMeasure {
             fonts,
-            context,
-            context_policy,
-            section_status,
-            explanations,
+            board_labels:
+                BoardLabelCaches {
+                    context,
+                    context_policy,
+                    section_status,
+                    explanations,
+                    ..
+                },
             ..
-        } = layout;
+        } = measure;
         let (cached, font, line_height) = match appearance {
             Appearance::Context => (context, BOARD_CONTEXT_FONT_SIZE, BOARD_CONTEXT_LINE_HEIGHT),
             Appearance::ContextPolicy => (
@@ -226,14 +237,15 @@ fn board_label_lines(
     lines
 }
 
-impl BoardLabelLayout {
+impl BoardLabelLayout<'_> {
     pub(super) fn prepare(&mut self, width: f32, scale: f32) {
         let geometry = Some((width, scale));
-        if self.geometry != geometry {
-            self.geometry = geometry;
-            self.labels.clear();
-            self.messages.clear();
-            self.result = None;
+        let caches = &mut *self.caches;
+        if caches.geometry != geometry {
+            caches.geometry = geometry;
+            caches.labels.clear();
+            caches.messages.clear();
+            caches.result = None;
         }
     }
 
@@ -246,24 +258,24 @@ impl BoardLabelLayout {
         appearance: Appearance,
     ) {
         let lines = if appearance == Appearance::ResultBody {
-            let cached = match self.result.as_ref() {
+            let cached = match self.caches.result.as_ref() {
                 Some(cached) if cached.text == text => cached,
-                _ => self.result.insert(ResultLabel {
+                _ => self.caches.result.insert(ResultLabel {
                     text: text.into(),
-                    lines: board_label_lines(&mut self.fonts, text, width, scale, appearance),
+                    lines: board_label_lines(self.fonts, text, width, scale, appearance),
                 }),
             };
             &cached.lines
         } else {
             let labels = if appearance == Appearance::MessageBody {
-                &mut self.messages
+                &mut self.caches.messages
             } else {
-                &mut self.labels
+                &mut self.caches.labels
             };
             let cached = if let Some(cached) = labels.get_mut(text) {
                 cached
             } else {
-                let lines = board_label_lines(&mut self.fonts, text, width, scale, appearance);
+                let lines = board_label_lines(self.fonts, text, width, scale, appearance);
                 labels
                     .entry(text.into())
                     .or_insert(BoardLabelLines { lines, seen: false })
@@ -275,7 +287,7 @@ impl BoardLabelLayout {
     }
 
     pub(super) fn retain_visible_labels(&mut self) {
-        for labels in [&mut self.labels, &mut self.messages] {
+        for labels in [&mut self.caches.labels, &mut self.caches.messages] {
             labels.retain(|_, cached| std::mem::take(&mut cached.seen));
         }
     }
@@ -283,8 +295,8 @@ impl BoardLabelLayout {
 
 pub(super) fn finish_layout() {
     // Both the list and the inspector can measure labels during one layout.
-    BOARD_LABEL_LAYOUT.with_borrow_mut(|cache| {
-        cache.explanations.retain(|_, entry| {
+    with_text_measure(|measure| {
+        measure.board_labels.explanations.retain(|_, entry| {
             entry
                 .as_mut()
                 .is_some_and(|label| std::mem::take(&mut label.seen))
@@ -346,8 +358,8 @@ mod label_cache_tests {
                 "proposal title must be visible"
             );
             assert_eq!(board, layout(&state, BOUNDS, 1.));
-            BOARD_LABEL_LAYOUT.with_borrow(|cache| {
-                assert!(cache.explanations.contains_key(goal));
+            with_text_measure(|measure| {
+                assert!(measure.board_labels.explanations.contains_key(goal));
             });
             state
                 .agent_board
@@ -364,10 +376,10 @@ mod label_cache_tests {
             );
         }
 
-        BOARD_LABEL_LAYOUT.with_borrow(|cache| {
+        with_text_measure(|measure| {
             let retained: Vec<_> = goals
                 .iter()
-                .filter(|&&goal| cache.explanations.contains_key(goal))
+                .filter(|&&goal| measure.board_labels.explanations.contains_key(goal))
                 .collect();
             assert!(
                 retained.is_empty(),
@@ -410,12 +422,44 @@ mod label_cache_tests {
             let _ = layout(&state, BOUNDS, 1.);
         }
 
-        BOARD_LABEL_LAYOUT.with_borrow(|cache| {
+        with_text_measure(|measure| {
             assert_eq!(
-                cache.result.as_ref().map(|result| result.text.as_str()),
+                measure
+                    .board_labels
+                    .result
+                    .as_ref()
+                    .map(|result| result.text.as_str()),
                 Some(format!("Run 1 finished\n{}", "Build log ".repeat(20)).as_str())
             );
         });
+    }
+
+    #[test]
+    fn reset_drops_cached_board_measurements() {
+        let mut state = state();
+        state
+            .agent_board
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .proposals
+            .push(Task {
+                id: Uuid::new_v4(),
+                from: "lead".into(),
+                to: "worker".into(),
+                goal: "Review the logs".into(),
+                done_when: String::new(),
+                artifacts: Vec::new(),
+                claimed: false,
+            });
+        let board = layout(&state, BOUNDS, 1.);
+
+        with_text_measure(|measure| {
+            assert!(!measure.board_labels.explanations.is_empty());
+            measure.reset();
+            assert!(measure.board_labels.explanations.is_empty());
+        });
+        assert_eq!(board, layout(&state, BOUNDS, 1.));
     }
 }
 

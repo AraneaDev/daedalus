@@ -5,7 +5,7 @@ use daedalus_proto::default_config_file_path;
 use serde::Deserialize;
 use tracing::warn;
 
-use crate::state::AgentPreset;
+use crate::agent_preset::AgentPreset;
 use crate::theme::ThemeName;
 
 pub const DEFAULT_FONT_SIZE: f32 = 14.0;

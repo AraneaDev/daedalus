@@ -1,3 +1,4 @@
+use super::common::{print_persistence_warning, supports_v2, v2_capabilities};
 use crate::client::{ClientError, DaemonClient};
 use clap::Subcommand;
 use daedalus_proto::actions::{
@@ -120,28 +121,6 @@ pub(crate) async fn run(client: &mut DaemonClient, file: PathBuf) -> Result<bool
     Ok(result.get("error").is_none())
 }
 
-pub(super) async fn supports_v2(
-    client: &mut DaemonClient,
-    action: Option<&str>,
-) -> Result<bool, ClientError> {
-    Ok(v2_capabilities(client, action).await?.is_some())
-}
-
-async fn v2_capabilities(
-    client: &mut DaemonClient,
-    action: Option<&str>,
-) -> Result<Option<PongInfo>, ClientError> {
-    Ok(match client.request(ClientMessage::Ping).await? {
-        ResponsePayload::Pong(info)
-            if !info.action_v2_ids.is_empty()
-                && action.is_none_or(|id| info.action_v2_ids.iter().any(|entry| entry == id)) =>
-        {
-            Some(info)
-        }
-        _ => None,
-    })
-}
-
 async fn execute_v2(client: &mut DaemonClient, call: ActionCall) -> Result<Value, ClientError> {
     let Some(info) = v2_capabilities(client, Some(call.request.id())).await? else {
         return Ok(error(
@@ -172,7 +151,7 @@ async fn execute_v2(client: &mut DaemonClient, call: ActionCall) -> Result<Value
     {
         Ok(ResponsePayload::ActionV2(reply)) => {
             if changes_workspace_registration {
-                super::workspace::print_persistence_warning(
+                print_persistence_warning(
                     info.persistence_health.and_then(PersistenceHealth::warning),
                 );
             }
@@ -217,7 +196,7 @@ async fn execute(client: &mut DaemonClient, request: ActionRequest) -> Result<Va
     {
         Ok(ResponsePayload::Action(result)) => {
             if matches!(result, ActionResult::WorkspaceCreated { .. }) {
-                super::workspace::print_persistence_warning(
+                print_persistence_warning(
                     info.persistence_health.and_then(PersistenceHealth::warning),
                 );
             }

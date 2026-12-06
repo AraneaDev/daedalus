@@ -11,7 +11,7 @@ use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::renderer::{
     BOARD_ACTION_ICON_GAP, BOARD_ACTION_ICON_SIZE, QuadInstance, approval_style,
 };
-use crate::settings::argument_line_ranges;
+use crate::text_edit::argument_line_ranges;
 use daedalus_proto::agent_bus::{Outcome, Request};
 use std::ops::Range;
 use std::sync::LazyLock;

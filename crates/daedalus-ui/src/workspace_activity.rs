@@ -72,7 +72,7 @@ impl DaedalusApp {
     pub(super) fn open_workspace_activity(&mut self, workspace: WorkspaceId) {
         if self.state.active_workspace_id != Some(workspace)
             || self.state.connection != ConnectionState::Connected
-            || !self.state.workspace_activity_supported
+            || !self.state.daemon_features.workspace_activity
         {
             return;
         }

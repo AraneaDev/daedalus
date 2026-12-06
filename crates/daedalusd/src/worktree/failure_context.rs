@@ -43,6 +43,7 @@ pub(crate) fn workspace_git_failure_context(
 }
 
 /// Captures the branch and bounded status and diff summary for a failure trace.
+#[cfg(test)]
 pub fn git_failure_context(path: &Path) -> (Option<String>, Option<String>) {
     probe_git_failure_context(path).unwrap_or_default()
 }

@@ -73,6 +73,27 @@ impl fmt::Display for PaneRole {
     }
 }
 
+/// A pane the user assigned to a project: what to run and in which role.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Assignment {
+    pub id: String,
+    pub name: String,
+    pub role: PaneRole,
+    pub argv: Vec<String>,
+}
+
+impl Assignment {
+    /// Older documents represented the manifest's Shell preset as a synthetic executable.
+    pub fn uses_default_shell(&self) -> bool {
+        self.role == PaneRole::Agent
+            && self
+                .id
+                .strip_prefix("manifest-agent")
+                .is_some_and(|suffix| suffix.chars().all(|ch| ch == '-'))
+            && matches!(self.argv.as_slice(), [preset] if crate::canonical_agent_preset(preset) == Some("shell"))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PaneStatus {
@@ -345,7 +366,7 @@ pub struct Workspace<P> {
     #[serde(default)]
     pub project: ProjectInfo,
     #[serde(default)]
-    pub setup: Option<Vec<crate::project::Assignment>>,
+    pub setup: Option<Vec<Assignment>>,
     /// Whether the daemon can tear down this workspace's managed Compose project.
     /// Older daemons omit this capability.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -396,7 +417,7 @@ pub struct FailureTrace {
     pub git_diff_stat: Option<String>,
     /// The immutable saved assignment used for this Runner. Older daemons omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub runner_assignment: Option<crate::project::Assignment>,
+    pub runner_assignment: Option<Assignment>,
 }
 
 impl FailureTrace {

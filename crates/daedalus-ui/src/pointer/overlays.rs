@@ -2,11 +2,13 @@ use super::{DaedalusApp, ViewportMetrics};
 use daedalus_ui::input::{TerminalCloseAction, UiAction};
 use daedalus_ui::layout::Rect;
 use daedalus_ui::layout::overlays::{
-    ChoicePickerLayout, PickerRow, WorktreeListLayout, action_palette_choices_layout,
-    choice_picker_layout, close_modal_cancel_rect, close_modal_compose_rect,
+    WorktreeListLayout, close_modal_cancel_rect, close_modal_compose_rect,
     close_modal_confirm_rect, close_modal_force_rect, close_modal_worktree_rect,
     close_workspace_modal_rect, search_control_rect, worktree_branch_intents,
     worktree_button_rects, worktree_input_rect,
+};
+use daedalus_ui::layout::picker::{
+    ChoicePickerLayout, PickerRow, action_palette_choices_layout, choice_picker_layout,
 };
 use daedalus_ui::settings::SettingsAction;
 use daedalus_ui::state::{
@@ -49,7 +51,7 @@ fn handle_overlay_click(
             OverlayClick::Consumed
         }
     } else if overlay == Some(ActiveOverlay::FailureRecipients)
-        && let Some(choices) = &mut state.failure_recipients
+        && let Some(choices) = state.failure_recipients()
     {
         let layout = choice_picker_layout(
             width,
@@ -62,7 +64,7 @@ fn handle_overlay_click(
         if !layout.modal.contains(x, y) {
             OverlayClick::Action(UiAction::FailureRecipientCancel)
         } else if let Some(index) = clicked_item(&layout) {
-            choices.selected = index;
+            state.select_failure_recipient(index);
             OverlayClick::Action(UiAction::FailureRecipientConfirm)
         } else {
             OverlayClick::Redraw
@@ -131,7 +133,9 @@ fn handle_overlay_click(
                 return Some(OverlayClick::Action(UiAction::WorktreeSelectBranch(intent)));
             }
         }
-        if state.worktree_discovery_supported && state.connection == ConnectionState::Connected {
+        if state.daemon_features.worktree_discovery
+            && state.connection == ConnectionState::Connected
+        {
             if !worktree.submitting
                 && let Some(index) = list
                     .visible

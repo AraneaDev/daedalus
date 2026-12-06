@@ -144,7 +144,7 @@ impl TextRenderer {
         }
 
         let panel = list.panel;
-        if state.worktree_discovery_supported {
+        if state.daemon_features.worktree_discovery {
             self.push_modal_line(label_line(
                 "Open existing checkout",
                 panel.x + 8. * s,
@@ -158,7 +158,7 @@ impl TextRenderer {
                 text: &context,
                 left: panel.x + 8. * s,
                 top: panel.y
-                    + if state.worktree_discovery_supported {
+                    + if state.daemon_features.worktree_discovery {
                         20. * s
                     } else {
                         4. * s
@@ -171,7 +171,7 @@ impl TextRenderer {
                 bold: false,
             });
         }
-        if state.worktree_discovery_supported {
+        if state.daemon_features.worktree_discovery {
             if list.visible.is_empty() {
                 let row = list.row(0);
                 if worktree.discovery_error.is_some() {

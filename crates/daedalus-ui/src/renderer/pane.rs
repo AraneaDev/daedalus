@@ -25,7 +25,7 @@ pub(super) fn collect_pane_quads(
         theme,
         scale_factor,
         border_w,
-        state.zoomed,
+        state.zoomed(),
     );
     if let Some(pane) = pane_state {
         let visible = pane.visible_rows();
@@ -54,7 +54,7 @@ pub(super) fn collect_pane_quads(
             0.0,
         ),
     );
-    if is_focused && !state.zoomed {
+    if is_focused && !state.zoomed() {
         let header = pane_rect.header;
         let inset = 7.0 * scale_factor;
         quads.push(

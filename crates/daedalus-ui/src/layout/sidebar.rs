@@ -48,6 +48,7 @@ impl SidebarList {
         }
     }
 
+    #[cfg(test)]
     pub fn reveal(&self, index: usize) -> usize {
         if index < self.visible.start {
             index
@@ -60,6 +61,7 @@ impl SidebarList {
 }
 
 /// Computes the rectangle of workspace row `index` inside the sidebar.
+#[cfg(test)]
 pub fn sidebar_workspace_rect(sidebar: Rect, index: usize, scale_factor: f32) -> Rect {
     let m = LayoutMetrics::for_scale(scale_factor);
     let x = sidebar.x + m.sidebar_pad;

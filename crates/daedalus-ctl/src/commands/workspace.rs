@@ -1,3 +1,4 @@
+use super::common::{print_persistence_warning, supports_v2};
 use crate::client::DaemonClient;
 use crate::{
     WorkspaceAction, expect_ok, format_recent_project, parse_env_pairs, unexpected_response,
@@ -6,7 +7,6 @@ use daedalus_proto::ResponsePayload;
 use daedalus_proto::actions::{DefaultAgent, PaneProvisionOptions, ProvisionState};
 use daedalus_proto::actions_v2::{ActionCall, ActionRequest, ActionValue};
 use daedalus_proto::{ClientMessage, WorkspaceId};
-use std::io::Write;
 
 pub(super) async fn persistence_warning(
     client: &mut DaemonClient,
@@ -16,13 +16,6 @@ pub(super) async fn persistence_warning(
             persistence_health, ..
         }) => Ok(persistence_health.and_then(daedalus_proto::PersistenceHealth::warning)),
         other => Err(unexpected_response(other)),
-    }
-}
-
-pub(super) fn print_persistence_warning(warning: Option<&str>) {
-    if let Some(message) = warning {
-        // The daemon has already acknowledged the operation.
-        let _ = writeln!(std::io::stderr().lock(), "{message}");
     }
 }
 
@@ -56,7 +49,7 @@ pub(crate) async fn execute(
                         launch_project_commands: true,
                     },
                 };
-                if !super::rpc_actions::supports_v2(client, Some(request.id())).await? {
+                if !supports_v2(client, Some(request.id())).await? {
                     return Err("Update the daemon to use workspace create --provision.".into());
                 }
                 let reply = client

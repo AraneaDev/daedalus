@@ -14,7 +14,7 @@ impl DaedalusApp {
             if panel
                 .snapshot
                 .as_ref()
-                .and_then(|board| agent_board::task(board, task))
+                .and_then(|board| board.task(task))
                 .is_none()
             {
                 return;
@@ -56,11 +56,7 @@ impl DaedalusApp {
 
     pub(super) fn confirm_task_cancellation(&mut self, task: Uuid, redispatch: bool) {
         let panel = &mut self.state.agent_board;
-        if let Some(stage) = panel
-            .snapshot
-            .as_ref()
-            .and_then(|board| agent_board::stage(board, task))
-        {
+        if let Some(stage) = panel.snapshot.as_ref().and_then(|board| board.stage(task)) {
             panel.details = Some(Details::Cancel {
                 task,
                 redispatch,
@@ -82,7 +78,7 @@ impl DaedalusApp {
             && reviewed_redispatch == redispatch
             && let Some(board) = &panel.snapshot
             && agent_board::cancellation_blocker(board, task, stage, redispatch).is_none()
-            && let Some(brief) = agent_board::task(board, task)
+            && let Some(brief) = board.task(task)
             && let Some(from) = &board.orchestrator
         {
             panel.redispatch = redispatch.then_some(brief.clone());

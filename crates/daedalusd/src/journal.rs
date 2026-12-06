@@ -18,7 +18,7 @@ struct JournalState {
 
 impl Journal {
     pub fn record(&self, kind: ActivityKind) {
-        let mut journal = self.0.lock().expect("journal lock poisoned");
+        let mut journal = self.0.lock().unwrap_or_else(|err| err.into_inner());
         let at_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
@@ -47,7 +47,7 @@ impl Journal {
         epoch: WorkspaceId,
         after: Option<ActivityCursor>,
     ) -> ActivityPage {
-        let mut journal = self.0.lock().expect("journal lock poisoned");
+        let mut journal = self.0.lock().unwrap_or_else(|err| err.into_inner());
         let seq = journal.entries.back().map_or(0, |last| last.seq);
         journal.last_read = seq;
         let entries = &journal.entries;

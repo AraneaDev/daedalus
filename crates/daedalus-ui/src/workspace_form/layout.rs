@@ -1,5 +1,5 @@
 use super::{ACTIONS, Control, FIELDS, WorkspaceForm};
-use crate::layout::{
+use crate::geometry::{
     Rect, SCROLLBAR_GUTTER, button_in, field_in, relative_rect, vertical_scrollbar,
 };
 
@@ -120,7 +120,7 @@ impl WorkspaceForm {
     pub fn title_rect(&self, modal: Rect) -> Rect {
         let form = self.form_area(modal);
         Rect {
-            height: crate::layout::MODAL_HEADER_HEIGHT * form.height / FORM_HEIGHT,
+            height: crate::geometry::MODAL_HEADER_HEIGHT * form.height / FORM_HEIGHT,
             ..modal
         }
     }

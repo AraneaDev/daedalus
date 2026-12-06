@@ -83,7 +83,7 @@ impl TextRenderer {
         let Some(toolbar) = toolbar else { return };
         for (control, rect) in toolbar.controls {
             let ink = if control.is_selected_view(layout.agent_board.is_some())
-                || state.hovered_workspace_control == Some(control)
+                || state.hover.workspace_control == Some(control)
             {
                 theme.border_focused
             } else {
@@ -107,7 +107,7 @@ impl TextRenderer {
                 WorkspaceControl::Terminals => WorkbenchIcon::TerminalActions,
                 WorkspaceControl::AgentBoard => WorkbenchIcon::Board,
                 WorkspaceControl::SearchCommands => WorkbenchIcon::CommandSearch,
-                WorkspaceControl::TerminalLayout if state.zoomed => WorkbenchIcon::Split,
+                WorkspaceControl::TerminalLayout if state.zoomed() => WorkbenchIcon::Split,
                 WorkspaceControl::TerminalLayout => WorkbenchIcon::Focus,
                 WorkspaceControl::Theme
                     if state.settings.diagnostics.theme.standard_toggle_target()

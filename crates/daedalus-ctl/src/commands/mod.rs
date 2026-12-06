@@ -1,5 +1,6 @@
 pub(super) mod action;
 pub(super) mod agent_bus;
+mod common;
 pub(crate) mod diagnostics;
 mod document_io;
 pub(super) mod pane;

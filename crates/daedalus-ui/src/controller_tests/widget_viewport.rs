@@ -16,7 +16,7 @@ fn widget_editor_ignores_stale_clicks_between_save_and_discard() {
     let ws = workspace("Widget editor");
     let id = ws.id;
     w.app.state.set_workspaces(vec![ws]);
-    w.app.state.workbench_capable = true;
+    w.app.state.daemon_features.workbench = true;
     w.app.open_workspace_settings();
     w.app.workbench_response(
         id,
@@ -83,7 +83,7 @@ fn terminal_header_tools_have_live_targets_and_keep_terminal_space() {
     let mut workbench = Workbench::new();
     let workspace = workspace("Build");
     workbench.app.state.set_workspaces(vec![workspace]);
-    workbench.app.state.zoomed = true;
+    workbench.app.state.set_zoomed(true);
     let metrics = ViewportMetrics {
         size: (1120, 720).into(),
         scale_factor: 1.,
@@ -170,7 +170,7 @@ fn agent_header_is_an_accessible_button_even_for_an_empty_split_slot() {
     workspace.panes.retain(|pane| pane.role != PaneRole::Agent);
     workbench.app.state.set_workspaces(vec![workspace]);
     workbench.app.state.focused_role = PaneRole::Runner;
-    workbench.app.state.zoomed = false;
+    workbench.app.state.set_zoomed(false);
     let metrics = ViewportMetrics {
         size: (1120, 720).into(),
         scale_factor: 1.,
@@ -204,14 +204,14 @@ fn agent_header_is_an_accessible_button_even_for_an_empty_split_slot() {
         .action_with_layout(&workbench.app.state, &request, || Some(layout))
         .unwrap();
     assert_eq!(target, HitTarget::PaneHeaderAction(PaneRole::Agent));
-    workbench.app.state.zoomed = true;
+    workbench.app.state.set_zoomed(true);
     assert_eq!(
         controls.action_with_layout(&workbench.app.state, &request, || {
             Some(workbench.app.layout_for(metrics))
         }),
         None
     );
-    workbench.app.state.zoomed = false;
+    workbench.app.state.set_zoomed(false);
     workbench.app.activate_session(target);
     assert_eq!(workbench.app.state.focused_role, PaneRole::Agent);
     assert!(workbench.app.state.picker.open);
@@ -225,7 +225,7 @@ fn focused_runner_summary_adds_details_beyond_the_visible_failed_tab() {
     runner.status = PaneStatus::Exited { code: Some(9) };
     let runner = runner.id;
     workbench.app.state.set_workspaces(vec![workspace]);
-    workbench.app.state.zoomed = true;
+    workbench.app.state.set_zoomed(true);
     let metrics = ViewportMetrics {
         size: (1120, 720).into(),
         scale_factor: 1.,
@@ -504,7 +504,7 @@ fn pending_widget_actions_are_independent_across_workspaces() {
     w.app
         .workbench_response(first_id, first_action, Err("Old action failed".into()));
     assert!(w.app.state.widget_actions_pending());
-    assert!(w.app.state.toast.is_none());
+    assert!(w.app.state.toast.current.is_none());
     w.app.workbench_response(
         second_id,
         second_action,
@@ -515,6 +515,7 @@ fn pending_widget_actions_are_independent_across_workspaces() {
         w.app
             .state
             .toast
+            .current
             .as_ref()
             .is_some_and(|(message, _, _)| message == "Current action failed")
     );
@@ -605,7 +606,7 @@ fn inline_widget_button_sends_its_named_action_and_group_click_opens_details() {
         element: 1,
     });
     assert!(w.commands.try_recv().is_err());
-    assert!(w.app.state.toast.is_none());
+    assert!(w.app.state.toast.current.is_none());
     w.app.state.show_toast("An unrelated notice", false);
     w.app.handle_daemon_event(UiEvent::Workbench {
         workspace_id: id,
@@ -622,7 +623,12 @@ fn inline_widget_button_sends_its_named_action_and_group_click_opens_details() {
     });
     assert!(w.app.state.pending_widget_actions.is_empty());
     assert_eq!(
-        w.app.state.toast.as_ref().map(|toast| toast.0.as_str()),
+        w.app
+            .state
+            .toast
+            .current
+            .as_ref()
+            .map(|toast| toast.0.as_str()),
         Some("An unrelated notice")
     );
     let settings = &mut w.app.state.settings;
@@ -888,8 +894,10 @@ fn delayed_footer_output_does_not_open_the_revised_widget() {
     });
     assert!(!w.app.state.settings.open);
     assert!(!w.app.state.settings.custom.action_output);
-    assert!(matches!(&w.app.state.toast, Some((message, false, _))
-        if message == "OK · Earlier action completed"));
+    assert!(
+        matches!(&w.app.state.toast.current, Some((message, false, _))
+        if message == "OK · Earlier action completed")
+    );
 }
 
 #[test]
@@ -926,9 +934,11 @@ fn footer_widget_summaries_announce_severity_without_opening_a_dialog() {
                 },
             ))),
         );
-        assert_eq!(w.app.state.toast_widget_level, Some(level));
-        assert!(matches!(&w.app.state.toast, Some((message, is_error, _))
-            if message == &format!("{prefix} · Checks completed") && *is_error == error));
+        assert_eq!(w.app.state.toast.widget_level, Some(level));
+        assert!(
+            matches!(&w.app.state.toast.current, Some((message, is_error, _))
+            if message == &format!("{prefix} · Checks completed") && *is_error == error)
+        );
         assert_eq!(w.app.state.focused_pane_id(), Some(focused));
         assert!(!w.app.state.settings.open);
     }

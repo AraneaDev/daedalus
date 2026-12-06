@@ -1,0 +1,409 @@
+use super::{actions, legacy_actions, workbench};
+
+use super::subscription::Subscription;
+use crate::registry::Registry;
+use daedalus_proto::actions::ActionOrigin;
+use daedalus_proto::actions_v2::ActionKind;
+use daedalus_proto::{ClientMessage, ProtoError, ResponsePayload};
+use daedalus_vt::{VtConfig, create_vt_engine};
+
+pub(super) async fn dispatch_request(
+    registry: &Registry,
+    filter: &Subscription,
+    msg: ClientMessage,
+    origin: ActionOrigin,
+) -> Result<ResponsePayload, ProtoError> {
+    let mutation = legacy_actions::LegacyMutation::identify(registry, &msg).await;
+    let response = dispatch(registry, filter, msg, origin).await?;
+    if let Some(mutation) = mutation {
+        mutation.record(registry, &response, origin).await;
+    }
+    Ok(response)
+}
+
+async fn dispatch(
+    registry: &Registry,
+    filter: &Subscription,
+    msg: ClientMessage,
+    origin: ActionOrigin,
+) -> Result<ResponsePayload, ProtoError> {
+    match msg {
+        ClientMessage::RegisterDesktopClient { .. } | ClientMessage::LocalClient(_) => Err(
+            ProtoError::Unauthorized("A live registered desktop connection is required.".into()),
+        ),
+        ClientMessage::ExecuteActionV2(call) => Ok(ResponsePayload::ActionV2(Box::new(
+            actions::execute(registry, *call, origin).await?,
+        ))),
+        ClientMessage::ReadActionEventsV2 { after } => Ok(ResponsePayload::ActionEventsV2(
+            registry.action_events_v2(after).await,
+        )),
+        ClientMessage::ExecuteAction(request) => Ok(ResponsePayload::Action(
+            registry.execute_action_from(request, origin).await?,
+        )),
+        ClientMessage::ExecuteActionFrom { request, source } => Ok(ResponsePayload::Action(
+            registry
+                .execute_action_from(
+                    request,
+                    if origin.is_authenticated_role() {
+                        origin
+                    } else {
+                        source.into()
+                    },
+                )
+                .await?,
+        )),
+        ClientMessage::ReadActionEvents { after } => Ok(ResponsePayload::ActionEvents(
+            registry.action_events(after).await,
+        )),
+        ClientMessage::AgentBus {
+            workspace_id,
+            request,
+        } => {
+            let action = legacy_actions::bus_mutation_kind(&request);
+            let (reply, committed) = registry.agent_bus_tracked(workspace_id, request).await?;
+            if committed && let Some(action) = action {
+                registry
+                    .record_action(Some(workspace_id), action, origin)
+                    .await;
+            }
+            Ok(ResponsePayload::AgentBus(reply))
+        }
+        ClientMessage::Ping => {
+            let vt_backend = create_vt_engine(VtConfig::default())
+                .backend_name()
+                .to_string();
+            Ok(ResponsePayload::Pong(daedalus_proto::PongInfo {
+                version: env!("CARGO_PKG_VERSION").to_string(),
+                vt_backend,
+                isolation_mode: registry.isolation_mode().as_str().to_string(),
+                journal_supported: true,
+                inspect_setup_supported: true,
+                recent_projects_supported: true,
+                project_setup_supported: true,
+                image_preview_supported: cfg!(unix),
+                paste_supported: true,
+                workbench_supported: true,
+                workspace_membership_supported: true,
+                runner_assignment_supported: true,
+                guarded_runner_assignment_supported: true,
+                resolved_import_preview_supported: true,
+                agent_launch_metadata_supported: true,
+                default_pane_fallback_supported: true,
+                bounded_scrollback_offsets_supported: true,
+                agent_board_supported: true,
+                action_api_version: Some(daedalus_proto::actions::VERSION),
+                action_v2_ids: daedalus_proto::actions_v2::action_ids()
+                    .iter()
+                    .map(|id| (*id).to_owned())
+                    .collect(),
+                persistence_health: registry.persistence_health(),
+                home_dir: std::env::home_dir(),
+            }))
+        }
+        ClientMessage::Authenticate { .. } => Ok(ResponsePayload::Ok),
+        ClientMessage::CreateManualWorkspace { name, root_dir } => {
+            Ok(ResponsePayload::WorkspaceCreated(
+                registry
+                    .create_workspace_with_mode(name, root_dir, Default::default(), true)
+                    .await?,
+            ))
+        }
+        ClientMessage::CreateWorkspace {
+            name,
+            root_dir,
+            env,
+        } => Ok(ResponsePayload::WorkspaceCreated(
+            registry.create_workspace(name, root_dir, env).await?,
+        )),
+        ClientMessage::InspectSetup {
+            root_dir,
+            executables,
+        } => Ok(ResponsePayload::SetupInspection(
+            Registry::inspect_project_setup(root_dir, executables).await?,
+        )),
+        ClientMessage::ResolveWorkspaceDirectory { root_dir } => Ok(
+            ResponsePayload::WorkspaceResolved(registry.workspace_for_directory(root_dir).await?),
+        ),
+        ClientMessage::ReadActivity {
+            workspace_id,
+            cursor,
+        } => Ok(ResponsePayload::Activity(
+            registry.read_activity(workspace_id, cursor).await?,
+        )),
+        ClientMessage::WatchWorkspaceMembership => {
+            filter.watch_membership().await;
+            Ok(ResponsePayload::Ok)
+        }
+        ClientMessage::ListWorkspaces => Ok(ResponsePayload::Workspaces(
+            registry.list_workspaces().await,
+        )),
+        ClientMessage::CloseWorkspace {
+            id,
+            compose_down,
+            remove_worktree,
+            force_remove_worktree,
+        } => {
+            actions::close_workspace(
+                registry,
+                id,
+                compose_down,
+                remove_worktree,
+                force_remove_worktree,
+                origin,
+            )
+            .await?;
+            Ok(ResponsePayload::Ok)
+        }
+        ClientMessage::SetAgentState {
+            pane_id,
+            workspace_id,
+            root_dir,
+            state,
+        } => {
+            let (id, committed) = registry
+                .set_agent_state_tracked(pane_id, workspace_id, root_dir, state)
+                .await?;
+            if committed {
+                registry
+                    .record_action(Some(id), ActionKind::SetAgentStatus, origin)
+                    .await;
+            }
+            Ok(ResponsePayload::Ok)
+        }
+        ClientMessage::ClearExternalStatus {
+            workspace_id,
+            root_dir,
+            source,
+        } => {
+            let (id, committed) = registry
+                .clear_external_status_tracked(workspace_id, root_dir, Some(source))
+                .await?;
+            if committed {
+                registry
+                    .record_action(Some(id), ActionKind::ClearStatus, origin)
+                    .await;
+            }
+            Ok(ResponsePayload::Ok)
+        }
+        ClientMessage::DiscoverWorktrees { repo_dir } => Ok(ResponsePayload::Worktrees(
+            registry.discover_worktrees(repo_dir).await?,
+        )),
+        ClientMessage::CreateWorktreeWorkspace {
+            repo_dir,
+            branch,
+            create_branch,
+            env,
+        } => Ok(ResponsePayload::WorkspaceCreated(
+            registry
+                .create_worktree_workspace(repo_dir, branch, create_branch, env)
+                .await?,
+        )),
+        ClientMessage::PublishExternalStatus {
+            workspace_id,
+            root_dir,
+            source,
+            level,
+            label,
+            detail,
+        } => {
+            let (_, id, committed) = registry
+                .publish_external_status_tracked(
+                    workspace_id,
+                    root_dir,
+                    source,
+                    level,
+                    label,
+                    detail,
+                )
+                .await?;
+            if committed {
+                registry
+                    .record_action(Some(id), ActionKind::PublishStatus, origin)
+                    .await;
+            }
+            Ok(ResponsePayload::Ok)
+        }
+        ClientMessage::SpawnPane {
+            workspace_id,
+            role,
+            command,
+            shell,
+            cols,
+            rows,
+            env,
+        } => Ok(ResponsePayload::PaneSpawned(
+            registry
+                .spawn_pane(workspace_id, role, command, shell, cols, rows, env)
+                .await?,
+        )),
+        ClientMessage::EnsureDefaultPane {
+            workspace_id,
+            role,
+            command,
+            cols,
+            rows,
+        } => {
+            registry
+                .ensure_default_pane(workspace_id, role, command, cols, rows)
+                .await
+        }
+        ClientMessage::ReplaceAgentPane {
+            workspace_id,
+            old_pane_id,
+            command,
+            cols,
+            rows,
+        } => Ok(ResponsePayload::PaneSpawned(
+            registry
+                .replace_agent_pane(workspace_id, old_pane_id, command, cols, rows)
+                .await?,
+        )),
+        ClientMessage::LaunchRunnerAssignment {
+            workspace_id,
+            assignment_id,
+            expected,
+            cols,
+            rows,
+        } => Ok(ResponsePayload::PaneSpawned(
+            registry
+                .launch_runner_assignment(
+                    workspace_id,
+                    &assignment_id,
+                    expected.as_ref(),
+                    cols,
+                    rows,
+                )
+                .await?,
+        )),
+        ClientMessage::ClosePane { pane_id } => {
+            registry.close_pane(pane_id).await?;
+            Ok(ResponsePayload::Ok)
+        }
+        ClientMessage::SendInput { pane_id, data } => {
+            registry.get_pane(pane_id).await?.send_input(data).await?;
+            Ok(ResponsePayload::Ok)
+        }
+        ClientMessage::Paste { pane_id, data } => {
+            registry.get_pane(pane_id).await?.paste(data).await?;
+            Ok(ResponsePayload::Ok)
+        }
+        ClientMessage::ResizePane {
+            pane_id,
+            cols,
+            rows,
+        } => {
+            let pane = registry.get_pane(pane_id).await?;
+            if pane.resize_for(None, cols, rows).await? {
+                registry
+                    .record_action(
+                        Some(pane.workspace_id()),
+                        ActionKind::TerminalResize,
+                        origin,
+                    )
+                    .await;
+            }
+            Ok(ResponsePayload::Ok)
+        }
+        ClientMessage::GetSnapshot { pane_id } => Ok(ResponsePayload::Snapshot(
+            registry.get_pane(pane_id).await?.snapshot().await?,
+        )),
+        ClientMessage::GetScrollback {
+            pane_id,
+            offset_from_bottom,
+            count,
+        } => {
+            let history = registry
+                .get_pane(pane_id)
+                .await?
+                .scrollback_page(offset_from_bottom, count)
+                .await?;
+            Ok(ResponsePayload::ScrollbackRows {
+                pane_id,
+                total_scrollback: history.total_scrollback,
+                rows: history.rows,
+                page: history.page,
+            })
+        }
+        ClientMessage::SearchPane {
+            pane_id,
+            query,
+            case_sensitive,
+        } => {
+            let (total_scrollback, matches) = registry
+                .get_pane(pane_id)
+                .await?
+                .search(query, case_sensitive)
+                .await?;
+            Ok(ResponsePayload::SearchMatches {
+                pane_id,
+                total_scrollback,
+                matches,
+            })
+        }
+        ClientMessage::GetFailureTrace { pane_id } => Ok(ResponsePayload::FailureTrace(
+            registry.get_failure_trace(pane_id).await?,
+        )),
+        ClientMessage::Subscribe {
+            pane_ids,
+            project_setup_events,
+        } => {
+            filter.subscribe(pane_ids, project_setup_events).await;
+            Ok(ResponsePayload::Ok)
+        }
+        ClientMessage::PreviewImage { workspace_id, path } => Ok(ResponsePayload::ImagePreview(
+            registry.preview_image(workspace_id, path).await?,
+        )),
+        ClientMessage::ListRecentProjects => Ok(ResponsePayload::RecentProjects(
+            registry.recent_projects().await,
+        )),
+        ClientMessage::SetProjectSetup {
+            workspace_id,
+            assignments,
+            expected,
+        } => {
+            let (conflict, committed) = registry
+                .try_set_project_setup_tracked(workspace_id, assignments, expected)
+                .await?;
+            if committed {
+                registry
+                    .record_action(Some(workspace_id), ActionKind::SaveAndLaunch, origin)
+                    .await;
+            }
+            Ok(conflict.map_or(ResponsePayload::Ok, ResponsePayload::ProjectSetupConflict))
+        }
+        ClientMessage::Unsubscribe => {
+            filter.unsubscribe().await;
+            Ok(ResponsePayload::Ok)
+        }
+        ClientMessage::RunWorkspaceAction {
+            workspace_id,
+            action_id,
+        } => {
+            registry
+                .run_workspace_action(workspace_id, &action_id)
+                .await?;
+            Ok(ResponsePayload::Ok)
+        }
+        request @ (ClientMessage::GetWorkbench { .. }
+        | ClientMessage::WatchWorkbench { .. }
+        | ClientMessage::UpdateWorkbench { .. }
+        | ClientMessage::SeedLegacyWorkbench { .. }
+        | ClientMessage::ListWidgetTemplates
+        | ClientMessage::UpdateWidgetTemplates { .. }
+        | ClientMessage::PreviewWorkspaceImport { .. }
+        | ClientMessage::ResolveWorkspaceImport { .. }
+        | ClientMessage::ApplyWorkspaceImport { .. }
+        | ClientMessage::ExportWorkspace { .. }
+        | ClientMessage::PreviewWorkspaceCreation { .. }
+        | ClientMessage::ApplyWorkspaceCreation { .. }
+        | ClientMessage::CheckWorkspaceRepo { .. }
+        | ClientMessage::DecodeWidgetTemplate { .. }
+        | ClientMessage::EncodeWidgetTemplate { .. }
+        | ClientMessage::PreviewWidget { .. }
+        | ClientMessage::GetWidgetResults { .. }
+        | ClientMessage::InvokeWidgetAction { .. }
+        | ClientMessage::ActivateWidget { .. }) => {
+            workbench::dispatch(registry, filter, request, origin).await
+        }
+    }
+}

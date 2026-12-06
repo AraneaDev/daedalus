@@ -350,7 +350,11 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                     return;
                 };
 
-                let frame = renderer.render(&mut self.state, &layout);
+                let frame = renderer.render(&self.state, &layout);
+                // Every frame result follows text preparation, so the measured limit is fresh.
+                let prompt = &mut self.state.local_prompt;
+                prompt.scroll_limit = renderer.local_prompt_scroll_limit();
+                prompt.scroll = prompt.scroll.min(prompt.scroll_limit);
                 let presented = matches!(
                     frame,
                     Ok(FrameStatus::Presented | FrameStatus::PresentedSuboptimal)

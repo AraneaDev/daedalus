@@ -1,3 +1,4 @@
+use super::AppState;
 use super::line_cursor::LineCursor;
 use daedalus_proto::{PaneId, SearchMatch};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -195,7 +196,7 @@ impl SearchState {
         self.cursor.select_all(&self.query);
     }
 
-    pub fn move_cursor(&mut self, movement: crate::input::SearchMove, select: bool) {
+    pub fn move_cursor(&mut self, movement: crate::text_edit::SearchMove, select: bool) {
         self.cursor.move_cursor(&self.query, movement, select);
     }
 
@@ -293,12 +294,14 @@ impl SearchState {
     /// Computes the desired `scrollback_offset` to center/reveal the active [`SearchMatch`]
     /// in a viewport of `viewport_rows` rows, where `abs_row` spans
     /// `0..total_scrollback + viewport_rows` and the live viewport starts at `total_scrollback`.
+    #[cfg(test)]
     pub fn target_scroll_offset(&self, viewport_rows: usize) -> Option<usize> {
         self.target_scroll_offset_with_live_start(viewport_rows, None)
     }
 
     /// Computes the desired `scrollback_offset` using an optional explicit `live_start_abs_row`
     /// (supporting panes where oldest scrollback rows have been evicted past the history cap).
+    #[cfg(test)]
     pub fn target_scroll_offset_with_live_start(
         &self,
         viewport_rows: usize,
@@ -328,6 +331,48 @@ impl SearchState {
             .saturating_add(live_rows.saturating_sub(page_rows.div_ceil(2)))
             .min(oldest);
         Some(offset)
+    }
+}
+
+impl AppState {
+    /// Toggles the scrollback search overlay for `pane_id`, closing modals if opening.
+    pub fn toggle_search(&mut self, pane_id: PaneId) {
+        self.advance_terminal_navigation();
+        if self
+            .search
+            .as_ref()
+            .is_some_and(|search| search.pane_id == pane_id)
+        {
+            self.search = None;
+        } else {
+            self.action_palette.close();
+            self.picker.close();
+            self.worktree_modal.close();
+            self.close_modal.close();
+            self.search = Some(SearchState::new(pane_id));
+        }
+    }
+
+    pub fn close_search(&mut self) {
+        self.search = None;
+    }
+
+    /// Applies `SearchResults` to `self.search` only when `pane_id` and `generation` match
+    /// an active non-empty query.
+    pub fn apply_search_results(
+        &mut self,
+        pane_id: PaneId,
+        generation: u64,
+        total_scrollback: usize,
+        matches: Vec<SearchMatch>,
+    ) -> bool {
+        let Some(ref mut search) = self.search else {
+            return false;
+        };
+        if search.pane_id != pane_id {
+            return false;
+        }
+        search.apply_results(generation, total_scrollback, matches)
     }
 }
 
@@ -363,7 +408,7 @@ mod tests {
 
     #[test]
     fn editing_replaces_a_whole_selected_grapheme_and_discards_stale_results() {
-        use crate::input::SearchMove;
+        use crate::text_edit::SearchMove;
         let mut search = SearchState::new(PaneId::new());
         search.push_text("a👨‍👩‍👦b");
         let old = search.generation;

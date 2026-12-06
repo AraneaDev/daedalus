@@ -57,7 +57,7 @@ impl Frame {
         self.renderer.prepare(
             &self.device,
             &self.queue,
-            &mut self.state,
+            &self.state,
             &self.layout,
             &Theme::dark(),
             w,
@@ -162,9 +162,8 @@ fn dialog_titles_and_actions_share_their_type_scale() {
 
 #[test]
 fn desktop_modal_titles_share_the_left_inset_and_center_of_the_header() {
-    use crate::layout::overlays::{
-        choice_picker_layout, worktree_content_scale, worktree_modal_rect,
-    };
+    use crate::layout::overlays::{worktree_content_scale, worktree_modal_rect};
+    use crate::layout::picker::choice_picker_layout;
     use crate::renderer::workbench_icons::WorkbenchIcon;
 
     let mut frame = Frame::new();
@@ -295,7 +294,7 @@ fn desktop_modal_titles_share_the_left_inset_and_center_of_the_header() {
         width,
         height,
         1.,
-        crate::state::AgentPreset::ALL.len(),
+        crate::agent_preset::AgentPreset::ALL.len(),
         0,
         false,
     );
@@ -313,7 +312,7 @@ fn desktop_modal_titles_share_the_left_inset_and_center_of_the_header() {
     frame.state.action_palette.global = true;
     frame.state.action_palette.commands = frame.state.global_palette_commands();
     let picker =
-        crate::layout::overlays::action_palette_choices_layout(width, height, 1., &frame.state);
+        crate::layout::picker::action_palette_choices_layout(width, height, 1., &frame.state);
     assert_title(
         &mut frame,
         "Command palette",
@@ -326,7 +325,7 @@ fn desktop_modal_titles_share_the_left_inset_and_center_of_the_header() {
 
 #[test]
 fn command_palette_paints_group_shortcut_and_destructive_icon_inside_their_rows() {
-    use crate::layout::overlays::action_palette_choices_layout;
+    use crate::layout::picker::action_palette_choices_layout;
     use crate::renderer::workbench_icons::WorkbenchIcon;
     use crate::state::GlobalCommand;
 
@@ -356,7 +355,7 @@ fn command_palette_paints_group_shortcut_and_destructive_icon_inside_their_rows(
 
 #[test]
 fn short_picker_titles_keep_the_standard_icon_gap_and_align_with_close() {
-    use crate::layout::overlays::action_palette_choices_layout;
+    use crate::layout::picker::action_palette_choices_layout;
     use crate::renderer::workbench_icons::WorkbenchIcon;
 
     let mut frame = Frame::new();
@@ -1364,7 +1363,7 @@ fn find_query_keeps_its_text_when_the_user_extends_a_selection() {
     let mut frame = Frame::new();
     let mut search = SearchState::new(frame.state.focused_pane_id().unwrap());
     search.push_text("find界");
-    search.move_cursor(crate::input::SearchMove::Left, true);
+    search.move_cursor(crate::text_edit::SearchMove::Left, true);
     frame.state.search = Some(search);
 
     let labels = frame.labels(1200., 800.);
@@ -1932,7 +1931,7 @@ fn preferences_keep_the_rail_and_open_choices_within_short_viewports() {
         let modal = dialog.modal_rect(width, height, 1.);
         let layout = dialog.layout(modal, 1.);
         assert!(layout.controls.iter().any(|(control, rect)| *control
-            == Control::ChoosePreferenceAgent(crate::state::AgentPreset::Shell)
+            == Control::ChoosePreferenceAgent(crate::agent_preset::AgentPreset::Shell)
             && rect.bottom() <= layout.hint.y));
         assert!(
             layout
@@ -1955,7 +1954,7 @@ fn preferences_keep_the_rail_and_open_choices_within_short_viewports() {
     dialog.activate(Control::PreferenceAgent);
     let (width, height) = (320., 430.);
     let modal = dialog.modal_rect(width, height, 1.);
-    let choice = Control::ChoosePreferenceAgent(crate::state::AgentPreset::Claude);
+    let choice = Control::ChoosePreferenceAgent(crate::agent_preset::AgentPreset::Claude);
     for _ in 0..4 {
         assert_eq!(dialog.picker_expanded(Control::PreferenceAgent), Some(true));
         if dialog
@@ -1983,7 +1982,9 @@ fn preferences_keep_the_rail_and_open_choices_within_short_viewports() {
             height,
             1.
         ),
-        crate::settings::SettingsAction::SetPreferenceAgent(crate::state::AgentPreset::Claude)
+        crate::settings::SettingsAction::SetPreferenceAgent(
+            crate::agent_preset::AgentPreset::Claude
+        )
     ));
 
     frame.state.settings.profile_preferences.theme =
@@ -2538,7 +2539,7 @@ fn zoomed_headers_switch_from_default_role_tabs_to_named_sessions_with_a_close_t
     use crate::layout::{LayoutInput, compute_layout};
     use daedalus_proto::PaneRole;
     let mut frame = Frame::new();
-    frame.state.zoomed = true;
+    frame.state.set_zoomed(true);
     frame.layout = compute_layout(&LayoutInput {
         window_w: 1200.,
         window_h: 800.,
@@ -2659,7 +2660,7 @@ fn process_tab_status_uses_the_same_ink_in_focus_and_split() {
     }];
     let theme = Theme::dark();
     for zoomed in [true, false] {
-        frame.state.zoomed = zoomed;
+        frame.state.set_zoomed(zoomed);
         for status in [
             PaneStatus::Starting,
             PaneStatus::Idle,
@@ -2703,7 +2704,7 @@ fn narrow_focus_keeps_the_runner_label_beside_close() {
     frame.state.register_pane(runner, false);
     frame.state.register_pane(service, false);
     frame.state.focus_clicked_pane(PaneRole::Runner);
-    frame.state.zoomed = true;
+    frame.state.set_zoomed(true);
     frame.layout = compute_layout(&LayoutInput {
         window_w: 320.,
         window_h: 580.,
@@ -2766,7 +2767,7 @@ fn named_agent_tab_uses_a_leading_state_mark_without_preset_artwork() {
     use crate::layout::{NamedTab, TabKind};
 
     let mut frame = Frame::new();
-    frame.state.zoomed = true;
+    frame.state.set_zoomed(true);
     frame
         .layout
         .panes
@@ -2909,7 +2910,7 @@ fn cargo_bar_and_layout_switch_keep_their_visible_labels() {
     frame.layout.cargo_bar = Some(Rect::new(0., 766., 1200., 34.));
     frame.layout.enable_layout_button(1.);
     for (zoomed, expected) in [(true, "Split"), (false, "Focus")] {
-        frame.state.zoomed = zoomed;
+        frame.state.set_zoomed(zoomed);
         frame.labels(1200., 800.);
         let labels: Vec<_> = frame
             .renderer

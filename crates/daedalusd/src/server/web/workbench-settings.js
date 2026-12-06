@@ -16,8 +16,8 @@ import {
   currentLibraryConnection, libraryConnectionIsCurrent, readLibrary, syncLibraryConnection, updateLibrary,
 } from "./workbench-widget-template-library.js";
 import {
-  actionRpc, activeWorkspace, currentTerminalGrid, errorLabels, execute, inDialog, paneId, paneSummary,
-  refreshWorkspace, roleLabels, rpc, showDialog, swapDialog, terminalSize, workspaceGeneration, workspaceId,
+  actionRpc, currentTerminalGrid, errorLabels, execute, inDialog, paneSummary, refreshWorkspace, roleLabels, rpc,
+  session, showDialog, swapDialog, terminalSize,
 } from "./workbench.js";
 
 const sharedStates = new Map();
@@ -44,7 +44,7 @@ function recordSettings(workspace, state) {
   const previous = sharedStates.get(workspace);
   if ((previous?.revision ?? -1) > state.revision) return;
   sharedStates.set(workspace, state);
-  if (workspace !== workspaceId) return;
+  if (workspace !== session.workspaceId) return;
   if (previous && previous.revision !== state.revision) {
     const { results, orders, readAt } = currentWidgetResultCache();
     const widgets = new Map(state.document.widgets.map((widget) => [widget.id, widget]));
@@ -198,12 +198,12 @@ function syncWidgetActionProgress() {
 
 function isCurrentSettingsView(view) {
   return byId("settings").open && browserSettings.view === view &&
-    view.workspace === workspaceId && view.generation === workspaceGeneration;
+    view.workspace === session.workspaceId && view.generation === session.workspaceGeneration;
 }
 
 function canOpenBoardFromSettings() {
   const { view } = browserSettings;
-  return Boolean(view?.workspace && activeWorkspace?.id === view.workspace &&
+  return Boolean(view?.workspace && session.activeWorkspace?.id === view.workspace &&
     isCurrentSettingsView(view) && !byId("settings").dataset.busy);
 }
 
@@ -234,8 +234,8 @@ async function showSettings(section, opener) {
     if (section) showSettingsSection(section);
     return;
   }
-  const workspace = workspaceId;
-  const view = { workspace, generation: workspaceGeneration };
+  const workspace = session.workspaceId;
+  const view = { workspace, generation: session.workspaceGeneration };
   if (browserSettings.workspace !== workspace) browserSettings.widgetSelection = null;
   Object.assign(browserSettings, {
     workspace, view, baseline: null, conflict: null, launch: null, assignmentId: null, showAllAssignments: true,
@@ -303,7 +303,7 @@ on("settings", "keydown", (event) => {
 function adoptSettingsBaseline(state) {
   browserSettings.baseline = state;
   browserSettings.reviewedSetup = structuredClone(state.revision > 0
-    ? state.document.assignments : activeWorkspace?.setup ?? null);
+    ? state.document.assignments : session.activeWorkspace?.setup ?? null);
 }
 
 function replaceSettingsDraft(state) {
@@ -565,7 +565,7 @@ function populatePaneWidgetSettings(value = {}) {
     const isPresent = () => {
       if (enabled.value !== "default") return enabled.value === "true";
       const saved = browserSettings.baseline?.document.pane_widgets?.[role];
-      return activeWorkspace?.panes.some((pane) => pane.role === role) ||
+      return session.activeWorkspace?.panes.some((pane) => pane.role === role) ||
         Object.values(saved ?? {}).some((item) => item != null);
     };
     const action = button("", () => {
@@ -664,7 +664,7 @@ function adoptSettingsReply(result, owner, conflictMessage) {
 }
 function currentSettingsWorkspace() {
   const target = browserSettings.workspace;
-  if (!target || target !== workspaceId) throw new Error("The workspace changed. Reopen Settings to continue.");
+  if (!target || target !== session.workspaceId) throw new Error("The workspace changed. Reopen Settings to continue.");
   if (!browserSettings.baseline) throw new Error("Load workspace settings first.");
   if (browserSettings.conflict) throw new Error("Load the current settings before saving.");
   return target;
@@ -1187,9 +1187,9 @@ async function readTomlFile(input, missing) {
 }
 
 function currentWidgetResultCache() {
-  if (widgetResultCache?.workspace !== workspaceId || widgetResultCache?.generation !== workspaceGeneration) {
+  if (widgetResultCache?.workspace !== session.workspaceId || widgetResultCache?.generation !== session.workspaceGeneration) {
     widgetResultCache = {
-      workspace: workspaceId, generation: workspaceGeneration, results: new Map(), orders: new Map(),
+      workspace: session.workspaceId, generation: session.workspaceGeneration, results: new Map(), orders: new Map(),
       readAt: new Map(), sequence: 0, manual: null,
     };
   }
@@ -1236,7 +1236,7 @@ async function readWidgetResults(workspace, state) {
 
 async function refreshWorkspaceSurface(workspace, force = false) {
   const now = Date.now();
-  const selection = workspaceGeneration;
+  const selection = session.workspaceGeneration;
   const switched = workspace !== surfaceWorkspace || selection !== surfaceWorkspaceGeneration;
   if (switched) {
     surfaceWorkspace = workspace;
@@ -1249,7 +1249,7 @@ async function refreshWorkspaceSurface(workspace, force = false) {
   surfaceLastRead = now;
   try {
     const state = await loadSettingsState(workspace);
-    if (generation !== surfaceRequest || workspace !== workspaceId || selection !== workspaceGeneration) return;
+    if (generation !== surfaceRequest || workspace !== session.workspaceId || selection !== session.workspaceGeneration) return;
     recordSettings(workspace, state);
     const reviewed = cachedSettingsState(workspace);
     if (reviewed.document.widgets.length) await readWidgetResults(workspace, reviewed);
@@ -1276,9 +1276,9 @@ document.addEventListener("workbench:events", ({ detail }) => {
     widgetResultCache = null;
     clearSplitPaneCache();
   }
-  if (workspaceId && (detail.gap || detail.events.some(({ workspace_id: workspace, action }) => workspace === workspaceId &&
+  if (session.workspaceId && (detail.gap || detail.events.some(({ workspace_id: workspace, action }) => workspace === session.workspaceId &&
       /^(settings\.|widget\.|sharing\.|setup\.save_and_launch)/.test(action)))) {
-    void refreshWorkspaceSurface(workspaceId, true);
+    void refreshWorkspaceSurface(session.workspaceId, true);
   }
 });
 document.addEventListener("workbench:pane", () => {
@@ -1289,19 +1289,19 @@ document.addEventListener("workbench:grid", renderPaneWidgetSummary);
 
 function renderWorkspaceSurfaces() {
   renderSplitLayout();
-  const state = cachedSettingsState(workspaceId);
-  widgetSurfaces.renderCargoShortcuts(activeWorkspace, state?.document.pane_widgets ?? {});
-  widgetSurfaces.renderPinnedWidgets(workspaceId, state, currentWidgetResultCache().results);
+  const state = cachedSettingsState(session.workspaceId);
+  widgetSurfaces.renderCargoShortcuts(session.activeWorkspace, state?.document.pane_widgets ?? {});
+  widgetSurfaces.renderPinnedWidgets(session.workspaceId, state, currentWidgetResultCache().results);
   renderPaneWidgetSummary();
 }
 
 function renderPaneWidgetSummary() {
   const grid = currentTerminalGrid();
   widgetSurfaces.renderPaneSummary({
-    workspace: activeWorkspace,
-    config: cachedSettingsState(workspaceId)?.document.pane_widgets ?? {},
+    workspace: session.activeWorkspace,
+    config: cachedSettingsState(session.workspaceId)?.document.pane_widgets ?? {},
     pane: paneSummary(),
-    insight: grid?.pane_id === paneId ? grid.insight : null,
+    insight: grid?.pane_id === session.paneId ? grid.insight : null,
   });
 }
 

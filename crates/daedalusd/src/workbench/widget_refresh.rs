@@ -103,7 +103,7 @@ struct ActiveRun {
 impl Drop for ActiveRun {
     fn drop(&mut self) {
         if self.owns_entry {
-            let mut state = self.entry.lock().unwrap();
+            let mut state = self.entry.lock().unwrap_or_else(|err| err.into_inner());
             state.active = false;
             state.pending_runner = None;
         }
@@ -120,7 +120,11 @@ impl ActiveRun {
                 .as_ref()
                 .map_or((workspace, &self.specification), |(ws, spec)| (ws, spec));
             // The entry lock orders this admission against source retirement.
-            let admitted = self.entry.lock().unwrap().is_current(specification);
+            let admitted = self
+                .entry
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .is_current(specification);
             if admitted
                 && let WidgetSource::Command {
                     command: spec,
@@ -130,7 +134,7 @@ impl ActiveRun {
             {
                 fields = command::run(workspace, spec, output).await;
             }
-            let mut state = self.entry.lock().unwrap();
+            let mut state = self.entry.lock().unwrap_or_else(|err| err.into_inner());
             if admitted && state.is_current(specification) {
                 state.remember(&mut fields);
                 changed = true;
@@ -149,7 +153,7 @@ impl ActiveRun {
 
 impl WidgetCommands {
     pub(crate) fn reconcile(&self, snapshot: &WorkbenchState) {
-        let mut commands = self.0.lock().unwrap();
+        let mut commands = self.0.lock().unwrap_or_else(|err| err.into_inner());
         let Some(commands) = commands.as_mut() else {
             return;
         };
@@ -171,7 +175,7 @@ impl WidgetCommands {
                     })
                 })
                 .map(|source| &source.source);
-            let mut state = entry.lock().unwrap();
+            let mut state = entry.lock().unwrap_or_else(|err| err.into_inner());
             state.configure(specification);
             // A running job keeps the slot until it finishes. Re-adding the same source
             // meanwhile must not start a competing process.
@@ -180,13 +184,19 @@ impl WidgetCommands {
     }
 
     pub(crate) fn is_open(&self) -> bool {
-        self.0.lock().unwrap().is_some()
+        self.0
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .is_some()
     }
 
     pub(crate) fn close(&self) {
-        if let Some(commands) = self.0.lock().unwrap().take() {
+        if let Some(commands) = self.0.lock().unwrap_or_else(|err| err.into_inner()).take() {
             for entry in commands.entries.values() {
-                entry.lock().unwrap().configure(None);
+                entry
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .configure(None);
             }
         }
     }
@@ -209,7 +219,7 @@ impl WidgetCommands {
             return empty();
         }
         let key = (widget.into(), source.id.clone());
-        let mut commands = self.0.lock().unwrap();
+        let mut commands = self.0.lock().unwrap_or_else(|err| err.into_inner());
         let Some(commands) = commands
             .as_mut()
             .filter(|commands| commands.revision == revision)
@@ -226,7 +236,7 @@ impl WidgetCommands {
                 }))
             })
             .clone();
-        let mut state = entry.lock().unwrap();
+        let mut state = entry.lock().unwrap_or_else(|err| err.into_inner());
         let Some(specification) = state.specification.clone() else {
             return empty();
         };

@@ -1,5 +1,5 @@
 use super::{Control, SettingsAction, SettingsDialog};
-use crate::bridge::WorkbenchOperation;
+use crate::workbench_operation::WorkbenchOperation;
 use Control::*;
 use daedalus_proto::{ClientMessage, WorkspaceId};
 use uuid::Uuid;

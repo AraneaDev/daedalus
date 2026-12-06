@@ -8,10 +8,10 @@ use super::{
     ARGUMENT_FIELD_HEIGHT, Control, DEFINITION_CAPTION_HEIGHT, PaneWidgetGroup, SettingsDialog,
     WidgetAppearanceGroup,
 };
-use crate::layout::{
-    BUTTON_HEIGHT, FIELD_HEIGHT, MODAL_HEADER_HEIGHT, Rect, footer::WidgetFooterPreview,
-    modal_header_action,
+use crate::geometry::{
+    BUTTON_HEIGHT, FIELD_HEIGHT, MODAL_HEADER_HEIGHT, Rect, modal_header_action,
 };
+use crate::layout::footer::WidgetFooterPreview;
 use daedalus_proto::StatusLevel;
 use daedalus_proto::workbench::{WidgetDisplay, WidgetResult};
 use winit::keyboard::{Key, NamedKey};
@@ -208,7 +208,7 @@ impl SettingsDialog {
         } else {
             HEADER
         };
-        let header_height = crate::layout::modal_header_height(modal, header, dpi);
+        let header_height = crate::geometry::modal_header_height(modal, header, dpi);
         let mut rows = self.rows();
         if self.is_workspace_page() && !navigation::SettingsNavigation::uses_rail(modal.width / dpi)
         {
@@ -221,7 +221,7 @@ impl SettingsDialog {
         let (navigation, content) = rows.split_first().expect("settings navigation");
         let navigation = navigation::SettingsNavigation::new(modal.width / dpi, navigation);
         let body_inset = if widget_editor {
-            crate::layout::MODAL_HEADER_INSET
+            crate::geometry::MODAL_HEADER_INSET
         } else {
             MARGIN
         };
@@ -1002,9 +1002,9 @@ impl SettingsDialog {
 
         for (control, rect) in &mut controls {
             if *control != Control::CloseSettings && self.is_standard_button(*control) {
-                *rect = crate::layout::button_in(*rect, unit);
+                *rect = crate::geometry::button_in(*rect, unit);
             } else if uses_standard_field_height(*control) {
-                *rect = crate::layout::field_in(*rect, unit);
+                *rect = crate::geometry::field_in(*rect, unit);
             }
         }
 
@@ -1313,7 +1313,7 @@ fn push_row(
     let available = width - (count - 1.) * gap;
     let launch_width = 132. * unit;
     let (fixed_control, fixed_width) = if row.contains(&ForwardOutput) && row.contains(&Cancel) {
-        (Some(Cancel), crate::layout::BUTTON_HEIGHT * unit)
+        (Some(Cancel), crate::geometry::BUTTON_HEIGHT * unit)
     } else if matches!(row, [CustomElementTarget, GoToWidgetElement]) {
         (Some(GoToWidgetElement), 80. * unit)
     } else if matches!(row, [CustomElementPosition, ToggleAllWidgetElements]) {

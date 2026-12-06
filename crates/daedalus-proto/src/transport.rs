@@ -152,6 +152,7 @@ impl IpcStream {
 }
 
 /// Returns `true` if a listener is currently accepting connections at `endpoint`.
+#[cfg(test)]
 pub async fn is_endpoint_alive(endpoint: &Path) -> bool {
     IpcStream::is_endpoint_alive(endpoint).await
 }

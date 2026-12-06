@@ -1,16 +1,7 @@
 use super::{TerminalCloseAction, UiAction, is_primary_shift_char};
 use crate::state::ActiveOverlay;
+pub use crate::text_edit::filter_modal_text;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-
-/// Filters composed modal text, stripping control characters
-/// and optionally stripping whitespace (e.g. for Git branch names).
-pub fn filter_modal_text(raw: &str, allow_whitespace: bool) -> Option<String> {
-    let filtered: String = raw
-        .chars()
-        .filter(|ch| !ch.is_control() && (allow_whitespace || !ch.is_whitespace()))
-        .collect();
-    (!filtered.is_empty()).then_some(filtered)
-}
 
 pub(super) fn translate(
     overlay: ActiveOverlay,

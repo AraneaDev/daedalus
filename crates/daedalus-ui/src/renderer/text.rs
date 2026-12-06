@@ -1,18 +1,21 @@
 mod agent_board;
 mod chrome;
+mod close_dialogs;
 #[cfg(test)]
 mod frame_tests;
 mod modal;
 mod pane_header;
+mod picker;
+mod search_bar;
 mod settings;
 mod setup_review;
 mod workspace_form;
 mod workspace_toolbar;
 mod worktree;
 
+pub use crate::text_edit::{truncate_left_with_ellipsis, truncate_right_with_ellipsis};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use daedalus_proto::{CellFlags, GridRow, PaneId};
@@ -96,46 +99,6 @@ pub fn line_height_for_font_size(font_size_logical: f32) -> f32 {
         .max(clamped + 2.0)
 }
 
-/// Keeps the editable suffix in view, budgeting monospace columns and retaining whole graphemes.
-pub fn truncate_left_with_ellipsis(input: &str, columns: usize) -> String {
-    if columns == 0 {
-        return String::new();
-    }
-    if input.width() <= columns {
-        return input.to_owned();
-    }
-    let mut remaining = columns - 1;
-    let mut start = input.len();
-    for (offset, cluster) in input.grapheme_indices(true).rev() {
-        let Some(rest) = remaining.checked_sub(cluster.width()) else {
-            break;
-        };
-        remaining = rest;
-        start = offset;
-    }
-    format!("…{}", &input[start..])
-}
-
-/// Fits a status preview to its column budget without splitting a grapheme.
-pub fn truncate_right_with_ellipsis(input: &str, columns: usize) -> String {
-    if columns == 0 {
-        return String::new();
-    }
-    if input.width() <= columns {
-        return input.to_owned();
-    }
-    let mut remaining = columns - 1;
-    let mut end = 0;
-    for cluster in input.graphemes(true) {
-        let Some(rest) = remaining.checked_sub(cluster.width()) else {
-            break;
-        };
-        remaining = rest;
-        end += cluster.len();
-    }
-    format!("{}…", &input[..end])
-}
-
 fn label_with_trailing_detail(name: &str, detail: &str, columns: usize) -> String {
     let suffix = format!(" · {detail}");
     if columns <= suffix.width() {
@@ -145,16 +108,6 @@ fn label_with_trailing_detail(name: &str, detail: &str, columns: usize) -> Strin
         "{}{suffix}",
         truncate_right_with_ellipsis(name, columns - suffix.width())
     )
-}
-
-/// Shows the field name and scrolls the value so the insertion point stays in view.
-pub(crate) fn editable_label(name: &str, value: &str, caret: usize, columns: usize) -> String {
-    let prefix = format!("{name}   ");
-    let available = columns.saturating_sub(prefix.width() + 1);
-    let (before, after) = value.split_at(caret);
-    let left = truncate_left_with_ellipsis(before, available);
-    let right = truncate_right_with_ellipsis(after, available.saturating_sub(left.width()));
-    format!("{prefix}{left}│{right}")
 }
 
 /// Measures the physical `(cell_w, cell_h)` of the chosen monospace font at
@@ -200,6 +153,7 @@ pub fn measure_cell_size_for_font(
 
 /// Measures the physical `(cell_w, cell_h)` of the chosen monospace font at the default
 /// `FONT_SIZE_LOGICAL` and `scale_factor`.
+#[cfg(test)]
 pub fn measure_cell_size(
     font_system: &mut FontSystem,
     mono_family_name: Option<&str>,
@@ -218,6 +172,8 @@ struct CachedPaneRows {
     scale_factor: f32,
     viewport_width: f32,
     theme: Theme,
+    /// Pane row generation these buffers were last shaped at.
+    rendered_generation: u64,
 }
 
 struct ChromeTextItem {
@@ -283,7 +239,7 @@ pub struct TextRenderer {
     toolbar_glyph_buffer: Buffer,
     modal_items: Vec<ChromeTextItem>,
     pub(super) modal_text_quads: Vec<QuadInstance>,
-    find_query_hit: Option<modal::FindQueryHit>,
+    find_query_hit: Option<search_bar::FindQueryHit>,
     modal_glyphs: Vec<glyphon::CustomGlyph>,
     pub(super) has_modal_text: bool,
     pub(super) local_prompt_scroll_limit: usize,
@@ -426,7 +382,7 @@ impl TextRenderer {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        state: &mut AppState,
+        state: &AppState,
         layout: &WorkspaceLayout,
         theme: &Theme,
         screen_w: f32,
@@ -458,7 +414,7 @@ impl TextRenderer {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        state: &mut AppState,
+        state: &AppState,
         layout: &WorkspaceLayout,
         theme: &Theme,
         screen_w: f32,
@@ -481,7 +437,7 @@ impl TextRenderer {
 
     fn update_visible_pane_buffers(
         &mut self,
-        state: &mut AppState,
+        state: &AppState,
         layout: &WorkspaceLayout,
         theme: &Theme,
     ) -> Vec<VisiblePaneDraw> {
@@ -494,11 +450,10 @@ impl TextRenderer {
             let Some(pane_id) = state.pane_id_for_role(pane_rect.role) else {
                 continue;
             };
-            let Some(pane_state) = state.panes.get_mut(&pane_id) else {
+            let Some(pane_state) = state.panes.get(&pane_id) else {
                 continue;
             };
 
-            let dirty_indices = pane_state.take_dirty_rows();
             let visible_rows = pane_state.visible_rows();
             let row_count = visible_rows.len().min(pane_rect.rows as usize);
 
@@ -513,7 +468,10 @@ impl TextRenderer {
                     scale_factor: 0.0,
                     viewport_width: 0.0,
                     theme: *theme,
+                    rendered_generation: 0,
                 });
+            let dirty_indices = pane_state.dirty_rows_since(entry.rendered_generation);
+            entry.rendered_generation = pane_state.row_generation();
 
             let needs_full_rebuild = entry.rows.len() != row_count
                 || (entry.scale_factor - self.scale_factor).abs() > 1e-4
@@ -688,7 +646,7 @@ impl TextRenderer {
         self.build_banner_text(state, layout, theme);
         if modal_open {
             if overlay == Some(ActiveOverlay::FailureRecipients)
-                && let Some(choices) = &state.failure_recipients
+                && let Some(choices) = state.failure_recipients()
             {
                 self.build_failure_recipient_items(state, choices, theme, screen_w, screen_h);
             } else if overlay == Some(ActiveOverlay::SetupReview) {
@@ -704,10 +662,10 @@ impl TextRenderer {
                 self.build_picker_items(state, theme, screen_w, screen_h);
             } else if overlay == Some(ActiveOverlay::Worktree) {
                 self.build_worktree_modal_items(state, theme, screen_w, screen_h);
-            } else if let Some(prompt) = &state.local_prompt {
+            } else if let Some(prompt) = &state.local_prompt.prompt {
                 self.build_local_action_items(
                     prompt,
-                    state.local_prompt_scroll,
+                    state.local_prompt.scroll,
                     theme,
                     screen_w,
                     screen_h,
@@ -1173,9 +1131,10 @@ mod tests {
             scrollback_len: None,
         });
         state.session_names.insert(agent, "Reviewer".into());
-        state.failure_recipients = Some(FailureRecipients {
+        let workspace = state.active_workspace_id.unwrap();
+        state.open_failure_recipients(FailureRecipients {
             session: uuid::Uuid::new_v4(),
-            workspace: state.active_workspace_id.unwrap(),
+            workspace,
             runner: PaneId::new(),
             agents: vec![agent],
             selected: 0,
@@ -1195,7 +1154,7 @@ mod tests {
             Some(state.failure_recipient_label(agent).as_str())
         );
 
-        state.failure_recipients = None;
+        state.close_failure_recipients();
         frame(&mut renderer, &mut state);
         assert!(!renderer.has_modal_text);
         assert!(renderer.modal_items.is_empty());
@@ -1263,7 +1222,7 @@ mod tests {
         renderer.prepare(
             &device,
             &queue,
-            &mut state,
+            &state,
             &layout,
             &Theme::dark(),
             1200.,
@@ -1294,7 +1253,7 @@ mod tests {
         renderer.prepare(
             &device,
             &queue,
-            &mut state,
+            &state,
             &layout,
             &Theme::dark(),
             1200.,

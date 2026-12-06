@@ -1,3 +1,4 @@
+pub use crate::types::Assignment;
 use crate::types::PaneRole;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -87,27 +88,6 @@ pub fn manifest_launch_targets(
         ],
         selected_preset,
         launch_preset,
-    }
-}
-
-/// A pane the user assigned to a project: what to run and in which role.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Assignment {
-    pub id: String,
-    pub name: String,
-    pub role: PaneRole,
-    pub argv: Vec<String>,
-}
-
-impl Assignment {
-    /// Older documents represented the manifest's Shell preset as a synthetic executable.
-    pub fn uses_default_shell(&self) -> bool {
-        self.role == PaneRole::Agent
-            && self
-                .id
-                .strip_prefix("manifest-agent")
-                .is_some_and(|suffix| suffix.chars().all(|ch| ch == '-'))
-            && matches!(self.argv.as_slice(), [preset] if crate::canonical_agent_preset(preset) == Some("shell"))
     }
 }
 

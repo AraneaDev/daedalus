@@ -35,7 +35,7 @@ impl SidebarCards {
             Arc::new(SidebarContent::for_workspaces(
                 &state.workspaces,
                 sidebar,
-                state.sidebar_scroll,
+                state.sidebar.scroll,
                 scale,
             ))
         });

@@ -1,5 +1,5 @@
 use daedalus_proto::actions_v2::ActionRequest;
-use daedalus_proto::agent_bus::{ApprovalMode, Board, Reply, Request};
+use daedalus_proto::agent_bus::{ApprovalMode, Board, Reply, Request, TaskStage};
 use daedalus_proto::{ClientMessage, ResponsePayload, WorkspaceId};
 use std::{
     path::{Path, PathBuf},
@@ -8,14 +8,14 @@ use std::{
 use uuid::Uuid;
 
 use super::{UiEvent, background_rpc, rpc::RpcConnection, typed_actions};
-use crate::agent_board::{Stage, WorkspaceScope, can_bind_pane, is_write, online, stage, task};
+use crate::ui_commands::WorkspaceScope;
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AgentBoardCheck {
     pub mode: Option<ApprovalMode>,
     pub reconnect: bool,
     pub offline_task: bool,
-    pub cancel_stage: Option<Stage>,
+    pub cancel_stage: Option<TaskStage>,
 }
 
 pub(super) struct Transport<'a> {
@@ -134,13 +134,13 @@ impl ManagedOperation {
 fn validate(board: &Board, request: &Request, check: AgentBoardCheck) -> Result<(), &'static str> {
     let participant = |name: &str| board.participants.iter().find(|member| member.name == name);
     let orchestrator =
-        |name: &str| board.orchestrator.as_deref() == Some(name) && online(board, name);
+        |name: &str| board.orchestrator.as_deref() == Some(name) && board.participant_online(name);
     let stale_task = "The task changed. Check the latest board before taking another action.";
     match request {
         Request::Join { name, pane } => {
             let same_name = participant(name);
             let returning_owner = check.reconnect.then_some(name.as_str());
-            if !can_bind_pane(board, *pane, returning_owner)
+            if !board.can_bind_pane(*pane, returning_owner)
                 || if check.reconnect {
                     same_name.is_none_or(|member| member.online)
                 } else {
@@ -152,14 +152,14 @@ fn validate(board: &Board, request: &Request, check: AgentBoardCheck) -> Result<
                 );
             }
         }
-        Request::SelectOrchestrator { name } if !online(board, name) => {
+        Request::SelectOrchestrator { name } if !board.participant_online(name) => {
             return Err("Choose an online orchestrator.");
         }
         Request::Dispatch { from, to, .. } => {
             if check.mode.is_some_and(|mode| mode != board.mode) {
                 return Err("The approval policy changed. Review the draft and submit again.");
             }
-            if !orchestrator(from) || !online(board, to) {
+            if !orchestrator(from) || !board.participant_online(to) {
                 return Err("Choose an online recipient and check the current orchestrator.");
             }
         }
@@ -171,14 +171,14 @@ fn validate(board: &Board, request: &Request, check: AgentBoardCheck) -> Result<
         {
             return Err(stale_task);
         }
-        Request::Claim { name } if !online(board, name) => {
+        Request::Claim { name } if !board.participant_online(name) => {
             return Err("The participant is offline. Reconnect before claiming.");
         }
         Request::Claim { name } if board.managed_busy.contains(name) => {
             return Err("This participant has a managed task to finish or recover.");
         }
         Request::Finish { name, task: id, .. }
-            if !online(board, name)
+            if !board.participant_online(name)
                 || !board
                     .tasks
                     .iter()
@@ -190,9 +190,10 @@ fn validate(board: &Board, request: &Request, check: AgentBoardCheck) -> Result<
             if !orchestrator(from)
                 || check
                     .cancel_stage
-                    .is_some_and(|expected| stage(board, *id) != Some(expected))
-                || task(board, *id)
-                    .is_none_or(|task| check.offline_task && online(board, &task.to)) =>
+                    .is_some_and(|expected| board.stage(*id) != Some(expected))
+                || board.task(*id).is_none_or(|task| {
+                    check.offline_task && board.participant_online(&task.to)
+                }) =>
         {
             return Err(stale_task);
         }
@@ -206,7 +207,9 @@ fn validate(board: &Board, request: &Request, check: AgentBoardCheck) -> Result<
         {
             return Err("Finish or cancel the participant’s assignments before removing them.");
         }
-        Request::Send { from, to, .. } if !online(board, from) || participant(to).is_none() => {
+        Request::Send { from, to, .. }
+            if !board.participant_online(from) || participant(to).is_none() =>
+        {
             return Err("Check the sender and recipient in Participants.");
         }
         _ => {}
@@ -265,7 +268,7 @@ impl Operation {
         let endpoint = &self.endpoint;
         let token = self.token.as_deref();
         if let Some(action) = self.action {
-            if is_write(&self.request) {
+            if self.request.is_write() {
                 match read_board(endpoint, token, self.board.clone()).await {
                     Ok(board) => {
                         if let Err(message) = validate(&board, &self.request, self.check) {
@@ -297,7 +300,7 @@ impl Operation {
                     }
                 }
                 Err(error) => {
-                    return Some(result_event(Err(if is_write(&self.request) {
+                    return Some(result_event(Err(if self.request.is_write() {
                         format!(
                             "The operation was not confirmed. Check the Agent Board before trying again. {error}"
                         )

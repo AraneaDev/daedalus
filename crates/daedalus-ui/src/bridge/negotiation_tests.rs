@@ -6,8 +6,8 @@ use super::{
     AssignmentLaunch, BridgeConfig, UiCommand, UiEvent, UiEventSink, handle_command,
     initialize_session, session_loop, setup,
 };
+use crate::agent_preset::AgentPreset;
 use crate::assignments::{self, Assignment};
-use crate::state::AgentPreset;
 use daedalus_proto::transport::IpcStream;
 use daedalus_proto::{
     ClientMessage, PaneId, PaneRole, RecentProject, Request, ResponsePayload, ServerEvent,

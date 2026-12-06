@@ -81,7 +81,7 @@ impl DaedalusApp {
         open: bool,
     ) {
         self.state.settings.profile_preferences.sidebar_panels[panel.index()] = open;
-        self.state.sidebar_panels[panel.index()] = open;
+        self.state.sidebar.panels[panel.index()] = open;
         if let Err(error) = self.preferences.save_sidebar_panel_default(panel, open) {
             self.state.settings.error =
                 Some(format!("Could not save the sidebar preference: {error}"));

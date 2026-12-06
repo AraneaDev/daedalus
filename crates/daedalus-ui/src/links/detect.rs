@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 ///
 /// Relative file paths are resolved against `cwd` first, then `root_dir`, and must exist as
 /// regular files on disk (`is_file()`).
+#[cfg(test)]
 pub fn detect_link_at(
     row_text: &str,
     col: usize,

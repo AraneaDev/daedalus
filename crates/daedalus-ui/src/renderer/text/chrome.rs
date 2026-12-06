@@ -104,7 +104,7 @@ impl TextRenderer {
 
         let split_names = state
             .active_workspace()
-            .filter(|_| !state.zoomed)
+            .filter(|_| !state.zoomed())
             .map_or_else(Vec::new, |workspace| state.terminal_names(workspace));
         for pane_rect in &layout.panes {
             if state.active_workspace_id.is_some() {
@@ -303,7 +303,7 @@ impl TextRenderer {
             let icon = if msg == crate::state::WIDGET_ACTION_PROGRESS {
                 Some(WorkbenchIcon::Activity)
             } else {
-                state.toast_widget_level.map(|_| WorkbenchIcon::Output)
+                state.toast.widget_level.map(|_| WorkbenchIcon::Output)
             };
             let inset = if icon.is_some() { 31. } else { 10. } * s;
             if let Some(icon) = icon {
@@ -390,7 +390,7 @@ mod tests {
         let theme = Theme::dark();
         let (mut state, _) = make_state_with_agent_row();
         state.focused_role = PaneRole::Runner;
-        state.toast = Some((
+        state.toast.current = Some((
             "Workspace refreshed".into(),
             false,
             std::time::Instant::now(),

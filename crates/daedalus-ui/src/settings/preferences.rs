@@ -1,7 +1,7 @@
 use super::{Control, Page, SettingsAction, SettingsDialog};
+use crate::agent_preset::AgentPreset;
 use crate::config::{DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE};
 use crate::sidebar_content::SidebarPanel;
-use crate::state::AgentPreset;
 use crate::theme::{ThemeName, ThemePreference};
 
 #[derive(Clone, Debug)]

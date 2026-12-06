@@ -1,6 +1,6 @@
-use crate::input::SearchMove;
-use crate::settings::argument_line_ranges;
 use crate::state::line_cursor::LineCursor;
+use crate::text_edit::SearchMove;
+use crate::text_edit::argument_line_ranges;
 use daedalus_proto::PaneId;
 use daedalus_proto::agent_bus::{ApprovalMode, Board, Outcome, Participant, Request, Task};
 use daedalus_proto::agent_plan::{self, Command};
@@ -152,7 +152,7 @@ impl Field {
 
     pub fn filter_input(self, raw: &str) -> Option<String> {
         if !self.is_multiline() {
-            return crate::input::filter_modal_text(raw, true);
+            return crate::text_edit::filter_modal_text(raw, true);
         }
         let text: String = normalize_line_endings(raw)
             .chars()
@@ -248,7 +248,7 @@ impl Editor {
             outcome: Outcome::Completed,
             mode: board.mode,
             brief: match &kind {
-                EditorKind::Finish { task, .. } => super::task(board, *task).cloned(),
+                EditorKind::Finish { task, .. } => board.task(*task).cloned(),
                 _ => None,
             },
             context: None,

@@ -12,11 +12,12 @@ impl DaedalusApp {
     pub(super) fn scroll_local_prompt(&mut self, lines: isize) {
         let next = self
             .state
-            .local_prompt_scroll
+            .local_prompt
+            .scroll
             .saturating_add_signed(lines)
-            .min(self.state.local_prompt_scroll_limit);
-        if self.state.local_prompt.is_some() && self.state.local_prompt_scroll != next {
-            self.state.local_prompt_scroll = next;
+            .min(self.state.local_prompt.scroll_limit);
+        if self.state.local_prompt.prompt.is_some() && self.state.local_prompt.scroll != next {
+            self.state.local_prompt.scroll = next;
             self.request_redraw();
         }
     }
@@ -25,10 +26,11 @@ impl DaedalusApp {
         if self
             .state
             .local_prompt
+            .prompt
             .as_ref()
             .is_some_and(|prompt| prompt.approval_id == approval_id)
         {
-            self.state.local_prompt = None;
+            self.state.local_prompt.prompt = None;
             if !self.send_command(UiCommand::DecideLocalAction {
                 approval_id,
                 approved,

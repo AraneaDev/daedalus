@@ -1,5 +1,5 @@
 use crate::agent_board::{Action, AgentBoard, PlanAction, Rows};
-use crate::layout::Rect;
+use crate::geometry::Rect;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct BoardScroll {
@@ -91,7 +91,7 @@ pub(super) fn board_scroll(
             .map(|(action, extent)| (action.clone(), extent.start / scale..extent.end / scale)),
         actions,
         scrollbar: (maximum > 0. && viewport.height > 0.).then(|| {
-            crate::layout::vertical_scrollbar(viewport, scale, content_height, offset / maximum)
+            crate::geometry::vertical_scrollbar(viewport, scale, content_height, offset / maximum)
         }),
     }
 }
