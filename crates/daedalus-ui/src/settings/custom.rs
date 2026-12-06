@@ -168,7 +168,7 @@ impl SettingsDialog {
     pub(super) fn is_widget_chooser(&self) -> bool {
         self.is_custom_page()
             && !self.custom.showing_details
-            && !self.custom.sharing
+            && !self.custom.sharing.active
             && self.custom.draft.is_none()
     }
 
@@ -176,7 +176,7 @@ impl SettingsDialog {
         if self.custom.showing_details {
             return self.detail_rows(pages);
         }
-        if self.custom.sharing {
+        if self.custom.sharing.active {
             return self.sharing_rows(pages);
         }
         if self.custom.draft.is_some() {
@@ -448,10 +448,10 @@ impl SettingsDialog {
 
     pub(super) fn custom_value(&self, control: Control) -> Option<&str> {
         if control == CustomPath {
-            return Some(&self.custom.path);
+            return Some(&self.custom.sharing.path);
         }
         if control == CustomRoot {
-            return Some(&self.custom.new_root);
+            return Some(&self.custom.sharing.new_root);
         }
         if control == CustomDefinition {
             return Some(&self.custom.definition_json);
@@ -478,11 +478,11 @@ impl SettingsDialog {
         if self.focus == CustomPath {
             self.sharing_import_file = None;
             self.custom.clear_import_review();
-            return Some(&mut self.custom.path);
+            return Some(&mut self.custom.sharing.path);
         }
         if self.focus == CustomRoot {
             self.custom.clear_import_review();
-            return Some(&mut self.custom.new_root);
+            return Some(&mut self.custom.sharing.new_root);
         }
         if self.focus == CustomDefinition {
             return Some(&mut self.custom.definition_json);
@@ -631,7 +631,7 @@ impl SettingsDialog {
                     _ if control == CustomApplyImport => WorkbenchOperation::Import,
                     _ if matches!(control, CustomExport | CustomExportTemplate) => {
                         WorkbenchOperation::Export(std::path::PathBuf::from(
-                            self.custom.path.trim(),
+                            self.custom.sharing.path.trim(),
                         ))
                     }
                     _ => WorkbenchOperation::Read,
@@ -754,7 +754,7 @@ impl SettingsDialog {
             if self.template_edit.is_some() {
                 self.close_template_editor();
             } else {
-                self.custom.sharing = false;
+                self.custom.sharing.active = false;
                 self.custom.close_details();
                 self.custom.advanced = false;
                 self.custom.draft = None;
@@ -833,7 +833,7 @@ impl SettingsDialog {
             SelectWidget(index) => editor.select(index),
             CustomSharing => {
                 editor.close_details();
-                editor.sharing = true;
+                editor.sharing.active = true;
                 editor.clear_import_review();
             }
             CustomName

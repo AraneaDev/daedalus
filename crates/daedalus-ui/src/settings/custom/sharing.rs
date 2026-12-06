@@ -15,7 +15,7 @@ impl SettingsDialog {
             vec![SharingChooseExport],
             vec![CustomImportTemplate, CustomExportTemplate],
         ];
-        if self.custom.import.is_some() || self.custom.creation.is_some() {
+        if self.custom.sharing.import.is_some() || self.custom.sharing.creation.is_some() {
             self.append_detail_rows(&mut rows);
             if self.next_import_conflict().is_some() {
                 rows.push(vec![CustomResolve, CustomResolveIncoming]);
@@ -69,7 +69,7 @@ impl SettingsDialog {
                     let path = self
                         .sharing_import_file
                         .as_deref()
-                        .map_or_else(|| file_path(&editor.path).map(Path::new), Ok)?;
+                        .map_or_else(|| file_path(&editor.sharing.path).map(Path::new), Ok)?;
                     let name = path
                         .file_name()
                         .unwrap_or(path.as_os_str())
@@ -79,7 +79,7 @@ impl SettingsDialog {
                         name.into_owned(),
                     )
                 };
-                let root = editor.new_root.trim().to_owned();
+                let root = editor.sharing.new_root.trim().to_owned();
                 if !root.is_empty() {
                     editor.set_import_review_scope(source_label, format!("New workspace · {root}"));
                     return Ok(Some(ClientMessage::PreviewWorkspaceCreation {
@@ -101,12 +101,12 @@ impl SettingsDialog {
                 }));
             }
             CustomExport => {
-                file_path(&editor.path)?;
+                file_path(&editor.sharing.path)?;
                 return Ok(Some(ClientMessage::ExportWorkspace { workspace_id: id }));
             }
             CustomImportTemplate => {
                 return Ok(Some(ClientMessage::DecodeWidgetTemplate {
-                    text: read_file(Path::new(file_path(&editor.path)?))?,
+                    text: read_file(Path::new(file_path(&editor.sharing.path)?))?,
                 }));
             }
             CustomExportTemplate => {
@@ -120,7 +120,7 @@ impl SettingsDialog {
                     .and_then(|state| state.document.widget_definition(&widget))
                     .cloned()
                     .ok_or("No widget definition")?;
-                file_path(&editor.path)?;
+                file_path(&editor.sharing.path)?;
                 return Ok(Some(ClientMessage::EncodeWidgetTemplate {
                     template: WidgetTemplate {
                         id: widget.id,
@@ -130,11 +130,11 @@ impl SettingsDialog {
                 }));
             }
             CustomResolve | CustomResolveIncoming => {
-                if let Some(preview) = &editor.import
+                if let Some(preview) = &editor.sharing.import
                     && preview.workspace_id == id
                     && let Some(conflict) = preview.conflicts.first()
                 {
-                    editor.resolutions.insert(
+                    editor.sharing.resolutions.insert(
                         conflict.path.clone(),
                         if control == CustomResolve {
                             ConflictChoice::Local
@@ -147,17 +147,21 @@ impl SettingsDialog {
                         revision: preview.revision,
                         incoming: preview.incoming.clone(),
                         linked: preview.linked,
-                        resolutions: editor.resolutions.clone(),
+                        resolutions: editor.sharing.resolutions.clone(),
                     }));
                 }
             }
             CustomApplyImport => {
-                if let Some(preview) = &editor.creation {
+                if let Some(preview) = &editor.sharing.creation {
                     return Ok(Some(ClientMessage::ApplyWorkspaceCreation {
                         preview: preview.clone(),
                     }));
                 }
-                let preview = editor.import.as_ref().ok_or("Preview the import first")?;
+                let preview = editor
+                    .sharing
+                    .import
+                    .as_ref()
+                    .ok_or("Preview the import first")?;
                 if preview.workspace_id != id {
                     return Err("The workspace changed. Preview the import again.".into());
                 }
@@ -167,7 +171,7 @@ impl SettingsDialog {
                     expected_assignments: Some(preview.current.assignments.clone()),
                     incoming: preview.incoming.clone(),
                     linked: preview.linked,
-                    resolutions: editor.resolutions.clone(),
+                    resolutions: editor.sharing.resolutions.clone(),
                 }));
             }
             _ => {}
@@ -181,14 +185,14 @@ impl SettingsDialog {
     }
 
     fn import_conflict(&self) -> Option<&daedalus_proto::workbench::MergeConflict> {
-        self.custom.import.as_ref()?.conflicts.first()
+        self.custom.sharing.conflict()
     }
 
     pub(super) fn can_apply_import(&self) -> bool {
-        self.custom.sharing
+        self.custom.sharing.active
             && !self.custom.is_reviewing_import()
-            && (self.custom.creation.is_some()
-                || self.custom.import.as_ref().is_some_and(|preview| {
+            && (self.custom.sharing.creation.is_some()
+                || self.custom.sharing.import.as_ref().is_some_and(|preview| {
                     self.widget_workspace == Some(preview.workspace_id)
                         && preview.conflicts.is_empty()
                         && self
@@ -222,7 +226,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("share.toml");
         let mut settings = SettingsDialog::default();
-        settings.custom.path = path.to_str().unwrap().into();
+        settings.custom.sharing.path = path.to_str().unwrap().into();
         let workspace = WorkspaceId::new();
         for control in [CustomImport, CustomImportTemplate] {
             std::fs::write(&path, "name = 'Example'").unwrap();

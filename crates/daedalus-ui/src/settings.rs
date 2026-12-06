@@ -306,7 +306,7 @@ impl SettingsDialog {
     }
 
     pub fn sharing_active(&self) -> bool {
-        self.open && self.is_custom_page() && self.custom.sharing
+        self.open && self.is_custom_page() && self.custom.sharing.active
     }
 
     pub fn set_sharing_workspace_label(&mut self, label: String) {
@@ -340,7 +340,7 @@ impl SettingsDialog {
     }
 
     pub fn is_import_review_text(&self, control: Control) -> bool {
-        self.is_custom_page() && self.custom.sharing && matches!(control, CustomDetail(_))
+        self.is_custom_page() && self.custom.sharing.active && matches!(control, CustomDetail(_))
     }
 
     pub fn open_widget_report(&mut self, index: usize) -> bool {
@@ -357,7 +357,7 @@ impl SettingsDialog {
     pub(crate) fn is_widget_report(&self) -> bool {
         self.is_custom_page()
             && self.custom.showing_details
-            && !self.custom.sharing
+            && !self.custom.sharing.active
             && !self.custom.action_output
             && !self.is_standalone_output()
     }
@@ -674,7 +674,7 @@ impl SettingsDialog {
         } else if self.is_templates_page() && self.template_edit.is_none() {
             "Widget templates".into()
         } else if self.is_custom_page() || self.template_edit.is_some() {
-            if self.custom.sharing {
+            if self.custom.sharing.active {
                 "Workspace sharing".into()
             } else if self.custom.showing_details {
                 self.custom
@@ -719,7 +719,7 @@ impl SettingsDialog {
     pub fn widget_editor_page(&self) -> Option<Control> {
         if (!self.is_custom_page() && self.template_edit.is_none())
             || self.is_standalone_output()
-            || self.custom.sharing
+            || self.custom.sharing.active
             || self.custom.showing_details
         {
             return None;
@@ -778,7 +778,7 @@ impl SettingsDialog {
                 "Workspace status appears in navigation.",
                 "Agent status updates the selected Agent terminal.",
             ],
-            Page::CustomWidgets if self.custom.sharing => {
+            Page::CustomWidgets if self.custom.sharing.active => {
                 self.custom.import_review_scope().map_or_else(
                     || {
                         [
