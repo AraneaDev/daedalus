@@ -1396,3 +1396,28 @@ fn browser_action_and_origin_labels_match_the_desktop() {
     .collect();
     assert_eq!(browser_label_table(module, "originLabels"), rust_origins);
 }
+
+#[test]
+fn browser_known_reads_match_the_non_mutating_catalog() {
+    use daedalus_proto::actions_v2::{ActionKind, action_ids};
+    let (_, bytes) = super::assets::find("/workbench-transport.js").unwrap();
+    let source = std::str::from_utf8(bytes).unwrap();
+    let start = source.find("const knownReads = new Set([").unwrap();
+    let body = &source[start..];
+    let body = &body[body.find('[').unwrap() + 1..body.find("]);").unwrap()];
+    let browser: Vec<&str> = body
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| entry.trim_matches('"'))
+        .collect();
+    let unique: std::collections::BTreeSet<&str> = browser.iter().copied().collect();
+    assert_eq!(unique.len(), browser.len(), "duplicate id in knownReads");
+
+    let reads: std::collections::BTreeSet<&str> = action_ids()
+        .iter()
+        .copied()
+        .filter(|id| !ActionKind::from_id(id).unwrap().mutates())
+        .collect();
+    assert_eq!(unique, reads);
+}
