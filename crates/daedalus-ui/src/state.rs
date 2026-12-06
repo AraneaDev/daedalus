@@ -18,6 +18,7 @@ mod view;
 mod widgets;
 mod workspace_navigation;
 
+pub use crate::output_opener::{OutputOpener, WidgetActionOrigin};
 pub use activity::WorkspaceActivityRow;
 pub use dialogs::{
     ActionPaletteState, AgentPickerChoice, AgentReplacement, CloseTerminalModalState,
@@ -29,21 +30,6 @@ pub use search::{SearchControl, SearchState};
 pub use view::{
     DaemonFeatures, HoverState, ImagePreviewState, LocalPromptView, SidebarView, ToastState,
 };
-pub use widgets::WidgetActionOrigin;
-
-#[derive(Clone, Debug)]
-pub enum OutputOpener {
-    Widget(WidgetActionOrigin),
-    WidgetDetails {
-        workspace: WorkspaceId,
-        widget: Option<String>,
-    },
-    FailedRun {
-        workspace: WorkspaceId,
-        pane: PaneId,
-        navigation: u64,
-    },
-}
 
 /// Ordered workspace membership. Pane metadata lives in AppState::panes.
 pub type WorkspaceView = daedalus_proto::types::Workspace<PaneId>;

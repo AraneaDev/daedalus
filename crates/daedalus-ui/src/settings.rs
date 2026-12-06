@@ -459,7 +459,7 @@ pub struct SettingsDialog {
     runner_heading: Option<String>,
     pub(crate) runner_assignment: Option<Assignment>,
     pub(crate) runner_recipient: Option<PaneId>,
-    pub output_opener: Option<crate::state::OutputOpener>,
+    pub output_opener: Option<crate::output_opener::OutputOpener>,
     pub error: Option<String>,
     pending_save: Option<PendingSave>,
     preset_launch: preset_launch::PresetLaunch,

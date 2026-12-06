@@ -1,18 +1,10 @@
-use super::{ActiveOverlay, AppState, OutputOpener};
+use super::{ActiveOverlay, AppState, OutputOpener, WidgetActionOrigin};
 use crate::assignments::CargoPreset;
 use crate::layout::{
     HitTarget, Rect, WorkspaceLayout,
     footer::{WidgetFooterCellKind, widget_footer_action},
 };
-use daedalus_proto::{PaneRole, PaneStatus, WidgetConfig, WorkspaceId, workbench::NamedAction};
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WidgetActionOrigin {
-    workspace: WorkspaceId,
-    widget: String,
-    element: Option<usize>,
-    action: NamedAction,
-}
+use daedalus_proto::{PaneRole, PaneStatus, WidgetConfig, WorkspaceId};
 
 impl AppState {
     pub fn widget_footer_action_pending(&self, widget: usize, element: Option<usize>) -> bool {
