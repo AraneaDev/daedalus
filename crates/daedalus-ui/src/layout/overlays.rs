@@ -9,13 +9,6 @@ pub use worktree::{
 };
 pub(crate) use worktree::{worktree_content_scale, worktree_header, worktree_submission_status};
 
-pub use super::picker::{
-    ChoicePickerLayout, PickerRow, action_palette_choices_layout, action_palette_layout,
-    choice_picker_layout, picker_item_rect, picker_row_stride,
-};
-#[cfg(test)]
-pub use super::picker::{picker_modal_rect, preset_picker_layout};
-
 const SEARCH_BAR_LOGICAL_WIDTH: f32 = 340.0;
 const SEARCH_BAR_LOGICAL_HEIGHT: f32 = FIELD_HEIGHT + BUTTON_HEIGHT;
 

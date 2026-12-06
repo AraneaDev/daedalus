@@ -83,9 +83,10 @@ fn pointer_routes_header_sidebar_and_overlay_clicks_using_the_rendered_layout() 
     use daedalus_ui::layout::{
         Rect,
         overlays::{
-            choice_picker_layout, close_modal_cancel_rect, close_workspace_modal_rect,
-            worktree_button_rects, worktree_modal_rect,
+            close_modal_cancel_rect, close_workspace_modal_rect, worktree_button_rects,
+            worktree_modal_rect,
         },
+        picker::choice_picker_layout,
         sidebar_workspace_close_rect,
     };
     use daedalus_ui::{sidebar_content::SidebarRow, state::AgentPickerChoice};

@@ -4,7 +4,7 @@ use daedalus_ui::{
     bridge::{AssignmentLaunch, PaneSelection},
     layout::{
         Rect, WorkspaceControl,
-        overlays::{action_palette_layout, picker_item_rect},
+        picker::{action_palette_layout, picker_item_rect},
     },
     project_setups::ProjectSetups,
 };
@@ -1761,7 +1761,7 @@ fn terminal_actions_replace_the_selected_agent_with_a_pointer() {
     let (menu, _) = action_palette_layout(1000., 550., 1., actions.len(), 0);
     click(&mut w.app, viewport, picker_item_rect(menu, replace, 1.));
     assert!(w.app.state.action_palette.is_replace_agent_picker());
-    let picker = daedalus_ui::layout::overlays::choice_picker_layout(
+    let picker = daedalus_ui::layout::picker::choice_picker_layout(
         1000.,
         550.,
         1.,

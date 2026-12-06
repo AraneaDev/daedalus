@@ -162,9 +162,8 @@ fn dialog_titles_and_actions_share_their_type_scale() {
 
 #[test]
 fn desktop_modal_titles_share_the_left_inset_and_center_of_the_header() {
-    use crate::layout::overlays::{
-        choice_picker_layout, worktree_content_scale, worktree_modal_rect,
-    };
+    use crate::layout::overlays::{worktree_content_scale, worktree_modal_rect};
+    use crate::layout::picker::choice_picker_layout;
     use crate::renderer::workbench_icons::WorkbenchIcon;
 
     let mut frame = Frame::new();
@@ -313,7 +312,7 @@ fn desktop_modal_titles_share_the_left_inset_and_center_of_the_header() {
     frame.state.action_palette.global = true;
     frame.state.action_palette.commands = frame.state.global_palette_commands();
     let picker =
-        crate::layout::overlays::action_palette_choices_layout(width, height, 1., &frame.state);
+        crate::layout::picker::action_palette_choices_layout(width, height, 1., &frame.state);
     assert_title(
         &mut frame,
         "Command palette",
@@ -326,7 +325,7 @@ fn desktop_modal_titles_share_the_left_inset_and_center_of_the_header() {
 
 #[test]
 fn command_palette_paints_group_shortcut_and_destructive_icon_inside_their_rows() {
-    use crate::layout::overlays::action_palette_choices_layout;
+    use crate::layout::picker::action_palette_choices_layout;
     use crate::renderer::workbench_icons::WorkbenchIcon;
     use crate::state::GlobalCommand;
 
@@ -356,7 +355,7 @@ fn command_palette_paints_group_shortcut_and_destructive_icon_inside_their_rows(
 
 #[test]
 fn short_picker_titles_keep_the_standard_icon_gap_and_align_with_close() {
-    use crate::layout::overlays::action_palette_choices_layout;
+    use crate::layout::picker::action_palette_choices_layout;
     use crate::renderer::workbench_icons::WorkbenchIcon;
 
     let mut frame = Frame::new();

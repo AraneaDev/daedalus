@@ -6,11 +6,13 @@ use super::{
     label_with_trailing_detail, truncate_left_with_ellipsis,
 };
 use crate::layout::overlays::{
-    ChoicePickerLayout, PickerRow, action_palette_choices_layout, choice_picker_layout,
     close_modal_cancel_rect, close_modal_compose_rect, close_modal_confirm_rect,
     close_modal_dirty_banner_rect, close_modal_force_rect, close_modal_impact_rect,
     close_modal_metrics, close_modal_worktree_rect, close_workspace_modal_rect, modal_choice_box,
     search_case_box, search_close_rect, search_controls, search_query_rect, search_submit_rect,
+};
+use crate::layout::picker::{
+    ChoicePickerLayout, PickerRow, action_palette_choices_layout, choice_picker_layout,
 };
 use crate::layout::{TerminalTool, modal_header_content};
 use crate::renderer::workbench_icons::WorkbenchIcon;

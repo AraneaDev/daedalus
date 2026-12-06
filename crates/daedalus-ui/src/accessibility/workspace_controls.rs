@@ -1,4 +1,4 @@
-use super::{bounds, named, terminals::next_control_group};
+use super::{bounds, named, next_control_group};
 use accesskit::{Action, Node, NodeId, Role};
 use daedalus_proto::{StatusLevel, WorkspaceId};
 use daedalus_ui::input::UiAction;

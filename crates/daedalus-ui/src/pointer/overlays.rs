@@ -2,11 +2,13 @@ use super::{DaedalusApp, ViewportMetrics};
 use daedalus_ui::input::{TerminalCloseAction, UiAction};
 use daedalus_ui::layout::Rect;
 use daedalus_ui::layout::overlays::{
-    ChoicePickerLayout, PickerRow, WorktreeListLayout, action_palette_choices_layout,
-    choice_picker_layout, close_modal_cancel_rect, close_modal_compose_rect,
+    WorktreeListLayout, close_modal_cancel_rect, close_modal_compose_rect,
     close_modal_confirm_rect, close_modal_force_rect, close_modal_worktree_rect,
     close_workspace_modal_rect, search_control_rect, worktree_branch_intents,
     worktree_button_rects, worktree_input_rect,
+};
+use daedalus_ui::layout::picker::{
+    ChoicePickerLayout, PickerRow, action_palette_choices_layout, choice_picker_layout,
 };
 use daedalus_ui::settings::SettingsAction;
 use daedalus_ui::state::{

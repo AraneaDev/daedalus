@@ -1,6 +1,6 @@
 pub mod footer;
 pub mod overlays;
-mod picker;
+pub mod picker;
 mod sidebar;
 mod tabs;
 

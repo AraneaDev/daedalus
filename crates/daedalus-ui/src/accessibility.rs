@@ -134,6 +134,11 @@ fn named(role: Role, name: impl Into<String>) -> Node {
     node
 }
 
+fn next_control_group(serial: &mut u64) -> NodeId {
+    *serial += 1;
+    NodeId((1 << 61) + *serial * 8)
+}
+
 fn bounds(rect: Rect) -> accesskit::Rect {
     accesskit::Rect {
         x0: rect.x.into(),

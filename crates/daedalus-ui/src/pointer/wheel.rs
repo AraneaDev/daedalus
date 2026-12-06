@@ -3,7 +3,7 @@ use crate::{DaedalusApp, agent_coordination::BoardScrollRegion, viewport::Viewpo
 use daedalus_proto::PaneId;
 use daedalus_ui::layout::{
     HitTarget, SIDEBAR_ROW_LOGICAL_GAP, SIDEBAR_ROW_LOGICAL_HEIGHT, hit_test,
-    overlays::picker_row_stride,
+    picker::picker_row_stride,
 };
 use daedalus_ui::state::ActiveOverlay;
 use winit::event::MouseScrollDelta;

@@ -3,13 +3,14 @@ use super::{
     selection_background,
 };
 use crate::layout::overlays::{
-    WorktreeListLayout, action_palette_choices_layout, choice_picker_layout,
-    close_modal_cancel_rect, close_modal_compose_rect, close_modal_confirm_rect,
-    close_modal_control_rect, close_modal_dirty_banner_rect, close_modal_force_rect,
-    close_modal_metrics, close_modal_worktree_rect, close_workspace_modal_rect, modal_choice_box,
-    search_case_box, search_control_rect, search_controls, worktree_branch_intents,
-    worktree_button_rects, worktree_content_scale, worktree_header, worktree_input_rect,
+    WorktreeListLayout, close_modal_cancel_rect, close_modal_compose_rect,
+    close_modal_confirm_rect, close_modal_control_rect, close_modal_dirty_banner_rect,
+    close_modal_force_rect, close_modal_metrics, close_modal_worktree_rect,
+    close_workspace_modal_rect, modal_choice_box, search_case_box, search_control_rect,
+    search_controls, worktree_branch_intents, worktree_button_rects, worktree_content_scale,
+    worktree_header, worktree_input_rect,
 };
+use crate::layout::picker::{action_palette_choices_layout, choice_picker_layout};
 use crate::settings::{Control, OutputRow};
 use crate::state::{ActiveOverlay, AppState, ConnectionState, WorktreeControl};
 
@@ -217,7 +218,7 @@ impl OverlayQuads<'_> {
         );
         quads.push(QuadInstance::new(footer_border, theme.border_unfocused));
         if let Some((track, thumb)) = layout.scrollbar {
-            super::frame_quads::paint_scrollbar(quads, track, thumb, theme, layout.unit);
+            super::paint_scrollbar(quads, track, thumb, theme, layout.unit);
         }
     }
 
@@ -250,7 +251,7 @@ impl OverlayQuads<'_> {
             }
         }
         if let Some((track, thumb)) = form.recent_scrollbar(modal) {
-            super::frame_quads::paint_scrollbar(quads, track, thumb, theme, s);
+            super::paint_scrollbar(quads, track, thumb, theme, s);
         }
     }
 
@@ -297,7 +298,7 @@ impl OverlayQuads<'_> {
             ));
         }
         if let Some((track, thumb)) = layout.scrollbar {
-            super::frame_quads::paint_scrollbar(quads, track, thumb, theme, unit);
+            super::paint_scrollbar(quads, track, thumb, theme, unit);
         }
         for &(_, card) in &layout.element_cards {
             push_control(

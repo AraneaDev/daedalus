@@ -1,10 +1,10 @@
-use super::{PICKER, bounds, named, terminals::next_control_group, text_run};
+use super::{PICKER, bounds, named, next_control_group, text_run};
 use accesskit::{
     Action, ActionData, ActionRequest, Node, NodeId, Role, TextPosition, TextSelection, TreeId,
 };
 use daedalus_proto::{CustomAction, PaneId, PaneRole, WorkspaceId};
 use daedalus_ui::input::{UiAction, filter_modal_text};
-use daedalus_ui::layout::overlays::{
+use daedalus_ui::layout::picker::{
     action_palette_choices_layout, action_palette_layout, choice_picker_layout, picker_item_rect,
 };
 use daedalus_ui::state::{

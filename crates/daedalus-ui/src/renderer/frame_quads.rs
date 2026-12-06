@@ -1,6 +1,6 @@
 use super::footer_widget::FooterWidget;
 use super::{
-    approval_style, banner_appearance, overlay_quads::collect_overlay_quads, pane,
+    approval_style, banner_appearance, overlay_quads::collect_overlay_quads, paint_scrollbar, pane,
     push_chrome_badge, push_control, push_focus_underline, quads::QuadInstance, sidebar,
     sidebar::SidebarCards,
 };
@@ -8,20 +8,6 @@ use crate::layout::overlays::sanitize_scale;
 use crate::layout::{Rect, WorkspaceLayout};
 use crate::state::AppState;
 use crate::theme::{Rgba, Theme};
-
-pub(super) fn paint_scrollbar(
-    quads: &mut Vec<QuadInstance>,
-    track: Rect,
-    thumb: Rect,
-    theme: &Theme,
-    scale: f32,
-) {
-    quads.push(QuadInstance::new(
-        track,
-        theme.border_unfocused.with_alpha(0.35),
-    ));
-    quads.push(QuadInstance::new(thumb, theme.text_muted).rounded(2. * scale, 0., 0.));
-}
 
 /// Pure Pass 1 quad collector (headless-testable without a GPU).
 ///

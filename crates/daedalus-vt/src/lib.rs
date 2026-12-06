@@ -5,6 +5,7 @@ mod runner;
 mod search;
 pub mod semantic;
 mod terminal_modes;
+mod text_util;
 
 use daedalus_proto::{
     CursorState, GridDelta, GridRow, GridSnapshot, HistoryPageBounds, PaneId, SearchMatch,

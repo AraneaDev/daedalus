@@ -43,8 +43,8 @@ fn command_palette_context_and_shortcuts_prioritize_the_current_view_and_confirm
     w.app
         .handle_ui_action(UiAction::CommandPaletteSetQuery("close terminal".into()));
     let layout =
-        daedalus_ui::layout::overlays::action_palette_choices_layout(800., 600., 1., &w.app.state);
-    let Some((heading, daedalus_ui::layout::overlays::PickerRow::Group(group))) =
+        daedalus_ui::layout::picker::action_palette_choices_layout(800., 600., 1., &w.app.state);
+    let Some((heading, daedalus_ui::layout::picker::PickerRow::Group(group))) =
         layout.visible_rows().next()
     else {
         panic!("expected terminal group before the close command");
@@ -117,7 +117,7 @@ fn command_palette_context_and_shortcuts_prioritize_the_current_view_and_confirm
 
 #[test]
 fn command_palette_query_focus_keeps_selected_commands_and_ime_routing() {
-    use daedalus_ui::layout::overlays::action_palette_choices_layout;
+    use daedalus_ui::layout::picker::action_palette_choices_layout;
     use winit::keyboard::{KeyCode, PhysicalKey};
 
     let mut w = Workbench::new();

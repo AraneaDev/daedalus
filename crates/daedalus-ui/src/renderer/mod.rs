@@ -28,15 +28,15 @@ use self::text::TextRenderer;
 
 #[cfg(test)]
 use crate::layout::overlays::close_modal_dirty_banner_rect;
-#[cfg(test)]
-pub use crate::layout::overlays::picker_modal_rect;
 use crate::layout::overlays::sanitize_scale;
 pub use crate::layout::overlays::{
-    action_palette_layout, close_modal_cancel_rect, close_modal_compose_rect,
-    close_modal_confirm_rect, close_modal_force_rect, close_modal_worktree_rect,
-    close_workspace_modal_rect, picker_item_rect, picker_row_stride, search_bar_rect,
+    close_modal_cancel_rect, close_modal_compose_rect, close_modal_confirm_rect,
+    close_modal_force_rect, close_modal_worktree_rect, close_workspace_modal_rect, search_bar_rect,
     search_controls, worktree_button_rects, worktree_input_rect, worktree_modal_rect,
 };
+#[cfg(test)]
+pub use crate::layout::picker::picker_modal_rect;
+pub use crate::layout::picker::{action_palette_layout, picker_item_rect, picker_row_stride};
 
 pub use crate::sidebar_content::format_git_status_suffix;
 
@@ -297,6 +297,20 @@ fn push_focus_underline(quads: &mut Vec<QuadInstance>, rect: Rect, scale: f32, c
         thickness,
         color,
     ));
+}
+
+fn paint_scrollbar(
+    quads: &mut Vec<QuadInstance>,
+    track: Rect,
+    thumb: Rect,
+    theme: &Theme,
+    scale: f32,
+) {
+    quads.push(QuadInstance::new(
+        track,
+        theme.border_unfocused.with_alpha(0.35),
+    ));
+    quads.push(QuadInstance::new(thumb, theme.text_muted).rounded(2. * scale, 0., 0.));
 }
 
 fn chrome_tooltip(
@@ -1178,7 +1192,7 @@ pub(crate) mod tests {
         );
         let selected = state.picker.choice_count() - 1;
         state.picker.selected_index = selected;
-        let picker = crate::layout::overlays::choice_picker_layout(
+        let picker = crate::layout::picker::choice_picker_layout(
             width,
             height,
             1.,

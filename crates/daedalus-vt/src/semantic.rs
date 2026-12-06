@@ -1,4 +1,4 @@
-use crate::builtin::grid::truncate_utf8_tail;
+use crate::text_util::truncate_utf8_tail;
 use crate::{MAX_TRACE_BYTES, SemanticEvent, VtEngine};
 use daedalus_proto::{FailureTrace, PaneId, PaneStatus};
 use std::path::PathBuf;

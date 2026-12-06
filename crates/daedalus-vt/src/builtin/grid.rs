@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 use unicode_width::UnicodeWidthChar;
 
 pub use crate::search::MAX_SEARCH_MATCHES;
+pub use crate::text_util::truncate_utf8_tail;
 
 pub const MAX_TRACE_BYTES: usize = 64 * 1024;
 // Combining input can arrive indefinitely without advancing the cursor.
@@ -932,17 +933,6 @@ impl Grid {
                 .map(|row| (row.abs_row, row.wrap_column, &row.cells)),
         )
     }
-}
-
-pub fn truncate_utf8_tail(s: String, max_bytes: usize) -> String {
-    if s.len() <= max_bytes {
-        return s;
-    }
-    let mut start = s.len() - max_bytes;
-    while !s.is_char_boundary(start) {
-        start += 1;
-    }
-    s[start..].to_string()
 }
 
 #[cfg(test)]
