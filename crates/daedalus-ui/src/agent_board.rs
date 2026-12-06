@@ -506,10 +506,7 @@ pub fn terminal_context(state: &AppState, pane: PaneId) -> Option<String> {
 }
 
 pub fn is_visible(state: &AppState) -> bool {
-    state.active_workspace_id.is_some()
-        && state.agent_board.workspace == state.active_workspace_id
-        && state.agent_board.scope.is_current()
-        && state.agent_board.visible == Some(true)
+    state.agent_board_visible()
 }
 
 type Cell = (String, Appearance, Option<Action>);

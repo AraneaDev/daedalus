@@ -160,7 +160,7 @@ pub struct AppState {
     pub image_preview: ImagePreviewState,
     pub terminal_resize_ownership: bool,
     pub daemon_features: DaemonFeatures,
-    focused_divider: Option<crate::layout::types::Divider>,
+    pub(crate) focused_divider: Option<crate::layout::types::Divider>,
     pub focused_output_opener: Option<OutputOpener>,
     pub sidebar: SidebarView,
     zoomed: bool,
@@ -229,6 +229,14 @@ impl AppState {
         ]
         .into_iter()
         .find_map(|(open, overlay)| open.then_some(overlay))
+    }
+
+    /// True when the agent board covers the active workspace.
+    pub fn agent_board_visible(&self) -> bool {
+        self.active_workspace_id.is_some()
+            && self.agent_board.workspace == self.active_workspace_id
+            && self.agent_board.scope.is_current()
+            && self.agent_board.visible == Some(true)
     }
 
     pub fn has_input_overlay(&self) -> bool {

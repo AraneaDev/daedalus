@@ -4,6 +4,7 @@ pub mod overlays;
 pub mod picker;
 mod sidebar;
 mod splits;
+mod state_ext;
 mod tabs;
 pub mod types;
 

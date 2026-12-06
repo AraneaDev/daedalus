@@ -75,22 +75,6 @@ impl AppState {
         self.focused_divider.take().is_some()
     }
 
-    /// Keeps the focused divider on the matching handle after the layout stacks or unstacks,
-    /// and drops it when the layout no longer shows three panes.
-    pub fn reconcile_divider_focus(&mut self, layout: &crate::layout::WorkspaceLayout) {
-        use crate::layout::types::Divider;
-        self.focused_divider = self
-            .focused_divider
-            .filter(|_| layout.panes.len() == 3)
-            .map(|divider| match (layout.stacked, divider) {
-                (true, Divider::Column) => Divider::UpperRow,
-                (true, Divider::RightRow) => Divider::LowerRow,
-                (false, Divider::UpperRow) => Divider::Column,
-                (false, Divider::LowerRow) => Divider::RightRow,
-                _ => divider,
-            });
-    }
-
     /// True when the focused role fills the workspace instead of the split view.
     pub fn zoomed(&self) -> bool {
         self.zoomed

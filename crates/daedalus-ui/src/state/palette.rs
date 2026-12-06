@@ -8,7 +8,7 @@ impl AppState {
 
         let workspace = self.active_workspace().is_some();
         let connected = self.connection == ConnectionState::Connected;
-        let board = crate::agent_board::is_visible(self);
+        let board = self.agent_board_visible();
         let terminal = !board && self.focused_pane_id().is_some();
         let image_selected = self.image_preview_selected();
         let query = self.action_palette.query.trim().to_lowercase();
