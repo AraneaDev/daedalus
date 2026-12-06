@@ -27,6 +27,47 @@ pub struct LocalPromptView {
     pub scroll_limit: usize,
 }
 
+impl LocalPromptView {
+    /// Shows `prompt`, resetting focus and scroll when it is a different approval.
+    pub fn replace(
+        &mut self,
+        prompt: Option<Box<daedalus_proto::actions_v2::client_local::Prompt>>,
+    ) {
+        if self.prompt.as_ref().map(|value| value.approval_id)
+            != prompt.as_ref().map(|value| value.approval_id)
+        {
+            self.approve_focused = false;
+            self.scroll = 0;
+            self.scroll_limit = 0;
+        }
+        self.prompt = prompt;
+    }
+
+    /// Scrolls the prompt by `lines`, clamped to the limit. Returns whether it moved.
+    pub fn scroll_by(&mut self, lines: isize) -> bool {
+        let next = self
+            .scroll
+            .saturating_add_signed(lines)
+            .min(self.scroll_limit);
+        if self.prompt.is_some() && self.scroll != next {
+            self.scroll = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Records the measured scroll limit and clamps the scroll position to it.
+    pub fn set_scroll_limit(&mut self, limit: usize) {
+        self.scroll_limit = limit;
+        self.scroll = self.scroll.min(self.scroll_limit);
+    }
+
+    pub fn clear(&mut self) {
+        self.prompt = None;
+    }
+}
+
 /// The image preview tab and the preview read still in flight.
 #[derive(Debug, Default)]
 pub struct ImagePreviewState {

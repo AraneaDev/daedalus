@@ -79,18 +79,15 @@ impl DaedalusApp {
                 self.request_redraw();
             }
             UiAction::CommandPaletteText(ref text) if self.state.action_palette.global => {
-                self.state.action_palette.edit_query(Some(text));
-                self.state.action_palette.commands = self.state.global_palette_commands();
+                self.state.edit_palette_query(Some(text));
                 self.request_redraw();
             }
             UiAction::CommandPaletteBackspace if self.state.action_palette.global => {
-                self.state.action_palette.edit_query(None);
-                self.state.action_palette.commands = self.state.global_palette_commands();
+                self.state.edit_palette_query(None);
                 self.request_redraw();
             }
             UiAction::CommandPaletteSetQuery(query) if self.state.action_palette.global => {
-                self.state.action_palette.set_query(query);
-                self.state.action_palette.commands = self.state.global_palette_commands();
+                self.state.set_palette_query(query);
                 self.request_redraw();
             }
             UiAction::CommandPaletteFocusQuery if self.state.action_palette.global => {
@@ -136,13 +133,9 @@ impl DaedalusApp {
                     && self.state.connection == ConnectionState::Connected
                 {
                     self.open_workspace_actions();
-                    if let Some(actions) = &self.state.action_palette.session_actions
-                        && let Some(index) = actions.iter().position(|choice| {
-                            *choice == SessionAction::Workspace { workspace, action }
-                        })
-                    {
-                        self.state.action_palette.selected_index = index;
-                    }
+                    self.state
+                        .action_palette
+                        .select_session(&SessionAction::Workspace { workspace, action });
                 }
                 self.request_redraw();
             }

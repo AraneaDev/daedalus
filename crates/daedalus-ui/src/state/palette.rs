@@ -114,6 +114,19 @@ impl AppState {
             .map_or(self.action_palette.manifest_actions.len(), Vec::len)
     }
 
+    /// Replaces the global palette query and recomputes the commands that match it.
+    pub fn set_palette_query(&mut self, query: String) {
+        self.action_palette.set_query(query);
+        self.action_palette.commands = self.global_palette_commands();
+    }
+
+    /// Appends to (or, with `None`, backspaces) the global palette query and
+    /// recomputes the commands that match it.
+    pub fn edit_palette_query(&mut self, append: Option<&str>) {
+        self.action_palette.edit_query(append);
+        self.action_palette.commands = self.global_palette_commands();
+    }
+
     pub fn open_action_palette(&mut self) {
         self.picker.close();
         self.worktree_modal.close();
