@@ -740,6 +740,47 @@ mod tests {
     }
 
     #[test]
+    fn every_row_id_survives_a_javascript_number() {
+        // The browser parses row IDs as f64; anything above 2^53 - 1 rounds.
+        const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+        fn assert_exact(vt: &dyn VtEngine) {
+            let pane = PaneId::new();
+            let rows = vt.snapshot(pane, 0).rows_data;
+            let history = vt.scrollback_window(0, 64);
+            let matches = vt.search("line", true);
+            let ids = rows
+                .iter()
+                .chain(&history)
+                .map(|row| row.abs_row)
+                .chain(matches.iter().map(|found| found.abs_row))
+                .chain([vt.current_abs_row()]);
+            for id in ids {
+                assert!(id <= MAX_SAFE_INTEGER, "row id {id} is not exact in JS");
+            }
+        }
+        fn check(vt: &mut dyn VtEngine) {
+            vt.feed(b"line one\r\nline two\r\nline three\r\nline four\r\n");
+            assert_exact(vt);
+            for _ in 0..3 {
+                vt.feed(b"\x1b[?1049h");
+                vt.feed(b"alt line a\r\nalt line b\r\nalt line c\r\nalt line d");
+                assert_exact(vt);
+                vt.feed(b"\x1b[?1049l");
+                vt.feed(b"line after\r\n");
+                assert_exact(vt);
+            }
+        }
+        let config = VtConfig {
+            cols: 16,
+            rows: 3,
+            scrollback_limit: 20,
+        };
+        check(&mut BuiltinVt::new(config));
+        #[cfg(feature = "ghostty-vt")]
+        check(&mut ghostty::GhosttyVt::new(config));
+    }
+
+    #[test]
     fn alternate_screen_round_trip_keeps_primary_anchors() {
         fn check(vt: &mut dyn VtEngine) {
             let pane = PaneId::new();

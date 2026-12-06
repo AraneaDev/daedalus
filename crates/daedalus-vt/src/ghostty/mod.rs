@@ -13,7 +13,13 @@ use native::{Info, Terminal};
 /// positional (`first_primary + y`), so they cannot skip past rows an alternate
 /// screen used; a disjoint range keeps a stale alternate anchor from resolving
 /// to a later primary row.
-const FIRST_ALTERNATE_ROW: u64 = 1 << 62;
+///
+/// The browser parses row IDs as JavaScript numbers (f64), so every ID must
+/// stay at or below `Number.MAX_SAFE_INTEGER` (2^53 - 1). Starting at 2^52
+/// leaves 2^52 IDs to each range, which neither side can exhaust.
+const FIRST_ALTERNATE_ROW: u64 = 1 << 52;
+/// Largest row ID a JavaScript number represents exactly.
+const MAX_EXACT_ROW: u64 = (1 << 53) - 1;
 
 pub struct GhosttyVt {
     terminal: Terminal,
@@ -167,7 +173,9 @@ impl GhosttyVt {
             self.next_alternate_row = self.next_alternate_row.max(end);
         } else {
             self.next_abs_row = self.next_abs_row.max(end);
+            debug_assert!(self.next_abs_row <= FIRST_ALTERNATE_ROW);
         }
+        debug_assert!(self.next_alternate_row <= MAX_EXACT_ROW);
     }
 }
 
