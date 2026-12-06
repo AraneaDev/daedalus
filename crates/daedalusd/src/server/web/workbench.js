@@ -481,23 +481,27 @@ function renderWorkspace(workspace) {
   document.dispatchEvent(new CustomEvent("workbench:workspace", { detail: workspace }));
 }
 
-function renderTerminalTabs(workspace) {
-  const selected = agentTabAttention.get(session.paneId);
-  if (selected?.unread && terminalIsVisible()) selected.unread = false;
-  const entries = labeledPanes(workspace?.panes ?? []).map(([pane, name]) => {
-    const status = typeof pane.status === "string" ? pane.status : "exited";
-    const exitCode = pane.status?.exited?.code;
-    const failed = status === "exited" && exitCode != null && exitCode !== 0;
-    const exited = terminalExitLabel(pane);
-    const detail = [pane.launch_preset, exited || status].filter(Boolean).join(" · ");
-    return [pane.id, name, exited, detail, pane.role, failed, status, agentTabMark(pane, status)];
-  });
-  const imageTab = imagePreview.tab();
-  if (imageTab && imageTab.workspace === workspace?.id) {
-    entries.push([imageTabId, imageTab.name, "", imageTab.path, "image"]);
-  }
-  renderNavigation("terminals", entries, currentTerminalTab(), selectTerminalTab);
+// The tab strip selects through the injected action, so rendering never names setPane.
+function createTerminalTabs({ select }) {
+  return function renderTerminalTabs(workspace) {
+    const selected = agentTabAttention.get(session.paneId);
+    if (selected?.unread && terminalIsVisible()) selected.unread = false;
+    const entries = labeledPanes(workspace?.panes ?? []).map(([pane, name]) => {
+      const status = typeof pane.status === "string" ? pane.status : "exited";
+      const exitCode = pane.status?.exited?.code;
+      const failed = status === "exited" && exitCode != null && exitCode !== 0;
+      const exited = terminalExitLabel(pane);
+      const detail = [pane.launch_preset, exited || status].filter(Boolean).join(" · ");
+      return [pane.id, name, exited, detail, pane.role, failed, status, agentTabMark(pane, status)];
+    });
+    const imageTab = imagePreview.tab();
+    if (imageTab && imageTab.workspace === workspace?.id) {
+      entries.push([imageTabId, imageTab.name, "", imageTab.path, "image"]);
+    }
+    renderNavigation("terminals", entries, currentTerminalTab(), select);
+  };
 }
+const renderTerminalTabs = createTerminalTabs({ select: selectTerminalTab });
 
 function beginWorkspaceRead() {
   return { sequence: ++workspaceReadSequence, generation: session.workspaceGeneration, connection: captureConnection() };
