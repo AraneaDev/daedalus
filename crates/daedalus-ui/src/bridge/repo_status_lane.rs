@@ -1,4 +1,4 @@
-use super::lanes::joined;
+use super::task_join::joined;
 use super::{UiCommand, UiEvent, UiEventSink, WorkbenchOperation, background_rpc};
 use daedalus_proto::{ClientMessage, ResponsePayload, WorkspaceId};
 use std::path::Path;
