@@ -2,10 +2,8 @@ import { stringifyWorkbenchJson } from "./workbench-json.js";
 import { safeTerminalLink } from "./workbench-terminal-links.js";
 import { button, byId, element, terminalRunnerLabels } from "./workbench-ui.js";
 import {
-  activeWorkspace, announce, captureTerminalNavigation, dialogOrigins, dialogs, invalidateTerminalNavigation,
-  labeledPanes, paneId,
-  paneSessionName, paneSummary, refreshWorkspace, roleLabels, setPane, showDialog,
-  swapDialog, terminalSize, workspaceGeneration, workspaceId,
+  announce, captureTerminalNavigation, dialogOrigins, dialogs, invalidateTerminalNavigation, labeledPanes,
+  paneSessionName, paneSummary, refreshWorkspace, roleLabels, session, setPane, showDialog, swapDialog, terminalSize,
 } from "./workbench.js";
 
 const widgetLevels = { info: "Status", ok: "OK", warn: "Warning", error: "Error" };
@@ -126,7 +124,7 @@ export function createWidgetSurfaces({
 
   function syncWidgetActionProgress() {
     if (settingsOutputOwner && !settingsOutputOwner()) clearSettingsActionOutput();
-    const active = pendingActions.get(workspaceId);
+    const active = pendingActions.get(session.workspaceId);
     const running = Boolean(active?.isCurrent());
     for (const [id, visible] of [
       ["widget-action-progress", running && !active.view],
@@ -146,7 +144,7 @@ export function createWidgetSurfaces({
   }
 
   function resolvePinnedAction(origin) {
-    if (!origin || origin.workspace !== workspaceId || origin.generation !== workspaceGeneration || pinned.hidden) return null;
+    if (!origin || origin.workspace !== session.workspaceId || origin.generation !== session.workspaceGeneration || pinned.hidden) return null;
     const card = pinnedCards().find((node) => node.dataset.focusGroup === origin.group);
     if (!card) return null;
     if (card.hidden) return more.hidden ? null : more;
@@ -158,22 +156,22 @@ export function createWidgetSurfaces({
   function updatePinnedOutputOrigin() {
     if (!outputDialog.open || !pinnedOutputOrigin) return;
     const terminal = byId("terminal-capture");
-    const fallback = terminal.getClientRects().length && paneId ? terminal : byId("toggle-workspaces");
+    const fallback = terminal.getClientRects().length && session.paneId ? terminal : byId("toggle-workspaces");
     dialogOrigins.set(outputDialog, resolvePinnedAction(pinnedOutputOrigin) ?? fallback);
   }
 
   function openPinnedWidgetSettings(widgetId, origin) {
-    const workspace = workspaceId;
-    const generation = workspaceGeneration;
+    const workspace = session.workspaceId;
+    const generation = session.workspaceGeneration;
     const focusGroup = origin.closest("[data-focus-group]")?.dataset.focusGroup;
     const settings = byId("settings");
     settings.addEventListener("close", () => {
       const focused = document.activeElement;
-      if (workspace !== workspaceId || generation !== workspaceGeneration ||
+      if (workspace !== session.workspaceId || generation !== session.workspaceGeneration ||
           (focused !== document.body && focused !== origin && !settings.contains(focused)) ||
           dialogs.some((dialog) => dialog.open)) return;
       const terminal = byId("terminal-capture");
-      let target = terminal.getClientRects().length && paneId ? terminal : byId("toggle-workspaces");
+      let target = terminal.getClientRects().length && session.paneId ? terminal : byId("toggle-workspaces");
       if (pinned.getClientRects().length) {
         const card = pinnedCards().find((candidate) => candidate.dataset.focusGroup === focusGroup);
         if (card && !card.hidden) {
@@ -271,7 +269,7 @@ export function createWidgetSurfaces({
     pinned.hidden = widgets.length === 0;
     footer.hidden = pinned.hidden && cargoShortcuts.hidden;
     stableList(pinned, signature, () => [...widgets.map((widget) => {
-      const canUse = () => workspace === workspaceId && cachedSettingsState(workspace)?.revision === state.revision;
+      const canUse = () => workspace === session.workspaceId && cachedSettingsState(workspace)?.revision === state.revision;
       const card = renderWidgetStripItem(widget.name, currentDefinition(state.document, widget), results.get(widget.id),
         (id, origin) => { if (canUse()) void invokeWidget(widget.id, state.revision, id, workspace, false, origin); },
         (origin) => { if (canUse()) openPinnedWidgetSettings(widget.id, origin); });
@@ -616,7 +614,7 @@ export function createWidgetSurfaces({
       dialogs.every((dialog) => !dialog.open || (dialog === settings && view));
     if (!isCurrent() || pendingActions.has(workspace)) return;
     const origin = trigger && {
-      workspace, generation: workspaceGeneration,
+      workspace, generation: session.workspaceGeneration,
       group: trigger.closest("[data-focus-group]")?.dataset.focusGroup,
       action: trigger.dataset.focusKey,
     };
@@ -638,7 +636,7 @@ export function createWidgetSurfaces({
       const result = await callRpc();
       const pane = result.Pane ?? result.RunnerStarted?.id;
       if (pane) {
-        if (workspace === workspaceId) await refreshWorkspace(true);
+        if (workspace === session.workspaceId) await refreshWorkspace(true);
         if (isCurrent() && paneSummary(pane)) {
           if (view) settings.close();
           setPane(pane);
@@ -653,7 +651,7 @@ export function createWidgetSurfaces({
         else announce(error.message, true, "error");
         notice.dataset.widgetActionError = noticeKey();
       }
-      if (workspaceId === workspace) void refreshWorkspaceSurface(workspace, true);
+      if (session.workspaceId === workspace) void refreshWorkspaceSurface(workspace, true);
     } finally {
       pendingActions.delete(workspace);
       syncWidgetActionProgress();
@@ -748,7 +746,7 @@ export function createWidgetSurfaces({
   }
 
   function renderCargoShortcuts(workspace, config) {
-    const generation = workspaceGeneration;
+    const generation = session.workspaceGeneration;
     const commands = workspace?.project?.tools?.some((tool) => tool.toLowerCase() === "cargo")
       ? [["test", "Cargo Test"], ["check", "Cargo Check"]].filter(([command]) => !config["hide_cargo_" + command])
       : [];
@@ -760,13 +758,13 @@ export function createWidgetSurfaces({
       const control = button(label, () => void launchCargo(workspace.id, generation, command, label, key), "terminal.spawn");
       control.dataset.cargoLaunch = key;
       return control;
-    }), "button", paneId ? byId("terminal-capture") : byId("toggle-workspaces"));
+    }), "button", session.paneId ? byId("terminal-capture") : byId("toggle-workspaces"));
     syncCargoPending();
   }
 
   async function launchCargo(workspace, generation, command, label, key) {
-    if (workspace !== workspaceId || workspace !== activeWorkspace?.id ||
-        generation !== workspaceGeneration || pendingCargo.has(key)) return;
+    if (workspace !== session.workspaceId || workspace !== session.activeWorkspace?.id ||
+        generation !== session.workspaceGeneration || pendingCargo.has(key)) return;
     invalidateTerminalNavigation();
     const canSelect = captureTerminalNavigation(workspace);
     const canPublish = () => canSelect() && !dialogs.some((dialog) => dialog.open) && byId("agent-board").hidden;
@@ -776,7 +774,7 @@ export function createWidgetSurfaces({
       const pane = await actionRpc("terminal.spawn", {
         workspace_id: workspace, role: "runner", command: ["cargo", command], shell: null, env: {}, ...terminalSize(),
       }, "PaneSpawned");
-      if (workspace === workspaceId) await refreshWorkspace(true);
+      if (workspace === session.workspaceId) await refreshWorkspace(true);
       if (canPublish()) {
         if (paneSummary(pane.id)) setPane(pane.id);
         announce(label + " started.");

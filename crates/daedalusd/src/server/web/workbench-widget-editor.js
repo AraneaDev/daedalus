@@ -3,7 +3,7 @@ import { button, byId, element, on, selectOptions, setValue, stableList, textInp
 import {
   currentLibraryConnection, libraryConnectionIsCurrent, readLibrary, recordLibrary, updateLibrary,
 } from "./workbench-widget-template-library.js";
-import { actionRpc, execute, inDialog, rpc, showDialog, swapDialog, workspaceGeneration, workspaceId } from "./workbench.js";
+import { actionRpc, execute, inDialog, rpc, session, showDialog, swapDialog } from "./workbench.js";
 
 export function createWidgetEditor({
   cachedSettingsState, captureSettingsSection, currentDefinition, recordSettings, renderWidgetStripItem,
@@ -156,11 +156,11 @@ export function createWidgetEditor({
   }
   async function loadWidgetTemplateChoices(editor, preferred = editor.templateId ?? "") {
     const connection = currentLibraryConnection();
-    const generation = workspaceGeneration;
+    const generation = session.workspaceGeneration;
     editor.templateConnection = connection;
     renderWidgetTemplateChoices(editor, connection.library?.templates ?? [], preferred, "Loading templates…");
     const isCurrent = () => editorState === editor && byId("widget-editor").open &&
-      editor.workspace === workspaceId && generation === workspaceGeneration && libraryConnectionIsCurrent(connection);
+      editor.workspace === session.workspaceId && generation === session.workspaceGeneration && libraryConnectionIsCurrent(connection);
     try {
       const library = await readLibrary(connection);
       if (library && isCurrent()) {
@@ -173,7 +173,7 @@ export function createWidgetEditor({
   on("widget-template", "change", syncLoadWidgetTemplate);
   on("load-widget-template", "click", () => {
     const editor = editorState;
-    if (editor.workspace !== workspaceId || !libraryConnectionIsCurrent(editor.templateConnection)) return;
+    if (editor.workspace !== session.workspaceId || !libraryConnectionIsCurrent(editor.templateConnection)) return;
     const selected = widgetTemplateSelect.value;
     const template = editor.templateOptions.get(selected);
     if (selected && !template) return;
@@ -857,9 +857,9 @@ export function createWidgetEditor({
     widgetId.required = true;
     if (!valid) return;
 
-    const generation = workspaceGeneration;
+    const generation = session.workspaceGeneration;
     const isCurrent = () => editorState === editor && byId("widget-editor").open &&
-      editor.workspace === workspaceId && generation === workspaceGeneration;
+      editor.workspace === session.workspaceId && generation === session.workspaceGeneration;
     const status = byId("widget-editor-status");
     const reconnectMessage = "The daemon reconnected. Save as template again to use the current library.";
     void inDialog("widget-editor", "widget-editor-status", event.currentTarget, async () => {
@@ -958,15 +958,15 @@ export function createWidgetEditor({
     const status = byId("widget-editor-status");
     const pending = "Previewing widget…";
     void inDialog("widget-editor", "widget-editor-status", event.currentTarget, async () => {
-      if (editorState.workspace !== workspaceId) throw new Error("Select the original workspace before previewing.");
+      if (editorState.workspace !== session.workspaceId) throw new Error("Select the original workspace before previewing.");
       const name = valueOf("widget-name").trim();
       const definition = editorDefinition();
       const editor = editorState;
       const version = editor.definitionVersion;
-      const generation = workspaceGeneration;
+      const generation = session.workspaceGeneration;
       const draft = editorDraft();
       const isCurrent = () => editorState === editor && editor.definitionVersion === version &&
-        editor.workspace === workspaceId && workspaceGeneration === generation && byId("widget-editor").open &&
+        editor.workspace === session.workspaceId && session.workspaceGeneration === generation && byId("widget-editor").open &&
         editorDraft() === draft;
       clearWidgetPreview();
       const result = await actionRpc("widget.preview", { workspace_id: editor.workspace, name, definition }, "WidgetResult")
@@ -1109,9 +1109,9 @@ export function createWidgetEditor({
     void inDialog("widget-editor", "widget-editor-status", event.submitter, async () => {
       const previous = editorState;
       if (previous.conflict) throw new Error("Load the current definition before saving.");
-      if (previous.workspace !== workspaceId) throw new Error("The workspace changed. Reopen Settings.");
-      const generation = workspaceGeneration;
-      const isCurrent = () => editorState === previous && byId("widget-editor").open && generation === workspaceGeneration;
+      if (previous.workspace !== session.workspaceId) throw new Error("The workspace changed. Reopen Settings.");
+      const generation = session.workspaceGeneration;
+      const isCurrent = () => editorState === previous && byId("widget-editor").open && generation === session.workspaceGeneration;
       const item = { id: valueOf("widget-id").trim(), name: valueOf("widget-name").trim(), definition: editorDefinition() };
       const submitted = editorDraft();
       const savedDraft = editorDraft({ forExit: true });
@@ -1218,7 +1218,7 @@ export function createWidgetEditor({
   });
 
   function syncWidgetEditorTemplates() {
-    if (byId("widget-editor").open && editorState?.kind === "widget" && editorState.workspace === workspaceId) {
+    if (byId("widget-editor").open && editorState?.kind === "widget" && editorState.workspace === session.workspaceId) {
       void loadWidgetTemplateChoices(editorState, widgetTemplateSelect.value);
     }
   }

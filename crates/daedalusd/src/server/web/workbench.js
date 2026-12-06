@@ -10,6 +10,7 @@ import { createPaneForm } from "./workbench-pane-form.js";
 import { createWorkspaceClose } from "./workbench-workspace-close.js";
 import { createWorkspaceTools } from "./workbench-workspace-tools.js";
 import { createPickers } from "./workbench-pickers.js";
+import { createSession } from "./workbench-session.js";
 import { createImagePreview, imageTabId } from "./workbench-image-preview.js";
 import { createTerminalFind } from "./workbench-terminal-find.js";
 import { parseWorkbenchJson, stringifyWorkbenchJson } from "./workbench-json.js";
@@ -24,25 +25,23 @@ import {
 
 let features;
 
-const suppliedToken = location.hash.slice(1);
-let token = storageGet(sessionStorage, "daedalus.web-token");
-if (/^[0-9a-f]{32}$/.test(suppliedToken)) {
-  token = suppliedToken;
-  storageSet(sessionStorage, "daedalus.web-token", token);
+function initialToken() {
+  const suppliedToken = location.hash.slice(1);
+  if (!/^[0-9a-f]{32}$/.test(suppliedToken)) return storageGet(sessionStorage, "daedalus.web-token");
+  storageSet(sessionStorage, "daedalus.web-token", suppliedToken);
   history.replaceState(null, "", location.pathname + location.search);
+  return suppliedToken;
 }
 
+const session = createSession({
+  token: initialToken(),
+  workspaceId: new URLSearchParams(location.search).get("workspace"),
+});
 const sessionId = crypto.randomUUID();
-let workspaceId = new URLSearchParams(location.search).get("workspace");
-let activeWorkspace = null;
 let activeWorkspaceEpoch = null;
-let paneId = null;
-let workspaceGeneration = 0;
 let stateFlight;
 let workspaceReadSequence = 0;
 let workspacePublishedSequence = 0;
-let eventCursor = null;
-let daemonEpoch = null;
 let connectionGeneration = 0;
 
 function captureConnection() {
@@ -50,19 +49,18 @@ function captureConnection() {
 }
 
 function connectionReplyIsCurrent(connection, epoch) {
-  return !epoch || connection === connectionGeneration || epoch === daemonEpoch;
+  return !epoch || connection === connectionGeneration || epoch === session.daemonEpoch;
 }
 
 function observeConnectionEpoch(connection, epoch) {
   if (!connectionReplyIsCurrent(connection, epoch)) return false;
-  if (epoch && epoch !== daemonEpoch) {
-    daemonEpoch = epoch;
+  if (epoch && epoch !== session.daemonEpoch) {
+    session.observeDaemonEpoch(epoch);
     connectionGeneration++;
     document.dispatchEvent(new Event("workbench:connection"));
   }
   return true;
 }
-let actionEvents = [];
 let eventsFlight;
 let noticeExpiry = null;
 const roleLabels = { agent: "Agent", service: "Service", runner: "Runner" };
@@ -124,8 +122,8 @@ function updateConnectionNotice(id, message) {
 }
 
 async function request(path, payload, mutates = false) {
-  if (!token) throw new Error("Open the workbench link printed by the daemon to connect.");
-  const headers = { Authorization: "Bearer " + token };
+  if (!session.token) throw new Error("Open the workbench link printed by the daemon to connect.");
+  const headers = { Authorization: "Bearer " + session.token };
   const options = { headers, signal: AbortSignal.timeout(mutates ? 120000 : 6000) };
   const workbenchData = /^\/api\/v2\/actions\/(?:settings\.|widget\.|sharing\.|workspace\.inspect$)/.test(path);
   if (payload) {
@@ -161,7 +159,7 @@ async function execute(action, fields = {}, { replayUnconfirmed = true, includeE
   const mutates = !knownReads.has(action);
   const path = "/api/v2/actions/" + action;
   const payload = { request_id: mutates ? crypto.randomUUID() : null, session_id: sessionId, request: { action, ...fields } };
-  const epoch = daemonEpoch;
+  const epoch = session.daemonEpoch;
   const connection = captureConnection();
   let reply;
   try {
@@ -199,13 +197,13 @@ const actionRpc = async (action, fields, key) => rpc(await execute(action, field
 
 function updateUrl() {
   const url = new URL(location.href);
-  if (workspaceId) url.searchParams.set("workspace", workspaceId);
+  if (session.workspaceId) url.searchParams.set("workspace", session.workspaceId);
   else url.searchParams.delete("workspace");
   history.replaceState(null, "", url);
 }
 
-function paneSummary(id = paneId) {
-  return activeWorkspace?.panes.find((pane) => pane.id === id);
+function paneSummary(id = session.paneId) {
+  return session.activeWorkspace?.panes.find((pane) => pane.id === id);
 }
 
 function showTerminalSurface() {
@@ -218,10 +216,8 @@ function chooseWorkspace(id, { fromRail = false } = {}) {
   const focusTerminalOnSwitch = collapseRail && workspaceRail.contains(document.activeElement) &&
     byId("agent-board").hidden;
   if (collapseRail) setWorkspaceRail(false);
-  if (workspaceId !== id) {
-    workspaceGeneration++;
-    workspaceId = id;
-    activeWorkspace = null;
+  if (session.workspaceId !== id) {
+    session.switchWorkspace(id);
     activeWorkspaceEpoch = null;
     document.dispatchEvent(new Event("workbench:workspace-pending"));
     setPane(null);
@@ -230,10 +226,10 @@ function chooseWorkspace(id, { fromRail = false } = {}) {
     byId("workspace-services").hidden = true;
     features.coordination.syncWorkspaceRecap(null);
   }
-  const selectedGeneration = workspaceGeneration;
+  const selectedGeneration = session.workspaceGeneration;
   return refreshWorkspace().then((result) => {
-    if (focusTerminalOnSwitch && workspaceId === id && workspaceGeneration === selectedGeneration &&
-        paneId && document.activeElement === railToggle && byId("agent-board").hidden &&
+    if (focusTerminalOnSwitch && session.workspaceId === id && session.workspaceGeneration === selectedGeneration &&
+        session.paneId && document.activeElement === railToggle && byId("agent-board").hidden &&
         !dialogs.some((dialog) => dialog.open)) {
       focusTerminalCapture();
     }
@@ -634,8 +630,8 @@ function terminalIsVisible() {
 }
 
 function refreshVisitedAgentTab() {
-  if (agentTabAttention.get(paneId)?.unread && terminalIsVisible()) {
-    renderTerminalTabs(activeWorkspace);
+  if (agentTabAttention.get(session.paneId)?.unread && terminalIsVisible()) {
+    renderTerminalTabs(session.activeWorkspace);
   }
 }
 
@@ -784,7 +780,7 @@ function cycleNavigation(event, id, active, select) {
   next.focus();
 }
 
-on("workspaces", "keydown", (event) => cycleNavigation(event, "workspaces", workspaceId, chooseWorkspace));
+on("workspaces", "keydown", (event) => cycleNavigation(event, "workspaces", session.workspaceId, chooseWorkspace));
 on("terminals", "keydown", (event) => cycleNavigation(event, "terminals", currentTerminalTab(), selectTerminalTab));
 
 const railToggle = byId("toggle-workspaces");
@@ -937,18 +933,18 @@ function renderWorkspace(workspace) {
     }
     renderWorkspaceDetails(workspace);
   }
-  if (!workspace?.panes.some(({ id }) => id === paneId)) {
+  if (!workspace?.panes.some(({ id }) => id === session.paneId)) {
     const preferred = workspace && storageGet(localStorage, "daedalus.browser.pane." + workspace.id);
     setPane(workspace?.panes.find(({ id }) => id === preferred)?.id ?? workspace?.panes[0]?.id ?? null, { automatic: true });
   }
   renderTerminalTabs(workspace);
   updateInputAvailability();
-  renderWorkspaceEmptyState(paneId ? "ready" : workspace ? "terminal" : "workspace");
+  renderWorkspaceEmptyState(session.paneId ? "ready" : workspace ? "terminal" : "workspace");
   document.dispatchEvent(new CustomEvent("workbench:workspace", { detail: workspace }));
 }
 
 function renderTerminalTabs(workspace) {
-  const selected = agentTabAttention.get(paneId);
+  const selected = agentTabAttention.get(session.paneId);
   if (selected?.unread && terminalIsVisible()) selected.unread = false;
   const entries = labeledPanes(workspace?.panes ?? []).map(([pane, name]) => {
     const status = typeof pane.status === "string" ? pane.status : "exited";
@@ -966,58 +962,58 @@ function renderTerminalTabs(workspace) {
 }
 
 function beginWorkspaceRead() {
-  return { sequence: ++workspaceReadSequence, generation: workspaceGeneration, connection: captureConnection() };
+  return { sequence: ++workspaceReadSequence, generation: session.workspaceGeneration, connection: captureConnection() };
 }
 function workspaceReadIsCurrent(read, epoch) {
-  return read.generation === workspaceGeneration && read.sequence >= workspacePublishedSequence &&
+  return read.generation === session.workspaceGeneration && read.sequence >= workspacePublishedSequence &&
     connectionReplyIsCurrent(read.connection, epoch);
 }
 async function loadWorkspace(read, { recoveryEpoch, background } = {}) {
   const list = await execute("workspace.list", {}, { includeEpoch: true });
   if (!workspaceReadIsCurrent(read, list.epoch) || (recoveryEpoch && list.epoch !== recoveryEpoch)) return false;
   const entries = rpc(list.value, "Workspaces");
-  const selected = entries.find(({ id }) => id === workspaceId);
+  const selected = entries.find(({ id }) => id === session.workspaceId);
   const next = selected?.id ?? entries[0]?.id ?? null;
   // The list includes pane summaries and setup, so a stable background poll
   // can publish that snapshot directly. Read state for switches and reconnects.
-  const snapshot = background && selected && selected.id === activeWorkspace?.id &&
+  const snapshot = background && selected && selected.id === session.activeWorkspace?.id &&
     list.epoch && list.epoch === activeWorkspaceEpoch ? selected : null;
   workspacePublishedSequence = read.sequence;
   renderWorkspaces(entries, next);
   const state = next && !snapshot ? await execute("workspace.state", { workspace_id: next }, { includeEpoch: true }) : null;
   const replyEpoch = state?.epoch ?? list.epoch;
   if (!workspaceReadIsCurrent(read, replyEpoch)) return false;
-  if (recoveryEpoch && (eventCursor?.epoch !== recoveryEpoch || (state && state.epoch !== recoveryEpoch))) return false;
+  if (recoveryEpoch && (session.eventCursor?.epoch !== recoveryEpoch || (state && state.epoch !== recoveryEpoch))) return false;
   if (list.epoch && state?.epoch && state.epoch !== list.epoch) {
     throw new Error("The daemon connection changed while reading the workspace. Refresh to try again.");
   }
   const workspace = state ? rpc(state.value, "WorkspaceResolved") : snapshot;
   observeConnectionEpoch(read.connection, replyEpoch);
-  if (workspaceId !== next) {
-    workspaceId = next;
+  if (session.workspaceId !== next) {
+    session.selectWorkspaceId(next);
     setPane(null);
     updateUrl();
   }
-  markCurrent(byId("workspaces"), workspaceId);
+  markCurrent(byId("workspaces"), session.workspaceId);
   updateConnectionNotice("workspace-connection-status", "");
-  activeWorkspace = workspace;
+  session.publishWorkspace(workspace);
   activeWorkspaceEpoch = workspace ? (state?.epoch ?? list.epoch ?? null) : null;
-  observeAgentTabs([...entries.filter(({ id }) => id !== next), workspace], daemonEpoch);
+  observeAgentTabs([...entries.filter(({ id }) => id !== next), workspace], session.daemonEpoch);
   renderWorkspace(workspace);
   renderActivity();
   return true;
 }
 
 function refreshWorkspace(force = false, { background = false } = {}) {
-  const generation = workspaceGeneration;
+  const generation = session.workspaceGeneration;
   if (stateFlight?.generation === generation) {
-    return stateFlight.promise.then(() => force && generation === workspaceGeneration ? refreshWorkspace() : undefined);
+    return stateFlight.promise.then(() => force && generation === session.workspaceGeneration ? refreshWorkspace() : undefined);
   }
   const read = beginWorkspaceRead();
   const promise = loadWorkspace(read, { background }).catch((error) => {
     if (workspaceReadIsCurrent(read) && error.code !== "workspace_not_found") {
       updateConnectionNotice("workspace-connection-status", error.message);
-      if (!activeWorkspace) {
+      if (!session.activeWorkspace) {
         renderWorkspaceEmptyState("unavailable");
         document.dispatchEvent(new Event("workbench:workspace-unavailable"));
       }
@@ -1032,7 +1028,7 @@ function refreshWorkspace(force = false, { background = false } = {}) {
 }
 
 function renderActivity() {
-  const items = recentWorkspaceActions(actionEvents, workspaceId);
+  const items = recentWorkspaceActions(session.actionEvents, session.workspaceId);
   const list = byId("events");
   const key = items.map(({ cursor }) => cursor.epoch + "/" + cursor.sequence).join(",");
   byId("activity").hidden = !items.length;
@@ -1044,13 +1040,12 @@ function renderActivity() {
 function refreshEvents() {
   if (eventsFlight) return eventsFlight;
   const connection = captureConnection();
-  const after = eventCursor ? "?epoch=" + eventCursor.epoch + "&after=" + eventCursor.sequence : "";
+  const after = session.eventCursor ? "?epoch=" + session.eventCursor.epoch + "&after=" + session.eventCursor.sequence : "";
   eventsFlight = request("/api/v2/events" + after).then((page) => {
     if (!observeConnectionEpoch(connection, page.cursor?.epoch)) {
       throw new Error("The daemon connection changed while reading activity.");
     }
-    eventCursor = page.cursor;
-    actionEvents = [...(page.gap ? [] : actionEvents), ...page.events].slice(-256);
+    session.recordEvents(page);
     renderActivity();
     document.dispatchEvent(new CustomEvent("workbench:events", { detail: page }));
     return page;
@@ -1088,8 +1083,8 @@ function captureTerminalHistoryRequest() {
 
 function captureTerminalNavigation(workspace) {
   const { navigation } = terminal;
-  const generation = workspaceGeneration;
-  return () => workspaceId === workspace && workspaceGeneration === generation && terminal.navigation === navigation;
+  const generation = session.workspaceGeneration;
+  return () => session.workspaceId === workspace && session.workspaceGeneration === generation && terminal.navigation === navigation;
 }
 
 function updateInputAvailability() {
@@ -1102,7 +1097,7 @@ function setPane(id, { automatic = false } = {}) {
     imagePreview.cancelRead();
     if (imagePreview.selected()) imagePreview.selectImageTab(false);
   }
-  if (paneId === id) {
+  if (session.paneId === id) {
     refreshVisitedAgentTab();
     return;
   }
@@ -1111,11 +1106,11 @@ function setPane(id, { automatic = false } = {}) {
   const outputHadFocus = automatic && screen.contains(document.activeElement);
   if (automatic) imagePreview.cancelRead();
   const imageTab = imagePreview.tab();
-  if (!id || (imageTab && imageTab.workspace !== workspaceId)) imagePreview.discardTab();
-  paneId = id;
-  byId("case-sensitive").checked = savedCaseSensitive(workspaceId);
+  if (!id || (imageTab && imageTab.workspace !== session.workspaceId)) imagePreview.discardTab();
+  session.selectPane(id);
+  byId("case-sensitive").checked = savedCaseSensitive(session.workspaceId);
   updateInputAvailability();
-  if (paneId && workspaceId) storageSet(localStorage, "daedalus.browser.pane." + workspaceId, paneId);
+  if (session.paneId && session.workspaceId) storageSet(localStorage, "daedalus.browser.pane." + session.workspaceId, session.paneId);
   Object.assign(terminal, {
     generation: terminal.generation + 1, grid: null, owner: null, history: null, historyPage: null, historyOffset: 0,
     revealCursor: false,
@@ -1132,11 +1127,11 @@ function setPane(id, { automatic = false } = {}) {
   byId("search").value = "";
   screen.replaceChildren();
   viewport.scrollTo(0, 0);
-  renderTerminalTabs(activeWorkspace);
+  renderTerminalTabs(session.activeWorkspace);
   refreshVisitedAgentTab();
   updateTerminalMeta();
   if (!id && hadFocus) {
-    const create = activeWorkspace ? "add-terminal" : "new-workspace";
+    const create = session.activeWorkspace ? "add-terminal" : "new-workspace";
     (workspaceRail.hidden ? railToggle : byId(create)).focus();
   }
   if (id && previewHadFocus) focusTerminalCapture();
@@ -1343,7 +1338,7 @@ function updateTerminalDimensions() {
   const text = grid && size
     ? terminalGridSize(size) + (grid.activity?.title ? " · " + grid.activity.title : "") +
       (terminal.owner && terminal.owner !== sessionId ? " · Size controlled by another session" : "")
-    : paneId && !grid ? "Loading terminal…" : "";
+    : session.paneId && !grid ? "Loading terminal…" : "";
   if (meta.textContent !== text) meta.textContent = text;
 }
 
@@ -1392,7 +1387,7 @@ function applyTerminalUpdate(update) {
 }
 
 function pollTerminal() {
-  const target = paneId;
+  const target = session.paneId;
   const generation = terminal.generation;
   if (!target || document.hidden) return;
   if (terminalFlight?.generation === generation) return terminalFlight.result;
@@ -1438,7 +1433,7 @@ function historyLimit(grid, count = terminal.historyPage?.count) {
 
 function scrollHistory(direction, lines) {
   const grid = terminal.grid;
-  if (!paneId || !grid) return false;
+  if (!session.paneId || !grid) return false;
   const pageSize = historyPageSize(grid);
   const page = terminal.historyPage;
   const pageOffset = direction > 0 ? page?.older_offset : page?.newer_offset;
@@ -1451,7 +1446,7 @@ function scrollHistory(direction, lines) {
   const historyRequest = ++terminal.historyRequest;
   const isCurrent = () => historyRequest === terminal.historyRequest;
   // The newer cursor describes a window that was fitted using this count.
-  return showOffsetHistory(grid, paneId, offset, isCurrent, page?.count ?? pageSize);
+  return showOffsetHistory(grid, session.paneId, offset, isCurrent, page?.count ?? pageSize);
 }
 
 function renderHistory(rows, offset, page, count) {
@@ -1484,7 +1479,7 @@ async function showOffsetHistory(grid, target, offset, isCurrent, count = histor
 
 let anchoredHistoryCapability;
 function supportsAnchoredHistory() {
-  const epoch = eventCursor?.epoch ?? daemonEpoch;
+  const epoch = session.eventCursor?.epoch ?? session.daemonEpoch;
   if (!anchoredHistoryCapability || anchoredHistoryCapability.epoch !== epoch) {
     const lookup = { epoch };
     lookup.result = request("/api/v2/actions")
@@ -1515,16 +1510,16 @@ async function refreshLiveRow(row, isCurrent) {
 
 async function showTerminalRow(row, stillNavigating, requireRetained = false) {
   const grid = terminal.grid;
-  const target = paneId;
+  const target = session.paneId;
   if (!target || !grid || stillNavigating?.() === false) return false;
   if (hasLiveRow(row)) {
     followLive();
     return true;
   }
   const historyRequest = ++terminal.historyRequest;
-  const epoch = eventCursor?.epoch ?? daemonEpoch;
-  const isCurrent = () => historyRequest === terminal.historyRequest && paneId === target &&
-    terminal.grid?.history_generation === grid.history_generation && (eventCursor?.epoch ?? daemonEpoch) === epoch &&
+  const epoch = session.eventCursor?.epoch ?? session.daemonEpoch;
+  const isCurrent = () => historyRequest === terminal.historyRequest && session.paneId === target &&
+    terminal.grid?.history_generation === grid.history_generation && (session.eventCursor?.epoch ?? session.daemonEpoch) === epoch &&
     stillNavigating?.() !== false;
   const noLongerRetained = () => {
     announce("The terminal no longer retains that output.", true);
@@ -1574,8 +1569,8 @@ on("live-output", "click", () => {
 });
 
 const { toggleSearch, clearFindResults, savedCaseSensitive } = createTerminalFind({
-  currentPane: () => paneId,
-  currentWorkspaceId: () => workspaceId,
+  currentPane: () => session.paneId,
+  currentWorkspaceId: () => session.workspaceId,
   terminal, screen, viewport, execute, rpc, drawTerminal, captureTerminalNavigation, showTerminalRow,
   imagePreviewSelected: () => imagePreview.selected(),
   closeImagePreviewTab: () => imagePreview.selectImageTab(false),
@@ -1615,7 +1610,7 @@ function sameTerminalSize(left, right) {
   return left.cols === right.cols && left.rows === right.rows;
 }
 async function resizeOwnedTerminal() {
-  const target = paneId;
+  const target = session.paneId;
   if (!target || terminal.owner !== sessionId || !terminal.grid || resizeFlights.has(target)) return;
   const size = terminalSize();
   if (resizeAttempt?.target !== target || !sameTerminalSize(resizeAttempt, size)) {
@@ -1623,7 +1618,7 @@ async function resizeOwnedTerminal() {
   }
   const attempt = resizeAttempt;
   if (attempt.acknowledged || attempt.count >= maxResizeAttempts || sameTerminalSize(size, terminal.grid)) return;
-  const isCurrent = () => resizeAttempt === attempt && paneId === target &&
+  const isCurrent = () => resizeAttempt === attempt && session.paneId === target &&
     terminal.owner === sessionId && sameTerminalSize(size, terminalSize());
   resizeFlights.add(target);
   attempt.count++;
@@ -1637,7 +1632,7 @@ async function resizeOwnedTerminal() {
     }
   } finally {
     resizeFlights.delete(target);
-    if (paneId === target && terminal.owner === sessionId) {
+    if (session.paneId === target && terminal.owner === sessionId) {
       if (!isCurrent()) scheduleResize();
       else if (!attempt.acknowledged && attempt.count < maxResizeAttempts) scheduleResize(250);
     }
@@ -1650,7 +1645,7 @@ const terminalSizeObserver = new ResizeObserver(() => {
 terminalSizeObserver.observe(viewport);
 terminalSizeObserver.observe(byId("terminal-measure"));
 on("take-size", "click", async () => {
-  const id = paneId;
+  const id = session.paneId;
   const generation = terminal.generation;
   const take = byId("take-size");
   const hadFocus = document.activeElement === take;
@@ -1675,7 +1670,7 @@ on("take-size", "click", async () => {
 
 const terminalInput = createTerminalInput({
   screen, viewport, capture,
-  currentPane: () => paneId,
+  currentPane: () => session.paneId,
   currentGrid: () => terminal.grid,
   historyOffset: () => terminal.historyOffset,
   execute, announce, pollTerminal, followLiveForInput, scrollHistory, metrics,
@@ -1686,7 +1681,7 @@ const terminalInput = createTerminalInput({
 });
 
 function focusTerminalCapture(event) {
-  if (paneId) {
+  if (session.paneId) {
     if (event) {
       const rect = viewport.getBoundingClientRect();
       capture.style.left = Math.max(0, event.clientX - rect.left + viewport.scrollLeft) + "px";
@@ -1732,9 +1727,9 @@ for (const picker of document.querySelectorAll("[data-file-picker]")) {
 }
 
 const { currentSavedRunners, runSavedTests, navigateChoiceRows, workspaceMenuScope, openWorkspaceSessions, openProjectActions } = createPickers({
-  activeWorkspace: () => activeWorkspace,
-  workspaceId: () => workspaceId,
-  workspaceGeneration: () => workspaceGeneration,
+  activeWorkspace: () => session.activeWorkspace,
+  workspaceId: () => session.workspaceId,
+  workspaceGeneration: () => session.workspaceGeneration,
   features: () => features,
   commandIcons: () => commandIcons,
   actionRpc,
@@ -1755,10 +1750,10 @@ const { currentSavedRunners, runSavedTests, navigateChoiceRows, workspaceMenuSco
   terminalSize,
 });
 const { inspectSession, observePersistence, refreshPersistence, showDiagnostics } = createWorkspaceTools({
-  eventCursor: () => eventCursor,
-  activeWorkspace: () => activeWorkspace,
-  workspaceId: () => workspaceId,
-  workspaceGeneration: () => workspaceGeneration,
+  eventCursor: () => session.eventCursor,
+  activeWorkspace: () => session.activeWorkspace,
+  workspaceId: () => session.workspaceId,
+  workspaceGeneration: () => session.workspaceGeneration,
   features: () => features,
   chooseWorkspace,
   execute,
@@ -1769,7 +1764,7 @@ const { inspectSession, observePersistence, refreshPersistence, showDiagnostics 
   updateConnectionNotice,
 });
 const { closingWorkspace, confirmWorkspaceClose, updateWorkspaceCloseReview } = createWorkspaceClose({
-  activeWorkspace: () => activeWorkspace,
+  activeWorkspace: () => session.activeWorkspace,
   sidebarWorkspaces: () => sidebarWorkspaces,
   announce,
   execute,
@@ -1781,11 +1776,11 @@ const { closingWorkspace, confirmWorkspaceClose, updateWorkspaceCloseReview } = 
   workspaceLabel,
 });
 const { paneRequest, openPaneForm, parseEnvironment } = createPaneForm({
-  activeWorkspace: () => activeWorkspace,
-  workspaceId: () => workspaceId,
-  workspaceGeneration: () => workspaceGeneration,
+  activeWorkspace: () => session.activeWorkspace,
+  workspaceId: () => session.workspaceId,
+  workspaceGeneration: () => session.workspaceGeneration,
   features: () => features,
-  paneId: () => paneId,
+  paneId: () => session.paneId,
   menuPane: () => menuPane(),
   actionRpc,
   announce,
@@ -1801,10 +1796,10 @@ const { paneRequest, openPaneForm, parseEnvironment } = createPaneForm({
   terminalSize,
 });
 const { menuPane, terminalMenuIsCurrent, rejectStaleTerminalMenu, showTerminalMenu, terminalExitLabel, askCloseTerminal } = createTerminalMenu({
-  paneId: () => paneId,
-  workspaceId: () => workspaceId,
-  workspaceGeneration: () => workspaceGeneration,
-  activeWorkspace: () => activeWorkspace,
+  paneId: () => session.paneId,
+  workspaceId: () => session.workspaceId,
+  workspaceGeneration: () => session.workspaceGeneration,
+  activeWorkspace: () => session.activeWorkspace,
   features: () => features,
   announce,
   capture,
@@ -1824,10 +1819,10 @@ const { menuPane, terminalMenuIsCurrent, rejectStaleTerminalMenu, showTerminalMe
   terminalInput,
 });
 const { inspectWorkspaceFailure, showFailure } = createFailureView({
-  paneId: () => paneId,
-  activeWorkspace: () => activeWorkspace,
-  workspaceId: () => workspaceId,
-  workspaceGeneration: () => workspaceGeneration,
+  paneId: () => session.paneId,
+  activeWorkspace: () => session.activeWorkspace,
+  workspaceId: () => session.workspaceId,
+  workspaceGeneration: () => session.workspaceGeneration,
   features: () => features,
   actionRpc,
   announce,
@@ -1848,15 +1843,15 @@ const { inspectWorkspaceFailure, showFailure } = createFailureView({
   workspaceRunner,
 });
 const imagePreview = createImagePreview({
-  currentPane: () => paneId,
-  currentWorkspace: () => activeWorkspace,
-  currentWorkspaceId: () => workspaceId,
+  currentPane: () => session.paneId,
+  currentWorkspace: () => session.activeWorkspace,
+  currentWorkspaceId: () => session.workspaceId,
   terminal, screen, execute, rpc, announce, paneSummary, setPane, captureTerminalNavigation,
   toggleSearch, renderTerminalTabs, focusTerminalCapture,
 });
 
 function currentTerminalTab() {
-  return imagePreview.selected() ? imageTabId : paneId;
+  return imagePreview.selected() ? imageTabId : session.paneId;
 }
 
 function selectTerminalTab(id) {
@@ -1939,8 +1934,8 @@ on("empty-retry", "click", () => void refreshAll({ forcePersistence: true }));
 on("empty-create-workspace", "click", () => void features.setup.askWorkspace());
 
 const { commandIcons } = createCommandPalette({
-  activeWorkspace: () => activeWorkspace,
-  paneId: () => paneId,
+  activeWorkspace: () => session.activeWorkspace,
+  paneId: () => session.paneId,
   features: () => features,
   capture,
   closeSelectedTerminal,
@@ -1978,13 +1973,12 @@ function startWorkbench(services) {
 }
 
 export {
-  actionEvents, actionRpc, activeWorkspace, announce, captureConnection, captureTerminalHistoryRequest, captureTerminalNavigation,
-  chooseWorkspace, currentTerminalGrid, daemonEpoch, distinctWorkspacePath,
-  dialogOrigins, dialogs, errorLabels, eventCursor, execute, focusTerminalCapture, inDialog, inspectSession, invalidateTerminalNavigation, labeledPanes,
-  observePersistence, originLabels, paneId, paneRequest as currentPaneRequest, paneSessionName, paneSummary, parseEnvironment, parseWorkbenchJson,
+  actionRpc, announce, captureConnection, captureTerminalHistoryRequest, captureTerminalNavigation,
+  chooseWorkspace, currentTerminalGrid, distinctWorkspacePath,
+  dialogOrigins, dialogs, errorLabels, execute, focusTerminalCapture, inDialog, inspectSession, invalidateTerminalNavigation, labeledPanes,
+  observePersistence, originLabels, paneRequest as currentPaneRequest, paneSessionName, paneSummary, parseEnvironment, parseWorkbenchJson,
   reconcileTerminalRows, refreshWorkspace, request, revealTerminalTab, roleLabels, rpc,
-  safeTerminalLink, scheduleResize, screen, sessionId, setPane, setTheme, setUtilityAction, showDialog,
+  safeTerminalLink, scheduleResize, screen, session, sessionId, setPane, setTheme, setUtilityAction, showDialog,
   showTerminalRow, showTerminalSurface, startWorkbench, stringifyWorkbenchJson, swapDialog, terminalGridSize,
-  terminalSize, terminalTabCloseFocus, terminalViewportSize, token, viewport, workspaceGeneration,
-  workspaceId,
+  terminalSize, terminalTabCloseFocus, terminalViewportSize, viewport,
 };
