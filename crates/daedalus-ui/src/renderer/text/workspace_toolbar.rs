@@ -1,4 +1,4 @@
-use super::{AppState, ChromeLineSpec, Rect, TextRenderer, Theme, WorkspaceLayout};
+use super::{AppState, ChromeLineSpec, ChromeText, Rect, TextRenderer, Theme, WorkspaceLayout};
 use crate::layout::WorkspaceControl;
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::theme::{Rgba, ThemeName};
@@ -53,7 +53,7 @@ impl TextRenderer {
             color: theme.text_primary,
             bold: false,
         };
-        if let Some(item) = self.build_chrome_item(name, false) {
+        if let Some(item) = self.build_chrome_text(name, ChromeText::START) {
             let name_end = name_left
                 + item
                     .buffer

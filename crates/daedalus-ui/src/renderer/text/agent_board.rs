@@ -1,4 +1,4 @@
-use super::{AppState, ChromeLineSpec, Rect, TextRenderer, Theme, WorkspaceLayout};
+use super::{AppState, ChromeLineSpec, ChromeText, Rect, TextRenderer, Theme, WorkspaceLayout};
 use crate::agent_board::{
     Action, Appearance, BOARD_CONTEXT_FONT_SIZE, BOARD_CONTEXT_LINE_HEIGHT,
     BOARD_CONTEXT_POLICY_FONT_SIZE, BOARD_CONTEXT_POLICY_LINE_HEIGHT, BOARD_EXPLANATION_FONT_SIZE,
@@ -377,13 +377,12 @@ impl TextRenderer {
                         top: rect.y,
                         ..spec
                     },
-                    false,
-                    true,
+                    ChromeText::WRAP,
                 );
                 self.chrome_items.extend(text);
             }
             None if compact_context || context_policy => {
-                if let Some(mut item) = self.build_chrome_text(spec, false, true) {
+                if let Some(mut item) = self.build_chrome_text(spec, ChromeText::WRAP) {
                     let (rows, width) = item
                         .buffer
                         .layout_runs()
@@ -409,13 +408,15 @@ impl TextRenderer {
                     top: rect.y + 3. * s,
                     ..spec
                 };
-                let text = self.build_chrome_text(spec, false, true);
+                let text = self.build_chrome_text(spec, ChromeText::WRAP);
                 self.chrome_items.extend(text);
             }
             None if item.appearance == Appearance::MessageBody => {
-                if let Some(item) =
-                    self.build_chrome_text_in_family(spec, false, false, glyphon::Family::Monospace)
-                {
+                if let Some(item) = self.build_chrome_text_in_family(
+                    spec,
+                    ChromeText::START,
+                    glyphon::Family::Monospace,
+                ) {
                     self.chrome_items.push(item);
                 }
             }
@@ -537,7 +538,7 @@ impl TextRenderer {
             .task_recipient(&state.agent_board)
             .map(|recipient| format!("To {recipient}"));
         if let Some(caption) = caption.as_deref()
-            && let Some(mut label) = self.build_chrome_item(
+            && let Some(mut label) = self.build_chrome_text(
                 ChromeLineSpec {
                     text: caption,
                     max_w: (rect.width * 0.36).min(150. * s).max(1.),
@@ -545,7 +546,7 @@ impl TextRenderer {
                     color: theme.text_muted,
                     ..spec
                 },
-                false,
+                ChromeText::START,
             )
         {
             let width = label
@@ -581,8 +582,7 @@ impl TextRenderer {
                     top: rect.y + 3. * s,
                     ..spec
                 },
-                false,
-                true,
+                ChromeText::WRAP,
                 glyphon::Family::SansSerif,
                 |buffer, attrs, shaping| {
                     buffer.set_rich_text(
@@ -678,7 +678,7 @@ impl TextRenderer {
             });
             return;
         }
-        let Some(mut item) = self.build_chrome_item(spec, centered) else {
+        let Some(mut item) = self.build_chrome_text(spec, ChromeText::line(centered)) else {
             return;
         };
         let text_width = item
@@ -870,7 +870,7 @@ impl TextRenderer {
             max_w: spec.max_w.max(128. * scale),
             ..spec
         };
-        let Some(mut item) = self.build_chrome_item(full_spec, true) else {
+        let Some(mut item) = self.build_chrome_text(full_spec, ChromeText::CENTERED) else {
             return;
         };
         let label_width = item

@@ -1,6 +1,6 @@
 use super::{
-    AppState, CHROME_LINE_HEIGHT_LOGICAL, CHROME_SUB_FONT_SIZE_LOGICAL, ChromeLineSpec, Rect,
-    TextRenderer, Theme, WorkbenchIcon, WorkspaceLayout,
+    AppState, CHROME_LINE_HEIGHT_LOGICAL, CHROME_SUB_FONT_SIZE_LOGICAL, ChromeLineSpec, ChromeText,
+    Rect, TextRenderer, Theme, WorkbenchIcon, WorkspaceLayout,
 };
 use crate::layout::footer::{
     WidgetFooterCellKind, WidgetFooterRow, widget_status_text_inset, widget_text_inset,
@@ -108,13 +108,13 @@ impl TextRenderer {
                 return None;
             }
             let heading = result.severity_label();
-            let item = self.build_chrome_item(
+            let item = self.build_chrome_text(
                 ChromeLineSpec {
                     text: heading,
                     color,
                     ..spec
                 },
-                false,
+                ChromeText::START,
             )?;
             let width = item.buffer.layout_runs().next()?.line_w;
             (width + gap + 16. * s <= spec.max_w).then_some((heading, width))
@@ -123,8 +123,10 @@ impl TextRenderer {
             max_w: spec.max_w - width - gap - s,
             ..spec
         });
-        let label =
-            self.build_chrome_item(name_spec, widget.is_some() && status.is_none() && !light);
+        let label = self.build_chrome_text(
+            name_spec,
+            ChromeText::line(widget.is_some() && status.is_none() && !light),
+        );
         let detail = status.and_then(|(result, color)| {
             let width = label.as_ref()?.buffer.layout_runs().next()?.line_w;
             let status_inset = width + gap;
@@ -138,7 +140,7 @@ impl TextRenderer {
                 full = result.status_text();
                 &full
             };
-            self.build_chrome_item(
+            self.build_chrome_text(
                 ChromeLineSpec {
                     text,
                     color,
@@ -146,7 +148,7 @@ impl TextRenderer {
                     max_w: available,
                     ..spec
                 },
-                false,
+                ChromeText::START,
             )
         });
         [label, detail]
@@ -210,15 +212,14 @@ impl TextRenderer {
                 bold: false,
             };
             let item = if button {
-                self.build_chrome_item(spec, true)
+                self.build_chrome_text(spec, ChromeText::CENTERED)
             } else if let Some(start) = cell.value_start
                 && let Some((label, value)) = text.split_at_checked(start)
                 && !value.is_empty()
             {
                 self.build_chrome_text_with(
                     spec,
-                    false,
-                    false,
+                    ChromeText::START,
                     glyphon::Family::SansSerif,
                     |buffer, attrs, shaping| {
                         let mut features = FontFeatures::new();
@@ -236,7 +237,7 @@ impl TextRenderer {
                     },
                 )
             } else {
-                self.build_chrome_item(spec, false)
+                self.build_chrome_text(spec, ChromeText::START)
             };
             items.extend(item);
         }

@@ -1,7 +1,8 @@
 use super::{
     AppState, CHROME_BADGE_FONT_SIZE_LOGICAL, CHROME_BADGE_LINE_HEIGHT_LOGICAL,
     CHROME_FONT_SIZE_LOGICAL, CHROME_LINE_HEIGHT_LOGICAL, CHROME_SUB_FONT_SIZE_LOGICAL,
-    CHROME_SUB_LINE_HEIGHT_LOGICAL, ChromeLineSpec, Rect, TextRenderer, Theme, WorkspaceLayout,
+    CHROME_SUB_LINE_HEIGHT_LOGICAL, ChromeLineSpec, ChromeText, Rect, TextRenderer, Theme,
+    WorkspaceLayout,
 };
 use crate::layout::{NamedTab, PaneRect, TerminalTool, session_tabs, tab_label_padding};
 use crate::presentation::pane_agent_status_rect;
@@ -305,7 +306,7 @@ impl TextRenderer {
             color,
             bold: false,
         };
-        let x = if let Some(mut item) = self.build_chrome_item(spec, true) {
+        let x = if let Some(mut item) = self.build_chrome_text(spec, ChromeText::CENTERED) {
             item.left += icon_span * 0.5;
             let x = item.left - icon_span;
             self.chrome_items.push(item);
