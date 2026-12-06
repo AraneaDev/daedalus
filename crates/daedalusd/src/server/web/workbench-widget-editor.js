@@ -577,10 +577,10 @@ export function createWidgetEditor({
     widgetElementSelect.value = rows.some((row) => row.id === selected) ? selected : "";
     byId("widget-element-navigation").hidden = rows.length < 2;
     syncWidgetElementNavigation();
-    renderSelectedWidgetElement();
+    renderSelectedWidgetElement(elementActions);
     clearChangedWidgetPreview();
   }
-  function renderSelectedWidgetElement() {
+  function renderSelectedWidgetElement(actions) {
     const rows = [...widgetElements.children];
     const index = rows.indexOf(selectedWidgetElement);
     widgetElements.classList.toggle("widget-elements-compact", !showAllWidgetElements);
@@ -599,11 +599,7 @@ export function createWidgetEditor({
     const outline = byId("widget-element-list");
     const entries = rows.map((row) => [row.id, row.reorder.type.selectedOptions[0]?.textContent]);
     stableList(outline, JSON.stringify([entries, index]), () => entries.map(([id, label], position) => {
-      const choice = button(label + " element " + (position + 1), () => {
-        const row = byId(id);
-        selectWidgetElement(row);
-        row.focusEditor();
-      });
+      const choice = button(label + " element " + (position + 1), () => actions.chooseWidgetElement(id));
       choice.dataset.focusKey = id;
       if (position === index) choice.setAttribute("aria-current", "true");
       return choice;
@@ -611,8 +607,15 @@ export function createWidgetEditor({
   }
   function selectWidgetElement(row) {
     selectedWidgetElement = row;
-    renderSelectedWidgetElement();
+    renderSelectedWidgetElement(elementActions);
   }
+  function chooseWidgetElement(id) {
+    const row = byId(id);
+    selectWidgetElement(row);
+    row.focusEditor();
+  }
+  // What the element outline may do. It calls these; it never names the selection controller directly.
+  const elementActions = { chooseWidgetElement };
   function stepWidgetElement(direction) {
     const row = direction < 0 ? selectedWidgetElement?.previousElementSibling : selectedWidgetElement?.nextElementSibling;
     if (!row) return;
@@ -636,7 +639,7 @@ export function createWidgetEditor({
   on("next-widget-element", "click", () => stepWidgetElement(1));
   on("toggle-widget-elements", "click", () => {
     showAllWidgetElements = !showAllWidgetElements;
-    renderSelectedWidgetElement();
+    renderSelectedWidgetElement(elementActions);
   });
   for (const shortcut of byId("widget-element-additions").querySelectorAll("[data-element-kind]")) {
     shortcut.addEventListener("click", () => {

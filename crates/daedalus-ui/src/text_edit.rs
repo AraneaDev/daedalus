@@ -5,6 +5,41 @@ use std::ops::Range;
 use std::path::Path;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
+use winit::keyboard::NamedKey;
+
+/// Applies a caret or deletion key to an editable value and returns the new caret.
+///
+/// Steps by extended grapheme cluster, so an emoji, a combining sequence or a CRLF pair
+/// moves and deletes as one unit. With `select_all`, Left and Right go to the ends and
+/// Backspace and Delete clear the value. Other keys change nothing.
+pub fn apply_line_key(value: &mut String, caret: usize, select_all: bool, key: NamedKey) -> usize {
+    let prev = value[..caret]
+        .grapheme_indices(true)
+        .next_back()
+        .map_or(0, |(i, _)| i);
+    let next = caret + value[caret..].graphemes(true).next().map_or(0, str::len);
+    match key {
+        NamedKey::Home => 0,
+        NamedKey::End => value.len(),
+        NamedKey::ArrowLeft if select_all => 0,
+        NamedKey::ArrowRight if select_all => value.len(),
+        NamedKey::ArrowLeft => prev,
+        NamedKey::ArrowRight => next,
+        NamedKey::Backspace | NamedKey::Delete if select_all => {
+            value.clear();
+            0
+        }
+        NamedKey::Backspace => {
+            value.replace_range(prev..caret, "");
+            prev
+        }
+        NamedKey::Delete => {
+            value.replace_range(caret..next, "");
+            caret
+        }
+        _ => caret,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchMove {

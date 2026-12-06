@@ -500,4 +500,47 @@ impl DaedalusApp {
                 "Connection lost. Check the workspace and tools after reconnecting.".into();
         }
     }
+
+    pub(super) fn workspace_form_key(&mut self, key: &Key) {
+        if self.form_paste_key(key) {
+            if let Some(text) = self.form_clipboard() {
+                self.state.workspace_form.insert_text(&text);
+            }
+            self.request_redraw();
+            return;
+        }
+        let action = self.state.workspace_form.key(key, self.modifiers);
+        self.handle_workspace_form(action);
+    }
+
+    pub(super) fn handle_workspace_form(
+        &mut self,
+        action: daedalus_ui::workspace_form::WorkspaceFormAction,
+    ) {
+        use daedalus_ui::workspace_form::WorkspaceFormAction as Action;
+        match action {
+            Action::None => {}
+            Action::Cancel => self.state.workspace_form.open = false,
+            Action::Save { name, folder } => self.inspect_setup_folder(name, folder),
+            Action::CreateOnly { name, folder } => {
+                let session = self.state.workspace_form.session();
+                if self.state.connection == daedalus_ui::state::ConnectionState::Connected
+                    && self.send_command(UiCommand::CreateWorkspaceOnly {
+                        session,
+                        name,
+                        root_dir: folder,
+                    })
+                {
+                    self.state.workspace_form.start_submission();
+                } else {
+                    self.state.workspace_form.error =
+                        Some("Reconnect to create a workspace.".into());
+                }
+            }
+
+            Action::Reopen(project) => self.reopen_project(project),
+            Action::RefreshRecent => self.refresh_recent_projects(),
+        }
+        self.request_redraw();
+    }
 }

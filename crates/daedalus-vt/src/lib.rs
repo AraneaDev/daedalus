@@ -1095,6 +1095,32 @@ mod tests {
     }
 
     #[test]
+    fn command_tracker_clears_failure_trace_after_a_successful_command() {
+        let mut tracker = CommandTracker::new(PaneId::new(), create_vt_engine(VtConfig::default()));
+
+        tracker
+            .feed(b"\x1b]133;A\x07$ \x1b]133;B\x07false\x1b]133;C\x07\r\nboom\r\n\x1b]133;D;1\x07");
+        assert_eq!(tracker.last_failure_trace().map(|t| t.exit_code), Some(1));
+
+        let ok =
+            tracker.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07true\x1b]133;C\x07\r\n\x1b]133;D;0\x07");
+        assert_eq!(
+            ok.command_finished,
+            vec![(Some("true".to_string()), 0, false)]
+        );
+        assert!(tracker.last_failure_trace().is_none());
+
+        tracker.feed(
+            b"\x1b]133;A\x07$ \x1b]133;B\x07false\x1b]133;C\x07\r\nagain\r\n\x1b]133;D;2\x07",
+        );
+        let trace = tracker
+            .last_failure_trace()
+            .expect("expected failure trace");
+        assert_eq!(trace.exit_code, 2);
+        assert!(trace.output.contains("again"));
+    }
+
+    #[test]
     fn command_tracker_records_soft_wrapped_input_with_the_boundary_space() {
         fn exercise(engine: Box<dyn VtEngine>) {
             let mut tracker = CommandTracker::new(PaneId::new(), engine);

@@ -1,6 +1,6 @@
 use super::{
-    AppState, CHROME_FONT_SIZE_LOGICAL, CHROME_SUB_FONT_SIZE_LOGICAL, ChromeLineSpec, Rect,
-    TextRenderer, Theme,
+    AppState, CHROME_FONT_SIZE_LOGICAL, CHROME_SUB_FONT_SIZE_LOGICAL, ChromeLineSpec, ChromeText,
+    Rect, TextRenderer, Theme,
 };
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::settings::{Control, SettingsDialog, SettingsLayout};
@@ -121,9 +121,11 @@ impl TextRenderer {
             bold: false,
         };
         if monospace {
-            if let Some(item) =
-                self.build_chrome_text_in_family(spec, false, false, glyphon::Family::Monospace)
-            {
+            if let Some(item) = self.build_chrome_text_in_family(
+                spec,
+                ChromeText::START,
+                glyphon::Family::Monospace,
+            ) {
                 self.modal_items.push(item);
             }
         } else if centered {
@@ -572,7 +574,7 @@ impl TextRenderer {
                 color,
                 bold: false,
             };
-            if let Some(mut item) = self.build_chrome_text(spec, false, true) {
+            if let Some(mut item) = self.build_chrome_text(spec, ChromeText::WRAP) {
                 let text_height = item.buffer.layout_runs().count() as f32 * line_height;
                 item.top += (rect.height - text_height) * 0.5;
                 self.modal_items.push(item);
@@ -652,7 +654,7 @@ impl TextRenderer {
     ) {
         use glyphon::cosmic_text::{Ellipsize, Scroll};
         if let Some(item) =
-            self.build_chrome_text_with(spec, false, true, family, |buffer, attrs, shaping| {
+            self.build_chrome_text_with(spec, ChromeText::WRAP, family, |buffer, attrs, shaping| {
                 buffer.set_text(spec.text, attrs, shaping, None);
                 buffer.set_ellipsize(Ellipsize::None);
                 let height = buffer.metrics().line_height;
@@ -684,7 +686,7 @@ impl TextRenderer {
             color,
             bold: false,
         };
-        let Some(mut item) = self.build_chrome_item(spec, true) else {
+        let Some(mut item) = self.build_chrome_text(spec, ChromeText::CENTERED) else {
             return;
         };
         let label_width = item

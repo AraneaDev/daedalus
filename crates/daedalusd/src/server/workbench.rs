@@ -44,11 +44,7 @@ pub(super) async fn dispatch(
             document,
         } => {
             let result = registry
-                .edit_workbench(workspace_id, None, |current| {
-                    let assignments = std::mem::take(&mut current.assignments);
-                    *current = document;
-                    current.assignments = assignments;
-                })
+                .seed_legacy_workbench(workspace_id, document)
                 .await?;
             Ok(workbench_response(result))
         }

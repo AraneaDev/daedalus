@@ -186,6 +186,90 @@ impl ActionOrigin {
             Self::HumanAuthenticated | Self::AutomationAuthenticated
         )
     }
+
+    /// The wording every client shows for this origin. The browser keeps a copy
+    /// in `workbench-diagnostics-report.js`, checked by a daemon test.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::DaemonRpc => "Daemon RPC",
+            Self::DesktopDeclared => "Desktop (declared)",
+            Self::CliDeclared => "CLI (declared)",
+            Self::Http => "HTTP",
+            Self::HumanAuthenticated => "Human (authenticated)",
+            Self::AutomationAuthenticated => "Automation (authenticated)",
+            Self::DaemonBackground => "Daemon (background)",
+            Self::LocalHook => "Local status hook",
+        }
+    }
+}
+
+/// Activity-feed wording for action ids. The browser keeps a copy in
+/// `workbench-diagnostics-report.js`, checked by a daemon test.
+pub const ACTION_LABELS: &[(&str, &str)] = &[
+    ("workspace.create_manual", "Opened workspace"),
+    ("workspace.create", "Opened workspace"),
+    ("workspace.create_and_provision", "Created workspace"),
+    ("workspace.close", "Closed workspace"),
+    ("workspace.provision", "Started default terminals"),
+    ("worktree.create", "Opened worktree"),
+    ("setup.save_and_launch", "Saved terminal setup"),
+    ("setup.launch_assignment", "Started saved terminal"),
+    ("setup.launch_reviewed", "Launched terminal assignments"),
+    ("setup.launch_runner", "Started saved runner"),
+    ("setup.install", "Started installer"),
+    ("terminal.spawn", "Started terminal"),
+    ("terminal.close", "Closed terminal"),
+    ("terminal.input", "Sent terminal input"),
+    ("terminal.send_bytes", "Sent terminal input"),
+    ("terminal.paste", "Pasted terminal input"),
+    ("terminal.resize", "Resized terminal"),
+    (
+        "terminal.take_resize_ownership",
+        "Took control of terminal size",
+    ),
+    ("terminal.replace_agent", "Replaced agent"),
+    ("terminal.forward_failure", "Forwarded failure"),
+    ("workspace.run_manifest_action", "Ran project action"),
+    ("settings.update", "Updated shared settings"),
+    ("widget.create", "Added widget"),
+    ("widget.update", "Updated widget"),
+    ("widget.duplicate", "Duplicated widget"),
+    ("widget.remove", "Removed widget"),
+    ("widget.move", "Moved widget"),
+    ("widget.pin", "Changed widget pin"),
+    ("widget.refresh", "Refreshed widget"),
+    ("widget.activate", "Ran widget action"),
+    ("widget.invoke", "Ran widget action"),
+    ("widget.template.update", "Updated widget templates"),
+    ("sharing.apply_import", "Imported workspace settings"),
+    (
+        "sharing.apply_creation",
+        "Created workspace from shared settings",
+    ),
+    ("agent.join", "Registered participant"),
+    ("agent.leave", "Removed participant"),
+    ("agent.select_orchestrator", "Selected orchestrator"),
+    ("agent.set_approval_mode", "Updated approval mode"),
+    ("agent.dispatch", "Requested task"),
+    ("agent.dispatch_checked", "Requested task"),
+    ("agent.approve", "Approved task"),
+    ("agent.reject", "Rejected task"),
+    ("agent.claim", "Claimed task"),
+    ("agent.finish", "Finished task"),
+    ("agent.cancel", "Canceled task"),
+    ("agent.send", "Sent agent message"),
+    ("agent.plan.apply", "Updated goal plan"),
+    ("status.publish", "Published external status"),
+    ("status.clear", "Cleared external status"),
+    ("status.set_agent", "Updated agent state"),
+];
+
+/// The feed label for an action id, or the id itself when it has none.
+pub fn action_label(action: &str) -> &str {
+    ACTION_LABELS
+        .iter()
+        .find(|(id, _)| *id == action)
+        .map_or(action, |(_, label)| label)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

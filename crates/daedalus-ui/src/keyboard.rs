@@ -6,7 +6,7 @@ use daedalus_ui::input::{
 };
 use daedalus_ui::layout::HitTarget;
 use daedalus_ui::state::{ActiveOverlay, SearchControl};
-use winit::keyboard::ModifiersState;
+use winit::keyboard::{Key, ModifiersState};
 
 impl DaedalusApp {
     pub(super) fn key_pressed(
@@ -261,5 +261,27 @@ impl DaedalusApp {
         self.state.focused_output_opener = None;
         self.request_redraw();
         false
+    }
+
+    pub(super) fn form_paste_key(&self, key: &Key) -> bool {
+        (self.modifiers.control_key() || self.modifiers.super_key())
+            && matches!(key,Key::Character(c) if c.eq_ignore_ascii_case("v"))
+    }
+
+    pub(super) fn form_clipboard(&mut self) -> Option<String> {
+        match self.read_clipboard_text() {
+            Ok(text) => Some(text),
+            Err(err) => {
+                match self.state.active_overlay() {
+                    Some(ActiveOverlay::Settings) => self.state.settings.show_error(err),
+                    Some(ActiveOverlay::WorkspaceForm) => {
+                        self.state.workspace_form.error = Some(err)
+                    }
+                    Some(ActiveOverlay::SetupReview) => self.state.setup_review.feedback = err,
+                    _ => self.show_toast(err, true),
+                }
+                None
+            }
+        }
     }
 }

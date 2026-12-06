@@ -8,7 +8,7 @@ use tokio::sync::mpsc;
 use tokio::task::{Id, JoinSet};
 use tracing::warn;
 
-use super::lane_failure::{LaneFailure, settle};
+use super::lane_failure::{LaneFailure, reply, settle};
 use super::rpc::RpcConnection;
 use super::task_join::joined;
 use super::{
@@ -33,7 +33,7 @@ pub(super) struct Lanes<'a> {
     recents: JoinSet<Result<Vec<RecentProject>, String>>,
     action_feed: JoinSet<UiEvent>,
     agent_board: JoinSet<Option<UiEvent>>,
-    /// Reply data for running worktree, action feed and agent board tasks, keyed by
+    /// Reply data for running worktree, action feed, agent board and image tasks, keyed by
     /// task id, so a panicked task still answers. Removed when the task finishes.
     pending_failures: HashMap<Id, LaneFailure>,
     inspections: inspection::Lane,
@@ -108,13 +108,20 @@ impl<'a> Lanes<'a> {
                 workspace_id: request.workspace_id,
                 path: request.path,
             });
-            image_requests::start(
+            let task = image_requests::start(
                 &mut self.images,
                 self.endpoint,
                 self.auth_token,
                 message,
                 request.pane_id,
                 request.token,
+            );
+            self.pending_failures.insert(
+                task,
+                LaneFailure::Image {
+                    pane_id: request.pane_id,
+                    token: request.token,
+                },
             );
         }
     }
@@ -134,8 +141,8 @@ impl<'a> Lanes<'a> {
 
     /// Waits for the next lane result and emits its event, in fixed lane priority.
     ///
-    /// A panicked task is logged with the lane name. The agent board, action feed and
-    /// worktree lanes then emit their usual error reply; the other lanes emit nothing.
+    /// A panicked task is logged with the lane name and then emits its lane's usual error
+    /// reply, except a widget poll and a recent-projects read, which report failure as before.
     /// A cancellation from `abort_all` is expected and stays silent.
     pub(super) async fn drain_completed(&mut self) {
         let sink = self.sink;
@@ -160,25 +167,18 @@ impl<'a> Lanes<'a> {
                 }
             }
             Some(result) = self.action_feed.join_next_with_id(), if !self.action_feed.is_empty() => {
-                let event = settle("workbench activity", result, &mut self.pending_failures)
-                    .map(Some)
-                    .unwrap_or_else(|failure| failure.and_then(LaneFailure::event));
-                if let Some(event) = event {
+                if let Some(event) = reply(settle("workbench activity", result, &mut self.pending_failures)) {
                     sink.emit(event);
                 }
             }
             Some(result) = self.worktrees.join_next_with_id(), if !self.worktrees.is_empty() => {
-                let event = settle("worktree discovery", result, &mut self.pending_failures)
-                    .map(Some)
-                    .unwrap_or_else(|failure| failure.and_then(LaneFailure::event));
-                if let Some(event) = event {
+                if let Some(event) = reply(settle("worktree discovery", result, &mut self.pending_failures)) {
                     sink.emit(event);
                 }
             }
-            Some(result) = self.images.join_next(), if !self.images.is_empty() => {
-                match result {
-                    Ok(event) => sink.emit(event),
-                    Err(error) => warn!(%error, "image preview task failed"),
+            Some(result) = self.images.join_next_with_id(), if !self.images.is_empty() => {
+                if let Some(event) = reply(settle("image preview", result, &mut self.pending_failures)) {
+                    sink.emit(event);
                 }
             }
             Some(result) = self.recents.join_next(), if !self.recents.is_empty() => {

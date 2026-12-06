@@ -193,7 +193,7 @@ function showLocalPrompt(prompt) {
   let requester = "Requester details unavailable";
   if (prompt.requester === "http") requester = "Requested through the authenticated workbench";
   else if (["human_authenticated", "automation_authenticated"].includes(prompt.requester)) {
-    requester = "Requested by " + originLabels[prompt.requester];
+    requester = "Requested by " + (originLabels[prompt.requester] ?? prompt.requester);
   }
   byId("client-local-requester").textContent = requester;
   byId("client-local-target").textContent = target;

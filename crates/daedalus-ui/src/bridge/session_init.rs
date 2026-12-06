@@ -1,10 +1,11 @@
+use super::lane_failure::{LaneFailure, reply, settle};
 use super::{
     BridgeConfig, DEFAULT_PANE_COLS, DEFAULT_PANE_ROWS, UiCommand, UiEvent, UiEventSink,
     rpc::{RpcConnection, RpcError},
     workspace::{create_and_populate_workspace, workspace_name_from_dir},
 };
 use daedalus_proto::{ClientMessage, PaneId, ProtoError, ResponsePayload, WorkspaceInfo};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -245,6 +246,7 @@ pub(super) fn start_deferred_hydration(
         .into_iter();
     session.spawn(async move {
         let mut reads = JoinSet::new();
+        let mut pending = HashMap::new();
         loop {
             while reads.len() < 3 {
                 let Some((pane_id, request)) = requests.next() else {
@@ -252,7 +254,7 @@ pub(super) fn start_deferred_hydration(
                 };
                 let endpoint = Arc::clone(&endpoint);
                 let token = auth_token.clone();
-                reads.spawn(async move {
+                let task = reads.spawn(async move {
                     let read = super::background_rpc::request(
                         &endpoint,
                         token.as_deref(),
@@ -274,15 +276,16 @@ pub(super) fn start_deferred_hydration(
                         retry_on_visible: true,
                     }
                 });
+                pending.insert(task.id(), LaneFailure::Hydration { pane_id });
             }
-            match reads.join_next().await {
-                Some(Ok(event)) => {
-                    if events.send(event).await.is_err() {
-                        break;
-                    }
-                }
-                Some(_) => {}
-                None => break,
+            let Some(result) = reads.join_next_with_id().await else {
+                break;
+            };
+            // A panicked read answers like a failed one, so the pane retries when visible.
+            if let Some(event) = reply(settle("deferred hydration", result, &mut pending))
+                && events.send(event).await.is_err()
+            {
+                break;
             }
         }
     });

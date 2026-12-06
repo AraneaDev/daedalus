@@ -59,7 +59,7 @@ impl AppState {
             }
         } else {
             if !self.settings.is_local_preferences() {
-                self.settings.open = false;
+                self.settings.close();
             }
             self.failure_recipients = None;
             self.action_palette.close();

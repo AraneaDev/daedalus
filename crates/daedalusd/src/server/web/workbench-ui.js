@@ -108,6 +108,39 @@ function stableList(parent, signature, render, selector = "button, input, select
   }
 }
 
+function enhanceFilePickers() {
+  for (const picker of document.querySelectorAll("[data-file-picker]")) {
+    const input = byId(picker.dataset.filePicker);
+    const filename = picker.querySelector("[data-file-name]");
+    const placeholder = filename.textContent;
+    const syncFilename = () => {
+      const name = input.files[0]?.name;
+      filename.textContent = name ?? placeholder;
+      picker.title = name ?? "";
+      if (name) picker.setAttribute("aria-describedby", filename.id);
+      else picker.removeAttribute("aria-describedby");
+    };
+    picker.addEventListener("click", () => input.click());
+    picker.addEventListener("dragover", (event) => {
+      if (event.dataTransfer.types.includes("Files")) {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+      }
+    });
+    picker.addEventListener("drop", (event) => {
+      const file = event.dataTransfer.files[0];
+      if (!file) return;
+      event.preventDefault();
+      const selection = new DataTransfer();
+      selection.items.add(file);
+      input.files = selection.files;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    input.addEventListener("change", syncFilename);
+    input.form?.addEventListener("reset", () => requestAnimationFrame(syncFilename));
+    syncFilename();
+  }
+}
 
 function downloadToml(text, name) {
   const url = URL.createObjectURL(new Blob([text], { type: "application/toml" }));
@@ -121,6 +154,7 @@ function downloadToml(text, name) {
 }
 
 export {
-  argumentLines, button, byId, downloadToml, element, labeledArea, labeledInput, on, scrollViewportWithKey,
-  selectOptions, setValue, stableList, storageGet, storageSet, terminalRunnerLabels, textInput, valueOf,
+  argumentLines, button, byId, downloadToml, element, enhanceFilePickers, labeledArea, labeledInput, on,
+  scrollViewportWithKey, selectOptions, setValue, stableList, storageGet, storageSet, terminalRunnerLabels, textInput,
+  valueOf,
 };

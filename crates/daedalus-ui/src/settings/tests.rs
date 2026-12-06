@@ -1,5 +1,6 @@
 use super::*;
-use daedalus_proto::PaneRole;
+use daedalus_proto::workbench::{WidgetDensity, WidgetStyle, WidgetSurface};
+use daedalus_proto::{PaneRole, StatusLevel};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 #[test]
@@ -1444,6 +1445,24 @@ fn multiline_argument_navigation_treats_crlf_as_one_break() {
     key(&mut dialog, NamedKey::Home);
     key(&mut dialog, NamedKey::Backspace);
     assert_eq!(dialog.value(Argument(0)), Some("aβ"));
+}
+
+#[test]
+fn single_line_fields_edit_by_grapheme() {
+    let mut dialog = SettingsDialog::default();
+    dialog.begin(Vec::new());
+    dialog.activate(Claude);
+    let key =
+        |dialog: &mut SettingsDialog, key| dialog.key(&Key::Named(key), ModifiersState::empty());
+    dialog.set_value(Name, "xe\u{301}\u{1F44D}\u{1F3FD}");
+    key(&mut dialog, NamedKey::Backspace);
+    assert_eq!(dialog.value(Name), Some("xe\u{301}"));
+    key(&mut dialog, NamedKey::ArrowLeft);
+    assert_eq!(dialog.selection(Name), 1..1);
+    key(&mut dialog, NamedKey::Delete);
+    assert_eq!(dialog.value(Name), Some("x"));
+    key(&mut dialog, NamedKey::ArrowRight);
+    assert_eq!(dialog.selection(Name), 1..1);
 }
 
 #[test]

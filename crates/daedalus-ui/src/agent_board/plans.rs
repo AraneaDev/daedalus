@@ -570,7 +570,11 @@ fn result_rows(list: &mut List, result: &agent_plan::TaskResult) {
     }
 }
 
-pub(super) fn editor_rows(state: &AppState, editor: &Editor, width: usize) -> (Vec<Cell>, Rows) {
+pub(super) fn plan_editor_rows(
+    state: &AppState,
+    editor: &Editor,
+    width: usize,
+) -> (Vec<Cell>, Rows) {
     let panel = &state.agent_board;
     let mut list = List::new(width);
     if editor.kind == EditorKind::NewGoal {
@@ -602,98 +606,7 @@ pub(super) fn editor_rows(state: &AppState, editor: &Editor, width: usize) -> (V
     }
     let mut submit = None;
     match &editor.kind {
-        EditorKind::NewGoal => {
-            if let Some(snapshot) = &panel.snapshot {
-                let terminals: Vec<_> = eligible_panes(state, snapshot, None).collect();
-                for &pane in &terminals {
-                    let caption = if terminals.len() == 1 {
-                        "Add existing terminal".to_owned()
-                    } else {
-                        format!("Add existing terminal · {}", pane_name(state, pane))
-                    };
-                    list.action(
-                        &caption,
-                        PlanAction::RegisterTerminal(editor.session, pane),
-                        Appearance::Button,
-                    );
-                }
-            }
-            if let Some(board) = board {
-                if board.active.is_some() {
-                    list.text(
-                        "Another goal is active. Close it before creating this goal.",
-                        Appearance::Muted,
-                    );
-                }
-                let online = || board.participants.iter().filter(|member| member.online);
-                let lead_online = online().any(|member| member.name == editor.plan_lead);
-                let lead = if editor.plan_lead.is_empty() {
-                    "Select an online lead".into()
-                } else if lead_online {
-                    editor.plan_lead.clone()
-                } else {
-                    format!("{} · offline", editor.plan_lead)
-                };
-                if online().next().is_some() {
-                    list.action(
-                        &format!("Lead · {lead}"),
-                        PlanAction::GoalLeadPicker(editor.session),
-                        Appearance::Input,
-                    );
-                    if editor.plan_lead_open {
-                        for member in online() {
-                            list.action(
-                                &format!("Lead · {}", member.name),
-                                PlanAction::SelectLead(editor.session, member.name.clone()),
-                                if member.name == editor.plan_lead {
-                                    Appearance::Selected
-                                } else {
-                                    Appearance::Button
-                                },
-                            );
-                        }
-                    }
-                } else {
-                    list.text(&format!("Lead · {lead}"), Appearance::DisabledPicker);
-                }
-                list.text("Teammates", Appearance::Section);
-                for member in board
-                    .participants
-                    .iter()
-                    .filter(|member| member.online && member.name != editor.plan_lead)
-                {
-                    let appearance = Appearance::Checkbox {
-                        checked: editor.plan_team.contains(&member.name),
-                    };
-                    list.action(
-                        &format!("Teammate · {}", member.name),
-                        PlanAction::ToggleTeammate(editor.session, member.name.clone()),
-                        appearance,
-                    );
-                }
-                let mut selected_offline = false;
-                for name in &editor.plan_team {
-                    if !board
-                        .participants
-                        .iter()
-                        .any(|member| member.online && member.name == *name)
-                    {
-                        selected_offline = true;
-                        list.action(
-                            &format!("Teammate · {name} · offline"),
-                            PlanAction::ToggleTeammate(editor.session, name.clone()),
-                            Appearance::Checkbox { checked: true },
-                        );
-                    }
-                }
-                if !lead_online {
-                    list.text("Select an online lead.", Appearance::Muted);
-                }
-                if board.active.is_none() && lead_online && !selected_offline {
-                    submit = Some("Create goal");
-                }
-            }
-        }
+        EditorKind::NewGoal => submit = new_goal_rows(&mut list, state, board, editor),
         EditorKind::SendPlanBack { revision, .. } => {
             list.text(
                 &format!("Send revision {revision} back to the lead."),
@@ -711,37 +624,14 @@ pub(super) fn editor_rows(state: &AppState, editor: &Editor, width: usize) -> (V
             needs_confirmation,
             ..
         } => {
-            if let Some((board, plan, task)) = board.and_then(|board| {
-                let plan = find_plan(board, *plan_id)?;
-                let task = find_task(plan, task_id)?;
-                Some((board, plan, task))
-            }) {
-                list.text("Assignment", Appearance::Section);
-                let mut selected = None;
-                for member in recovery_candidates(board, plan) {
-                    let retry = member.name == task.spec.assignee;
-                    let assignee = (!retry).then(|| member.name.clone());
-                    let choice = if retry { "Retry with" } else { "Reassign to" };
-                    let status = if member.online { "" } else { " · Offline" };
-                    let appearance = if editor.plan_assignee == assignee {
-                        selected = Some(if retry { "Retry task" } else { "Reassign task" });
-                        Appearance::Selected
-                    } else {
-                        Appearance::Button
-                    };
-                    list.action(
-                        &format!("{choice} {}{status}", member.name),
-                        PlanAction::SelectAssignee(editor.session, assignee),
-                        appearance,
-                    );
-                }
-                if *needs_confirmation {
-                    confirmation(&mut list, editor);
-                }
-                if !needs_confirmation || editor.plan_confirmed {
-                    submit = selected;
-                }
-            }
+            submit = recover_plan_rows(
+                &mut list,
+                board,
+                editor,
+                *plan_id,
+                task_id,
+                *needs_confirmation,
+            );
         }
         EditorKind::ConfirmPlanStopped(pane) => {
             list.text(&format!("Pane · {pane}"), Appearance::Muted);
@@ -756,6 +646,150 @@ pub(super) fn editor_rows(state: &AppState, editor: &Editor, width: usize) -> (V
         list.control(label, Action::Submit, Appearance::Primary);
     }
     list.finish(editor.kind.title(), Some(Action::CancelEdit))
+}
+
+fn new_goal_rows(
+    list: &mut List,
+    state: &AppState,
+    board: Option<&agent_plan::Board>,
+    editor: &Editor,
+) -> Option<&'static str> {
+    let panel = &state.agent_board;
+    let mut submit = None;
+    if let Some(snapshot) = &panel.snapshot {
+        let terminals: Vec<_> = eligible_panes(state, snapshot, None).collect();
+        for &pane in &terminals {
+            let caption = if terminals.len() == 1 {
+                "Add existing terminal".to_owned()
+            } else {
+                format!("Add existing terminal · {}", pane_name(state, pane))
+            };
+            list.action(
+                &caption,
+                PlanAction::RegisterTerminal(editor.session, pane),
+                Appearance::Button,
+            );
+        }
+    }
+    if let Some(board) = board {
+        if board.active.is_some() {
+            list.text(
+                "Another goal is active. Close it before creating this goal.",
+                Appearance::Muted,
+            );
+        }
+        let online = || board.participants.iter().filter(|member| member.online);
+        let lead_online = online().any(|member| member.name == editor.plan_lead);
+        let lead = if editor.plan_lead.is_empty() {
+            "Select an online lead".into()
+        } else if lead_online {
+            editor.plan_lead.clone()
+        } else {
+            format!("{} · offline", editor.plan_lead)
+        };
+        if online().next().is_some() {
+            list.action(
+                &format!("Lead · {lead}"),
+                PlanAction::GoalLeadPicker(editor.session),
+                Appearance::Input,
+            );
+            if editor.plan_lead_open {
+                for member in online() {
+                    list.action(
+                        &format!("Lead · {}", member.name),
+                        PlanAction::SelectLead(editor.session, member.name.clone()),
+                        if member.name == editor.plan_lead {
+                            Appearance::Selected
+                        } else {
+                            Appearance::Button
+                        },
+                    );
+                }
+            }
+        } else {
+            list.text(&format!("Lead · {lead}"), Appearance::DisabledPicker);
+        }
+        list.text("Teammates", Appearance::Section);
+        for member in board
+            .participants
+            .iter()
+            .filter(|member| member.online && member.name != editor.plan_lead)
+        {
+            let appearance = Appearance::Checkbox {
+                checked: editor.plan_team.contains(&member.name),
+            };
+            list.action(
+                &format!("Teammate · {}", member.name),
+                PlanAction::ToggleTeammate(editor.session, member.name.clone()),
+                appearance,
+            );
+        }
+        let mut selected_offline = false;
+        for name in &editor.plan_team {
+            if !board
+                .participants
+                .iter()
+                .any(|member| member.online && member.name == *name)
+            {
+                selected_offline = true;
+                list.action(
+                    &format!("Teammate · {name} · offline"),
+                    PlanAction::ToggleTeammate(editor.session, name.clone()),
+                    Appearance::Checkbox { checked: true },
+                );
+            }
+        }
+        if !lead_online {
+            list.text("Select an online lead.", Appearance::Muted);
+        }
+        if board.active.is_none() && lead_online && !selected_offline {
+            submit = Some("Create goal");
+        }
+    }
+    submit
+}
+
+fn recover_plan_rows(
+    list: &mut List,
+    board: Option<&agent_plan::Board>,
+    editor: &Editor,
+    plan_id: Uuid,
+    task_id: &str,
+    needs_confirmation: bool,
+) -> Option<&'static str> {
+    let mut submit = None;
+    if let Some((board, plan, task)) = board.and_then(|board| {
+        let plan = find_plan(board, plan_id)?;
+        let task = find_task(plan, task_id)?;
+        Some((board, plan, task))
+    }) {
+        list.text("Assignment", Appearance::Section);
+        let mut selected = None;
+        for member in recovery_candidates(board, plan) {
+            let retry = member.name == task.spec.assignee;
+            let assignee = (!retry).then(|| member.name.clone());
+            let choice = if retry { "Retry with" } else { "Reassign to" };
+            let status = if member.online { "" } else { " · Offline" };
+            let appearance = if editor.plan_assignee == assignee {
+                selected = Some(if retry { "Retry task" } else { "Reassign task" });
+                Appearance::Selected
+            } else {
+                Appearance::Button
+            };
+            list.action(
+                &format!("{choice} {}{status}", member.name),
+                PlanAction::SelectAssignee(editor.session, assignee),
+                appearance,
+            );
+        }
+        if needs_confirmation {
+            confirmation(list, editor);
+        }
+        if !needs_confirmation || editor.plan_confirmed {
+            submit = selected;
+        }
+    }
+    submit
 }
 
 fn confirmation(list: &mut List, editor: &Editor) {

@@ -1,5 +1,5 @@
 use super::{
-    AppState, ChromeLineSpec, Rect, TextRenderer, Theme, rect_to_bounds,
+    AppState, ChromeLineSpec, ChromeText, Rect, TextRenderer, Theme, rect_to_bounds,
     truncate_right_with_ellipsis,
 };
 use crate::layout::overlays::modal_choice_box;
@@ -47,7 +47,7 @@ impl TextRenderer {
                 color,
                 bold,
             };
-            if let Some(mut item) = self.build_chrome_item(spec, centered) {
+            if let Some(mut item) = self.build_chrome_text(spec, ChromeText::line(centered)) {
                 item.clip_to(rect_to_bounds(visible));
                 self.modal_items.push(item);
             }

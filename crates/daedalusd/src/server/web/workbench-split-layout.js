@@ -1,7 +1,7 @@
 import { mergeTerminalGrid } from "./workbench-terminal-state.js";
 import { button, byId, element, on } from "./workbench-ui.js";
 import {
-  announce, dialogOrigins, execute, focusTerminalCapture, labeledPanes, currentPaneRequest, reconcileTerminalRows,
+  announce, execute, focusTerminalCapture, forgetDialogOrigin, labeledPanes, currentPaneRequest, reconcileTerminalRows,
   revealTerminalTab, rpc, session, setPane, setUtilityAction, terminalGridSize, terminalTabCloseFocus,
   terminalViewportSize,
 } from "./workbench.js";
@@ -223,7 +223,7 @@ function placeAddAgentButton(header) {
   addAgentButton.hidden = !header;
   const paneRequest = currentPaneRequest();
   if (paneRequest?.agentOnly && paneRequest.generation !== session.workspaceGeneration) {
-    dialogOrigins.delete(byId("pane-dialog"));
+    forgetDialogOrigin(byId("pane-dialog"));
   }
 }
 

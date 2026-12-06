@@ -1,7 +1,7 @@
 import { button, byId, on } from "./workbench-ui.js";
 
 export function createPickers({
-  activeWorkspace, workspaceId, workspaceGeneration, features, commandIcons, actionRpc, announce, askCloseTerminal, captureTerminalNavigation, dialogOrigins, execute, inspectWorkspaceFailure, labeledPanes, openPaneForm, paneSummary, refreshWorkspace, setPane, showDialog, swapDialog, terminal, terminalSize,
+  activeWorkspace, workspaceId, workspaceGeneration, features, commandIcons, actionRpc, announce, askCloseTerminal, captureTerminalNavigation, dialogOrigin, execute, inspectWorkspaceFailure, labeledPanes, openPaneForm, paneSummary, refreshWorkspace, setPane, showDialog, swapDialog, terminal, terminalSize,
 }) {
   const savedRunnerPicker = byId("saved-runner-picker");
   const workspaceChoicePicker = byId("workspace-choice-picker");
@@ -26,7 +26,7 @@ export function createPickers({
     byId("saved-runner-options").replaceChildren(...choices);
     savedRunnerReturn = menuOpener ? { target: scope.target, generation: scope.generation, menuOpener } : null;
     if (menuOpener) swapDialog("workspace-menu", "saved-runner-picker");
-    else showDialog("saved-runner-picker", dialogOrigins.get(byId("commands")));
+    else showDialog("saved-runner-picker", dialogOrigin(byId("commands")));
     choices[0].focus();
   }
 
@@ -111,7 +111,7 @@ export function createPickers({
       void run();
     }, action, commandIcons()[action])));
     if (opener) swapDialog("workspace-menu", workspaceChoicePicker.id);
-    else showDialog(workspaceChoicePicker.id, dialogOrigins.get(byId("commands")));
+    else showDialog(workspaceChoicePicker.id, dialogOrigin(byId("commands")));
     (options.querySelector("button") ?? byId("dismiss-workspace-choice")).focus();
   }
 
