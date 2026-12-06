@@ -2,6 +2,7 @@
 
 mod accessibility;
 mod agent_coordination;
+mod agent_picker;
 mod daemon_events;
 mod diagnostics;
 mod dialog_actions;
@@ -10,6 +11,7 @@ mod pointer;
 mod preferences;
 mod recap_navigation;
 mod runner_failure;
+mod session_actions;
 mod setup;
 mod terminal_commands;
 mod terminal_search;
@@ -18,6 +20,7 @@ mod window_events;
 mod workspace_activity;
 mod workspace_settings;
 mod workspace_sharing;
+mod worktree_dialog;
 
 use std::path::PathBuf;
 use std::sync::Arc;
