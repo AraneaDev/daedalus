@@ -3,6 +3,7 @@ pub use agent_board::AgentBoardCheck;
 mod background_rpc;
 mod image_requests;
 mod inspection;
+mod lanes;
 mod launch;
 mod local_client;
 mod messages;
@@ -38,7 +39,6 @@ use launch::{
 use rpc::{RpcConnection, RpcError};
 use session_init::initialize_session;
 use tokio::sync::{mpsc, watch};
-use tokio::task::JoinSet;
 use tracing::{debug, info, warn};
 use workspace::{
     create_and_populate_workspace, create_worktree_and_populate_workspace, ensure_workspace_panes,
@@ -326,92 +326,17 @@ async fn session_loop(
     // Relay approvals and deferred snapshots here so retiring the session
     // drops queued events even if a worker is still being cancelled.
     let (worker_events, mut worker_event_rx) = mpsc::channel(8);
-    let local_client = conn.supports("client.sessions.list").then(|| {
-        local_client::Lane::start(endpoint, auth_token, conn.session_id, worker_events.clone())
-    });
-    let mut hydration =
-        session_init::start_deferred_hydration(conn, worker_events, endpoint, auth_token, deferred);
     let membership = conn.membership_notifications();
-    let mut repo_status = repo_status_lane::RepoStatusLane::new(endpoint, auth_token, sink);
-    let mut widgets = widget_lane::WidgetLane::new(endpoint, auth_token, sink);
-    let mut terminal_reads = terminal_reads::Lane::new(endpoint, auth_token, sink, conn);
-    let mut inspections = inspection::Lane::default();
-    let mut agent_board = JoinSet::new();
-    let mut action_feed = JoinSet::new();
-    let mut recents = JoinSet::new();
-    let mut worktrees = JoinSet::new();
-    let mut images = JoinSet::new();
-    let mut next_image: Option<image_requests::ImageRequest> = None;
-    // A queued startup read has no composer session. Explicit refreshes carry the dialog session.
-    let mut refresh_recents = (conn.capabilities.recent_projects_supported
-        || conn.supports("workspace.recent"))
-    .then_some(None);
-    let mut recent_session = None;
+    let mut lanes = lanes::Lanes::start(conn, sink, endpoint, auth_token, worker_events, deferred);
     loop {
-        if recents.is_empty()
-            && let Some(session) = refresh_recents.take()
-        {
-            recent_session = session;
-            let request = conn.prepare_background(ClientMessage::ListRecentProjects);
-            recent_projects::request(&mut recents, endpoint, auth_token, request);
-        }
-        if images.is_empty()
-            && let Some(request) = next_image.take()
-        {
-            let message = conn.prepare_background(ClientMessage::PreviewImage {
-                workspace_id: request.workspace_id,
-                path: request.path,
-            });
-            image_requests::start(
-                &mut images,
-                endpoint,
-                auth_token,
-                message,
-                request.pane_id,
-                request.token,
-            );
-        }
+        lanes.start_queued(conn);
         tokio::select! {
             biased;
             _ = conn.disconnected() => {
                 return;
             }
             Some(event) = worker_event_rx.recv() => sink.emit(event),
-            _ = hydration.join_next(), if !hydration.is_empty() => {}
-            _ = widgets.join_next(), if widgets.has_jobs() => {}
-            _ = terminal_reads.complete_next(), if terminal_reads.has_jobs() => {}
-            result = inspections.complete(), if inspections.has_jobs() => {
-                if let Some(event) = result {
-                    sink.emit(event);
-                }
-            }
-            _ = repo_status.join_next(), if repo_status.has_job() => {}
-            Some(Ok(event)) = agent_board.join_next(), if !agent_board.is_empty() => {
-                if let Some(event) = event { sink.emit(event); }
-            },
-            Some(Ok(event)) = action_feed.join_next(), if !action_feed.is_empty() => sink.emit(event),
-            Some(result) = worktrees.join_next(), if !worktrees.is_empty() => {
-                if let Ok(event) = result {
-                    sink.emit(event);
-                }
-            }
-            Some(result) = images.join_next(), if !images.is_empty() => {
-                match result {
-                    Ok(event) => sink.emit(event),
-                    Err(error) => warn!(%error, "image preview task failed"),
-                }
-            }
-            Some(result) = recents.join_next(), if !recents.is_empty() => {
-                let result = result.map_err(|error| error.to_string()).and_then(|result| result);
-                if let Err(error) = &result {
-                    warn!(%error, "listing recent projects failed");
-                }
-                if let Some(session) = recent_session.take() {
-                    sink.emit(UiEvent::RecentProjectsFinished { session, result });
-                } else if let Ok(projects) = result {
-                    sink.emit(UiEvent::RecentProjectsLoaded(projects));
-                }
-            }
+            _ = lanes.drain_completed(), if lanes.has_jobs() => {}
             _ = membership.notified() => {
                 if let Err(error) = reconcile_membership(conn, sink).await {
                     debug!("membership reconciliation interrupted: {error:?}");
@@ -425,122 +350,9 @@ async fn session_loop(
                 if matches!(cmd, UiCommand::Shutdown) {
                     return;
                 }
-                if let Some(read) = terminal_reads::Read::prepare(&cmd, conn) {
-                    terminal_reads.enqueue(read);
+                let Some(cmd) = lanes.try_route(conn, cmd) else {
                     continue;
-                }
-                if inspections.dispatch(&cmd, conn, endpoint, auth_token) {
-                    continue;
-                }
-                if matches!(cmd, UiCommand::DecideLocalAction { .. } | UiCommand::FinishLocalAction { .. }) {
-                    if !local_client.as_ref().is_some_and(|local| local.submit(cmd)) {
-                        sink.emit(UiEvent::Toast {
-                            message: "The local approval connection is unavailable.".into(),
-                            is_error: true,
-                        });
-                    }
-                    continue;
-                }
-                if let UiCommand::RefreshRecentProjects { session } = cmd {
-                    if conn.capabilities.recent_projects_supported || conn.supports("workspace.recent") {
-                        refresh_recents = Some(Some(session));
-                    } else {
-                        sink.emit(UiEvent::RecentProjectsFinished { session, result: Ok(Vec::new()) });
-                    }
-                    continue;
-                }
-                if let UiCommand::DiscoverWorktrees { session, repo_dir } = cmd {
-                    worktrees.abort_all();
-                    let request = conn.prepare_background(ClientMessage::DiscoverWorktrees { repo_dir });
-                    let endpoint = endpoint.to_owned();
-                    let auth_token = auth_token.map(str::to_owned);
-                    worktrees.spawn(async move {
-                        let operation = background_rpc::request(
-                            &endpoint,
-                            auth_token.as_deref(),
-                            "worktree discovery",
-                            request,
-                        );
-                        let result = match tokio::time::timeout(Duration::from_secs(10), operation).await {
-                            Ok(Ok(ResponsePayload::Worktrees(worktrees))) => Ok(worktrees),
-                            Ok(Ok(_)) => Err("Unexpected reply when listing worktrees.".into()),
-                            Ok(Err(error)) => Err(error),
-                            Err(_) => Err("Worktree discovery timed out.".into()),
-                        };
-                        UiEvent::WorktreesDiscovered { session, result }
-                    });
-                    continue;
-                }
-                if let UiCommand::PreviewImage { workspace_id, pane_id, token, path } = cmd {
-                    if conn.capabilities.image_preview_supported || conn.supports("terminal.preview_image") {
-                        next_image = Some(image_requests::ImageRequest {
-                            workspace_id, pane_id, token, path,
-                        });
-                    } else {
-                        sink.emit(UiEvent::ImagePreview {
-                            pane_id,
-                            token,
-                            result: Err("This daemon does not support workspace image previews.".into()),
-                        });
-                    }
-                    continue;
-                }
-                if let UiCommand::ReadActionEvents { token, after } = cmd {
-                    let endpoint = endpoint.to_owned();
-                    let auth_token = auth_token.map(str::to_owned);
-                    action_feed.spawn(async move {
-                        let operation = background_rpc::request(&endpoint, auth_token.as_deref(), "workbench activity", ClientMessage::ReadActionEventsV2 { after });
-                        let result = match tokio::time::timeout(Duration::from_secs(5), operation).await {
-                            Ok(Ok(ResponsePayload::ActionEventsV2(page))) => Ok(page),
-                            Ok(Ok(_)) => Err("Unexpected workbench activity reply.".into()),
-                            Ok(Err(error)) => Err(error),
-                            Err(_) => Err("Workbench activity timed out.".into()),
-                        };
-                        UiEvent::ActionFeedPage { token, result }
-                    });
-                    continue;
-                }
-                let transport = agent_board::Transport {
-                    connection: conn,
-                    endpoint,
-                    token: auth_token,
                 };
-                if let UiCommand::AgentPlan { ticket, request, scope } = cmd {
-                    if let Some(operation) = transport.managed(ticket, request, scope) {
-                        agent_board.spawn(operation.run());
-                    }
-                    continue;
-                }
-                if let UiCommand::AgentBoard { workspace_id, ticket, request, check, scope } = cmd {
-                    let operation = transport.standalone(workspace_id, ticket, request, check, scope);
-                    let sink = Arc::clone(sink);
-                    agent_board.spawn(operation.run(move |event| sink.emit(event)));
-                    continue;
-                }
-                let prepare = |request| {
-                    match (&cmd, &request) {
-                        (
-                            UiCommand::Workbench {
-                                operation: WorkbenchOperation::WidgetAction { revision, .. },
-                                ..
-                            },
-                            ClientMessage::InvokeWidgetAction { workspace_id, widget, action },
-                        ) if conn.supports("widget.invoke") => conn.action_message(
-                            daedalus_proto::actions_v2::ActionRequest::WidgetInvoke {
-                                workspace_id: *workspace_id,
-                                widget: widget.clone(),
-                                revision: *revision,
-                                action_id: action.clone(),
-                            },
-                        ),
-                        _ => conn.prepare_background(request),
-                    }
-                };
-                if (conn.capabilities.workbench_supported || conn.supports("settings.get"))
-                    && (repo_status.dispatch(&cmd, prepare) || widgets.dispatch(&cmd, prepare))
-                {
-                    continue;
-                }
                 let close_id = match &cmd {
                     UiCommand::CloseWorkspace { id, .. } => Some(*id),
                     _ => None,
