@@ -1,4 +1,5 @@
 mod assignments;
+mod settings_action;
 
 use super::DaedalusApp;
 use daedalus_proto::{ClientMessage, PaneRole, ProjectSetupBaseline, WorkspaceId};
@@ -193,10 +194,9 @@ impl DaedalusApp {
         if self.state.settings.is_saving() {
             return;
         }
-        let (entries, launch_ids) = match action {
+        match action {
             SettingsAction::None => {
                 self.request_redraw();
-                return;
             }
             SettingsAction::Cancel => {
                 let local_preferences = self.state.settings.is_local_preferences();
@@ -211,20 +211,16 @@ impl DaedalusApp {
                     self.offer_first_workspace();
                 }
                 self.request_redraw();
-                return;
             }
             SettingsAction::OpenAgents => {
                 self.state.settings.open = false;
                 self.open_agent_board();
-                return;
             }
             SettingsAction::RefreshDiagnostics => {
                 self.refresh_diagnostics();
-                return;
             }
             SettingsAction::CopyDiagnostics => {
                 self.copy_diagnostics();
-                return;
             }
             action @ (SettingsAction::PickSharingImport(workspace)
             | SettingsAction::PickSharingExport(workspace)) => {
@@ -252,7 +248,6 @@ impl DaedalusApp {
                     self.state.settings.set_sharing_import_file(path);
                 }
                 self.request_redraw();
-                return;
             }
             SettingsAction::ChooseRunnerRecipient(workspace, runner) => {
                 if !self.state.settings.open
@@ -273,7 +268,6 @@ impl DaedalusApp {
                     Err(message) => self.state.settings.error = Some(message.into()),
                 }
                 self.request_redraw();
-                return;
             }
             SettingsAction::RerunRunnerFailure(workspace, runner) => {
                 if !self.state.settings.open
@@ -308,7 +302,6 @@ impl DaedalusApp {
                     Err(error) => self.state.settings.error = Some(error),
                 }
                 self.request_redraw();
-                return;
             }
             SettingsAction::ForwardRunnerFailure(workspace, runner) => {
                 if !self.state.settings.open
@@ -340,125 +333,43 @@ impl DaedalusApp {
                     Err(message) => self.state.settings.error = Some(message.into()),
                 }
                 self.request_redraw();
-                return;
             }
 
             SettingsAction::SetPreferenceTheme(preference) => {
                 self.set_theme_preference(preference);
-                return;
             }
             SettingsAction::SetPreferenceAgent(preset) => {
                 self.set_default_agent_preference(preset);
                 self.request_redraw();
-                return;
             }
             SettingsAction::SetPreferenceFont(size) => {
                 self.set_terminal_font_preference(size);
                 self.request_redraw();
-                return;
             }
             SettingsAction::SetSidebarPanelDefault(panel, open) => {
                 self.set_sidebar_panel_default(panel, open);
                 self.request_redraw();
-                return;
             }
-            SettingsAction::Save(entries) => (entries, Vec::new()),
-            SettingsAction::Launch(entries, ids) => (entries, ids),
+            SettingsAction::Save(entries) => self.save_and_launch(entries, Vec::new()),
+            SettingsAction::Launch(entries, ids) => self.save_and_launch(entries, ids),
             SettingsAction::LaunchTerminal {
                 workspace,
                 mode,
                 navigation,
                 options,
                 assignment,
-            } => {
-                let replace = mode.replaced_pane();
-                let role = mode.role();
-                let allowed = self.state.settings.open
-                    && self.state.connection == ConnectionState::Connected
-                    && self.state.active_workspace_id == Some(workspace)
-                    && replace.is_none_or(|pane| {
-                        self.agent_replacement_target_is_current(workspace, pane, navigation)
-                            && self.state.pane_id_for_role(PaneRole::Agent) == Some(pane)
-                    });
-                let validation = if !allowed {
-                    Err("The workspace or terminal changed. Reopen the launch form.".into())
-                } else if let Some(assignment) = &assignment {
-                    match self.project_setups.load(workspace) {
-                        Ok(current) if current.contains(assignment) => Ok(()),
-                        Ok(_) => {
-                            Err("This saved assignment changed. Reopen the launch form.".into())
-                        }
-                        Err(error) => Err(error),
-                    }
-                } else {
-                    Ok(())
-                };
-                if let Err(error) = validation {
-                    self.state.settings.error = Some(error);
-                } else {
-                    let ticket = Uuid::new_v4();
-                    let (cols, rows) = self.terminal_pane_size(role);
-                    let navigation = self.state.advance_terminal_navigation();
-                    let command = if let Some(assignment) =
-                        assignment.filter(|_| options.shell.is_none() && options.env.is_empty())
-                    {
-                        let launch = if role == PaneRole::Runner {
-                            AssignmentLaunch::ReviewedRunner
-                        } else if self
-                            .project_setups
-                            .is_daemon_assignment(workspace, &assignment)
-                        {
-                            AssignmentLaunch::ReviewedAssignment
-                        } else {
-                            AssignmentLaunch::Direct
-                        };
-                        UiCommand::LaunchAssignment {
-                            workspace_id: workspace,
-                            assignment,
-                            launch,
-                            cols,
-                            rows,
-                            navigation,
-                            ticket: Some(ticket),
-                        }
-                    } else {
-                        UiCommand::CustomTerminalLaunch {
-                            workspace_id: workspace,
-                            old_pane_id: replace,
-                            role,
-                            options,
-                            ticket,
-                            cols,
-                            rows,
-                            navigation,
-                        }
-                    };
-                    if self.send_command(command) {
-                        self.state
-                            .settings
-                            .start_terminal_launch(ticket, navigation);
-                    } else {
-                        self.state.settings.error =
-                            Some("Reconnect to launch the terminal.".into());
-                    }
-                }
-                self.request_redraw();
-                return;
-            }
+            } => self.launch_terminal(workspace, mode, navigation, options, assignment),
             SettingsAction::RetryPresetLaunch => {
                 self.retry_workspace_presets();
                 self.request_redraw();
-                return;
             }
             SettingsAction::SaveWidgets(widgets) => {
                 self.save_pane_widgets(widgets);
                 self.request_redraw();
-                return;
             }
             SettingsAction::SaveWorkspace => {
                 self.save_workspace_details();
                 self.request_redraw();
-                return;
             }
             SettingsAction::ReloadWorkspace => {
                 if let Some((id, snapshot)) = &self.state.workbench
@@ -470,12 +381,10 @@ impl DaedalusApp {
                         .reset_workspace_settings(&snapshot.document);
                 }
                 self.request_redraw();
-                return;
             }
             SettingsAction::InspectWidget(index) => {
                 self.show_widget_details(index);
                 self.request_redraw();
-                return;
             }
             SettingsAction::ClearPublishedStatus(workspace, source) => {
                 let current = self.state.settings.open
@@ -508,14 +417,12 @@ impl DaedalusApp {
                     );
                 }
                 self.request_redraw();
-                return;
             }
             SettingsAction::ReloadTemplateLibrary => {
                 if let Some(id) = self.state.settings.widget_workspace {
                     self.request_workbench(id, ClientMessage::ListWidgetTemplates);
                 }
                 self.request_redraw();
-                return;
             }
             SettingsAction::PickLibraryTemplate => {
                 if let Some(path) = self.toml_dialog("Widget-template TOML").pick_file() {
@@ -529,140 +436,14 @@ impl DaedalusApp {
                     }
                 }
                 self.request_redraw();
-                return;
             }
             SettingsAction::SaveLibraryTemplateFile(template) => {
-                if let Some(path) = self
-                    .toml_dialog("Widget-template TOML")
-                    .set_file_name("daedalus-widget-template.toml")
-                    .save_file()
-                    && let Some(id) = self.state.settings.widget_workspace
-                {
-                    self.request_workbench_as(
-                        id,
-                        WorkbenchOperation::Export(path),
-                        ClientMessage::EncodeWidgetTemplate {
-                            template: *template,
-                        },
-                    );
-                }
-                self.request_redraw();
-                return;
+                self.export_template_file(template)
             }
             SettingsAction::Workbench { operation, request } => {
-                if let ClientMessage::SetAgentState {
-                    pane_id,
-                    workspace_id,
-                    ..
-                } = request.as_ref()
-                    && !pane_id.is_some_and(|id| {
-                        self.state.settings.open
-                            && self.state.settings.is_status_page()
-                            && self.state.settings.widget_workspace == *workspace_id
-                            && self.state.active_workspace_id == *workspace_id
-                            && self.state.settings.status_agent_selected(id)
-                            && self.state.panes.get(&id).is_some_and(|pane| {
-                                Some(pane.summary.workspace_id) == *workspace_id
-                                    && pane.summary.role == daedalus_proto::PaneRole::Agent
-                                    && !matches!(
-                                        pane.summary.status,
-                                        daedalus_proto::PaneStatus::Exited { .. }
-                                    )
-                            })
-                    })
-                {
-                    self.sync_status_targets();
-                    self.state.settings.error =
-                        Some("The selected Agent changed. Choose its status again.".into());
-                    self.request_redraw();
-                    return;
-                }
-                if let WorkbenchOperation::StatusEdit(token) = operation {
-                    if let ClientMessage::PublishExternalStatus {
-                        workspace_id: Some(id),
-                        ..
-                    }
-                    | ClientMessage::ClearExternalStatus {
-                        workspace_id: Some(id),
-                        ..
-                    }
-                    | ClientMessage::SetAgentState {
-                        workspace_id: Some(id),
-                        ..
-                    } = request.as_ref()
-                    {
-                        self.request_status_update(*id, token, Some(*request));
-                    }
-                } else if let Some(id) = self.state.settings.widget_workspace {
-                    if matches!(
-                        operation,
-                        WorkbenchOperation::Import | WorkbenchOperation::ImportCreation { .. }
-                    ) && (!self.state.settings.sharing_active()
-                        || self.state.active_workspace_id != Some(id))
-                    {
-                        return;
-                    }
-                    let request = if matches!(operation, WorkbenchOperation::WidgetAction { .. }) {
-                        self.state
-                            .settings
-                            .widget_runner_request(&request, self.launch_pane_size())
-                            .unwrap_or(*request)
-                    } else {
-                        *request
-                    };
-                    self.request_workbench_as(id, operation, request);
-                }
-                self.request_redraw();
-                return;
+                self.forward_workbench_request(operation, request)
             }
-        };
-        let Some(workspace) = self
-            .state
-            .settings
-            .widget_workspace
-            .or(self.state.active_workspace_id)
-        else {
-            self.state.settings.open = false;
-            return;
-        };
-        let launch = entries
-            .iter()
-            .filter(|entry| launch_ids.contains(&entry.id))
-            .cloned()
-            .collect();
-        let local_baseline = (!self.project_setups.daemon_backed()).then(|| entries.clone());
-        match self.project_setups.save_settings(
-            workspace,
-            entries,
-            &self.state.settings.setup_baseline,
-        ) {
-            Ok(Some(assignments)) => {
-                let request_id =
-                    self.state
-                        .settings
-                        .start_save(workspace, launch, assignments.clone());
-                if !self.send_command(UiCommand::SaveWorkspaceSettings {
-                    workspace_id: workspace,
-                    assignments,
-                    expected: self.state.settings.setup_baseline.clone(),
-                    request_id,
-                }) {
-                    self.state
-                        .settings
-                        .fail_pending_save("Reconnect to save these settings.".into());
-                }
-            }
-            Ok(None) => {
-                if let Some(assignments) = local_baseline {
-                    self.state
-                        .settings
-                        .adopt_saved_assignments(assignments, !launch.is_empty());
-                }
-                self.complete_workspace_settings_save(workspace, launch);
-            }
-            Err(error) => self.state.settings.error = Some(error),
         }
-        self.request_redraw();
     }
 
     fn save_workspace_details(&mut self) {
