@@ -345,7 +345,8 @@ const {
   workspaceRail,
 } = createWorkspaceRail({
   dialogs: () => dialogs,
-  dialogOrigins: () => dialogOrigins,
+  dialogOrigin: (dialog) => dialogOrigin(dialog),
+  setDialogOrigin: (dialog, origin) => setDialogOrigin(dialog, origin),
   markCurrent,
   onChoose: (id) => chooseWorkspace(id, { fromRail: true }),
   onInspectFailure: (...args) => inspectWorkspaceFailure(...args),
@@ -704,7 +705,7 @@ function focusTerminalCapture(event) {
     capture.focus({ preventScroll: true });
   }
 }
-const { dialogOrigins, dialogs, inDialog, showDialog, swapDialog } =
+const { dialogOrigin, dialogs, forgetDialogOrigin, inDialog, setDialogOrigin, showDialog, swapDialog } =
   createWorkbenchDialogs({ focusWorkspaceRailControl, terminalTabCloseFocus });
 const noticeVisibility = new MutationObserver(syncWorkspaceNoticeTimer);
 for (const dialog of dialogs) noticeVisibility.observe(dialog, { attributeFilter: ["open"] });
@@ -720,7 +721,7 @@ const { currentSavedRunners, runSavedTests, navigateChoiceRows, workspaceMenuSco
   announce,
   askCloseTerminal: (...args) => askCloseTerminal(...args),
   captureTerminalNavigation,
-  dialogOrigins,
+  dialogOrigin,
   execute,
   inspectWorkspaceFailure: (...args) => inspectWorkspaceFailure(...args),
   labeledPanes,
@@ -959,10 +960,10 @@ function startWorkbench(services) {
 export {
   actionRpc, announce, captureConnection, captureTerminalHistoryRequest, captureTerminalNavigation,
   chooseWorkspace, currentTerminalGrid, distinctWorkspacePath,
-  dialogOrigins, dialogs, errorLabels, execute, focusTerminalCapture, inDialog, inspectSession, invalidateTerminalNavigation, labeledPanes,
-  observePersistence, originLabels, paneRequest as currentPaneRequest, paneSessionName, paneSummary, parseEnvironment, parseWorkbenchJson,
+  dialogOrigin, dialogs, errorLabels, execute, focusTerminalCapture, inDialog, inspectSession, invalidateTerminalNavigation, labeledPanes,
+  forgetDialogOrigin, observePersistence, originLabels, paneRequest as currentPaneRequest, paneSessionName, paneSummary, parseEnvironment, parseWorkbenchJson,
   reconcileTerminalRows, refreshWorkspace, request, revealTerminalTab, roleLabels, rpc,
-  safeTerminalLink, scheduleResize, screen, session, sessionId, setPane, setTheme, setUtilityAction, showDialog,
+  safeTerminalLink, scheduleResize, screen, session, sessionId, setDialogOrigin, setPane, setTheme, setUtilityAction, showDialog,
   showTerminalRow, showTerminalSurface, startWorkbench, stringifyWorkbenchJson, swapDialog, terminalGridSize,
   terminalSize, terminalTabCloseFocus, terminalViewportSize, viewport,
 };

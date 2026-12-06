@@ -3,7 +3,7 @@ import { syncFooter } from "./workbench-pane-footer.js";
 import { safeTerminalLink } from "./workbench-terminal-links.js";
 import { button, byId, element } from "./workbench-ui.js";
 import {
-  announce, captureTerminalNavigation, dialogOrigins, dialogs, paneSummary, refreshWorkspace, session, setPane,
+  announce, captureTerminalNavigation, dialogs, paneSummary, refreshWorkspace, session, setDialogOrigin, setPane,
   showDialog, swapDialog, terminalSize,
 } from "./workbench.js";
 
@@ -156,7 +156,7 @@ export function createWidgetSurfaces({
     if (!outputDialog.open || !pinnedOutputOrigin) return;
     const terminal = byId("terminal-capture");
     const fallback = terminal.getClientRects().length && session.paneId ? terminal : byId("toggle-workspaces");
-    dialogOrigins.set(outputDialog, resolvePinnedAction(pinnedOutputOrigin) ?? fallback);
+    setDialogOrigin(outputDialog, resolvePinnedAction(pinnedOutputOrigin) ?? fallback);
   }
 
   function openPinnedWidgetSettings(widgetId, origin) {

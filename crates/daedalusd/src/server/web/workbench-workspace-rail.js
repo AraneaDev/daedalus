@@ -78,7 +78,7 @@ function workspaceChecksList({ id, label }) {
 // The rail renders rows and owns its toggle. Choosing, closing and inspecting a workspace
 // go through the callbacks, so the rail never names the workbench controller.
 export function createWorkspaceRail({
-  dialogs, dialogOrigins, markCurrent, onChoose, onInspectFailure, onClose, closingWorkspace, updateCloseReview,
+  dialogs, dialogOrigin, setDialogOrigin, markCurrent, onChoose, onInspectFailure, onClose, closingWorkspace, updateCloseReview,
 }) {
   let sidebarWorkspaces = new Map();
   function renderWorkspaceRow(model) {
@@ -197,7 +197,7 @@ export function createWorkspaceRail({
     if (parent.dataset.signature !== signature) {
       const focused = document.activeElement;
       const restoreFocus = parent.contains(focused);
-      const origins = dialogs().filter((dialog) => dialog.open).map((dialog) => [dialog, dialogOrigins().get(dialog)])
+      const origins = dialogs().filter((dialog) => dialog.open).map((dialog) => [dialog, dialogOrigin(dialog)])
         .filter(([, origin]) => origin && parent.contains(origin));
       parent.replaceChildren(...groups.flatMap(([label, workspaces]) => {
         const rows = workspaces.flatMap((model) => [renderWorkspaceRow(model), workspaceChecksList(model)]);
@@ -211,7 +211,7 @@ export function createWorkspaceRail({
       parent.dataset.signature = signature;
       if (restoreFocus) focusWorkspaceRailControl(replacementWorkspaceControl(parent, focused, active));
       for (const [dialog, origin] of origins) {
-        dialogOrigins().set(dialog, replacementWorkspaceControl(parent, origin, active));
+        setDialogOrigin(dialog, replacementWorkspaceControl(parent, origin, active));
       }
     }
     let rowsChanged = false;
