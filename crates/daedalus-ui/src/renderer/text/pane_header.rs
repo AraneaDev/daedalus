@@ -4,8 +4,9 @@ use super::{
     CHROME_SUB_LINE_HEIGHT_LOGICAL, ChromeLineSpec, Rect, TextRenderer, Theme, WorkspaceLayout,
 };
 use crate::layout::{NamedTab, PaneRect, TerminalTool, session_tabs, tab_label_padding};
+use crate::presentation::pane_agent_status_rect;
+use crate::renderer::agent_state_badge;
 use crate::renderer::workbench_icons::WorkbenchIcon;
-use crate::renderer::{agent_state_badge, pane_agent_status_rect};
 use crate::state::PaneViewState;
 use crate::theme::Rgba;
 use daedalus_proto::{PaneId, PaneRole, PaneStatus};

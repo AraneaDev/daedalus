@@ -1,12 +1,14 @@
 use daedalus_proto::AgentState;
 
 use super::{
-    agent_state_badge, external_status_color, format_docker_health, format_external_source_tag,
-    sidebar_branch_badge_rect, sidebar_docker_pill_rect, sidebar_external_badge_rect,
-    status_dot_color, workspace_branch_badge,
+    agent_state_badge, external_status_color, sidebar_branch_badge_rect, sidebar_docker_pill_rect,
+    sidebar_external_badge_rect, status_dot_color,
 };
 use crate::layout::{
     Rect, SIDEBAR_ROW_LOGICAL_HEIGHT, sidebar_failed_run_rect, sidebar_workspace_close_rect,
+};
+use crate::presentation::{
+    format_docker_health, format_external_source_tag, workspace_branch_badge,
 };
 use crate::sidebar_content::{
     SidebarContent, SidebarRow, WORKSPACE_LOCATION_HEIGHT, WORKSPACE_PUBLISHER_BADGE_HEIGHT,
