@@ -14,6 +14,7 @@ mod repo_status_lane;
 #[cfg(test)]
 mod repo_status_lane_tests;
 mod rpc;
+mod rpc_error;
 mod session_init;
 mod setup;
 mod task_join;

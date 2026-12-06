@@ -14,12 +14,7 @@ use tokio::task::JoinHandle as TokioJoinHandle;
 use tracing::{debug, warn};
 use uuid::Uuid;
 
-#[derive(Debug)]
-pub(super) enum RpcError {
-    Disconnected,
-    TimedOut,
-    Proto(ProtoError),
-}
+pub(super) use super::rpc_error::RpcError;
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const WORKTREE_RPC_TIMEOUT: Duration = Duration::from_secs(120);
