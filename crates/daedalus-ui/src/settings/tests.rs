@@ -1,5 +1,6 @@
 use super::*;
-use daedalus_proto::PaneRole;
+use daedalus_proto::workbench::{WidgetDensity, WidgetStyle, WidgetSurface};
+use daedalus_proto::{PaneRole, StatusLevel};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 #[test]
