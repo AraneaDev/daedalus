@@ -1,3 +1,4 @@
+use super::lane_failure::{LaneFailure, settle_one};
 use super::{UiCommand, UiEvent, UiEventSink, background_rpc};
 use daedalus_proto::{ClientMessage, WorkspaceId};
 use std::collections::HashMap;
@@ -10,6 +11,8 @@ const MAX_ACTIVE_WORKSPACES: usize = 8;
 struct WidgetJob {
     task: AbortHandle,
     manual: bool,
+    /// The reply for a manual job whose task panics. A poll has none and stays silent.
+    failure: Option<LaneFailure>,
 }
 
 pub(super) struct WidgetLane<'a> {
@@ -41,18 +44,27 @@ impl<'a> WidgetLane<'a> {
 
     pub(super) async fn join_next(&mut self) {
         while let Some(result) = self.jobs.join_next_with_id().await {
-            let (id, event) = match result {
-                Ok((id, event)) => (id, event),
-                Err(error) => (error.id(), None),
+            let (id, result) = match result {
+                Ok((id, event)) => (id, Ok(event)),
+                Err(error) => (error.id(), Err(error)),
             };
-            let active = self.active.len();
-            self.active.retain(|_, job| job.task.id() != id);
-            if self.active.len() < active {
-                if let Some(event) = event {
-                    self.sink.emit(event);
-                }
-                return;
+            let Some(workspace_id) = self
+                .active
+                .iter()
+                .find_map(|(workspace_id, job)| (job.task.id() == id).then_some(*workspace_id))
+            else {
+                continue;
+            };
+            let failure = self
+                .active
+                .remove(&workspace_id)
+                .and_then(|job| job.failure);
+            let event = settle_one("widget", result, failure)
+                .unwrap_or_else(|failure| failure.and_then(LaneFailure::event));
+            if let Some(event) = event {
+                self.sink.emit(event);
             }
+            return;
         }
     }
 
@@ -120,6 +132,10 @@ impl<'a> WidgetLane<'a> {
         let request = prepare((**request).clone());
         let endpoint = self.endpoint.to_path_buf();
         let auth_token = self.auth_token.map(str::to_owned);
+        let failure = manual.then(|| LaneFailure::Widget {
+            workspace_id,
+            operation: operation.clone(),
+        });
         let task = self.jobs.spawn(async move {
             // Widget execution uses its configured limits. Dropping the lane
             // cancels the outstanding request and its separate connection.
@@ -136,7 +152,14 @@ impl<'a> WidgetLane<'a> {
                 None
             }
         });
-        self.active.insert(workspace_id, WidgetJob { task, manual });
+        self.active.insert(
+            workspace_id,
+            WidgetJob {
+                task,
+                manual,
+                failure,
+            },
+        );
         true
     }
 }
