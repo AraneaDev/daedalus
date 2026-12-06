@@ -416,7 +416,7 @@ impl DaedalusApp {
     fn pointer_hit(&self, layout: &WorkspaceLayout, metrics: ViewportMetrics) -> PointerHit {
         let (x, y) = self.pointer.position;
         let overlay = self.state.has_input_overlay();
-        let divider = (!self.state.zoomed && !overlay)
+        let divider = (!self.state.zoomed() && !overlay)
             .then(|| divider_at(layout, x, y, metrics.scale_factor))
             .flatten()
             .map(|handle| handle.divider);

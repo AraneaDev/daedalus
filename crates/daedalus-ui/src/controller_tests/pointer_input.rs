@@ -108,7 +108,7 @@ fn pointer_routes_header_sidebar_and_overlay_clicks_using_the_rendered_layout() 
         first.clone(),
         second.clone(),
     ]));
-    w.app.state.zoomed = false;
+    w.app.state.set_zoomed(false);
     let layout = w.app.layout_for(metrics);
     let list = layout.sidebar_content.as_ref().unwrap();
     let second_rect = list.rows[list.visible.clone()]
@@ -358,27 +358,21 @@ fn keyboard_and_ime_route_unicode_to_the_active_editor_and_suppress_modal_confir
     w.app
         .activate_session(HitTarget::SelectSession(first_agent));
     w.app.handle_ui_action(UiAction::ForwardFailureToAgent);
-    let old = w.app.state.failure_recipients.as_ref().unwrap().selected;
+    let old = w.app.state.failure_recipients().unwrap().selected;
     w.app.key_pressed(
         KeyCode::ArrowDown.into(),
         &Key::Named(NamedKey::ArrowDown),
         None,
         false,
     );
-    assert_ne!(
-        old,
-        w.app.state.failure_recipients.as_ref().unwrap().selected
-    );
+    assert_ne!(old, w.app.state.failure_recipients().unwrap().selected);
     w.app.key_pressed(
         KeyCode::ArrowUp.into(),
         &Key::Named(NamedKey::ArrowUp),
         None,
         false,
     );
-    assert_eq!(
-        old,
-        w.app.state.failure_recipients.as_ref().unwrap().selected
-    );
+    assert_eq!(old, w.app.state.failure_recipients().unwrap().selected);
     w.app.commit_text("ignored".into());
     w.app.key_pressed(
         KeyCode::Enter.into(),
@@ -397,7 +391,7 @@ fn keyboard_and_ime_route_unicode_to_the_active_editor_and_suppress_modal_confir
         w.command(),
         UiCommand::ForwardRunnerFailureToAgent { .. }
     ));
-    assert!(w.app.state.failure_recipients.is_none());
+    assert!(w.app.state.failure_recipients().is_none());
 }
 
 #[test]
@@ -1050,7 +1044,7 @@ fn draggable_gutters_resize_terminal_cells_without_changing_focus() {
     let mut w = Workbench::new();
     w.app
         .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![workspace("pairing")]));
-    w.app.state.zoomed = false;
+    w.app.state.set_zoomed(false);
     let focus = w.app.state.focused_pane_id();
     for (width, first, second, vertical) in [
         (1440, PaneRole::Agent, PaneRole::Service, true),

@@ -52,7 +52,7 @@ fn scrolling_terminal_tabs_leaves_the_active_terminal_until_a_tab_is_selected() 
     w.app
         .state
         .select_session(workspace_id, PaneRole::Agent, original);
-    w.app.state.zoomed = true;
+    w.app.state.set_zoomed(true);
     let far_tab = w
         .app
         .state
@@ -207,7 +207,7 @@ fn split_session_tabs_follow_focus_and_switch_between_same_role_terminals() {
     w.app
         .state
         .select_session(workspace, PaneRole::Runner, runner);
-    w.app.state.zoomed = false;
+    w.app.state.set_zoomed(false);
     for scale in [1, 2] {
         let metrics = metrics(1440, scale);
         let layout = w.app.layout_for(metrics);
@@ -361,7 +361,7 @@ fn workbench_launch_opens_saved_sessions_and_stops_live_panes_without_saving() {
     w.app.state.set_workspaces(vec![ws]);
 
     for (zoomed, dpi) in [(false, 1), (true, 2)] {
-        w.app.state.zoomed = zoomed;
+        w.app.state.set_zoomed(zoomed);
         w.app.state.sidebar.override_panel = Some(true);
         w.app.state.test_workspaces.insert(id);
         let metrics = metrics(320, dpi);
@@ -2121,12 +2121,13 @@ fn forwarding_a_reviewed_runner_failure_keeps_its_source_and_chosen_agent() {
         .activate(daedalus_ui::settings::Control::RunnerRecipient);
     w.app.handle_settings_action(action);
     assert!(w.app.state.settings.open);
-    let choices = w.app.state.failure_recipients.as_mut().unwrap();
+    let choices = w.app.state.failure_recipients().unwrap();
     assert_eq!(choices.runner, runner);
-    choices.selected = choices.agents.iter().position(|&id| id == agent).unwrap();
+    let index = choices.agents.iter().position(|&id| id == agent).unwrap();
+    w.app.state.select_failure_recipient(index);
     w.app.handle_ui_action(UiAction::FailureRecipientConfirm);
     assert!(w.app.state.settings.open);
-    assert!(w.app.state.failure_recipients.is_none());
+    assert!(w.app.state.failure_recipients().is_none());
     assert!(w.idle(), "choosing a recipient must not forward the report");
     let tree = crate::accessibility::workbench_tree(
         &w.app.state,

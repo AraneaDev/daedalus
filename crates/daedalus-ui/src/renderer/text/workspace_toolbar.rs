@@ -107,7 +107,7 @@ impl TextRenderer {
                 WorkspaceControl::Terminals => WorkbenchIcon::TerminalActions,
                 WorkspaceControl::AgentBoard => WorkbenchIcon::Board,
                 WorkspaceControl::SearchCommands => WorkbenchIcon::CommandSearch,
-                WorkspaceControl::TerminalLayout if state.zoomed => WorkbenchIcon::Split,
+                WorkspaceControl::TerminalLayout if state.zoomed() => WorkbenchIcon::Split,
                 WorkspaceControl::TerminalLayout => WorkbenchIcon::Focus,
                 WorkspaceControl::Theme
                     if state.settings.diagnostics.theme.standard_toggle_target()

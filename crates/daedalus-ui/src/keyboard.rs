@@ -55,13 +55,13 @@ impl DaedalusApp {
             return;
         }
         if overlay == Some(ActiveOverlay::FailureRecipients)
-            && let Some(choices) = &mut self.state.failure_recipients
+            && self.state.failure_recipients().is_some()
         {
             self.key_repeats.suppress(physical_key);
             use winit::keyboard::{Key, NamedKey};
             match logical_key {
-                Key::Named(NamedKey::ArrowUp) => choices.advance(-1),
-                Key::Named(NamedKey::ArrowDown) => choices.advance(1),
+                Key::Named(NamedKey::ArrowUp) => self.state.advance_failure_recipient(-1),
+                Key::Named(NamedKey::ArrowDown) => self.state.advance_failure_recipient(1),
                 Key::Named(NamedKey::Escape) => {
                     self.handle_ui_action(UiAction::FailureRecipientCancel)
                 }
@@ -203,7 +203,7 @@ impl DaedalusApp {
             ) => {}
             None if self.state.recap.keyboard_row.is_none()
                 && self.state.agent_board.focused.is_none()
-                && self.state.focused_divider.is_none()
+                && self.state.focused_divider().is_none()
                 && !text.is_empty()
                 && !text.chars().all(char::is_control) =>
             {

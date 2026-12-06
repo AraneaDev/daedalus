@@ -131,6 +131,37 @@ impl AppState {
         "Select an agent".into()
     }
 
+    pub fn failure_recipients(&self) -> Option<&FailureRecipients> {
+        self.failure_recipients.as_ref()
+    }
+
+    pub fn open_failure_recipients(&mut self, choices: FailureRecipients) {
+        self.failure_recipients = Some(choices);
+    }
+
+    /// Closes the recipient dialog and hands back its choices.
+    pub fn take_failure_recipients(&mut self) -> Option<FailureRecipients> {
+        self.failure_recipients.take()
+    }
+
+    pub fn close_failure_recipients(&mut self) {
+        self.failure_recipients = None;
+    }
+
+    /// Moves the recipient selection; does nothing while the dialog is closed.
+    pub fn advance_failure_recipient(&mut self, steps: isize) {
+        if let Some(choices) = &mut self.failure_recipients {
+            choices.advance(steps);
+        }
+    }
+
+    /// Selects the recipient at `index`; does nothing while the dialog is closed.
+    pub fn select_failure_recipient(&mut self, index: usize) {
+        if let Some(choices) = &mut self.failure_recipients {
+            choices.selected = index;
+        }
+    }
+
     pub fn validate_failure_recipient(
         &self,
         choices: &FailureRecipients,

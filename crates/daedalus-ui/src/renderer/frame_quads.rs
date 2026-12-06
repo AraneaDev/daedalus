@@ -156,7 +156,7 @@ pub(super) fn collect_prepared_quads(
 
     if state.active_workspace_id.is_some()
         && let Some(pane) = layout.pane(state.focused_role)
-        && (state.zoomed || pane.has_split_tabs)
+        && (state.zoomed() || pane.has_split_tabs)
     {
         let selected = if state.image_preview_selected() {
             layout.preview_tab.map(|tab| tab.rect)
@@ -185,7 +185,7 @@ pub(super) fn collect_prepared_quads(
                 *background += (text - *background) * 0.08;
             }
             quads.push(QuadInstance::new(surface, Rgba(fill)).rounded(5.0 * s, 0.0, 0.0));
-            if state.zoomed {
+            if state.zoomed() {
                 quads.push(
                     QuadInstance::from_xywh(
                         surface.x + 3.0 * s,
@@ -208,7 +208,7 @@ pub(super) fn collect_prepared_quads(
     if state.active_workspace_id.is_some() {
         for handle in layout.dividers(s) {
             let grip = handle.grip(s);
-            let focused = state.focused_divider == Some(handle.divider);
+            let focused = state.focused_divider() == Some(handle.divider);
             if focused {
                 quads.push(QuadInstance::new(
                     handle.bounds,

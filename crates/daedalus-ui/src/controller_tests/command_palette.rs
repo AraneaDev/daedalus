@@ -485,7 +485,7 @@ fn dormant_workspaces_spawn_once_and_failure_forwarding_revalidates_agent_choice
     assert_eq!(w.app.state.focused_pane_id(), Some(runner));
     w.app.handle_ui_action(UiAction::ToggleZoom);
     w.app.handle_ui_action(UiAction::ForwardFailureToAgent);
-    assert!(w.app.state.failure_recipients.is_some());
+    assert!(w.app.state.failure_recipients().is_some());
     assert!(
         w.idle(),
         "review must precede forwarding to the only eligible Agent"
@@ -504,9 +504,9 @@ fn dormant_workspaces_spawn_once_and_failure_forwarding_revalidates_agent_choice
         select_tab: PaneSelection::Select,
     });
     w.app.handle_ui_action(UiAction::ForwardFailureToAgent);
-    let choices = w.app.state.failure_recipients.take().unwrap();
+    let choices = w.app.state.take_failure_recipients().unwrap();
     w.app.handle_ui_action(UiAction::SwitchWorkspacePrev);
-    w.app.state.failure_recipients = Some(choices);
+    w.app.state.open_failure_recipients(choices);
     w.app.handle_ui_action(UiAction::FailureRecipientConfirm);
     assert!(
         w.app

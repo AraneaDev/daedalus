@@ -131,7 +131,7 @@ impl DaedalusApp {
         let Some(id) = self.state.active_workspace_id else {
             return;
         };
-        let desired = self.pointer.splits.portable(!self.state.zoomed);
+        let desired = self.pointer.splits.portable(!self.state.zoomed());
         let connected = self.state.connection == ConnectionState::Connected;
         let save = self.layout_saves.entry(id).or_insert_with(|| {
             let base = self
@@ -284,7 +284,7 @@ impl DaedalusApp {
     }
 
     pub(super) fn show_workbench_layout(&mut self, layout: &WorkbenchLayout) {
-        self.state.zoomed = !layout.split_view;
+        self.state.set_zoomed(!layout.split_view);
         self.pointer.splits = PaneSplits::from_portable(layout);
     }
 

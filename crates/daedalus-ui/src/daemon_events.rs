@@ -680,7 +680,7 @@ impl DaedalusApp {
             self.cancel_divider_drag();
             self.prepare_active_workbench_layout();
             self.sync_bridge_workspace();
-            self.state.focused_divider = None;
+            self.state.clear_divider_focus();
             self.reveal_active_workspace();
         }
         if refresh_status_targets {

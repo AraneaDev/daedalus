@@ -83,7 +83,7 @@ pub(super) fn collect_overlay_quads(
     };
     match state.active_overlay() {
         Some(ActiveOverlay::FailureRecipients) => {
-            if let Some(choices) = &state.failure_recipients {
+            if let Some(choices) = state.failure_recipients() {
                 output.failure_recipients(choices);
             } else {
                 output.inline(layout);

@@ -646,7 +646,7 @@ impl TextRenderer {
         self.build_banner_text(state, layout, theme);
         if modal_open {
             if overlay == Some(ActiveOverlay::FailureRecipients)
-                && let Some(choices) = &state.failure_recipients
+                && let Some(choices) = state.failure_recipients()
             {
                 self.build_failure_recipient_items(state, choices, theme, screen_w, screen_h);
             } else if overlay == Some(ActiveOverlay::SetupReview) {
@@ -1131,9 +1131,10 @@ mod tests {
             scrollback_len: None,
         });
         state.session_names.insert(agent, "Reviewer".into());
-        state.failure_recipients = Some(FailureRecipients {
+        let workspace = state.active_workspace_id.unwrap();
+        state.open_failure_recipients(FailureRecipients {
             session: uuid::Uuid::new_v4(),
-            workspace: state.active_workspace_id.unwrap(),
+            workspace,
             runner: PaneId::new(),
             agents: vec![agent],
             selected: 0,
@@ -1153,7 +1154,7 @@ mod tests {
             Some(state.failure_recipient_label(agent).as_str())
         );
 
-        state.failure_recipients = None;
+        state.close_failure_recipients();
         frame(&mut renderer, &mut state);
         assert!(!renderer.has_modal_text);
         assert!(renderer.modal_items.is_empty());

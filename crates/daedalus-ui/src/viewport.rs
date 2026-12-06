@@ -47,7 +47,7 @@ impl ViewportMetrics {
 
 impl DaedalusApp {
     pub(super) fn claim_focused_terminal_size(&mut self) {
-        self.state.focused_divider = None;
+        self.state.clear_divider_focus();
         if self.state.terminal_resize_ownership
             && self.state.connection == ConnectionState::Connected
             && let Some(pane_id) = self.state.focused_pane_id()
@@ -149,7 +149,7 @@ impl DaedalusApp {
             cell_h,
             sidebar_override: self.state.sidebar.override_panel,
             has_top_banner: self.has_top_banner(),
-            zoomed: self.state.zoomed && !board_open,
+            zoomed: self.state.zoomed() && !board_open,
             focused_role: self.state.focused_role,
             runner_has_failure: self.state.runner_has_failure(),
         };
@@ -230,7 +230,7 @@ impl DaedalusApp {
         let role = self.state.focused_role;
         let focused_pane = self.state.pane_for_role(role);
         let agent_badge = |layout: &WorkspaceLayout| {
-            if self.state.zoomed || role != PaneRole::Agent {
+            if self.state.zoomed() || role != PaneRole::Agent {
                 return None;
             }
             let status = focused_pane?.summary.agent_state?;
@@ -258,7 +258,7 @@ impl DaedalusApp {
             let badge = agent_badge(layout);
             layout.place_preview_tab(role, badge, scale_factor);
         }
-        if self.state.zoomed
+        if self.state.zoomed()
             && let Some(ws) = self.state.active_workspace()
         {
             let entries = self.state.terminal_tabs(ws);
@@ -288,7 +288,7 @@ impl DaedalusApp {
                 .collect();
             layout.reserve_insights(&roles, scale_factor, metrics.cell.1);
         }
-        if !self.state.zoomed
+        if !self.state.zoomed()
             && let Some(ws) = self.state.active_workspace()
         {
             let badge = agent_badge(layout);

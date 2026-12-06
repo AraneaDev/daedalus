@@ -402,7 +402,7 @@ impl FailureRecipientControls {
         (width, height, scale): (f32, f32, f32),
         serial: &mut u64,
     ) -> NodeId {
-        let Some(choices) = &state.failure_recipients else {
+        let Some(choices) = state.failure_recipients() else {
             return id;
         };
         if self.session != Some(choices.session) {
@@ -449,7 +449,7 @@ impl FailureRecipientControls {
     }
 
     pub(super) fn action(&self, state: &mut AppState, request: &ActionRequest) -> Option<UiAction> {
-        let choices = state.failure_recipients.as_mut()?;
+        let choices = state.failure_recipients()?;
         if request.target_tree != TreeId::ROOT || self.session != Some(choices.session) {
             return None;
         }
@@ -470,7 +470,8 @@ impl FailureRecipientControls {
             .rows
             .iter()
             .find(|(node, _)| *node == request.target_node)?;
-        choices.selected = choices.agents.iter().position(|agent| agent == pane)?;
+        let index = choices.agents.iter().position(|agent| agent == pane)?;
+        state.select_failure_recipient(index);
         Some(if request.action == Action::Click {
             UiAction::FailureRecipientConfirm
         } else {

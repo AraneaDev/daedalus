@@ -620,7 +620,7 @@ impl WorkspaceControl {
         match self {
             Self::Terminals => "Terminals",
             Self::SearchCommands => "Search commands",
-            Self::TerminalLayout if state.zoomed => "Split terminals",
+            Self::TerminalLayout if state.zoomed() => "Split terminals",
             Self::TerminalLayout => "Focus terminal",
             Self::AgentBoard => "Agent Board",
             Self::Theme => state.settings.diagnostics.theme.standard_toggle_label(),

@@ -422,7 +422,7 @@ fn painted_recap_activity_exposes_a_pane_action_to_accessibility() {
         .find(|row| row.pane == Some(pane_id))
         .unwrap();
     let (width, height, scale) = (1200., 800., 1.);
-    w.app.state.zoomed = false;
+    w.app.state.set_zoomed(false);
     let layout = w.app.layout_for(ViewportMetrics {
         size: (width as u32, height as u32).into(),
         scale_factor: scale,
@@ -467,7 +467,7 @@ fn painted_recap_activity_exposes_a_pane_action_to_accessibility() {
         data: None,
     };
     assert!(w.app.handle_recap_accessibility(&request));
-    assert_eq!(w.app.state.focused_divider, None);
+    assert_eq!(w.app.state.focused_divider(), None);
     let tree = accessibility::workbench_tree_with_layout(
         &w.app.state,
         width,

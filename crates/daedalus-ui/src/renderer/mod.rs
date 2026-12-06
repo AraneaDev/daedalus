@@ -949,7 +949,7 @@ pub(crate) mod tests {
         });
         pane.selection = Some(Selection::new(CellPos::new(0, 0), CellPos::new(2, 0)));
 
-        state.zoomed = false;
+        state.set_zoomed(false);
         let layout = compute_layout(&LayoutInput {
             window_w: 1200.0,
             window_h: 800.0,

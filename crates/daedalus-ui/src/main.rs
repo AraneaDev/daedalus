@@ -435,7 +435,7 @@ impl DaedalusApp {
             UiAction::FocusRole(role) => {
                 self.state.focus_role_shortcut(role);
                 self.claim_focused_terminal_size();
-                if self.state.zoomed {
+                if self.state.zoomed() {
                     self.schedule_resize_flush();
                 }
                 self.request_redraw();
@@ -446,7 +446,7 @@ impl DaedalusApp {
                     .is_some_and(|layout| layout.stacked);
                 self.state.focus_direction(dir, stacked);
                 self.claim_focused_terminal_size();
-                if self.state.zoomed {
+                if self.state.zoomed() {
                     self.schedule_resize_flush();
                 }
                 self.request_redraw();
@@ -469,7 +469,7 @@ impl DaedalusApp {
                     self.activate_agent_board(daedalus_ui::agent_board::Action::Toggle);
                 }
                 self.prepare_active_workbench_layout();
-                self.state.zoomed = !self.state.zoomed;
+                self.state.toggle_zoom();
                 self.sync_divider_layout();
                 self.save_workbench_layout();
                 self.schedule_resize_flush();
@@ -521,7 +521,7 @@ impl DaedalusApp {
             UiAction::PasteClipboard => self.paste_clipboard_to_focused(),
             UiAction::ForwardFailureToAgent => self.forward_runner_failure_to_agent(),
             UiAction::FailureRecipientConfirm => {
-                if let Some(choices) = self.state.failure_recipients.take() {
+                if let Some(choices) = self.state.take_failure_recipients() {
                     if let Some(revision) = choices.report_revision {
                         if !self.state.settings.open
                             || self.state.settings.revision() != revision
@@ -546,7 +546,7 @@ impl DaedalusApp {
                 self.request_redraw();
             }
             UiAction::FailureRecipientCancel => {
-                self.state.failure_recipients = None;
+                self.state.close_failure_recipients();
                 self.request_redraw();
             }
             UiAction::FontZoomIn => self.apply_font_size_delta(1.0),

@@ -23,7 +23,7 @@ fn first_split_waits_for_the_revision_zero_snapshot_and_survives_reconnect() {
     let id = ws.id;
     let mut w = modern_client(ws);
     w.app.handle_ui_action(UiAction::ToggleZoom);
-    assert!(!w.app.state.zoomed);
+    assert!(!w.app.state.zoomed());
     assert!(w.commands.try_iter().any(|command| matches!(command,
         UiCommand::Workbench { request, .. }
             if matches!(*request, ClientMessage::GetWorkbench { workspace_id } if workspace_id == id)
@@ -52,14 +52,14 @@ fn first_split_waits_for_the_revision_zero_snapshot_and_survives_reconnect() {
     );
     w.app.handle_daemon_event(UiEvent::Disconnected);
     w.app.handle_daemon_event(UiEvent::Connected);
-    w.app.state.zoomed = true;
+    w.app.state.set_zoomed(true);
     daemon_workbench_reply(
         &mut w,
         id,
         WorkbenchOperation::Read,
         Ok(ResponsePayload::Workbench(saved)),
     );
-    assert!(!w.app.state.zoomed);
+    assert!(!w.app.state.zoomed());
     assert!(!w.app.layout_saves.contains_key(&id));
 }
 
@@ -140,10 +140,10 @@ fn a_split_toggle_while_switching_keeps_the_destination_dividers() {
         WorkbenchOperation::Read,
         Ok(ResponsePayload::Workbench(source)),
     );
-    assert!(!w.app.state.zoomed);
+    assert!(!w.app.state.zoomed());
 
     w.app.activate_workspace(id);
-    assert!(w.app.state.zoomed);
+    assert!(w.app.state.zoomed());
     w.app.handle_ui_action(UiAction::ToggleZoom);
     w.commands.try_iter().for_each(drop);
     let mut destination = workbench_snapshot(3);
@@ -173,19 +173,19 @@ fn reversing_a_layout_before_acknowledgment_preserves_the_latest_choice() {
     assert!(split.document.layout.split_view);
 
     w.app.handle_ui_action(UiAction::ToggleZoom);
-    assert!(w.app.state.zoomed);
+    assert!(w.app.state.zoomed());
     assert!(w.idle(), "only one layout save should be in flight");
     daemon_workbench_reply(&mut w, id, first, Ok(ResponsePayload::Workbench(split)));
 
     assert!(
-        w.app.state.zoomed,
+        w.app.state.zoomed(),
         "the first reply undid the latest choice"
     );
     let (second, revision, focused) = next_layout_save(&w, id);
     assert_eq!(revision, 2);
     assert_eq!(focused.document.layout, original.document.layout);
     daemon_workbench_reply(&mut w, id, second, Ok(ResponsePayload::Workbench(focused)));
-    assert!(w.app.state.zoomed);
+    assert!(w.app.state.zoomed());
     assert!(w.commands.try_iter().all(|command| {
         !matches!(command, UiCommand::Workbench { request, .. } if matches!(*request, ClientMessage::UpdateWorkbench { .. }))
     }));
@@ -303,7 +303,7 @@ fn layout_conflict_rebases_the_latest_divider_without_overwriting_widget_changes
     );
     assert_eq!(rebased.document.layout.splits["column"], 710);
     assert_eq!(rebased.document.layout.splits["future_split"], 475);
-    assert!(!w.app.state.zoomed);
+    assert!(!w.app.state.zoomed());
 
     let mut stale_ack = first_ack;
     stale_ack.revision = 99;
@@ -345,14 +345,14 @@ fn reconnect_reloads_a_layout_base_and_workspace_removal_discards_the_pending_sa
     let (before_disconnect, _, old_ack) = next_layout_save(&w, id);
     w.app.handle_daemon_event(UiEvent::Disconnected);
     w.app.handle_ui_action(UiAction::ToggleZoom);
-    assert!(w.app.state.zoomed);
+    assert!(w.app.state.zoomed());
     daemon_workbench_reply(
         &mut w,
         id,
         before_disconnect,
         Ok(ResponsePayload::Workbench(old_ack)),
     );
-    assert!(w.app.state.zoomed);
+    assert!(w.app.state.zoomed());
     assert!(w.idle());
 
     w.app.handle_daemon_event(UiEvent::Connected);
@@ -369,7 +369,7 @@ fn reconnect_reloads_a_layout_base_and_workspace_removal_discards_the_pending_sa
         WorkbenchOperation::Read,
         Ok(ResponsePayload::Workbench(fresh)),
     );
-    assert!(w.app.state.zoomed);
+    assert!(w.app.state.zoomed());
     let (after_reconnect, revision, ack) = next_layout_save(&w, id);
     assert_eq!(revision, 6);
     assert!(!ack.document.layout.split_view);

@@ -104,7 +104,7 @@ impl TextRenderer {
 
         let split_names = state
             .active_workspace()
-            .filter(|_| !state.zoomed)
+            .filter(|_| !state.zoomed())
             .map_or_else(Vec::new, |workspace| state.terminal_names(workspace));
         for pane_rect in &layout.panes {
             if state.active_workspace_id.is_some() {

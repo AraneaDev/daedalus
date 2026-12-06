@@ -135,7 +135,7 @@ impl TextRenderer {
                     (layout.run_tests_button, "Run tests"),
                     (
                         layout.layout_button,
-                        if state.zoomed { "Split" } else { "Focus" },
+                        if state.zoomed() { "Split" } else { "Focus" },
                     ),
                 ] {
                     let Some(target) = target else { continue };

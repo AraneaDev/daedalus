@@ -24,7 +24,7 @@ pub(super) fn describe(state: &AppState) -> Option<(NodeId, Node)> {
         return Some((LOCAL_ACTION, dialog));
     }
     let (id, label, description) = if overlay == Some(ActiveOverlay::FailureRecipients)
-        && let Some(choices) = &state.failure_recipients
+        && let Some(choices) = state.failure_recipients()
     {
         (
             FAILURE_RECIPIENTS,

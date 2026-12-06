@@ -2539,7 +2539,7 @@ fn zoomed_headers_switch_from_default_role_tabs_to_named_sessions_with_a_close_t
     use crate::layout::{LayoutInput, compute_layout};
     use daedalus_proto::PaneRole;
     let mut frame = Frame::new();
-    frame.state.zoomed = true;
+    frame.state.set_zoomed(true);
     frame.layout = compute_layout(&LayoutInput {
         window_w: 1200.,
         window_h: 800.,
@@ -2660,7 +2660,7 @@ fn process_tab_status_uses_the_same_ink_in_focus_and_split() {
     }];
     let theme = Theme::dark();
     for zoomed in [true, false] {
-        frame.state.zoomed = zoomed;
+        frame.state.set_zoomed(zoomed);
         for status in [
             PaneStatus::Starting,
             PaneStatus::Idle,
@@ -2704,7 +2704,7 @@ fn narrow_focus_keeps_the_runner_label_beside_close() {
     frame.state.register_pane(runner, false);
     frame.state.register_pane(service, false);
     frame.state.focus_clicked_pane(PaneRole::Runner);
-    frame.state.zoomed = true;
+    frame.state.set_zoomed(true);
     frame.layout = compute_layout(&LayoutInput {
         window_w: 320.,
         window_h: 580.,
@@ -2767,7 +2767,7 @@ fn named_agent_tab_uses_a_leading_state_mark_without_preset_artwork() {
     use crate::layout::{NamedTab, TabKind};
 
     let mut frame = Frame::new();
-    frame.state.zoomed = true;
+    frame.state.set_zoomed(true);
     frame
         .layout
         .panes
@@ -2910,7 +2910,7 @@ fn cargo_bar_and_layout_switch_keep_their_visible_labels() {
     frame.layout.cargo_bar = Some(Rect::new(0., 766., 1200., 34.));
     frame.layout.enable_layout_button(1.);
     for (zoomed, expected) in [(true, "Split"), (false, "Focus")] {
-        frame.state.zoomed = zoomed;
+        frame.state.set_zoomed(zoomed);
         frame.labels(1200., 800.);
         let labels: Vec<_> = frame
             .renderer

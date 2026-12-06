@@ -562,7 +562,7 @@ fn accessibility_can_choose_send_and_cancel_failure_recipients() {
     let old = request(&w.app, &mut controls, "Cancel", Action::Click);
     let cancel = controls.choice_action(&mut w.app.state, &old).unwrap();
     w.app.handle_ui_action(cancel);
-    assert!(w.app.state.failure_recipients.is_none());
+    assert!(w.app.state.failure_recipients().is_none());
     assert!(w.idle());
 
     w.app.handle_ui_action(UiAction::ForwardFailureToAgent);

@@ -88,7 +88,7 @@ impl DaedalusApp {
     }
 
     pub(super) fn activate_workspace(&mut self, id: WorkspaceId) {
-        self.state.focused_divider = None;
+        self.state.clear_divider_focus();
         if self.state.active_workspace_id == Some(id) {
             self.resume_setup_installer_review(id);
             return;

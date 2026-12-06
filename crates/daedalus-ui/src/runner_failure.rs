@@ -77,7 +77,7 @@ impl DaedalusApp {
     }
 
     fn offer_failure_recipients(&mut self, choices: FailureRecipients) {
-        self.state.failure_recipients = Some(choices);
+        self.state.open_failure_recipients(choices);
         self.request_redraw();
     }
 
@@ -94,7 +94,7 @@ impl DaedalusApp {
         }
         self.state
             .select_session(choices.workspace, PaneRole::Agent, agent_pane_id);
-        if self.state.zoomed {
+        if self.state.zoomed() {
             self.schedule_resize_flush();
         }
         Ok(())

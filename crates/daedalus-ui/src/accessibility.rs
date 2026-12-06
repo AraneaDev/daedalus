@@ -634,7 +634,7 @@ mod tests {
             Divider, DividerChange, LayoutInput, PaneSplits, compute_split_layout,
         };
         let mut state = agent_workspace();
-        state.zoomed = false;
+        state.set_zoomed(false);
         let input = LayoutInput {
             window_w: 1100.,
             window_h: 760.,
@@ -650,7 +650,7 @@ mod tests {
         let mut splits = PaneSplits::default();
         let layout = compute_split_layout(&input, &splits);
         let first = layout.dividers(1.)[0];
-        state.focused_divider = Some(first.divider);
+        state.focus_divider(Some(first.divider));
         let mut controls = TerminalControls::default();
         let rendered =
             workbench_tree_with_layout(&state, 1100., 760., 1., &mut controls, None, Some(&layout));
@@ -2081,7 +2081,7 @@ mod tests {
             cell_h: cell.1,
             sidebar_override: Some(true),
             has_top_banner: false,
-            zoomed: state.zoomed,
+            zoomed: state.zoomed(),
             focused_role: state.focused_role,
             runner_has_failure: false,
         });

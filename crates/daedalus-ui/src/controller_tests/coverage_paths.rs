@@ -189,7 +189,7 @@ fn pointer_switches_layout_and_focus_and_releases_resized_divider() {
     app.state.set_workspaces(vec![workspace("Split controls")]);
 
     let layout = app.layout_for(metrics());
-    assert!(app.state.zoomed);
+    assert!(app.state.zoomed());
     click(
         app,
         layout
@@ -197,7 +197,7 @@ fn pointer_switches_layout_and_focus_and_releases_resized_divider() {
             .unwrap()
             .rect(daedalus_ui::layout::WorkspaceControl::TerminalLayout),
     );
-    assert!(!app.state.zoomed);
+    assert!(!app.state.zoomed());
 
     let layout = app.layout_for(metrics());
     assert!(!layout.stacked);
@@ -234,7 +234,7 @@ fn split_divider_focus_survives_stacking_and_cancels_the_old_drag() {
     let app = &mut workbench.app;
     app.state
         .set_workspaces(vec![workspace("Resize split controls")]);
-    app.state.zoomed = false;
+    app.state.set_zoomed(false);
     let wide = app.layout_for(metrics());
     let column = wide
         .dividers(1.)
@@ -255,12 +255,12 @@ fn split_divider_focus_survives_stacking_and_cancels_the_old_drag() {
     });
     assert!(stacked.stacked);
     app.reconcile_dividers(&stacked);
-    assert_eq!(app.state.focused_divider, Some(Divider::UpperRow));
+    assert_eq!(app.state.focused_divider(), Some(Divider::UpperRow));
     assert_eq!(app.pointer.splits.fraction(Divider::Column), initial);
     assert!(!app.pointer.dragging_divider());
     app.focus_divider(Some(Divider::LowerRow));
     app.reconcile_dividers(&wide);
-    assert_eq!(app.state.focused_divider, Some(Divider::RightRow));
+    assert_eq!(app.state.focused_divider(), Some(Divider::RightRow));
 }
 
 #[test]
@@ -276,7 +276,7 @@ fn shared_layout_and_workspace_changes_retire_an_old_divider_drag() {
     app.state
         .set_workspaces(vec![first.clone(), second.clone()]);
     app.state.daemon_features.workbench = true;
-    app.state.zoomed = false;
+    app.state.set_zoomed(false);
     let begin = |app: &mut DaedalusApp| {
         let layout = app.layout_for(metrics());
         let handle = layout.dividers(1.)[0];

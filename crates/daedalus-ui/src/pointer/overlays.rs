@@ -51,7 +51,7 @@ fn handle_overlay_click(
             OverlayClick::Consumed
         }
     } else if overlay == Some(ActiveOverlay::FailureRecipients)
-        && let Some(choices) = &mut state.failure_recipients
+        && let Some(choices) = state.failure_recipients()
     {
         let layout = choice_picker_layout(
             width,
@@ -64,7 +64,7 @@ fn handle_overlay_click(
         if !layout.modal.contains(x, y) {
             OverlayClick::Action(UiAction::FailureRecipientCancel)
         } else if let Some(index) = clicked_item(&layout) {
-            choices.selected = index;
+            state.select_failure_recipient(index);
             OverlayClick::Action(UiAction::FailureRecipientConfirm)
         } else {
             OverlayClick::Redraw

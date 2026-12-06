@@ -83,7 +83,7 @@ fn terminal_header_tools_have_live_targets_and_keep_terminal_space() {
     let mut workbench = Workbench::new();
     let workspace = workspace("Build");
     workbench.app.state.set_workspaces(vec![workspace]);
-    workbench.app.state.zoomed = true;
+    workbench.app.state.set_zoomed(true);
     let metrics = ViewportMetrics {
         size: (1120, 720).into(),
         scale_factor: 1.,
@@ -170,7 +170,7 @@ fn agent_header_is_an_accessible_button_even_for_an_empty_split_slot() {
     workspace.panes.retain(|pane| pane.role != PaneRole::Agent);
     workbench.app.state.set_workspaces(vec![workspace]);
     workbench.app.state.focused_role = PaneRole::Runner;
-    workbench.app.state.zoomed = false;
+    workbench.app.state.set_zoomed(false);
     let metrics = ViewportMetrics {
         size: (1120, 720).into(),
         scale_factor: 1.,
@@ -204,14 +204,14 @@ fn agent_header_is_an_accessible_button_even_for_an_empty_split_slot() {
         .action_with_layout(&workbench.app.state, &request, || Some(layout))
         .unwrap();
     assert_eq!(target, HitTarget::PaneHeaderAction(PaneRole::Agent));
-    workbench.app.state.zoomed = true;
+    workbench.app.state.set_zoomed(true);
     assert_eq!(
         controls.action_with_layout(&workbench.app.state, &request, || {
             Some(workbench.app.layout_for(metrics))
         }),
         None
     );
-    workbench.app.state.zoomed = false;
+    workbench.app.state.set_zoomed(false);
     workbench.app.activate_session(target);
     assert_eq!(workbench.app.state.focused_role, PaneRole::Agent);
     assert!(workbench.app.state.picker.open);
@@ -225,7 +225,7 @@ fn focused_runner_summary_adds_details_beyond_the_visible_failed_tab() {
     runner.status = PaneStatus::Exited { code: Some(9) };
     let runner = runner.id;
     workbench.app.state.set_workspaces(vec![workspace]);
-    workbench.app.state.zoomed = true;
+    workbench.app.state.set_zoomed(true);
     let metrics = ViewportMetrics {
         size: (1120, 720).into(),
         scale_factor: 1.,

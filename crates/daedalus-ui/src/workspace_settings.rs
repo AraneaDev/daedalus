@@ -202,7 +202,7 @@ impl DaedalusApp {
                 let local_preferences = self.state.settings.is_local_preferences();
                 self.state.focused_output_opener = self.state.settings.output_opener.take();
                 if self.state.focused_output_opener.is_some() {
-                    self.state.focused_divider = None;
+                    self.state.clear_divider_focus();
                     self.state.recap.keyboard_row = None;
                     self.state.agent_board.focused = None;
                 }
@@ -263,7 +263,7 @@ impl DaedalusApp {
                         {
                             choices.selected = index;
                         }
-                        self.state.failure_recipients = Some(choices);
+                        self.state.open_failure_recipients(choices);
                     }
                     Err(message) => self.state.settings.error = Some(message.into()),
                 }

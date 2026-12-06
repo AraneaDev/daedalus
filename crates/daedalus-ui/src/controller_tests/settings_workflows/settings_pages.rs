@@ -150,7 +150,7 @@ fn workspace_settings_save_name_and_exact_split_without_touching_other_settings(
         w.app.state.active_workspace().unwrap().name,
         "Orbit release"
     );
-    assert!(!w.app.state.zoomed);
+    assert!(!w.app.state.zoomed());
     assert_eq!(
         w.app.state.settings.value(Control::WorkspaceName),
         Some("Orbit release")

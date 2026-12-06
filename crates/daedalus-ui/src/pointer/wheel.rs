@@ -82,13 +82,13 @@ impl DaedalusApp {
                 self.scroll_local_prompt(steps.saturating_neg());
             }
             ActiveOverlay::FailureRecipients => {
-                if let Some(choices) = &mut self.state.failure_recipients {
+                if self.state.failure_recipients().is_some() {
                     let steps = self.wheel_scroll.steps(
                         ScrollTarget::Recipients,
                         delta,
                         picker_row_stride(scale),
                     );
-                    choices.advance(steps.saturating_neg());
+                    self.state.advance_failure_recipient(steps.saturating_neg());
                     self.request_redraw();
                 }
             }
