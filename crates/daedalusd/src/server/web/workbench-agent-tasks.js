@@ -1,7 +1,7 @@
 import {
   boardActions, boardDestination, boardListAnchor, currentBoardView, isCurrentBoard, restoreBoardListAnchor,
 } from "./workbench-agent-board.js";
-import { focusAttention, renderAttention } from "./workbench-agent-inbox.js";
+import { focusAttention, renderAttention } from "./workbench-agent-attention.js";
 import { member, onlineMembers, orchestrator, proposalById, requireBoard, taskById } from "./workbench-agent-model.js";
 import { button, byId, element, on, stableList } from "./workbench-ui.js";
 

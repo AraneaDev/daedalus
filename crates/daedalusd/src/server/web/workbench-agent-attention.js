@@ -2,11 +2,11 @@ import { boardActions, boardDestination, isCurrentBoard, leaveAgentBoard } from 
 import { boardParticipants, member } from "./workbench-agent-model.js";
 import { button, byId, element, stableList } from "./workbench-ui.js";
 
-// The Tasks tab's attention inbox: approvals, plan reviews, reconnects and writer holds that need a decision.
+// The Tasks tab's attention queue: approvals, plan reviews, reconnects and writer holds that need a decision.
 let planActions;
 let operationActions;
 
-function startAgentInbox(plans, operations) {
+function startAgentAttention(plans, operations) {
   planActions = plans;
   operationActions = operations;
 }
@@ -99,4 +99,4 @@ function openAttention(view, key, origin) {
   }
 }
 
-export { focusAttention, openAttention, renderAttention, startAgentInbox };
+export { focusAttention, openAttention, renderAttention, startAgentAttention };

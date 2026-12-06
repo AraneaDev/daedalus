@@ -20,15 +20,15 @@ let operationActions;
 let activityActions;
 let participantActions;
 let taskActions;
-let inboxActions;
+let attentionActions;
 
-function startAgentBoard(plans, operations, activity, participants, tasks, inbox) {
+function startAgentBoard(plans, operations, activity, participants, tasks, attention) {
   planActions = plans;
   operationActions = operations;
   activityActions = activity;
   participantActions = participants;
   taskActions = tasks;
-  inboxActions = inbox;
+  attentionActions = attention;
 }
 
 function currentBoardView() {
@@ -310,7 +310,7 @@ function showParticipantTasks(view, name) {
 const boardActions = {
   leaveAgentBoard, showParticipantTasks, writeBoard,
   closeTaskDetails: (view, focus) => taskActions.closeTaskDetails(view, focus),
-  openAttention: (view, key, origin) => inboxActions.openAttention(view, key, origin),
+  openAttention: (view, key, origin) => attentionActions.openAttention(view, key, origin),
   openInbox: (view, name, fromParticipants) => activityActions.openInbox(view, name, fromParticipants),
   openRegistration: (view, pane) => participantActions.openRegistration(view, pane),
   showTaskDetails: (view, id, attentionOrigin) => taskActions.showTaskDetails(view, id, attentionOrigin),

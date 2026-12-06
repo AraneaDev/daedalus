@@ -10,7 +10,7 @@ import {
 } from "./workbench-agent-picker.js";
 import { captureBoardVisit, leaveAgentBoard, showAgentBoard, startAgentBoard } from "./workbench-agent-board.js";
 import * as tasks from "./workbench-agent-tasks.js";
-import * as inbox from "./workbench-agent-inbox.js";
+import * as attention from "./workbench-agent-attention.js";
 import * as participants from "./workbench-agent-participants.js";
 import * as operations from "./workbench-agent-operations.js";
 import * as activity from "./workbench-agent-activity.js";
@@ -38,9 +38,9 @@ settings.startSettings({
   resetStatusEditor,
   showAgentBoard,
 }, workspaceSurfaces, templateLibrary);
-startAgentBoard(plans, operations, activity, participants, tasks, inbox);
+startAgentBoard(plans, operations, activity, participants, tasks, attention);
 tasks.startAgentTasks(operations, { paneSummary });
-inbox.startAgentInbox(plans, operations);
+attention.startAgentAttention(plans, operations);
 participants.startAgentParticipants(operations, activity, { actionRpc, session });
 operations.startAgentOperations(plans, activity);
 clipboard.startLocalClient();

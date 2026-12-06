@@ -4,7 +4,7 @@ import {
   leaveAgentBoard, openBoardSetup, writeBoard,
 } from "./workbench-agent-board.js";
 import { readNonEmpty, requiredSelect, requiredText, updateRequiredOptions } from "./workbench-agent-forms.js";
-import { focusAttention, renderAttention } from "./workbench-agent-inbox.js";
+import { focusAttention, renderAttention } from "./workbench-agent-attention.js";
 import { requireBoard } from "./workbench-agent-model.js";
 import { closeBoardOperation, openBoardOperation, updateBoardOperationOptions } from "./workbench-agent-operations.js";
 import { availableAgentPanes, registrationFields, renderMembers } from "./workbench-agent-participants.js";

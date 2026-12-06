@@ -2,7 +2,7 @@ import {
   boardActions, boardDestination, currentBoardView, renderDispatchEntry, writeBoard,
 } from "./workbench-agent-board.js";
 import { readNonEmpty, requiredSelect, requiredText, updateRequiredOptions } from "./workbench-agent-forms.js";
-import { focusAttention } from "./workbench-agent-inbox.js";
+import { focusAttention } from "./workbench-agent-attention.js";
 import {
   activeTask, boardParticipants, dispatchLabel, member, onlineMembers, orchestrator, participantOptions, policyDescription,
   proposalById, requireBoard, taskById,
