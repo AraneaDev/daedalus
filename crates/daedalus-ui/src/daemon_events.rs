@@ -93,9 +93,9 @@ impl DaedalusApp {
         }
         board.refresh_at = None;
         board.plans.disconnected();
-        self.state.pending_image_preview = None;
+        self.state.image_preview.pending = None;
         self.state.pending_widget_actions.clear();
-        self.state.toast_widget_level = None;
+        self.state.toast.widget_level = None;
         self.cancel_find_anchor();
         self.anchored_scrollback_supported = false;
         self.pause_layout_saves();
@@ -124,7 +124,7 @@ impl DaedalusApp {
                 Some("Connection lost before the widget save was confirmed.".into());
         }
         self.history.connection(false);
-        self.state.workspace_activity_supported = false;
+        self.state.daemon_features.workspace_activity = false;
         self.interrupt_workspace_activity();
         self.action_feed.connection(false);
         self.diagnostic_ticket = None;
@@ -233,7 +233,9 @@ impl DaedalusApp {
             } => {
                 self.receive_agent_plan(workspace_id, ticket, *result);
             }
-            UiEvent::WorkbenchCapability(supported) => self.state.workbench_capable = supported,
+            UiEvent::WorkbenchCapability(supported) => {
+                self.state.daemon_features.workbench = supported
+            }
             UiEvent::Workbench {
                 workspace_id,
                 operation,
@@ -246,18 +248,19 @@ impl DaedalusApp {
             } => {
                 if self
                     .state
-                    .pending_image_preview
+                    .image_preview
+                    .pending
                     .as_ref()
                     .is_some_and(|(pane, request, _)| (*pane, *request) == (pane_id, token))
                 {
-                    let (_, _, path) = self.state.pending_image_preview.take().unwrap();
+                    let (_, _, path) = self.state.image_preview.pending.take().unwrap();
                     if self.state.focused_pane_id() == Some(pane_id)
                         && let Some(workspace) = self.state.active_workspace_id
                     {
                         match result {
                             Ok(image) if image.valid() => {
                                 self.state.close_search();
-                                self.state.image_preview = Some(WorkspaceImageTab {
+                                self.state.image_preview.current = Some(WorkspaceImageTab {
                                     id: token,
                                     workspace,
                                     path,
@@ -286,7 +289,7 @@ impl DaedalusApp {
             }
             UiEvent::JournalCapability(supported) => {
                 self.history.connection(supported);
-                self.state.workspace_activity_supported = supported;
+                self.state.daemon_features.workspace_activity = supported;
             }
             UiEvent::AnchoredScrollbackCapability(supported) => {
                 self.anchored_scrollback_supported = supported;
@@ -302,7 +305,7 @@ impl DaedalusApp {
                 self.terminal_resize_finished(pane_id, ticket, outcome);
             }
             UiEvent::WorktreeDiscoveryCapability(supported) => {
-                self.state.worktree_discovery_supported = supported;
+                self.state.daemon_features.worktree_discovery = supported;
             }
             UiEvent::WorktreesDiscovered { session, result } => {
                 let modal = &mut self.state.worktree_modal;
@@ -353,7 +356,7 @@ impl DaedalusApp {
                 root_dir,
                 assignments,
             } => {
-                if self.state.workbench_capable {
+                if self.state.daemon_features.workbench {
                     self.send_command(UiCommand::ReconcileWorkspaceMembership);
                 } else {
                     self.project_setup_changed(&root_dir, assignments);
@@ -398,7 +401,7 @@ impl DaedalusApp {
             UiEvent::ActivityRead { token, page } => {
                 use daedalus_ui::activity_history::PageUpdate;
                 let update = self.history.received(token, &page);
-                if self.state.workspace_activity_supported
+                if self.state.daemon_features.workspace_activity
                     && self
                         .state
                         .workspaces

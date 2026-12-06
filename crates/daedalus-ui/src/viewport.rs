@@ -80,7 +80,7 @@ impl DaedalusApp {
     pub(super) fn has_top_banner(&self) -> bool {
         self.state.workspace_banner_allowed()
             && (self.state.connection != ConnectionState::Connected
-                || self.state.toast.is_some()
+                || self.state.toast.current.is_some()
                 || (!self.state.has_input_overlay() && self.state.widget_action_in_view()))
     }
 
@@ -165,7 +165,7 @@ impl DaedalusApp {
         } else {
             compute_split_layout(&input, &self.pointer.splits)
         };
-        if self.state.toast.is_none()
+        if self.state.toast.current.is_none()
             && self.state.connection == ConnectionState::Connected
             && !self.state.has_input_overlay()
             && self.state.widget_action_in_view()
@@ -175,8 +175,8 @@ impl DaedalusApp {
             banner.x = banner.right() - width;
             banner.width = width;
         } else if self.state.connection == ConnectionState::Connected
-            && self.state.toast_widget_level.is_some()
-            && let Some((text, ..)) = &self.state.toast
+            && self.state.toast.widget_level.is_some()
+            && let Some((text, ..)) = &self.state.toast.current
             && let Some(banner) = &mut layout.banner
         {
             let width = ((unicode_width::UnicodeWidthStr::width(text.as_str()) as f32 * 7.8 + 41.)
@@ -330,8 +330,8 @@ impl DaedalusApp {
             if self.state.connection == ConnectionState::Connected
                 && let Some(workspace) = self.state.active_workspace_id
             {
-                let sharing = self.state.workbench_capable;
-                let activity = self.state.workspace_activity_supported;
+                let sharing = self.state.daemon_features.workbench;
+                let activity = self.state.daemon_features.workspace_activity;
                 let controls = usize::from(sharing) + usize::from(activity);
                 let gap = 3. * scale_factor;
                 let width = 24. * scale_factor;

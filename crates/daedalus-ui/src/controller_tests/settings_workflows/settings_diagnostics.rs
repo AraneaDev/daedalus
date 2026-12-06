@@ -377,6 +377,7 @@ fn selected_workspace_reads_repository_status_and_cached_widget_results() {
         w.app
             .state
             .toast
+            .current
             .as_ref()
             .unwrap()
             .0

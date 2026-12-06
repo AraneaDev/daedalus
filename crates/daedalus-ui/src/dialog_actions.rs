@@ -189,7 +189,7 @@ impl DaedalusApp {
     }
 
     fn discover_worktrees(&mut self) {
-        if !self.state.worktree_discovery_supported
+        if !self.state.daemon_features.worktree_discovery
             || self.state.connection != ConnectionState::Connected
             || self.state.worktree_modal.discovery_pending
         {
@@ -566,8 +566,8 @@ impl DaedalusApp {
             (Worktrees, true),
             (Status, true),
             (Diagnostics, true),
-            (Activity, self.state.workspace_activity_supported),
-            (Sharing, self.state.workbench_capable),
+            (Activity, self.state.daemon_features.workspace_activity),
+            (Sharing, self.state.daemon_features.workbench),
             (
                 StartDefaultTerminals,
                 self.state.active_dormant_workspace().is_some(),
@@ -1077,7 +1077,7 @@ impl DaedalusApp {
             }
             UiAction::WorktreeCycleFocus(backwards) => {
                 let modal = &self.state.worktree_modal;
-                let checkouts_enabled = self.state.worktree_discovery_supported
+                let checkouts_enabled = self.state.daemon_features.worktree_discovery
                     && self.state.connection == ConnectionState::Connected
                     && !modal.submitting
                     && (!modal.worktrees.is_empty() || modal.discovery_error.is_some());

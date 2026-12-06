@@ -569,7 +569,16 @@ fn project_action_confirmation_revalidates_the_displayed_manifest_action() {
     manifest(&mut w.app)[0].command = "updated-lint".into();
     w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
     assert!(w.idle());
-    assert!(w.app.state.toast.as_ref().unwrap().0.contains("changed"));
+    assert!(
+        w.app
+            .state
+            .toast
+            .current
+            .as_ref()
+            .unwrap()
+            .0
+            .contains("changed")
+    );
 }
 
 #[test]
@@ -588,7 +597,7 @@ fn reopening_launch_reads_current_setup_and_rejects_stale_choices() {
         .workspace_changed(id, vec![updated.clone()]);
     w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
     assert!(w.idle());
-    assert!(w.app.state.toast.is_some());
+    assert!(w.app.state.toast.current.is_some());
     w.app.handle_ui_action(UiAction::OpenSessions);
     w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
     assert!(
@@ -606,7 +615,7 @@ fn retiring_a_workspace_closes_its_launch_dialogs_and_ignores_discovery() {
         w.app
             .state
             .set_workspaces(vec![original, replacement.clone()]);
-        w.app.state.worktree_discovery_supported = true;
+        w.app.state.daemon_features.worktree_discovery = true;
 
         let session = if worktree {
             w.app.handle_ui_action(UiAction::ToggleWorktreeModal);
@@ -758,7 +767,7 @@ fn workspace_rail_activity_and_sharing_have_distinct_targets() {
     w.app.state.set_workspaces(vec![workspace]);
     w.app.state.sidebar.override_panel = Some(true);
     w.app.handle_daemon_event(UiEvent::JournalCapability(true));
-    w.app.state.workbench_capable = true;
+    w.app.state.daemon_features.workbench = true;
     for scale in [1, 2] {
         let viewport = metrics(1000, scale);
         let layout = w.app.layout_for(viewport);

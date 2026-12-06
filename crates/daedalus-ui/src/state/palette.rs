@@ -21,7 +21,7 @@ impl AppState {
             (WorkspaceActions, connected && workspace),
             (
                 WorkspaceActivity,
-                connected && workspace && self.workspace_activity_supported,
+                connected && workspace && self.daemon_features.workspace_activity,
             ),
             (WorkspaceSessions, connected && workspace),
             (RunTests, self.active_test_workspace().is_some()),

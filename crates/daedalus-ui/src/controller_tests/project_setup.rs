@@ -472,7 +472,7 @@ fn opening_settings_retries_migration_and_ignores_late_rejections() {
         result: Err("disk full".into()),
     };
     w.app.handle_daemon_event(failed(first));
-    let toast = w.app.state.toast.as_ref().unwrap();
+    let toast = w.app.state.toast.current.as_ref().unwrap();
     assert!(toast.0.contains("disk full") && toast.1);
     w.app
         .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws]));

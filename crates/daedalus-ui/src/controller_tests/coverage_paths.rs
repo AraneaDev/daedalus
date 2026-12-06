@@ -129,7 +129,7 @@ fn pointer_routes_search_and_preview_controls_to_the_active_pane() {
     assert!(app.state.search.as_ref().unwrap().case_sensitive);
     app.state.close_search();
 
-    app.state.image_preview = Some(daedalus_ui::state::WorkspaceImageTab {
+    app.state.image_preview.current = Some(daedalus_ui::state::WorkspaceImageTab {
         id: uuid::Uuid::new_v4(),
         workspace: app.state.active_workspace_id.unwrap(),
         path: "image.png".into(),
@@ -145,7 +145,7 @@ fn pointer_routes_search_and_preview_controls_to_the_active_pane() {
     assert!(app.state.image_preview_selected());
     let close = app.layout_for(metrics()).preview_tab.unwrap().close;
     click(app, close);
-    assert!(app.state.image_preview.is_none());
+    assert!(app.state.image_preview.current.is_none());
 
     let agent_header = app
         .layout_for(metrics())
@@ -275,7 +275,7 @@ fn shared_layout_and_workspace_changes_retire_an_old_divider_drag() {
     let second = workspace("Other workspace");
     app.state
         .set_workspaces(vec![first.clone(), second.clone()]);
-    app.state.workbench_capable = true;
+    app.state.daemon_features.workbench = true;
     app.state.zoomed = false;
     let begin = |app: &mut DaedalusApp| {
         let layout = app.layout_for(metrics());
@@ -363,7 +363,7 @@ fn terminal_copy_and_paste_use_the_real_clipboard_and_focused_pane() {
     let agent = ws.panes[0].id;
     workbench.app.state.set_workspaces(vec![ws]);
     workbench.app.handle_ui_action(UiAction::CopySelection);
-    assert!(workbench.app.state.toast.is_none());
+    assert!(workbench.app.state.toast.current.is_none());
 
     let pane = workbench.app.state.panes.get_mut(&agent).unwrap();
     pane.viewport_rows = vec![GridRow {

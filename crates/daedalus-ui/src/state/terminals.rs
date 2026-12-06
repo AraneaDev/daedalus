@@ -312,7 +312,7 @@ impl AppState {
     }
 
     pub fn image_preview_tab(&self) -> Option<&WorkspaceImageTab> {
-        self.image_preview.as_ref().filter(|tab| {
+        self.image_preview.current.as_ref().filter(|tab| {
             self.active_workspace_id == Some(tab.workspace) && self.focused_pane_id().is_some()
         })
     }
@@ -322,11 +322,11 @@ impl AppState {
     }
 
     pub fn advance_terminal_navigation(&mut self) -> u64 {
-        if let Some(tab) = &mut self.image_preview {
+        if let Some(tab) = &mut self.image_preview.current {
             tab.selected = false;
         }
         self.focused_output_opener = None;
-        self.pending_image_preview = None;
+        self.image_preview.pending = None;
         self.terminal_navigation = self.terminal_navigation.wrapping_add(1);
         self.terminal_navigation
     }

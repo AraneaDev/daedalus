@@ -595,7 +595,7 @@ fn same_folder_workspaces_keep_separate_confirmed_runners() {
     b.root_dir.clone_from(&a.root_dir);
     let (a_id, b_id) = (a.id, b.id);
     w.app.state.set_workspaces(vec![a, b]);
-    w.app.state.workbench_capable = true;
+    w.app.state.daemon_features.workbench = true;
     for (id, name, executable, revision) in [
         (a_id, "First runner", "first", 1),
         (b_id, "Second runner", "second", 1),
@@ -630,7 +630,7 @@ fn unrelated_workbench_save_preserves_the_widget_draft() {
     let ws = workspace("Draft");
     let id = ws.id;
     w.app.state.set_workspaces(vec![ws]);
-    w.app.state.workbench_capable = true;
+    w.app.state.daemon_features.workbench = true;
     w.app.open_workspace_settings();
     w.app.workbench_response(
         id,

@@ -131,7 +131,9 @@ fn handle_overlay_click(
                 return Some(OverlayClick::Action(UiAction::WorktreeSelectBranch(intent)));
             }
         }
-        if state.worktree_discovery_supported && state.connection == ConnectionState::Connected {
+        if state.daemon_features.worktree_discovery
+            && state.connection == ConnectionState::Connected
+        {
             if !worktree.submitting
                 && let Some(index) = list
                     .visible

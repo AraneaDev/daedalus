@@ -62,7 +62,7 @@ impl DaedalusApp {
         if !self.state.cargo_preset_visible(preset) {
             return;
         }
-        let assignment = if self.state.workbench_capable {
+        let assignment = if self.state.daemon_features.workbench {
             preset.package_assignment()
         } else {
             preset.assignment()
@@ -191,7 +191,7 @@ impl DaedalusApp {
                 view.cargo_preset = Some(preset);
             }
             if select {
-                if self.state.workbench_capable {
+                if self.state.daemon_features.workbench {
                     self.state
                         .select_session_automatically(workspace, assignment.role, pane);
                 } else {

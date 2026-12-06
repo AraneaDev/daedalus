@@ -162,7 +162,7 @@ impl DaedalusApp {
             token,
             path: path.clone(),
         }) {
-            self.state.pending_image_preview = Some((pane_id, token, path));
+            self.state.image_preview.pending = Some((pane_id, token, path));
         }
     }
 

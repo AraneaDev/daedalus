@@ -73,7 +73,7 @@ fn workspace_status_blocks_duplicate_writes_without_locking_navigation() {
         w.app.state.settings.status_feedback(),
         Some(("Daemon rejected the source", true))
     );
-    assert!(w.app.state.toast.is_none());
+    assert!(w.app.state.toast.current.is_none());
 }
 
 #[test]

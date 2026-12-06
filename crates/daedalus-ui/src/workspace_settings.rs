@@ -126,28 +126,29 @@ impl DaedalusApp {
                 self.state.settings.diagnostics.theme = self.ui_config.theme;
                 self.initialize_preferences_dialog();
                 self.state.settings.cargo_shortcuts_available =
-                    self.state.workbench_capable || self.state.cargo_shortcuts_available();
+                    self.state.daemon_features.workbench || self.state.cargo_shortcuts_available();
                 self.prepare_workbench_settings(id);
                 self.state.settings.set_automatic_widgets(
                     self.state.has_widget_source(PaneRole::Service),
                     self.state.has_widget_source(PaneRole::Runner),
                 );
-                let widgets =
-                    if self.state.workbench_capable || self.state.settings.custom_supported {
-                        self.state
-                            .workspace_widgets
-                            .get(&id)
-                            .cloned()
-                            .unwrap_or_default()
-                    } else {
-                        match daedalus_ui::workspace_widgets::load(&self.widget_directory, id) {
-                            Ok(widgets) => widgets.unwrap_or_default(),
-                            Err(error) => {
-                                self.state.settings.error = Some(error);
-                                Default::default()
-                            }
+                let widgets = if self.state.daemon_features.workbench
+                    || self.state.settings.custom_supported
+                {
+                    self.state
+                        .workspace_widgets
+                        .get(&id)
+                        .cloned()
+                        .unwrap_or_default()
+                } else {
+                    match daedalus_ui::workspace_widgets::load(&self.widget_directory, id) {
+                        Ok(widgets) => widgets.unwrap_or_default(),
+                        Err(error) => {
+                            self.state.settings.error = Some(error);
+                            Default::default()
                         }
-                    };
+                    }
+                };
                 self.state.settings.reset_pane_widget_draft(widgets);
             }
             Err(err) => self.show_toast(err, true),
@@ -158,7 +159,7 @@ impl DaedalusApp {
     pub(super) fn open_workspace_sharing(&mut self, workspace: WorkspaceId) {
         if self.state.active_workspace_id != Some(workspace)
             || self.state.connection != ConnectionState::Connected
-            || !self.state.workbench_capable
+            || !self.state.daemon_features.workbench
             || self.state.settings.is_saving()
         {
             return;
@@ -744,7 +745,7 @@ impl DaedalusApp {
             return;
         };
 
-        if self.state.workbench_capable || self.state.settings.custom_supported {
+        if self.state.daemon_features.workbench || self.state.settings.custom_supported {
             if self.state.connection != daedalus_ui::state::ConnectionState::Connected {
                 self.state.settings.error = Some("Reconnect to save the widget settings.".into());
                 return;

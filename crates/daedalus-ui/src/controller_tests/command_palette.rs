@@ -388,7 +388,7 @@ fn palette_presets_worktrees_and_confirmation_send_the_selected_workspace_ids() 
         matches!(w.command(), UiCommand::ReplaceAgentPreset { workspace_id, preset, old_pane_id, .. }
             if workspace_id == id && preset == chosen && old_pane_id == Some(agent))
     );
-    w.app.state.worktree_discovery_supported = true;
+    w.app.state.daemon_features.worktree_discovery = true;
     w.app.handle_ui_action(UiAction::ToggleWorktreeModal);
     assert!(
         matches!(w.command(), UiCommand::DiscoverWorktrees { session, repo_dir }
@@ -508,7 +508,16 @@ fn dormant_workspaces_spawn_once_and_failure_forwarding_revalidates_agent_choice
     w.app.handle_ui_action(UiAction::SwitchWorkspacePrev);
     w.app.state.failure_recipients = Some(choices);
     w.app.handle_ui_action(UiAction::FailureRecipientConfirm);
-    assert!(w.app.state.toast.as_ref().unwrap().0.contains("changed"));
+    assert!(
+        w.app
+            .state
+            .toast
+            .current
+            .as_ref()
+            .unwrap()
+            .0
+            .contains("changed")
+    );
     assert!(w.idle());
     w.app.handle_ui_action(UiAction::SwitchWorkspaceNext);
     assert_eq!(w.app.state.active_workspace_id, Some(failed.id));

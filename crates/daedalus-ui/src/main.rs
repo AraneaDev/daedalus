@@ -999,14 +999,14 @@ impl DaedalusApp {
             HitTarget::SelectImageTab => {
                 self.state.advance_terminal_navigation();
                 self.state.close_search();
-                if let Some(tab) = &mut self.state.image_preview {
+                if let Some(tab) = &mut self.state.image_preview.current {
                     tab.selected = true;
                 }
                 self.request_redraw();
             }
             HitTarget::CloseImageTab => {
-                self.state.image_preview = None;
-                self.state.pending_image_preview = None;
+                self.state.image_preview.current = None;
+                self.state.image_preview.pending = None;
                 self.request_redraw();
             }
             HitTarget::TerminalTool(tool) => self.activate_terminal_tool(tool),

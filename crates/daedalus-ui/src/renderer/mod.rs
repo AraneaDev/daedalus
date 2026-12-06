@@ -403,7 +403,7 @@ pub(super) fn banner_appearance(state: &AppState, theme: &Theme) -> (Rgba, Optio
         return (theme.bg_header, None);
     }
     let message = if state.connection != ConnectionState::Connected {
-        if let Some((msg, true, _)) = &state.toast {
+        if let Some((msg, true, _)) = &state.toast.current {
             Some((msg.clone(), theme.status_err))
         } else {
             let label = if state.connection == ConnectionState::Connecting {
@@ -413,10 +413,10 @@ pub(super) fn banner_appearance(state: &AppState, theme: &Theme) -> (Rgba, Optio
             };
             Some((label.to_owned(), theme.status_busy))
         }
-    } else if let Some((message, error, _)) = &state.toast {
+    } else if let Some((message, error, _)) = &state.toast.current {
         Some((
             message.clone(),
-            if let Some(level) = state.toast_widget_level {
+            if let Some(level) = state.toast.widget_level {
                 match level {
                     StatusLevel::Info => theme.text_muted,
                     _ => external_status_color(level, theme),
@@ -1080,7 +1080,7 @@ pub(crate) mod tests {
         state.show_toast("Workspace opened", false);
         let message = banner_appearance(&state, &theme).1.unwrap().0;
         assert_eq!(message, "Workspace opened");
-        state.toast = None;
+        state.toast.current = None;
         state.connection = ConnectionState::Reconnecting;
         assert_eq!(
             banner_appearance(&state, &theme).1.unwrap().0,

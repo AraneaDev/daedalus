@@ -795,7 +795,7 @@ fn linked_png_preview_preserves_terminal_focus_selection_and_scroll() {
         token: older,
         result: Ok(image.clone()),
     });
-    assert!(w.app.state.image_preview.is_none());
+    assert!(w.app.state.image_preview.current.is_none());
     w.app.handle_daemon_event(UiEvent::ImagePreview {
         pane_id: pane,
         token,
@@ -851,11 +851,11 @@ fn linked_png_preview_preserves_terminal_focus_selection_and_scroll() {
     ] {
         w.app.handle_ui_action(action);
     }
-    assert!(w.app.state.toast.is_none());
+    assert!(w.app.state.toast.current.is_none());
     assert!(w.idle());
     w.app.handle_ui_action(UiAction::CloseTerminal);
     assert!(w.app.state.terminal_close_modal.target.is_none());
-    assert!(w.app.state.image_preview.is_none());
+    assert!(w.app.state.image_preview.current.is_none());
     assert_eq!(w.app.state.focused_pane_id(), Some(pane));
     let view = &w.app.state.panes[&pane];
     assert_eq!(

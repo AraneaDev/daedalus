@@ -420,6 +420,6 @@ impl AppState {
             result.status_text(),
             result.level == daedalus_proto::StatusLevel::Error,
         );
-        self.toast_widget_level = Some(result.level);
+        self.toast.widget_level = Some(result.level);
     }
 }

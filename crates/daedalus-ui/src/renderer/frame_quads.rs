@@ -456,7 +456,7 @@ pub(super) fn collect_prepared_quads(
         && let (fill, Some((text, color))) = banner_appearance(state, theme)
     {
         let border =
-            if text != crate::state::WIDGET_ACTION_PROGRESS && state.toast_widget_level.is_none() {
+            if text != crate::state::WIDGET_ACTION_PROGRESS && state.toast.widget_level.is_none() {
                 color
             } else {
                 theme.border_unfocused

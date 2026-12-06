@@ -1513,3 +1513,16 @@ fn new_state_keeps_initial_view_values() {
     assert_eq!(state.local_prompt.scroll, 0);
     assert_eq!(state.local_prompt.scroll_limit, 0);
 }
+
+#[test]
+fn new_state_keeps_initial_feedback_values() {
+    let state = AppState::new();
+    assert!(state.image_preview.current.is_none());
+    assert!(state.image_preview.pending.is_none());
+    assert!(state.toast.current.is_none());
+    assert_eq!(state.toast.widget_level, None);
+    assert!(state.toast.paused_at.is_none());
+    assert!(!state.daemon_features.worktree_discovery);
+    assert!(!state.daemon_features.workbench);
+    assert!(!state.daemon_features.workspace_activity);
+}

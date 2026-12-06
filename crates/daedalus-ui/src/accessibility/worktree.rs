@@ -57,7 +57,7 @@ pub(super) fn action(
         };
     }
     if matches!(request.action, Action::Click | Action::Focus)
-        && state.worktree_discovery_supported
+        && state.daemon_features.worktree_discovery
         && state.connection == ConnectionState::Connected
     {
         let modal = &state.worktree_modal;
@@ -160,7 +160,7 @@ pub(super) fn append_fields(
     }
     let context_id = NodeId(branch.0 + 5);
     let repository = worktree.repository_context();
-    let context = if state.worktree_discovery_supported {
+    let context = if state.daemon_features.worktree_discovery {
         let mut heading = named(Role::Label, "Open existing checkout");
         if let Some(repository) = repository {
             heading.set_description(repository);
@@ -173,7 +173,7 @@ pub(super) fn append_fields(
         node.push_child(context_id);
         nodes.push((context_id, context));
     }
-    if state.worktree_discovery_supported {
+    if state.daemon_features.worktree_discovery {
         let connected = state.connection == daedalus_ui::state::ConnectionState::Connected;
         if list.visible.is_empty() {
             let retry = worktree.discovery_error.is_some();

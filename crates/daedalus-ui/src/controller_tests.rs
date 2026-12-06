@@ -259,7 +259,16 @@ fn settings_persist_bindings_restore_names_and_launch_saved_tests_in_an_isolated
     );
     w.app.bridge = None;
     w.app.handle_ui_action(UiAction::RunTests);
-    assert!(w.app.state.toast.as_ref().unwrap().0.contains("Reconnect"));
+    assert!(
+        w.app
+            .state
+            .toast
+            .current
+            .as_ref()
+            .unwrap()
+            .0
+            .contains("Reconnect")
+    );
     w.app.handle_ui_action(UiAction::WorkspaceSettings);
     w.app.handle_settings_action(SettingsAction::Launch(
         vec![entry.clone()],
@@ -285,6 +294,7 @@ fn settings_persist_bindings_restore_names_and_launch_saved_tests_in_an_isolated
         w.app
             .state
             .toast
+            .current
             .as_ref()
             .unwrap()
             .0
@@ -301,6 +311,7 @@ fn settings_persist_bindings_restore_names_and_launch_saved_tests_in_an_isolated
         w.app
             .state
             .toast
+            .current
             .as_ref()
             .unwrap()
             .0
@@ -314,14 +325,14 @@ fn workspace_toast_waits_for_a_dialog_to_close_and_then_expires() {
     w.app.state.connection = ConnectionState::Connected;
     w.app.state.settings.begin(vec![]);
     w.app.state.show_toast("Background workspace notice", true);
-    let received = w.app.state.toast.as_ref().unwrap().2;
+    let received = w.app.state.toast.current.as_ref().unwrap().2;
     assert!(
         !w.app.has_top_banner(),
         "the workspace banner must stay behind the dialog"
     );
     w.app.expire_toast_if_due(received + TOAST_TTL);
     assert!(
-        w.app.state.toast.is_some(),
+        w.app.state.toast.current.is_some(),
         "an obscured toast must not expire unseen"
     );
     w.app.state.settings.open = false;
@@ -340,16 +351,35 @@ fn disconnected_state_clears_pending_commands_and_keeps_actionable_feedback_visi
     w.app
         .handle_settings_action(daedalus_ui::settings::SettingsAction::Cancel);
     w.app.handle_ui_action(UiAction::OpenCloseWorkspaceModal);
-    assert!(w.app.state.toast.as_ref().unwrap().1);
+    assert!(w.app.state.toast.current.as_ref().unwrap().1);
     w.app.handle_ui_action(UiAction::OpenNextFailedRun);
-    assert!(w.app.state.toast.as_ref().unwrap().0.contains("No failed"));
+    assert!(
+        w.app
+            .state
+            .toast
+            .current
+            .as_ref()
+            .unwrap()
+            .0
+            .contains("No failed")
+    );
     w.app.handle_ui_action(UiAction::RunTests);
-    assert!(w.app.state.toast.as_ref().unwrap().0.contains("No test"));
+    assert!(
+        w.app
+            .state
+            .toast
+            .current
+            .as_ref()
+            .unwrap()
+            .0
+            .contains("No test")
+    );
     w.app.handle_ui_action(UiAction::ForwardFailureToAgent);
     assert!(
         w.app
             .state
             .toast
+            .current
             .as_ref()
             .unwrap()
             .0
@@ -360,9 +390,9 @@ fn disconnected_state_clears_pending_commands_and_keeps_actionable_feedback_visi
         is_error: false,
     });
     assert!(w.app.has_top_banner());
-    let shown = w.app.state.toast.as_ref().unwrap().2;
+    let shown = w.app.state.toast.current.as_ref().unwrap().2;
     w.app.expire_toast_if_due(shown);
-    assert!(w.app.state.toast.is_some());
+    assert!(w.app.state.toast.current.is_some());
     w.app.expire_toast_if_due(shown + TOAST_TTL);
     assert!(!w.app.has_top_banner());
     let ws = workspace("Reconnecting");
@@ -376,7 +406,7 @@ fn disconnected_state_clears_pending_commands_and_keeps_actionable_feedback_visi
         w.app.state.close_workspace_feedback(),
         Some("Reconnect before closing this workspace")
     );
-    assert!(w.app.state.toast.is_none());
+    assert!(w.app.state.toast.current.is_none());
     assert!(w.idle());
     w.app
         .handle_daemon_event(UiEvent::WorkspaceCloseFailed(vec![ws]));
@@ -488,7 +518,7 @@ fn cargo_bar_runs_on_the_selected_workspace_without_taking_agent_focus() {
     w.app
         .handle_ui_action(UiAction::RunCargo(CargoPreset::Check));
     assert_eq!(
-        w.app.state.toast.as_ref().unwrap().0,
+        w.app.state.toast.current.as_ref().unwrap().0,
         "Reconnect to run Cargo"
     );
 }

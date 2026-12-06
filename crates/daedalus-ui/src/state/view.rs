@@ -26,3 +26,26 @@ pub struct LocalPromptView {
     pub scroll: usize,
     pub scroll_limit: usize,
 }
+
+/// The image preview tab and the preview read still in flight.
+#[derive(Debug, Default)]
+pub struct ImagePreviewState {
+    pub current: Option<super::WorkspaceImageTab>,
+    pub pending: Option<(daedalus_proto::PaneId, uuid::Uuid, String)>,
+}
+
+/// The toast on screen and how long it stays.
+#[derive(Debug, Default)]
+pub struct ToastState {
+    pub current: Option<(String, bool, std::time::Instant)>,
+    pub widget_level: Option<daedalus_proto::StatusLevel>,
+    pub(super) paused_at: Option<std::time::Instant>,
+}
+
+/// Optional features the connected daemon reported.
+#[derive(Debug, Default)]
+pub struct DaemonFeatures {
+    pub worktree_discovery: bool,
+    pub workbench: bool,
+    pub workspace_activity: bool,
+}

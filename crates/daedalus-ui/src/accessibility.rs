@@ -278,7 +278,7 @@ pub(super) fn workbench_tree_with_layout(
         status_text.push_str(message);
     }
     if state.workspace_banner_allowed()
-        && let Some((message, error, _)) = &state.toast
+        && let Some((message, error, _)) = &state.toast.current
         && (state.connection == ConnectionState::Connected || *error)
     {
         status_text.push_str(". ");
@@ -418,7 +418,7 @@ mod tests {
         use daedalus_proto::GitWorktreeInfo;
         let mut state = agent_workspace();
         state.connection = ConnectionState::Connected;
-        state.worktree_discovery_supported = true;
+        state.daemon_features.worktree_discovery = true;
         state.worktree_modal.open();
         state.worktree_modal.worktrees = ["main", "feature"]
             .into_iter()

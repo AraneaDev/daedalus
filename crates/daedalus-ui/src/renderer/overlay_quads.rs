@@ -656,7 +656,7 @@ impl OverlayQuads<'_> {
                 }
             }
         }
-        if state.worktree_discovery_supported {
+        if state.daemon_features.worktree_discovery {
             push_control(
                 quads,
                 list.panel,

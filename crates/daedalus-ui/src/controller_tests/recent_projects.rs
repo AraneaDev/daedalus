@@ -179,7 +179,7 @@ fn workspace_recent_projects_scroll_with_wheel_and_thumb() {
 #[test]
 fn worktree_checkouts_scroll_and_open_the_clicked_path() {
     let mut w = Workbench::new();
-    w.app.state.worktree_discovery_supported = true;
+    w.app.state.daemon_features.worktree_discovery = true;
     w.app.state.worktree_modal.open();
     let session = w.app.state.worktree_modal.session();
     w.app.handle_daemon_event(UiEvent::WorktreesDiscovered {
@@ -228,7 +228,7 @@ fn worktree_tab_reaches_the_checkout_list_and_reverse_tab_reaches_cancel() {
     use winit::keyboard::ModifiersState;
 
     let mut w = Workbench::new();
-    w.app.state.worktree_discovery_supported = true;
+    w.app.state.daemon_features.worktree_discovery = true;
     let modal = &mut w.app.state.worktree_modal;
     modal.open();
     modal.repository = Some("/project".into());
@@ -317,7 +317,7 @@ fn worktree_submission_waits_for_the_daemon_and_preserves_the_branch() {
     assert!(!w.app.state.worktree_modal.open);
     assert_eq!(w.app.state.active_workspace_id, Some(id));
     assert!(
-        matches!(&w.app.state.toast, Some((message, false, _)) if message == "Worktree opened · /repo/feature-health")
+        matches!(&w.app.state.toast.current, Some((message, false, _)) if message == "Worktree opened · /repo/feature-health")
     );
 }
 
@@ -595,7 +595,9 @@ fn reopen_failures_are_reported_where_the_user_is() {
         error: Some("agent missing".into()),
     });
     assert!(!w.app.state.setup_review.open);
-    assert!(matches!(&w.app.state.toast, Some((message, true, _)) if message == "agent missing"));
+    assert!(
+        matches!(&w.app.state.toast.current, Some((message, true, _)) if message == "agent missing")
+    );
 
     w.app.handle_ui_action(UiAction::NewWorkspace);
     w.app.bridge = None;
@@ -695,7 +697,9 @@ fn dismissed_reopen_failure_is_still_reported() {
         session,
         message: "occupied".into(),
     });
-    assert!(matches!(&w.app.state.toast, Some((message, true, _)) if message == "occupied"));
+    assert!(
+        matches!(&w.app.state.toast.current, Some((message, true, _)) if message == "occupied")
+    );
 }
 
 #[test]

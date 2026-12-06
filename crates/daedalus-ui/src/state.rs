@@ -26,7 +26,9 @@ pub use dialogs::{
 };
 pub use pane::PaneViewState;
 pub use search::{SearchControl, SearchState};
-pub use view::{HoverState, LocalPromptView, SidebarView};
+pub use view::{
+    DaemonFeatures, HoverState, ImagePreviewState, LocalPromptView, SidebarView, ToastState,
+};
 pub use widgets::WidgetActionOrigin;
 
 #[derive(Clone, Debug)]
@@ -170,10 +172,9 @@ pub struct AppState {
     terminal_navigation: u64,
     terminal_tab_scroll: Option<(TerminalTabScope, f32)>,
     pub hover: HoverState,
-    pub image_preview: Option<WorkspaceImageTab>,
-    pub pending_image_preview: Option<(PaneId, uuid::Uuid, String)>,
+    pub image_preview: ImagePreviewState,
     pub terminal_resize_ownership: bool,
-    pub worktree_discovery_supported: bool,
+    pub daemon_features: DaemonFeatures,
     pub focused_divider: Option<crate::layout::Divider>,
     pub focused_output_opener: Option<OutputOpener>,
     pub sidebar: SidebarView,
@@ -185,8 +186,6 @@ pub struct AppState {
     pub settings: crate::settings::SettingsDialog,
     pub agent_board: crate::agent_board::AgentBoard,
     pub workspace_widgets: HashMap<WorkspaceId, crate::workspace_widgets::WorkspaceWidgets>,
-    pub workbench_capable: bool,
-    pub workspace_activity_supported: bool,
     pub workbench: Option<(WorkspaceId, daedalus_proto::workbench::WorkbenchState)>,
     pub widget_results: Vec<daedalus_proto::workbench::WidgetSnapshot>,
     pub workbench_repo_update: bool,
@@ -202,9 +201,7 @@ pub struct AppState {
     pub local_prompt: LocalPromptView,
     pub search: Option<SearchState>,
     pub spawning_workspaces: HashSet<WorkspaceId>,
-    pub toast: Option<(String, bool, Instant)>,
-    pub toast_widget_level: Option<daedalus_proto::StatusLevel>,
-    toast_paused_at: Option<Instant>,
+    pub toast: ToastState,
     pub pending_widget_actions:
         HashMap<WorkspaceId, crate::workbench_operation::WorkbenchOperation>,
 }
@@ -270,10 +267,9 @@ impl AppState {
             panes: HashMap::new(),
             focused_role: PaneRole::Agent,
             hover: HoverState::default(),
-            image_preview: None,
-            pending_image_preview: None,
+            image_preview: ImagePreviewState::default(),
             terminal_resize_ownership: false,
-            worktree_discovery_supported: false,
+            daemon_features: DaemonFeatures::default(),
             focused_divider: None,
             focused_output_opener: None,
             sidebar: SidebarView::default(),
@@ -289,8 +285,6 @@ impl AppState {
             settings: Default::default(),
             agent_board: Default::default(),
             workspace_widgets: HashMap::new(),
-            workbench_capable: false,
-            workspace_activity_supported: false,
             workbench: None,
             widget_results: Vec::new(),
             workbench_repo_update: false,
@@ -306,9 +300,7 @@ impl AppState {
             local_prompt: LocalPromptView::default(),
             search: None,
             spawning_workspaces: HashSet::new(),
-            toast: None,
-            toast_widget_level: None,
-            toast_paused_at: None,
+            toast: ToastState::default(),
             pending_widget_actions: HashMap::new(),
         }
     }
@@ -319,30 +311,30 @@ impl AppState {
 
     pub fn show_toast(&mut self, message: impl Into<String>, is_error: bool) {
         let now = Instant::now();
-        self.toast = Some((message.into(), is_error, now));
-        self.toast_paused_at = (!self.workspace_banner_allowed()).then_some(now);
-        self.toast_widget_level = None;
+        self.toast.current = Some((message.into(), is_error, now));
+        self.toast.paused_at = (!self.workspace_banner_allowed()).then_some(now);
+        self.toast.widget_level = None;
     }
 
     pub fn update_workspace_toast(&mut self, now: Instant, ttl: std::time::Duration) -> bool {
         let visible = self.workspace_banner_allowed();
-        let Some((_, _, created_at)) = self.toast.as_mut() else {
-            self.toast_paused_at = None;
+        let Some((_, _, created_at)) = self.toast.current.as_mut() else {
+            self.toast.paused_at = None;
             return false;
         };
         if !visible {
-            self.toast_paused_at.get_or_insert(now);
+            self.toast.paused_at.get_or_insert(now);
             return false;
         }
-        let resumed = if let Some(paused_at) = self.toast_paused_at.take() {
+        let resumed = if let Some(paused_at) = self.toast.paused_at.take() {
             *created_at += now.saturating_duration_since(paused_at);
             true
         } else {
             false
         };
         if now.saturating_duration_since(*created_at) >= ttl {
-            self.toast = None;
-            self.toast_widget_level = None;
+            self.toast.current = None;
+            self.toast.widget_level = None;
             return true;
         }
         resumed
@@ -351,6 +343,7 @@ impl AppState {
     pub fn workspace_toast_deadline(&self, ttl: std::time::Duration) -> Option<Instant> {
         if self.workspace_banner_allowed() {
             self.toast
+                .current
                 .as_ref()
                 .map(|(_, _, created_at)| *created_at + ttl)
         } else {

@@ -157,7 +157,7 @@ fn failed_agent_write_keeps_the_editor_and_drops_the_waiting_action() {
         })
     );
     assert!(
-        matches!(w.app.state.toast.as_ref(), Some((message, false, _)) if message.contains("Wait for the current"))
+        matches!(w.app.state.toast.current.as_ref(), Some((message, false, _)) if message.contains("Wait for the current"))
     );
 
     board_reply(
@@ -180,7 +180,7 @@ fn failed_agent_write_keeps_the_editor_and_drops_the_waiting_action() {
         "Waiting for credentials"
     );
     assert!(
-        matches!(w.app.state.toast.as_ref(), Some((message, true, _)) if message.contains("was not sent"))
+        matches!(w.app.state.toast.current.as_ref(), Some((message, true, _)) if message.contains("was not sent"))
     );
 
     let rendered = rendered_board(&w);

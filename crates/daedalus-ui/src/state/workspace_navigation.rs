@@ -26,7 +26,7 @@ impl AppState {
 
     pub(super) fn retire_workspace_navigation(&mut self) {
         self.terminal_tab_scroll = None;
-        self.image_preview = None;
+        self.image_preview.current = None;
         self.picker.close();
         self.worktree_modal.close();
         self.terminal_close_modal.close();
