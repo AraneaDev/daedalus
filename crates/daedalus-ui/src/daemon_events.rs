@@ -345,10 +345,10 @@ impl DaedalusApp {
                     self.state.close_modal.submitting = false;
                 }
             }
-            UiEvent::WorkspacesLoaded(workspaces) => self.apply_workspace_list(workspaces, true),
+            UiEvent::WorkspacesLoaded(workspaces) => self.load_workspaces(workspaces),
             UiEvent::WorkspaceMembershipLoaded(workspaces)
             | UiEvent::WorkspaceCloseFailed(workspaces) => {
-                self.apply_workspace_list(workspaces, false);
+                self.refresh_workspace_membership(workspaces);
             }
             UiEvent::SetupInspected { session, result } => self.setup_inspected(session, result),
             UiEvent::SetupInstallerStarted {
@@ -746,17 +746,34 @@ impl DaedalusApp {
         self.schedule_resize_flush();
     }
 
-    fn apply_workspace_list(&mut self, workspaces: Vec<WorkspaceInfo>, initialize: bool) {
+    /// Takes in the full workspace list the daemon sends on connect.
+    fn load_workspaces(&mut self, workspaces: Vec<WorkspaceInfo>) {
+        self.absorb_workspaces(workspaces);
+        self.refresh_inactive_layout_saves();
+        self.offer_first_workspace();
+        self.ensure_active_workspace_panes();
+        self.schedule_resize_flush();
+    }
+
+    /// Takes in a later workspace list and recovers panes this client has not seen yet.
+    fn refresh_workspace_membership(&mut self, workspaces: Vec<WorkspaceInfo>) {
         let previously_active = self.state.active_workspace_id;
-        let new_panes = if initialize {
-            Vec::new()
-        } else {
-            workspaces
-                .iter()
-                .flat_map(|workspace| &workspace.panes)
-                .filter_map(|pane| (!self.state.panes.contains_key(&pane.id)).then_some(pane.id))
-                .collect()
-        };
+        let new_panes: Vec<PaneId> = workspaces
+            .iter()
+            .flat_map(|workspace| &workspace.panes)
+            .filter_map(|pane| (!self.state.panes.contains_key(&pane.id)).then_some(pane.id))
+            .collect();
+        self.absorb_workspaces(workspaces);
+        if self.state.active_workspace_id != previously_active {
+            self.ensure_active_workspace_panes();
+        }
+        for pane_id in new_panes {
+            self.request_recovery_snapshot(pane_id);
+        }
+        self.schedule_resize_flush();
+    }
+
+    fn absorb_workspaces(&mut self, workspaces: Vec<WorkspaceInfo>) {
         self.project_setups.absorb(&workspaces);
         for migration in self.project_setups.migrations(&workspaces) {
             self.send_setup_migration(migration);
@@ -770,17 +787,6 @@ impl DaedalusApp {
         self.retire_inactive_snapshot_retries();
         self.prune_layout_saves();
         self.reconcile_setup_installer();
-        if initialize {
-            self.refresh_inactive_layout_saves();
-            self.offer_first_workspace();
-        }
-        if initialize || self.state.active_workspace_id != previously_active {
-            self.ensure_active_workspace_panes();
-        }
-        for pane_id in new_panes {
-            self.request_recovery_snapshot(pane_id);
-        }
-        self.schedule_resize_flush();
     }
 
     fn agent_output_pane(&self, event: &ServerEvent) -> Option<PaneId> {
