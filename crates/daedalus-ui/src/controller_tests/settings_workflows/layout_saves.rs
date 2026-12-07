@@ -93,7 +93,7 @@ fn first_layout_rebases_after_a_retried_legacy_widget_seed() {
             panic!("expected a seed document");
         };
         assert!(!document.layout.split_view);
-        assert_eq!(document.pane_widgets, Some(legacy.clone().into()));
+        assert_eq!(document.pane_widgets, Some(legacy.clone()));
         assert!(w.idle());
         if attempt == 0 {
             w.app.handle_ui_action(UiAction::ToggleZoom);
@@ -120,7 +120,7 @@ fn first_layout_rebases_after_a_retried_legacy_widget_seed() {
     let (_, revision, saved) = next_layout_save(&w, id);
     assert_eq!(revision, 1);
     assert!(saved.document.layout.split_view);
-    assert_eq!(saved.document.pane_widgets, Some(legacy.into()));
+    assert_eq!(saved.document.pane_widgets, Some(legacy));
 }
 
 #[test]

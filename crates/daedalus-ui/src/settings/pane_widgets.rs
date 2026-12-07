@@ -1,5 +1,5 @@
 use super::{Control, SettingsAction, SettingsDialog};
-use crate::workspace_widgets::WorkspaceWidgets;
+use crate::workspace_widgets::{WorkspaceWidgets, WorkspaceWidgetsExt};
 use Control::*;
 use daedalus_proto::{PaneRole, RunnerPreset};
 

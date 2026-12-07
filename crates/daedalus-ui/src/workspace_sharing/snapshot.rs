@@ -2,7 +2,7 @@ use super::DaedalusApp;
 use daedalus_proto::workbench::{WorkbenchState, WorkspaceDocument};
 use daedalus_proto::{ClientMessage, WorkspaceId};
 use daedalus_ui::bridge::WorkbenchOperation;
-use daedalus_ui::workspace_widgets::{self, WorkspaceWidgets};
+use daedalus_ui::workspace_widgets;
 
 impl DaedalusApp {
     pub(super) fn load_workbench(&mut self, id: WorkspaceId, state: WorkbenchState) {
@@ -101,11 +101,7 @@ impl DaedalusApp {
         settings: bool,
     ) {
         self.state.workspace_widgets.remove(&id);
-        let effective = state
-            .document
-            .pane_widgets
-            .clone()
-            .map(WorkspaceWidgets::from);
+        let effective = state.document.pane_widgets.clone();
         if let Some(widgets) = &effective {
             self.state.workspace_widgets.insert(id, widgets.clone());
         }
@@ -130,7 +126,7 @@ impl DaedalusApp {
             Ok(None) => true,
             Ok(Some(legacy)) => {
                 let mut document = initial.clone();
-                document.pane_widgets = Some(legacy.into());
+                document.pane_widgets = Some(legacy);
                 if self.request_workbench_as(
                     id,
                     WorkbenchOperation::Migration,

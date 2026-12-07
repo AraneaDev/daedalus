@@ -443,12 +443,7 @@ impl DaedalusApp {
                     .show_error("Workspace settings are still loading.");
                 return;
             };
-            let saved_widgets = snapshot
-                .document
-                .pane_widgets
-                .clone()
-                .map(Into::into)
-                .unwrap_or_default();
+            let saved_widgets = snapshot.document.pane_widgets.clone().unwrap_or_default();
             let widgets = match self
                 .state
                 .settings
@@ -461,7 +456,7 @@ impl DaedalusApp {
                 }
             };
             let mut document = snapshot.document.clone();
-            document.pane_widgets = Some(widgets.into());
+            document.pane_widgets = Some(widgets);
             let revision = snapshot.revision;
             let token = self.state.settings.start_pane_widget_save(id);
             if !self.request_workbench_as(

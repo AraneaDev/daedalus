@@ -547,7 +547,7 @@ fn pane_widgets_migrate_once_and_an_import_can_restore_inherited_defaults() {
     let ClientMessage::SeedLegacyWorkbench { document, .. } = *request else {
         panic!("expected a legacy workbench document");
     };
-    assert_eq!(document.pane_widgets, Some(legacy.clone().into()));
+    assert_eq!(document.pane_widgets, Some(legacy.clone()));
     daemon_workbench_reply(
         &mut w,
         id,

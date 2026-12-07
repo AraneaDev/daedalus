@@ -1,5 +1,6 @@
 use super::{ActiveOverlay, AppState};
 use crate::assignments::CargoPreset;
+use crate::workspace_widgets::WorkspaceWidgetsExt;
 use daedalus_proto::{PaneRole, PaneStatus, RunnerPreset, WidgetConfig};
 
 impl AppState {
