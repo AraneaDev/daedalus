@@ -275,7 +275,7 @@ impl DaedalusApp {
                         let (id, name) = match role {
                             PaneRole::Agent => ("setup-agent", "Coding agent"),
                             PaneRole::Service => ("setup-service", "Development server"),
-                            PaneRole::Runner => ("setup-runner", "Run tests"),
+                            PaneRole::Runner => ("setup-runner", "Tests"),
                         };
                         assignments.push(Assignment {
                             id: id.into(),
