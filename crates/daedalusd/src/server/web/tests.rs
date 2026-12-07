@@ -1472,6 +1472,75 @@ fn browser_action_and_origin_labels_match_the_desktop() {
     assert_eq!(browser_label_table(module, "originLabels"), rust_origins);
 }
 
+/// Keys a label table by each variant's serde name, as the browser tables are keyed.
+fn serde_label_table<T: serde::Serialize + Copy>(
+    variants: &[T],
+    label: impl Fn(T) -> &'static str,
+) -> std::collections::BTreeMap<String, String> {
+    variants
+        .iter()
+        .map(|variant| {
+            let key = serde_json::to_value(variant).unwrap();
+            (key.as_str().unwrap().to_owned(), label(*variant).to_owned())
+        })
+        .collect()
+}
+
+#[test]
+fn browser_plan_status_labels_match_the_desktop() {
+    use daedalus_proto::agent_plan::{PlanStatus, TaskStatus};
+    let module = "/workbench-agent-plans.js";
+
+    // The matches fail to compile when a variant is added without a row here.
+    let every_plan = |status: PlanStatus| match status {
+        PlanStatus::WaitingForPlan
+        | PlanStatus::AwaitingApproval
+        | PlanStatus::Running
+        | PlanStatus::Completed
+        | PlanStatus::Cancelled => status,
+    };
+    let plans = [
+        PlanStatus::WaitingForPlan,
+        PlanStatus::AwaitingApproval,
+        PlanStatus::Running,
+        PlanStatus::Completed,
+        PlanStatus::Cancelled,
+    ]
+    .map(every_plan);
+    assert_eq!(
+        browser_label_table(module, "planStatus"),
+        serde_label_table(&plans, PlanStatus::label)
+    );
+
+    let every_task = |status: TaskStatus| match status {
+        TaskStatus::WaitingOnPrerequisites
+        | TaskStatus::WaitingForAssignee
+        | TaskStatus::WaitingForWriter
+        | TaskStatus::Ready
+        | TaskStatus::Running
+        | TaskStatus::Blocked
+        | TaskStatus::Interrupted
+        | TaskStatus::Done
+        | TaskStatus::Cancelled => status,
+    };
+    let tasks = [
+        TaskStatus::WaitingOnPrerequisites,
+        TaskStatus::WaitingForAssignee,
+        TaskStatus::WaitingForWriter,
+        TaskStatus::Ready,
+        TaskStatus::Running,
+        TaskStatus::Blocked,
+        TaskStatus::Interrupted,
+        TaskStatus::Done,
+        TaskStatus::Cancelled,
+    ]
+    .map(every_task);
+    assert_eq!(
+        browser_label_table(module, "planTaskStatus"),
+        serde_label_table(&tasks, TaskStatus::label)
+    );
+}
+
 #[test]
 fn browser_known_reads_match_the_non_mutating_catalog() {
     use daedalus_proto::actions_v2::{ActionKind, action_ids};
