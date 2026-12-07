@@ -170,9 +170,8 @@ impl DaedalusApp {
                 self.state.picker.move_down();
                 self.request_redraw();
             }
-            UiAction::PickerConfirm | UiAction::PickerAdd => {
-                self.confirm_agent_picker(action == UiAction::PickerAdd);
-            }
+            UiAction::PickerConfirm => self.confirm_replace_agent(),
+            UiAction::PickerAdd => self.confirm_add_agent(),
             UiAction::PickerCancel => {
                 self.state.picker.close();
                 self.request_redraw();

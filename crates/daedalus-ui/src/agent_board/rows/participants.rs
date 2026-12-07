@@ -1,6 +1,6 @@
 use crate::agent_board::{
     Action, AgentBoard, Appearance, Cell, EditorKind, Rows, button, control, eligible_panes, label,
-    pane_name, policy_label,
+    pane_name,
 };
 use crate::state::AppState;
 use daedalus_proto::agent_bus::{ApprovalMode, Board, Participant, Request};
@@ -62,7 +62,7 @@ pub(in crate::agent_board) fn participants_rows(
             .into_iter()
             .map(|mode| {
                 control(
-                    policy_label(mode),
+                    mode.label(),
                     Action::Mode(mode),
                     if board.mode == mode {
                         Appearance::Selected
@@ -77,7 +77,7 @@ pub(in crate::agent_board) fn participants_rows(
     ];
     if let Some(draft) = draft {
         rows.push(vec![label(
-            format!("Unsaved: {}", policy_label(draft.mode)),
+            format!("Unsaved: {}", draft.mode.label()),
             Appearance::Explanation,
         )]);
         rows.push(vec![button("Save approval mode", Action::SaveMode)]);

@@ -965,4 +965,83 @@ mod tests {
             "browser palette without a desktop theme"
         );
     }
+
+    fn browser_web_file(name: &str) -> String {
+        let path = format!(
+            "{}/../daedalusd/src/server/web/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::read_to_string(path).unwrap()
+    }
+
+    /// The browser's id for a desktop theme: the two Daedalus themes are its plain
+    /// "dark" and "light"; the others are named presets.
+    fn browser_theme_id(name: ThemeName) -> &'static str {
+        match name {
+            ThemeName::DaedalusDark => "dark",
+            ThemeName::DaedalusLight => "light",
+            other => other.as_str(),
+        }
+    }
+
+    #[test]
+    fn browser_theme_ids_match_the_desktop_themes() {
+        use std::collections::BTreeSet;
+        let set = |ids: Vec<String>| ids.into_iter().collect::<BTreeSet<_>>();
+        let quoted_after = |source: &str, marker: &str| {
+            source
+                .split(marker)
+                .skip(1)
+                .map(|rest| rest.split_once('"').unwrap().0.to_owned())
+                .collect::<Vec<_>>()
+        };
+
+        let presets: BTreeSet<String> = ThemeName::ALL
+            .into_iter()
+            .filter(|name| !matches!(name, ThemeName::DaedalusDark | ThemeName::DaedalusLight))
+            .map(|name| browser_theme_id(name).to_owned())
+            .collect();
+        let palettes = browser_ansi_palettes();
+        assert_eq!(
+            set(palettes
+                .into_keys()
+                .filter(|key| key != "ansiDark" && key != "ansiLight")
+                .collect()),
+            presets,
+            "ansiThemePresets keys"
+        );
+
+        // The Theme select offers every desktop theme plus "system".
+        let html = browser_web_file("index.html");
+        let start = html.find("<select id=\"preference-theme\">").unwrap();
+        let select = &html[start..start + html[start..].find("</select>").unwrap()];
+        let options = quoted_after(select, "<option value=\"");
+        let mut offered: BTreeSet<String> = ThemeName::ALL
+            .into_iter()
+            .map(|name| browser_theme_id(name).to_owned())
+            .collect();
+        offered.insert("system".to_owned());
+        assert_eq!(options.len(), offered.len(), "duplicate theme option");
+        assert_eq!(set(options), offered, "theme options");
+
+        let css = browser_web_file("workbench.css");
+        assert_eq!(
+            set(quoted_after(&css, ":root[data-palette=\"")),
+            presets,
+            "palette selectors"
+        );
+
+        // `setTheme` lists the themes that are light by themselves ("system" follows the OS).
+        let script = browser_web_file("workbench.js");
+        let start = script.find("const light = ").unwrap();
+        let expression = &script[start..start + script[start..].find(";").unwrap()];
+        let mut light_ids = set(quoted_after(expression, "theme === \""));
+        assert!(light_ids.remove("system"), "system follows the OS");
+        let desktop_light: BTreeSet<String> = ThemeName::ALL
+            .into_iter()
+            .filter(|name| relative_luminance(Theme::from_preset(*name).bg_pane) > 0.5)
+            .map(|name| browser_theme_id(name).to_owned())
+            .collect();
+        assert_eq!(light_ids, desktop_light, "light themes in setTheme");
+    }
 }

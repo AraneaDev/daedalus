@@ -9,7 +9,7 @@ import { createPaneFooter } from "./workbench-pane-footer.js";
 import {
   beginWidgetResultRead, currentWidgetResultCache, resetWidgetResults, storeWidgetResults,
 } from "./workbench-widget-results.js";
-import { renderWidgetStatus } from "./workbench-widget-surfaces.js";
+import { renderWidgetStatus } from "./workbench-widget-cards.js";
 import { syncLibraryConnection } from "./workbench-widget-template-library.js";
 import {
   actionRpc, announce, captureTerminalNavigation, currentTerminalGrid, dialogs, invalidateTerminalNavigation,

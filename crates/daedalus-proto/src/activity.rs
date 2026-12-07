@@ -73,16 +73,28 @@ pub enum ActivityKind {
     ExternalCleared,
 }
 
+impl ActivityKind {
+    /// The text a journal row shows. It names the output row and counts ports and
+    /// containers where the recap (`Display`) describes the change.
+    pub fn journal_text(&self) -> String {
+        match *self {
+            Self::AgentOutput { abs_row, .. } => {
+                format!("Agent output · Row {}", abs_row.saturating_add(1))
+            }
+            Self::Ports { bound } => format!("Bound ports · {bound}"),
+            Self::Containers { total, unhealthy } => {
+                format!("Containers · {total} total, {unhealthy} unhealthy")
+            }
+            _ => self.to_string(),
+        }
+    }
+}
+
 impl fmt::Display for ActivityKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::AgentOutput { .. } => f.write_str("Agent pane produced output"),
-            Self::Agent { state, .. } => f.write_str(match state {
-                AgentState::Idle => "Agent became idle",
-                AgentState::Thinking => "Agent started thinking",
-                AgentState::WaitingForApproval => "Check agent · approval signal",
-                AgentState::Error => "Agent reported an error",
-            }),
+            Self::Agent { state, .. } => f.write_str(state.activity_label()),
             Self::Command {
                 role, exit_code, ..
             } => write!(f, "{role} command · exit {exit_code}"),
@@ -97,7 +109,7 @@ impl fmt::Display for ActivityKind {
                 write!(f, "Containers · {total} reported, {unhealthy} unhealthy")
             }
             Self::Git => f.write_str("Git status changed"),
-            Self::External { level } => write!(f, "External status · {level:?}"),
+            Self::External { level } => write!(f, "External status · {}", level.label()),
             Self::ExternalCleared => f.write_str("External status cleared"),
         }
     }

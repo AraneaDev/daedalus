@@ -2,7 +2,7 @@ use super::action_auth::Credentials;
 use super::dispatch_request;
 use super::outbound::{Outbound, OutboundFrame};
 use super::subscription::{SubscriberExit, Subscription, forward_subscriber_events};
-use super::wait_for_done;
+use crate::watch_flag::wait_until_set;
 
 use crate::registry::Registry;
 use crate::registry::client_local::DesktopRegistration;
@@ -69,7 +69,7 @@ where
     };
     tokio::select! {
         biased;
-        _ = wait_for_done(shutdown) => Ok(None),
+        _ = wait_until_set(shutdown) => Ok(None),
         _ = tokio::time::sleep_until(deadline) => {
             Err(CodecError::Io(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
@@ -182,7 +182,7 @@ pub(super) async fn handle_client(
         // when the peer is stalled and the outbound queue is full.
         tokio::select! {
             biased;
-            _ = wait_for_done(&mut shutdown) => {}
+            _ = wait_until_set(&mut shutdown) => {}
             _ = async { tokio::join!(writer_fut, event_fut); } => {}
         }
     };
@@ -211,7 +211,7 @@ async fn writer_task(
     };
     tokio::select! {
         biased;
-        _ = wait_for_done(&mut writer_lag) => {}
+        _ = wait_until_set(&mut writer_lag) => {}
         _ = write_messages => {}
     };
     drop(out_rx);
@@ -231,7 +231,7 @@ async fn event_task(
                 event_lag.send_replace(true);
             }
         }
-        _ = wait_for_done(&mut done_rx) => {}
+        _ = wait_until_set(&mut done_rx) => {}
     }
 }
 
@@ -247,8 +247,8 @@ async fn reader_task(
         // Stop intake on shutdown or subscription lag, including partial frames.
         let frame = tokio::select! {
             biased;
-            _ = wait_for_done(&mut reader_shutdown) => break,
-            _ = wait_for_done(&mut reader_lag) => break,
+            _ = wait_until_set(&mut reader_shutdown) => break,
+            _ = wait_until_set(&mut reader_lag) => break,
             frame = read_frame::<_, Request>(&mut reader) => frame,
         };
         match frame {
@@ -262,7 +262,7 @@ async fn reader_task(
                 } else {
                     tokio::select! {
                         biased;
-                        _ = wait_for_done(&mut reader_shutdown) => break,
+                        _ = wait_until_set(&mut reader_shutdown) => break,
                         result = dispatch => result,
                     }
                 };

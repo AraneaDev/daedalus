@@ -25,6 +25,7 @@ use crate::registry::Registry;
 use crate::runtime_monitor;
 use crate::shell_integration::ShellIntegration;
 use crate::supervisor::Supervisor;
+use crate::watch_flag::wait_until_set;
 use daedalus_proto::transport::{IpcEndpoint, IpcListener, parse_endpoint};
 use daedalus_proto::{default_events_socket_path, default_state_file_path};
 use std::future::Future;
@@ -327,13 +328,7 @@ impl DaemonServer {
             let mut hook_shutdown = shutdown_rx.clone();
             tokio::spawn(async move {
                 if let Err(e) = hook
-                    .serve(async move {
-                        while !*hook_shutdown.borrow() {
-                            if hook_shutdown.changed().await.is_err() {
-                                break;
-                            }
-                        }
-                    })
+                    .serve(async move { wait_until_set(&mut hook_shutdown).await })
                     .await
                 {
                     error!(error = %e, "external hook server failed");
@@ -418,14 +413,6 @@ impl DaemonServer {
         self.registry.close_all().await;
         self.listener.cleanup();
         Ok(())
-    }
-}
-
-async fn wait_for_done(done_rx: &mut watch::Receiver<bool>) {
-    while !*done_rx.borrow() {
-        if done_rx.changed().await.is_err() {
-            break;
-        }
     }
 }
 
