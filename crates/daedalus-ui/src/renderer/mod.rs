@@ -740,7 +740,7 @@ pub(crate) mod tests {
         let (mut state, layout) = make_state_with_agent_row();
         let theme = Theme::dark();
         let (width, height) = (1000., 700.);
-        state.picker.toggle();
+        state.picker.open_with(crate::state::AgentPreset::ALL[0]);
         state.picker.offer_focused_replacement(
             state.focused_pane_id().unwrap(),
             state.terminal_navigation(),

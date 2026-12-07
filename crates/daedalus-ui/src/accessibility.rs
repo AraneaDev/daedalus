@@ -412,6 +412,7 @@ mod tests {
     use accesskit::{ActionData, Invalid};
     use daedalus_proto::{AgentState, PaneRole, PaneStatus};
     use daedalus_ui::assignments::CargoPreset;
+    use daedalus_ui::state::AgentPreset;
     use daedalus_ui::workspace_form::{Control, WorkspaceFormAction};
     fn action(state: &AppState, request: &ActionRequest) -> Option<UiAction> {
         super::action(state, request, &TerminalControls::default())
@@ -840,7 +841,7 @@ mod tests {
     #[test]
     fn modal_reports_current_selection_and_restores_focus() {
         let mut state = AppState::new();
-        state.picker.toggle();
+        state.picker.open_with(AgentPreset::ALL[0]);
         let first = tree(&state);
         state.picker.move_down();
         let second = tree(&state);
@@ -858,7 +859,7 @@ mod tests {
             dialog
                 .description()
                 .unwrap()
-                .contains(state.picker.selected_preset().label())
+                .contains(&state.picker.option_label(state.picker.selected_index))
         );
         state.picker.close();
         assert_eq!(tree(&state).focus, WINDOW);
@@ -866,7 +867,7 @@ mod tests {
 
     #[test]
     fn native_preset_actions_target_rows_and_reject_a_previous_dialog() {
-        use daedalus_ui::state::AgentPreset;
+        use daedalus_ui::state::AgentPickerChoice;
 
         let mut state = agent_workspace();
         let mut controls = TerminalControls::default();
@@ -890,7 +891,10 @@ mod tests {
             controls.choice_action(&mut state, &request(Action::Focus)),
             Some(UiAction::Ignore)
         );
-        assert_eq!(state.picker.selected_preset(), AgentPreset::Codex);
+        assert_eq!(
+            state.picker.choices().get(state.picker.selected_index),
+            Some(&AgentPickerChoice::Preset(AgentPreset::Codex))
+        );
         assert_eq!(
             workbench_tree(&state, 1000., 680., 1., &mut controls).focus,
             row
@@ -905,7 +909,10 @@ mod tests {
             controls.choice_action(&mut state, &request(Action::Click)),
             None
         );
-        assert_eq!(state.picker.selected_preset(), AgentPreset::Shell);
+        assert_eq!(
+            state.picker.choices().get(state.picker.selected_index),
+            Some(&AgentPickerChoice::Preset(AgentPreset::Shell))
+        );
     }
 
     #[test]
@@ -1761,7 +1768,7 @@ mod tests {
             super::action(&state, &request, &controls),
             Some(UiAction::OpenFailedRun(ws_id))
         );
-        state.picker.toggle();
+        state.picker.open_with(AgentPreset::ALL[0]);
         assert!(
             workbench_tree(&state, 900., 700., 1., &mut controls)
                 .nodes
@@ -1769,7 +1776,7 @@ mod tests {
                 .all(|(node, _)| node != id)
         );
         assert_eq!(super::action(&state, &request, &controls), None);
-        state.picker.toggle();
+        state.picker.close();
         let mut passing_runner = state.panes[&failed].summary.clone();
         passing_runner.id = daedalus_proto::PaneId::new();
         passing_runner.status = PaneStatus::Exited { code: Some(0) };
@@ -2359,7 +2366,7 @@ mod tests {
         };
         assert_eq!(controls.action(&state, &request), None);
         state.connection = ConnectionState::Connected;
-        state.picker.toggle();
+        state.picker.open_with(AgentPreset::ALL[0]);
         assert_eq!(controls.action(&state, &request), None);
         state.picker.close();
         state.active_workspace_id = None;

@@ -291,7 +291,7 @@ fn desktop_modal_titles_share_the_left_inset_and_center_of_the_header() {
     );
     frame.state.terminal_close_modal = Default::default();
 
-    frame.state.picker.toggle();
+    frame.state.picker.open_with(AgentPreset::ALL[0]);
     let picker = choice_picker_layout(
         width,
         height,
