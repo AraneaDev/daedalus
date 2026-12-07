@@ -4,10 +4,11 @@ use daedalus_proto::{StatusLevel, WorkspaceId};
 use daedalus_ui::input::UiAction;
 use daedalus_ui::layout::{Rect, WorkspaceLayout, sidebar_workspace_close_rect};
 use daedalus_ui::presentation::{
-    docker_health_counts, workspace_branch_label, workspace_publisher_detail, workspace_rail_status,
+    docker_health_counts, workspace_branch_label, workspace_rail_status,
 };
 use daedalus_ui::sidebar_content::{
-    SidebarPanel, SidebarRow, workspace_display_label, workspace_publisher_statuses,
+    SidebarPanel, SidebarRow, workspace_display_label, workspace_publisher_detail,
+    workspace_publisher_statuses,
 };
 use daedalus_ui::state::AppState;
 use std::collections::HashMap;

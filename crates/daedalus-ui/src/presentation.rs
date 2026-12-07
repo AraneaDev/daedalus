@@ -7,6 +7,7 @@ use daedalus_proto::{AgentState, ContainerHealth, GitWorkspaceStatus, PaneRole, 
 
 use crate::layout::overlays::sanitize_scale;
 use crate::layout::{PaneRect, Rect};
+use crate::sidebar_content::workspace_publisher_detail;
 use crate::state::{AppState, WorkspaceView};
 
 pub fn agent_state_label(state: AgentState) -> &'static str {
@@ -101,13 +102,6 @@ pub fn docker_health_counts(containers: &[ContainerHealth]) -> Option<(usize, us
         })
         .count();
     Some((up, total))
-}
-
-pub fn workspace_publisher_detail(workspace: &WorkspaceView) -> Option<(&str, &str)> {
-    workspace.external_statuses.iter().rev().find_map(|status| {
-        let detail = status.detail.as_deref()?.trim();
-        (!detail.is_empty()).then_some((status.source.as_str(), detail))
-    })
 }
 
 pub struct WorkspaceRailStatus {

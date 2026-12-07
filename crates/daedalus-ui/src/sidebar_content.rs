@@ -2,7 +2,6 @@ use crate::geometry::{Rect, SCROLLBAR_GUTTER, vertical_scrollbar};
 use crate::layout_metrics::{
     LayoutMetrics, SIDEBAR_NEW_BTN_LOGICAL_HEIGHT, SIDEBAR_ROW_LOGICAL_HEIGHT,
 };
-use crate::presentation::workspace_publisher_detail;
 use crate::sidebar_geometry::{SidebarList, sidebar_new_workspace_rect, sidebar_new_worktree_rect};
 pub use crate::sidebar_panel::SidebarPanel;
 use crate::state::{AppState, WorkspaceView};
@@ -75,6 +74,13 @@ pub(crate) const WORKSPACE_LOCATION_HEIGHT: f32 = 16.;
 
 pub fn workspace_publisher_statuses(workspace: &WorkspaceView) -> &[ExternalStatus] {
     &workspace.external_statuses[workspace.external_statuses.len().saturating_sub(2)..]
+}
+
+pub fn workspace_publisher_detail(workspace: &WorkspaceView) -> Option<(&str, &str)> {
+    workspace.external_statuses.iter().rev().find_map(|status| {
+        let detail = status.detail.as_deref()?.trim();
+        (!detail.is_empty()).then_some((status.source.as_str(), detail))
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
