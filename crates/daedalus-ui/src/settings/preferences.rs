@@ -40,6 +40,26 @@ impl SettingsDialog {
         self.profile_preferences = preferences;
     }
 
+    /// Mirror a theme the app applied and saved, so the preferences page shows it.
+    pub fn sync_theme(&mut self, theme: ThemePreference) {
+        self.profile_preferences.theme = theme;
+    }
+
+    /// Mirror the saved default agent, so the preferences page shows it.
+    pub fn sync_default_agent(&mut self, agent: AgentPreset) {
+        self.profile_preferences.agent = agent;
+    }
+
+    /// Mirror the terminal font size the app applied, so the preferences field shows it.
+    pub fn sync_font_size(&mut self, size: f32) {
+        self.profile_preferences.font_size = size.to_string();
+    }
+
+    /// Mirror whether a sidebar panel opens by default, so the preferences page shows it.
+    pub fn sync_sidebar_panel(&mut self, panel: SidebarPanel, open: bool) {
+        self.profile_preferences.sidebar_panels[panel.index()] = open;
+    }
+
     pub fn begin_local_preferences(&mut self) {
         self.begin(Vec::new());
         self.local_preferences_only = true;

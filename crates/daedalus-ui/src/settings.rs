@@ -94,7 +94,7 @@ pub struct SettingsDialog {
     preset_launch: preset_launch::PresetLaunch,
     pending_pane_widgets: Option<(WorkspaceId, u64)>,
     workspace_draft: workspace::WorkspaceDraft,
-    pub profile_preferences: ProfilePreferences,
+    pub(crate) profile_preferences: ProfilePreferences,
     local_preferences_only: bool,
     page: Page,
     open_picker: Option<Control>,
