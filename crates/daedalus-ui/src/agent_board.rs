@@ -11,6 +11,7 @@ mod editor;
 mod geometry;
 mod label_layout;
 pub(crate) mod model;
+mod plan_editor;
 pub mod plan_queries;
 pub mod reply;
 mod requests;
