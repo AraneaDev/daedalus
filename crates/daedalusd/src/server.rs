@@ -14,7 +14,7 @@ mod workbench;
 use action_auth::Credentials;
 use connection::{constant_time_eq, handle_client};
 use dispatch::dispatch_request;
-use task_exit::{join_worker, report_task_exit};
+use task_exit::{Phase, TaskKind, join_worker, report_task_exit};
 
 use crate::accept_backoff::AcceptBackoff;
 use crate::external_hook::ExternalHookServer;
@@ -322,19 +322,19 @@ impl DaemonServer {
                 }
                 _ = local_expiry.tick() => self.registry.sweep_client_local(),
                 Some(result) = client_tasks.join_next(), if !client_tasks.is_empty() => {
-                    report_task_exit("rpc_client", false, false, result);
+                    report_task_exit("rpc_client", TaskKind::Client, Phase::Running, result);
                 }
                 result = join_worker(&mut monitor_handle) => {
-                    report_task_exit("runtime_monitor", true, false, result);
+                    report_task_exit("runtime_monitor", TaskKind::Worker, Phase::Running, result);
                 }
                 result = join_worker(&mut widgets) => {
-                    report_task_exit("widget_scheduler", true, false, result);
+                    report_task_exit("widget_scheduler", TaskKind::Worker, Phase::Running, result);
                 }
                 result = join_worker(&mut hook_handle) => {
-                    report_task_exit("external_status_hook", true, false, result);
+                    report_task_exit("external_status_hook", TaskKind::Worker, Phase::Running, result);
                 }
                 result = join_worker(&mut web_handle) => {
-                    report_task_exit("web_workbench", true, false, result);
+                    report_task_exit("web_workbench", TaskKind::Worker, Phase::Running, result);
                 }
                 _ = backoff.wait(), if backoff.is_paused() => {}
                 accept_res = self.listener.accept(),
@@ -362,7 +362,7 @@ impl DaemonServer {
         let _ = shutdown_tx.send(true);
         // Settle admitted Git and Compose operations before closing the remaining workspaces.
         while let Some(result) = client_tasks.join_next().await {
-            report_task_exit("rpc_client", false, true, result);
+            report_task_exit("rpc_client", TaskKind::Client, Phase::Shutdown, result);
         }
         for (name, handle) in [
             ("runtime_monitor", monitor_handle),
@@ -371,7 +371,7 @@ impl DaemonServer {
             ("web_workbench", web_handle),
         ] {
             if let Some(handle) = handle {
-                report_task_exit(name, true, true, handle.await);
+                report_task_exit(name, TaskKind::Worker, Phase::Shutdown, handle.await);
             }
         }
         self.registry.close_all().await;

@@ -1,4 +1,6 @@
-use super::{action_auth::Credentials, actions, constant_time_eq, report_task_exit};
+use super::{
+    Phase, TaskKind, action_auth::Credentials, actions, constant_time_eq, report_task_exit,
+};
 use crate::accept_backoff::AcceptBackoff;
 use crate::registry::Registry;
 use catalog::CatalogScope;
@@ -64,7 +66,7 @@ impl WebListener {
             tokio::select! {
                 _ = super::wait_for_done(&mut shutdown) => break,
                 Some(result) = connections.join_next(), if !connections.is_empty() => {
-                    report_task_exit("web_connection", false, false, result);
+                    report_task_exit("web_connection", TaskKind::Client, Phase::Running, result);
                 }
                 _ = backoff.wait(), if backoff.is_paused() => {}
                 incoming = self.listener.accept(),
@@ -96,7 +98,7 @@ impl WebListener {
         }
         connections.abort_all();
         while let Some(result) = connections.join_next().await {
-            report_task_exit("web_connection", false, true, result);
+            report_task_exit("web_connection", TaskKind::Client, Phase::Shutdown, result);
         }
         // Each accepted mutation owns a permit until its state change and event are settled.
         let _completed = self.routes.actions.acquire_many(MAX_ACTIONS).await;
