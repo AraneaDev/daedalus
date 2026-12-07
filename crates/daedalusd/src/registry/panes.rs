@@ -7,6 +7,53 @@ use std::collections::{HashMap, HashSet};
 
 const DEFAULT_ROLES: [PaneRole; 3] = [PaneRole::Agent, PaneRole::Service, PaneRole::Runner];
 
+/// Whether an installed pane fills one of the workspace's default roles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PaneInstallKind {
+    Default,
+    Extra,
+}
+
+/// Everything `install_pane` needs to start one pane.
+pub(super) struct PaneLaunch {
+    pub(super) workspace_id: WorkspaceId,
+    pub(super) role: PaneRole,
+    pub(super) command: Option<Vec<String>>,
+    pub(super) shell: Option<String>,
+    pub(super) cols: u16,
+    pub(super) rows: u16,
+    pub(super) env: HashMap<String, String>,
+    /// The pane this launch replaces once it has started.
+    pub(super) replaces: Option<PaneId>,
+    pub(super) kind: PaneInstallKind,
+    pub(super) assignment: Option<Assignment>,
+}
+
+impl PaneLaunch {
+    /// A launch with the login shell, no extra env, no pane to replace and no assignment.
+    pub(super) fn new(
+        workspace_id: WorkspaceId,
+        role: PaneRole,
+        command: Option<Vec<String>>,
+        cols: u16,
+        rows: u16,
+        kind: PaneInstallKind,
+    ) -> Self {
+        Self {
+            workspace_id,
+            role,
+            command,
+            shell: None,
+            cols,
+            rows,
+            env: HashMap::new(),
+            replaces: None,
+            kind,
+            assignment: None,
+        }
+    }
+}
+
 pub(super) enum DefaultPanes {
     Manual,
     Pending(HashSet<PaneRole>),
@@ -14,10 +61,10 @@ pub(super) enum DefaultPanes {
 }
 
 impl DefaultPanes {
-    fn record_install(&mut self, role: PaneRole, is_default: bool) {
+    fn record_install(&mut self, role: PaneRole, kind: PaneInstallKind) {
         if let Self::Pending(roles) = self {
             // A manually populated workspace keeps the pane arrangement its caller selected.
-            if !is_default && roles.is_empty() {
+            if kind == PaneInstallKind::Extra && roles.is_empty() {
                 *self = Self::Complete;
             } else {
                 roles.insert(role);
@@ -59,18 +106,18 @@ impl Registry {
         pane_env: HashMap<String, String>,
     ) -> Result<PaneSummary, ProtoError> {
         let _lifecycle = self.lock_workspace_lifecycle(workspace_id).await?;
-        self.install_pane(
-            workspace_id,
-            role,
-            command,
+        self.install_pane(PaneLaunch {
             shell,
-            cols,
-            rows,
-            pane_env,
-            None,
-            false,
-            None,
-        )
+            env: pane_env,
+            ..PaneLaunch::new(
+                workspace_id,
+                role,
+                command,
+                cols,
+                rows,
+                PaneInstallKind::Extra,
+            )
+        })
         .await
     }
 
@@ -111,18 +158,18 @@ impl Registry {
         rows: u16,
     ) -> Result<PaneSummary, ProtoError> {
         let command = (!assignment.uses_default_shell()).then(|| assignment.argv.clone());
-        self.install_pane(
-            workspace_id,
-            assignment.role,
-            command,
-            None,
-            cols,
-            rows,
-            HashMap::new(),
-            None,
-            false,
-            Some(assignment),
-        )
+        let role = assignment.role;
+        self.install_pane(PaneLaunch {
+            assignment: Some(assignment),
+            ..PaneLaunch::new(
+                workspace_id,
+                role,
+                command,
+                cols,
+                rows,
+                PaneInstallKind::Extra,
+            )
+        })
         .await
     }
 
@@ -215,34 +262,29 @@ impl Registry {
             };
             let can_fall_back = command.as_ref().is_some_and(|argv| !argv.is_empty());
             let spawned = self
-                .install_pane(
-                    workspace_id,
-                    role,
-                    command,
-                    None,
-                    cols,
-                    rows,
-                    HashMap::new(),
-                    None,
-                    true,
-                    saved,
-                )
+                .install_pane(PaneLaunch {
+                    assignment: saved,
+                    ..PaneLaunch::new(
+                        workspace_id,
+                        role,
+                        command,
+                        cols,
+                        rows,
+                        PaneInstallKind::Default,
+                    )
+                })
                 .await;
             return match spawned {
                 Err(ProtoError::SpawnFailed(command_error)) if can_fall_back => {
                     let mut shell = self
-                        .install_pane(
+                        .install_pane(PaneLaunch::new(
                             workspace_id,
                             role,
                             None,
-                            None,
                             cols,
                             rows,
-                            HashMap::new(),
-                            None,
-                            true,
-                            None,
-                        )
+                            PaneInstallKind::Default,
+                        ))
                         .await
                         .map_err(|error| match error {
                             ProtoError::SpawnFailed(shell_error) => ProtoError::SpawnFailed(
@@ -305,36 +347,34 @@ impl Registry {
                 _ => {}
             }
         }
-        self.install_pane(
-            workspace_id,
-            PaneRole::Agent,
-            command,
-            None,
-            cols,
-            rows,
-            HashMap::new(),
-            old_pane_id,
-            false,
-            None,
-        )
+        self.install_pane(PaneLaunch {
+            replaces: old_pane_id,
+            ..PaneLaunch::new(
+                workspace_id,
+                PaneRole::Agent,
+                command,
+                cols,
+                rows,
+                PaneInstallKind::Extra,
+            )
+        })
         .await
     }
 
     /// The caller holds the workspace lifecycle lock until installation completes.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) async fn install_pane(
-        &self,
-        workspace_id: WorkspaceId,
-        role: PaneRole,
-        command: Option<Vec<String>>,
-        shell: Option<String>,
-        cols: u16,
-        rows: u16,
-        pane_env: HashMap<String, String>,
-        old_pane_id: Option<PaneId>,
-        is_default: bool,
-        assignment: Option<Assignment>,
-    ) -> Result<PaneSummary, ProtoError> {
+    pub(super) async fn install_pane(&self, launch: PaneLaunch) -> Result<PaneSummary, ProtoError> {
+        let PaneLaunch {
+            workspace_id,
+            role,
+            command,
+            shell,
+            cols,
+            rows,
+            env: pane_env,
+            replaces: old_pane_id,
+            kind,
+            assignment,
+        } = launch;
         let (root_dir, mut merged_env, journal, manifest_preset) = {
             let ws_map = self.workspaces.read().await;
             let ws = ws_map
@@ -421,7 +461,7 @@ impl Registry {
                 panes.remove(&old)
             });
             ws.pane_ids.push(pane_id);
-            ws.default_panes.record_install(role, is_default);
+            ws.default_panes.record_install(role, kind);
             panes.insert(pane_id, handle);
             previous
         };
