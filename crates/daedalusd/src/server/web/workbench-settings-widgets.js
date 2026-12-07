@@ -1,6 +1,9 @@
 import { stringifyWorkbenchJson } from "./workbench-json.js";
 import { button, byId, element, on, stableList } from "./workbench-ui.js";
 import { createWidgetEditor } from "./workbench-widget-editor.js";
+import {
+  beginWidgetResultRead, currentWidgetResultCache, endManualWidgetRead, manualWidgetRead, startManualWidgetRead,
+} from "./workbench-widget-results.js";
 import { renderWidgetDetails, renderWidgetResult } from "./workbench-widget-surfaces.js";
 import { currentLibraryConnection } from "./workbench-widget-template-library.js";
 
@@ -52,9 +55,10 @@ function syncWidgetRefreshState(parent, cache, widget, revision) {
 // The Widgets tab of Settings. `render` is the tab's one entry: the views below build DOM and act only
 // through `actions`, which the controller defines once and which re-render through `render`.
 export function createWidgetSettings({
-  browserSettings, actionRpc, adoptSettingsReply, cachedSettingsState, captureSettingsSection, currentDefinition,
-  currentSettingsWorkspace, currentWidgetSettingsView, execute, inDialog, loadSettingsState, offerCurrentSettings,
-  recordSettings, settingsStatus, swapDialog, templateLibrary, widgetSurfaces, workspaceSurfaces,
+  browserSettings, actionRpc, adoptBaseline, adoptSettingsReply, cachedSettingsState, captureSettingsSection,
+  currentDefinition, currentSettingsWorkspace, currentWidgetSettingsView, execute, inDialog, loadSettingsState,
+  offerCurrentSettings, recordSettings, selectTemplate, settingsStatus, swapDialog, templateLibrary, widgetSurfaces,
+  workspaceSurfaces,
 }) {
   const widgetState = { visible: undefined, selection: null, reveal: null };
 
@@ -100,7 +104,7 @@ export function createWidgetSettings({
       if (index === selected) control.setAttribute("aria-current", "true");
       else control.removeAttribute("aria-current");
     }
-    const cache = workspaceSurfaces().currentWidgetResultCache();
+    const cache = currentWidgetResultCache();
     const results = browserSettings.workspace === cache.workspace &&
       cachedSettingsState(cache.workspace)?.revision === state.revision ? cache.results : null;
     const value = results?.get(widget.id);
@@ -189,15 +193,15 @@ export function createWidgetSettings({
   }
 
   async function refreshSettingsWidgetResult(widgetId) {
-    if (!currentWidgetSettingsView() || byId("settings").dataset.busy || workspaceSurfaces().currentWidgetResultCache().manual) return;
+    if (!currentWidgetSettingsView() || byId("settings").dataset.busy || manualWidgetRead()) return;
     const stillSelected = captureNavigation(widgetId);
     let read;
     try {
       const workspace = currentSettingsWorkspace();
-      read = workspaceSurfaces().beginWidgetResultRead(workspace, browserSettings.baseline, widgetId);
+      read = beginWidgetResultRead(workspace, browserSettings.baseline, widgetId);
       if (!read) throw new Error("Widget definitions changed. Refresh the widget list first.");
       settingsStatus("");
-      read.cache.manual = read;
+      startManualWidgetRead(read);
       render();
       const results = await actionRpc("widget.refresh", { workspace_id: workspace, widget: widgetId }, "WidgetResults");
       const updated = workspaceSurfaces().adoptWidgetResults(read, results, false);
@@ -210,8 +214,7 @@ export function createWidgetSettings({
     } catch (error) {
       if (stillSelected()) settingsStatus(error.message);
     } finally {
-      if (read && read.cache.manual === read) {
-        read.cache.manual = null;
+      if (read && endManualWidgetRead(read)) {
         if (currentWidgetSettingsView()) render();
       }
     }
@@ -272,11 +275,11 @@ export function createWidgetSettings({
       return { baseline, workspace };
     },
     updateWidgetBaseline(state, widgetId) {
-      browserSettings.baseline = state;
+      adoptBaseline(state);
       if (widgetId !== undefined) widgetState.selection = widgetId;
     },
     restoreSettings(savedTemplateId) {
-      if (savedTemplateId !== undefined && browserSettings.section === "templates") browserSettings.templateSelection = savedTemplateId;
+      if (savedTemplateId !== undefined && browserSettings.section === "templates") selectTemplate(savedTemplateId);
       swapDialog("widget-editor", "settings");
       if (browserSettings.section === "widgets") {
         render();

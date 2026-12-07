@@ -124,8 +124,14 @@ impl PaneViewState {
         self.history_generation
     }
 
-    fn update_history_generation(&mut self, generation: u64) -> bool {
-        if generation == self.history_generation {
+    /// Resets scroll, selection and history paging when saved history was
+    /// erased or the terminal switched screens. Entering or leaving the
+    /// alternate screen keeps the generation, because the other screen's
+    /// history is intact, but the rows on display belong to another screen.
+    fn update_history_generation(&mut self, generation: u64, alternate_screen: bool) -> bool {
+        if generation == self.history_generation
+            && alternate_screen == self.terminal_modes.alternate_screen
+        {
             return false;
         }
         self.history_generation = generation;
@@ -141,9 +147,12 @@ impl PaneViewState {
     }
 
     /// Replaces the cached viewport with a full `GridSnapshot` and marks all rows dirty.
-    /// Returns true when saved history was erased since the last update.
+    /// Returns true when saved history was erased or the screen switched since the last update.
     pub fn apply_snapshot(&mut self, snapshot: GridSnapshot) -> bool {
-        let erased = self.update_history_generation(snapshot.history_generation);
+        let erased = self.update_history_generation(
+            snapshot.history_generation,
+            snapshot.terminal_modes.alternate_screen,
+        );
         self.grid_received = true;
         self.activity = snapshot.activity;
         self.insight = snapshot.insight;
@@ -168,7 +177,7 @@ impl PaneViewState {
     }
 
     /// Patches only the rows present in `delta` and records their indices for incremental shaping.
-    /// Returns true when saved history was erased since the last update.
+    /// Returns true when saved history was erased or the screen switched since the last update.
     pub fn apply_delta(&mut self, delta: GridDelta) -> bool {
         if (self.last_seq != 0 && delta.seq <= self.last_seq)
             || delta.history_generation < self.history_generation
@@ -186,8 +195,11 @@ impl PaneViewState {
         }
         self.activity = delta.activity;
         self.insight = delta.insight;
+        let erased = self.update_history_generation(
+            delta.history_generation,
+            delta.terminal_modes.alternate_screen,
+        );
         self.terminal_modes = delta.terminal_modes;
-        let erased = self.update_history_generation(delta.history_generation);
         if let Some(len) = delta.scrollback_len {
             self.scrollback_len = len;
         }

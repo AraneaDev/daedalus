@@ -194,7 +194,7 @@ impl TextRenderer {
             None
         } else if widget_editor {
             dialog.widget_editor_page().and_then(navigation_icon)
-        } else if dialog.custom.sharing {
+        } else if dialog.custom.sharing.active {
             Some(WorkbenchIcon::Sharing)
         } else {
             navigation_icon(dialog.page_control())

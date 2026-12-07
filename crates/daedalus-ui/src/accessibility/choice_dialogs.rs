@@ -315,23 +315,11 @@ impl ChoiceControls {
                 UiAction::PickerAdd
             }
             Choice::Session(cached) => {
-                let index = state
-                    .action_palette
-                    .session_actions
-                    .as_ref()?
-                    .iter()
-                    .position(|action| action == cached)?;
-                state.action_palette.selected_index = index;
+                state.action_palette.select_session(cached)?;
                 UiAction::ActionPaletteConfirm
             }
             Choice::Global(cached) if state.action_palette.global => {
-                let index = state
-                    .action_palette
-                    .commands
-                    .iter()
-                    .position(|action| action == cached)?;
-                state.action_palette.selected_index = index;
-                state.action_palette.query_focused = false;
+                state.action_palette.select_global(cached)?;
                 UiAction::ActionPaletteConfirm
             }
             Choice::Action(cached)
@@ -341,12 +329,7 @@ impl ChoiceControls {
                 if !state.active_actions().contains(cached) {
                     return None;
                 }
-                let index = state
-                    .action_palette
-                    .manifest_actions
-                    .iter()
-                    .position(|action| action == cached)?;
-                state.action_palette.selected_index = index;
+                state.action_palette.select_manifest(cached)?;
                 UiAction::ActionPaletteConfirm
             }
             _ => return None,

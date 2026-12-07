@@ -3,7 +3,7 @@ use crate::workbench::store::{Change, RepoLink};
 use crate::workbench::widget_refresh::WidgetCommands;
 use daedalus_proto::actions_v2::SettingsScope;
 use daedalus_proto::workbench::{PaneWidgets, WorkbenchState, WorkspaceDocument};
-use daedalus_proto::{PaneRole, ProtoError, ServerEvent, WorkspaceId};
+use daedalus_proto::{ProtoError, ServerEvent, WorkspaceId};
 use std::sync::Arc;
 
 impl Registry {
@@ -219,12 +219,7 @@ impl Registry {
                         .roles
                         .into_iter()
                         .filter_map(|(role, target)| {
-                            let (key, name) = match role {
-                                PaneRole::Agent => ("agent", "Agent"),
-                                PaneRole::Service => ("service", "Service"),
-                                PaneRole::Runner => ("runner", "Runner"),
-                            };
-                            target.into_assignment(role, format!("manifest-{key}"), name)
+                            target.into_assignment(role, format!("manifest-{role}"), role.label())
                         })
                         .collect();
             }

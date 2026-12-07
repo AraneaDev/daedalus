@@ -214,7 +214,7 @@ impl DaedalusApp {
             state.sidebar.panels[panel.index()] = preferences.sidebar_panel_default(panel);
         }
         state.reduced_motion = ui_config.reduced_motion;
-        state.settings.diagnostics.theme = ui_config.theme;
+        state.set_theme(ui_config.theme);
         let widget_directory = profile.with_extension("widgets");
         state.workspace_widgets = daedalus_ui::workspace_widgets::load_all(&widget_directory);
         Self {

@@ -50,6 +50,25 @@ impl Default for WorkspaceCleanupCommands {
     }
 }
 
+type CloseGuards = (
+    Option<tokio::sync::OwnedMutexGuard<()>>,
+    tokio::sync::OwnedMutexGuard<()>,
+);
+
+/// What a close must tear down, read under the workspace lock before any side effect.
+struct CloseTarget {
+    cleanup_root: PathBuf,
+    project: Option<(String, HashMap<String, String>)>,
+    /// `Keep` when the checkout was already removed by an earlier attempt.
+    worktree: WorktreeRemoval,
+}
+
+impl CloseTarget {
+    fn needs_cleanup(&self) -> bool {
+        self.project.is_some() || self.worktree != WorktreeRemoval::Keep
+    }
+}
+
 impl Registry {
     pub async fn close_workspace(
         &self,
@@ -96,15 +115,47 @@ impl Registry {
             worktree,
             persist,
         } = options;
-        let remove_worktree = worktree != WorktreeRemoval::Keep;
-        let force_remove_worktree = worktree == WorktreeRemoval::Force;
-        let create_guard = if remove_worktree || compose_down {
+        let create_guard = if worktree != WorktreeRemoval::Keep || compose_down {
             Some(self.create_lock.clone().lock_owned().await)
         } else {
             None
         };
         let lifecycle = self.lock_workspace_lifecycle(workspace_id).await?;
-        let (root_dir, registered_root, project, remove_worktree) = {
+        let target = self
+            .snapshot_close_target(workspace_id, compose_down, worktree)
+            .await?;
+        self.drain_workspace_panes(workspace_id, persist, committed)
+            .await?;
+
+        let (create_guard, _lifecycle) = if target.needs_cleanup() {
+            self.run_cleanup_steps(
+                workspace_id,
+                target,
+                commands,
+                (create_guard, lifecycle),
+                committed,
+            )
+            .await?
+        } else {
+            (create_guard, lifecycle)
+        };
+        // Cleanup has recorded its effects. Other registrations can proceed
+        // while this workspace publishes its close and evicts cached state.
+        drop(create_guard);
+
+        self.finish_close(workspace_id, persist, *committed).await?;
+        *committed = true;
+        Ok(())
+    }
+
+    /// Reads what the close must tear down and validates the checkout it will touch.
+    async fn snapshot_close_target(
+        &self,
+        workspace_id: WorkspaceId,
+        compose_down: bool,
+        worktree: WorktreeRemoval,
+    ) -> Result<CloseTarget, ProtoError> {
+        let (root_dir, registered_root, project, worktree) = {
             let workspaces = self.workspaces.read().await;
             let ws = workspaces
                 .get(&workspace_id)
@@ -120,21 +171,43 @@ impl Registry {
                 ws.root_dir.clone(),
                 ws.registered_checkout_root.clone(),
                 project,
-                remove_worktree && !ws.worktree_removed,
+                if ws.worktree_removed {
+                    WorktreeRemoval::Keep
+                } else {
+                    worktree
+                },
             )
         };
-        let cleanup_root = if remove_worktree || project.is_some() {
+        let force_worktree_removal = match worktree {
+            WorktreeRemoval::Keep => None,
+            WorktreeRemoval::Remove => Some(false),
+            WorktreeRemoval::Force => Some(true),
+        };
+        let cleanup_root = if force_worktree_removal.is_some() || project.is_some() {
             self.validate_cleanup_root(
                 workspace_id,
                 root_dir,
                 registered_root,
-                remove_worktree.then_some(force_remove_worktree),
+                force_worktree_removal,
             )
             .await?
         } else {
             root_dir
         };
+        Ok(CloseTarget {
+            cleanup_root,
+            project,
+            worktree,
+        })
+    }
 
+    /// Detaches and stops the workspace panes, marking the close committed when any existed.
+    async fn drain_workspace_panes(
+        &self,
+        workspace_id: WorkspaceId,
+        persist: bool,
+        committed: &mut bool,
+    ) -> Result<(), ProtoError> {
         // Keep the workspace and its slot reserved until cleanup succeeds. On failure,
         // clients can inspect the remaining record and retry with the same workspace ID.
         let handles: Vec<_> = {
@@ -158,65 +231,79 @@ impl Registry {
         for handle in handles {
             self.stop_workspace_pane(&handle).await;
         }
+        Ok(())
+    }
 
-        let (create_guard, _lifecycle) = if project.is_some() || remove_worktree {
-            let workspaces = self.workspaces.clone();
-            let (result, cleaned, guards) = tokio::task::spawn_blocking(move || {
-                // Hold both guards if the blocking operation outlives its caller.
-                let mut cleaned = false;
-                let result = (|| {
-                    if let Some((project, environment)) = project {
-                        (commands.compose_down)(&cleanup_root, &project, &environment).map_err(|error| {
-                            ProtoError::IoError(format!(
-                                "panes stopped; workspace retained for retry after Compose teardown failed: {error}"
-                            ))
-                        })?;
-                        // Record each completed step before attempting another side effect.
-                        if let Some(ws) = workspaces.blocking_write().get_mut(&workspace_id) {
-                            ws.compose_removed = true;
-                        }
-                        cleaned = true;
+    /// Runs Compose teardown and worktree removal off the async runtime,
+    /// recording each completed step on the workspace before the next one.
+    async fn run_cleanup_steps(
+        &self,
+        workspace_id: WorkspaceId,
+        target: CloseTarget,
+        commands: WorkspaceCleanupCommands,
+        guards: CloseGuards,
+        committed: &mut bool,
+    ) -> Result<CloseGuards, ProtoError> {
+        let CloseTarget {
+            cleanup_root,
+            project,
+            worktree,
+        } = target;
+        let workspaces = self.workspaces.clone();
+        let (result, cleaned, guards) = tokio::task::spawn_blocking(move || {
+            // Hold both guards if the blocking operation outlives its caller.
+            let mut cleaned = false;
+            let result = (|| {
+                if let Some((project, environment)) = project {
+                    (commands.compose_down)(&cleanup_root, &project, &environment).map_err(|error| {
+                        ProtoError::IoError(format!(
+                            "panes stopped; workspace retained for retry after Compose teardown failed: {error}"
+                        ))
+                    })?;
+                    // Record each completed step before attempting another side effect.
+                    if let Some(ws) = workspaces.blocking_write().get_mut(&workspace_id) {
+                        ws.compose_removed = true;
                     }
-                    if remove_worktree {
-                        (commands.remove_worktree)(&cleanup_root, force_remove_worktree)
-                            .map_err(map_worktree_error)?;
-                        if let Some(ws) = workspaces.blocking_write().get_mut(&workspace_id) {
-                            ws.worktree_removed = true;
-                        }
-                        cleaned = true;
+                    cleaned = true;
+                }
+                if worktree != WorktreeRemoval::Keep {
+                    (commands.remove_worktree)(&cleanup_root, worktree == WorktreeRemoval::Force)
+                        .map_err(map_worktree_error)?;
+                    if let Some(ws) = workspaces.blocking_write().get_mut(&workspace_id) {
+                        ws.worktree_removed = true;
                     }
-                    Ok(())
-                })();
-                (result, cleaned, (create_guard, lifecycle))
-            })
-            .await
-            .map_err(|error| {
-                if *committed {
-                    self.notify_membership();
+                    cleaned = true;
                 }
-                ProtoError::Internal(format!("workspace cleanup task failed: {error}"))
-            })?;
-            *committed |= cleaned;
-            if let Err(error) = result {
-                if *committed {
-                    self.notify_membership();
-                }
-                return Err(error);
-            }
-            guards
-        } else {
-            (create_guard, lifecycle)
-        };
-        // Cleanup has recorded its effects. Other registrations can proceed
-        // while this workspace publishes its close and evicts cached state.
-        drop(create_guard);
+                Ok(())
+            })();
+            (result, cleaned, guards)
+        })
+        .await
+        .map_err(|error| {
+            self.notify_if_committed(*committed);
+            ProtoError::Internal(format!("workspace cleanup task failed: {error}"))
+        })?;
+        *committed |= cleaned;
+        if let Err(error) = result {
+            self.notify_if_committed(*committed);
+            return Err(error);
+        }
+        Ok(guards)
+    }
 
+    /// Publishes the close: persists it, or for a shutdown close evicts in-memory state only.
+    async fn finish_close(
+        &self,
+        workspace_id: WorkspaceId,
+        persist: bool,
+        committed: bool,
+    ) -> Result<(), ProtoError> {
         if persist {
             if let Err(error) = self
                 .commit_workspace_change(WorkspaceChange::Close(workspace_id))
                 .await
             {
-                if *committed {
+                if committed {
                     self.notify_membership();
                     return Err(ProtoError::IoError(format!(
                         "Workspace cleanup completed and the registration was retained for retry. {error}"
@@ -238,8 +325,14 @@ impl Registry {
                 .forget_workspace(workspace_id);
             self.notify_membership();
         }
-        *committed = true;
         Ok(())
+    }
+
+    /// Tells clients membership changed when a failed close already had visible effects.
+    fn notify_if_committed(&self, committed: bool) {
+        if committed {
+            self.notify_membership();
+        }
     }
 
     async fn validate_cleanup_root(

@@ -2451,9 +2451,9 @@ fn import_review_styles_content_as_readable_summary() {
     let settings = &mut frame.state.settings;
     settings.begin(vec![]);
     settings.open_custom_page();
-    settings.custom.sharing = true;
+    settings.custom.sharing.active = true;
     let document = WorkspaceDocument::new("Orbit".into());
-    settings.custom.import = Some(WorkspaceImportPreview {
+    settings.custom.sharing.import = Some(WorkspaceImportPreview {
         workspace_id: WorkspaceId::new(),
         revision: 1,
         incoming: document.clone(),

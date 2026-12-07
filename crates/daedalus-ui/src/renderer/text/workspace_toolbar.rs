@@ -110,8 +110,7 @@ impl TextRenderer {
                 WorkspaceControl::TerminalLayout if state.zoomed() => WorkbenchIcon::Split,
                 WorkspaceControl::TerminalLayout => WorkbenchIcon::Focus,
                 WorkspaceControl::Theme
-                    if state.settings.diagnostics.theme.standard_toggle_target()
-                        == ThemeName::DaedalusDark =>
+                    if state.theme().standard_toggle_target() == ThemeName::DaedalusDark =>
                 {
                     WorkbenchIcon::Moon
                 }

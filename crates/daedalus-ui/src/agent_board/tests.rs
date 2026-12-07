@@ -147,3 +147,74 @@ fn inbox_messages_wrap_at_word_boundaries_and_keep_authored_lines() {
             .all(|line| line.ends_with(' '))
     );
 }
+
+#[test]
+fn escape_closes_the_workspace_picker_only_with_several_workspaces() {
+    let panel = AgentBoard {
+        workspace_picker_return: Some(0.),
+        ..AgentBoard::default()
+    };
+    assert_eq!(panel.escape_action(true), Action::WorkspacePicker);
+    assert_eq!(panel.escape_action(false), Action::Toggle);
+}
+
+#[test]
+fn escape_closes_open_pickers_innermost_first() {
+    let mut panel = AgentBoard {
+        workspace_picker_return: Some(0.),
+        activity_participant_open: true,
+        inbox_picker_open: true,
+        task_filter_open: true,
+        ..AgentBoard::default()
+    };
+    assert_eq!(panel.escape_action(true), Action::WorkspacePicker);
+    panel.workspace_picker_return = None;
+    assert_eq!(panel.escape_action(true), Action::ActivityParticipantPicker);
+    panel.activity_participant_open = false;
+    assert_eq!(panel.escape_action(true), Action::InboxPicker);
+    panel.inbox_picker_open = false;
+    assert_eq!(panel.escape_action(true), Action::TaskFilter);
+}
+
+#[test]
+fn escape_in_an_editor_closes_its_picker_before_cancelling() {
+    let mut editor = Editor::new(EditorKind::Dispatch, &Board::default());
+    let session = editor.session;
+    editor.plan_lead_open = true;
+    editor.open_participant_picker = Some(Field::To);
+    let mut panel = AgentBoard {
+        editor: Some(editor),
+        details: Some(Details::Result(1)),
+        ..AgentBoard::default()
+    };
+    panel.plans.view = Some(PlanView::Overview);
+    assert_eq!(
+        panel.escape_action(false),
+        Action::Plan(PlanAction::GoalLeadPicker(session))
+    );
+    panel.editor.as_mut().unwrap().plan_lead_open = false;
+    assert_eq!(
+        panel.escape_action(false),
+        Action::ParticipantPicker(Field::To, session)
+    );
+    panel.pending = Some(Uuid::from_u128(1));
+    panel.submitted_editor = Some(session);
+    assert_eq!(panel.escape_action(false), Action::CancelEdit);
+    panel.pending = None;
+    panel.editor.as_mut().unwrap().open_participant_picker = None;
+    assert_eq!(panel.escape_action(false), Action::CancelEdit);
+}
+
+#[test]
+fn escape_without_an_editor_backs_out_of_plans_then_details_then_the_board() {
+    let mut panel = AgentBoard {
+        details: Some(Details::Result(1)),
+        ..AgentBoard::default()
+    };
+    panel.plans.view = Some(PlanView::Overview);
+    assert_eq!(panel.escape_action(false), Action::Plan(PlanAction::Close));
+    panel.plans.view = None;
+    assert_eq!(panel.escape_action(false), Action::CloseDetails);
+    panel.details = None;
+    assert_eq!(panel.escape_action(false), Action::Toggle);
+}

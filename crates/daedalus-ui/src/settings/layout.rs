@@ -345,7 +345,7 @@ impl SettingsDialog {
         };
         let custom_readings = (self.is_custom_page() || self.template_edit.is_some())
             && (self.inline_widget_output().is_some()
-                || (self.custom.sharing && !self.custom.import_lines().is_empty())
+                || (self.custom.sharing.active && !self.custom.import_lines().is_empty())
                 || (!self.custom.advanced && self.custom.has_current_widget_test()));
         let template_list = self.is_templates_page() && self.template_edit.is_none();
         let scrollable = self.is_standalone_output()

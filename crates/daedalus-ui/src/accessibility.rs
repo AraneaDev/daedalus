@@ -592,7 +592,7 @@ mod tests {
         let toolbar = layout.workspace_toolbar(1.).unwrap();
         let mut controls = TerminalControls::default();
         for theme in [ThemeName::DaedalusDark, ThemeName::DaedalusLight] {
-            state.settings.diagnostics.theme = theme;
+            state.set_theme(theme);
             let tree = workbench_tree_with_layout(
                 &state,
                 320.,

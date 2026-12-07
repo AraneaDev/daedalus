@@ -10,14 +10,7 @@ use std::path::Path;
 
 impl DaedalusApp {
     pub(super) fn scroll_local_prompt(&mut self, lines: isize) {
-        let next = self
-            .state
-            .local_prompt
-            .scroll
-            .saturating_add_signed(lines)
-            .min(self.state.local_prompt.scroll_limit);
-        if self.state.local_prompt.prompt.is_some() && self.state.local_prompt.scroll != next {
-            self.state.local_prompt.scroll = next;
+        if self.state.local_prompt.scroll_by(lines) {
             self.request_redraw();
         }
     }
@@ -30,7 +23,7 @@ impl DaedalusApp {
             .as_ref()
             .is_some_and(|prompt| prompt.approval_id == approval_id)
         {
-            self.state.local_prompt.prompt = None;
+            self.state.local_prompt.clear();
             if !self.send_command(UiCommand::DecideLocalAction {
                 approval_id,
                 approved,

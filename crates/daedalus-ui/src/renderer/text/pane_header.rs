@@ -127,11 +127,7 @@ impl TextRenderer {
             let tabs = session_tabs(pane_rect, s);
             for (role, rect) in tabs {
                 let padding = tab_label_padding(rect, s);
-                let label = match role {
-                    PaneRole::Agent => "Agent",
-                    PaneRole::Service => "Service",
-                    PaneRole::Runner => "Runner",
-                };
+                let label = role.label();
                 self.push_chrome_line(ChromeLineSpec {
                     text: label,
                     left: rect.x + padding,
@@ -351,11 +347,7 @@ fn pane_title(
     split_names: &[(PaneId, String)],
 ) -> String {
     let role = pane_rect.role;
-    let role_label = match role {
-        PaneRole::Agent => "Agent",
-        PaneRole::Service => "Service",
-        PaneRole::Runner => "Runner",
-    };
+    let role_label = role.label();
 
     let cwd_suffix = pane_state
         .and_then(|p| p.summary.cwd.as_ref())

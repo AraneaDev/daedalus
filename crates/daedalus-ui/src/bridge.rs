@@ -10,6 +10,8 @@ mod local_client;
 mod messages;
 #[cfg(test)]
 mod negotiation_tests;
+#[cfg(test)]
+mod preset_launch_tests;
 mod recent_projects;
 mod repo_status_lane;
 #[cfg(test)]

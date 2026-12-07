@@ -128,8 +128,8 @@ impl SettingsDialog {
         if c.is_widget_editor_navigation() {
             return self.select_widget_editor_page(c);
         }
-        if self.custom.sharing && c.is_settings_navigation() && c != SharingPage {
-            self.custom.sharing = false;
+        if self.custom.sharing.active && c.is_settings_navigation() && c != SharingPage {
+            self.custom.sharing.active = false;
             self.custom.clear_import_review();
         }
         match c {
@@ -141,7 +141,7 @@ impl SettingsDialog {
             SharingPage => {
                 self.page = Page::CustomWidgets;
                 self.custom.close_details();
-                self.custom.sharing = true;
+                self.custom.sharing.active = true;
                 self.custom.clear_import_review();
                 self.focus = CustomPath;
                 self.first_row = 0;
@@ -239,7 +239,7 @@ impl SettingsDialog {
             Page::Workspace => WorkspacePage,
             Page::Assignments => AssignmentsPage,
             Page::PaneWidgets => WidgetsPage,
-            Page::CustomWidgets if self.custom.sharing => SharingPage,
+            Page::CustomWidgets if self.custom.sharing.active => SharingPage,
             Page::CustomWidgets => CustomWidgetsPage,
             Page::Templates => TemplatesPage,
             Page::Diagnostics => DiagnosticsPage,
