@@ -568,7 +568,7 @@ fn worktree_intent_and_close_impact() {
 
 #[test]
 fn covering_surfaces_preserve_unread_terminal_attention() {
-    use daedalus_proto::{GridDelta, GridSnapshot, ServerEvent, terminal_grid::TerminalActivity};
+    use daedalus_proto::{GridDelta, GridSnapshot, ServerEvent, types::TerminalActivity};
 
     for surface in ["terminal", "board", "recipients", "local"] {
         let mut w = Workbench::new();

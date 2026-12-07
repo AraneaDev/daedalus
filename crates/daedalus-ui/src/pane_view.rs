@@ -44,7 +44,7 @@ pub struct PaneViewState {
     pub cargo_preset: Option<crate::assignments::CargoPreset>,
     pub last_failure_trace: Option<FailureTrace>,
     pub show_diagnostic: bool,
-    pub activity: Option<daedalus_proto::terminal_grid::TerminalActivity>,
+    pub activity: Option<daedalus_proto::types::TerminalActivity>,
     pub unread_attention: bool,
     pub insight: Option<daedalus_proto::RunnerInsight>,
     pub terminal_modes: daedalus_proto::TerminalModes,

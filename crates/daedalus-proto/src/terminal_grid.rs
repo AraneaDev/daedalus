@@ -3,7 +3,7 @@
 use bitflags::bitflags;
 use serde::{Deserialize, Serialize};
 
-use crate::types::{PaneId, RunnerInsight};
+use crate::types::{PaneId, RunnerInsight, TerminalActivity};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Color {
@@ -117,12 +117,6 @@ pub struct CursorState {
     pub col: u16,
     pub row: u16,
     pub visible: bool,
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TerminalActivity {
-    pub title: String,
-    pub attention_seq: u64,
 }
 
 /// DEC terminal modes that change how the client delivers input.

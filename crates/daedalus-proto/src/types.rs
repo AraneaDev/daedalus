@@ -4,8 +4,6 @@ use std::fmt;
 use std::path::PathBuf;
 use uuid::Uuid;
 
-use crate::terminal_grid::TerminalActivity;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct WorkspaceId(pub Uuid);
 
@@ -473,4 +471,10 @@ impl FailureTrace {
         prompt.push_str(&format!("\n\nOutput:\n{}", self.output.trim()));
         prompt
     }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalActivity {
+    pub title: String,
+    pub attention_seq: u64,
 }

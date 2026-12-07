@@ -38,7 +38,7 @@ fn image_preview_accepts_one_soft_wrapped_path_and_rejects_a_hard_break() {
 
 #[test]
 fn terminal_activity_restores_title_and_only_marks_new_background_attention() {
-    use daedalus_proto::{GridDelta, GridSnapshot, ServerEvent, terminal_grid::TerminalActivity};
+    use daedalus_proto::{GridDelta, GridSnapshot, ServerEvent, types::TerminalActivity};
     let mut w = Workbench::new();
     let ws = workspace("Attention");
     let agent = ws.panes[0].id;
