@@ -125,6 +125,18 @@ pub enum PaneStatus {
     Exited { code: Option<i32> },
 }
 
+impl PaneStatus {
+    /// The word shown for a running process; `None` once it has exited.
+    pub const fn process_label(self) -> Option<&'static str> {
+        match self {
+            Self::Starting => Some("Starting"),
+            Self::Idle => Some("Idle"),
+            Self::Busy => Some("Busy"),
+            Self::Exited { .. } => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentState {

@@ -126,11 +126,9 @@ pub(super) fn append_active_workspace(
     {
         let label = format!("{} pane", state.focused_role.label());
         let status = match pane.summary.status {
-            PaneStatus::Starting => "Starting".to_owned(),
-            PaneStatus::Idle => "Idle".to_owned(),
-            PaneStatus::Busy => "Busy".to_owned(),
             PaneStatus::Exited { code: Some(code) } => format!("Exited with code {code}"),
             PaneStatus::Exited { code: None } => "Exited".to_owned(),
+            status => status.process_label().unwrap_or_default().to_owned(),
         };
         let label = if state.session_name(pane.summary.id).is_some()
             || state

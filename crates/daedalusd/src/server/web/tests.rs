@@ -1588,3 +1588,32 @@ fn browser_role_tables_match_the_pane_roles() {
         serde_label_table(&PaneRole::ALL, PaneRole::setup_label)
     );
 }
+
+#[test]
+fn browser_process_labels_match_the_pane_status_labels() {
+    use daedalus_proto::PaneStatus;
+    // The match fails to compile when a variant is added without a row here.
+    let every_status = |status: PaneStatus| match status {
+        PaneStatus::Starting | PaneStatus::Idle | PaneStatus::Busy | PaneStatus::Exited { .. } => {
+            status
+        }
+    };
+    let rust: std::collections::BTreeMap<String, String> = [
+        PaneStatus::Starting,
+        PaneStatus::Idle,
+        PaneStatus::Busy,
+        PaneStatus::Exited { code: None },
+    ]
+    .map(every_status)
+    .into_iter()
+    .filter_map(|status| {
+        let label = status.process_label()?;
+        let key = serde_json::to_value(status).unwrap();
+        Some((key.as_str().unwrap().to_owned(), label.to_owned()))
+    })
+    .collect();
+    assert_eq!(
+        browser_label_table("/workbench-terminal-tabs.js", "terminalProcessDescriptions"),
+        rust
+    );
+}
