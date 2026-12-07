@@ -498,7 +498,7 @@ const terminalInput = createTerminalInput({
   historyOffset: () => terminal.historyOffset,
   execute, announce, pollTerminal, followLiveForInput, scrollHistory, metrics,
   returnToLive: () => followLive(true),
-  openSearch: () => toggleSearch(true),
+  openSearch: () => toggleSearch({ open: true }),
   focusTerminalCapture, selectedTerminalText, hasTerminalSelection: () => Boolean(terminalSelectionRange()),
   writeClipboard: (text) => features.clipboard.localClipboardWrite(text),
 });

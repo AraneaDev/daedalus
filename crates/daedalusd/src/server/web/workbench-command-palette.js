@@ -48,7 +48,7 @@ export function createCommandPalette({
         command("Project actions", () => openProjectActions(workspaceMenuScope()), Boolean(activeWorkspace()?.manifest?.actions?.length), null, { icon: "launch" }),
       ],
       Terminal: [
-        command("Search terminal", () => toggleSearch(true), hasTerminal, "terminal.search", { keywords: "find terminal text", shortcut: "F" }),
+        command("Search terminal", () => toggleSearch({ open: true }), hasTerminal, "terminal.search", { keywords: "find terminal text", shortcut: "F" }),
         command("Add terminal", () => openPaneForm(), hasWorkspace, "terminal.spawn"),
         command("Focus terminal", focusTerminalCapture, hasTerminal, "terminal.send_bytes"),
         command("Show image preview", () => {

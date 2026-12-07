@@ -77,7 +77,7 @@ function showSharing(opener, previousControl) {
   revealSettingsFocus(heading, "start");
   if (sharingTarget) void refreshRepoStatus(sharingTarget);
 }
-function captureSharingView(target, reviewScoped = false) {
+function captureSharingView(target, { reviewScoped = false } = {}) {
   const opening = sharingOpening;
   const generation = sharingGeneration;
   const selection = session.workspaceGeneration;
@@ -136,7 +136,7 @@ on("sharing-form", "submit", (event) => {
   const data = new FormData(event.currentTarget);
   clearSharingReview();
   const target = sharingTarget;
-  const isCurrent = captureSharingView(target, true);
+  const isCurrent = captureSharingView(target, { reviewScoped: true });
   void inSharing(event.submitter, async () => {
     const repository = data.get("sharing-source") === "repo";
     const file = byId("sharing-file");
@@ -275,7 +275,7 @@ function applyImportFields(review) {
   };
 }
 on("resolve-sharing", "click", (event) => {
-  const isCurrent = captureSharingView(sharingTarget, true);
+  const isCurrent = captureSharingView(sharingTarget, { reviewScoped: true });
   void inSharing(event.currentTarget, async () => {
     const review = sharingReview;
     if (!review?.preview.conflicts.every(({ path }) => Object.hasOwn(review.choices, path))) {
@@ -302,7 +302,7 @@ on("apply-sharing", "click", (event) => {
     const review = sharingReview;
     if (!review || review.preview.conflicts?.length) throw new Error("Review the proposed changes before applying the import.");
     if (review.create) {
-      const isCurrent = captureSharingView(sharingTarget, true);
+      const isCurrent = captureSharingView(sharingTarget, { reviewScoped: true });
       const opening = sharingOpening;
       const sectionIsCurrent = captureSettingsSectionVisit("sharing");
       try {
@@ -330,7 +330,7 @@ on("apply-sharing", "click", (event) => {
       return;
     }
     const target = review.preview.workspace_id;
-    const isCurrent = captureSharingView(target, true);
+    const isCurrent = captureSharingView(target, { reviewScoped: true });
     let result;
     try {
       result = await execute("sharing.apply_import", {
@@ -353,7 +353,7 @@ on("apply-sharing", "click", (event) => {
     if (conflict) throw new Error("Workspace settings changed. Preview the import again.");
     if (!sharingPreservesSettingsDraft) replaceSettingsDraft(cachedSettingsState(target));
     else recordSettingsConflict(state);
-    const canShowFeedback = captureSharingView(target, true);
+    const canShowFeedback = captureSharingView(target, { reviewScoped: true });
     await refreshWorkspace(true);
     if (!canShowFeedback()) return;
     byId("sharing-status").textContent = "Workspace settings imported.";
