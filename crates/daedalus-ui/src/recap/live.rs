@@ -1,7 +1,11 @@
 use super::{Recap, RecapEntry, replay::excerpt};
 use crate::bridge::UiEvent;
 use crate::pane_view::PaneViewState;
-use daedalus_proto::{AgentState, PaneId, PaneRole, ServerEvent};
+use daedalus_proto::types::Workspace;
+use daedalus_proto::{
+    AgentState, ContainerHealth, ExternalStatus, GitWorkspaceStatus, PaneId, PaneRole, PortMapping,
+    ServerEvent,
+};
 use std::collections::HashMap;
 
 fn short_label(text: &str) -> String {
@@ -15,7 +19,7 @@ impl Recap {
     pub(super) fn observe_live(
         &mut self,
         event: &UiEvent,
-        workspaces: &[daedalus_proto::types::Workspace<PaneId>],
+        workspaces: &[Workspace<PaneId>],
         panes: &HashMap<PaneId, PaneViewState>,
     ) {
         let workspace = |id| workspaces.iter().find(|ws| ws.id == id);
@@ -43,31 +47,7 @@ impl Recap {
                 git_branch,
             } => {
                 if let Some(ws) = workspace(*workspace_id) {
-                    if ws.git_branch != *git_branch || ws.git_status != *git_status {
-                        self.record(*workspace_id, None, || "Git status changed".into());
-                    }
-                    if ws.bound_ports != *bound_ports {
-                        self.record(*workspace_id, None, || {
-                            format!("Ports changed · {} bound", bound_ports.len())
-                        });
-                    }
-                    if ws.containers != *containers {
-                        self.record(*workspace_id, None, || {
-                            if let Some(changed) =
-                                containers.iter().find(|c| !ws.containers.contains(c))
-                            {
-                                let name = changed.service.as_deref().unwrap_or(&changed.name);
-                                let status = changed.health.as_deref().unwrap_or(&changed.state);
-                                format!("{} reported {}", short_label(name), short_label(status))
-                            } else if let Some(removed) =
-                                ws.containers.iter().find(|c| !containers.contains(c))
-                            {
-                                format!("{} left inventory", short_label(&removed.name))
-                            } else {
-                                "Container inventory updated".into()
-                            }
-                        });
-                    }
+                    self.runtime_changes(ws, bound_ports, containers, git_status, git_branch);
                 }
             }
             UiEvent::ServerEvent(ServerEvent::GridDelta(delta)) => {
@@ -119,16 +99,7 @@ impl Recap {
             UiEvent::ServerEvent(ServerEvent::ExternalStatusUpdated {
                 workspace_id,
                 status,
-            }) if workspace(*workspace_id).is_some_and(|ws| {
-                !ws.external_statuses.iter().any(|old| {
-                    old.source == status.source
-                        && (old.updated_at_ms > status.updated_at_ms
-                            || (old.label == status.label
-                                && old.level == status.level
-                                && old.detail == status.detail))
-                })
-            }) =>
-            {
+            }) if workspace(*workspace_id).is_some_and(|ws| status_is_new(ws, status)) => {
                 self.record(*workspace_id, None, || {
                     if status.label.trim().is_empty() {
                         return format!("{} cleared status", short_label(&status.source));
@@ -143,4 +114,51 @@ impl Recap {
             _ => {}
         }
     }
+    fn runtime_changes(
+        &mut self,
+        ws: &Workspace<PaneId>,
+        bound_ports: &[PortMapping],
+        containers: &[ContainerHealth],
+        git_status: &Option<GitWorkspaceStatus>,
+        git_branch: &Option<String>,
+    ) {
+        if ws.git_branch != *git_branch || ws.git_status != *git_status {
+            self.record(ws.id, None, || "Git status changed".into());
+        }
+        if ws.bound_ports != *bound_ports {
+            self.record(ws.id, None, || {
+                format!("Ports changed · {} bound", bound_ports.len())
+            });
+        }
+        if ws.containers != *containers {
+            self.record(ws.id, None, || {
+                container_change_label(&ws.containers, containers)
+            });
+        }
+    }
+}
+
+/// The first container that appeared or changed, else the first that left.
+fn container_change_label(old: &[ContainerHealth], new: &[ContainerHealth]) -> String {
+    if let Some(changed) = new.iter().find(|c| !old.contains(c)) {
+        let name = changed.service.as_deref().unwrap_or(&changed.name);
+        let status = changed.health.as_deref().unwrap_or(&changed.state);
+        format!("{} reported {}", short_label(name), short_label(status))
+    } else if let Some(removed) = old.iter().find(|c| !new.contains(c)) {
+        format!("{} left inventory", short_label(&removed.name))
+    } else {
+        "Container inventory updated".into()
+    }
+}
+
+/// A status is new unless the workspace already holds a newer one from the
+/// same source, or the same label, level and detail.
+fn status_is_new(ws: &Workspace<PaneId>, status: &ExternalStatus) -> bool {
+    !ws.external_statuses.iter().any(|old| {
+        old.source == status.source
+            && (old.updated_at_ms > status.updated_at_ms
+                || (old.label == status.label
+                    && old.level == status.level
+                    && old.detail == status.detail))
+    })
 }
