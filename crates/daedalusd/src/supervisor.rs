@@ -132,55 +132,8 @@ impl Supervisor {
             })
             .map_err(|e| format!("openpty failed: {e}"))?;
 
-        let (mut cmd, systemd_unit) = match self.mode {
-            IsolationMode::SystemdScope => {
-                let unit = format!("daedalus-{}-{}", workspace_id.short(), pane_id.short());
-                let mut cb = CommandBuilder::new("systemd-run");
-                cb.args([
-                    "--user",
-                    "--scope",
-                    "--quiet",
-                    &format!("--unit={unit}"),
-                    &format!("--working-directory={}", cwd.display()),
-                    "--",
-                ]);
-                #[cfg(target_os = "linux")]
-                {
-                    let search_path = launch
-                        .extra_env
-                        .get("PATH")
-                        .or_else(|| env.get("PATH"))
-                        .map(std::ffi::OsStr::new)
-                        .or_else(|| cb.get_env("PATH"));
-                    cb.arg(resolve_scope_executable(&launch.program, cwd, search_path)?);
-                }
-                #[cfg(not(target_os = "linux"))]
-                cb.arg(&launch.program);
-                for arg in &launch.args {
-                    cb.arg(arg);
-                }
-                (cb, Some(format!("{unit}.scope")))
-            }
-            IsolationMode::PgidFallback | IsolationMode::WindowsProcessTree => {
-                let mut cb = CommandBuilder::new(&launch.program);
-                for arg in &launch.args {
-                    cb.arg(arg);
-                }
-                cb.cwd(cwd);
-                (cb, None)
-            }
-        };
-
-        cmd.env("TERM", "xterm-256color");
-        cmd.env("DAEDALUS_WORKSPACE_ID", workspace_id.to_string());
-        cmd.env("DAEDALUS_PANE_ID", pane_id.to_string());
-        cmd.env("DAEDALUS_PANE_ROLE", role.to_string());
-        for (k, v) in env {
-            cmd.env(k, v);
-        }
-        for (k, v) in &launch.extra_env {
-            cmd.env(k, v);
-        }
+        let (cmd, systemd_unit) =
+            build_command(self.mode, workspace_id, pane_id, role, cwd, launch, env)?;
 
         let child = pair
             .slave
@@ -197,15 +150,7 @@ impl Supervisor {
             .take_writer()
             .map_err(|e| format!("take master writer failed: {e}"))?;
 
-        let launch_preset = match role {
-            PaneRole::Agent => daedalus_proto::agent_launch_preset(&launch.program)
-                .or((!launch.direct).then_some("shell")),
-            PaneRole::Runner if launch.direct => {
-                daedalus_proto::cargo_runner_launch_preset_for_args(&launch.program, &launch.args)
-            }
-            _ => None,
-        }
-        .map(str::to_owned);
+        let launch_preset = launch_preset(role, launch);
         Ok(SpawnedPty {
             direct: launch.direct,
             launch_preset,
@@ -222,6 +167,82 @@ impl Supervisor {
             },
         })
     }
+}
+
+/// Builds the pane command for the isolation mode, with the pane identity and caller
+/// environment layered under the launch spec's own variables. Also returns the systemd unit.
+fn build_command(
+    mode: IsolationMode,
+    workspace_id: WorkspaceId,
+    pane_id: PaneId,
+    role: PaneRole,
+    cwd: &Path,
+    launch: &ShellLaunchSpec,
+    env: &HashMap<String, String>,
+) -> Result<(CommandBuilder, Option<String>), String> {
+    let (mut cmd, systemd_unit) = match mode {
+        IsolationMode::SystemdScope => {
+            let unit = format!("daedalus-{}-{}", workspace_id.short(), pane_id.short());
+            let mut cb = CommandBuilder::new("systemd-run");
+            cb.args([
+                "--user",
+                "--scope",
+                "--quiet",
+                &format!("--unit={unit}"),
+                &format!("--working-directory={}", cwd.display()),
+                "--",
+            ]);
+            #[cfg(target_os = "linux")]
+            {
+                let search_path = launch
+                    .extra_env
+                    .get("PATH")
+                    .or_else(|| env.get("PATH"))
+                    .map(std::ffi::OsStr::new)
+                    .or_else(|| cb.get_env("PATH"));
+                cb.arg(resolve_scope_executable(&launch.program, cwd, search_path)?);
+            }
+            #[cfg(not(target_os = "linux"))]
+            cb.arg(&launch.program);
+            for arg in &launch.args {
+                cb.arg(arg);
+            }
+            (cb, Some(format!("{unit}.scope")))
+        }
+        IsolationMode::PgidFallback | IsolationMode::WindowsProcessTree => {
+            let mut cb = CommandBuilder::new(&launch.program);
+            for arg in &launch.args {
+                cb.arg(arg);
+            }
+            cb.cwd(cwd);
+            (cb, None)
+        }
+    };
+
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("DAEDALUS_WORKSPACE_ID", workspace_id.to_string());
+    cmd.env("DAEDALUS_PANE_ID", pane_id.to_string());
+    cmd.env("DAEDALUS_PANE_ROLE", role.to_string());
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    for (k, v) in &launch.extra_env {
+        cmd.env(k, v);
+    }
+    Ok((cmd, systemd_unit))
+}
+
+/// Names the launch preset a pane started with, for agents and direct Cargo runners.
+fn launch_preset(role: PaneRole, launch: &ShellLaunchSpec) -> Option<String> {
+    match role {
+        PaneRole::Agent => daedalus_proto::agent_launch_preset(&launch.program)
+            .or((!launch.direct).then_some("shell")),
+        PaneRole::Runner if launch.direct => {
+            daedalus_proto::cargo_runner_launch_preset_for_args(&launch.program, &launch.args)
+        }
+        _ => None,
+    }
+    .map(str::to_owned)
 }
 
 // portable-pty starts systemd-run here, so resolve its child on the daemon
@@ -464,6 +485,45 @@ mod tests {
     use std::io::BufRead;
     #[cfg(unix)]
     use tempfile::TempDir;
+
+    #[test]
+    fn launch_preset_names_agents_shells_and_direct_cargo_runners() {
+        let spec = |direct: bool, program: &str, args: &[&str]| ShellLaunchSpec {
+            direct,
+            program: program.to_owned(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            extra_env: HashMap::new(),
+        };
+        assert_eq!(
+            launch_preset(PaneRole::Agent, &spec(true, "/usr/bin/claude", &[])).as_deref(),
+            Some("claude")
+        );
+        assert_eq!(
+            launch_preset(PaneRole::Agent, &spec(false, "/bin/bash", &[])).as_deref(),
+            Some("shell")
+        );
+        assert_eq!(
+            launch_preset(PaneRole::Agent, &spec(true, "/bin/bash", &[])),
+            None
+        );
+        assert_eq!(
+            launch_preset(
+                PaneRole::Runner,
+                &spec(true, "cargo", &["+nightly", "test"])
+            )
+            .as_deref(),
+            daedalus_proto::cargo_launch_preset("cargo", Some("test"))
+        );
+        assert!(launch_preset(PaneRole::Runner, &spec(true, "cargo", &["test"])).is_some());
+        assert_eq!(
+            launch_preset(PaneRole::Runner, &spec(false, "cargo", &["test"])),
+            None
+        );
+        assert_eq!(
+            launch_preset(PaneRole::Service, &spec(true, "cargo", &["test"])),
+            None
+        );
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
