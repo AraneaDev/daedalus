@@ -1,23 +1,18 @@
 use daedalus_proto::{PaneRole, WidgetConfig, WorkspaceId};
-use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fs, io::ErrorKind, path::Path};
 use tracing::warn;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
-pub struct WorkspaceWidgets {
-    pub service: WidgetConfig,
-    pub runner: WidgetConfig,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub service_enabled: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub runner_enabled: Option<bool>,
-    pub hide_cargo_test: bool,
-    pub hide_cargo_check: bool,
+/// The daemon's pane widget settings double as the local per-workspace widget file.
+/// TOML leaves out unset `Option` fields, so the file never carries the `None` overrides.
+pub type WorkspaceWidgets = daedalus_proto::workbench::PaneWidgets;
+
+pub(crate) trait WorkspaceWidgetsExt {
+    fn for_role(&self, role: PaneRole) -> Option<&WidgetConfig>;
+    fn includes(&self, role: PaneRole, automatic: bool) -> bool;
 }
 
-impl WorkspaceWidgets {
-    pub(crate) fn for_role(&self, role: PaneRole) -> Option<&WidgetConfig> {
+impl WorkspaceWidgetsExt for WorkspaceWidgets {
+    fn for_role(&self, role: PaneRole) -> Option<&WidgetConfig> {
         match role {
             PaneRole::Service => Some(&self.service),
             PaneRole::Runner => Some(&self.runner),
@@ -25,37 +20,11 @@ impl WorkspaceWidgets {
         }
     }
 
-    pub(crate) fn includes(&self, role: PaneRole, automatic: bool) -> bool {
+    fn includes(&self, role: PaneRole, automatic: bool) -> bool {
         match role {
             PaneRole::Service => self.service_enabled.unwrap_or(automatic),
             PaneRole::Runner => self.runner_enabled.unwrap_or(automatic),
             PaneRole::Agent => false,
-        }
-    }
-}
-
-impl From<WorkspaceWidgets> for daedalus_proto::workbench::PaneWidgets {
-    fn from(widgets: WorkspaceWidgets) -> Self {
-        Self {
-            service: widgets.service,
-            runner: widgets.runner,
-            service_enabled: widgets.service_enabled,
-            runner_enabled: widgets.runner_enabled,
-            hide_cargo_test: widgets.hide_cargo_test,
-            hide_cargo_check: widgets.hide_cargo_check,
-        }
-    }
-}
-
-impl From<daedalus_proto::workbench::PaneWidgets> for WorkspaceWidgets {
-    fn from(widgets: daedalus_proto::workbench::PaneWidgets) -> Self {
-        Self {
-            service: widgets.service,
-            runner: widgets.runner,
-            service_enabled: widgets.service_enabled,
-            runner_enabled: widgets.runner_enabled,
-            hide_cargo_test: widgets.hide_cargo_test,
-            hide_cargo_check: widgets.hide_cargo_check,
         }
     }
 }
@@ -128,6 +97,56 @@ pub fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The widget files are TOML, which leaves out `None` fields by itself, so these exact
+    // texts hold without any `skip_serializing_if` on the shared proto type.
+    #[test]
+    fn widget_files_keep_their_exact_toml_text() {
+        let set = WorkspaceWidgets {
+            service: WidgetConfig {
+                preset: Some("web".into()),
+                show_duration: Some(true),
+                ..Default::default()
+            },
+            runner: WidgetConfig {
+                label: Some("Compiler".into()),
+                show_warnings: Some(false),
+                ..Default::default()
+            },
+            service_enabled: Some(true),
+            runner_enabled: Some(false),
+            hide_cargo_test: true,
+            hide_cargo_check: false,
+        };
+        let partial = WorkspaceWidgets {
+            service_enabled: None,
+            hide_cargo_check: true,
+            ..set.clone()
+        };
+        let cases = [
+            (
+                WorkspaceWidgets::default(),
+                "hide_cargo_test = false\nhide_cargo_check = false\n\n[service]\n\n[runner]\n",
+            ),
+            (
+                set,
+                "service_enabled = true\nrunner_enabled = false\nhide_cargo_test = true\n\
+                 hide_cargo_check = false\n\n[service]\npreset = \"web\"\nshow_duration = true\n\n\
+                 [runner]\nlabel = \"Compiler\"\nshow_warnings = false\n",
+            ),
+            (
+                partial,
+                "runner_enabled = false\nhide_cargo_test = true\nhide_cargo_check = true\n\n\
+                 [service]\npreset = \"web\"\nshow_duration = true\n\n\
+                 [runner]\nlabel = \"Compiler\"\nshow_warnings = false\n",
+            ),
+        ];
+        for (widgets, expected) in cases {
+            let text = toml::to_string_pretty(&widgets).unwrap();
+            assert_eq!(text, expected);
+            assert_eq!(toml::from_str::<WorkspaceWidgets>(&text).unwrap(), widgets);
+        }
+    }
 
     #[test]
     fn widget_overrides_round_trip_and_stay_in_their_workspace() {

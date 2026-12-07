@@ -420,6 +420,7 @@ impl TextRenderer {
 
     /// Updates dirty terminal row buffers, rebuilds UI chrome text buffers, and uploads
     /// text areas to the `glyphon` atlas.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn prepare(
         &mut self,

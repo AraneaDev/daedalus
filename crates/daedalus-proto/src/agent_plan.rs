@@ -133,6 +133,38 @@ pub enum TaskStatus {
     Cancelled,
 }
 
+impl PlanStatus {
+    /// The wording every client shows for this status. The browser keeps a copy
+    /// in `workbench-agent-plans.js`, checked by a daemon test.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::WaitingForPlan => "Waiting for plan",
+            Self::AwaitingApproval => "Awaiting approval",
+            Self::Running => "In progress",
+            Self::Completed => "Completed",
+            Self::Cancelled => "Cancelled",
+        }
+    }
+}
+
+impl TaskStatus {
+    /// The wording every client shows for this status. The browser keeps a copy
+    /// in `workbench-agent-plans.js`, checked by a daemon test.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::WaitingOnPrerequisites => "Waiting on prerequisites",
+            Self::WaitingForAssignee => "Waiting for assignee",
+            Self::WaitingForWriter => "Waiting for writer",
+            Self::Ready => "Ready",
+            Self::Running => "In progress",
+            Self::Blocked => "Blocked",
+            Self::Interrupted => "Interrupted",
+            Self::Done => "Done",
+            Self::Cancelled => "Cancelled",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Approval {
     pub revision: u64,

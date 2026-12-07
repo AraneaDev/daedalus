@@ -127,6 +127,8 @@ fn inspection() -> SetupInspection {
         dependency_install: None,
         host: "daemon-host".into(),
         platform: "linux".into(),
+        install_commands: None,
+        guides: None,
     }
 }
 

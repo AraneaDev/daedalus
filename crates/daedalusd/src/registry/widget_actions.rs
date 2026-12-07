@@ -1,4 +1,5 @@
 use super::Registry;
+use super::panes::{PaneInstallKind, PaneLaunch};
 use crate::workbench::command;
 use crate::workbench::runtime::{WidgetInputs, evaluate_widget};
 use crate::workbench::store::{Change, RepoLink};
@@ -246,18 +247,14 @@ impl Registry {
             } => {
                 let (cols, rows) = button_size.unwrap_or((120, 36));
                 let pane = self
-                    .install_pane(
+                    .install_pane(PaneLaunch::new(
                         id,
                         PaneRole::Runner,
                         Some(command.argv.clone()),
-                        None,
                         cols,
                         rows,
-                        Default::default(),
-                        None,
-                        false,
-                        None,
-                    )
+                        PaneInstallKind::Extra,
+                    ))
                     .await?;
                 if button_size.is_some() {
                     return Ok((WidgetActionResult::RunnerStarted(pane), true));

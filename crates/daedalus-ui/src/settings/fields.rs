@@ -26,7 +26,7 @@ impl SettingsDialog {
             Page::CustomWidgets => self.custom_field(),
             Page::Templates if self.template_edit.is_some() => self.custom_field(),
             Page::Templates => None,
-            Page::Diagnostics | Page::Status => self.diagnostic_field(self.focus),
+            Page::Diagnostics | Page::Status => self.status_field(self.focus),
         }
     }
 
@@ -66,7 +66,7 @@ impl SettingsDialog {
             };
         }
         if matches!(self.page, Page::Diagnostics | Page::Status) {
-            return self.diagnostic_value(control);
+            return self.status_value(control);
         }
         if self.is_custom_page() || self.template_edit.is_some() {
             return self.custom_value(control);

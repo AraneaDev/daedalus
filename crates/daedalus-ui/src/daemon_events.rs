@@ -70,9 +70,9 @@ impl DaedalusApp {
         self.cancel_find_anchor();
         self.anchored_scrollback_supported = false;
         self.pause_layout_saves();
-        self.seeding_workbench.clear();
-        self.watched_workbench = None;
-        self.widget_refresh_at = None;
+        self.workbench_sync.seeding_workbench.clear();
+        self.workbench_sync.watched_workbench = None;
+        self.workbench_sync.widget_refresh_at = None;
         self.setup_disconnected();
         self.history.connection(false);
         self.interrupt_workspace_activity();

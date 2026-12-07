@@ -60,7 +60,7 @@ fn first_split_waits_for_the_revision_zero_snapshot_and_survives_reconnect() {
         Ok(ResponsePayload::Workbench(saved)),
     );
     assert!(!w.app.state.zoomed());
-    assert!(!w.app.layout_saves.contains_key(&id));
+    assert!(!w.app.workbench_sync.layout_saves.contains_key(&id));
 }
 
 #[test]
@@ -93,7 +93,7 @@ fn first_layout_rebases_after_a_retried_legacy_widget_seed() {
             panic!("expected a seed document");
         };
         assert!(!document.layout.split_view);
-        assert_eq!(document.pane_widgets, Some(legacy.clone().into()));
+        assert_eq!(document.pane_widgets, Some(legacy.clone()));
         assert!(w.idle());
         if attempt == 0 {
             w.app.handle_ui_action(UiAction::ToggleZoom);
@@ -120,7 +120,7 @@ fn first_layout_rebases_after_a_retried_legacy_widget_seed() {
     let (_, revision, saved) = next_layout_save(&w, id);
     assert_eq!(revision, 1);
     assert!(saved.document.layout.split_view);
-    assert_eq!(saved.document.pane_widgets, Some(legacy.into()));
+    assert_eq!(saved.document.pane_widgets, Some(legacy));
 }
 
 #[test]
@@ -377,7 +377,7 @@ fn reconnect_reloads_a_layout_base_and_workspace_removal_discards_the_pending_sa
     w.app
         .handle_daemon_event(UiEvent::WorkspaceMembershipLoaded(Vec::new()));
     w.commands.try_iter().for_each(drop);
-    assert!(!w.app.layout_saves.contains_key(&id));
+    assert!(!w.app.workbench_sync.layout_saves.contains_key(&id));
     daemon_workbench_reply(
         &mut w,
         id,

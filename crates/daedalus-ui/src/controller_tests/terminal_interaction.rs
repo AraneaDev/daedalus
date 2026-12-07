@@ -643,7 +643,8 @@ fn double_click_selects_the_wrapped_png_path_through_unused_padding() {
 #[test]
 fn stationary_hover_tracks_a_terminal_link_update_without_sending_pty_motion() {
     use daedalus_proto::{
-        Cell, GridDelta, GridRow, MouseTracking, ServerEvent, TerminalModes, types::LinkSpan,
+        Cell, GridDelta, GridRow, MouseTracking, ServerEvent, TerminalModes,
+        terminal_grid::LinkSpan,
     };
     use daedalus_ui::links::DetectedLink;
 

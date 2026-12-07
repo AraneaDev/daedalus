@@ -1,3 +1,4 @@
+use super::panes::ProjectCommands;
 use super::{DefaultPanes, Registry};
 use crate::pane_actor::PaneHandle;
 use daedalus_proto::actions::{
@@ -211,7 +212,11 @@ impl Registry {
                     target.into_command(),
                     options.cols,
                     options.rows,
-                    options.launch_project_commands,
+                    if options.launch_project_commands {
+                        ProjectCommands::Launch
+                    } else {
+                        ProjectCommands::Skip
+                    },
                 )
                 .await
             {

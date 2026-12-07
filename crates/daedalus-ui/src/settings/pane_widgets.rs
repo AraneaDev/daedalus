@@ -1,7 +1,7 @@
 use super::{Control, SettingsAction, SettingsDialog};
-use crate::workspace_widgets::WorkspaceWidgets;
+use crate::workspace_widgets::{WorkspaceWidgets, WorkspaceWidgetsExt};
 use Control::*;
-use daedalus_proto::PaneRole;
+use daedalus_proto::{PaneRole, RunnerPreset};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaneWidgetGroup {
@@ -74,24 +74,25 @@ impl PaneWidgetPreset {
         }
     }
 
-    fn key(self) -> Option<&'static str> {
+    const fn runner_preset(self) -> Option<RunnerPreset> {
         Some(match self {
-            Self::Service => "service",
-            Self::Command => "command",
-            Self::CargoTest => "cargo-test",
-            Self::CargoCheck => "cargo-check",
+            Self::Service => RunnerPreset::Service,
+            Self::Command => RunnerPreset::Command,
+            Self::CargoTest => RunnerPreset::CargoTest,
+            Self::CargoCheck => RunnerPreset::CargoCheck,
             Self::ProjectDefault | Self::Custom => return None,
         })
     }
 
+    fn key(self) -> Option<&'static str> {
+        self.runner_preset().map(RunnerPreset::id)
+    }
+
     fn label(self) -> &'static str {
-        match self {
-            Self::ProjectDefault => "Project default",
-            Self::Service => "Service",
-            Self::Command => "Command",
-            Self::CargoTest => "Cargo Test",
-            Self::CargoCheck => "Cargo Check",
-            Self::Custom => "Custom",
+        match self.runner_preset() {
+            Some(preset) => preset.label(),
+            None if self == Self::Custom => "Custom",
+            None => "Project default",
         }
     }
 }
@@ -106,6 +107,15 @@ impl SettingsDialog {
     pub fn set_automatic_widgets(&mut self, service: bool, runner: bool) {
         self.automatic_service_widget = service;
         self.automatic_runner_widget = runner;
+    }
+
+    pub fn widgets_saved(&self) -> bool {
+        self.widgets_saved
+    }
+
+    pub fn mark_pane_widgets_saved(&mut self, widgets: WorkspaceWidgets) {
+        self.reset_pane_widget_draft(widgets);
+        self.widgets_saved = true;
     }
 
     pub fn reset_pane_widget_draft(&mut self, widgets: WorkspaceWidgets) {

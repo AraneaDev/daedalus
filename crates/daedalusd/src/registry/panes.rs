@@ -1,4 +1,4 @@
-use super::Registry;
+use super::{Registry, WorkspaceRecord};
 use crate::pane_actor::{PaneHandle, native_terminal_grid_dimensions};
 use daedalus_proto::{
     Assignment, PaneId, PaneRole, PaneStatus, PaneSummary, ProtoError, WorkspaceId,
@@ -7,6 +7,72 @@ use std::collections::{HashMap, HashSet};
 
 const DEFAULT_ROLES: [PaneRole; 3] = [PaneRole::Agent, PaneRole::Service, PaneRole::Runner];
 
+/// Whether an installed pane fills one of the workspace's default roles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PaneInstallKind {
+    Default,
+    Extra,
+}
+
+/// Everything `install_pane` needs to start one pane.
+pub(super) struct PaneLaunch {
+    pub(super) workspace_id: WorkspaceId,
+    pub(super) role: PaneRole,
+    pub(super) command: Option<Vec<String>>,
+    pub(super) shell: Option<String>,
+    pub(super) cols: u16,
+    pub(super) rows: u16,
+    pub(super) env: HashMap<String, String>,
+    /// The pane this launch replaces once it has started.
+    pub(super) replaces: Option<PaneId>,
+    pub(super) kind: PaneInstallKind,
+    pub(super) assignment: Option<Assignment>,
+}
+
+impl PaneLaunch {
+    /// A launch with the login shell, no extra env, no pane to replace and no assignment.
+    pub(super) fn new(
+        workspace_id: WorkspaceId,
+        role: PaneRole,
+        command: Option<Vec<String>>,
+        cols: u16,
+        rows: u16,
+        kind: PaneInstallKind,
+    ) -> Self {
+        Self {
+            workspace_id,
+            role,
+            command,
+            shell: None,
+            cols,
+            rows,
+            env: HashMap::new(),
+            replaces: None,
+            kind,
+            assignment: None,
+        }
+    }
+}
+
+/// Whether a default pane launch may use the project's saved assignment for its role.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ProjectCommands {
+    Launch,
+    Skip,
+}
+
+/// A saved assignment replaces the caller's command; a default-shell assignment means the login shell.
+fn default_pane_command(
+    saved: Option<&Assignment>,
+    command: Option<Vec<String>>,
+) -> Option<Vec<String>> {
+    match saved {
+        Some(saved) if saved.uses_default_shell() => None,
+        Some(saved) => Some(saved.argv.clone()),
+        None => command,
+    }
+}
+
 pub(super) enum DefaultPanes {
     Manual,
     Pending(HashSet<PaneRole>),
@@ -14,10 +80,10 @@ pub(super) enum DefaultPanes {
 }
 
 impl DefaultPanes {
-    fn record_install(&mut self, role: PaneRole, is_default: bool) {
+    fn record_install(&mut self, role: PaneRole, kind: PaneInstallKind) {
         if let Self::Pending(roles) = self {
             // A manually populated workspace keeps the pane arrangement its caller selected.
-            if !is_default && roles.is_empty() {
+            if kind == PaneInstallKind::Extra && roles.is_empty() {
                 *self = Self::Complete;
             } else {
                 roles.insert(role);
@@ -59,18 +125,18 @@ impl Registry {
         pane_env: HashMap<String, String>,
     ) -> Result<PaneSummary, ProtoError> {
         let _lifecycle = self.lock_workspace_lifecycle(workspace_id).await?;
-        self.install_pane(
-            workspace_id,
-            role,
-            command,
+        self.install_pane(PaneLaunch {
             shell,
-            cols,
-            rows,
-            pane_env,
-            None,
-            false,
-            None,
-        )
+            env: pane_env,
+            ..PaneLaunch::new(
+                workspace_id,
+                role,
+                command,
+                cols,
+                rows,
+                PaneInstallKind::Extra,
+            )
+        })
         .await
     }
 
@@ -111,18 +177,18 @@ impl Registry {
         rows: u16,
     ) -> Result<PaneSummary, ProtoError> {
         let command = (!assignment.uses_default_shell()).then(|| assignment.argv.clone());
-        self.install_pane(
-            workspace_id,
-            assignment.role,
-            command,
-            None,
-            cols,
-            rows,
-            HashMap::new(),
-            None,
-            false,
-            Some(assignment),
-        )
+        let role = assignment.role;
+        self.install_pane(PaneLaunch {
+            assignment: Some(assignment),
+            ..PaneLaunch::new(
+                workspace_id,
+                role,
+                command,
+                cols,
+                rows,
+                PaneInstallKind::Extra,
+            )
+        })
         .await
     }
 
@@ -168,7 +234,7 @@ impl Registry {
             command,
             cols,
             rows,
-            true,
+            ProjectCommands::Launch,
         )
         .await
     }
@@ -180,7 +246,7 @@ impl Registry {
         command: Option<Vec<String>>,
         cols: u16,
         rows: u16,
-        launch_project_commands: bool,
+        project_commands: ProjectCommands,
     ) -> Result<daedalus_proto::ResponsePayload, ProtoError> {
         use daedalus_proto::ResponsePayload;
         let _lifecycle = self.lock_workspace_lifecycle(workspace_id).await?;
@@ -190,59 +256,74 @@ impl Registry {
             .ok_or(ProtoError::WorkspaceNotFound(workspace_id))?;
         if matches!(&ws.default_panes, DefaultPanes::Pending(done) if !done.contains(&role)) {
             drop(workspaces);
-            let saved = if launch_project_commands {
-                let workbench = self.workbench(workspace_id).await?;
-                if workbench.revision > 0 {
-                    workbench
-                        .document
-                        .assignments
-                        .into_iter()
-                        .find(|entry| entry.role == role)
-                } else {
-                    None
+            let saved = match project_commands {
+                ProjectCommands::Launch => {
+                    self.saved_default_assignment(workspace_id, role).await?
                 }
-            } else {
-                None
+                ProjectCommands::Skip => None,
             };
-            let command = if let Some(saved) = &saved {
-                if saved.uses_default_shell() {
-                    None
-                } else {
-                    Some(saved.argv.clone())
-                }
-            } else {
-                command
-            };
-            let can_fall_back = command.as_ref().is_some_and(|argv| !argv.is_empty());
-            let spawned = self
-                .install_pane(
-                    workspace_id,
-                    role,
-                    command,
-                    None,
-                    cols,
-                    rows,
-                    HashMap::new(),
-                    None,
-                    true,
-                    saved,
-                )
-                .await;
-            return match spawned {
-                Err(ProtoError::SpawnFailed(command_error)) if can_fall_back => {
-                    let mut shell = self
-                        .install_pane(
-                            workspace_id,
-                            role,
-                            None,
-                            None,
-                            cols,
-                            rows,
-                            HashMap::new(),
-                            None,
-                            true,
-                            None,
-                        )
+            let command = default_pane_command(saved.as_ref(), command);
+            return self
+                .spawn_default_with_shell_fallback(PaneLaunch {
+                    assignment: saved,
+                    ..PaneLaunch::new(
+                        workspace_id,
+                        role,
+                        command,
+                        cols,
+                        rows,
+                        PaneInstallKind::Default,
+                    )
+                })
+                .await
+                .map(ResponsePayload::PaneSpawned);
+        }
+
+        let existing = self.existing_default_pane(ws, role).await;
+        drop(workspaces);
+        let summary = match existing {
+            Some(handle) => Some(handle.summary().await?),
+            None => None,
+        };
+        Ok(ResponsePayload::DefaultPaneExisting(summary))
+    }
+
+    /// The saved project assignment for a default role, once the workbench has been saved.
+    async fn saved_default_assignment(
+        &self,
+        workspace_id: WorkspaceId,
+        role: PaneRole,
+    ) -> Result<Option<Assignment>, ProtoError> {
+        let workbench = self.workbench(workspace_id).await?;
+        if workbench.revision == 0 {
+            return Ok(None);
+        }
+        Ok(workbench
+            .document
+            .assignments
+            .into_iter()
+            .find(|entry| entry.role == role))
+    }
+
+    /// Installs a default pane, and when its command fails to spawn, the login shell in its
+    /// place. The caller holds the workspace lifecycle lock.
+    async fn spawn_default_with_shell_fallback(
+        &self,
+        launch: PaneLaunch,
+    ) -> Result<PaneSummary, ProtoError> {
+        let can_fall_back = launch.command.as_ref().is_some_and(|argv| !argv.is_empty());
+        let shell_launch = PaneLaunch::new(
+            launch.workspace_id,
+            launch.role,
+            None,
+            launch.cols,
+            launch.rows,
+            PaneInstallKind::Default,
+        );
+        match self.install_pane(launch).await {
+            Err(ProtoError::SpawnFailed(command_error)) if can_fall_back => {
+                let mut shell =
+                    self.install_pane(shell_launch)
                         .await
                         .map_err(|error| match error {
                             ProtoError::SpawnFailed(shell_error) => ProtoError::SpawnFailed(
@@ -250,28 +331,26 @@ impl Registry {
                             ),
                             other => other,
                         })?;
-                    shell.default_shell_fallback = Some(command_error);
-                    Ok(ResponsePayload::PaneSpawned(shell))
-                }
-                other => other.map(ResponsePayload::PaneSpawned),
-            };
+                shell.default_shell_fallback = Some(command_error);
+                Ok(shell)
+            }
+            other => other,
         }
+    }
 
-        let existing = {
-            let panes = self.panes.read().await;
-            ws.pane_ids
-                .iter()
-                .rev()
-                .filter_map(|id| panes.get(id))
-                .find(|pane| pane.role() == role)
-                .cloned()
-        };
-        drop(workspaces);
-        let summary = match existing {
-            Some(handle) => Some(handle.summary().await?),
-            None => None,
-        };
-        Ok(ResponsePayload::DefaultPaneExisting(summary))
+    /// The most recent pane in `role`. The caller holds the workspaces read lock.
+    async fn existing_default_pane(
+        &self,
+        ws: &WorkspaceRecord,
+        role: PaneRole,
+    ) -> Option<PaneHandle> {
+        let panes = self.panes.read().await;
+        ws.pane_ids
+            .iter()
+            .rev()
+            .filter_map(|id| panes.get(id))
+            .find(|pane| pane.role() == role)
+            .cloned()
     }
 
     pub async fn replace_agent_pane(
@@ -305,36 +384,34 @@ impl Registry {
                 _ => {}
             }
         }
-        self.install_pane(
-            workspace_id,
-            PaneRole::Agent,
-            command,
-            None,
-            cols,
-            rows,
-            HashMap::new(),
-            old_pane_id,
-            false,
-            None,
-        )
+        self.install_pane(PaneLaunch {
+            replaces: old_pane_id,
+            ..PaneLaunch::new(
+                workspace_id,
+                PaneRole::Agent,
+                command,
+                cols,
+                rows,
+                PaneInstallKind::Extra,
+            )
+        })
         .await
     }
 
     /// The caller holds the workspace lifecycle lock until installation completes.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) async fn install_pane(
-        &self,
-        workspace_id: WorkspaceId,
-        role: PaneRole,
-        command: Option<Vec<String>>,
-        shell: Option<String>,
-        cols: u16,
-        rows: u16,
-        pane_env: HashMap<String, String>,
-        old_pane_id: Option<PaneId>,
-        is_default: bool,
-        assignment: Option<Assignment>,
-    ) -> Result<PaneSummary, ProtoError> {
+    pub(super) async fn install_pane(&self, launch: PaneLaunch) -> Result<PaneSummary, ProtoError> {
+        let PaneLaunch {
+            workspace_id,
+            role,
+            command,
+            shell,
+            cols,
+            rows,
+            env: pane_env,
+            replaces: old_pane_id,
+            kind,
+            assignment,
+        } = launch;
         let (root_dir, mut merged_env, journal, manifest_preset) = {
             let ws_map = self.workspaces.read().await;
             let ws = ws_map
@@ -421,7 +498,7 @@ impl Registry {
                 panes.remove(&old)
             });
             ws.pane_ids.push(pane_id);
-            ws.default_panes.record_install(role, is_default);
+            ws.default_panes.record_install(role, kind);
             panes.insert(pane_id, handle);
             previous
         };

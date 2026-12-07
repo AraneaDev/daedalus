@@ -20,14 +20,15 @@ import { createTerminalFind } from "./workbench-terminal-find.js";
 import { parseWorkbenchJson, stringifyWorkbenchJson } from "./workbench-json.js";
 import { createTransport } from "./workbench-transport.js";
 import { createTerminalInput } from "./workbench-terminal-input.js";
+import { createTerminalTabs } from "./workbench-terminal-tabs.js";
 import { safeTerminalLink } from "./workbench-terminal-links.js";
 import { refreshAdaptiveTerminalInk } from "./workbench-terminal-render.js";
 import {
   ansiDark, ansiLight, ansiThemePresets, createTerminalView,
 } from "./workbench-terminal-view.js";
 import {
-  argumentLines, button, byId, element, enhanceFilePickers, on, scrollViewportWithKey, storageGet, storageSet,
-  terminalRunnerLabels,
+  argumentLines, button, byId, cycleNavigation, element, enhanceFilePickers, on, scrollViewportWithKey, storageGet,
+  storageSet, terminalRunnerLabels,
 } from "./workbench-ui.js";
 
 let features;
@@ -152,191 +153,6 @@ function markCurrent(parent, active) {
   }
 }
 
-const terminalProcessDescriptions = { starting: "Starting", idle: "Idle", busy: "Busy" };
-const agentTabAttention = new Map();
-let agentTabEpoch = null;
-
-function observeAgentTabs(workspaces, epoch) {
-  if (epoch && agentTabEpoch !== epoch) {
-    agentTabEpoch = epoch;
-    agentTabAttention.clear();
-  }
-  const live = new Set();
-  for (const workspace of workspaces) {
-    for (const pane of workspace?.panes ?? []) {
-      if (pane.role !== "agent") continue;
-      live.add(pane.id);
-      const sequence = pane.tab_activity?.attention_seq ?? 0;
-      if (!Number.isSafeInteger(sequence) || sequence < 0) continue;
-      const previous = agentTabAttention.get(pane.id);
-      if (!previous) agentTabAttention.set(pane.id, { sequence, unread: false });
-      else if (sequence > previous.sequence) {
-        previous.sequence = sequence;
-        previous.unread = true;
-      }
-    }
-  }
-  for (const id of agentTabAttention.keys()) {
-    if (!live.has(id)) agentTabAttention.delete(id);
-  }
-}
-
-function terminalIsVisible() {
-  return !document.hidden && document.hasFocus() && !byId("terminals-view").hidden
-    && !document.querySelector("dialog[open], #image-peek:not([hidden])");
-}
-
-function refreshVisitedAgentTab() {
-  if (agentTabAttention.get(session.paneId)?.unread && terminalIsVisible()) {
-    renderTerminalTabs(session.activeWorkspace);
-  }
-}
-
-function agentTabMark(pane, status) {
-  if (pane.role !== "agent") return null;
-  if (agentTabAttention.get(pane.id)?.unread) return "●";
-  if (status === "exited") return null;
-  return pane.tab_activity ? pane.tab_activity.working_frame
-    : pane.agent_state === "thinking" ? "•" : null;
-}
-
-function renderNavigation(id, entries, active, select) {
-  const parent = byId(id);
-  const signature = JSON.stringify(entries);
-  if (parent.dataset.signature === signature) {
-    markTerminalTab(active);
-    return;
-  }
-  const geometry = JSON.stringify(entries.map(([id, label, exited]) => [id, label, exited]));
-  const tabsReflowed = parent.dataset.geometry !== geometry;
-  parent.dataset.geometry = geometry;
-  const focused = parent.contains(document.activeElement) ? document.activeElement : null;
-  const existing = new Map([...parent.children].map((group) => [group.firstElementChild.dataset.id, group]));
-  entries.forEach(([id, label, exited, detail, role, failed, status, mark], index) => {
-    let group = existing.get(id);
-    if (!group) {
-      group = element("span");
-      group.className = "terminal-tab";
-      const node = button("", () => select(id));
-      node.className = "terminal-tab-select";
-      node.dataset.id = id;
-      node.dataset.testid = "terminal-" + id;
-      const name = element("span");
-      name.className = "terminal-tab-name";
-      const state = element("span");
-      state.className = "terminal-tab-status";
-      const attention = element("span");
-      attention.className = "terminal-tab-attention";
-      attention.setAttribute("aria-hidden", "true");
-      node.append(attention, state, name);
-      const close = id === imageTabId ? button("", () => imagePreview.closeImagePeek())
-        : button("", () => askCloseTerminal(id, undefined, name.textContent, close), "terminal.close");
-      if (id === imageTabId) {
-        group.classList.add("image-preview-tab");
-        node.classList.add("dialog-icon");
-        node.dataset.icon = "image";
-        node.setAttribute("aria-controls", "image-peek");
-        close.id = "close-image-peek";
-      }
-      close.className = "terminal-tab-close";
-      close.hidden = true;
-      group.append(node, close);
-    }
-    const [node, close] = group.children;
-    const [attention, state, name] = node.children;
-    if (name.textContent !== label) name.textContent = label;
-    const statusText = exited ? exited + " · " : "";
-    if (state.textContent !== statusText) state.textContent = statusText;
-    state.hidden = !statusText;
-    node.title = [label, detail].filter(Boolean).join(" · ");
-    node.dataset.role = role;
-    if (role !== "agent" && role !== "image") node.dataset.status = status;
-    else delete node.dataset.status;
-    attention.hidden = role !== "agent";
-    if (mark) {
-      attention.dataset.glyph = mark;
-      attention.dataset.state = mark === "●" ? "unread" : "working";
-    } else {
-      delete attention.dataset.glyph;
-      delete attention.dataset.state;
-    }
-    const description = mark ? (mark === "●" ? "Unread notification" : "Working")
-      : role !== "agent" && Object.hasOwn(terminalProcessDescriptions, status)
-        ? terminalProcessDescriptions[status] : null;
-    if (description) node.setAttribute("aria-description", description);
-    else node.removeAttribute("aria-description");
-    if (failed) node.dataset.exit = "failed";
-    else delete node.dataset.exit;
-    close.title = id === imageTabId ? "Close image preview" : "Close " + statusText + label + " terminal";
-    close.setAttribute("aria-label", close.title);
-    if (parent.children[index] !== group) parent.insertBefore(group, parent.children[index] ?? null);
-    existing.delete(id);
-  });
-  for (const group of existing.values()) group.remove();
-  parent.dataset.signature = signature;
-  markTerminalTab(active, tabsReflowed);
-  if (focused && document.activeElement !== focused) {
-    if (focused.matches(".terminal-tab-close")) terminalTabCloseFocus(focused)?.focus({ preventScroll: true });
-    else {
-      const targets = [...parent.querySelectorAll(".terminal-tab-select")];
-      const target = targets.find((tab) => tab.dataset.id === focused.dataset.id) ??
-        targets.find((tab) => tab.dataset.id === active);
-      (target || (workspaceRail.hidden ? railToggle : byId("add-terminal"))).focus({ preventScroll: true });
-    }
-  }
-}
-
-function terminalTabCloseFocus(origin) {
-  return [
-    origin,
-    origin.closest(".terminal-tab")?.querySelector(".terminal-tab-select"),
-    byId("terminals").querySelector('[aria-current="true"]'),
-    byId("workspace-actions"),
-    railToggle,
-  ].find((candidate) => candidate?.isConnected && candidate.getClientRects().length && !candidate.disabled);
-}
-
-function markTerminalTab(active, layoutChanged = false) {
-  const strip = byId("terminals");
-  if (!layoutChanged && strip.querySelector('[aria-current="true"]')?.dataset.id === active) return;
-  const focused = strip.contains(document.activeElement) ? document.activeElement : null;
-  markCurrent(strip, active);
-  for (const group of strip.children) {
-    const [tab, close] = group.children;
-    close.hidden = tab.dataset.id !== imageTabId && tab.dataset.id !== active;
-  }
-  if (focused?.matches(".terminal-tab-close") && focused.hidden) {
-    terminalTabCloseFocus(focused)?.focus({ preventScroll: true });
-  }
-  revealTerminalTab();
-}
-
-function revealTerminalTab() {
-  const strip = byId("terminals");
-  const tab = strip.querySelector('[aria-current="true"]')?.closest(".terminal-tab");
-  if (!tab || !strip.clientWidth) return;
-  const bounds = strip.getBoundingClientRect();
-  const target = tab.getBoundingClientRect();
-  if (target.left < bounds.left) strip.scrollLeft += target.left - bounds.left;
-  else if (target.right > bounds.right) strip.scrollLeft += target.right - bounds.right;
-}
-new ResizeObserver(revealTerminalTab).observe(byId("terminals"));
-
-function cycleNavigation(event, id, active, select) {
-  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
-      event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-  const parent = byId(id);
-  const keys = id === "workspaces" ? ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"] : ["ArrowLeft", "ArrowRight"];
-  if (!keys.includes(event.key) || !parent.contains(event.target)) return;
-  const nodes = [...parent.querySelectorAll("button[data-id]")];
-  const index = nodes.indexOf(event.target);
-  if (index < 0) return;
-  event.preventDefault();
-  const next = nodes[(index + (["ArrowDown", "ArrowRight"].includes(event.key) ? 1 : -1) + nodes.length) % nodes.length];
-  if (active !== next.dataset.id) select(next.dataset.id);
-  next.focus();
-}
-
 on("workspaces", "keydown", (event) => cycleNavigation(event, "workspaces", session.workspaceId, chooseWorkspace));
 on("terminals", "keydown", (event) => cycleNavigation(event, "terminals", currentTerminalTab(), selectTerminalTab));
 
@@ -354,15 +170,28 @@ const {
   closingWorkspace: () => closingWorkspace(),
   updateCloseReview: (...args) => updateWorkspaceCloseReview(...args),
 });
+const {
+  observeAgentTabs, refreshVisitedAgentTab, renderTerminalTabs, revealTerminalTab, terminalTabCloseFocus,
+} = createTerminalTabs({
+  session,
+  markCurrent,
+  labeledPanes,
+  terminalExitLabel: (pane) => terminalExitLabel(pane),
+  imagePreview: () => imagePreview,
+  askCloseTerminal: (...args) => askCloseTerminal(...args),
+  current: currentTerminalTab,
+  select: selectTerminalTab,
+  workspaceRail,
+  railToggle,
+});
 
 function paneSessionName(pane) {
   const name = pane?.session_name;
   return typeof name === "string" && name.trim() ? name : null;
 }
 
-const terminalAgentLabels = new Map([
-  ["claude", "Claude"], ["codex", "Codex"], ["agy", "Antigravity"], ["shell", "Agent"],
-]);
+const terminalAgentNames = { claude: "Claude", codex: "Codex", agy: "Antigravity" };
+const terminalAgentLabels = new Map([...Object.entries(terminalAgentNames), ["shell", "Agent"]]);
 
 function terminalAgentPreset(pane) {
   if (pane.role !== "agent") return null;
@@ -482,27 +311,6 @@ function renderWorkspace(workspace) {
   document.dispatchEvent(new CustomEvent("workbench:workspace", { detail: workspace }));
 }
 
-// The tab strip selects through the injected action, so rendering never names setPane.
-function createTerminalTabs({ select }) {
-  return function renderTerminalTabs(workspace) {
-    const selected = agentTabAttention.get(session.paneId);
-    if (selected?.unread && terminalIsVisible()) selected.unread = false;
-    const entries = labeledPanes(workspace?.panes ?? []).map(([pane, name]) => {
-      const status = typeof pane.status === "string" ? pane.status : "exited";
-      const exitCode = pane.status?.exited?.code;
-      const failed = status === "exited" && exitCode != null && exitCode !== 0;
-      const exited = terminalExitLabel(pane);
-      const detail = [pane.launch_preset, exited || status].filter(Boolean).join(" · ");
-      return [pane.id, name, exited, detail, pane.role, failed, status, agentTabMark(pane, status)];
-    });
-    const imageTab = imagePreview.tab();
-    if (imageTab && imageTab.workspace === workspace?.id) {
-      entries.push([imageTabId, imageTab.name, "", imageTab.path, "image"]);
-    }
-    renderNavigation("terminals", entries, currentTerminalTab(), select);
-  };
-}
-const renderTerminalTabs = createTerminalTabs({ select: selectTerminalTab });
 
 function beginWorkspaceRead() {
   return { sequence: ++workspaceReadSequence, generation: session.workspaceGeneration, connection: captureConnection() };

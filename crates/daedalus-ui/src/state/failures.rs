@@ -87,10 +87,8 @@ impl AppState {
                 })
         });
         self.settings.open_runner_failure(workspace, trace);
-        if !rerun_available {
-            self.settings.runner_assignment = None;
-        }
-        self.settings.runner_recipient = default;
+        self.settings
+            .offer_runner_failure_actions(rerun_available, default);
     }
 
     pub fn runner_report_recipient(&self) -> Result<Option<PaneId>, &'static str> {
@@ -105,7 +103,7 @@ impl AppState {
         let first = agents
             .next()
             .ok_or("Start an Agent to forward this failure.")?;
-        if let Some(selected) = self.settings.runner_recipient {
+        if let Some(selected) = self.settings.runner_recipient() {
             return (first.id == selected || agents.any(|agent| agent.id == selected))
                 .then_some(Some(selected))
                 .ok_or("The selected Agent is no longer available.");

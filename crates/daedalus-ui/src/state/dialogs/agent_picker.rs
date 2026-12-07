@@ -97,18 +97,6 @@ impl PickerState {
         self.selected_index += 1;
     }
 
-    pub fn toggle(&mut self) {
-        if self.open {
-            self.close();
-            return;
-        }
-        self.open = true;
-        self.session = self.session.wrapping_add(1);
-        if self.selected_index >= self.choice_count() {
-            self.selected_index = 0;
-        }
-    }
-
     pub fn open_with(&mut self, preset: AgentPreset) {
         self.session = self.session.wrapping_add(1);
         self.open = true;
@@ -141,6 +129,7 @@ impl PickerState {
         self.selected_index = (self.selected_index + 1) % self.choice_count();
     }
 
+    #[cfg(test)]
     pub fn selected_preset(&self) -> AgentPreset {
         AgentPreset::ALL[self.selected_index % AgentPreset::ALL.len()]
     }
@@ -156,7 +145,7 @@ mod tests {
         assert!(!picker.open);
         assert_eq!(picker.selected_preset(), AgentPreset::Agy);
 
-        picker.toggle();
+        picker.open_with(AgentPreset::ALL[0]);
         assert!(picker.open);
 
         // Wrap up from 0 -> Shell (index 3)

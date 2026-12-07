@@ -32,15 +32,14 @@ pub(super) fn preference_theme_choices() -> impl Iterator<Item = Control> {
 }
 
 fn agent_name(preset: AgentPreset) -> &'static str {
-    match preset {
-        AgentPreset::Agy => "Antigravity",
-        AgentPreset::Claude => "Claude",
-        AgentPreset::Codex => "Codex",
-        AgentPreset::Shell => "Shell",
-    }
+    preset.display_name()
 }
 
 impl SettingsDialog {
+    pub fn set_profile_preferences(&mut self, preferences: ProfilePreferences) {
+        self.profile_preferences = preferences;
+    }
+
     pub fn begin_local_preferences(&mut self) {
         self.begin(Vec::new());
         self.local_preferences_only = true;

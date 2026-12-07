@@ -893,4 +893,76 @@ mod tests {
             mocha.resolve_cell_colors(Color::Indexed(1), Color::Default, CellFlags::empty());
         assert_eq!(fg_ansi, mocha.ansi_16[1]);
     }
+
+    /// Reads `export const ansiThemePresets = { "name": ["#rrggbb", ...], ... };` and the
+    /// `ansiDark`/`ansiLight` arrays from the browser terminal view.
+    fn browser_ansi_palettes() -> std::collections::BTreeMap<String, Vec<String>> {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../daedalusd/src/server/web/workbench-terminal-view.js"
+        );
+        let source = std::fs::read_to_string(path).unwrap();
+        let colors = |list: &str| -> Vec<String> {
+            list.split(',')
+                .map(str::trim)
+                .filter(|entry| !entry.is_empty())
+                .map(|entry| entry.trim_matches('"').to_ascii_lowercase())
+                .collect()
+        };
+        let array = |name: &str| {
+            let start = source.find(&format!("export const {name} = [")).unwrap();
+            let body = &source[start..];
+            colors(&body[body.find('[').unwrap() + 1..body.find("];").unwrap()])
+        };
+        let mut palettes = std::collections::BTreeMap::new();
+        palettes.insert("ansiDark".to_owned(), array("ansiDark"));
+        palettes.insert("ansiLight".to_owned(), array("ansiLight"));
+        let start = source.find("export const ansiThemePresets = {").unwrap();
+        let mut body = &source[start..];
+        body = &body[body.find('{').unwrap() + 1..body.find("\n};").unwrap()];
+        while let Some(open) = body.find(": [") {
+            let key = body[..open].trim().trim_start_matches(',').trim();
+            let close = body.find(']').unwrap();
+            palettes.insert(
+                key.trim_matches('"').to_owned(),
+                colors(&body[open + 3..close]),
+            );
+            body = &body[close + 1..];
+        }
+        palettes
+    }
+
+    fn hex(color: Rgba) -> String {
+        let [r, g, b, a] = color.0.map(|channel| (channel * 255.0).round() as u8);
+        assert_eq!(a, 0xFF, "ANSI colours are opaque");
+        format!("#{r:02x}{g:02x}{b:02x}")
+    }
+
+    #[test]
+    fn browser_ansi_presets_match_the_desktop_themes() {
+        let browser = browser_ansi_palettes();
+        assert_eq!(browser["ansiDark"].len(), 16);
+        assert_eq!(browser["ansiLight"].len(), 16);
+        // The browser's "dark" and "light" themes (and "system", which picks one of them)
+        // use `ansiDark`/`ansiLight` rather than a named preset.
+        let browser_key = |name: ThemeName| match name {
+            ThemeName::DaedalusDark => "ansiDark",
+            ThemeName::DaedalusLight => "ansiLight",
+            other => other.as_str(),
+        };
+        for name in ThemeName::ALL {
+            let desktop: Vec<String> = Theme::from_preset(name).ansi_16.map(hex).to_vec();
+            assert_eq!(
+                browser.get(browser_key(name)),
+                Some(&desktop),
+                "ANSI palette for {}",
+                name.as_str()
+            );
+        }
+        assert_eq!(
+            browser.len(),
+            ThemeName::ALL.len(),
+            "browser palette without a desktop theme"
+        );
+    }
 }

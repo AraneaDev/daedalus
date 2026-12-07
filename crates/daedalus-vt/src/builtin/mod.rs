@@ -266,7 +266,7 @@ impl Perform for PerformerState {
                 let parts = params.get(2..).unwrap_or_default();
                 let len = parts.iter().map(|part| part.len()).sum::<usize>()
                     + parts.len().saturating_sub(1);
-                if len > daedalus_proto::types::LinkSpan::MAX_URI_BYTES
+                if len > daedalus_proto::terminal_grid::LinkSpan::MAX_URI_BYTES
                     || !osc_fields_complete(params)
                 {
                     self.grid.set_hyperlink(&[]);

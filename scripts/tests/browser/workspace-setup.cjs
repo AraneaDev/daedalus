@@ -2,7 +2,9 @@ const assert = require("node:assert/strict");
 const { join } = require("node:path");
 const { test } = require("node:test");
 const { captureScreenshot, screenshotPath } = require("../docs-screenshot.cjs");
-const { afterBrowserReply, fixture, inspection, poll, rpc, start, userWorkspace } = require("./fixture.cjs");
+const {
+  afterBrowserReply, fixture, inspection, poll, rpc, setupRecipes, start, userWorkspace,
+} = require("./fixture.cjs");
 const { assertDialogActionsVisible } = require("./interactions.cjs");
 
 test("empty workbench keeps creation and connection recovery reachable with a collapsed rail", async (t) => {
@@ -98,7 +100,7 @@ test("setup_open_outcomes on a remote daemon host", async (t) => {
     ...inspection,
     host: "remote-build",
     commands: [["agent", ["codex"]], ["service", ["serve"]], ["runner", ["unavailable-command"]]],
-    available: ["codex", "serve"],
+    ...setupRecipes(["codex", "serve"]),
     dependency_install: null,
   };
   await page.setViewportSize({ width: 320, height: 420 });
@@ -132,6 +134,24 @@ test("setup_open_outcomes on a remote daemon host", async (t) => {
   const requests = calls.filter(({ request }) => request.action === "setup.save_and_launch").map(({ request }) => request);
   assert.deepEqual(requests.map(({ assignments, launch }) => assignments.filter(({ id }) => launch.includes(id)).map(({ role }) => role)),
     [["agent", "service"], []]);
+});
+
+test("setup review offers the daemon's install command and guide for a missing agent", async (t) => {
+  const { page, state } = await start(t);
+  state.inspection = {
+    ...inspection,
+    commands: [["agent", ["claude"]], ["service", ["serve"]]],
+    ...setupRecipes(["npm", "serve", "sh"], { claude: ["npm", "install", "-g", "@anthropic-ai/claude-code"] }),
+  };
+  await page.getByRole("button", { name: "New workspace", exact: true }).click();
+  const create = page.getByRole("dialog", { name: "New workspace" });
+  await create.getByLabel("Directory on daemon host").fill("/fixture/missing-agent");
+  await create.getByRole("button", { name: "Review setup", exact: true }).click();
+  const review = page.getByRole("dialog", { name: "Review setup" });
+  await review.getByRole("button", { name: "Install claude · npm install -g @anthropic-ai/claude-code", exact: true })
+    .waitFor();
+  assert.equal(await review.getByRole("link", { name: "Official claude setup guide", exact: true }).getAttribute("href"),
+    "https://code.claude.com/docs/en/setup");
 });
 
 test("setup review keeps actions visible above a long touch draft", async (t) => {

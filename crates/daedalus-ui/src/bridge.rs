@@ -42,6 +42,7 @@ use launch::{
     connect_endpoint, daemon_startup_error, should_auto_spawn_daemon, spawn_daemon_detached,
 };
 use rpc::{RpcConnection, RpcError};
+use rpc_error::split_rpc_error;
 use session_init::initialize_session;
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
@@ -185,74 +186,16 @@ async fn run_bridge(
     let mut bootstrapped = false;
     let session_id = uuid::Uuid::new_v4();
     let resize_claims = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
-    let mut backoff = INITIAL_BACKOFF;
-    let mut spawn_attempted = false;
-    let mut starting_daemon = None;
+    let mut reconnect = Reconnect::new();
 
     loop {
         match connect_endpoint(&config.socket_path).await {
             Ok((stream, tunnel)) => {
-                backoff = INITIAL_BACKOFF;
-                spawn_attempted = false;
-                starting_daemon = None;
+                reconnect.on_connected();
                 let mut conn = RpcConnection::new(stream, Arc::clone(&sink));
                 conn.session_id = session_id;
                 conn.resize_claims = Arc::clone(&resize_claims);
-
-                // A queue belongs to exactly one connection. Dropping the connection
-                // also invalidates commands accepted just before its loss.
-                let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
-                let initialized = initialize_session(
-                    &mut conn,
-                    &config,
-                    &sink,
-                    &mut bootstrapped,
-                    &session,
-                    cmd_tx,
-                )
-                .await;
-                match initialized {
-                    Ok(deferred) => {
-                        let endpoint = tunnel
-                            .as_ref()
-                            .map_or(config.socket_path.as_path(), |tunnel| {
-                                tunnel.local_endpoint()
-                            });
-                        session_loop(
-                            &mut conn,
-                            &sink,
-                            &mut cmd_rx,
-                            endpoint,
-                            config.auth_token.as_deref(),
-                            deferred,
-                        )
-                        .await;
-                    }
-                    Err(RpcError::Disconnected) => {}
-                    Err(RpcError::TimedOut) => {
-                        sink.emit(UiEvent::Toast {
-                            message: "Daemon setup timed out. Reconnecting.".into(),
-                            is_error: true,
-                        });
-                    }
-                    Err(RpcError::Proto(err)) => {
-                        warn!(error = %err, "session initialization RPC failed");
-                        sink.emit(UiEvent::Toast {
-                            message: format!("Daemon error: {err}"),
-                            is_error: true,
-                        });
-                    }
-                }
-                session.send_replace(None);
-                if cmd_rx.try_recv().is_ok() {
-                    sink.emit(UiEvent::Toast {
-                        message: "Connection lost. Pending commands were not sent.".into(),
-                        is_error: true,
-                    });
-                }
-                sink.emit(UiEvent::Disconnected);
-                conn.close().await;
-                tokio::time::sleep(RECONNECT_DELAY).await;
+                run_connected(conn, tunnel, &config, &sink, &session, &mut bootstrapped).await;
             }
             Err(err) => {
                 debug!(
@@ -260,43 +203,136 @@ async fn run_bridge(
                     error = %err,
                     "unable to connect to daedalusd"
                 );
-                if let Some(message) = daemon_startup_error(&mut starting_daemon) {
-                    warn!("{message}");
-                    sink.emit(UiEvent::Toast {
-                        message,
-                        is_error: true,
-                    });
-                }
-                if should_auto_spawn_daemon(
-                    config.auto_spawn_daemon,
-                    spawn_attempted,
-                    &config.socket_path,
-                ) {
-                    spawn_attempted = true;
-                    match spawn_daemon_detached(&config.socket_path, config.auth_token.as_deref()) {
-                        Ok((bin, child)) => {
-                            starting_daemon = Some(child);
-                            info!(
-                                binary = %bin.display(),
-                                socket = %config.socket_path.display(),
-                                "auto-spawned daedalusd"
-                            );
-                        }
-                        Err(spawn_err) => {
-                            warn!(error = %spawn_err, "failed to auto-spawn daedalusd");
-                            sink.emit(UiEvent::Toast {
-                                message: format!("Failed to launch daedalusd: {spawn_err}"),
-                                is_error: true,
-                            });
-                        }
-                    }
-                }
-
-                tokio::time::sleep(backoff).await;
-                backoff = (backoff * 2).min(MAX_BACKOFF);
+                reconnect.on_failure(&config, &sink).await;
             }
         }
     }
+}
+
+/// Reconnect state carried between connection attempts.
+struct Reconnect {
+    backoff: Duration,
+    spawn_attempted: bool,
+    starting_daemon: Option<std::process::Child>,
+}
+
+impl Reconnect {
+    fn new() -> Self {
+        Self {
+            backoff: INITIAL_BACKOFF,
+            spawn_attempted: false,
+            starting_daemon: None,
+        }
+    }
+
+    fn on_connected(&mut self) {
+        self.backoff = INITIAL_BACKOFF;
+        self.spawn_attempted = false;
+        self.starting_daemon = None;
+    }
+
+    /// Reports a daemon that died while starting, auto-spawns one when allowed, then backs off.
+    async fn on_failure(&mut self, config: &BridgeConfig, sink: &Arc<dyn UiEventSink>) {
+        if let Some(message) = daemon_startup_error(&mut self.starting_daemon) {
+            warn!("{message}");
+            sink.emit(UiEvent::Toast {
+                message,
+                is_error: true,
+            });
+        }
+        if should_auto_spawn_daemon(
+            config.auto_spawn_daemon,
+            self.spawn_attempted,
+            &config.socket_path,
+        ) {
+            self.spawn_attempted = true;
+            match spawn_daemon_detached(&config.socket_path, config.auth_token.as_deref()) {
+                Ok((bin, child)) => {
+                    self.starting_daemon = Some(child);
+                    info!(
+                        binary = %bin.display(),
+                        socket = %config.socket_path.display(),
+                        "auto-spawned daedalusd"
+                    );
+                }
+                Err(spawn_err) => {
+                    warn!(error = %spawn_err, "failed to auto-spawn daedalusd");
+                    sink.emit(UiEvent::Toast {
+                        message: format!("Failed to launch daedalusd: {spawn_err}"),
+                        is_error: true,
+                    });
+                }
+            }
+        }
+
+        tokio::time::sleep(self.backoff).await;
+        self.backoff = (self.backoff * 2).min(MAX_BACKOFF);
+    }
+}
+
+/// Runs one connected session, from initialization until the connection is lost.
+async fn run_connected(
+    mut conn: RpcConnection,
+    tunnel: Option<daedalus_proto::remote::SshTunnel>,
+    config: &BridgeConfig,
+    sink: &Arc<dyn UiEventSink>,
+    session: &watch::Sender<Option<mpsc::UnboundedSender<UiCommand>>>,
+    bootstrapped: &mut bool,
+) {
+    // A queue belongs to exactly one connection. Dropping the connection
+    // also invalidates commands accepted just before its loss.
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+    let initialized =
+        initialize_session(&mut conn, config, sink, bootstrapped, session, cmd_tx).await;
+    match initialized {
+        Ok(deferred) => {
+            let endpoint = tunnel
+                .as_ref()
+                .map_or(config.socket_path.as_path(), |tunnel| {
+                    tunnel.local_endpoint()
+                });
+            session_loop(
+                &mut conn,
+                sink,
+                &mut cmd_rx,
+                endpoint,
+                config.auth_token.as_deref(),
+                deferred,
+            )
+            .await;
+        }
+        Err(error) => {
+            if let RpcError::Proto(err) = &error {
+                warn!(error = %err, "session initialization RPC failed");
+            }
+            if let Some(toast) = init_failure_toast(&error) {
+                sink.emit(toast);
+            }
+        }
+    }
+    session.send_replace(None);
+    if cmd_rx.try_recv().is_ok() {
+        sink.emit(UiEvent::Toast {
+            message: "Connection lost. Pending commands were not sent.".into(),
+            is_error: true,
+        });
+    }
+    sink.emit(UiEvent::Disconnected);
+    conn.close().await;
+    tokio::time::sleep(RECONNECT_DELAY).await;
+}
+
+/// The toast for a session that failed to initialize. A plain disconnect needs none.
+fn init_failure_toast(error: &RpcError) -> Option<UiEvent> {
+    let message = match error {
+        RpcError::Disconnected => return None,
+        RpcError::TimedOut => "Daemon setup timed out. Reconnecting.".into(),
+        RpcError::Proto(err) => format!("Daemon error: {err}"),
+    };
+    Some(UiEvent::Toast {
+        message,
+        is_error: true,
+    })
 }
 
 async fn reconcile_membership(
@@ -468,97 +504,18 @@ async fn handle_command(
             workspace_id,
             operation,
             request,
-        } => {
-            if conn.capabilities.workbench_supported
-                || conn.supports("settings.get")
-                || matches!(operation, WorkbenchOperation::StatusEdit(_))
-            {
-                let response = if matches!(*request, ClientMessage::ResolveWorkspaceImport { .. })
-                    && !conn.capabilities.resolved_import_preview_supported
-                    && !conn.supports("sharing.resolve_import")
-                {
-                    Err("Upgrade the daemon to review and apply a workspace with conflicts.".into())
-                } else {
-                    let result = match &operation {
-                        WorkbenchOperation::WidgetMutation { action, .. }
-                            if conn.supports(action.id()) =>
-                        {
-                            conn.action((**action).clone())
-                                .await
-                                .and_then(typed_actions::rpc_value)
-                        }
-                        WorkbenchOperation::Layout(token) if conn.supports("settings.update") => {
-                            match typed_actions::action_for(&request) {
-                                Some(action) => conn
-                                    .action_with_id(action, Some(*token))
-                                    .await
-                                    .and_then(typed_actions::rpc_value),
-                                None => conn.call(*request).await,
-                            }
-                        }
-                        _ => conn.call(*request).await,
-                    };
-                    match result {
-                        Ok(response) => Ok(response),
-                        Err(RpcError::Proto(error)) => Err(error.to_string()),
-                        Err(error) => return Err(error),
-                    }
-                };
-                sink.emit(UiEvent::Workbench {
-                    workspace_id,
-                    operation,
-                    response: Box::new(response),
-                });
-            }
-        }
+        } => workbench_command(conn, sink, workspace_id, operation, request).await?,
         UiCommand::ClearAllPublishedStatuses {
             workspace_id,
             token,
-        } => {
-            let response = if conn.supports("status.clear") {
-                match conn
-                    .action(daedalus_proto::actions_v2::ActionRequest::ClearStatus {
-                        workspace_id,
-                        source: None,
-                    })
-                    .await
-                    .and_then(typed_actions::rpc_value)
-                {
-                    Ok(response) => Ok(response),
-                    Err(RpcError::Proto(error)) => Err(error.to_string()),
-                    Err(error) => return Err(error),
-                }
-            } else {
-                Err("Upgrade the daemon to clear all external statuses at once.".into())
-            };
-            sink.emit(UiEvent::Workbench {
-                workspace_id,
-                operation: WorkbenchOperation::StatusEdit(token),
-                response: Box::new(response),
-            });
-        }
+        } => clear_all_statuses(conn, sink, workspace_id, token).await?,
         UiCommand::AgentBoard { .. } | UiCommand::AgentPlan { .. } => {}
         UiCommand::ReconcileWorkspaceMembership => reconcile_membership(conn, sink).await?,
         UiCommand::CreateWorkspaceOnly {
             session,
             name,
             root_dir,
-        } => {
-            let result = match conn
-                .call(ClientMessage::CreateWorkspace {
-                    name,
-                    root_dir,
-                    env: Default::default(),
-                })
-                .await
-            {
-                Ok(ResponsePayload::WorkspaceCreated(workspace)) => Ok(workspace),
-                Ok(_) => Err("Unexpected reply to workspace creation.".into()),
-                Err(RpcError::Proto(error)) => Err(error.to_string()),
-                Err(error) => return Err(error),
-            };
-            sink.emit(UiEvent::WorkspaceOnlyResult { session, result });
-        }
+        } => create_workspace_only(conn, sink, session, name, root_dir).await?,
         UiCommand::CreateManualWorkspace {
             session,
             name,
@@ -712,26 +669,8 @@ async fn handle_command(
             rows,
             navigation,
         } => {
-            let command = options.command;
-            let request = if old_pane_id.is_some() {
-                ClientMessage::ReplaceAgentPane {
-                    workspace_id,
-                    old_pane_id,
-                    command,
-                    cols,
-                    rows,
-                }
-            } else {
-                ClientMessage::SpawnPane {
-                    workspace_id,
-                    role,
-                    command,
-                    shell: options.shell,
-                    env: options.env,
-                    cols,
-                    rows,
-                }
-            };
+            let request =
+                custom_terminal_request(workspace_id, old_pane_id, role, options, (cols, rows));
             workspace::launch_custom_terminal(conn, sink, request, old_pane_id, navigation, ticket)
                 .await?;
         }
@@ -764,15 +703,8 @@ async fn handle_command(
             rows,
             ticket,
         } => {
-            let outcome = match terminal::resize(conn, pane_id, cols.max(1), rows.max(1)).await {
-                Ok(true) => TerminalResizeOutcome::Confirmed,
-                Ok(false) => TerminalResizeOutcome::Passive,
-                Err(RpcError::Proto(error)) => TerminalResizeOutcome::Failed {
-                    retryable: matches!(error, ProtoError::IoError(_)),
-                    message: format!("Could not resize terminal: {error}"),
-                },
-                Err(error) => return Err(error),
-            };
+            let outcome =
+                resize_outcome(terminal::resize(conn, pane_id, cols.max(1), rows.max(1)).await)?;
             sink.emit(UiEvent::TerminalResizeFinished {
                 pane_id,
                 ticket,
@@ -817,6 +749,150 @@ async fn handle_command(
     }
 
     Ok(())
+}
+
+/// Runs a workbench request when the daemon can serve it, and reports the reply to the UI.
+async fn workbench_command(
+    conn: &RpcConnection,
+    sink: &Arc<dyn UiEventSink>,
+    workspace_id: WorkspaceId,
+    operation: WorkbenchOperation,
+    request: Box<ClientMessage>,
+) -> Result<(), RpcError> {
+    if !(conn.capabilities.workbench_supported
+        || conn.supports("settings.get")
+        || matches!(operation, WorkbenchOperation::StatusEdit(_)))
+    {
+        return Ok(());
+    }
+    let response = if matches!(*request, ClientMessage::ResolveWorkspaceImport { .. })
+        && !conn.capabilities.resolved_import_preview_supported
+        && !conn.supports("sharing.resolve_import")
+    {
+        Err("Upgrade the daemon to review and apply a workspace with conflicts.".into())
+    } else {
+        split_rpc_error(workbench_call(conn, &operation, request).await)?
+    };
+    sink.emit(UiEvent::Workbench {
+        workspace_id,
+        operation,
+        response: Box::new(response),
+    });
+    Ok(())
+}
+
+/// Sends a workbench request as a typed action when the daemon advertises one, else as legacy.
+async fn workbench_call(
+    conn: &RpcConnection,
+    operation: &WorkbenchOperation,
+    request: Box<ClientMessage>,
+) -> Result<ResponsePayload, RpcError> {
+    match operation {
+        WorkbenchOperation::WidgetMutation { action, .. } if conn.supports(action.id()) => conn
+            .action((**action).clone())
+            .await
+            .and_then(typed_actions::rpc_value),
+        WorkbenchOperation::Layout(token) if conn.supports("settings.update") => {
+            match typed_actions::action_for(&request) {
+                Some(action) => conn
+                    .action_with_id(action, Some(*token))
+                    .await
+                    .and_then(typed_actions::rpc_value),
+                None => conn.call(*request).await,
+            }
+        }
+        _ => conn.call(*request).await,
+    }
+}
+
+async fn clear_all_statuses(
+    conn: &RpcConnection,
+    sink: &Arc<dyn UiEventSink>,
+    workspace_id: WorkspaceId,
+    token: uuid::Uuid,
+) -> Result<(), RpcError> {
+    let response = if conn.supports("status.clear") {
+        split_rpc_error(
+            conn.action(daedalus_proto::actions_v2::ActionRequest::ClearStatus {
+                workspace_id,
+                source: None,
+            })
+            .await
+            .and_then(typed_actions::rpc_value),
+        )?
+    } else {
+        Err("Upgrade the daemon to clear all external statuses at once.".into())
+    };
+    sink.emit(UiEvent::Workbench {
+        workspace_id,
+        operation: WorkbenchOperation::StatusEdit(token),
+        response: Box::new(response),
+    });
+    Ok(())
+}
+
+async fn create_workspace_only(
+    conn: &RpcConnection,
+    sink: &Arc<dyn UiEventSink>,
+    session: u64,
+    name: String,
+    root_dir: PathBuf,
+) -> Result<(), RpcError> {
+    let reply = conn
+        .call(ClientMessage::CreateWorkspace {
+            name,
+            root_dir,
+            env: Default::default(),
+        })
+        .await;
+    let result = split_rpc_error(reply)?.and_then(|payload| match payload {
+        ResponsePayload::WorkspaceCreated(workspace) => Ok(workspace),
+        _ => Err("Unexpected reply to workspace creation.".into()),
+    });
+    sink.emit(UiEvent::WorkspaceOnlyResult { session, result });
+    Ok(())
+}
+
+/// Replaces the old pane when there is one, otherwise spawns a new pane.
+fn custom_terminal_request(
+    workspace_id: WorkspaceId,
+    old_pane_id: Option<PaneId>,
+    role: daedalus_proto::PaneRole,
+    options: crate::ui_commands::TerminalLaunchOptions,
+    (cols, rows): (u16, u16),
+) -> ClientMessage {
+    let command = options.command;
+    if old_pane_id.is_some() {
+        ClientMessage::ReplaceAgentPane {
+            workspace_id,
+            old_pane_id,
+            command,
+            cols,
+            rows,
+        }
+    } else {
+        ClientMessage::SpawnPane {
+            workspace_id,
+            role,
+            command,
+            shell: options.shell,
+            env: options.env,
+            cols,
+            rows,
+        }
+    }
+}
+
+fn resize_outcome(result: Result<bool, RpcError>) -> Result<TerminalResizeOutcome, RpcError> {
+    Ok(match result {
+        Ok(true) => TerminalResizeOutcome::Confirmed,
+        Ok(false) => TerminalResizeOutcome::Passive,
+        Err(RpcError::Proto(error)) => TerminalResizeOutcome::Failed {
+            retryable: matches!(error, ProtoError::IoError(_)),
+            message: format!("Could not resize terminal: {error}"),
+        },
+        Err(error) => return Err(error),
+    })
 }
 
 #[cfg(test)]

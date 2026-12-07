@@ -138,12 +138,12 @@ test("Terminal keeps theme-default ink readable over ANSI backgrounds", async (t
   await page.emulateMedia({ colorScheme: "dark" });
   await rgb.waitFor();
   assert.deepEqual(await colors(rgb), ["rgb(237, 242, 248)", "rgb(39, 51, 68)"]);
-  assert.deepEqual(await colors(indexed), ["rgb(237, 242, 248)", "rgb(16, 20, 25)"]);
+  assert.deepEqual(await colors(indexed), ["rgb(237, 242, 248)", "rgb(33, 38, 45)"]);
   assert.deepEqual(await colors(inverse), ["rgb(11, 16, 21)", "rgb(255, 255, 255)"]);
   assert.deepEqual(await colors(link), ["rgb(59, 255, 158)", "rgb(39, 51, 68)"]);
   await page.getByRole("button", { name: "Switch to light theme", exact: true }).click();
   assert.deepEqual(await colors(rgb), ["rgb(255, 255, 255)", "rgb(39, 51, 68)"]);
-  assert.deepEqual(await colors(indexed), ["rgb(255, 255, 255)", "rgb(22, 35, 48)"]);
+  assert.deepEqual(await colors(indexed), ["rgb(255, 255, 255)", "rgb(7, 54, 66)"]);
   assert.deepEqual(await colors(inverse), ["rgb(0, 0, 0)", "rgb(255, 255, 255)"]);
   assert.deepEqual(await colors(link), ["rgb(255, 255, 255)", "rgb(39, 51, 68)"]);
   assert.deepEqual(await colors(explicit), ["rgb(41, 52, 69)", "rgb(39, 51, 68)"]);
@@ -160,7 +160,7 @@ test("Terminal keeps theme-default ink readable over ANSI backgrounds", async (t
   await query.press("Enter");
   const match = screen.locator(".terminal-match-active");
   await match.waitFor();
-  assert.deepEqual(await colors(match), ["rgb(255, 255, 255)", "rgb(22, 35, 48)"]);
+  assert.deepEqual(await colors(match), ["rgb(255, 255, 255)", "rgb(7, 54, 66)"]);
   assert.deepEqual(await match.evaluate((node) => {
     const { backgroundImage, boxShadow, color } = getComputedStyle(node);
     return [backgroundImage, boxShadow.startsWith(color)];

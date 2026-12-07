@@ -246,6 +246,8 @@ fn desktop_modal_titles_share_the_left_inset_and_center_of_the_header() {
             available: vec!["sh".into()],
             host: "local".into(),
             platform: "linux".into(),
+            install_commands: None,
+            guides: None,
             dependency_install: None,
         },
     );
@@ -289,7 +291,7 @@ fn desktop_modal_titles_share_the_left_inset_and_center_of_the_header() {
     );
     frame.state.terminal_close_modal = Default::default();
 
-    frame.state.picker.toggle();
+    frame.state.picker.open_with(AgentPreset::ALL[0]);
     let picker = choice_picker_layout(
         width,
         height,
@@ -467,6 +469,8 @@ fn compact_settings_and_setup_keep_title_and_icons_at_browser_header_metrics() {
             available: vec!["sh".into()],
             host: "local".into(),
             platform: "linux".into(),
+            install_commands: None,
+            guides: None,
             dependency_install: None,
         },
     );

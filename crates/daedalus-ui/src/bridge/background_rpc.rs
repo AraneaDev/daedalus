@@ -2,8 +2,44 @@ use daedalus_proto::transport::IpcStream;
 use daedalus_proto::{
     ClientMessage, ProtoError, Request, ResponsePayload, ServerMessage, read_frame, write_frame,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+/// An owned endpoint and token for one background read, so it can move into a spawned task.
+pub(super) struct BackgroundRpc {
+    endpoint: PathBuf,
+    token: Option<String>,
+}
+
+impl BackgroundRpc {
+    pub(super) fn new(endpoint: &Path, token: Option<&str>) -> Self {
+        Self {
+            endpoint: endpoint.to_owned(),
+            token: token.map(str::to_owned),
+        }
+    }
+
+    /// Sends `message` and waits at most `timeout` for a reply that `extract` accepts.
+    ///
+    /// Any other reply fails with `unexpected`, a late one with `timed_out`, and a transport
+    /// error passes through. Nothing is sent until the future is polled.
+    pub(super) async fn read<T>(
+        self,
+        label: &'static str,
+        message: ClientMessage,
+        timeout: Duration,
+        extract: impl FnOnce(ResponsePayload) -> Option<T> + Send + 'static,
+        unexpected: &'static str,
+        timed_out: &'static str,
+    ) -> Result<T, String> {
+        let operation = request(&self.endpoint, self.token.as_deref(), label, message);
+        match tokio::time::timeout(timeout, operation).await {
+            Ok(Ok(reply)) => extract(reply).ok_or_else(|| unexpected.into()),
+            Ok(Err(error)) => Err(error),
+            Err(_) => Err(timed_out.into()),
+        }
+    }
+}
 
 pub(super) async fn request(
     endpoint: &Path,

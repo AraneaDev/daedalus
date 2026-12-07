@@ -1,8 +1,8 @@
-use daedalus_proto::PaneRole;
 use daedalus_proto::workbench::{
     NamedAction, NamedSource, WidgetAction, WidgetDefinition, WidgetDisplay, WidgetField,
     WidgetSource, WidgetStyle, WidgetTemplate, WorkspaceCommand,
 };
+use daedalus_proto::{PaneRole, RunnerPreset};
 
 pub(super) fn builtins() -> Vec<WidgetTemplate> {
     let runner = |id, name, fields: &[&str]| {
@@ -16,8 +16,9 @@ pub(super) fn builtins() -> Vec<WidgetTemplate> {
             },
         )
     };
-    let cargo = |id, name, subcommand: &str, fields: &[&str]| {
-        let mut template = runner(id, name, fields);
+    let cargo = |preset: RunnerPreset, subcommand: &str, fields: &[&str]| {
+        let name = preset.label();
+        let mut template = runner(preset.id(), name, fields);
         template.definition.display.style = WidgetStyle::Button;
         template.definition.display.primary_action = Some("run".into());
         template.definition.actions.insert(
@@ -46,17 +47,11 @@ pub(super) fn builtins() -> Vec<WidgetTemplate> {
             WidgetAction::Diff,
         ),
         cargo(
-            "cargo-test",
-            "Cargo Test",
+            RunnerPreset::CargoTest,
             "test",
             &["phase", "passed", "failed"],
         ),
-        cargo(
-            "cargo-check",
-            "Cargo Check",
-            "check",
-            &["phase", "warnings"],
-        ),
+        cargo(RunnerPreset::CargoCheck, "check", &["phase", "warnings"]),
         runner("clippy", "Clippy", &["phase", "warnings"]),
         template(
             "dev-server",
@@ -94,10 +89,11 @@ pub(super) fn builtins() -> Vec<WidgetTemplate> {
 }
 
 pub(super) fn refresh_cargo_templates(templates: &mut [WidgetTemplate]) {
-    for latest in builtins()
-        .into_iter()
-        .filter(|template| matches!(template.id.as_str(), "cargo-test" | "cargo-check"))
-    {
+    for latest in builtins().into_iter().filter(|template| {
+        [RunnerPreset::CargoTest, RunnerPreset::CargoCheck]
+            .map(RunnerPreset::id)
+            .contains(&template.id.as_str())
+    }) {
         if let Some(saved) = templates
             .iter_mut()
             .find(|template| template.id == latest.id)

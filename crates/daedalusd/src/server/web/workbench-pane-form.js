@@ -1,6 +1,8 @@
 import { readBrowserPreference } from "./workbench-browser-preferences.js";
 import { argumentLines, byId, on } from "./workbench-ui.js";
 
+const agentPresetIds = ["shell", "codex", "claude", "agy"];
+
 export function createPaneForm({
   activeWorkspace, workspaceId, workspaceGeneration, features, paneId, menuPane, actionRpc, announce, inDialog, labeledPanes, paneSummary, refreshWorkspace, setPane, showDialog, swapDialog, terminal, terminalMenuIsCurrent, terminalSize,
 }) {
@@ -48,9 +50,9 @@ export function createPaneForm({
     if (agentOnly) {
       byId("pane-role").value = "agent";
       const preferred = readBrowserPreference("default-agent", "shell");
-      if (["shell", "codex", "claude", "agy"].includes(preferred)) presets.value = preferred;
+      if (agentPresetIds.includes(preferred)) presets.value = preferred;
     } else if (!replace && paneSummary()) byId("pane-role").value = paneSummary().role;
-    if (replace && ["shell", "codex", "claude", "agy"].includes(oldPane?.launch_preset)) presets.value = oldPane.launch_preset;
+    if (replace && agentPresetIds.includes(oldPane?.launch_preset)) presets.value = oldPane.launch_preset;
     updatePaneForm();
     if (replace && dialog.open) presets.focus();
     else if (replace) swapDialog("terminal-menu", "pane-dialog");

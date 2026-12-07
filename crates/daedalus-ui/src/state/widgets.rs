@@ -1,6 +1,7 @@
 use super::{ActiveOverlay, AppState};
 use crate::assignments::CargoPreset;
-use daedalus_proto::{PaneRole, PaneStatus, WidgetConfig};
+use crate::workspace_widgets::WorkspaceWidgetsExt;
+use daedalus_proto::{PaneRole, PaneStatus, RunnerPreset, WidgetConfig};
 
 impl AppState {
     pub fn has_widget_source(&self, role: PaneRole) -> bool {
@@ -88,10 +89,13 @@ impl AppState {
                 pane.and_then(|pane| pane.cargo_preset)
                     .map(crate::assignments::CargoPreset::label)
             })
-            .unwrap_or(match (role, preset) {
-                (_, Some("cargo-test")) => "Workspace tests",
-                (_, Some("cargo-check")) => "Compiler",
-                (PaneRole::Service, _) => "Service",
+            .or_else(|| {
+                preset
+                    .and_then(RunnerPreset::from_id)
+                    .and_then(RunnerPreset::default_widget_name)
+            })
+            .unwrap_or(match role {
+                PaneRole::Service => "Service",
                 _ => "Runner",
             });
         let Some(pane) = pane else {
@@ -108,7 +112,7 @@ impl AppState {
         let mut text = format!("{name} · ");
         if role == PaneRole::Service {
             text.push_str(status);
-            if preset != Some("command")
+            if preset != Some(RunnerPreset::Command.id())
                 && !matches!(pane.summary.status, PaneStatus::Exited { .. })
                 && let Some(port) = ws.bound_ports.first()
             {
@@ -117,7 +121,7 @@ impl AppState {
         } else if let Some(info) = &pane.insight {
             let phase = if matches!(pane.summary.status, PaneStatus::Exited { .. })
                 || info.phase.is_empty()
-                || (preset == Some("command")
+                || (preset == Some(RunnerPreset::Command.id())
                     && !matches!(info.phase.as_str(), "Failed" | "Passed" | "Stopped"))
             {
                 status
@@ -125,7 +129,7 @@ impl AppState {
                 &info.phase
             };
             text.push_str(phase);
-            if preset != Some("command") {
+            if preset != Some(RunnerPreset::Command.id()) {
                 if info.passed > 0 {
                     text.push_str(&format!(" · {} passed", info.passed));
                 }
@@ -135,7 +139,7 @@ impl AppState {
                 if configs
                     .clone()
                     .find_map(|c| c.show_warnings)
-                    .unwrap_or(preset != Some("cargo-test"))
+                    .unwrap_or(preset != Some(RunnerPreset::CargoTest.id()))
                     && info.warnings > 0
                 {
                     text.push_str(&format!(" · {} warnings", info.warnings));
@@ -160,7 +164,7 @@ impl AppState {
             || self
                 .widget_configs(PaneRole::Runner)
                 .find_map(|w| w.preset.as_deref())
-                == Some("command")
+                == Some(RunnerPreset::Command.id())
         {
             return None;
         }

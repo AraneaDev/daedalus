@@ -133,7 +133,7 @@ fn split_utf8_keeps_the_following_text_and_control_sequences() {
 
 #[test]
 fn bounded_osc_parser_preserves_full_hyperlinks_and_directory_names() {
-    use daedalus_proto::types::LinkSpan;
+    use daedalus_proto::terminal_grid::LinkSpan;
     use daedalus_vt::SemanticEvent;
     use std::path::PathBuf;
 

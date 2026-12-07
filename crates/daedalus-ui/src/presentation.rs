@@ -1,11 +1,14 @@
 //! Renderer-independent presentation of workspace and agent state: badge text and
 //! the geometry the controller needs before a frame is drawn.
 
-use daedalus_proto::{AgentState, ContainerHealth, PaneRole};
+use std::collections::HashSet;
+
+use daedalus_proto::{AgentState, ContainerHealth, GitWorkspaceStatus, PaneRole, PaneStatus};
 
 use crate::layout::overlays::sanitize_scale;
 use crate::layout::{PaneRect, Rect};
-use crate::state::WorkspaceView;
+use crate::sidebar_content::workspace_publisher_detail;
+use crate::state::{AppState, WorkspaceView};
 
 pub fn agent_state_label(state: AgentState) -> &'static str {
     match state {
@@ -68,20 +71,144 @@ pub fn format_external_source_tag(source: &str) -> String {
 }
 
 pub(crate) fn active_external_detail_preview(ws: &WorkspaceView) -> Option<String> {
-    let (source, detail) = crate::sidebar_content::workspace_publisher_detail(ws)?;
+    let (source, detail) = workspace_publisher_detail(ws)?;
     Some(format!("{} {detail}", format_external_source_tag(source)))
 }
 
 pub(crate) fn workspace_branch_badge(ws: &WorkspaceView) -> Option<(String, bool)> {
     let is_wt = ws.slot_index > 0 || ws.git_status.is_some_and(|git| git.is_worktree);
-    crate::sidebar_content::workspace_branch_label(ws).map(|label| (label, is_wt))
+    workspace_branch_label(ws).map(|label| (label, is_wt))
 }
 
 pub(crate) fn format_docker_health(containers: &[ContainerHealth]) -> Option<(String, bool)> {
-    let (healthy, total) = crate::sidebar_content::docker_health_counts(containers)?;
+    let (healthy, total) = docker_health_counts(containers)?;
     if healthy == total {
         Some((format!("{healthy}/{total} up"), true))
     } else {
         Some((format!("{healthy}/{total} up !"), false))
+    }
+}
+
+pub fn docker_health_counts(containers: &[ContainerHealth]) -> Option<(usize, usize)> {
+    let total = containers.len();
+    if total == 0 {
+        return None;
+    }
+    let up = containers
+        .iter()
+        .filter(|container| {
+            container.state.eq_ignore_ascii_case("running")
+                && container.health.as_deref() != Some("unhealthy")
+        })
+        .count();
+    Some((up, total))
+}
+
+pub struct WorkspaceRailStatus {
+    pub label: String,
+    pub agent: Option<AgentState>,
+    pub terminal: Option<PaneStatus>,
+}
+
+pub fn workspace_rail_status(state: &AppState, ws: &WorkspaceView) -> WorkspaceRailStatus {
+    let agent = state.workspace_agent_state(ws);
+    let terminal = state
+        .workspace_panes(ws)
+        .rfind(|pane| pane.role == PaneRole::Agent)
+        .map(|p| p.status);
+    let label = match agent {
+        Some(AgentState::WaitingForApproval) => "Needs reply",
+        Some(AgentState::Thinking) => "Thinking",
+        Some(AgentState::Idle) => "Idle",
+        Some(AgentState::Error) => "Error",
+        None => match terminal {
+            Some(PaneStatus::Starting) => "Starting",
+            Some(PaneStatus::Idle) => "Idle",
+            Some(PaneStatus::Busy) => "Busy",
+            Some(PaneStatus::Exited { .. }) => "Exited",
+            None => "No Agent terminal",
+        },
+    };
+    let ports = ws
+        .bound_ports
+        .iter()
+        .map(|port| port.host_port)
+        .collect::<HashSet<_>>()
+        .len();
+    let label = match ports {
+        0 => label.to_owned(),
+        1 => format!("{label} · 1 port"),
+        n => format!("{label} · {n} ports"),
+    };
+    WorkspaceRailStatus {
+        label,
+        agent,
+        terminal,
+    }
+}
+
+/// Formats compact git status indicators (`*`, `↑n`, `↓n`).
+pub fn format_git_status_suffix(gs: &GitWorkspaceStatus) -> String {
+    let mut parts = String::new();
+    if gs.dirty {
+        parts.push('*');
+    }
+    if gs.ahead > 0 {
+        if !parts.is_empty() {
+            parts.push(' ');
+        }
+        parts.push_str(&format!("↑{}", gs.ahead));
+    }
+    if gs.behind > 0 {
+        if !parts.is_empty() {
+            parts.push(' ');
+        }
+        parts.push_str(&format!("↓{}", gs.behind));
+    }
+    parts
+}
+
+pub fn workspace_branch_label(ws: &WorkspaceView) -> Option<String> {
+    let mut label = match (&ws.git_branch, ws.slot_index > 0) {
+        (Some(branch), true) => format!("wt{} · {branch}", ws.slot_index),
+        (Some(branch), false) => branch.clone(),
+        (None, true) => format!("wt{}", ws.slot_index),
+        (None, false) => return None,
+    };
+    if let Some(ref git) = ws.git_status {
+        let suffix = format_git_status_suffix(git);
+        if !suffix.is_empty() {
+            label.push(' ');
+            label.push_str(&suffix);
+        }
+    }
+    Some(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn git_status_suffix_lists_dirty_ahead_and_behind() {
+        assert_eq!(
+            format_git_status_suffix(&GitWorkspaceStatus {
+                is_worktree: true,
+                dirty: true,
+                ahead: 2,
+                behind: 1,
+            }),
+            "* ↑2 ↓1"
+        );
+        assert_eq!(
+            format_git_status_suffix(&GitWorkspaceStatus {
+                is_worktree: false,
+                dirty: false,
+                ahead: 3,
+                behind: 0,
+            }),
+            "↑3"
+        );
+        assert_eq!(format_git_status_suffix(&GitWorkspaceStatus::default()), "");
     }
 }

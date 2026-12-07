@@ -164,6 +164,8 @@ mod tests {
                 available: vec!["codex".into()],
                 host: "daemon".into(),
                 platform: "linux".into(),
+                install_commands: None,
+                guides: None,
                 dependency_install: None,
             },
         );
@@ -262,6 +264,8 @@ mod tests {
                 available: vec!["npm".into()],
                 host: "daemon".into(),
                 platform: "linux".into(),
+                install_commands: None,
+                guides: None,
                 dependency_install: None,
             },
         );

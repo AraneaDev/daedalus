@@ -23,6 +23,7 @@ const browserSettings = {
 const settingsTabs = ["preferences", "widgets", "sharing", "diagnostics", "status-editor", "templates"];
 const settingsDraftTabs = ["shared", "launch", "pane"];
 const launchPresetPageSize = 4;
+const executablePresetNames = { codex: "Codex", claude: "Claude", agy: "Antigravity" };
 
 function loadSettingsState(workspace) {
   return actionRpc("settings.get", { workspace_id: workspace }, "Workbench");
@@ -445,7 +446,7 @@ function addSettingsAssignment(assignment = {}) {
   executable.required = true;
   const executableValue = assignmentFieldValue(executable, assignment.argv?.[0], (value) => value.trim());
   presetEditorField(field, "Executable", identity + "-executable", executable);
-  const preset = selectOptions([["", "Custom executable"], ["codex", "Codex"], ["claude", "Claude"], ["agy", "Antigravity"], ["cargo", "Cargo"]], "");
+  const preset = selectOptions([["", "Custom executable"], ...Object.entries(executablePresetNames), ["cargo", "Cargo"]], "");
   const reflectExecutablePreset = () => {
     preset.value = executableValue.read();
     if (preset.selectedIndex < 0) preset.value = "";

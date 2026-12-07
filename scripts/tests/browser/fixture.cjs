@@ -51,9 +51,30 @@ const delta = {
   history_generation: 0, scrollback_len: 12, terminal_modes: snapshot.terminal_modes,
   dirty_rows: [row("Delta arrived", 1, 13)],
 };
+// The guide links `SetupInspection::with_setup_recipes()` sends, from daedalus-proto's setup_recipes.rs.
+const setupGuides = {
+  codex: "https://developers.openai.com/codex/cli/",
+  claude: "https://code.claude.com/docs/en/setup",
+  agy: "https://antigravity.google/docs/cli/tutorial/",
+  cargo: "https://rust-lang.org/install",
+  rustc: "https://rust-lang.org/install",
+  npm: "https://nodejs.org/en/download",
+  node: "https://nodejs.org/en/download",
+  docker: "https://docs.docker.com/get-started/get-docker/",
+  composer: "https://getcomposer.org/download/",
+  python: "https://www.python.org/downloads/",
+  python3: "https://www.python.org/downloads/",
+  make: "https://www.gnu.org/software/make/",
+};
+// The recipe fields the daemon adds for a host with `available` tools: a guide for every
+// known tool it lacks, and the install commands the caller expects for that host.
+function setupRecipes(available, installCommands = {}) {
+  const guides = Object.fromEntries(Object.entries(setupGuides).filter(([tool]) => !available.includes(tool)));
+  return { available, install_commands: installCommands, guides };
+}
 const inspection = {
   commands: [["service", ["serve", "--address", "one two"]], ["runner", ["test"]]],
-  available: ["serve", "test", "sh"], dependency_install: null, host: "Fixture host", platform: "linux",
+  ...setupRecipes(["serve", "test", "sh"]), dependency_install: null, host: "Fixture host", platform: "linux",
 };
 const mutates = new Set([
   "terminal.input", "terminal.send_bytes", "terminal.paste", "terminal.resize",
@@ -645,5 +666,5 @@ async function afterBrowserReply(page, response) {
 module.exports = {
   afterBrowserReply, assets, delta, emptyAgentBoard, fixture, fixtureAgentOutput, inspection,
   installerPane, mutates, poll, recordFixtureActivity, replacementPane, reviewedTemplateToml, row,
-  rpc, secondPane, snapshot, spawnedPane, start, templateToml, userWorkspace, uuid,
+  rpc, secondPane, setupRecipes, snapshot, spawnedPane, start, templateToml, userWorkspace, uuid,
 };

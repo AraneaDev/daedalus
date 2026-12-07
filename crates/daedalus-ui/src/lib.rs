@@ -19,7 +19,6 @@ pub mod renderer;
 pub mod selection;
 pub mod settings;
 pub mod setup_review;
-pub mod setup_tools;
 pub mod sidebar_content;
 mod sidebar_geometry;
 pub mod sidebar_panel;

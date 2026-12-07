@@ -43,7 +43,7 @@ impl DaedalusApp {
     }
 
     pub(super) fn initialize_preferences_dialog(&mut self) {
-        self.state.settings.profile_preferences = daedalus_ui::settings::ProfilePreferences {
+        let preferences = daedalus_ui::settings::ProfilePreferences {
             theme: self.theme_preference,
             agent: self.ui_config.default_agent,
             agent_override: self.default_agent_override,
@@ -51,6 +51,7 @@ impl DaedalusApp {
             sidebar_panels: daedalus_ui::sidebar_content::SidebarPanel::ALL
                 .map(|panel| self.preferences.sidebar_panel_default(panel)),
         };
+        self.state.settings.set_profile_preferences(preferences);
     }
 
     pub(super) fn set_default_agent_preference(&mut self, preset: AgentPreset) {

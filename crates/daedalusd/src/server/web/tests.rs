@@ -1350,6 +1350,81 @@ fn browser_label_table(module: &str, name: &str) -> std::collections::BTreeMap<S
         .collect()
 }
 
+/// Reads `const name = ["a", "b"];` from an embedded browser module.
+fn browser_string_list(module: &str, name: &str) -> Vec<String> {
+    let (_, bytes) = super::assets::find(module).unwrap();
+    let source = std::str::from_utf8(bytes).unwrap();
+    let start = source.find(&format!("const {name} = [")).unwrap();
+    let body = &source[start..];
+    let body = &body[body.find('[').unwrap()..=body.find("];").unwrap()];
+    serde_json::from_str(body).unwrap()
+}
+
+/// Reads `const name = new Map([["key", "label"], ...]);` from an embedded browser module.
+fn browser_map_table(module: &str, name: &str) -> std::collections::BTreeMap<String, String> {
+    let (_, bytes) = super::assets::find(module).unwrap();
+    let source = std::str::from_utf8(bytes).unwrap();
+    let start = source.find(&format!("const {name} = new Map(")).unwrap();
+    let body = &source[start..];
+    let body = &body[body.find('(').unwrap() + 1..body.find(");").unwrap()];
+    serde_json::from_str::<Vec<(String, String)>>(body)
+        .unwrap()
+        .into_iter()
+        .collect()
+}
+
+#[test]
+fn browser_runner_tables_match_the_runner_presets() {
+    use daedalus_proto::RunnerPreset;
+    let cargo = [RunnerPreset::CargoTest, RunnerPreset::CargoCheck];
+    fn table(
+        value: impl Fn(RunnerPreset) -> Option<&'static str>,
+    ) -> std::collections::BTreeMap<String, String> {
+        RunnerPreset::ALL
+            .into_iter()
+            .filter_map(|preset| Some((preset.id().to_owned(), value(preset)?.to_owned())))
+            .collect()
+    }
+    assert_eq!(
+        browser_map_table("/workbench-ui.js", "terminalRunnerLabels"),
+        table(|preset| cargo.contains(&preset).then_some(preset.label()))
+    );
+    assert_eq!(
+        browser_map_table("/workbench-pane-footer.js", "runnerWidgetNames"),
+        table(RunnerPreset::default_widget_name)
+    );
+}
+
+#[test]
+fn browser_agent_tables_match_the_default_agent_list() {
+    use daedalus_proto::actions::DefaultAgent;
+    let names = |agents: &[DefaultAgent]| -> std::collections::BTreeMap<String, String> {
+        agents
+            .iter()
+            .map(|agent| (agent.id().to_owned(), agent.display_name().to_owned()))
+            .collect()
+    };
+    let launchable: Vec<_> = DefaultAgent::ALL
+        .into_iter()
+        .filter(|agent| *agent != DefaultAgent::Shell)
+        .collect();
+    assert_eq!(
+        browser_label_table("/workbench.js", "terminalAgentNames"),
+        names(&launchable)
+    );
+    assert_eq!(
+        browser_label_table("/workbench-settings.js", "executablePresetNames"),
+        names(&DefaultAgent::DETECTION_ORDER)
+    );
+    let mut presets = browser_string_list("/workbench-pane-form.js", "agentPresetIds");
+    presets.sort();
+    let mut ids = DefaultAgent::ALL
+        .map(|agent| agent.id().to_owned())
+        .to_vec();
+    ids.sort();
+    assert_eq!(presets, ids);
+}
+
 #[test]
 fn browser_action_and_origin_labels_match_the_desktop() {
     use daedalus_proto::actions::ACTION_LABELS;
@@ -1395,6 +1470,75 @@ fn browser_action_and_origin_labels_match_the_desktop() {
     })
     .collect();
     assert_eq!(browser_label_table(module, "originLabels"), rust_origins);
+}
+
+/// Keys a label table by each variant's serde name, as the browser tables are keyed.
+fn serde_label_table<T: serde::Serialize + Copy>(
+    variants: &[T],
+    label: impl Fn(T) -> &'static str,
+) -> std::collections::BTreeMap<String, String> {
+    variants
+        .iter()
+        .map(|variant| {
+            let key = serde_json::to_value(variant).unwrap();
+            (key.as_str().unwrap().to_owned(), label(*variant).to_owned())
+        })
+        .collect()
+}
+
+#[test]
+fn browser_plan_status_labels_match_the_desktop() {
+    use daedalus_proto::agent_plan::{PlanStatus, TaskStatus};
+    let module = "/workbench-agent-plans.js";
+
+    // The matches fail to compile when a variant is added without a row here.
+    let every_plan = |status: PlanStatus| match status {
+        PlanStatus::WaitingForPlan
+        | PlanStatus::AwaitingApproval
+        | PlanStatus::Running
+        | PlanStatus::Completed
+        | PlanStatus::Cancelled => status,
+    };
+    let plans = [
+        PlanStatus::WaitingForPlan,
+        PlanStatus::AwaitingApproval,
+        PlanStatus::Running,
+        PlanStatus::Completed,
+        PlanStatus::Cancelled,
+    ]
+    .map(every_plan);
+    assert_eq!(
+        browser_label_table(module, "planStatus"),
+        serde_label_table(&plans, PlanStatus::label)
+    );
+
+    let every_task = |status: TaskStatus| match status {
+        TaskStatus::WaitingOnPrerequisites
+        | TaskStatus::WaitingForAssignee
+        | TaskStatus::WaitingForWriter
+        | TaskStatus::Ready
+        | TaskStatus::Running
+        | TaskStatus::Blocked
+        | TaskStatus::Interrupted
+        | TaskStatus::Done
+        | TaskStatus::Cancelled => status,
+    };
+    let tasks = [
+        TaskStatus::WaitingOnPrerequisites,
+        TaskStatus::WaitingForAssignee,
+        TaskStatus::WaitingForWriter,
+        TaskStatus::Ready,
+        TaskStatus::Running,
+        TaskStatus::Blocked,
+        TaskStatus::Interrupted,
+        TaskStatus::Done,
+        TaskStatus::Cancelled,
+    ]
+    .map(every_task);
+    assert_eq!(
+        browser_label_table(module, "planTaskStatus"),
+        serde_label_table(&tasks, TaskStatus::label)
+    );
 }
 
 #[test]

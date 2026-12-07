@@ -165,9 +165,7 @@ impl AppState {
     pub(crate) fn terminal_names(&self, ws: &WorkspaceView) -> Vec<(PaneId, String)> {
         let base_name = |pane: &PaneSummary| match pane.role {
             PaneRole::Agent => match self.panes.get(&pane.id).and_then(|p| p.agent_preset) {
-                Some(AgentPreset::Claude) => "Claude",
-                Some(AgentPreset::Codex) => "Codex",
-                Some(AgentPreset::Agy) => "Antigravity",
+                Some(preset) if preset != AgentPreset::Shell => preset.display_name(),
                 _ => PaneRole::Agent.label(),
             },
             PaneRole::Service => PaneRole::Service.label(),

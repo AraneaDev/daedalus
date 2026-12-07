@@ -153,8 +153,24 @@ function downloadToml(text, name) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+// Arrow keys move between the buttons of a navigation strip; the rail also takes up and down.
+function cycleNavigation(event, id, active, select) {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+      event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const parent = byId(id);
+  const keys = id === "workspaces" ? ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"] : ["ArrowLeft", "ArrowRight"];
+  if (!keys.includes(event.key) || !parent.contains(event.target)) return;
+  const nodes = [...parent.querySelectorAll("button[data-id]")];
+  const index = nodes.indexOf(event.target);
+  if (index < 0) return;
+  event.preventDefault();
+  const next = nodes[(index + (["ArrowDown", "ArrowRight"].includes(event.key) ? 1 : -1) + nodes.length) % nodes.length];
+  if (active !== next.dataset.id) select(next.dataset.id);
+  next.focus();
+}
+
 export {
-  argumentLines, button, byId, downloadToml, element, enhanceFilePickers, labeledArea, labeledInput, on,
+  argumentLines, button, byId, cycleNavigation, downloadToml, element, enhanceFilePickers, labeledArea, labeledInput, on,
   scrollViewportWithKey, selectOptions, setValue, stableList, storageGet, storageSet, terminalRunnerLabels, textInput,
   valueOf,
 };

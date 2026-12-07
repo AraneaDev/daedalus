@@ -1,6 +1,6 @@
 use super::{UiEvent, UiEventSink};
 use daedalus_proto::actions_v2::{ActionCall, ActionRequest, ActionValue};
-use daedalus_proto::transport::IpcStream;
+use daedalus_proto::transport::{IpcReadHalf, IpcStream, IpcWriteHalf};
 use daedalus_proto::{
     ClientMessage, ProtoError, Request, ResponsePayload, ServerEvent, ServerMessage, read_frame,
     write_frame,
@@ -38,103 +38,26 @@ pub(super) struct RpcConnection {
 
 impl RpcConnection {
     pub(super) fn new(stream: IpcStream, sink: Arc<dyn UiEventSink>) -> Self {
-        let (mut reader, mut writer) = stream.into_split();
-        let (write_tx, mut write_rx) = mpsc::unbounded_channel::<Request>();
+        let (reader, writer) = stream.into_split();
+        let (write_tx, write_rx) = mpsc::unbounded_channel::<Request>();
         let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
         let (disconnect_tx, disconnect_rx) = watch::channel(false);
 
-        let writer_pending = Arc::clone(&pending);
-        let writer_disconnect = disconnect_tx.clone();
-        let writer_task = tokio::spawn(async move {
-            while let Some(req) = write_rx.recv().await {
-                if let Err(err) = write_frame(&mut writer, &req).await {
-                    debug!(error = %err, "bridge write_frame failed");
-                    break;
-                }
-            }
-            writer_pending
-                .lock()
-                .expect("pending mutex poisoned")
-                .clear();
-            let _ = writer_disconnect.send(true);
-        });
+        let writer_task = spawn_writer(
+            writer,
+            write_rx,
+            Arc::clone(&pending),
+            disconnect_tx.clone(),
+        );
 
         let membership = Arc::new(Notify::new());
-        let membership_events = Arc::clone(&membership);
-        let reader_pending = Arc::clone(&pending);
-        let reader_disconnect = disconnect_tx.clone();
-        let reader_task = tokio::spawn(async move {
-            loop {
-                match read_frame::<_, ServerMessage>(&mut reader).await {
-                    Ok(Some(ServerMessage::Event(event))) => match event {
-                        ServerEvent::AgentStateChanged {
-                            workspace_id,
-                            pane_id,
-                            state,
-                        } => {
-                            sink.emit(UiEvent::AgentStateChanged {
-                                workspace_id,
-                                pane_id,
-                                state,
-                            });
-                        }
-                        ServerEvent::WorkspaceRuntimeUpdated {
-                            workspace_id,
-                            bound_ports,
-                            containers,
-                            git_status,
-                            git_branch,
-                        } => {
-                            sink.emit(UiEvent::WorkspaceRuntimeUpdated {
-                                workspace_id,
-                                bound_ports,
-                                containers,
-                                git_status,
-                                git_branch,
-                            });
-                        }
-                        ServerEvent::ProjectSetupChanged {
-                            root_dir,
-                            assignments,
-                        } => {
-                            sink.emit(UiEvent::ProjectSetupChanged {
-                                root_dir,
-                                assignments,
-                            });
-                        }
-                        ServerEvent::WorkspaceMembershipChanged => {
-                            membership_events.notify_one();
-                        }
-                        other => {
-                            sink.emit(UiEvent::ServerEvent(other));
-                        }
-                    },
-                    Ok(Some(ServerMessage::Response { id, result })) => {
-                        let tx = reader_pending
-                            .lock()
-                            .expect("pending mutex poisoned")
-                            .remove(&id);
-                        if let Some(tx) = tx {
-                            let _ = tx.send(result);
-                        }
-                    }
-                    Ok(None) => {
-                        debug!("daedalusd socket closed cleanly");
-                        break;
-                    }
-                    Err(err) => {
-                        warn!(kind = ?std::mem::discriminant(&err), "daedalusd read_frame failed");
-                        break;
-                    }
-                }
-            }
-            // Drop all pending waiters so in-flight RPC calls immediately see Disconnected.
-            reader_pending
-                .lock()
-                .expect("pending mutex poisoned")
-                .clear();
-            let _ = reader_disconnect.send(true);
-        });
+        let reader_task = spawn_reader(
+            reader,
+            sink,
+            Arc::clone(&pending),
+            disconnect_tx.clone(),
+            Arc::clone(&membership),
+        );
 
         Self {
             capabilities: Default::default(),
@@ -297,6 +220,108 @@ impl RpcConnection {
     }
 }
 
+/// Where a daemon event goes once it reaches the bridge.
+// Unboxed like `UiEvent` itself: every daemon event passes through here.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug)]
+enum EventRoute {
+    Emit(UiEvent),
+    MembershipChanged,
+}
+
+fn translate_server_event(event: ServerEvent) -> EventRoute {
+    match event {
+        ServerEvent::AgentStateChanged {
+            workspace_id,
+            pane_id,
+            state,
+        } => EventRoute::Emit(UiEvent::AgentStateChanged {
+            workspace_id,
+            pane_id,
+            state,
+        }),
+        ServerEvent::WorkspaceRuntimeUpdated {
+            workspace_id,
+            bound_ports,
+            containers,
+            git_status,
+            git_branch,
+        } => EventRoute::Emit(UiEvent::WorkspaceRuntimeUpdated {
+            workspace_id,
+            bound_ports,
+            containers,
+            git_status,
+            git_branch,
+        }),
+        ServerEvent::ProjectSetupChanged {
+            root_dir,
+            assignments,
+        } => EventRoute::Emit(UiEvent::ProjectSetupChanged {
+            root_dir,
+            assignments,
+        }),
+        ServerEvent::WorkspaceMembershipChanged => EventRoute::MembershipChanged,
+        other => EventRoute::Emit(UiEvent::ServerEvent(other)),
+    }
+}
+
+/// Drops all pending waiters so in-flight RPC calls immediately see Disconnected.
+fn fail_pending(pending: &PendingMap, disconnect: &watch::Sender<bool>) {
+    pending.lock().expect("pending mutex poisoned").clear();
+    let _ = disconnect.send(true);
+}
+
+fn spawn_writer(
+    mut writer: IpcWriteHalf,
+    mut write_rx: mpsc::UnboundedReceiver<Request>,
+    pending: PendingMap,
+    disconnect: watch::Sender<bool>,
+) -> TokioJoinHandle<()> {
+    tokio::spawn(async move {
+        while let Some(req) = write_rx.recv().await {
+            if let Err(err) = write_frame(&mut writer, &req).await {
+                debug!(error = %err, "bridge write_frame failed");
+                break;
+            }
+        }
+        fail_pending(&pending, &disconnect);
+    })
+}
+
+fn spawn_reader(
+    mut reader: IpcReadHalf,
+    sink: Arc<dyn UiEventSink>,
+    pending: PendingMap,
+    disconnect: watch::Sender<bool>,
+    membership: Arc<Notify>,
+) -> TokioJoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            match read_frame::<_, ServerMessage>(&mut reader).await {
+                Ok(Some(ServerMessage::Event(event))) => match translate_server_event(event) {
+                    EventRoute::Emit(event) => sink.emit(event),
+                    EventRoute::MembershipChanged => membership.notify_one(),
+                },
+                Ok(Some(ServerMessage::Response { id, result })) => {
+                    let tx = pending.lock().expect("pending mutex poisoned").remove(&id);
+                    if let Some(tx) = tx {
+                        let _ = tx.send(result);
+                    }
+                }
+                Ok(None) => {
+                    debug!("daedalusd socket closed cleanly");
+                    break;
+                }
+                Err(err) => {
+                    warn!(kind = ?std::mem::discriminant(&err), "daedalusd read_frame failed");
+                    break;
+                }
+            }
+        }
+        fail_pending(&pending, &disconnect);
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::test_support::{NoopSink, ipc_pair};
@@ -409,5 +434,32 @@ mod tests {
         peer_task.await.unwrap();
         assert!(conn.pending.lock().unwrap().is_empty());
         conn.close().await;
+    }
+
+    #[test]
+    fn membership_changes_wake_the_session_instead_of_reaching_the_ui() {
+        assert!(matches!(
+            translate_server_event(ServerEvent::WorkspaceMembershipChanged),
+            EventRoute::MembershipChanged
+        ));
+    }
+
+    #[test]
+    fn known_events_get_their_own_ui_event_and_the_rest_pass_through() {
+        let root_dir = std::path::PathBuf::from("/tmp/project");
+        assert!(matches!(
+            translate_server_event(ServerEvent::ProjectSetupChanged {
+                root_dir: root_dir.clone(),
+                assignments: Vec::new(),
+            }),
+            EventRoute::Emit(UiEvent::ProjectSetupChanged { root_dir: dir, assignments })
+                if dir == root_dir && assignments.is_empty()
+        ));
+        let pane_id = daedalus_proto::PaneId::new();
+        assert!(matches!(
+            translate_server_event(ServerEvent::ResyncRequired { pane_id }),
+            EventRoute::Emit(UiEvent::ServerEvent(ServerEvent::ResyncRequired { pane_id: id }))
+                if id == pane_id
+        ));
     }
 }

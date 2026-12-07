@@ -85,3 +85,32 @@ fn named_messagepack_round_trips_actions_with_the_existing_frame_payload() {
         response
     );
 }
+
+#[test]
+fn default_agent_ids_match_serde_and_both_schema_enums() {
+    let ids = DefaultAgent::ALL.map(DefaultAgent::id);
+    assert_eq!(ids, ["agy", "claude", "codex", "shell"]);
+    for agent in DefaultAgent::ALL {
+        assert_eq!(serde_json::to_value(agent).unwrap(), agent.id());
+        assert_eq!(agent.as_str(), agent.id());
+    }
+    let v1 = &catalog()[0].input_schema["properties"]["options"]["properties"]["agent"];
+    assert_eq!(v1, &json!({"enum": ids}));
+    let v2 = daedalus_proto::actions_v2::catalog();
+    let v2 = &v2
+        .iter()
+        .find(|entry| entry.id == "workspace.create_and_provision")
+        .unwrap()
+        .input_schema["properties"]["request"]["properties"]["options"]["properties"]["agent"];
+    assert_eq!(v2, &json!({"enum": ids}));
+}
+
+#[test]
+fn default_agent_detection_prefers_codex_then_claude_then_agy() {
+    assert_eq!(DefaultAgent::detect(|_| false), DefaultAgent::Codex);
+    assert_eq!(DefaultAgent::detect(|id| id == "agy"), DefaultAgent::Agy);
+    assert_eq!(
+        DefaultAgent::detect(|id| id != "codex"),
+        DefaultAgent::Claude
+    );
+}

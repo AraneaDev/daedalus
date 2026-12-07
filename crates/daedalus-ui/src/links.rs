@@ -6,9 +6,7 @@ mod opener;
 #[cfg(test)]
 pub use detect::detect_link_at;
 pub use detect::{browser_link_at, detect_link_in_row, detect_url_in_row, workspace_png_at};
-#[cfg(test)]
-pub use opener::default_system_opener;
-pub use opener::{build_open_command, default_system_opener_for_os, open_link};
+pub use opener::{HostOs, build_open_command, default_system_opener_for_os, open_link};
 
 /// Target detected under a clicked terminal cell.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,7 +66,7 @@ mod tests {
         assert_eq!(browser_link_at(&rows[..1], 0, 5), None);
         rows[0].wraps = false;
         assert_eq!(browser_link_at(&rows, 1, 1), None);
-        rows[1].links.push(daedalus_proto::types::LinkSpan {
+        rows[1].links.push(daedalus_proto::terminal_grid::LinkSpan {
             start: 8,
             end: 12,
             url: "https://different.example/".into(),
@@ -94,7 +92,7 @@ mod tests {
         assert_eq!(browser_link_at(&rows, 0, 17), None);
 
         let mut labeled = row("Build report", false);
-        labeled.links.push(daedalus_proto::types::LinkSpan {
+        labeled.links.push(daedalus_proto::terminal_grid::LinkSpan {
             start: 0,
             end: 12,
             url: "file:///workspace/Build%20report.png".into(),
@@ -307,21 +305,21 @@ mod tests {
     fn build_open_command_handles_urls_and_rejects_unsafe_schemes() {
         let ok = DetectedLink::Url("https://example.com/a?x=1&y=$(whoami);id".to_string());
         assert_eq!(
-            build_open_command_with_env(&ok, None, None, None, false, false),
+            build_open_command_with_env(&ok, None, None, None, HostOs::Other),
             Some((
                 "xdg-open".to_string(),
                 vec!["https://example.com/a?x=1&y=$(whoami);id".to_string()]
             ))
         );
         assert_eq!(
-            build_open_command_with_env(&ok, None, None, None, true, false),
+            build_open_command_with_env(&ok, None, None, None, HostOs::MacOs),
             Some((
                 "open".to_string(),
                 vec!["https://example.com/a?x=1&y=$(whoami);id".to_string()]
             ))
         );
         assert_eq!(
-            build_open_command_with_env(&ok, None, None, None, false, true),
+            build_open_command_with_env(&ok, None, None, None, HostOs::Windows),
             Some((
                 "explorer.exe".to_string(),
                 vec!["https://example.com/a?x=1&y=$(whoami);id".to_string()]
@@ -330,37 +328,34 @@ mod tests {
         assert_eq!(
             build_open_command(&ok, None),
             Some((
-                default_system_opener_for_os(
-                    cfg!(target_os = "macos"),
-                    cfg!(target_os = "windows")
-                )
-                .to_string(),
+                default_system_opener_for_os(HostOs::current()).to_string(),
                 vec!["https://example.com/a?x=1&y=$(whoami);id".to_string()]
             ))
         );
 
         let bad = DetectedLink::Url("javascript:alert(1)".to_string());
         assert_eq!(
-            build_open_command_with_env(&bad, None, None, None, false, false),
+            build_open_command_with_env(&bad, None, None, None, HostOs::Other),
             None
         );
         assert_eq!(
-            build_open_command_with_env(&bad, None, None, None, true, false),
+            build_open_command_with_env(&bad, None, None, None, HostOs::MacOs),
             None
         );
         assert_eq!(
-            build_open_command_with_env(&bad, None, None, None, false, true),
+            build_open_command_with_env(&bad, None, None, None, HostOs::Windows),
             None
         );
     }
 
     #[test]
     fn build_open_command_substitutes_placeholders_and_falls_back_to_env_or_system_opener() {
-        assert_eq!(default_system_opener(false), "xdg-open");
-        assert_eq!(default_system_opener(true), "open");
-        assert_eq!(default_system_opener_for_os(false, false), "xdg-open");
-        assert_eq!(default_system_opener_for_os(true, false), "open");
-        assert_eq!(default_system_opener_for_os(false, true), "explorer.exe");
+        assert_eq!(default_system_opener_for_os(HostOs::Other), "xdg-open");
+        assert_eq!(default_system_opener_for_os(HostOs::MacOs), "open");
+        assert_eq!(
+            default_system_opener_for_os(HostOs::Windows),
+            "explorer.exe"
+        );
 
         let link = DetectedLink::File {
             path: PathBuf::from("/tmp/my project/main.rs"),
@@ -375,8 +370,7 @@ mod tests {
                 Some("code --goto {path}:{line}:{col}"),
                 None,
                 None,
-                false,
-                false
+                HostOs::Other
             ),
             Some((
                 "code".to_string(),
@@ -394,8 +388,7 @@ mod tests {
                 Some("\"/opt/my editor/nvim\" +{line} {path}"),
                 None,
                 None,
-                true,
-                false
+                HostOs::MacOs
             ),
             Some((
                 "/opt/my editor/nvim".to_string(),
@@ -405,7 +398,7 @@ mod tests {
 
         // $VISUAL fallback without placeholders (nvim -> +line path)
         assert_eq!(
-            build_open_command_with_env(&link, None, Some("nvim"), Some("nano"), false, false),
+            build_open_command_with_env(&link, None, Some("nvim"), Some("nano"), HostOs::Other),
             Some((
                 "nvim".to_string(),
                 vec!["+42".to_string(), "/tmp/my project/main.rs".to_string()]
@@ -414,7 +407,7 @@ mod tests {
 
         // $EDITOR fallback without placeholders (code -> --goto path:line:col)
         assert_eq!(
-            build_open_command_with_env(&link, None, None, Some("code"), true, false),
+            build_open_command_with_env(&link, None, None, Some("code"), HostOs::MacOs),
             Some((
                 "code".to_string(),
                 vec![
@@ -426,7 +419,7 @@ mod tests {
 
         // Windows `.cmd` / `.exe` editor wrapper suffix still matches editor presets
         assert_eq!(
-            build_open_command_with_env(&link, None, None, Some("code.cmd"), false, true),
+            build_open_command_with_env(&link, None, None, Some("code.cmd"), HostOs::Windows),
             Some((
                 "code.cmd".to_string(),
                 vec![
@@ -438,21 +431,21 @@ mod tests {
 
         // No editor configured -> platform opener fallback
         assert_eq!(
-            build_open_command_with_env(&link, None, None, None, false, false),
+            build_open_command_with_env(&link, None, None, None, HostOs::Other),
             Some((
                 "xdg-open".to_string(),
                 vec!["/tmp/my project/main.rs".to_string()]
             ))
         );
         assert_eq!(
-            build_open_command_with_env(&link, None, None, None, true, false),
+            build_open_command_with_env(&link, None, None, None, HostOs::MacOs),
             Some((
                 "open".to_string(),
                 vec!["/tmp/my project/main.rs".to_string()]
             ))
         );
         assert_eq!(
-            build_open_command_with_env(&link, None, None, None, false, true),
+            build_open_command_with_env(&link, None, None, None, HostOs::Windows),
             Some((
                 "explorer.exe".to_string(),
                 vec!["/tmp/my project/main.rs".to_string()]
@@ -469,7 +462,13 @@ mod tests {
         };
 
         assert_eq!(
-            build_open_command_with_env(&link, Some(r"C:\tools\nvim.exe"), None, None, false, true,),
+            build_open_command_with_env(
+                &link,
+                Some(r"C:\tools\nvim.exe"),
+                None,
+                None,
+                HostOs::Windows
+            ),
             Some((
                 r"C:\tools\nvim.exe".to_string(),
                 vec!["+18".to_string(), r"C:\Users\tim\repo\main.rs".to_string()]
@@ -479,7 +478,7 @@ mod tests {
         assert_eq!(
             split_command_tokens_for_os(
                 r#"C:\tools\nvim.exe --server \\.\pipe\nvim +{line} {path}"#,
-                true,
+                HostOs::Windows,
             ),
             vec![
                 r"C:\tools\nvim.exe".to_string(),
@@ -493,7 +492,7 @@ mod tests {
         assert_eq!(
             split_command_tokens_for_os(
                 r#""C:\Program Files\Neovim\bin\nvim.exe" "\\server\share\init.lua""#,
-                true,
+                HostOs::Windows,
             ),
             vec![
                 r"C:\Program Files\Neovim\bin\nvim.exe".to_string(),

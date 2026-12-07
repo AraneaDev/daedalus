@@ -1,8 +1,8 @@
 use super::{action_auth::Credentials, actions, constant_time_eq, report_task_exit};
 use crate::accept_backoff::AcceptBackoff;
 use crate::registry::Registry;
+use catalog::CatalogScope;
 use daedalus_proto::actions::{ActionOrigin, ActionRequest, VERSION, catalog, error_code};
-use daedalus_proto::actions_v2::client_local::{self, ClientCommand, ClientType};
 use daedalus_proto::actions_v2::{ActionCall, ActionRequest as V2Request, EventCursor};
 use daedalus_proto::{ProtoError, WorkspaceId};
 use http_body_util::{BodyExt, Full, Limited};
@@ -21,6 +21,8 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 mod assets;
+mod browser_client;
+mod catalog;
 
 const MAX_CONNECTIONS: usize = 32;
 const MAX_ACTIONS: u32 = 8;
@@ -139,7 +141,10 @@ impl Routes {
 
         match (request.method(), path) {
             (&Method::GET, "/api/v2/actions") => match CatalogScope::parse(request.uri().query()) {
-                Ok(scope) => self.catalog(scope).await,
+                Ok(scope) => json_response(
+                    StatusCode::OK,
+                    catalog::catalog(&self.registry, scope).await,
+                ),
                 Err(()) => invalid_action(),
             },
             (&Method::GET, "/api/v2/events") => match parse_event_cursor(request.uri().query()) {
@@ -252,49 +257,6 @@ impl Routes {
         Ok(())
     }
 
-    /// Routes `/api/v2/client/*`, which authenticates with the launch token or a
-    /// browser client key rather than the main credentials.
-    async fn route_browser_client<B>(&self, request: Request<B>) -> Response<Full<Bytes>>
-    where
-        B: Body<Data = Bytes>,
-        B::Error: Into<Box<dyn Error + Send + Sync>>,
-    {
-        let headers = request.headers();
-        if request.method() != Method::POST
-            || headers
-                .get(header::ORIGIN)
-                .is_none_or(|value| value != self.origin.as_str())
-            || headers
-                .get(header::CONTENT_TYPE)
-                .is_none_or(|value| value != "application/json")
-        {
-            return error(
-                StatusCode::FORBIDDEN,
-                "unauthorized",
-                "Use the same-origin workbench.",
-            );
-        }
-        let credential = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|value| value.as_bytes().strip_prefix(b"Bearer "));
-        match request.uri().path() {
-            "/api/v2/client/register"
-                if credential
-                    .is_some_and(|token| constant_time_eq(token, self.token.as_bytes())) =>
-            {
-                self.register_browser(request).await
-            }
-            "/api/v2/client/command" => {
-                let key = credential.and_then(|key| Uuid::try_parse_ascii(key).ok());
-                match key {
-                    Some(key) => self.browser_command(request, key).await,
-                    None => browser_unauthorized(),
-                }
-            }
-            _ => browser_unauthorized(),
-        }
-    }
-
     /// Accepts the launch token as an HTTP origin, then the configured credentials.
     fn authorize(&self, headers: &HeaderMap) -> Option<ActionOrigin> {
         headers
@@ -373,124 +335,6 @@ impl Routes {
         }
     }
 
-    async fn register_browser<B>(&self, request: Request<B>) -> Response<Full<Bytes>>
-    where
-        B: Body<Data = Bytes>,
-        B::Error: Into<Box<dyn Error + Send + Sync>>,
-    {
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Registration {
-            session_id: Uuid,
-            clipboard: bool,
-        }
-        let Some(registration): Option<Registration> = read_client_body(request, 1024).await else {
-            return invalid_action();
-        };
-        match self
-            .registry
-            .register_browser(registration.session_id, registration.clipboard)
-        {
-            Ok(credential) => json_response(StatusCode::OK, json!({"credential": credential})),
-            Err(_) => invalid_action(),
-        }
-    }
-
-    async fn browser_command<B>(&self, request: Request<B>, key: Uuid) -> Response<Full<Bytes>>
-    where
-        B: Body<Data = Bytes>,
-        B::Error: Into<Box<dyn Error + Send + Sync>>,
-    {
-        let Some(command): Option<ClientCommand> =
-            read_client_body(request, MAX_V2_ACTION_BYTES).await
-        else {
-            return invalid_action();
-        };
-        match self
-            .registry
-            .client_local_command(key, ClientType::Browser, command)
-            .await
-        {
-            Ok(reply) => json_response(StatusCode::OK, json!(reply)),
-            Err(ProtoError::Unauthorized(_)) => browser_unauthorized(),
-            Err(_) => invalid_action(),
-        }
-    }
-
-    async fn catalog(&self, scope: CatalogScope) -> Response<Full<Bytes>> {
-        let pane = match scope.pane {
-            Some(id) => self.registry.get_pane(id).await.ok(),
-            None => None,
-        };
-        let workspace = match scope.workspace {
-            Some(id) => self
-                .registry
-                .workspace_action_index()
-                .await
-                .into_iter()
-                .any(|(workspace, _)| workspace == id),
-            None => false,
-        };
-        let actions = daedalus_proto::actions_v2::catalog()
-            .into_iter()
-            .map(|definition| {
-                let properties = &definition.input_schema["properties"]["request"]["properties"];
-                let required = &definition.input_schema["properties"]["request"]["required"];
-                let requires_workspace = required
-                    .as_array()
-                    .is_some_and(|required| required.iter().any(|item| item == "workspace_id"));
-                let requires_pane = ["pane_id", "runner_pane_id", "pane"]
-                    .into_iter()
-                    .any(|field| properties.get(field).is_some());
-                let reason = if scope.query && client_local::is_operation(&definition.id) {
-                    scope
-                        .session
-                        .map_or(Some("Select a connected client window or tab."), |id| {
-                            self.registry.client_local_unavailable(id, &definition.id)
-                        })
-                } else if definition.id == "terminal.preview_image" && !cfg!(unix) {
-                    Some("Image previews are unavailable on this daemon host.")
-                } else if scope.query && requires_workspace && !workspace {
-                    Some("Select an available workspace.")
-                } else if scope.query
-                    && requires_pane
-                    && pane.as_ref().is_none_or(|pane| {
-                        scope.workspace.is_some_and(|id| pane.workspace_id() != id)
-                    })
-                {
-                    Some("Select an available terminal in this workspace.")
-                } else if scope.query
-                    && definition.id == "agent.join"
-                    && pane
-                        .as_ref()
-                        .is_some_and(|pane| pane.role() != daedalus_proto::PaneRole::Agent)
-                {
-                    Some("Choose an Agent terminal to join the board.")
-                } else if scope.query
-                    && matches!(
-                        definition.id.as_str(),
-                        "session.inspect" | "terminal.take_resize_ownership"
-                    )
-                    && scope.session.is_none()
-                {
-                    Some("Identify the UI session.")
-                } else {
-                    None
-                };
-                let mut entry = json!(definition);
-                if scope.query || reason.is_some() {
-                    entry["available"] = json!(reason.is_none());
-                    entry["disabled_reason"] = json!(reason);
-                }
-                entry
-            })
-            .collect::<Vec<_>>();
-        json_response(
-            StatusCode::OK,
-            json!({"version":daedalus_proto::actions_v2::VERSION, "actions": actions}),
-        )
-    }
-
     async fn execute_v2(&self, call: ActionCall, origin: ActionOrigin) -> Response<Full<Bytes>> {
         let mutates = call.request.mutates();
         let registry = Arc::clone(&self.registry);
@@ -560,40 +404,6 @@ impl Routes {
     }
 }
 
-#[derive(Default)]
-struct CatalogScope {
-    query: bool,
-    workspace: Option<WorkspaceId>,
-    pane: Option<daedalus_proto::PaneId>,
-    session: Option<Uuid>,
-}
-
-impl CatalogScope {
-    fn parse(query: Option<&str>) -> Result<Self, ()> {
-        let mut scope = Self::default();
-        if let Some(query) = query {
-            scope.query = true;
-            for field in query.split('&') {
-                match field.split_once('=') {
-                    Some(("workspace_id", value)) if scope.workspace.is_none() => {
-                        scope.workspace = Some(WorkspaceId(Uuid::parse_str(value).map_err(|_| ())?))
-                    }
-                    Some(("pane_id", value)) if scope.pane.is_none() => {
-                        scope.pane = Some(daedalus_proto::PaneId(
-                            Uuid::parse_str(value).map_err(|_| ())?,
-                        ))
-                    }
-                    Some(("session_id", value)) if scope.session.is_none() => {
-                        scope.session = Some(Uuid::parse_str(value).map_err(|_| ())?)
-                    }
-                    _ => return Err(()),
-                }
-            }
-        }
-        Ok(scope)
-    }
-}
-
 /// Reads a JSON action body of at most `limit` bytes within five seconds.
 #[allow(clippy::result_large_err)]
 async fn read_json_body<B>(
@@ -622,28 +432,6 @@ where
         return Err(error(StatusCode::BAD_REQUEST, "invalid_body", invalid_body));
     };
     Ok(body.to_bytes())
-}
-
-async fn read_client_body<B, T>(request: Request<B>, limit: usize) -> Option<T>
-where
-    B: Body<Data = Bytes>,
-    B::Error: Into<Box<dyn Error + Send + Sync>>,
-    T: serde::de::DeserializeOwned,
-{
-    let body = Limited::new(request.into_body(), limit).collect();
-    let body = tokio::time::timeout(Duration::from_secs(5), body)
-        .await
-        .ok()?
-        .ok()?;
-    serde_json::from_slice(&body.to_bytes()).ok()
-}
-
-fn browser_unauthorized() -> Response<Full<Bytes>> {
-    error(
-        StatusCode::FORBIDDEN,
-        "unauthorized",
-        "This browser registration is unavailable.",
-    )
 }
 
 fn read_call(request: V2Request) -> ActionCall {

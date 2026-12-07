@@ -60,6 +60,23 @@ impl SettingsDialog {
         self.runner_assignment.as_ref()
     }
 
+    pub(crate) fn runner_recipient(&self) -> Option<PaneId> {
+        self.runner_recipient
+    }
+
+    /// Sets what the open Runner failure offers: the rerun button only when the
+    /// failed assignment is still saved, and the Agent to forward the output to.
+    pub(crate) fn offer_runner_failure_actions(
+        &mut self,
+        rerun_available: bool,
+        recipient: Option<PaneId>,
+    ) {
+        if !rerun_available {
+            self.runner_assignment = None;
+        }
+        self.runner_recipient = recipient;
+    }
+
     pub fn select_runner_recipient(
         &mut self,
         workspace: WorkspaceId,

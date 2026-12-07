@@ -1,5 +1,5 @@
 use crate::search::search_rows;
-use daedalus_proto::types::LinkSpan;
+use daedalus_proto::terminal_grid::LinkSpan;
 use daedalus_proto::{
     Cell, CellFlags, Color, CursorState, GridDelta, GridRow, GridSnapshot, HistoryPageBounds,
     PaneId, SearchMatch,

@@ -8,13 +8,13 @@ use tokio::sync::mpsc;
 use tokio::task::{Id, JoinSet};
 use tracing::warn;
 
+use super::background_rpc::BackgroundRpc;
 use super::lane_failure::{LaneFailure, reply, settle};
 use super::rpc::RpcConnection;
 use super::task_join::joined;
 use super::{
-    UiCommand, UiEvent, UiEventSink, WorkbenchOperation, agent_board, background_rpc,
-    image_requests, inspection, local_client, recent_projects, repo_status_lane, session_init,
-    terminal_reads, widget_lane,
+    UiCommand, UiEvent, UiEventSink, WorkbenchOperation, agent_board, image_requests, inspection,
+    local_client, recent_projects, repo_status_lane, session_init, terminal_reads, widget_lane,
 };
 
 /// Background lanes of one session. Commands routed here never reach `handle_command`.
@@ -199,148 +199,201 @@ impl<'a> Lanes<'a> {
     /// Hands a command to its background lane. Returns `None` when a lane took it and
     /// `Some(cmd)` when it belongs to `handle_command`.
     pub(super) fn try_route(&mut self, conn: &RpcConnection, cmd: UiCommand) -> Option<UiCommand> {
-        let endpoint = self.endpoint;
-        let auth_token = self.auth_token;
-        let sink = self.sink;
-        if let Some(read) = terminal_reads::Read::prepare(&cmd, conn) {
-            self.terminal_reads.enqueue(read);
-            return None;
-        }
-        if self.inspections.dispatch(&cmd, conn, endpoint, auth_token) {
-            return None;
-        }
-        if matches!(
+        let cmd = self.route_terminal_read(conn, cmd)?;
+        let cmd = self.route_inspection(conn, cmd)?;
+        let cmd = self.route_local_action(cmd)?;
+        let cmd = self.route_recent_projects(conn, cmd)?;
+        let cmd = self.route_worktree_discovery(conn, cmd)?;
+        let cmd = self.route_image_preview(conn, cmd)?;
+        let cmd = self.route_action_feed(cmd)?;
+        let cmd = self.route_agent_plan(conn, cmd)?;
+        let cmd = self.route_agent_board(conn, cmd)?;
+        self.route_workbench(conn, cmd)
+    }
+
+    fn route_terminal_read(&mut self, conn: &RpcConnection, cmd: UiCommand) -> Option<UiCommand> {
+        let Some(read) = terminal_reads::Read::prepare(&cmd, conn) else {
+            return Some(cmd);
+        };
+        self.terminal_reads.enqueue(read);
+        None
+    }
+
+    fn route_inspection(&mut self, conn: &RpcConnection, cmd: UiCommand) -> Option<UiCommand> {
+        (!self
+            .inspections
+            .dispatch(&cmd, conn, self.endpoint, self.auth_token))
+        .then_some(cmd)
+    }
+
+    fn route_local_action(&mut self, cmd: UiCommand) -> Option<UiCommand> {
+        if !matches!(
             cmd,
             UiCommand::DecideLocalAction { .. } | UiCommand::FinishLocalAction { .. }
         ) {
-            if !self
-                .local_client
-                .as_ref()
-                .is_some_and(|local| local.submit(cmd))
-            {
-                sink.emit(UiEvent::Toast {
-                    message: "The local approval connection is unavailable.".into(),
-                    is_error: true,
-                });
-            }
-            return None;
+            return Some(cmd);
         }
-        if let UiCommand::RefreshRecentProjects { session } = cmd {
-            if conn.capabilities.recent_projects_supported || conn.supports("workspace.recent") {
-                self.refresh_recents = Some(Some(session));
-            } else {
-                sink.emit(UiEvent::RecentProjectsFinished {
-                    session,
-                    result: Ok(Vec::new()),
-                });
-            }
-            return None;
-        }
-        if let UiCommand::DiscoverWorktrees { session, repo_dir } = cmd {
-            self.worktrees.abort_all();
-            let request = conn.prepare_background(ClientMessage::DiscoverWorktrees { repo_dir });
-            let endpoint = endpoint.to_owned();
-            let auth_token = auth_token.map(str::to_owned);
-            let task = self.worktrees.spawn(async move {
-                let operation = background_rpc::request(
-                    &endpoint,
-                    auth_token.as_deref(),
-                    "worktree discovery",
-                    request,
-                );
-                let result = match tokio::time::timeout(Duration::from_secs(10), operation).await {
-                    Ok(Ok(ResponsePayload::Worktrees(worktrees))) => Ok(worktrees),
-                    Ok(Ok(_)) => Err("Unexpected reply when listing worktrees.".into()),
-                    Ok(Err(error)) => Err(error),
-                    Err(_) => Err("Worktree discovery timed out.".into()),
-                };
-                UiEvent::WorktreesDiscovered { session, result }
+        if !self
+            .local_client
+            .as_ref()
+            .is_some_and(|local| local.submit(cmd))
+        {
+            self.sink.emit(UiEvent::Toast {
+                message: "The local approval connection is unavailable.".into(),
+                is_error: true,
             });
-            self.pending_failures
-                .insert(task.id(), LaneFailure::Worktrees { session });
-            return None;
         }
-        if let UiCommand::PreviewImage {
+        None
+    }
+
+    fn route_recent_projects(&mut self, conn: &RpcConnection, cmd: UiCommand) -> Option<UiCommand> {
+        let UiCommand::RefreshRecentProjects { session } = cmd else {
+            return Some(cmd);
+        };
+        if conn.capabilities.recent_projects_supported || conn.supports("workspace.recent") {
+            self.refresh_recents = Some(Some(session));
+        } else {
+            self.sink.emit(UiEvent::RecentProjectsFinished {
+                session,
+                result: Ok(Vec::new()),
+            });
+        }
+        None
+    }
+
+    fn route_worktree_discovery(
+        &mut self,
+        conn: &RpcConnection,
+        cmd: UiCommand,
+    ) -> Option<UiCommand> {
+        let UiCommand::DiscoverWorktrees { session, repo_dir } = cmd else {
+            return Some(cmd);
+        };
+        self.worktrees.abort_all();
+        let request = conn.prepare_background(ClientMessage::DiscoverWorktrees { repo_dir });
+        let read = BackgroundRpc::new(self.endpoint, self.auth_token).read(
+            "worktree discovery",
+            request,
+            Duration::from_secs(10),
+            |reply| match reply {
+                ResponsePayload::Worktrees(worktrees) => Some(worktrees),
+                _ => None,
+            },
+            "Unexpected reply when listing worktrees.",
+            "Worktree discovery timed out.",
+        );
+        let task = self.worktrees.spawn(async move {
+            let result = read.await;
+            UiEvent::WorktreesDiscovered { session, result }
+        });
+        self.pending_failures
+            .insert(task.id(), LaneFailure::Worktrees { session });
+        None
+    }
+
+    fn route_image_preview(&mut self, conn: &RpcConnection, cmd: UiCommand) -> Option<UiCommand> {
+        let UiCommand::PreviewImage {
             workspace_id,
             pane_id,
             token,
             path,
         } = cmd
-        {
-            if conn.capabilities.image_preview_supported || conn.supports("terminal.preview_image")
-            {
-                self.next_image = Some(image_requests::ImageRequest {
-                    workspace_id,
-                    pane_id,
-                    token,
-                    path,
-                });
-            } else {
-                sink.emit(UiEvent::ImagePreview {
-                    pane_id,
-                    token,
-                    result: Err("This daemon does not support workspace image previews.".into()),
-                });
-            }
-            return None;
-        }
-        if let UiCommand::ReadActionEvents { token, after } = cmd {
-            let endpoint = endpoint.to_owned();
-            let auth_token = auth_token.map(str::to_owned);
-            let task = self.action_feed.spawn(async move {
-                let operation = background_rpc::request(
-                    &endpoint,
-                    auth_token.as_deref(),
-                    "workbench activity",
-                    ClientMessage::ReadActionEventsV2 { after },
-                );
-                let result = match tokio::time::timeout(Duration::from_secs(5), operation).await {
-                    Ok(Ok(ResponsePayload::ActionEventsV2(page))) => Ok(page),
-                    Ok(Ok(_)) => Err("Unexpected workbench activity reply.".into()),
-                    Ok(Err(error)) => Err(error),
-                    Err(_) => Err("Workbench activity timed out.".into()),
-                };
-                UiEvent::ActionFeedPage { token, result }
-            });
-            self.pending_failures
-                .insert(task.id(), LaneFailure::ActionFeed { token });
-            return None;
-        }
-        let transport = agent_board::Transport {
-            connection: conn,
-            endpoint,
-            token: auth_token,
+        else {
+            return Some(cmd);
         };
-        if let UiCommand::AgentPlan {
+        if conn.capabilities.image_preview_supported || conn.supports("terminal.preview_image") {
+            self.next_image = Some(image_requests::ImageRequest {
+                workspace_id,
+                pane_id,
+                token,
+                path,
+            });
+        } else {
+            self.sink.emit(UiEvent::ImagePreview {
+                pane_id,
+                token,
+                result: Err("This daemon does not support workspace image previews.".into()),
+            });
+        }
+        None
+    }
+
+    fn route_action_feed(&mut self, cmd: UiCommand) -> Option<UiCommand> {
+        let UiCommand::ReadActionEvents { token, after } = cmd else {
+            return Some(cmd);
+        };
+        let read = BackgroundRpc::new(self.endpoint, self.auth_token).read(
+            "workbench activity",
+            ClientMessage::ReadActionEventsV2 { after },
+            Duration::from_secs(5),
+            |reply| match reply {
+                ResponsePayload::ActionEventsV2(page) => Some(page),
+                _ => None,
+            },
+            "Unexpected workbench activity reply.",
+            "Workbench activity timed out.",
+        );
+        let task = self.action_feed.spawn(async move {
+            let result = read.await;
+            UiEvent::ActionFeedPage { token, result }
+        });
+        self.pending_failures
+            .insert(task.id(), LaneFailure::ActionFeed { token });
+        None
+    }
+
+    fn agent_transport<'c>(&self, conn: &'c RpcConnection) -> agent_board::Transport<'c>
+    where
+        'a: 'c,
+    {
+        agent_board::Transport {
+            connection: conn,
+            endpoint: self.endpoint,
+            token: self.auth_token,
+        }
+    }
+
+    fn route_agent_plan(&mut self, conn: &RpcConnection, cmd: UiCommand) -> Option<UiCommand> {
+        let UiCommand::AgentPlan {
             ticket,
             request,
             scope,
         } = cmd
-        {
-            if let Some(operation) = transport.managed(ticket, request, scope) {
-                let failure = operation.failure();
-                let task = self.agent_board.spawn(operation.run());
-                self.pending_failures.insert(task.id(), failure);
-            }
-            return None;
+        else {
+            return Some(cmd);
+        };
+        if let Some(operation) = self.agent_transport(conn).managed(ticket, request, scope) {
+            let failure = operation.failure();
+            let task = self.agent_board.spawn(operation.run());
+            self.pending_failures.insert(task.id(), failure);
         }
-        if let UiCommand::AgentBoard {
+        None
+    }
+
+    fn route_agent_board(&mut self, conn: &RpcConnection, cmd: UiCommand) -> Option<UiCommand> {
+        let UiCommand::AgentBoard {
             workspace_id,
             ticket,
             request,
             check,
             scope,
         } = cmd
-        {
-            let operation = transport.standalone(workspace_id, ticket, request, check, scope);
-            let failure = operation.failure();
-            let sink = Arc::clone(sink);
-            let task = self
-                .agent_board
-                .spawn(operation.run(move |event| sink.emit(event)));
-            self.pending_failures.insert(task.id(), failure);
-            return None;
-        }
+        else {
+            return Some(cmd);
+        };
+        let operation =
+            self.agent_transport(conn)
+                .standalone(workspace_id, ticket, request, check, scope);
+        let failure = operation.failure();
+        let sink = Arc::clone(self.sink);
+        let task = self
+            .agent_board
+            .spawn(operation.run(move |event| sink.emit(event)));
+        self.pending_failures.insert(task.id(), failure);
+        None
+    }
+
+    fn route_workbench(&mut self, conn: &RpcConnection, cmd: UiCommand) -> Option<UiCommand> {
         let prepare = |request| match (&cmd, &request) {
             (
                 UiCommand::Workbench {

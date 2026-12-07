@@ -1477,7 +1477,9 @@ fn executable_presets_replace_only_the_command() {
     dialog.activate(ExecutablePreset);
     assert!(
         dialog
-            .picker_option_selected(ChooseExecutablePreset(PresetExecutable::Claude))
+            .picker_option_selected(ChooseExecutablePreset(PresetExecutable::Agent(
+                daedalus_proto::actions::DefaultAgent::Claude
+            )))
             .unwrap()
     );
     for _ in 0..3 {

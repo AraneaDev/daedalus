@@ -80,11 +80,8 @@ fn parse_widget(raw: Option<toml::Value>, role: PaneRole) -> Option<daedalus_pro
         }
     };
     if let Some(preset) = config.preset.as_deref() {
-        let valid = match role {
-            PaneRole::Runner => matches!(preset, "cargo-test" | "cargo-check" | "command"),
-            PaneRole::Service => matches!(preset, "service" | "command"),
-            _ => false,
-        };
+        let valid = daedalus_proto::RunnerPreset::from_id(preset)
+            .is_some_and(|preset| preset.allowed_for(role));
         if !valid {
             warn!(preset, ?role, "unknown widget preset");
             return None;

@@ -4,7 +4,10 @@ use accesskit::{
     TreeId,
 };
 use daedalus_ui::layout::Rect;
-use daedalus_ui::settings::{Control, ElementCardControl, SettingsAction, SettingsDialog};
+use daedalus_ui::layout::footer::WidgetFooterPreview;
+use daedalus_ui::settings::{
+    Control, ElementCardControl, SettingsAction, SettingsDialog, SettingsLayout,
+};
 use daedalus_ui::state::{ActiveOverlay, AppState};
 
 const FIRST_CONTROL: u32 = 16;
@@ -41,75 +44,70 @@ fn control_id(settings: &SettingsDialog, control: Control) -> NodeId {
     id(settings, control_offset(index))
 }
 
-pub(super) fn fields(
-    state: &AppState,
-    dialog: &mut Node,
-    nodes: &mut Vec<(NodeId, Node)>,
-    modal: Rect,
-    scale: f32,
-) -> NodeId {
-    let settings = &state.settings;
-    dialog.set_bounds(bounds(modal));
-    let layout = settings.layout(modal, scale);
-    let nav_id = id(settings, 0);
-    let heading_id = id(settings, 1);
-    let guidance_id = id(settings, 2);
-    let error_id = id(settings, 3);
-    let mut navigation = named(
-        Role::Navigation,
-        if settings.widget_editor_page().is_some() {
-            "Widget editor sections"
-        } else {
-            "Settings sections"
-        },
-    );
-    navigation.set_bounds(bounds(layout.navigation));
-    if !settings.is_standalone_output() {
-        dialog.push_child(nav_id);
-    }
-    let heading = settings.heading();
-    if !heading.is_empty() {
-        let mut heading = named(Role::Heading, heading);
-        if settings.is_assignments_page() {
-            heading.set_description(settings.position_label());
-        }
-        heading.set_bounds(bounds(layout.section));
-        dialog.push_child(heading_id);
-        nodes.push((heading_id, heading));
-    }
-    let guidance = settings.assignment_launch_summary().map_or_else(
-        || settings.guidance().join(" "),
-        |summary| format!("Launch targets. {summary}"),
-    );
+const NAVIGATION: u32 = 0;
+const HEADING: u32 = 1;
+const GUIDANCE: u32 = 2;
+const FEEDBACK: u32 = 3;
+
+fn toggled(on: bool) -> Toggled {
+    if on { Toggled::True } else { Toggled::False }
+}
+
+fn status_node(message: impl Into<String>, failed: bool) -> Node {
+    let mut status = named(if failed { Role::Alert } else { Role::Status }, message);
+    status.set_live(if failed {
+        Live::Assertive
+    } else {
+        Live::Polite
+    });
+    status
+}
+
+fn status_node_at(message: impl Into<String>, failed: bool, rect: Rect) -> Node {
+    let mut status = status_node(message, failed);
+    status.set_bounds(bounds(rect));
+    status
+}
+
+fn append_child(dialog: &mut Node, nodes: &mut Vec<(NodeId, Node)>, node_id: NodeId, node: Node) {
+    dialog.push_child(node_id);
+    nodes.push((node_id, node));
+}
+
+fn guidance_node(settings: &SettingsDialog, layout: &SettingsLayout) -> Option<Node> {
     if let Some(report) = settings.widget_report() {
         let mut status = named(Role::Status, report.status_text());
         status.set_description(settings.widget_report_freshness());
         status.set_live(Live::Polite);
         status.set_bounds(bounds(layout.guidance));
-        dialog.push_child(guidance_id);
-        nodes.push((guidance_id, status));
-    } else if !guidance.trim().is_empty() {
-        let mut guidance = named(Role::Label, guidance);
-        guidance.set_bounds(bounds(layout.guidance));
-        dialog.push_child(guidance_id);
-        nodes.push((guidance_id, guidance));
+        return Some(status);
     }
+    let guidance = settings.assignment_launch_summary().map_or_else(
+        || settings.guidance().join(" "),
+        |summary| format!("Launch targets. {summary}"),
+    );
+    if guidance.trim().is_empty() {
+        return None;
+    }
+    let mut guidance = named(Role::Label, guidance);
+    guidance.set_bounds(bounds(layout.guidance));
+    Some(guidance)
+}
+
+/// The exit prompt, error, or status line shown under the settings content, in priority order.
+fn feedback_node(state: &AppState, layout: &SettingsLayout) -> Option<Node> {
+    let settings = &state.settings;
     if let Some(prompt) = settings.widget_exit_prompt() {
-        let mut status = named(Role::Status, prompt);
-        status.set_live(Live::Polite);
-        status.set_bounds(bounds(layout.hint));
-        dialog.push_child(error_id);
-        nodes.push((error_id, status));
-    } else if let Some(error) = settings
+        return Some(status_node_at(prompt, false, layout.hint));
+    }
+    if let Some(error) = settings
         .error
         .as_deref()
         .or_else(|| settings.widget_recovery_hint())
     {
-        let mut alert = named(Role::Alert, error);
-        alert.set_live(Live::Assertive);
-        dialog.push_child(error_id);
-        nodes.push((error_id, alert));
-    } else if let Some((message, failed)) = settings
+        return Some(status_node(error, true));
+    }
+    if let Some((message, failed)) = settings
         .status_feedback()
         .or_else(|| settings.preset_launch_feedback())
         .or_else(|| settings.widget_report_refresh_feedback())
@@ -124,61 +122,91 @@ pub(super) fn fields(
                 .map(|message| (message, false))
         })
     {
-        let mut status = named(if failed { Role::Alert } else { Role::Status }, message);
-        status.set_live(if failed {
-            Live::Assertive
-        } else {
-            Live::Polite
-        });
-        status.set_bounds(bounds(layout.hint));
-        dialog.push_child(error_id);
-        nodes.push((error_id, status));
-    } else if settings.runner_output_source().is_some()
+        return Some(status_node_at(message, failed, layout.hint));
+    }
+    if settings.runner_output_source().is_some()
         && let Err(message) = state.runner_report_recipient()
     {
-        let mut status = named(Role::Status, message);
-        status.set_live(Live::Polite);
-        status.set_bounds(bounds(layout.hint));
-        dialog.push_child(error_id);
-        nodes.push((error_id, status));
+        return Some(status_node_at(message, false, layout.hint));
     }
-    if let Some(preview) = layout.preview
-        && let Some(name) = settings.appearance_preview_name()
-    {
-        let preview_id = id(settings, APPEARANCE_PREVIEW);
-        let mut sample = named(Role::Group, "Appearance preview");
-        sample.set_description(format!("{name}: Ready"));
-        sample.set_bounds(bounds(preview));
-        dialog.push_child(preview_id);
-        nodes.push((preview_id, sample));
+    None
+}
+
+/// Appends the heading, guidance, and feedback nodes, and returns the section navigation node,
+/// which collects the navigation controls and is pushed after them.
+fn append_settings_header(
+    state: &AppState,
+    layout: &SettingsLayout,
+    dialog: &mut Node,
+    nodes: &mut Vec<(NodeId, Node)>,
+) -> Node {
+    let settings = &state.settings;
+    let mut navigation = named(
+        Role::Navigation,
+        if settings.widget_editor_page().is_some() {
+            "Widget editor sections"
+        } else {
+            "Settings sections"
+        },
+    );
+    navigation.set_bounds(bounds(layout.navigation));
+    if !settings.is_standalone_output() {
+        dialog.push_child(id(settings, NAVIGATION));
     }
-    if let Some((track, _)) = layout.scrollbar {
-        let id = scrollbar_id(settings);
-        let mut scrollbar = named(Role::ScrollBar, "Settings content");
-        let value = layout.scroll_fraction_after_pages(0);
-        let step = (layout.scroll_fraction_after_pages(1) - value)
-            .max(value - layout.scroll_fraction_after_pages(-1));
-        scrollbar.set_bounds(bounds(track));
-        scrollbar.set_orientation(Orientation::Vertical);
-        scrollbar.set_min_numeric_value(0.);
-        scrollbar.set_max_numeric_value(100.);
-        scrollbar.set_numeric_value(100. * f64::from(value));
-        scrollbar.set_numeric_value_step(100. * f64::from(step));
-        for action in [
-            Action::SetValue,
-            Action::Increment,
-            Action::Decrement,
-            Action::ScrollUp,
-            Action::ScrollDown,
-        ] {
-            scrollbar.add_action(action);
+    let heading = settings.heading();
+    if !heading.is_empty() {
+        let mut heading = named(Role::Heading, heading);
+        if settings.is_assignments_page() {
+            heading.set_description(settings.position_label());
         }
-        dialog.push_child(id);
-        nodes.push((id, scrollbar));
+        heading.set_bounds(bounds(layout.section));
+        append_child(dialog, nodes, id(settings, HEADING), heading);
     }
+    if let Some(guidance) = guidance_node(settings, layout) {
+        append_child(dialog, nodes, id(settings, GUIDANCE), guidance);
+    }
+    if let Some(feedback) = feedback_node(state, layout) {
+        append_child(dialog, nodes, id(settings, FEEDBACK), feedback);
+    }
+    navigation
+}
+
+fn appearance_preview_node(settings: &SettingsDialog, layout: &SettingsLayout) -> Option<Node> {
+    let preview = layout.preview?;
+    let name = settings.appearance_preview_name()?;
+    let mut sample = named(Role::Group, "Appearance preview");
+    sample.set_description(format!("{name}: Ready"));
+    sample.set_bounds(bounds(preview));
+    Some(sample)
+}
+
+fn settings_scrollbar_node(layout: &SettingsLayout, track: Rect) -> Node {
+    let mut scrollbar = named(Role::ScrollBar, "Settings content");
+    let value = layout.scroll_fraction_after_pages(0);
+    let step = (layout.scroll_fraction_after_pages(1) - value)
+        .max(value - layout.scroll_fraction_after_pages(-1));
+    scrollbar.set_bounds(bounds(track));
+    scrollbar.set_orientation(Orientation::Vertical);
+    scrollbar.set_min_numeric_value(0.);
+    scrollbar.set_max_numeric_value(100.);
+    scrollbar.set_numeric_value(100. * f64::from(value));
+    scrollbar.set_numeric_value_step(100. * f64::from(step));
+    for action in [
+        Action::SetValue,
+        Action::Increment,
+        Action::Decrement,
+        Action::ScrollUp,
+        Action::ScrollDown,
+    ] {
+        scrollbar.add_action(action);
+    }
+    scrollbar
+}
+
+fn settings_group_nodes(settings: &SettingsDialog, layout: &SettingsLayout) -> Vec<(NodeId, Node)> {
     let mut groups: Vec<_> = layout
         .pane_widget_groups
-        .into_iter()
+        .iter()
         .map(|section| {
             let group = section.group;
             let mut node = named(Role::Group, group.label());
@@ -186,7 +214,7 @@ pub(super) fn fields(
             (id(settings, PANE_WIDGET_GROUP_START + group as u32), node)
         })
         .collect();
-    groups.extend(layout.widget_appearance_groups.into_iter().map(|section| {
+    groups.extend(layout.widget_appearance_groups.iter().map(|section| {
         let mut node = named(Role::Group, section.group.label());
         node.set_bounds(bounds(section.bounds));
         (
@@ -194,12 +222,299 @@ pub(super) fn fields(
             node,
         )
     }));
-    groups.extend(layout.element_cards.into_iter().map(|(index, card)| {
+    groups.extend(layout.element_cards.iter().map(|&(index, card)| {
         let mut node = named(Role::Group, format!("Element {}", index + 1));
         node.set_bounds(bounds(card));
         (id(settings, ELEMENT_CARD_START + index as u32), node)
     }));
-    let controls = layout.controls;
+    groups
+}
+
+/// The read-only widget preview that stands in for the first custom detail control.
+fn live_preview_group(
+    preview: &WidgetFooterPreview,
+    next_run_id: &mut u64,
+    nodes: &mut Vec<(NodeId, Node)>,
+) -> Node {
+    let mut group = named(Role::Group, "Widget preview");
+    group.set_bounds(bounds(preview.bounds));
+    for cell in preview
+        .rows
+        .iter()
+        .flat_map(|row| &row.cells)
+        .chain(&preview.standalone)
+    {
+        let mut node = super::widget_footer::widget_cell_node(cell.bounds, &cell.text, cell.kind);
+        if node.role() == Role::Button {
+            node.clear_actions();
+            node.set_disabled();
+        }
+        let child = NodeId(*next_run_id);
+        *next_run_id += 1;
+        group.push_child(child);
+        nodes.push((child, node));
+    }
+    group
+}
+
+fn is_heading_control(settings: &SettingsDialog, control: Control) -> bool {
+    settings.is_output_heading(control)
+        || matches!(control, Control::DiagnosticHeading(_))
+        || matches!(
+            control,
+            Control::ElementCard(_, ElementCardControl::Heading)
+        )
+        || control.status_heading().is_some()
+        || control.settings_scope_heading().is_some()
+        || matches!(
+            control,
+            Control::CustomSourceHeading | Control::CustomObservedHeading
+        )
+}
+
+fn field_node(
+    settings: &SettingsDialog,
+    control: Control,
+    offset: u32,
+    enabled: bool,
+    next_run_id: &mut u64,
+    nodes: &mut Vec<(NodeId, Node)>,
+) -> Node {
+    let label = control.field_label().unwrap();
+    let mut field = if control.is_multiline_field() {
+        if enabled {
+            editable_multiline_field(
+                &label,
+                settings.value(control).unwrap_or_default(),
+                settings.selection(control),
+                next_run_id,
+                nodes,
+            )
+        } else {
+            named(Role::MultilineTextInput, label)
+        }
+    } else if enabled {
+        editable_field(
+            &label,
+            settings.value(control).unwrap_or_default(),
+            id(settings, offset + 1),
+            settings.selection(control),
+            nodes,
+        )
+    } else {
+        let mut field = named(Role::TextInput, label);
+        if let Some(value) = settings.value(control) {
+            field.set_value(value);
+        }
+        field
+    };
+    if let Some(placeholder) = control.field_placeholder() {
+        field.set_placeholder(placeholder);
+    }
+    if settings.widget_exit_prompt().is_none()
+        && settings.error.is_some()
+        && settings.invalid_field == Some(control)
+    {
+        field.set_invalid(Invalid::True);
+        field.set_error_message(id(settings, FEEDBACK));
+    }
+    field
+}
+
+fn picker_node(state: &AppState, control: Control, enabled: bool) -> Node {
+    let settings = &state.settings;
+    let (label, value) = if control == Control::CustomTemplate {
+        (
+            "Template",
+            settings.widget_template_picker_text().to_owned(),
+        )
+    } else {
+        ("Send to agent", state.runner_report_recipient_name())
+    };
+    let mut select = named(Role::ComboBox, label);
+    select.set_value(value);
+    select.set_expanded(settings.picker_expanded(control).unwrap_or(false));
+    if enabled {
+        select.add_action(Action::Click);
+    }
+    select
+}
+
+fn button_label(settings: &SettingsDialog, control: Control) -> String {
+    match control {
+        Control::Prev => "Previous assignment".into(),
+        Control::Next => "Next assignment".into(),
+        Control::TogglePresetList => format!("{} presets", settings.label(control)),
+        Control::Add => "Add command".into(),
+        Control::Agy => "Add Agy".into(),
+        Control::Claude => "Add Claude".into(),
+        Control::Codex => "Add Codex".into(),
+        Control::GoToWidgetElement => "Go to selected element".into(),
+        _ => settings.label(control),
+    }
+}
+
+fn button_node(state: &AppState, control: Control, enabled: bool) -> Node {
+    let settings = &state.settings;
+    let mut button = named(Role::Button, button_label(settings, control));
+    if control == Control::Launch {
+        button.set_described_by(vec![id(settings, GUIDANCE)]);
+    } else if control == Control::CustomKeepEditing {
+        button.set_described_by(vec![id(settings, FEEDBACK)]);
+    } else if control == Control::ForwardOutput {
+        button.set_description(format!(
+            "{} Recipient: {}.",
+            daedalus_ui::state::FAILURE_FORWARD_SCOPE,
+            state.runner_report_recipient_name()
+        ));
+    }
+    if let Some(expanded) = settings.picker_expanded(control) {
+        button.set_expanded(expanded);
+    }
+    if let Some(selected) = settings.picker_option_selected(control) {
+        button.set_toggled(toggled(selected));
+    }
+    if (control.is_settings_navigation() && control != Control::AgentDispatch)
+        || matches!(
+            control,
+            Control::SelectAssignment(_)
+                | Control::CustomCommandSource
+                | Control::CustomPublishedSource
+                | Control::SelectWidget(_)
+                | Control::SelectTemplate(_)
+        )
+    {
+        button.set_toggled(toggled(settings.page_selected(control)));
+    }
+    if enabled {
+        button.add_action(Action::Click);
+    }
+    button
+}
+
+fn clickable(mut node: Node, enabled: bool) -> Node {
+    if enabled {
+        node.add_action(Action::Click);
+    }
+    node
+}
+
+/// Builds the node for one visible settings control, including its focus, disabled state, and bounds.
+fn control_node(
+    state: &AppState,
+    (control, rect): (Control, Rect),
+    offset: u32,
+    next_run_id: &mut u64,
+    nodes: &mut Vec<(NodeId, Node)>,
+) -> Node {
+    let settings = &state.settings;
+    let focusable = settings.enabled(control);
+    let enabled = focusable && !state.settings_widget_action_pending(control);
+    let read_only = settings.is_read_only_text(control);
+    let mut node = match settings.checkbox_checked(control) {
+        _ if is_heading_control(settings, control) => named(Role::Heading, settings.label(control)),
+        _ if settings.is_import_review_text(control) => named(Role::Label, settings.label(control)),
+        _ if matches!(
+            control,
+            Control::StatusNoAgents | Control::CustomElementPosition
+        ) =>
+        {
+            status_node(settings.label(control), false)
+        }
+        _ if read_only => {
+            let mut text = Node::new(Role::Label);
+            text.set_value(settings.label(control));
+            text
+        }
+        _ if control.widget_appearance_group().is_some() => {
+            let mut radio = named(Role::RadioButton, settings.label(control));
+            radio.set_toggled(toggled(settings.page_selected(control)));
+            clickable(radio, enabled)
+        }
+        Some(checked) => {
+            let mut checkbox = named(Role::CheckBox, settings.label(control));
+            checkbox.set_toggled(toggled(checked));
+            clickable(checkbox, enabled)
+        }
+        None if control.field_label().is_some() => {
+            field_node(settings, control, offset, enabled, next_run_id, nodes)
+        }
+        None if matches!(control, Control::RunnerRecipient | Control::CustomTemplate) => {
+            picker_node(state, control, enabled)
+        }
+        _ => button_node(state, control, enabled),
+    };
+    if focusable {
+        node.add_action(Action::Focus);
+    }
+    if !enabled && !read_only {
+        node.set_disabled();
+    }
+    node.set_bounds(bounds(rect));
+    node
+}
+
+fn group_offset(control: Control) -> Option<u32> {
+    control
+        .pane_widget_group()
+        .map(|group| PANE_WIDGET_GROUP_START + group as u32)
+        .or_else(|| {
+            control
+                .widget_appearance_group()
+                .map(|group| APPEARANCE_GROUP_START + group as u32)
+        })
+        .or_else(|| {
+            control
+                .element_card_index()
+                .map(|index| ELEMENT_CARD_START + index as u32)
+        })
+}
+
+/// Hangs a control under the navigation, its visible group, or the dialog itself. A group joins
+/// the dialog when its first control does, so groups keep the order of their controls.
+fn attach_to_group(
+    settings: &SettingsDialog,
+    control: Control,
+    node_id: NodeId,
+    dialog: &mut Node,
+    navigation: &mut Node,
+    groups: &mut [(NodeId, Node)],
+) {
+    if control.is_settings_navigation() {
+        navigation.push_child(node_id);
+    } else if let Some(offset) = group_offset(control)
+        && let Some((group_id, parent)) = groups
+            .iter_mut()
+            .find(|(group_id, _)| *group_id == id(settings, offset))
+    {
+        if parent.children().is_empty() {
+            dialog.push_child(*group_id);
+        }
+        parent.push_child(node_id);
+    } else {
+        dialog.push_child(node_id);
+    }
+}
+
+pub(super) fn fields(
+    state: &AppState,
+    dialog: &mut Node,
+    nodes: &mut Vec<(NodeId, Node)>,
+    modal: Rect,
+    scale: f32,
+) -> NodeId {
+    let settings = &state.settings;
+    dialog.set_bounds(bounds(modal));
+    let layout = settings.layout(modal, scale);
+    let mut navigation = append_settings_header(state, &layout, dialog, nodes);
+    if let Some(sample) = appearance_preview_node(settings, &layout) {
+        append_child(dialog, nodes, id(settings, APPEARANCE_PREVIEW), sample);
+    }
+    if let Some((track, _)) = layout.scrollbar {
+        let scrollbar = settings_scrollbar_node(&layout, track);
+        append_child(dialog, nodes, scrollbar_id(settings), scrollbar);
+    }
+    let mut groups = settings_group_nodes(settings, &layout);
     let control_order: Vec<_> = settings.control_order().collect();
     let node_offset = |control| {
         let index = control_order
@@ -210,251 +525,38 @@ pub(super) fn fields(
     };
     // Multiline arguments use their own run IDs to leave the settings control offsets intact.
     let mut next_argument_run_id = 1u64 << 63;
-    for &(control, rect) in &controls {
+    for &(control, rect) in &layout.controls {
         let offset = node_offset(control);
         let node_id = id(settings, offset);
-
         if control == Control::CustomDetail(0)
             && let Some(preview) = &layout.live_widget_preview
         {
-            let group_id = node_id;
-            let mut group = named(Role::Group, "Widget preview");
-            group.set_bounds(bounds(preview.bounds));
-            for cell in preview
-                .rows
-                .iter()
-                .flat_map(|row| &row.cells)
-                .chain(&preview.standalone)
-            {
-                let mut node =
-                    super::widget_footer::widget_cell_node(cell.bounds, &cell.text, cell.kind);
-                if node.role() == Role::Button {
-                    node.clear_actions();
-                    node.set_disabled();
-                }
-                let child = NodeId(next_argument_run_id);
-                next_argument_run_id += 1;
-                group.push_child(child);
-                nodes.push((child, node));
-            }
-            dialog.push_child(group_id);
-            nodes.push((group_id, group));
+            let group = live_preview_group(preview, &mut next_argument_run_id, nodes);
+            append_child(dialog, nodes, node_id, group);
             continue;
         }
-
-        let focusable = settings.enabled(control);
-        let enabled = focusable && !state.settings_widget_action_pending(control);
-        let read_only = settings.is_read_only_text(control);
-        let mut node = match settings.checkbox_checked(control) {
-            _ if settings.is_output_heading(control)
-                || matches!(control, Control::DiagnosticHeading(_))
-                || matches!(
-                    control,
-                    Control::ElementCard(_, ElementCardControl::Heading)
-                )
-                || control.status_heading().is_some()
-                || control.settings_scope_heading().is_some()
-                || matches!(
-                    control,
-                    Control::CustomSourceHeading | Control::CustomObservedHeading
-                ) =>
-            {
-                named(Role::Heading, settings.label(control))
-            }
-            _ if settings.is_import_review_text(control) => {
-                named(Role::Label, settings.label(control))
-            }
-            _ if matches!(
-                control,
-                Control::StatusNoAgents | Control::CustomElementPosition
-            ) =>
-            {
-                let mut status = named(Role::Status, settings.label(control));
-                status.set_live(Live::Polite);
-                status
-            }
-            _ if read_only => {
-                let mut text = Node::new(Role::Label);
-                text.set_value(settings.label(control));
-                text
-            }
-            _ if control.widget_appearance_group().is_some() => {
-                let mut radio = named(Role::RadioButton, settings.label(control));
-                radio.set_toggled(if settings.page_selected(control) {
-                    Toggled::True
-                } else {
-                    Toggled::False
-                });
-                if enabled {
-                    radio.add_action(Action::Click);
-                }
-                radio
-            }
-            Some(checked) => {
-                let mut checkbox = named(Role::CheckBox, settings.label(control));
-                checkbox.set_toggled(if checked {
-                    Toggled::True
-                } else {
-                    Toggled::False
-                });
-                if enabled {
-                    checkbox.add_action(Action::Click);
-                }
-                checkbox
-            }
-            None if control.field_label().is_some() => {
-                let label = control.field_label().unwrap();
-                let mut field = if control.is_multiline_field() {
-                    if enabled {
-                        editable_multiline_field(
-                            &label,
-                            settings.value(control).unwrap_or_default(),
-                            settings.selection(control),
-                            &mut next_argument_run_id,
-                            nodes,
-                        )
-                    } else {
-                        named(Role::MultilineTextInput, label)
-                    }
-                } else if enabled {
-                    editable_field(
-                        &label,
-                        settings.value(control).unwrap_or_default(),
-                        id(settings, offset + 1),
-                        settings.selection(control),
-                        nodes,
-                    )
-                } else {
-                    let mut field = named(Role::TextInput, label);
-                    if let Some(value) = settings.value(control) {
-                        field.set_value(value);
-                    }
-                    field
-                };
-                if let Some(placeholder) = control.field_placeholder() {
-                    field.set_placeholder(placeholder);
-                }
-                if settings.widget_exit_prompt().is_none()
-                    && settings.error.is_some()
-                    && settings.invalid_field == Some(control)
-                {
-                    field.set_invalid(Invalid::True);
-                    field.set_error_message(error_id);
-                }
-                field
-            }
-            None if matches!(control, Control::RunnerRecipient | Control::CustomTemplate) => {
-                let (label, value) = if control == Control::CustomTemplate {
-                    (
-                        "Template",
-                        settings.widget_template_picker_text().to_owned(),
-                    )
-                } else {
-                    ("Send to agent", state.runner_report_recipient_name())
-                };
-                let mut select = named(Role::ComboBox, label);
-                select.set_value(value);
-                select.set_expanded(settings.picker_expanded(control).unwrap_or(false));
-                if enabled {
-                    select.add_action(Action::Click);
-                }
-                select
-            }
-            _ => {
-                let label = match control {
-                    Control::Prev => "Previous assignment".into(),
-                    Control::Next => "Next assignment".into(),
-                    Control::TogglePresetList => format!("{} presets", settings.label(control)),
-                    Control::Add => "Add command".into(),
-                    Control::Agy => "Add Agy".into(),
-                    Control::Claude => "Add Claude".into(),
-                    Control::Codex => "Add Codex".into(),
-                    Control::GoToWidgetElement => "Go to selected element".into(),
-                    _ => settings.label(control),
-                };
-                let mut button = named(Role::Button, label);
-                if control == Control::Launch {
-                    button.set_described_by(vec![guidance_id]);
-                } else if control == Control::CustomKeepEditing {
-                    button.set_described_by(vec![error_id]);
-                } else if control == Control::ForwardOutput {
-                    button.set_description(format!(
-                        "{} Recipient: {}.",
-                        daedalus_ui::state::FAILURE_FORWARD_SCOPE,
-                        state.runner_report_recipient_name()
-                    ));
-                }
-                if let Some(expanded) = settings.picker_expanded(control) {
-                    button.set_expanded(expanded);
-                }
-                if let Some(selected) = settings.picker_option_selected(control) {
-                    button.set_toggled(if selected {
-                        Toggled::True
-                    } else {
-                        Toggled::False
-                    });
-                }
-                if (control.is_settings_navigation() && control != Control::AgentDispatch)
-                    || matches!(
-                        control,
-                        Control::SelectAssignment(_)
-                            | Control::CustomCommandSource
-                            | Control::CustomPublishedSource
-                            | Control::SelectWidget(_)
-                            | Control::SelectTemplate(_)
-                    )
-                {
-                    button.set_toggled(if settings.page_selected(control) {
-                        Toggled::True
-                    } else {
-                        Toggled::False
-                    });
-                }
-                if enabled {
-                    button.add_action(Action::Click);
-                }
-                button
-            }
-        };
-        if focusable {
-            node.add_action(Action::Focus);
-        }
-        if !enabled && !read_only {
-            node.set_disabled();
-        }
-        node.set_bounds(bounds(rect));
-        if control.is_settings_navigation() {
-            navigation.push_child(node_id);
-        } else if let Some(offset) = control
-            .pane_widget_group()
-            .map(|group| PANE_WIDGET_GROUP_START + group as u32)
-            .or_else(|| {
-                control
-                    .widget_appearance_group()
-                    .map(|group| APPEARANCE_GROUP_START + group as u32)
-            })
-            .or_else(|| {
-                control
-                    .element_card_index()
-                    .map(|index| ELEMENT_CARD_START + index as u32)
-            })
-            && let Some((group_id, parent)) = groups
-                .iter_mut()
-                .find(|(group_id, _)| *group_id == id(settings, offset))
-        {
-            if parent.children().is_empty() {
-                dialog.push_child(*group_id);
-            }
-            parent.push_child(node_id);
-        } else {
-            dialog.push_child(node_id);
-        }
+        let node = control_node(
+            state,
+            (control, rect),
+            offset,
+            &mut next_argument_run_id,
+            nodes,
+        );
+        attach_to_group(
+            settings,
+            control,
+            node_id,
+            dialog,
+            &mut navigation,
+            &mut groups,
+        );
         nodes.push((node_id, node));
     }
     nodes.extend(groups);
     if !settings.is_standalone_output() {
-        nodes.push((nav_id, navigation));
+        nodes.push((id(settings, NAVIGATION), navigation));
     }
+    let controls = &layout.controls;
     if controls
         .iter()
         .any(|(control, _)| *control == settings.focus)
@@ -866,7 +968,10 @@ mod tests {
         };
         assert_eq!(node(Control::ExecutablePreset).is_expanded(), Some(true));
         assert_eq!(
-            node(Control::ChooseExecutablePreset(PresetExecutable::Claude)).toggled(),
+            node(Control::ChooseExecutablePreset(PresetExecutable::Agent(
+                daedalus_proto::actions::DefaultAgent::Claude
+            )))
+            .toggled(),
             Some(Toggled::True)
         );
         let stale = request(

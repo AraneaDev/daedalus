@@ -284,6 +284,8 @@ mod tests {
             SetupInspection {
                 host: "dev".into(),
                 platform: "linux".into(),
+                install_commands: None,
+                guides: None,
                 commands: vec![(PaneRole::Agent, vec!["codex".into()])],
                 available: vec!["codex".into()],
                 dependency_install: None,
@@ -362,6 +364,8 @@ mod tests {
             SetupInspection {
                 host: "win-dev".into(),
                 platform: "windows".into(),
+                install_commands: None,
+                guides: None,
                 commands: vec![(PaneRole::Agent, argv.clone())],
                 available: vec![executable.into()],
                 dependency_install: None,

@@ -35,12 +35,14 @@ const THINKING_MARKERS: &[&str] = &["thinking", "working", "analyzing", "generat
 
 /// Strips ANSI CSI (`ESC [ ... <final>`), OSC/DCS/PM/APC (`ESC ] ... BEL/ST`),
 /// and other 7-bit ESC sequences from raw PTY output while preserving UTF-8 text.
+#[cfg(test)]
 pub fn strip_ansi_csi_osc(bytes: &[u8]) -> String {
     let (out, _) = strip_escapes(bytes);
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Strips escape sequences like [`strip_ansi_csi_osc`] and also returns where an
+/// Strips ANSI CSI (`ESC [ ... <final>`), OSC/DCS/PM/APC (`ESC ] ... BEL/ST`) and
+/// other 7-bit ESC sequences from raw PTY output, and also returns where an
 /// unterminated trailing escape sequence starts (`bytes.len()` when there is none),
 /// so a caller reading in chunks can carry it over to the next read.
 fn strip_escapes(bytes: &[u8]) -> (Vec<u8>, usize) {

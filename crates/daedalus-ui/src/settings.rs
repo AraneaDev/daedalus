@@ -19,6 +19,7 @@ pub use crate::widget_editor::{AdvancedField, WidgetElementKind};
 pub use custom::{ElementCardControl, WidgetAppearanceGroup};
 mod diagnostics;
 mod preset_launch;
+mod status;
 mod templates;
 pub use diagnostics::DiagnosticSection;
 mod fields;
@@ -85,8 +86,8 @@ pub struct SettingsDialog {
     sharing_import_file: Option<std::path::PathBuf>,
     output_runner: Option<PaneId>,
     runner_heading: Option<String>,
-    pub(crate) runner_assignment: Option<Assignment>,
-    pub(crate) runner_recipient: Option<PaneId>,
+    runner_assignment: Option<Assignment>,
+    runner_recipient: Option<PaneId>,
     pub output_opener: Option<crate::output_opener::OutputOpener>,
     pub error: Option<String>,
     pending_save: Option<PendingSave>,
@@ -95,7 +96,6 @@ pub struct SettingsDialog {
     workspace_draft: workspace::WorkspaceDraft,
     pub profile_preferences: ProfilePreferences,
     local_preferences_only: bool,
-    pending_status: Option<diagnostics::PendingStatusUpdate>,
     page: Page,
     open_picker: Option<Control>,
     terminal_launch: Option<terminal_launch::TerminalLaunchForm>,
@@ -110,13 +110,14 @@ pub struct SettingsDialog {
     template_library_needs_reload: bool,
     template_notice: Option<&'static str>,
     pub diagnostics: diagnostics::Diagnostics,
+    pub status: status::StatusForm,
     pub widgets: WorkspaceWidgets,
     pane_widget_baseline: WorkspaceWidgets,
     custom_pane_presets: std::collections::HashMap<PaneRole, pane_widgets::CustomPresetDraft>,
     pub widget_workspace: Option<WorkspaceId>,
     pub setup_baseline: ProjectSetupBaseline,
     initial_preset_defaults: Vec<Assignment>,
-    pub widgets_saved: bool,
+    widgets_saved: bool,
     automatic_service_widget: bool,
     automatic_runner_widget: bool,
     pub cargo_shortcuts_available: bool,
@@ -145,6 +146,17 @@ impl SettingsDialog {
 
     pub fn show_error(&mut self, message: impl Into<String>) {
         self.error = Some(message.into());
+    }
+
+    pub fn clear_error(&mut self) {
+        self.error = None;
+    }
+
+    /// Binds the dialog to the workspace whose widgets it edits, and records
+    /// whether the daemon can store custom widgets for it.
+    pub fn begin_workbench(&mut self, workspace: WorkspaceId, custom_supported: bool) {
+        self.widget_workspace = Some(workspace);
+        self.custom_supported = custom_supported;
     }
 
     pub fn is_saving(&self) -> bool {
@@ -418,6 +430,11 @@ impl SettingsDialog {
         self.activate(CustomWidgetsPage);
     }
 
+    pub fn open_custom_new(&mut self) {
+        self.open_custom_page();
+        self.focus = CustomNew;
+    }
+
     pub fn control_order(&self) -> impl Iterator<Item = Control> + use<> {
         let rows = self.rows();
         let preview = [
@@ -462,7 +479,7 @@ impl SettingsDialog {
             assignments: assignments::AssignmentPage::new(entries),
             setup_baseline,
             initial_preset_defaults,
-            pending_status: self.pending_status.take(),
+            status: self.status.reopened(),
             pending_widget_refreshes: std::mem::take(&mut self.pending_widget_refreshes),
             ..Default::default()
         };
