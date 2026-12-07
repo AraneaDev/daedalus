@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.0.45](https://github.com/AraneaDev/daedalus/compare/v0.0.44...v0.0.45) (2026-12-07)
+
+
+### Bug Fixes
+
+* clear stale failure traces, answer panicked lanes and split oversized modules ([#129](https://github.com/AraneaDev/daedalus/issues/129)) ([b046fb5](https://github.com/AraneaDev/daedalus/commit/b046fb535934325c2db53249210fc73cc24f8408))
+* keep terminal anchors valid across alt-screen apps and split the remaining large modules ([#131](https://github.com/AraneaDev/daedalus/issues/131)) ([1b6775c](https://github.com/AraneaDev/daedalus/commit/1b6775c513dd635af3665f36e5c85ce231099627))
+
 ## [0.0.44](https://github.com/AraneaDev/daedalus/compare/v0.0.43...v0.0.44) (2026-12-06)
 
 
