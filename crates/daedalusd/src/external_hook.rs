@@ -199,92 +199,158 @@ async fn wait_for_stop(stop: &mut watch::Receiver<bool>) {
     }
 }
 
-async fn process_line(raw: &[u8], registry: &Registry) {
+/// One validated external hook event, ready to apply to the registry.
+#[derive(Debug, PartialEq)]
+enum HookCommand {
+    Publish {
+        workspace_id: Option<WorkspaceId>,
+        root_dir: Option<PathBuf>,
+        source: String,
+        level: StatusLevel,
+        label: String,
+        detail: Option<String>,
+    },
+    Clear {
+        workspace_id: Option<WorkspaceId>,
+        root_dir: Option<PathBuf>,
+        source: String,
+    },
+    AgentState {
+        pane_id: Option<PaneId>,
+        workspace_id: Option<WorkspaceId>,
+        root_dir: Option<PathBuf>,
+        state: AgentState,
+    },
+}
+
+/// Why an external hook line was ignored. [`HookRejection::log`] writes its warning.
+#[derive(Debug)]
+enum HookRejection {
+    NonUtf8,
+    InvalidJson(serde_json::Error),
+    StatusMissingSource,
+    StatusMissingLabel,
+    ClearMissingSource,
+    AgentStateMissingState,
+    UnknownAgentState(String),
+    UnknownKind(String),
+}
+
+impl HookRejection {
+    fn log(&self) {
+        match self {
+            Self::NonUtf8 => warn!("ignoring non-UTF-8 external status line"),
+            Self::InvalidJson(e) => warn!(error = %e, "ignoring invalid external hook JSON line"),
+            Self::StatusMissingSource => warn!("ignoring status hook event missing 'source'"),
+            Self::StatusMissingLabel => warn!("ignoring status hook event missing 'label'"),
+            Self::ClearMissingSource => {
+                warn!("ignoring clear_status hook event missing 'source'")
+            }
+            Self::AgentStateMissingState => {
+                warn!("ignoring agent_state hook event missing 'state'")
+            }
+            Self::UnknownAgentState(raw_state) => {
+                warn!(state = %raw_state, "ignoring agent_state hook event with unknown state")
+            }
+            Self::UnknownKind(other) => {
+                warn!(kind = %other, "ignoring unknown external hook event kind")
+            }
+        }
+    }
+}
+
+/// Parses and validates one NDJSON line. A blank line is `Ok(None)`.
+fn parse_hook_line(raw: &[u8]) -> Result<Option<HookCommand>, HookRejection> {
     let trimmed = std::str::from_utf8(raw)
         .ok()
         .map(|s| s.trim_matches(|c: char| c.is_ascii_whitespace()));
     let Some(line) = trimmed else {
-        warn!("ignoring non-UTF-8 external status line");
-        return;
+        return Err(HookRejection::NonUtf8);
     };
     if line.is_empty() {
-        return;
+        return Ok(None);
     }
 
-    let ingest: HookEventIngest = match serde_json::from_str(line) {
-        Ok(parsed) => parsed,
-        Err(e) => {
-            warn!(error = %e, "ignoring invalid external hook JSON line");
-            return;
-        }
-    };
+    let ingest: HookEventIngest = serde_json::from_str(line).map_err(HookRejection::InvalidJson)?;
 
-    let (action, outcome) = match ingest.kind.trim().to_ascii_lowercase().as_str() {
-        "status" => {
-            let Some(source) = ingest.source else {
-                warn!("ignoring status hook event missing 'source'");
-                return;
-            };
-            let Some(label) = ingest.label else {
-                warn!("ignoring status hook event missing 'label'");
-                return;
-            };
-            (
-                ActionKind::PublishStatus,
-                registry
-                    .publish_external_status_tracked(
-                        ingest.workspace_id,
-                        ingest.root_dir,
-                        source,
-                        ingest.level,
-                        label,
-                        ingest.detail,
-                    )
-                    .await
-                    .map(|(_, workspace, committed)| (workspace, committed)),
-            )
-        }
-        "clear_status" | "clear" => {
-            let Some(source) = ingest.source else {
-                warn!("ignoring clear_status hook event missing 'source'");
-                return;
-            };
-            (
-                ActionKind::ClearStatus,
-                registry
-                    .clear_external_status_tracked(
-                        ingest.workspace_id,
-                        ingest.root_dir,
-                        Some(source),
-                    )
-                    .await,
-            )
-        }
+    let command = match ingest.kind.trim().to_ascii_lowercase().as_str() {
+        "status" => HookCommand::Publish {
+            source: ingest.source.ok_or(HookRejection::StatusMissingSource)?,
+            label: ingest.label.ok_or(HookRejection::StatusMissingLabel)?,
+            workspace_id: ingest.workspace_id,
+            root_dir: ingest.root_dir,
+            level: ingest.level,
+            detail: ingest.detail,
+        },
+        "clear_status" | "clear" => HookCommand::Clear {
+            source: ingest.source.ok_or(HookRejection::ClearMissingSource)?,
+            workspace_id: ingest.workspace_id,
+            root_dir: ingest.root_dir,
+        },
         "agent_state" => {
             let Some(raw_state) = ingest.state.as_deref() else {
-                warn!("ignoring agent_state hook event missing 'state'");
-                return;
+                return Err(HookRejection::AgentStateMissingState);
             };
             let Some(state) = AgentState::from_cli_name(raw_state) else {
-                warn!(state = %raw_state, "ignoring agent_state hook event with unknown state");
-                return;
+                return Err(HookRejection::UnknownAgentState(raw_state.to_owned()));
             };
-            (
-                ActionKind::SetAgentStatus,
-                registry
-                    .set_agent_state_tracked(
-                        ingest.pane_id,
-                        ingest.workspace_id,
-                        ingest.root_dir,
-                        state,
-                    )
-                    .await,
-            )
+            HookCommand::AgentState {
+                pane_id: ingest.pane_id,
+                workspace_id: ingest.workspace_id,
+                root_dir: ingest.root_dir,
+                state,
+            }
         }
-        other => {
-            warn!(kind = %other, "ignoring unknown external hook event kind");
-            return;
-        }
+        other => return Err(HookRejection::UnknownKind(other.to_owned())),
+    };
+    Ok(Some(command))
+}
+
+/// Applies a validated hook event and records it as a local-hook action when it changed state.
+async fn apply(command: HookCommand, registry: &Registry) {
+    let (action, outcome) = match command {
+        HookCommand::Publish {
+            workspace_id,
+            root_dir,
+            source,
+            level,
+            label,
+            detail,
+        } => (
+            ActionKind::PublishStatus,
+            registry
+                .publish_external_status_tracked(
+                    workspace_id,
+                    root_dir,
+                    source,
+                    level,
+                    label,
+                    detail,
+                )
+                .await
+                .map(|(_, workspace, committed)| (workspace, committed)),
+        ),
+        HookCommand::Clear {
+            workspace_id,
+            root_dir,
+            source,
+        } => (
+            ActionKind::ClearStatus,
+            registry
+                .clear_external_status_tracked(workspace_id, root_dir, Some(source))
+                .await,
+        ),
+        HookCommand::AgentState {
+            pane_id,
+            workspace_id,
+            root_dir,
+            state,
+        } => (
+            ActionKind::SetAgentStatus,
+            registry
+                .set_agent_state_tracked(pane_id, workspace_id, root_dir, state)
+                .await,
+        ),
     };
     match outcome {
         Ok((workspace, true)) => {
@@ -294,6 +360,14 @@ async fn process_line(raw: &[u8], registry: &Registry) {
         }
         Ok((_, false)) => {}
         Err(error) => warn!(%error, "failed to apply external hook event"),
+    }
+}
+
+async fn process_line(raw: &[u8], registry: &Registry) {
+    match parse_hook_line(raw) {
+        Ok(Some(command)) => apply(command, registry).await,
+        Ok(None) => {}
+        Err(rejection) => rejection.log(),
     }
 }
 
@@ -375,6 +449,102 @@ mod tests {
             !sock.exists(),
             "events socket should be removed on shutdown"
         );
+    }
+
+    #[test]
+    fn parses_each_hook_kind_into_its_command() {
+        let workspace_id = WorkspaceId::new();
+        let pane_id = PaneId::new();
+        let cases = [
+            (
+                format!(
+                    r#"{{"source":"ci","label":"red","level":"error","detail":"d","workspace_id":"{workspace_id}"}}"#
+                ),
+                HookCommand::Publish {
+                    workspace_id: Some(workspace_id),
+                    root_dir: None,
+                    source: "ci".into(),
+                    level: StatusLevel::Error,
+                    label: "red".into(),
+                    detail: Some("d".into()),
+                },
+            ),
+            (
+                r#"{"kind":" Status ","source":"ci","label":"ok","root_dir":"/w"}"#.into(),
+                HookCommand::Publish {
+                    workspace_id: None,
+                    root_dir: Some(PathBuf::from("/w")),
+                    source: "ci".into(),
+                    level: StatusLevel::Info,
+                    label: "ok".into(),
+                    detail: None,
+                },
+            ),
+            (
+                r#"{"kind":"clear_status","source":"ci"}"#.into(),
+                HookCommand::Clear {
+                    workspace_id: None,
+                    root_dir: None,
+                    source: "ci".into(),
+                },
+            ),
+            (
+                r#"{"kind":"CLEAR","source":"ci"}"#.into(),
+                HookCommand::Clear {
+                    workspace_id: None,
+                    root_dir: None,
+                    source: "ci".into(),
+                },
+            ),
+            (
+                format!(r#"{{"kind":"agent_state","state":"waiting","pane_id":"{pane_id}"}}"#),
+                HookCommand::AgentState {
+                    pane_id: Some(pane_id),
+                    workspace_id: None,
+                    root_dir: None,
+                    state: AgentState::WaitingForApproval,
+                },
+            ),
+        ];
+        for (line, expected) in cases {
+            let parsed = parse_hook_line(format!("  {line}\r\n").as_bytes());
+            assert_eq!(parsed.unwrap(), Some(expected), "{line}");
+        }
+        assert!(matches!(parse_hook_line(b" \t\r\n"), Ok(None)));
+        assert!(matches!(parse_hook_line(b""), Ok(None)));
+    }
+
+    #[test]
+    fn rejects_each_invalid_hook_line_with_its_reason() {
+        type Reason = fn(&HookRejection) -> bool;
+        let cases: [(&[u8], Reason); 8] = [
+            (b"\xff\xfe", |r| matches!(r, HookRejection::NonUtf8)),
+            (b"{not json", |r| matches!(r, HookRejection::InvalidJson(_))),
+            (br#"{"label":"x"}"#, |r| {
+                matches!(r, HookRejection::StatusMissingSource)
+            }),
+            (br#"{"source":"ci"}"#, |r| {
+                matches!(r, HookRejection::StatusMissingLabel)
+            }),
+            (br#"{"kind":"clear"}"#, |r| {
+                matches!(r, HookRejection::ClearMissingSource)
+            }),
+            (br#"{"kind":"agent_state"}"#, |r| {
+                matches!(r, HookRejection::AgentStateMissingState)
+            }),
+            (
+                br#"{"kind":"agent_state","state":"Dancing"}"#,
+                |r| matches!(r, HookRejection::UnknownAgentState(state) if state == "Dancing"),
+            ),
+            (
+                br#"{"kind":" Reboot ","source":"ci"}"#,
+                |r| matches!(r, HookRejection::UnknownKind(kind) if kind == "reboot"),
+            ),
+        ];
+        for (line, expected) in cases {
+            let rejection = parse_hook_line(line).unwrap_err();
+            assert!(expected(&rejection), "{line:?} gave {rejection:?}");
+        }
     }
 
     #[tokio::test]
