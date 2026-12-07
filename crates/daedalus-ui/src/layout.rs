@@ -545,7 +545,7 @@ impl WorkspaceControl {
             Self::TerminalLayout if state.zoomed() => "Split terminals",
             Self::TerminalLayout => "Focus terminal",
             Self::AgentBoard => "Agent Board",
-            Self::Theme => state.settings.diagnostics.theme.standard_toggle_label(),
+            Self::Theme => state.theme().standard_toggle_label(),
             Self::Settings => "Workspace settings",
         }
     }

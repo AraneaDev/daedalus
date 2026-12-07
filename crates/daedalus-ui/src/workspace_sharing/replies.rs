@@ -160,7 +160,7 @@ impl DaedalusApp {
                 );
                 let editor = &mut self.state.settings.custom;
                 editor.show_import_review(result);
-                editor.import = Some(preview);
+                editor.sharing.import = Some(preview);
             }
             ResponsePayload::WorkspaceCreationPreview(preview)
                 if settings && matches!(operation, WorkbenchOperation::ImportPreview(_)) =>
@@ -180,7 +180,7 @@ impl DaedalusApp {
                     preview.root_dir.display()
                 ));
                 editor.show_import_review(result);
-                editor.creation = Some(preview);
+                editor.sharing.creation = Some(preview);
             }
             ResponsePayload::WorkbenchCreated(workspace)
                 if matches!(operation, WorkbenchOperation::ImportCreation { .. }) =>

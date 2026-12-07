@@ -5,7 +5,9 @@ const MAX_TAIL_BYTES: usize = 2048;
 const APPROVAL_WINDOW_BYTES: usize = 384;
 const APPROVAL_WINDOW_LINES: usize = 4;
 const QUIET_IDLE_DURATION: Duration = Duration::from_millis(1500);
-/// Longest unterminated escape sequence carried over between reads; a longer one is dropped.
+/// Longest unterminated escape sequence carried over between reads. A longer
+/// string escape (OSC/DCS/SOS/PM/APC) keeps only its opener, so its body is
+/// still skipped up to BEL or `ESC \`; any other longer sequence is dropped.
 const MAX_PENDING_ESCAPE_BYTES: usize = 4096;
 
 const INPUT_PROMPT_PATTERNS: &[&str] = &[
@@ -208,6 +210,13 @@ impl AgentStateDetector {
         let incomplete = &input[incomplete_at..];
         if incomplete.len() <= MAX_PENDING_ESCAPE_BYTES {
             self.pending_escape = incomplete.to_vec();
+        } else if let [0x1b, opener @ (b']' | b'P' | b'X' | b'^' | b'_'), .., last] = incomplete {
+            // Forget the body but not that a string is open: the rest of it
+            // must not be read as text. A trailing ESC may start its `ESC \`.
+            self.pending_escape = vec![0x1b, *opener];
+            if *last == 0x1b {
+                self.pending_escape.push(0x1b);
+            }
         }
         String::from_utf8_lossy(&out).into_owned()
     }
@@ -492,6 +501,34 @@ mod tests {
         assert_eq!(
             det.observe_output(b"real output", t0),
             Some(AgentState::Thinking)
+        );
+    }
+
+    #[test]
+    fn oversized_string_escapes_are_skipped_until_their_terminator() {
+        let t0 = Instant::now();
+        let mut det = AgentStateDetector::with_now(t0);
+        // A 10 KB OSC 52 clipboard write, read in 4 KiB chunks.
+        let mut osc = b"\x1b]52;c;".to_vec();
+        osc.extend(std::iter::repeat_n(b'A', 10 * 1024));
+        osc.extend_from_slice(b"\x1b\\");
+        for chunk in osc.chunks(4096) {
+            assert_eq!(det.observe_output(chunk, t0), None);
+        }
+        assert!(det.tail.is_empty(), "tail: {:?}", det.tail);
+        assert_eq!(det.state(), AgentState::Idle);
+
+        // A terminator split from its ESC also ends the skipped string.
+        let mut split = b"\x1b]52;c;".to_vec();
+        split.extend(std::iter::repeat_n(b'B', 8 * 1024));
+        split.push(0x1b);
+        assert_eq!(det.observe_output(&split, t0), None);
+        assert_eq!(det.observe_output(b"\\", t0), None);
+        assert!(det.tail.is_empty(), "tail: {:?}", det.tail);
+
+        assert_eq!(
+            det.observe_output(b"Allow this command? (y/n)", t0),
+            Some(AgentState::WaitingForApproval)
         );
     }
 }

@@ -1,7 +1,7 @@
 import { readTomlFile } from "./workbench-client-local.js";
 import { stringifyWorkbenchJson } from "./workbench-json.js";
 import {
-  browserSettings, captureSettingsSection, openWidgetEditor, settingsStatus, widgetOperation,
+  browserSettings, captureSettingsSection, openWidgetEditor, selectTemplate, settingsStatus, widgetOperation,
 } from "./workbench-settings.js";
 import { button, byId, downloadToml, element, on, stableList } from "./workbench-ui.js";
 import {
@@ -44,7 +44,7 @@ function renderLibrary() {
   picker.hidden = !template;
   stableList(picker, stringifyWorkbenchJson(choices), () => choices.map(([id, name]) => {
     const choice = button(name, () => {
-      browserSettings.templateSelection = id;
+      selectTemplate(id);
       renderLibrary();
     });
     choice.dataset.focusKey = id;
@@ -61,7 +61,7 @@ function renderLibrary() {
     stableList(parent, message, () => [element("p", message)], "button", templatesTab);
     return;
   }
-  browserSettings.templateSelection = template.id;
+  selectTemplate(template.id);
   const canInstantiate = Boolean(browserSettings.workspace && browserSettings.baseline);
   const signature = stringifyWorkbenchJson([connection.epoch, connection.library.revision, template, browserSettings.workspace, canInstantiate]);
   stableList(parent, signature, () => {

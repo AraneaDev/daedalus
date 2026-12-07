@@ -486,19 +486,7 @@ impl DaedalusApp {
         &mut self,
         prompt: Option<Box<daedalus_proto::actions_v2::client_local::Prompt>>,
     ) {
-        if self
-            .state
-            .local_prompt
-            .prompt
-            .as_ref()
-            .map(|value| value.approval_id)
-            != prompt.as_ref().map(|value| value.approval_id)
-        {
-            self.state.local_prompt.approve_focused = false;
-            self.state.local_prompt.scroll = 0;
-            self.state.local_prompt.scroll_limit = 0;
-        }
-        self.state.local_prompt.prompt = prompt;
+        self.state.local_prompt.replace(prompt);
     }
 
     fn on_agent_plan_capability(&mut self, supported: bool) {

@@ -112,6 +112,35 @@ impl ActionPaletteState {
         self.selected_index = 0;
     }
 
+    /// Selects `action` in the session choices, returning its index when it is listed.
+    pub fn select_session(&mut self, action: &SessionAction) -> Option<usize> {
+        let index = self
+            .session_actions
+            .as_ref()?
+            .iter()
+            .position(|choice| choice == action)?;
+        self.selected_index = index;
+        Some(index)
+    }
+
+    /// Selects `command` in the global command list and moves focus off the query.
+    pub fn select_global(&mut self, command: &GlobalCommand) -> Option<usize> {
+        let index = self.commands.iter().position(|choice| choice == command)?;
+        self.selected_index = index;
+        self.query_focused = false;
+        Some(index)
+    }
+
+    /// Selects `action` in the manifest actions, returning its index when it is listed.
+    pub fn select_manifest(&mut self, action: &CustomAction) -> Option<usize> {
+        let index = self
+            .manifest_actions
+            .iter()
+            .position(|choice| choice == action)?;
+        self.selected_index = index;
+        Some(index)
+    }
+
     pub fn move_up(&mut self, len: usize) {
         self.selected_index = if len == 0 {
             0

@@ -384,7 +384,7 @@ impl DaedalusApp {
     fn finish_workbench_operation(&mut self, operation: WorkbenchOperation) {
         let editor = &mut self.state.settings.custom;
         match operation {
-            WorkbenchOperation::Import if editor.sharing => {
+            WorkbenchOperation::Import if editor.sharing.active => {
                 editor.clear_import_review();
             }
             _ => {}

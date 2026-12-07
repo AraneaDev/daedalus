@@ -175,48 +175,12 @@ pub(crate) struct WidgetTarget {
 impl Action {
     pub async fn run(self, client: &mut DaemonClient) -> Result<(), ClientError> {
         let (selection, change) = match self {
-            Self::List(selection) => {
-                let id = selection.target.resolve(client).await?;
-                let widgets = workbench(client, id).await?.document.widgets;
-                if selection.json {
-                    print_json(serde_json::to_value(&widgets)?)?;
-                } else {
-                    for widget in widgets {
-                        println!(
-                            "{}  {}{}",
-                            widget.id,
-                            widget.name,
-                            if widget.pinned { "  [pinned]" } else { "" }
-                        );
-                    }
-                }
-                return Ok(());
-            }
+            Self::List(selection) => return list(client, selection).await,
             Self::Show {
                 id,
                 effective,
                 selection,
-            } => {
-                let workspace = selection.target.resolve(client).await?;
-                let state = workbench(client, workspace).await?;
-                if effective {
-                    return print_json(configuration::effective(&state, &id)?);
-                }
-                let widget = find_widget(&state.document, &id)?;
-                let display = state
-                    .document
-                    .widget_definition(widget)
-                    .map(|definition| &definition.display);
-                let mut result = serde_json::to_value(widget)?;
-                result["style"] =
-                    serde_json::to_value(display.map(|display| display.style).unwrap_or_default())?;
-                result["elements"] = serde_json::to_value(
-                    display
-                        .map(|display| display.elements.as_slice())
-                        .unwrap_or_default(),
-                )?;
-                return print_json(result);
-            }
+            } => return show(client, id, effective, selection).await,
             Self::Configure(configure) => return configure.run(client).await,
             Self::Create {
                 id,
@@ -276,46 +240,102 @@ impl Action {
                 unpin,
                 selection,
             } => (selection, Change::Pin(id, !unpin)),
-            Self::Preview { file, selection } => {
-                let template = decode(client, &file).await?;
-                let workspace_id = selection.target.resolve(client).await?;
-                return match client
-                    .request(ClientMessage::PreviewWidget {
-                        workspace_id,
-                        name: template.name,
-                        definition: template.definition,
-                    })
-                    .await?
-                {
-                    ResponsePayload::WidgetResult(result) => print_result(result, selection.json),
-                    response => Err(unexpected_response(response)),
-                };
-            }
+            Self::Preview { file, selection } => return preview(client, file, selection).await,
             Self::Refresh { id, selection } => return results(client, selection, Some(id)).await,
             Self::Results(selection) => return results(client, selection, None).await,
             Self::Invoke {
                 id,
                 action,
                 selection,
-            } => {
-                let workspace_id = selection.target.resolve(client).await?;
-                return match client
-                    .request(ClientMessage::InvokeWidgetAction {
-                        workspace_id,
-                        widget: id,
-                        action,
-                    })
-                    .await?
-                {
-                    ResponsePayload::WidgetAction(result) => {
-                        print_json(serde_json::to_value(result)?)
-                    }
-                    response => Err(unexpected_response(response)),
-                };
-            }
+            } => return invoke(client, id, action, selection).await,
             Self::Template { action } => return action.run(client).await,
         };
         change.save(client, selection).await
+    }
+}
+
+async fn list(client: &mut DaemonClient, selection: WidgetTarget) -> Result<(), ClientError> {
+    let id = selection.target.resolve(client).await?;
+    let widgets = workbench(client, id).await?.document.widgets;
+    if selection.json {
+        print_json(serde_json::to_value(&widgets)?)?;
+    } else {
+        for widget in widgets {
+            println!(
+                "{}  {}{}",
+                widget.id,
+                widget.name,
+                if widget.pinned { "  [pinned]" } else { "" }
+            );
+        }
+    }
+    Ok(())
+}
+
+async fn show(
+    client: &mut DaemonClient,
+    id: String,
+    effective: bool,
+    selection: WidgetTarget,
+) -> Result<(), ClientError> {
+    let workspace = selection.target.resolve(client).await?;
+    let state = workbench(client, workspace).await?;
+    if effective {
+        return print_json(configuration::effective(&state, &id)?);
+    }
+    let widget = find_widget(&state.document, &id)?;
+    let display = state
+        .document
+        .widget_definition(widget)
+        .map(|definition| &definition.display);
+    let mut result = serde_json::to_value(widget)?;
+    result["style"] =
+        serde_json::to_value(display.map(|display| display.style).unwrap_or_default())?;
+    result["elements"] = serde_json::to_value(
+        display
+            .map(|display| display.elements.as_slice())
+            .unwrap_or_default(),
+    )?;
+    print_json(result)
+}
+
+async fn preview(
+    client: &mut DaemonClient,
+    file: PathBuf,
+    selection: WidgetTarget,
+) -> Result<(), ClientError> {
+    let template = decode(client, &file).await?;
+    let workspace_id = selection.target.resolve(client).await?;
+    match client
+        .request(ClientMessage::PreviewWidget {
+            workspace_id,
+            name: template.name,
+            definition: template.definition,
+        })
+        .await?
+    {
+        ResponsePayload::WidgetResult(result) => print_result(result, selection.json),
+        response => Err(unexpected_response(response)),
+    }
+}
+
+async fn invoke(
+    client: &mut DaemonClient,
+    id: String,
+    action: String,
+    selection: WidgetTarget,
+) -> Result<(), ClientError> {
+    let workspace_id = selection.target.resolve(client).await?;
+    match client
+        .request(ClientMessage::InvokeWidgetAction {
+            workspace_id,
+            widget: id,
+            action,
+        })
+        .await?
+    {
+        ResponsePayload::WidgetAction(result) => print_json(serde_json::to_value(result)?),
+        response => Err(unexpected_response(response)),
     }
 }
 

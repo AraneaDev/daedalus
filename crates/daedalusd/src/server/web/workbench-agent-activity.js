@@ -1,9 +1,10 @@
 import {
-  agentRead, boardBrief, boardDestination, boardParticipants, clearBoardStatus, currentBoardView, emptyEventPage,
-  isCurrentBoard, member, policyLabel, selectBoardSection, updateBoardPanel,
+  agentRead, boardDestination, clearBoardStatus, currentBoardView, isCurrentBoard, selectBoardSection,
 } from "./workbench-agent-board.js";
+import { boardParticipants, emptyEventPage, member, policyLabel } from "./workbench-agent-model.js";
 import { openDispatch } from "./workbench-agent-operations.js";
 import { fillSelect } from "./workbench-agent-picker.js";
+import { boardBrief, updateBoardPanel } from "./workbench-agent-tasks.js";
 import { writeBrowserPreference } from "./workbench-browser-preferences.js";
 import { button, byId, element, on, stableList } from "./workbench-ui.js";
 

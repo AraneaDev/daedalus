@@ -3,7 +3,7 @@ use super::{
     TerminalControls, WORKSPACE, WORKSPACE_TITLE, bounds, named,
 };
 use accesskit::{Action, Node, NodeId, Role};
-use daedalus_proto::{AgentState, PaneRole, PaneStatus};
+use daedalus_proto::{AgentState, PaneStatus};
 use daedalus_ui::layout::{WorkspaceControl, WorkspaceLayout};
 use daedalus_ui::selection::extract_viewport_text;
 use daedalus_ui::state::{AppState, ConnectionState, WorkspaceView};
@@ -124,11 +124,7 @@ pub(super) fn append_active_workspace(
     if let Some((id, tab_label)) = controls.append(state, ws, &mut workspace, nodes, layout)
         && let Some(pane) = state.pane_for_role(state.focused_role)
     {
-        let label = match state.focused_role {
-            PaneRole::Agent => "Agent pane",
-            PaneRole::Service => "Service pane",
-            PaneRole::Runner => "Runner pane",
-        };
+        let label = format!("{} pane", state.focused_role.label());
         let status = match pane.summary.status {
             PaneStatus::Starting => "Starting".to_owned(),
             PaneStatus::Idle => "Idle".to_owned(),

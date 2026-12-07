@@ -1,5 +1,4 @@
 use super::{Control, SettingsAction, SettingsDialog};
-use crate::theme::ThemeName;
 use crate::workbench_operation::WorkbenchOperation;
 use daedalus_proto::{
     AgentState, ClientMessage, ExternalStatus, PaneId, ResponsePayload, StatusLevel, WorkspaceId,
@@ -54,7 +53,6 @@ pub(super) struct PendingStatusUpdate {
 pub struct Diagnostics {
     pub lines: Vec<String>,
     sections: Vec<(usize, DiagnosticSection)>,
-    pub theme: ThemeName,
     source: String,
     label: String,
     detail: String,
@@ -71,7 +69,6 @@ impl Default for Diagnostics {
         Self {
             lines: Vec::new(),
             sections: Vec::new(),
-            theme: ThemeName::default(),
             source: "desktop.manual".into(),
             label: String::new(),
             detail: String::new(),

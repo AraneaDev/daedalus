@@ -1,6 +1,6 @@
 use daedalus_proto::workbench::{
     WidgetDefinition, WidgetInstance, WidgetLibrary, WidgetResult, WidgetTemplate, WorkbenchState,
-    WorkspaceDocument, WorkspaceImportPreview,
+    WorkspaceDocument,
 };
 use daedalus_proto::{ClientMessage, WorkspaceId};
 
@@ -9,6 +9,7 @@ mod draft;
 mod elements;
 mod fields;
 mod import_review;
+mod sharing;
 
 pub use advanced::AdvancedField;
 pub(crate) use advanced::AdvancedFields;
@@ -16,7 +17,7 @@ pub use draft::WidgetDraft;
 pub(crate) use draft::{AppearanceInputError, DraftExitBaseline};
 use draft::{PendingWidgetSave, TemplateChoice};
 pub use elements::WidgetElementKind;
-use import_review::ImportReview;
+pub use sharing::WorkspaceSharing;
 
 #[cfg(test)]
 mod tests;
@@ -48,22 +49,16 @@ pub struct WidgetEditor {
     pub preview_stale: bool,
     pub manage_report: bool,
     pub report_read_at: Option<std::time::SystemTime>,
-    pub sharing: bool,
+    pub sharing: WorkspaceSharing,
     pub showing_details: bool,
     pub action_output: bool,
     pub advanced: bool,
     pub definition_json: String,
     pub(crate) definition_json_baseline: String,
-    pub path: String,
-    pub new_root: String,
-    pub creation: Option<daedalus_proto::workbench::WorkspaceCreationPreview>,
-    pub import: Option<WorkspaceImportPreview>,
-    pub resolutions: std::collections::BTreeMap<String, daedalus_proto::workbench::ConflictChoice>,
     widget_test: Option<(uuid::Uuid, String, WidgetDefinition)>,
     tested_widget: Option<(String, WidgetDefinition)>,
     detail_session: Option<uuid::Uuid>,
     report_refresh: Option<ReportRefresh>,
-    import_review: ImportReview,
 }
 
 pub enum WidgetSaveOutcome {
@@ -229,7 +224,7 @@ impl WidgetEditor {
     }
 
     fn matches_widget_test(&self, name: &str, definition: &WidgetDefinition) -> bool {
-        !self.sharing
+        !self.sharing.active
             && self
                 .draft
                 .as_ref()
@@ -310,7 +305,7 @@ impl WidgetEditor {
 
     pub fn interrupt_previews(&mut self) -> bool {
         let widget_test_running = self.widget_test.take().is_some();
-        let import_review_running = self.import_review.token.take().is_some();
+        let import_review_running = self.sharing.review.token.take().is_some();
         widget_test_running || import_review_running
     }
 
@@ -345,7 +340,7 @@ impl WidgetEditor {
         self.close_details();
         self.clear_preview();
         self.advanced = false;
-        self.sharing = false;
+        self.sharing.active = false;
         let widget = WidgetInstance {
             id: template.id,
             name: template.name,

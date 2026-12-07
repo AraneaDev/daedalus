@@ -94,7 +94,7 @@ impl DaedalusApp {
 
     fn apply_theme(&mut self, theme: ThemeName) {
         self.ui_config.theme = theme;
-        self.state.settings.diagnostics.theme = theme;
+        self.state.set_theme(theme);
         if let Some(renderer) = &mut self.renderer {
             renderer.set_theme(Theme::from_preset(theme));
         }

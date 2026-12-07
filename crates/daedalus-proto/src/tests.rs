@@ -104,11 +104,14 @@ fn application_cursor_mode_is_backward_compatible() {
     });
     let mut modes: TerminalModes = serde_json::from_value(previous.clone()).unwrap();
     assert!(!modes.application_cursor);
+    assert!(!modes.alternate_screen);
     assert_eq!(serde_json::to_value(modes).unwrap(), previous);
 
     modes.application_cursor = true;
+    modes.alternate_screen = true;
     let encoded = serde_json::to_value(modes).unwrap();
     assert_eq!(encoded["application_cursor"], true);
+    assert_eq!(encoded["alternate_screen"], true);
     assert_eq!(
         serde_json::from_value::<TerminalModes>(encoded).unwrap(),
         modes

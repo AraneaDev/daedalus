@@ -338,83 +338,13 @@ impl DaedalusApp {
             PlanAction::RegisterTerminal(session, pane) => {
                 self.register_goal_terminal(session, pane)
             }
-            PlanAction::GoalLeadPicker(session) => {
-                if let Some(editor) = plan_editor(panel, session)
-                    && editor.kind == EditorKind::NewGoal
-                {
-                    editor.plan_lead_open = !editor.plan_lead_open;
-                    panel.focused = Some(Action::Plan(PlanAction::GoalLeadPicker(session)));
-                }
-            }
-            PlanAction::SelectLead(session, name) => {
-                if online(panel, &name)
-                    && let Some(editor) = plan_editor(panel, session)
-                    && editor.kind == EditorKind::NewGoal
-                    && editor.plan_lead_open
-                {
-                    // The previous lead becomes available for explicit teammate selection.
-                    editor.plan_team.retain(|member| *member != name);
-                    editor.plan_lead = name;
-                    editor.plan_lead_open = false;
-                    panel.focused = Some(Action::Plan(PlanAction::GoalLeadPicker(session)));
-                }
-            }
-            PlanAction::ToggleTeammate(session, name) => {
-                let available = online(panel, &name);
-                if let Some(editor) = plan_editor(panel, session)
-                    && editor.kind == EditorKind::NewGoal
-                    && editor.plan_lead != name
-                {
-                    if let Some(index) = editor.plan_team.iter().position(|member| *member == name)
-                    {
-                        editor.plan_team.remove(index);
-                    } else if available {
-                        editor.plan_team.push(name.clone());
-                    }
-                    panel.focused = if available {
-                        Some(Action::Plan(PlanAction::ToggleTeammate(session, name)))
-                    } else {
-                        Some(Action::CancelEdit)
-                    };
-                }
-            }
+            PlanAction::GoalLeadPicker(session) => panel.toggle_lead_picker(session),
+            PlanAction::SelectLead(session, name) => panel.select_lead(session, name),
+            PlanAction::ToggleTeammate(session, name) => panel.toggle_teammate(session, name),
             PlanAction::SelectAssignee(session, assignee) => {
-                let eligible = assignee.as_deref().is_none_or(|name| {
-                    panel.editor.as_ref().is_some_and(|editor| {
-                        let EditorKind::RecoverPlan { plan_id, .. } = editor.kind else {
-                            return false;
-                        };
-                        panel.plans.board.as_ref().is_some_and(|board| {
-                            plan_queries::find_plan(board, plan_id).is_some_and(|plan| {
-                                plan_queries::recovery_candidates(board, plan)
-                                    .any(|candidate| candidate.name == name)
-                            })
-                        })
-                    })
-                });
-                if eligible
-                    && let Some(editor) = plan_editor(panel, session)
-                    && matches!(editor.kind, EditorKind::RecoverPlan { .. })
-                {
-                    editor.plan_assignee = assignee.clone();
-                    panel.focused =
-                        Some(Action::Plan(PlanAction::SelectAssignee(session, assignee)));
-                }
+                panel.select_assignee(session, assignee)
             }
-            PlanAction::ConfirmStopped(session) => {
-                if let Some(editor) = plan_editor(panel, session)
-                    && matches!(
-                        editor.kind,
-                        EditorKind::RecoverPlan {
-                            needs_confirmation: true,
-                            ..
-                        } | EditorKind::ConfirmPlanStopped(_)
-                    )
-                {
-                    editor.plan_confirmed = !editor.plan_confirmed;
-                    panel.focused = Some(Action::Plan(PlanAction::ConfirmStopped(session)));
-                }
-            }
+            PlanAction::ConfirmStopped(session) => panel.toggle_confirmed(session),
             PlanAction::Approve { plan_id, revision } => {
                 if panel
                     .plans
@@ -465,26 +395,4 @@ impl DaedalusApp {
             Err(error) => (error, true),
         });
     }
-}
-
-fn online(panel: &daedalus_ui::agent_board::AgentBoard, name: &str) -> bool {
-    panel.plans.board.as_ref().is_some_and(|board| {
-        board
-            .participants
-            .iter()
-            .any(|member| member.online && member.name == name)
-    })
-}
-
-fn plan_editor(
-    panel: &mut daedalus_ui::agent_board::AgentBoard,
-    session: Uuid,
-) -> Option<&mut Editor> {
-    if panel.plans.busy() {
-        return None;
-    }
-    panel
-        .editor
-        .as_mut()
-        .filter(|editor| editor.session == session)
 }

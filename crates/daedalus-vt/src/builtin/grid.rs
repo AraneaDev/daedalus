@@ -582,14 +582,18 @@ impl Grid {
         }
     }
 
+    /// Alternate rows take fresh IDs after every primary row, as `reset` does,
+    /// so a primary anchor never resolves on the other screen. Saved history is
+    /// not erased, so the history generation stays the same.
     pub fn enter_alt_screen(&mut self) {
         if self.saved_main.is_none() {
+            let first_abs_row = self.next_abs_row;
             let mut alt = Vec::with_capacity(self.rows as usize);
             for i in 0..self.rows {
                 alt.push(StoredRow {
                     links: Vec::new(),
                     wrap_column: None,
-                    abs_row: i as u64,
+                    abs_row: first_abs_row + u64::from(i),
                     cells: vec![Cell::default(); self.cols as usize],
                 });
             }
@@ -597,7 +601,10 @@ impl Grid {
             self.saved_main = Some(SavedScreen {
                 rows: main,
                 scrollback: std::mem::take(&mut self.scrollback),
-                next_abs_row: std::mem::replace(&mut self.next_abs_row, u64::from(self.rows)),
+                next_abs_row: std::mem::replace(
+                    &mut self.next_abs_row,
+                    first_abs_row + u64::from(self.rows),
+                ),
                 scroll_region: (self.scroll_top != 0 || self.scroll_bottom != self.rows - 1)
                     .then_some((self.scroll_top, self.scroll_bottom)),
                 cursor_col: self.cursor_col,
@@ -605,7 +612,7 @@ impl Grid {
                 wrap_pending: self.cursor_col == self.cols,
                 saved_cursor: self.saved_cursor.take(),
             });
-            self.history_generation += 1;
+            self.terminal_modes.alternate_screen = true;
             self.dirty.fill(true);
             self.set_scroll_region(0, self.rows - 1);
         }
@@ -614,7 +621,9 @@ impl Grid {
     pub fn leave_alt_screen(&mut self) {
         if let Some(mut main) = self.saved_main.take() {
             self.scrollback = main.scrollback;
-            self.next_abs_row = main.next_abs_row;
+            // Keep counting past the alternate rows: new primary rows must not
+            // reuse an ID a stale alternate-screen anchor may still hold.
+            self.next_abs_row = self.next_abs_row.max(main.next_abs_row);
             let removed_rows = (main.rows.len() as u16).saturating_sub(self.rows);
             if let Some(saved) = &mut main.saved_cursor {
                 saved.resize(self.cols, removed_rows);
@@ -641,7 +650,7 @@ impl Grid {
             } else {
                 main.cursor_col.min(self.cols - 1)
             };
-            self.history_generation += 1;
+            self.terminal_modes.alternate_screen = false;
             self.dirty.fill(true);
         }
     }

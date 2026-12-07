@@ -7,7 +7,7 @@ impl AppState {
     /// the controller settles a confirmed agent board request. Returns that
     /// request, if any, so the controller can fail it.
     pub fn daemon_disconnecting(&mut self) -> Option<(WorkspaceId, Uuid)> {
-        self.local_prompt.prompt = None;
+        self.local_prompt.clear();
         self.settings.interrupt_terminal_launch();
         self.persistence_health = None;
         let board = &mut self.agent_board;

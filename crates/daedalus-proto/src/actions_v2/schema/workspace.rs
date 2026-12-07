@@ -210,6 +210,7 @@ record!(TerminalModes {
     bracketed_paste: bool,
 } optional {
     application_cursor: bool,
+    alternate_screen: bool,
 });
 
 record!(CursorState {

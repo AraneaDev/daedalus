@@ -37,8 +37,7 @@ pub(super) fn initial_assignments(
                 PaneRole::Agent => targets
                     .selected_preset
                     .unwrap_or(default_agent.short_name()),
-                PaneRole::Service => "Service",
-                PaneRole::Runner => "Runner",
+                PaneRole::Service | PaneRole::Runner => role.label(),
             };
             target.into_assignment(role, format!("default-{role}"), name)
         })
@@ -82,7 +81,6 @@ impl DaedalusApp {
                 self.state
                     .settings
                     .set_sharing_workspace_label(sharing_destination);
-                self.state.settings.diagnostics.theme = self.ui_config.theme;
                 self.initialize_preferences_dialog();
                 self.state.settings.cargo_shortcuts_available =
                     self.state.daemon_features.workbench || self.state.cargo_shortcuts_available();

@@ -63,6 +63,17 @@ pub enum PaneRole {
     Runner,
 }
 
+impl PaneRole {
+    /// The capitalised name shown for this role in pane headers and settings.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Agent => "Agent",
+            Self::Service => "Service",
+            Self::Runner => "Runner",
+        }
+    }
+}
+
 impl fmt::Display for PaneRole {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -591,6 +602,11 @@ pub struct TerminalModes {
     pub bracketed_paste: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub application_cursor: bool,
+    /// The alternate screen (DECSET 1049) is active. Clients reset scroll,
+    /// selection and Find when it changes, because the visible rows belong to
+    /// another screen even though saved history was not erased.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alternate_screen: bool,
 }
 
 impl TerminalModes {

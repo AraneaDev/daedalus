@@ -178,6 +178,8 @@ pub struct AppState {
     pub recap: crate::recap::Recap,
     pub test_workspaces: HashSet<WorkspaceId>,
     pub reduced_motion: bool,
+    /// The active theme, kept here so every reader sees the one the renderer uses.
+    theme: crate::theme::ThemeName,
     pub session_names: HashMap<PaneId, String>,
     pub action_palette: ActionPaletteState,
     pub picker: PickerState,
@@ -285,6 +287,7 @@ impl AppState {
             recap: Default::default(),
             test_workspaces: HashSet::new(),
             reduced_motion: false,
+            theme: crate::theme::ThemeName::default(),
             session_names: HashMap::new(),
             action_palette: ActionPaletteState::default(),
             picker: PickerState::default(),
@@ -297,6 +300,14 @@ impl AppState {
             toast: ToastState::default(),
             pending_widget_actions: HashMap::new(),
         }
+    }
+
+    pub fn theme(&self) -> crate::theme::ThemeName {
+        self.theme
+    }
+
+    pub fn set_theme(&mut self, theme: crate::theme::ThemeName) {
+        self.theme = theme;
     }
 
     pub fn workspace_banner_allowed(&self) -> bool {

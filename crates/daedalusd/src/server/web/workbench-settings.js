@@ -8,6 +8,7 @@ import {
   terminalRunnerLabels, textInput, valueOf,
 } from "./workbench-ui.js";
 import { createWidgetSettings } from "./workbench-settings-widgets.js";
+import { forgetWidgetResults } from "./workbench-widget-results.js";
 import { createWidgetSurfaces } from "./workbench-widget-surfaces.js";
 import {
   actionRpc, errorLabels, execute, inDialog, refreshWorkspace, roleLabels, rpc, session, showDialog, swapDialog,
@@ -35,19 +36,24 @@ function recordSettings(workspace, state) {
   sharedStates.set(workspace, state);
   if (workspace !== session.workspaceId) return;
   if (previous && previous.revision !== state.revision) {
-    const { results, orders, readAt } = workspaceSurfaces.currentWidgetResultCache();
     const widgets = new Map(state.document.widgets.map((widget) => [widget.id, widget]));
-    for (const widget of previous.document.widgets) {
+    forgetWidgetResults(previous.document.widgets.filter((widget) => {
       const current = widgets.get(widget.id);
-      if (!current || current.name !== widget.name ||
-          stringifyWorkbenchJson(currentDefinition(previous.document, widget)) !== stringifyWorkbenchJson(currentDefinition(state.document, current))) {
-        results.delete(widget.id);
-        orders.delete(widget.id);
-        readAt.delete(widget.id);
-      }
-    }
+      return !current || current.name !== widget.name ||
+          stringifyWorkbenchJson(currentDefinition(previous.document, widget)) !== stringifyWorkbenchJson(currentDefinition(state.document, current));
+    }).map(({ id }) => id));
   }
   workspaceSurfaces.renderWorkspaceSurfaces();
+}
+function forgetSettingsCache() {
+  sharedStates.clear();
+}
+// The settings baseline and the selected template change only through these.
+function adoptBaseline(state) {
+  browserSettings.baseline = state;
+}
+function selectTemplate(id) {
+  browserSettings.templateSelection = id;
 }
 function settingsStatus(text) {
   const status = byId("settings-status");
@@ -810,9 +816,9 @@ function currentDefinition(document, widget) {
 }
 
 const widgetSettings = createWidgetSettings({
-  browserSettings, actionRpc, adoptSettingsReply, cachedSettingsState, captureSettingsSection, currentDefinition,
+  browserSettings, actionRpc, adoptBaseline, adoptSettingsReply, cachedSettingsState, captureSettingsSection, currentDefinition,
   currentSettingsWorkspace, currentWidgetSettingsView, execute, inDialog, loadSettingsState, offerCurrentSettings,
-  recordSettings, settingsStatus, swapDialog,
+  recordSettings, selectTemplate, settingsStatus, swapDialog,
   templateLibrary: () => templateLibrary,
   widgetSurfaces: () => widgetSurfaces,
   workspaceSurfaces: () => workspaceSurfaces,
@@ -823,9 +829,9 @@ const {
 
 export {
   browserSettings, cachedSettingsState, captureSettingsPanel, captureSettingsSection, captureSettingsSectionVisit,
-  currentDefinition, currentSettingsView, currentWidgetSettingsView, isCurrentSettingsView, loadSettingsState,
-  openWidgetEditor, recordSettings, recordSettingsConflict, renderWidgetSettings, replaceSettingsDraft,
-  revealSettingsFocus, settingsStatus, sharedStates, showSettings, showSettingsSection, startSettings,
+  currentDefinition, currentSettingsView, currentWidgetSettingsView, forgetSettingsCache, isCurrentSettingsView,
+  loadSettingsState, openWidgetEditor, recordSettings, recordSettingsConflict, renderWidgetSettings, replaceSettingsDraft,
+  revealSettingsFocus, selectTemplate, settingsStatus, showSettings, showSettingsSection, startSettings,
   syncPaneWidgetActions, syncSettingsBoardShortcut, syncWidgetActionProgress, syncWidgetEditorTemplates,
   widgetOperation, widgetSurfaces,
 };

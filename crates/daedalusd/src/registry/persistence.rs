@@ -1,16 +1,20 @@
 mod restore;
 
+use super::projects::ProjectSetupState;
 use super::{Registry, WorkspaceRecord};
 use crate::persistence::{
     PersistedProjectSetup, PersistedRecentProject, PersistedState, PersistedWorkspace,
     PersistedWorkspaceSetup, STATE_VERSION, StateStore,
 };
+use crate::workbench::store::WorkbenchStore;
 use daedalus_proto::workbench::WorkbenchState;
 use daedalus_proto::{Assignment, ProtoError, ServerEvent, WorkspaceId};
+use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::sync::{OwnedMutexGuard, OwnedRwLockWriteGuard, RwLock};
 use tracing::warn;
 
 pub(super) enum PersistenceWriteState {
@@ -93,6 +97,95 @@ fn apply_workspace_change_to_snapshot(
     recent.clone_into(&mut state.recent_projects);
 }
 
+/// The membership state a saved workspace change is published into, with
+/// its write guards already held.
+struct CommitPublication {
+    id: WorkspaceId,
+    previous: Option<PersistedState>,
+    recent: Vec<PersistedRecentProject>,
+    workspaces: OwnedRwLockWriteGuard<HashMap<WorkspaceId, WorkspaceRecord>>,
+    deferred: OwnedRwLockWriteGuard<Vec<PersistedWorkspace>>,
+    workbench_store: WorkbenchStore,
+    agent_bus: crate::agent_bus::Store,
+    project_setups: Arc<RwLock<ProjectSetupState>>,
+    recent_projects: Arc<RwLock<Vec<PersistedRecentProject>>>,
+    retired_compose_projects: Arc<RwLock<BTreeSet<String>>>,
+    event_tx: crate::event_broadcast::EventPublisher,
+}
+
+impl CommitPublication {
+    /// Applies a saved change in memory, announces it, then evicts a closed
+    /// workspace after the membership and persistence locks are released.
+    fn apply_committed_change(
+        self,
+        change: WorkspaceChange,
+        store: Option<&StateStore>,
+        mode: OwnedMutexGuard<PersistenceWriteState>,
+    ) -> Result<(), ProtoError> {
+        let Self {
+            id,
+            previous,
+            recent,
+            mut workspaces,
+            mut deferred,
+            workbench_store,
+            agent_bus,
+            project_setups,
+            recent_projects,
+            retired_compose_projects,
+            event_tx,
+        } = self;
+        let closed = matches!(&change, WorkspaceChange::Close(_));
+        let discard_bus_snapshot = matches!(*mode, PersistenceWriteState::Loaded);
+        match change {
+            WorkspaceChange::Register(mut record) => {
+                if let Err(error) = record.install_compose_override() {
+                    let message =
+                        format!("Failed to write the workspace Compose override: {error}");
+                    if let (Some(store), Some(previous)) = (store, &previous)
+                        && let Err(restore) = store.save(previous)
+                    {
+                        return Err(ProtoError::IoError(format!(
+                            "{message}. Failed to restore the previous workspace snapshot at {}: {restore}",
+                            store.path().display()
+                        )));
+                    }
+                    return Err(ProtoError::IoError(message));
+                }
+                if let Some(label) = &record.external_compose_project
+                    && !label.is_empty()
+                {
+                    retired_compose_projects
+                        .blocking_write()
+                        .insert(label.clone());
+                }
+                workspaces.insert(id, *record);
+                deferred.retain(|entry| entry.id != id);
+            }
+            WorkspaceChange::Close(_) => {
+                if let Some(record) = workspaces.remove(&id) {
+                    record.widget_commands.close();
+                }
+                project_setups.blocking_write().forget_workspace(id);
+            }
+        }
+        *recent_projects.blocking_write() = recent;
+        drop(deferred);
+        drop(workspaces);
+        let _ = event_tx.send(ServerEvent::WorkspaceMembershipChanged);
+        drop(mode);
+        if closed {
+            // Readers have been retired. Eviction can wait for store I/O
+            // without holding membership or persistence locks.
+            workbench_store.evict_workspace(id);
+            if let Err(error) = agent_bus.retire(id, discard_bus_snapshot) {
+                warn!(workspace = %id, %error, "could not retire closed workspace agent bus state");
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Registry {
     pub(crate) fn persistence_health(&self) -> Option<daedalus_proto::PersistenceHealth> {
         use daedalus_proto::PersistenceHealth;
@@ -147,14 +240,19 @@ impl Registry {
 
         let store = self.state_store.clone();
         let snapshot_rejected = self.snapshot_rejected.clone();
-        let mut workspaces = self.workspaces.clone().write_owned().await;
-        let mut deferred = self.deferred_workspaces.clone().write_owned().await;
-        let workbench_store = self.workbench_store.clone();
-        let agent_bus = self.agent_bus.clone();
-        let project_setups = Arc::clone(&self.project_setups);
-        let recent_projects = Arc::clone(&self.recent_projects);
-        let retired_compose_projects = Arc::clone(&self.retired_compose_projects);
-        let event_tx = self.event_tx.clone();
+        let publication = CommitPublication {
+            id,
+            previous,
+            recent,
+            workspaces: self.workspaces.clone().write_owned().await,
+            deferred: self.deferred_workspaces.clone().write_owned().await,
+            workbench_store: self.workbench_store.clone(),
+            agent_bus: self.agent_bus.clone(),
+            project_setups: Arc::clone(&self.project_setups),
+            recent_projects: Arc::clone(&self.recent_projects),
+            retired_compose_projects: Arc::clone(&self.retired_compose_projects),
+            event_tx: self.event_tx.clone(),
+        };
         // Hold publication and write guards through the blocking save so the
         // in-memory result follows a committed write even if the caller leaves.
         tokio::task::spawn_blocking(move || {
@@ -166,51 +264,7 @@ impl Registry {
                         .map_err(|err| ProtoError::IoError(format!("Failed to save workspace state: {err}")))?;
                 }
             }
-            let closed = matches!(&change, WorkspaceChange::Close(_));
-            let discard_bus_snapshot = matches!(*mode, PersistenceWriteState::Loaded);
-            match change {
-                WorkspaceChange::Register(mut record) => {
-                    if let Err(error) = record.install_compose_override() {
-                        let message = format!("Failed to write the workspace Compose override: {error}");
-                        if let (Some(store), Some(previous)) = (&store, &previous)
-                            && let Err(restore) = store.save(previous)
-                        {
-                            return Err(ProtoError::IoError(format!(
-                                "{message}. Failed to restore the previous workspace snapshot at {}: {restore}",
-                                store.path().display()
-                            )));
-                        }
-                        return Err(ProtoError::IoError(message));
-                    }
-                    if let Some(label) = &record.external_compose_project
-                        && !label.is_empty()
-                    {
-                        retired_compose_projects.blocking_write().insert(label.clone());
-                    }
-                    workspaces.insert(id, *record);
-                    deferred.retain(|entry| entry.id != id);
-                }
-                WorkspaceChange::Close(_) => {
-                    if let Some(record) = workspaces.remove(&id) {
-                        record.widget_commands.close();
-                    }
-                    project_setups.blocking_write().forget_workspace(id);
-                }
-            }
-            *recent_projects.blocking_write() = recent;
-            drop(deferred);
-            drop(workspaces);
-            let _ = event_tx.send(ServerEvent::WorkspaceMembershipChanged);
-            drop(mode);
-            if closed {
-                // Readers have been retired. Eviction can wait for store I/O
-                // without holding membership or persistence locks.
-                workbench_store.evict_workspace(id);
-                if let Err(error) = agent_bus.retire(id, discard_bus_snapshot) {
-                    warn!(workspace = %id, %error, "could not retire closed workspace agent bus state");
-                }
-            }
-            Ok(())
+            publication.apply_committed_change(change, store.as_ref(), mode)
         })
         .await
         .map_err(|err| ProtoError::Internal(format!("Workspace state save task failed: {err}")))?

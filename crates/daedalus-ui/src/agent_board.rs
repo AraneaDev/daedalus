@@ -224,6 +224,35 @@ impl AgentBoard {
                 .is_some_and(|editor| self.submitted_editor == Some(editor.session))
     }
 
+    /// The action Escape triggers: the innermost open layer closes first.
+    pub fn escape_action(&self, multiple_workspaces: bool) -> Action {
+        if multiple_workspaces && self.workspace_picker_return.is_some() {
+            Action::WorkspacePicker
+        } else if self.activity_participant_open {
+            Action::ActivityParticipantPicker
+        } else if self.inbox_picker_open {
+            Action::InboxPicker
+        } else if self.task_filter_open {
+            Action::TaskFilter
+        } else if let Some(editor) = self.editor.as_ref() {
+            if editor.plan_lead_open {
+                Action::Plan(PlanAction::GoalLeadPicker(editor.session))
+            } else if let Some(field) = editor.open_participant_picker
+                && !self.editor_submitting()
+            {
+                Action::ParticipantPicker(field, editor.session)
+            } else {
+                Action::CancelEdit
+            }
+        } else if self.plans.view.is_some() {
+            plans::back_action(self)
+        } else if self.details.is_some() {
+            Action::CloseDetails
+        } else {
+            Action::Toggle
+        }
+    }
+
     pub fn editor_feedback(&self) -> Option<(&str, bool)> {
         let editor = self
             .editor

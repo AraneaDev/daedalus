@@ -168,14 +168,17 @@ impl AppState {
                 Some(AgentPreset::Claude) => "Claude",
                 Some(AgentPreset::Codex) => "Codex",
                 Some(AgentPreset::Agy) => "Antigravity",
-                _ => "Agent",
+                _ => PaneRole::Agent.label(),
             },
-            PaneRole::Service => "Service",
+            PaneRole::Service => PaneRole::Service.label(),
             PaneRole::Runner => self
                 .panes
                 .get(&pane.id)
                 .and_then(|view| view.cargo_preset)
-                .map_or("Runner", crate::assignments::CargoPreset::label),
+                .map_or(
+                    PaneRole::Runner.label(),
+                    crate::assignments::CargoPreset::label,
+                ),
         };
         let mut totals = HashMap::new();
         let mut ordinals = HashMap::new();

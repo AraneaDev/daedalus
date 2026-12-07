@@ -76,7 +76,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
         self.system_theme = window.theme();
         let theme_name = self.theme_preference.resolve(self.system_theme);
         self.ui_config.theme = theme_name;
-        self.state.settings.diagnostics.theme = theme_name;
+        self.state.set_theme(theme_name);
         let theme = Theme::from_preset(theme_name);
         let renderer = match GpuRenderer::new(
             Arc::clone(&window),
@@ -356,9 +356,9 @@ impl DaedalusApp {
 
         let frame = renderer.render(&self.state, &layout);
         // Every frame result follows text preparation, so the measured limit is fresh.
-        let prompt = &mut self.state.local_prompt;
-        prompt.scroll_limit = renderer.local_prompt_scroll_limit();
-        prompt.scroll = prompt.scroll.min(prompt.scroll_limit);
+        self.state
+            .local_prompt
+            .set_scroll_limit(renderer.local_prompt_scroll_limit());
         let presented = matches!(
             frame,
             Ok(FrameStatus::Presented | FrameStatus::PresentedSuboptimal)

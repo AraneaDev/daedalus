@@ -119,6 +119,72 @@ pub(super) enum SubscriberExit {
     Lagged,
 }
 
+/// Whether the forwarding loop keeps going after a step.
+enum Flow {
+    Continue,
+    Stop(SubscriberExit),
+}
+
+/// Flushes parked resync markers, stopping only when the connection closed.
+fn drain_or_break(pending_resync: &mut HashSet<PaneId>, out_tx: &Outbound) -> Flow {
+    match drain_pending_resync(pending_resync, out_tx) {
+        DrainResult::Closed => Flow::Stop(SubscriberExit::Closed),
+        DrainResult::Drained | DrainResult::StillFull => Flow::Continue,
+    }
+}
+
+/// Sends one broadcast event to the subscriber, parking a resync marker for
+/// its pane instead when a recoverable frame cannot be queued.
+async fn deliver_event(evt: ServerEvent, sub_filter: &Subscription, sub_out_tx: &Outbound) -> Flow {
+    let mut filter = sub_filter.filter.write().await;
+    if !filter.matches(&evt) {
+        return Flow::Continue;
+    }
+    let recoverable_pane = match &evt {
+        ServerEvent::GridDelta(delta) => Some(delta.pane_id),
+        ServerEvent::ResyncRequired { pane_id } => Some(*pane_id),
+        _ => None,
+    };
+    match drain_pending_resync(&mut filter.pending_resync, sub_out_tx) {
+        DrainResult::Drained => {}
+        DrainResult::StillFull => {
+            if let Some(pane_id) = recoverable_pane {
+                filter.pending_resync.insert(pane_id);
+                return Flow::Continue;
+            }
+        }
+        DrainResult::Closed => return Flow::Stop(SubscriberExit::Closed),
+    }
+    let frame = match encode_frame(&ServerMessage::Event(evt)) {
+        Ok(frame) => frame,
+        Err(error) => {
+            if let Some(pane_id) = recoverable_pane {
+                filter.pending_resync.insert(pane_id);
+                return Flow::Continue;
+            }
+            warn!(kind = ?std::mem::discriminant(&error), "event cannot be delivered; disconnecting stale client");
+            return Flow::Stop(SubscriberExit::Lagged);
+        }
+    };
+    if let Some(pane_id) = recoverable_pane {
+        match sub_out_tx.try_send(frame) {
+            Ok(()) => {}
+            Err(AdmissionError::Full) => {
+                filter.pending_resync.insert(pane_id);
+            }
+            Err(AdmissionError::Closed) => return Flow::Stop(SubscriberExit::Closed),
+        }
+        Flow::Continue
+    } else {
+        drop(filter);
+        if !sub_out_tx.send(frame).await {
+            return Flow::Stop(SubscriberExit::Closed);
+        }
+        let mut filter = sub_filter.filter.write().await;
+        drain_or_break(&mut filter.pending_resync, sub_out_tx)
+    }
+}
+
 pub(super) async fn forward_subscriber_events(
     mut event_rx: broadcast::Receiver<ServerEvent>,
     sub_out_tx: Outbound,
@@ -141,10 +207,8 @@ pub(super) async fn forward_subscriber_events(
                     if filter.pending_resync.remove(&pane_id) {
                         reservation.send();
                     }
-                    if let DrainResult::Closed =
-                        drain_pending_resync(&mut filter.pending_resync, &sub_out_tx)
-                    {
-                        break;
+                    if let Flow::Stop(exit) = drain_or_break(&mut filter.pending_resync, &sub_out_tx) {
+                        return exit;
                     }
                     continue;
                 }
@@ -156,55 +220,8 @@ pub(super) async fn forward_subscriber_events(
 
         match recv_res {
             Ok(evt) => {
-                let mut filter = sub_filter.filter.write().await;
-                if !filter.matches(&evt) {
-                    continue;
-                }
-                let recoverable_pane = match &evt {
-                    ServerEvent::GridDelta(delta) => Some(delta.pane_id),
-                    ServerEvent::ResyncRequired { pane_id } => Some(*pane_id),
-                    _ => None,
-                };
-                match drain_pending_resync(&mut filter.pending_resync, &sub_out_tx) {
-                    DrainResult::Drained => {}
-                    DrainResult::StillFull => {
-                        if let Some(pane_id) = recoverable_pane {
-                            filter.pending_resync.insert(pane_id);
-                            continue;
-                        }
-                    }
-                    DrainResult::Closed => break,
-                }
-                let frame = match encode_frame(&ServerMessage::Event(evt)) {
-                    Ok(frame) => frame,
-                    Err(error) => {
-                        if let Some(pane_id) = recoverable_pane {
-                            filter.pending_resync.insert(pane_id);
-                            continue;
-                        }
-                        warn!(kind = ?std::mem::discriminant(&error), "event cannot be delivered; disconnecting stale client");
-                        return SubscriberExit::Lagged;
-                    }
-                };
-                if let Some(pane_id) = recoverable_pane {
-                    match sub_out_tx.try_send(frame) {
-                        Ok(()) => {}
-                        Err(AdmissionError::Full) => {
-                            filter.pending_resync.insert(pane_id);
-                        }
-                        Err(AdmissionError::Closed) => break,
-                    }
-                } else {
-                    drop(filter);
-                    if !sub_out_tx.send(frame).await {
-                        break;
-                    }
-                    let mut filter = sub_filter.filter.write().await;
-                    if let DrainResult::Closed =
-                        drain_pending_resync(&mut filter.pending_resync, &sub_out_tx)
-                    {
-                        break;
-                    }
+                if let Flow::Stop(exit) = deliver_event(evt, &sub_filter, &sub_out_tx).await {
+                    return exit;
                 }
             }
             Err(broadcast::error::RecvError::Lagged(skipped)) => {

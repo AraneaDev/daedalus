@@ -164,7 +164,7 @@ fn sharing_conflicts_take_both_choices_and_export_paths_stay_with_the_request() 
         WorkbenchOperation::Import,
         Ok(ResponsePayload::Workbench(state)),
     );
-    assert!(w.app.state.settings.custom.import.is_none());
+    assert!(w.app.state.settings.custom.sharing.import.is_none());
     w.commands.try_iter().for_each(drop);
     let mut exports = Vec::new();
     for file in ["first.toml", "second.toml"] {
@@ -211,7 +211,7 @@ fn late_import_creation_registers_without_closing_newer_settings() {
     apply_control(&mut w, Control::CustomWidgetsPage);
     apply_control(&mut w, Control::CustomSharing);
     w.commands.try_iter().for_each(drop);
-    w.app.state.settings.custom.creation = Some(WorkspaceCreationPreview {
+    w.app.state.settings.custom.sharing.creation = Some(WorkspaceCreationPreview {
         root_dir: w.root.path().join("imported"),
         incoming: workbench_snapshot(0).document,
         linked: false,
@@ -302,7 +302,7 @@ fn workspace_creation_preview_stays_separate_from_existing_workspace_import() {
         operation,
         Ok(ResponsePayload::WorkspaceCreationPreview(preview.clone())),
     );
-    assert!(w.app.state.settings.custom.import.is_none());
+    assert!(w.app.state.settings.custom.sharing.import.is_none());
     let rows = &w
         .app
         .state
@@ -334,7 +334,7 @@ fn workspace_creation_preview_stays_separate_from_existing_workspace_import() {
         .settings
         .set_value(Control::CustomRoot, replacement.to_str().unwrap());
     assert!(!w.app.state.settings.enabled(Control::CustomApplyImport));
-    assert!(w.app.state.settings.custom.creation.is_none());
+    assert!(w.app.state.settings.custom.sharing.creation.is_none());
     apply_control(&mut w, Control::CustomImport);
     let UiCommand::Workbench {
         operation, request, ..

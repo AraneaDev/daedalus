@@ -62,7 +62,7 @@ impl SettingsDialog {
         Some(match control {
             CustomRefresh => "Refresh widget".into(),
             CustomPreviewHeading => "Preview result".into(),
-            CustomDetail(index) if self.custom.sharing => self
+            CustomDetail(index) if self.custom.sharing.active => self
                 .custom
                 .import_lines()
                 .get(index)
@@ -370,7 +370,7 @@ impl SettingsDialog {
         if self.is_standalone_output() || self.inline_widget_output().is_some() {
             return self.output_rows().count();
         }
-        if self.custom.sharing {
+        if self.custom.sharing.active {
             return self.custom.import_lines().len();
         }
         self.composed_detail_count() + self.result_detail_lines().count()

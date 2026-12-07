@@ -270,8 +270,7 @@ impl SettingsDialog {
         Some(match c {
             PaneWidgetVisibility(role) => {
                 let name = match role {
-                    PaneRole::Service => "Service",
-                    PaneRole::Runner => "Runner",
+                    PaneRole::Service | PaneRole::Runner => role.label(),
                     PaneRole::Agent => return None,
                 };
                 format!(

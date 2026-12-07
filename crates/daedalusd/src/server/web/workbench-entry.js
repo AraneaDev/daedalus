@@ -9,6 +9,8 @@ import {
   eligibleAgentPanes, fillSelect, paneOptions, resetAgentPicker, updateAgentPicker,
 } from "./workbench-agent-picker.js";
 import { captureBoardVisit, leaveAgentBoard, showAgentBoard, startAgentBoard } from "./workbench-agent-board.js";
+import * as tasks from "./workbench-agent-tasks.js";
+import * as attention from "./workbench-agent-attention.js";
 import * as participants from "./workbench-agent-participants.js";
 import * as operations from "./workbench-agent-operations.js";
 import * as activity from "./workbench-agent-activity.js";
@@ -18,7 +20,8 @@ import * as clipboard from "./workbench-client-local.js";
 import * as settings from "./workbench-settings.js";
 import * as setup from "./workbench-setup.js";
 import { startSplitLayout } from "./workbench-split-layout.js";
-import { actionRpc, scheduleResize, session, setTheme, startWorkbench } from "./workbench.js";
+import { startWidgetResults } from "./workbench-widget-results.js";
+import { actionRpc, paneSummary, scheduleResize, session, setTheme, startWorkbench } from "./workbench.js";
 
 const coordination = {
   eligibleAgentPanes, fillSelect, paneOptions, resetAgentPicker, syncWorkspaceRecap, updateAgentPicker,
@@ -27,6 +30,7 @@ const coordination = {
 startBrowserPreferences({ setTheme, scheduleResize });
 
 // Connect feature callbacks before any polling begins.
+startWidgetResults(session, settings.cachedSettingsState);
 startSplitLayout({ cachedSettingsState: settings.cachedSettingsState, recordSettings: settings.recordSettings });
 settings.startSettings({
   clearSharingReview,
@@ -34,7 +38,9 @@ settings.startSettings({
   resetStatusEditor,
   showAgentBoard,
 }, workspaceSurfaces, templateLibrary);
-startAgentBoard(plans, operations, activity, participants);
+startAgentBoard(plans, operations, activity, participants, tasks, attention);
+tasks.startAgentTasks(operations, { paneSummary });
+attention.startAgentAttention(plans, operations);
 participants.startAgentParticipants(operations, activity, { actionRpc, session });
 operations.startAgentOperations(plans, activity);
 clipboard.startLocalClient();

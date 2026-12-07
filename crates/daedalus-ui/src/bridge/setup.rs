@@ -168,14 +168,40 @@ fn publish_assignment_started(
     pane_id
 }
 
+const CHANGED: &str = "Launch presets changed. Reopen Settings to review the saved presets.";
+const UNKNOWN: &str =
+    "Could not confirm all launches. Check which terminals started before trying again.";
+
+/// What a preset launch started, which assignments failed and why, and
+/// whether every launch was confirmed.
+struct Launched {
+    started: Vec<PaneId>,
+    failures: Vec<(Assignment, String)>,
+    confirmed: bool,
+}
+
+/// A preset launch that ended before reporting per-assignment results.
+enum LaunchFailure {
+    /// Report this message; the connection is fine.
+    Rejected(String),
+    /// Report that launches are unconfirmed and propagate the error.
+    Lost(RpcError),
+}
+
+impl From<RpcError> for LaunchFailure {
+    fn from(error: RpcError) -> Self {
+        match error {
+            RpcError::Proto(error) => Self::Rejected(error.to_string()),
+            error => Self::Lost(error),
+        }
+    }
+}
+
 pub(super) async fn launch_settings_presets(
     conn: &RpcConnection,
     sink: &Arc<dyn UiEventSink>,
     request: SettingsPresetLaunch,
 ) -> Result<(), RpcError> {
-    const CHANGED: &str = "Launch presets changed. Reopen Settings to review the saved presets.";
-    const UNKNOWN: &str =
-        "Could not confirm all launches. Check which terminals started before trying again.";
     let SettingsPresetLaunch {
         workspace_id,
         request_id,
@@ -184,52 +210,98 @@ pub(super) async fn launch_settings_presets(
         size,
         navigation,
     } = request;
-    let emit = |result| {
-        sink.emit(UiEvent::SettingsPresetsLaunched {
-            workspace_id,
-            request_id,
-            result,
-        })
+    let launch = Launch {
+        conn,
+        sink,
+        workspace_id,
+        size,
+        navigation,
     };
-    let mut failures = Vec::new();
-    let mut started = Vec::new();
-    let mut confirmed = true;
+    let launched = match retry {
+        Some(expected) if conn.supports("setup.launch_reviewed") => {
+            launch.reviewed(expected, assignments).await
+        }
+        retry => launch.individually(retry, assignments).await,
+    };
+    let (result, outcome) = match launched {
+        Ok(Launched {
+            started,
+            failures,
+            confirmed,
+        }) => (
+            if confirmed {
+                Ok(failures)
+            } else {
+                Err(UNKNOWN.into())
+            },
+            Ok(started),
+        ),
+        Err(LaunchFailure::Rejected(message)) => (Err(message), Ok(Vec::new())),
+        Err(LaunchFailure::Lost(error)) => (Err(UNKNOWN.into()), Err(error)),
+    };
+    sink.emit(UiEvent::SettingsPresetsLaunched {
+        workspace_id,
+        request_id,
+        result,
+    });
+    // Once a pane starts, a later snapshot error stays separate from its launch result.
+    let mut snapshot_error = None;
+    for pane in outcome? {
+        match snapshot(conn, sink, pane).await {
+            Ok(()) | Err(RpcError::Proto(ProtoError::PaneNotFound(_))) => {}
+            Err(error @ RpcError::Proto(_)) => snapshot_error = Some(error),
+            Err(error) => return Err(error),
+        }
+    }
+    snapshot_error.map_or(Ok(()), Err)
+}
 
-    if let Some(expected) = &retry
-        && conn.supports("setup.launch_reviewed")
-    {
+struct Launch<'a> {
+    conn: &'a RpcConnection,
+    sink: &'a Arc<dyn UiEventSink>,
+    workspace_id: WorkspaceId,
+    size: (u16, u16),
+    navigation: u64,
+}
+
+impl Launch<'_> {
+    fn publish(&self, assignment: Assignment, pane: PaneSummary) -> PaneId {
+        publish_assignment_started(
+            self.conn,
+            self.sink,
+            self.workspace_id,
+            assignment,
+            pane,
+            self.navigation,
+        )
+    }
+
+    /// One `setup.launch_reviewed` call that checks the saved presets and
+    /// launches them all.
+    async fn reviewed(
+        &self,
+        expected: ProjectSetupBaseline,
+        assignments: Vec<Assignment>,
+    ) -> Result<Launched, LaunchFailure> {
         let action = ActionRequest::LaunchReviewed {
-            workspace_id,
-            expected: expected.clone(),
+            workspace_id: self.workspace_id,
+            expected,
             launch: assignments
                 .iter()
                 .map(|assignment| assignment.id.clone())
                 .collect(),
-            cols: size.0,
-            rows: size.1,
+            cols: self.size.0,
+            rows: self.size.1,
         };
-        let result = match conn.action(action).await {
-            Ok(ActionValue::Setup(result)) => result,
-            Ok(_) => {
-                emit(Err(UNKNOWN.into()));
-                return Ok(());
-            }
-            Err(RpcError::Proto(error)) => {
-                emit(Err(error.to_string()));
-                return Ok(());
-            }
-            Err(error) => {
-                emit(Err(UNKNOWN.into()));
-                return Err(error);
-            }
+        let result = match self.conn.action(action).await? {
+            ActionValue::Setup(result) => result,
+            _ => return Err(LaunchFailure::Rejected(UNKNOWN.into())),
         };
         if !result.committed {
-            emit(Err(CHANGED.into()));
-            return Ok(());
+            return Err(LaunchFailure::Rejected(CHANGED.into()));
         }
         if result.outcomes.len() != assignments.len() {
-            emit(Err(UNKNOWN.into()));
-            return Ok(());
+            return Err(LaunchFailure::Rejected(UNKNOWN.into()));
         }
         let mut outcomes: std::collections::HashMap<_, _> = result
             .outcomes
@@ -243,93 +315,75 @@ pub(super) async fn launch_settings_presets(
                     .is_none_or(|outcome| outcome.role != assignment.role)
             })
         {
-            emit(Err(UNKNOWN.into()));
-            return Ok(());
+            return Err(LaunchFailure::Rejected(UNKNOWN.into()));
         }
+        let mut launched = Launched {
+            started: Vec::new(),
+            failures: Vec::new(),
+            confirmed: true,
+        };
         for assignment in assignments {
             let outcome = outcomes.remove(&assignment.id).unwrap();
             if let Some(pane) = outcome.pane {
-                started.push(publish_assignment_started(
-                    conn,
-                    sink,
-                    workspace_id,
-                    assignment,
-                    pane,
-                    navigation,
-                ));
+                launched.started.push(self.publish(assignment, pane));
             } else {
-                let reason = match outcome.error_code.as_deref() {
-                    Some("spawn_failed") => "Could not start the executable.",
-                    Some("workspace_not_found") => "Workspace is no longer open.",
-                    Some("unauthorized") => "Launch was not authorized.",
-                    Some("invalid_request") => "The saved command is invalid.",
-                    _ => "Could not start the terminal.",
-                };
-                failures.push((assignment, reason.into()));
+                let reason = reviewed_error_reason(outcome.error_code.as_deref());
+                launched.failures.push((assignment, reason.into()));
             }
         }
-    } else {
+        Ok(launched)
+    }
+
+    /// Checks the saved presets when retrying, then launches each assignment
+    /// with its own call.
+    async fn individually(
+        &self,
+        retry: Option<ProjectSetupBaseline>,
+        assignments: Vec<Assignment>,
+    ) -> Result<Launched, LaunchFailure> {
         if let Some(expected) = retry
-            && conn.capabilities.project_setup_supported
+            && self.conn.capabilities.project_setup_supported
+            && load_workspace(self.conn, self.workspace_id).await?.setup != expected.assignments
         {
-            match load_workspace(conn, workspace_id).await {
-                Ok(workspace) if workspace.setup == expected.assignments => {}
-                Ok(_) => {
-                    emit(Err(CHANGED.into()));
-                    return Ok(());
-                }
-                Err(RpcError::Proto(error)) => {
-                    emit(Err(error.to_string()));
-                    return Ok(());
-                }
-                Err(error) => {
-                    emit(Err(UNKNOWN.into()));
-                    return Err(error);
-                }
-            }
+            return Err(LaunchFailure::Rejected(CHANGED.into()));
         }
+        let mut launched = Launched {
+            started: Vec::new(),
+            failures: Vec::new(),
+            confirmed: true,
+        };
         for assignment in assignments {
             let launch = if assignment.role == PaneRole::Runner {
                 AssignmentLaunch::ReviewedRunner
             } else {
                 AssignmentLaunch::Direct
             };
-            match start_assignment(conn, workspace_id, &assignment, launch, size).await {
-                Ok(pane) => started.push(publish_assignment_started(
-                    conn,
-                    sink,
-                    workspace_id,
-                    assignment,
-                    pane,
-                    navigation,
-                )),
+            match start_assignment(self.conn, self.workspace_id, &assignment, launch, self.size)
+                .await
+            {
+                Ok(pane) => launched.started.push(self.publish(assignment, pane)),
                 Err(RpcError::Proto(ProtoError::Internal(_))) => {
-                    confirmed = false;
+                    launched.confirmed = false;
                     break;
                 }
-                Err(RpcError::Proto(error)) => failures.push((assignment, error.to_string())),
-                Err(error) => {
-                    emit(Err(UNKNOWN.into()));
-                    return Err(error);
+                Err(RpcError::Proto(error)) => {
+                    launched.failures.push((assignment, error.to_string()))
                 }
+                Err(error) => return Err(LaunchFailure::Lost(error)),
             }
         }
+        Ok(launched)
     }
-    emit(if confirmed {
-        Ok(failures)
-    } else {
-        Err(UNKNOWN.into())
-    });
-    // Once a pane starts, a later snapshot error stays separate from its launch result.
-    let mut snapshot_error = None;
-    for pane in started {
-        match snapshot(conn, sink, pane).await {
-            Ok(()) | Err(RpcError::Proto(ProtoError::PaneNotFound(_))) => {}
-            Err(error @ RpcError::Proto(_)) => snapshot_error = Some(error),
-            Err(error) => return Err(error),
-        }
+}
+
+fn reviewed_error_reason(code: Option<&str>) -> &'static str {
+    match code {
+        Some("spawn_failed") => "Could not start the executable.",
+        Some("workspace_not_found") => "Workspace is no longer open.",
+        Some("unauthorized") => "Launch was not authorized.",
+        Some("invalid_request") => "The saved command is invalid.",
+        _ => "Could not start the terminal.",
     }
-    snapshot_error.map_or(Ok(()), Err)
 }
 
 enum SetupSaveError {

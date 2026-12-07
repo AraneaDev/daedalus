@@ -405,6 +405,54 @@ fn history_reset_discards_displayed_rows_inflight_reads_and_search_results() {
 }
 
 #[test]
+fn switching_screens_resets_the_view_but_keeps_the_history_generation() {
+    let mut app = AppState::new();
+    let (ws, pane_id, _, _) = make_workspace_with_three_panes();
+    app.set_workspaces(vec![ws]);
+    app.toggle_search(pane_id);
+    let search = app.search.as_mut().unwrap();
+    search.push_text("hit");
+    let stale_search = search.generation;
+    let pane = app.panes.get_mut(&pane_id).unwrap();
+    pane.viewport_rows = vec![make_row(0, 12, "live")];
+    pane.scrollback_len = 12;
+    pane.set_scroll_offset(4);
+    let pending = pane.begin_scrollback_request().unwrap();
+    let mut switch = GridDelta {
+        terminal_modes: Default::default(),
+        activity: None,
+        insight: None,
+        pane_id,
+        seq: 10,
+        cols: pane.summary.cols,
+        rows: pane.summary.rows,
+        cursor: pane.cursor,
+        dirty_rows: vec![make_row(0, 20, "alternate")],
+        history_generation: 0,
+        scrollback_len: Some(0),
+    };
+    switch.terminal_modes.alternate_screen = true;
+    app.apply_server_event(ServerEvent::GridDelta(switch.clone()));
+    assert!(!app.apply_search_results(pane_id, stale_search, 12, vec![]));
+    let pane = app.panes.get_mut(&pane_id).unwrap();
+    pane.apply_scrollback(pending, 12, vec![make_row(0, 8, "old")], None);
+    assert_eq!(pane.history_generation(), 0);
+    assert_eq!(pane.requested_scroll_offset, 0);
+    assert_eq!(pane.scroll_offset, 0);
+    assert_eq!(row_text(&pane.visible_rows()[0]), "alternate");
+
+    pane.set_scroll_offset(0);
+    switch.seq = 11;
+    switch.terminal_modes.alternate_screen = false;
+    switch.scrollback_len = Some(12);
+    switch.dirty_rows = vec![make_row(0, 12, "live")];
+    assert!(pane.apply_delta(switch.clone()));
+    switch.seq = 12;
+    assert!(!pane.apply_delta(switch));
+    assert_eq!(pane.history_generation(), 0);
+}
+
+#[test]
 fn resync_snapshot_invalidates_erased_history_even_if_new_lines_already_accumulated() {
     let mut app = AppState::new();
     let (ws, id, _, _) = make_workspace_with_three_panes();
