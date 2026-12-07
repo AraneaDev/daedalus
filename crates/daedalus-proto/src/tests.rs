@@ -493,6 +493,34 @@ async fn round_trips_manifest_and_search_rpcs() {
 }
 
 #[test]
+fn agent_state_cli_names_reach_every_state() {
+    // Exhaustive: a new AgentState fails to compile here until it gets a CLI name.
+    let states = [
+        AgentState::Idle,
+        AgentState::Thinking,
+        AgentState::WaitingForApproval,
+        AgentState::Error,
+    ];
+    for state in states {
+        match state {
+            AgentState::Idle
+            | AgentState::Thinking
+            | AgentState::WaitingForApproval
+            | AgentState::Error => {}
+        }
+        assert!(
+            AgentState::CLI_NAMES
+                .iter()
+                .any(|&(_, named)| named == state),
+            "{state} has no CLI name"
+        );
+    }
+    for (name, state) in AgentState::CLI_NAMES {
+        assert_eq!(AgentState::from_cli_name(name), Some(state), "{name}");
+    }
+}
+
+#[test]
 fn agent_state_from_cli_name_and_display() {
     assert_eq!(AgentState::from_cli_name("idle"), Some(AgentState::Idle));
     assert_eq!(AgentState::from_cli_name("IDLE"), Some(AgentState::Idle));

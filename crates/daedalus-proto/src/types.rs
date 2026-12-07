@@ -147,16 +147,28 @@ pub enum AgentState {
 }
 
 impl AgentState {
+    /// The names `from_cli_name` accepts, in the order the CLI lists them.
+    /// `waiting-for-approval` is also accepted as an unlisted spelling of
+    /// `waiting_for_approval`.
+    pub const CLI_NAMES: [(&'static str, Self); 6] = [
+        ("idle", Self::Idle),
+        ("thinking", Self::Thinking),
+        ("waiting", Self::WaitingForApproval),
+        ("approval", Self::WaitingForApproval),
+        ("waiting_for_approval", Self::WaitingForApproval),
+        ("error", Self::Error),
+    ];
+
     pub fn from_cli_name(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "idle" => Some(Self::Idle),
-            "thinking" => Some(Self::Thinking),
-            "waiting" | "approval" | "waiting_for_approval" | "waiting-for-approval" => {
-                Some(Self::WaitingForApproval)
-            }
-            "error" => Some(Self::Error),
-            _ => None,
-        }
+        let name = s.trim().to_ascii_lowercase();
+        let name = match name.as_str() {
+            "waiting-for-approval" => "waiting_for_approval",
+            name => name,
+        };
+        Self::CLI_NAMES
+            .iter()
+            .find(|(cli_name, _)| *cli_name == name)
+            .map(|&(_, state)| state)
     }
 }
 

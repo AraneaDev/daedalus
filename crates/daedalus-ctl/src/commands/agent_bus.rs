@@ -358,3 +358,42 @@ async fn follow_timeline(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::enum_names;
+
+    #[test]
+    fn task_outcome_covers_every_outcome() {
+        // Exhaustive: a new Outcome fails to compile here; add it to `all` too.
+        let all = [Outcome::Completed, Outcome::Blocked];
+        for outcome in all {
+            match outcome {
+                Outcome::Completed | Outcome::Blocked => {}
+            }
+        }
+        assert_eq!(
+            enum_names::cli::<TaskOutcome>(),
+            enum_names::wire(all.map(|outcome| serde_json::to_value(outcome).unwrap()))
+        );
+    }
+
+    #[test]
+    fn dispatch_mode_covers_every_approval_mode() {
+        // Exhaustive: a new ApprovalMode fails to compile here; add it to `all` too.
+        let all = [ApprovalMode::RequireApproval, ApprovalMode::AutoStart];
+        for mode in all {
+            match mode {
+                ApprovalMode::RequireApproval | ApprovalMode::AutoStart => {}
+            }
+        }
+        // Deliberate difference: clap spells values in kebab-case (`require-approval`)
+        // while the wire uses snake_case (`require_approval`).
+        let wire_as_cli = enum_names::wire(all.map(|mode| serde_json::to_value(mode).unwrap()))
+            .into_iter()
+            .map(|id| id.replace('_', "-"))
+            .collect();
+        assert_eq!(enum_names::cli::<DispatchMode>(), wire_as_cli);
+    }
+}
