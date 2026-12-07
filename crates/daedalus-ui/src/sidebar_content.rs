@@ -2,16 +2,14 @@ use crate::geometry::{Rect, SCROLLBAR_GUTTER, vertical_scrollbar};
 use crate::layout_metrics::{
     LayoutMetrics, SIDEBAR_NEW_BTN_LOGICAL_HEIGHT, SIDEBAR_ROW_LOGICAL_HEIGHT,
 };
+use crate::presentation::workspace_publisher_detail;
 use crate::sidebar_geometry::{SidebarList, sidebar_new_workspace_rect, sidebar_new_worktree_rect};
 pub use crate::sidebar_panel::SidebarPanel;
 use crate::state::{AppState, WorkspaceView};
 pub(crate) use crate::text_edit::path_suffixes;
 pub use crate::workspace_labels::workspace_display_label;
 pub(crate) use crate::workspace_labels::{repository_groups, workspace_namesakes};
-use daedalus_proto::{
-    AgentState, ContainerHealth, ExternalStatus, GitWorkspaceStatus, PaneRole, PaneStatus,
-    StatusLevel,
-};
+use daedalus_proto::{ExternalStatus, StatusLevel};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
@@ -75,30 +73,8 @@ pub(crate) fn workspace_card_height(ws: &WorkspaceView) -> f32 {
 pub(crate) const WORKSPACE_PUBLISHER_BADGE_HEIGHT: f32 = 20.;
 pub(crate) const WORKSPACE_LOCATION_HEIGHT: f32 = 16.;
 
-pub fn docker_health_counts(containers: &[ContainerHealth]) -> Option<(usize, usize)> {
-    let total = containers.len();
-    if total == 0 {
-        return None;
-    }
-    let up = containers
-        .iter()
-        .filter(|container| {
-            container.state.eq_ignore_ascii_case("running")
-                && container.health.as_deref() != Some("unhealthy")
-        })
-        .count();
-    Some((up, total))
-}
-
 pub fn workspace_publisher_statuses(workspace: &WorkspaceView) -> &[ExternalStatus] {
     &workspace.external_statuses[workspace.external_statuses.len().saturating_sub(2)..]
-}
-
-pub fn workspace_publisher_detail(workspace: &WorkspaceView) -> Option<(&str, &str)> {
-    workspace.external_statuses.iter().rev().find_map(|status| {
-        let detail = status.detail.as_deref()?.trim();
-        (!detail.is_empty()).then_some((status.source.as_str(), detail))
-    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -156,87 +132,6 @@ fn workspace_location(
         },
     );
     Some(WorkspaceLocation { text, short_id })
-}
-
-pub struct WorkspaceRailStatus {
-    pub label: String,
-    pub agent: Option<AgentState>,
-    pub terminal: Option<PaneStatus>,
-}
-
-pub fn workspace_rail_status(state: &AppState, ws: &WorkspaceView) -> WorkspaceRailStatus {
-    let agent = state.workspace_agent_state(ws);
-    let terminal = state
-        .workspace_panes(ws)
-        .rfind(|pane| pane.role == PaneRole::Agent)
-        .map(|p| p.status);
-    let label = match agent {
-        Some(AgentState::WaitingForApproval) => "Needs reply",
-        Some(AgentState::Thinking) => "Thinking",
-        Some(AgentState::Idle) => "Idle",
-        Some(AgentState::Error) => "Error",
-        None => match terminal {
-            Some(PaneStatus::Starting) => "Starting",
-            Some(PaneStatus::Idle) => "Idle",
-            Some(PaneStatus::Busy) => "Busy",
-            Some(PaneStatus::Exited { .. }) => "Exited",
-            None => "No Agent terminal",
-        },
-    };
-    let ports = ws
-        .bound_ports
-        .iter()
-        .map(|port| port.host_port)
-        .collect::<HashSet<_>>()
-        .len();
-    let label = match ports {
-        0 => label.to_owned(),
-        1 => format!("{label} · 1 port"),
-        n => format!("{label} · {n} ports"),
-    };
-    WorkspaceRailStatus {
-        label,
-        agent,
-        terminal,
-    }
-}
-
-/// Formats compact git status indicators (`*`, `↑n`, `↓n`).
-pub fn format_git_status_suffix(gs: &GitWorkspaceStatus) -> String {
-    let mut parts = String::new();
-    if gs.dirty {
-        parts.push('*');
-    }
-    if gs.ahead > 0 {
-        if !parts.is_empty() {
-            parts.push(' ');
-        }
-        parts.push_str(&format!("↑{}", gs.ahead));
-    }
-    if gs.behind > 0 {
-        if !parts.is_empty() {
-            parts.push(' ');
-        }
-        parts.push_str(&format!("↓{}", gs.behind));
-    }
-    parts
-}
-
-pub fn workspace_branch_label(ws: &WorkspaceView) -> Option<String> {
-    let mut label = match (&ws.git_branch, ws.slot_index > 0) {
-        (Some(branch), true) => format!("wt{} · {branch}", ws.slot_index),
-        (Some(branch), false) => branch.clone(),
-        (None, true) => format!("wt{}", ws.slot_index),
-        (None, false) => return None,
-    };
-    if let Some(ref git) = ws.git_status {
-        let suffix = format_git_status_suffix(git);
-        if !suffix.is_empty() {
-            label.push(' ');
-            label.push_str(&suffix);
-        }
-    }
-    Some(label)
 }
 
 /// Descriptive rows shared by the sidebar and the accessible workspace description.

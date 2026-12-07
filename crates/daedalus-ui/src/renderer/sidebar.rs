@@ -8,11 +8,11 @@ use crate::layout::{
     Rect, SIDEBAR_ROW_LOGICAL_HEIGHT, sidebar_failed_run_rect, sidebar_workspace_close_rect,
 };
 use crate::presentation::{
-    format_docker_health, format_external_source_tag, workspace_branch_badge,
+    format_docker_health, format_external_source_tag, workspace_branch_badge, workspace_rail_status,
 };
 use crate::sidebar_content::{
     SidebarContent, SidebarRow, WORKSPACE_LOCATION_HEIGHT, WORKSPACE_PUBLISHER_BADGE_HEIGHT,
-    WorkspaceLocation, workspace_card_height, workspace_publisher_statuses, workspace_rail_status,
+    WorkspaceLocation, workspace_card_height, workspace_publisher_statuses,
 };
 use crate::state::{AppState, WorkspaceView};
 use crate::theme::{Rgba, Theme};
