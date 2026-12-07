@@ -18,6 +18,7 @@ mod setup;
 mod terminal_commands;
 mod terminal_search;
 mod viewport;
+mod widget_actions;
 mod window_events;
 mod workbench_sync;
 mod workspace_activity;
