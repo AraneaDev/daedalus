@@ -1,7 +1,7 @@
-use super::{ActiveOverlay, AppState};
+use super::{ActiveOverlay, AppState, PaneViewState, WorkspaceView};
 use crate::assignments::CargoPreset;
 use crate::workspace_widgets::WorkspaceWidgetsExt;
-use daedalus_proto::{PaneRole, PaneStatus, RunnerPreset, WidgetConfig};
+use daedalus_proto::{PaneRole, PaneStatus, RunnerInsight, RunnerPreset, WidgetConfig};
 
 impl AppState {
     pub fn has_widget_source(&self, role: PaneRole) -> bool {
@@ -64,6 +64,35 @@ impl AppState {
         }
         let ws = self.active_workspace()?;
         let pane = self.pane_for_role(role);
+        let (preset, name) = self.widget_identity(role, ws, pane)?;
+        let Some(pane) = pane else {
+            return Some(format!("{name} · No terminal"));
+        };
+        let status = pane_status_word(&pane.summary.status);
+        let mut text = format!("{name} · ");
+        if role == PaneRole::Service {
+            text.push_str(status);
+            if preset != Some(RunnerPreset::Command.id())
+                && !matches!(pane.summary.status, PaneStatus::Exited { .. })
+                && let Some(port) = ws.bound_ports.first()
+            {
+                text.push_str(&format!(" · workspace :{}", port.host_port));
+            }
+        } else if let Some(info) = &pane.insight {
+            self.runner_progress(&mut text, role, pane, info, status, preset);
+        } else {
+            text.push_str(status);
+        }
+        Some(text)
+    }
+
+    /// The widget's preset id and display name. `None` for a role that has no widget.
+    fn widget_identity<'a>(
+        &'a self,
+        role: PaneRole,
+        ws: &'a WorkspaceView,
+        pane: Option<&'a PaneViewState>,
+    ) -> Option<(Option<&'a str>, &'a str)> {
         let manifest = ws.manifest.as_ref();
         let command = match role {
             PaneRole::Runner => manifest.and_then(|m| m.runner_command.as_ref()),
@@ -98,65 +127,54 @@ impl AppState {
                 PaneRole::Service => "Service",
                 _ => "Runner",
             });
-        let Some(pane) = pane else {
-            return Some(format!("{name} · No terminal"));
+        Some((preset, name))
+    }
+
+    /// Appends the runner's phase, test counts, warnings and duration.
+    fn runner_progress(
+        &self,
+        text: &mut String,
+        role: PaneRole,
+        pane: &PaneViewState,
+        info: &RunnerInsight,
+        status: &str,
+        preset: Option<&str>,
+    ) {
+        let configs = self.widget_configs(role);
+        let phase = if matches!(pane.summary.status, PaneStatus::Exited { .. })
+            || info.phase.is_empty()
+            || (preset == Some(RunnerPreset::Command.id())
+                && !matches!(info.phase.as_str(), "Failed" | "Passed" | "Stopped"))
+        {
+            status
+        } else {
+            &info.phase
         };
-        let status = match pane.summary.status {
-            PaneStatus::Exited { code: Some(0) } => "Completed",
-            PaneStatus::Exited { code: Some(_) } => "Failed",
-            PaneStatus::Exited { code: None } => "Stopped",
-            PaneStatus::Starting => "Starting",
-            PaneStatus::Busy => "Running",
-            PaneStatus::Idle => "Idle",
-        };
-        let mut text = format!("{name} · ");
-        if role == PaneRole::Service {
-            text.push_str(status);
-            if preset != Some(RunnerPreset::Command.id())
-                && !matches!(pane.summary.status, PaneStatus::Exited { .. })
-                && let Some(port) = ws.bound_ports.first()
-            {
-                text.push_str(&format!(" · workspace :{}", port.host_port));
+        text.push_str(phase);
+        if preset != Some(RunnerPreset::Command.id()) {
+            if info.passed > 0 {
+                text.push_str(&format!(" · {} passed", info.passed));
             }
-        } else if let Some(info) = &pane.insight {
-            let phase = if matches!(pane.summary.status, PaneStatus::Exited { .. })
-                || info.phase.is_empty()
-                || (preset == Some(RunnerPreset::Command.id())
-                    && !matches!(info.phase.as_str(), "Failed" | "Passed" | "Stopped"))
-            {
-                status
-            } else {
-                &info.phase
-            };
-            text.push_str(phase);
-            if preset != Some(RunnerPreset::Command.id()) {
-                if info.passed > 0 {
-                    text.push_str(&format!(" · {} passed", info.passed));
-                }
-                if info.failed > 0 {
-                    text.push_str(&format!(" · {} failed", info.failed));
-                }
-                if configs
-                    .clone()
-                    .find_map(|c| c.show_warnings)
-                    .unwrap_or(preset != Some(RunnerPreset::CargoTest.id()))
-                    && info.warnings > 0
-                {
-                    text.push_str(&format!(" · {} warnings", info.warnings));
-                }
+            if info.failed > 0 {
+                text.push_str(&format!(" · {} failed", info.failed));
             }
             if configs
                 .clone()
-                .find_map(|c| c.show_duration)
-                .unwrap_or(true)
-                && info.elapsed_secs > 0
+                .find_map(|c| c.show_warnings)
+                .unwrap_or(preset != Some(RunnerPreset::CargoTest.id()))
+                && info.warnings > 0
             {
-                text.push_str(&format!(" · {}s", info.elapsed_secs));
+                text.push_str(&format!(" · {} warnings", info.warnings));
             }
-        } else {
-            text.push_str(status);
         }
-        Some(text)
+        if configs
+            .clone()
+            .find_map(|c| c.show_duration)
+            .unwrap_or(true)
+            && info.elapsed_secs > 0
+        {
+            text.push_str(&format!(" · {}s", info.elapsed_secs));
+        }
     }
 
     pub fn widget_diagnostic(&self) -> Option<&str> {
@@ -265,5 +283,17 @@ impl AppState {
             result.level == daedalus_proto::StatusLevel::Error,
         );
         self.toast.widget_level = Some(result.level);
+    }
+}
+
+/// The word a widget shows for a terminal's lifecycle status.
+fn pane_status_word(status: &PaneStatus) -> &'static str {
+    match status {
+        PaneStatus::Exited { code: Some(0) } => "Completed",
+        PaneStatus::Exited { code: Some(_) } => "Failed",
+        PaneStatus::Exited { code: None } => "Stopped",
+        PaneStatus::Starting => "Starting",
+        PaneStatus::Busy => "Running",
+        PaneStatus::Idle => "Idle",
     }
 }
