@@ -42,6 +42,7 @@ use launch::{
     connect_endpoint, daemon_startup_error, should_auto_spawn_daemon, spawn_daemon_detached,
 };
 use rpc::{RpcConnection, RpcError};
+use rpc_error::split_rpc_error;
 use session_init::initialize_session;
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
@@ -468,97 +469,18 @@ async fn handle_command(
             workspace_id,
             operation,
             request,
-        } => {
-            if conn.capabilities.workbench_supported
-                || conn.supports("settings.get")
-                || matches!(operation, WorkbenchOperation::StatusEdit(_))
-            {
-                let response = if matches!(*request, ClientMessage::ResolveWorkspaceImport { .. })
-                    && !conn.capabilities.resolved_import_preview_supported
-                    && !conn.supports("sharing.resolve_import")
-                {
-                    Err("Upgrade the daemon to review and apply a workspace with conflicts.".into())
-                } else {
-                    let result = match &operation {
-                        WorkbenchOperation::WidgetMutation { action, .. }
-                            if conn.supports(action.id()) =>
-                        {
-                            conn.action((**action).clone())
-                                .await
-                                .and_then(typed_actions::rpc_value)
-                        }
-                        WorkbenchOperation::Layout(token) if conn.supports("settings.update") => {
-                            match typed_actions::action_for(&request) {
-                                Some(action) => conn
-                                    .action_with_id(action, Some(*token))
-                                    .await
-                                    .and_then(typed_actions::rpc_value),
-                                None => conn.call(*request).await,
-                            }
-                        }
-                        _ => conn.call(*request).await,
-                    };
-                    match result {
-                        Ok(response) => Ok(response),
-                        Err(RpcError::Proto(error)) => Err(error.to_string()),
-                        Err(error) => return Err(error),
-                    }
-                };
-                sink.emit(UiEvent::Workbench {
-                    workspace_id,
-                    operation,
-                    response: Box::new(response),
-                });
-            }
-        }
+        } => workbench_command(conn, sink, workspace_id, operation, request).await?,
         UiCommand::ClearAllPublishedStatuses {
             workspace_id,
             token,
-        } => {
-            let response = if conn.supports("status.clear") {
-                match conn
-                    .action(daedalus_proto::actions_v2::ActionRequest::ClearStatus {
-                        workspace_id,
-                        source: None,
-                    })
-                    .await
-                    .and_then(typed_actions::rpc_value)
-                {
-                    Ok(response) => Ok(response),
-                    Err(RpcError::Proto(error)) => Err(error.to_string()),
-                    Err(error) => return Err(error),
-                }
-            } else {
-                Err("Upgrade the daemon to clear all external statuses at once.".into())
-            };
-            sink.emit(UiEvent::Workbench {
-                workspace_id,
-                operation: WorkbenchOperation::StatusEdit(token),
-                response: Box::new(response),
-            });
-        }
+        } => clear_all_statuses(conn, sink, workspace_id, token).await?,
         UiCommand::AgentBoard { .. } | UiCommand::AgentPlan { .. } => {}
         UiCommand::ReconcileWorkspaceMembership => reconcile_membership(conn, sink).await?,
         UiCommand::CreateWorkspaceOnly {
             session,
             name,
             root_dir,
-        } => {
-            let result = match conn
-                .call(ClientMessage::CreateWorkspace {
-                    name,
-                    root_dir,
-                    env: Default::default(),
-                })
-                .await
-            {
-                Ok(ResponsePayload::WorkspaceCreated(workspace)) => Ok(workspace),
-                Ok(_) => Err("Unexpected reply to workspace creation.".into()),
-                Err(RpcError::Proto(error)) => Err(error.to_string()),
-                Err(error) => return Err(error),
-            };
-            sink.emit(UiEvent::WorkspaceOnlyResult { session, result });
-        }
+        } => create_workspace_only(conn, sink, session, name, root_dir).await?,
         UiCommand::CreateManualWorkspace {
             session,
             name,
@@ -712,26 +634,8 @@ async fn handle_command(
             rows,
             navigation,
         } => {
-            let command = options.command;
-            let request = if old_pane_id.is_some() {
-                ClientMessage::ReplaceAgentPane {
-                    workspace_id,
-                    old_pane_id,
-                    command,
-                    cols,
-                    rows,
-                }
-            } else {
-                ClientMessage::SpawnPane {
-                    workspace_id,
-                    role,
-                    command,
-                    shell: options.shell,
-                    env: options.env,
-                    cols,
-                    rows,
-                }
-            };
+            let request =
+                custom_terminal_request(workspace_id, old_pane_id, role, options, (cols, rows));
             workspace::launch_custom_terminal(conn, sink, request, old_pane_id, navigation, ticket)
                 .await?;
         }
@@ -764,15 +668,8 @@ async fn handle_command(
             rows,
             ticket,
         } => {
-            let outcome = match terminal::resize(conn, pane_id, cols.max(1), rows.max(1)).await {
-                Ok(true) => TerminalResizeOutcome::Confirmed,
-                Ok(false) => TerminalResizeOutcome::Passive,
-                Err(RpcError::Proto(error)) => TerminalResizeOutcome::Failed {
-                    retryable: matches!(error, ProtoError::IoError(_)),
-                    message: format!("Could not resize terminal: {error}"),
-                },
-                Err(error) => return Err(error),
-            };
+            let outcome =
+                resize_outcome(terminal::resize(conn, pane_id, cols.max(1), rows.max(1)).await)?;
             sink.emit(UiEvent::TerminalResizeFinished {
                 pane_id,
                 ticket,
@@ -817,6 +714,150 @@ async fn handle_command(
     }
 
     Ok(())
+}
+
+/// Runs a workbench request when the daemon can serve it, and reports the reply to the UI.
+async fn workbench_command(
+    conn: &RpcConnection,
+    sink: &Arc<dyn UiEventSink>,
+    workspace_id: WorkspaceId,
+    operation: WorkbenchOperation,
+    request: Box<ClientMessage>,
+) -> Result<(), RpcError> {
+    if !(conn.capabilities.workbench_supported
+        || conn.supports("settings.get")
+        || matches!(operation, WorkbenchOperation::StatusEdit(_)))
+    {
+        return Ok(());
+    }
+    let response = if matches!(*request, ClientMessage::ResolveWorkspaceImport { .. })
+        && !conn.capabilities.resolved_import_preview_supported
+        && !conn.supports("sharing.resolve_import")
+    {
+        Err("Upgrade the daemon to review and apply a workspace with conflicts.".into())
+    } else {
+        split_rpc_error(workbench_call(conn, &operation, request).await)?
+    };
+    sink.emit(UiEvent::Workbench {
+        workspace_id,
+        operation,
+        response: Box::new(response),
+    });
+    Ok(())
+}
+
+/// Sends a workbench request as a typed action when the daemon advertises one, else as legacy.
+async fn workbench_call(
+    conn: &RpcConnection,
+    operation: &WorkbenchOperation,
+    request: Box<ClientMessage>,
+) -> Result<ResponsePayload, RpcError> {
+    match operation {
+        WorkbenchOperation::WidgetMutation { action, .. } if conn.supports(action.id()) => conn
+            .action((**action).clone())
+            .await
+            .and_then(typed_actions::rpc_value),
+        WorkbenchOperation::Layout(token) if conn.supports("settings.update") => {
+            match typed_actions::action_for(&request) {
+                Some(action) => conn
+                    .action_with_id(action, Some(*token))
+                    .await
+                    .and_then(typed_actions::rpc_value),
+                None => conn.call(*request).await,
+            }
+        }
+        _ => conn.call(*request).await,
+    }
+}
+
+async fn clear_all_statuses(
+    conn: &RpcConnection,
+    sink: &Arc<dyn UiEventSink>,
+    workspace_id: WorkspaceId,
+    token: uuid::Uuid,
+) -> Result<(), RpcError> {
+    let response = if conn.supports("status.clear") {
+        split_rpc_error(
+            conn.action(daedalus_proto::actions_v2::ActionRequest::ClearStatus {
+                workspace_id,
+                source: None,
+            })
+            .await
+            .and_then(typed_actions::rpc_value),
+        )?
+    } else {
+        Err("Upgrade the daemon to clear all external statuses at once.".into())
+    };
+    sink.emit(UiEvent::Workbench {
+        workspace_id,
+        operation: WorkbenchOperation::StatusEdit(token),
+        response: Box::new(response),
+    });
+    Ok(())
+}
+
+async fn create_workspace_only(
+    conn: &RpcConnection,
+    sink: &Arc<dyn UiEventSink>,
+    session: u64,
+    name: String,
+    root_dir: PathBuf,
+) -> Result<(), RpcError> {
+    let reply = conn
+        .call(ClientMessage::CreateWorkspace {
+            name,
+            root_dir,
+            env: Default::default(),
+        })
+        .await;
+    let result = split_rpc_error(reply)?.and_then(|payload| match payload {
+        ResponsePayload::WorkspaceCreated(workspace) => Ok(workspace),
+        _ => Err("Unexpected reply to workspace creation.".into()),
+    });
+    sink.emit(UiEvent::WorkspaceOnlyResult { session, result });
+    Ok(())
+}
+
+/// Replaces the old pane when there is one, otherwise spawns a new pane.
+fn custom_terminal_request(
+    workspace_id: WorkspaceId,
+    old_pane_id: Option<PaneId>,
+    role: daedalus_proto::PaneRole,
+    options: crate::ui_commands::TerminalLaunchOptions,
+    (cols, rows): (u16, u16),
+) -> ClientMessage {
+    let command = options.command;
+    if old_pane_id.is_some() {
+        ClientMessage::ReplaceAgentPane {
+            workspace_id,
+            old_pane_id,
+            command,
+            cols,
+            rows,
+        }
+    } else {
+        ClientMessage::SpawnPane {
+            workspace_id,
+            role,
+            command,
+            shell: options.shell,
+            env: options.env,
+            cols,
+            rows,
+        }
+    }
+}
+
+fn resize_outcome(result: Result<bool, RpcError>) -> Result<TerminalResizeOutcome, RpcError> {
+    Ok(match result {
+        Ok(true) => TerminalResizeOutcome::Confirmed,
+        Ok(false) => TerminalResizeOutcome::Passive,
+        Err(RpcError::Proto(error)) => TerminalResizeOutcome::Failed {
+            retryable: matches!(error, ProtoError::IoError(_)),
+            message: format!("Could not resize terminal: {error}"),
+        },
+        Err(error) => return Err(error),
+    })
 }
 
 #[cfg(test)]
