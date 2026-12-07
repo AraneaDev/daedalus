@@ -1360,17 +1360,19 @@ fn browser_string_list(module: &str, name: &str) -> Vec<String> {
     serde_json::from_str(body).unwrap()
 }
 
-/// Reads `const name = new Map([["key", "label"], ...]);` from an embedded browser module.
-fn browser_map_table(module: &str, name: &str) -> std::collections::BTreeMap<String, String> {
+/// Reads `const name = new Map([["key", "label"], ...]);` from an embedded browser module, in order.
+fn browser_map_entries(module: &str, name: &str) -> Vec<(String, String)> {
     let (_, bytes) = super::assets::find(module).unwrap();
     let source = std::str::from_utf8(bytes).unwrap();
     let start = source.find(&format!("const {name} = new Map(")).unwrap();
     let body = &source[start..];
     let body = &body[body.find('(').unwrap() + 1..body.find(");").unwrap()];
-    serde_json::from_str::<Vec<(String, String)>>(body)
-        .unwrap()
-        .into_iter()
-        .collect()
+    serde_json::from_str(body).unwrap()
+}
+
+/// Reads `const name = new Map([["key", "label"], ...]);` from an embedded browser module.
+fn browser_map_table(module: &str, name: &str) -> std::collections::BTreeMap<String, String> {
+    browser_map_entries(module, name).into_iter().collect()
 }
 
 #[test]
@@ -1395,6 +1397,58 @@ fn browser_runner_tables_match_the_runner_presets() {
     );
 }
 
+/// The Settings pane-widget preset choices per role: `paneWidgetPresets` in workbench-settings.js spreads
+/// `terminalRunnerLabels` from workbench-ui.js, so the spread is expanded from that Map in its order.
+#[test]
+fn browser_pane_widget_presets_match_the_runner_presets() {
+    use daedalus_proto::{PaneRole, RunnerPreset};
+    let (_, bytes) = super::assets::find("/workbench-settings.js").unwrap();
+    let source = std::str::from_utf8(bytes).unwrap();
+    let start = source.find("const paneWidgetPresets = {").unwrap();
+    let body = &source[start..];
+    let body = &body[body.find('{').unwrap() + 1..body.find("};").unwrap()];
+    let runner_labels = serde_json::to_string(&browser_map_entries(
+        "/workbench-ui.js",
+        "terminalRunnerLabels",
+    ))
+    .unwrap();
+    let spread = &runner_labels[1..runner_labels.len() - 1];
+    let browser: std::collections::BTreeMap<String, Vec<(String, String)>> = body
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let (role, list) = line.split_once(':').unwrap();
+            let list = list
+                .trim()
+                .trim_end_matches(',')
+                .replace("...terminalRunnerLabels", spread);
+            (role.to_owned(), serde_json::from_str(&list).unwrap())
+        })
+        .collect();
+    // The browser lists the preset named after the role first, then the rest in `RunnerPreset::ALL` order.
+    let presets = |role: PaneRole, own: Option<RunnerPreset>| {
+        own.into_iter()
+            .chain(
+                RunnerPreset::ALL
+                    .into_iter()
+                    .filter(|preset| preset.allowed_for(role) && Some(*preset) != own),
+            )
+            .map(|preset| (preset.id().to_owned(), preset.label().to_owned()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        browser,
+        std::collections::BTreeMap::from([
+            ("runner".to_owned(), presets(PaneRole::Runner, None)),
+            (
+                "service".to_owned(),
+                presets(PaneRole::Service, Some(RunnerPreset::Service))
+            ),
+        ])
+    );
+}
+
 #[test]
 fn browser_agent_tables_match_the_default_agent_list() {
     use daedalus_proto::actions::DefaultAgent;
@@ -1413,7 +1467,7 @@ fn browser_agent_tables_match_the_default_agent_list() {
         names(&launchable)
     );
     assert_eq!(
-        browser_label_table("/workbench-settings.js", "executablePresetNames"),
+        browser_label_table("/workbench-settings-launch.js", "executablePresetNames"),
         names(&DefaultAgent::DETECTION_ORDER)
     );
     let mut presets = browser_string_list("/workbench-pane-form.js", "agentPresetIds");
@@ -1564,4 +1618,72 @@ fn browser_known_reads_match_the_non_mutating_catalog() {
         .filter(|id| !ActionKind::from_id(id).unwrap().mutates())
         .collect();
     assert_eq!(unique, reads);
+}
+
+#[test]
+fn browser_role_tables_match_the_pane_roles() {
+    use daedalus_proto::PaneRole;
+    assert_eq!(
+        browser_label_table("/workbench.js", "roleLabels"),
+        serde_label_table(&PaneRole::ALL, PaneRole::label)
+    );
+    assert_eq!(
+        browser_string_list("/workbench-split-layout.js", "splitRoles"),
+        PaneRole::ALL
+            .map(|role| serde_json::to_value(role)
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .to_owned())
+            .to_vec()
+    );
+    assert_eq!(
+        browser_label_table("/workbench-setup.js", "reviewLabels"),
+        serde_label_table(&PaneRole::ALL, PaneRole::setup_label)
+    );
+}
+
+#[test]
+fn browser_process_labels_match_the_pane_status_labels() {
+    use daedalus_proto::PaneStatus;
+    // The match fails to compile when a variant is added without a row here.
+    let every_status = |status: PaneStatus| match status {
+        PaneStatus::Starting | PaneStatus::Idle | PaneStatus::Busy | PaneStatus::Exited { .. } => {
+            status
+        }
+    };
+    let rust: std::collections::BTreeMap<String, String> = [
+        PaneStatus::Starting,
+        PaneStatus::Idle,
+        PaneStatus::Busy,
+        PaneStatus::Exited { code: None },
+    ]
+    .map(every_status)
+    .into_iter()
+    .filter_map(|status| {
+        let label = status.process_label()?;
+        let key = serde_json::to_value(status).unwrap();
+        Some((key.as_str().unwrap().to_owned(), label.to_owned()))
+    })
+    .collect();
+    assert_eq!(
+        browser_label_table("/workbench-terminal-tabs.js", "terminalProcessDescriptions"),
+        rust
+    );
+}
+
+#[test]
+fn browser_status_level_tables_match_the_status_levels() {
+    use daedalus_proto::StatusLevel;
+    assert_eq!(
+        browser_label_table(
+            "/workbench-workspace-rail-model.js",
+            "workspaceStatusLevels"
+        ),
+        serde_label_table(&StatusLevel::ALL, StatusLevel::label)
+    );
+    assert_eq!(
+        browser_label_table("/workbench-widget-surfaces.js", "widgetLevels"),
+        serde_label_table(&StatusLevel::ALL, StatusLevel::severity_label)
+    );
 }

@@ -441,12 +441,7 @@ pub struct WidgetResult {
 
 impl WidgetResult {
     pub fn severity_label(&self) -> &'static str {
-        match self.level {
-            StatusLevel::Info => "Status",
-            StatusLevel::Ok => "OK",
-            StatusLevel::Warn => "Warning",
-            StatusLevel::Error => "Error",
-        }
+        self.level.severity_label()
     }
 
     pub fn status_text(&self) -> String {

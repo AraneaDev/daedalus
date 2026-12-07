@@ -15,6 +15,71 @@ export function readProgressMaximum(value) {
   return maximum <= Number.MAX_SAFE_INTEGER ? Number(maximum) : maximum;
 }
 
+// The move up, move down and remove buttons of one element card. `reorder()` runs after a move;
+// `removed(next)` runs after the card left the list, with the sibling that takes its place (or null).
+function elementActionButtons(group, reorder, removed) {
+  const controls = element("div");
+  controls.className = "controls";
+  function move(direction) {
+    const other = direction < 0 ? group.previousElementSibling : group.nextElementSibling;
+    if (other) {
+      group.parentElement.insertBefore(direction < 0 ? group : other, direction < 0 ? other : group);
+      reorder();
+      const moved = direction < 0 ? up : down;
+      (moved.disabled ? (direction < 0 ? down : up) : moved).focus();
+    }
+  }
+  const up = button("Move up", () => move(-1), null, "chevron-up");
+  const down = button("Move down", () => move(1), null, "chevron-down");
+  const remove = button("Remove element", () => {
+    const next = group.nextElementSibling ?? group.previousElementSibling;
+    group.remove();
+    removed(next);
+  }, null, "close");
+  for (const action of [up, down, remove]) {
+    const label = action.textContent;
+    action.title = label;
+    action.setAttribute("aria-label", label);
+    const full = element("span", label);
+    full.className = "widget-element-action-full";
+    action.replaceChildren(full);
+  }
+  const compactRemove = element("span", "Remove");
+  compactRemove.className = "widget-element-action-compact";
+  remove.append(compactRemove);
+  controls.append(up, down, remove);
+  return { controls, up, down };
+}
+
+// Wires the action picker of a button element to its Action ID input, fills it from `current`
+// and returns the function that refills it when the widget's actions change.
+function actionChooser(chooser, row, input, current) {
+  const syncChoice = () => {
+    const id = input.value.trim();
+    chooser.value = [...chooser.options].some((option) => option.value === id) ? id : "";
+  };
+  const syncElementActions = (actions) => {
+    chooser.replaceChildren(new Option("Select an action", ""));
+    for (const action of actions) {
+      if (action?.id && action.label) chooser.add(new Option(action.label, action.id));
+    }
+    chooser.disabled = chooser.options.length === 1;
+    row.hidden = chooser.disabled;
+    syncChoice();
+  };
+  syncElementActions(current);
+  chooser.addEventListener("change", () => {
+    if (!chooser.value) {
+      syncChoice();
+      return;
+    }
+    input.value = chooser.value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  input.addEventListener("input", syncChoice);
+  return syncElementActions;
+}
+
 // The Elements page of the widget editor: element cards, their order and the selected-element stepper.
 // `sources()` and `actions()` read the editor's current definition; `onChange()` runs after the element list changes.
 export function createWidgetElementEditor({ sources, actions, onChange }) {
@@ -52,39 +117,12 @@ export function createWidgetElementEditor({ sources, actions, onChange }) {
     const fields = element("div");
     fields.className = "widget-element-fields";
     group.append(fields);
-    const controls = element("div");
-    controls.className = "controls";
-    function move(direction) {
-      const other = direction < 0 ? group.previousElementSibling : group.nextElementSibling;
-      if (other) {
-        group.parentElement.insertBefore(direction < 0 ? group : other, direction < 0 ? other : group);
-        updateElementOrder();
-        const moved = direction < 0 ? up : down;
-        (moved.disabled ? (direction < 0 ? down : up) : moved).focus();
-      }
-    }
-    const up = button("Move up", () => move(-1), null, "chevron-up");
-    const down = button("Move down", () => move(1), null, "chevron-down");
-    const remove = button("Remove element", () => {
-      const next = group.nextElementSibling ?? group.previousElementSibling;
-      group.remove();
+    const { controls, up, down } = elementActionButtons(group, updateElementOrder, (next) => {
       selectedWidgetElement = next;
       updateElementOrder();
       if (next) next.focusEditor();
       else byId("add-widget-element").focus();
-    }, null, "close");
-    for (const action of [up, down, remove]) {
-      const label = action.textContent;
-      action.title = label;
-      action.setAttribute("aria-label", label);
-      const full = element("span", label);
-      full.className = "widget-element-action-full";
-      action.replaceChildren(full);
-    }
-    const compactRemove = element("span", "Remove");
-    compactRemove.className = "widget-element-action-compact";
-    remove.append(compactRemove);
-    controls.append(up, down, remove);
+    });
     group.append(controls);
     group.reorder = { legend, up, down, type };
     group.focusEditor = () => (byId(id + "-field") ?? fields.querySelector("input") ?? type).focus();
@@ -107,30 +145,7 @@ export function createWidgetElementEditor({ sources, actions, onChange }) {
         const chooser = element("select");
         const row = widgetElementField(fields, id + "-pick-action", "Action", chooser);
         add("action", "Action ID", value.action);
-        const input = inputs.action;
-        const syncChoice = () => {
-          const id = input.value.trim();
-          chooser.value = [...chooser.options].some((option) => option.value === id) ? id : "";
-        };
-        group.syncElementActions = (actions) => {
-          chooser.replaceChildren(new Option("Select an action", ""));
-          for (const action of actions) {
-            if (action?.id && action.label) chooser.add(new Option(action.label, action.id));
-          }
-          chooser.disabled = chooser.options.length === 1;
-          row.hidden = chooser.disabled;
-          syncChoice();
-        };
-        group.syncElementActions(actions());
-        chooser.addEventListener("change", () => {
-          if (!chooser.value) {
-            syncChoice();
-            return;
-          }
-          input.value = chooser.value;
-          input.dispatchEvent(new Event("input", { bubbles: true }));
-        });
-        input.addEventListener("input", syncChoice);
+        group.syncElementActions = actionChooser(chooser, row, inputs.action, actions());
       }
       if (["counter", "progress"].includes(type.value)) {
         add("source", "Source ID", value.source);

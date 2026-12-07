@@ -1,3 +1,4 @@
+use super::background_rpc::BackgroundRpc;
 use super::lane_failure::{LaneFailure, reply, settle};
 use super::{
     BridgeConfig, DEFAULT_PANE_COLS, DEFAULT_PANE_ROWS, UiCommand, UiEvent, UiEventSink,
@@ -232,7 +233,7 @@ pub(super) fn start_deferred_hydration(
     if panes.is_empty() {
         return session;
     }
-    let endpoint = Arc::new(endpoint.to_owned());
+    let endpoint = endpoint.to_owned();
     let auth_token = auth_token.map(str::to_owned);
     let mut requests = panes
         .into_iter()
@@ -252,24 +253,26 @@ pub(super) fn start_deferred_hydration(
                 let Some((pane_id, request)) = requests.next() else {
                     break;
                 };
-                let endpoint = Arc::clone(&endpoint);
-                let token = auth_token.clone();
+                let rpc = BackgroundRpc::new(&endpoint, auth_token.as_deref());
                 let task = reads.spawn(async move {
-                    let read = super::background_rpc::request(
-                        &endpoint,
-                        token.as_deref(),
-                        "background terminal snapshot",
-                        request,
-                    );
-                    let response = tokio::time::timeout(Duration::from_secs(10), read).await;
-                    let snapshot = match response {
-                        Ok(Ok(ResponsePayload::Snapshot(snapshot)))
-                            if snapshot.pane_id == pane_id =>
-                        {
-                            Some(snapshot)
-                        }
-                        _ => None,
-                    };
+                    let snapshot = rpc
+                        .read(
+                            "background terminal snapshot",
+                            request,
+                            Duration::from_secs(10),
+                            move |response| match response {
+                                ResponsePayload::Snapshot(snapshot)
+                                    if snapshot.pane_id == pane_id =>
+                                {
+                                    Some(snapshot)
+                                }
+                                _ => None,
+                            },
+                            "Unexpected terminal snapshot response.",
+                            "Terminal snapshot timed out.",
+                        )
+                        .await
+                        .ok();
                     UiEvent::DeferredSnapshot {
                         pane_id,
                         snapshot,

@@ -3,6 +3,7 @@ use super::{
     WidgetElementKind, WidgetOutputChoice,
 };
 use crate::{agent_preset::AgentPreset, theme::ThemePreference};
+use daedalus_proto::actions::DefaultAgent;
 use daedalus_proto::workbench::{
     WidgetDensity, WidgetStatusPresentation, WidgetStyle, WidgetSurface,
 };
@@ -202,9 +203,7 @@ pub enum Control {
     Next,
     TogglePresetList,
     Add,
-    Agy,
-    Claude,
-    Codex,
+    AddAgent(DefaultAgent),
     Remove,
     #[default]
     Name,
@@ -229,6 +228,20 @@ pub enum Control {
 use Control::*;
 
 impl Control {
+    /// The short agent name on an add-agent button ("+ Agy", "Add Agy"). `None` for any other
+    /// control and for agents the assignments page offers no button for.
+    pub fn add_agent_name(self) -> Option<&'static str> {
+        let AddAgent(agent) = self else {
+            return None;
+        };
+        match agent {
+            DefaultAgent::Agy => Some("Agy"),
+            DefaultAgent::Claude => Some("Claude"),
+            DefaultAgent::Codex => Some("Codex"),
+            DefaultAgent::Shell => None,
+        }
+    }
+
     pub fn is_settings_navigation(self) -> bool {
         matches!(
             self,

@@ -122,10 +122,7 @@ pub fn workspace_rail_status(state: &AppState, ws: &WorkspaceView) -> WorkspaceR
         Some(AgentState::Idle) => "Idle",
         Some(AgentState::Error) => "Error",
         None => match terminal {
-            Some(PaneStatus::Starting) => "Starting",
-            Some(PaneStatus::Idle) => "Idle",
-            Some(PaneStatus::Busy) => "Busy",
-            Some(PaneStatus::Exited { .. }) => "Exited",
+            Some(status) => status.process_label().unwrap_or("Exited"),
             None => "No Agent terminal",
         },
     };

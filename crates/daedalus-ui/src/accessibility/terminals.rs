@@ -11,7 +11,7 @@ use super::{
     workspace_controls::WorkspaceControls,
 };
 use accesskit::{Action, ActionRequest, Node, NodeId, Role, TreeId};
-use daedalus_proto::{PaneId, PaneRole, PaneStatus, WorkspaceId};
+use daedalus_proto::{PaneId, PaneRole, WorkspaceId};
 use daedalus_ui::layout::footer::WidgetFooterCellKind;
 use daedalus_ui::layout::{HitTarget, Rect, TabKind, TerminalTool, WorkspaceLayout};
 use daedalus_ui::state::{AppState, ConnectionState, TerminalTabScope, WorkspaceView};
@@ -384,12 +384,7 @@ impl TerminalControls {
             }
             if let Some(pane) = state.panes.get(&id)
                 && pane.summary.role != PaneRole::Agent
-                && let Some(status) = match pane.summary.status {
-                    PaneStatus::Starting => Some("Starting"),
-                    PaneStatus::Idle => Some("Idle"),
-                    PaneStatus::Busy => Some("Busy"),
-                    PaneStatus::Exited { .. } => None,
-                }
+                && let Some(status) = pane.summary.status.process_label()
             {
                 let description = tab
                     .description()

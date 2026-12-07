@@ -1,6 +1,6 @@
 use super::{bounds, named, next_control_group};
 use accesskit::{Action, Node, NodeId, Role};
-use daedalus_proto::{StatusLevel, WorkspaceId};
+use daedalus_proto::WorkspaceId;
 use daedalus_ui::input::UiAction;
 use daedalus_ui::layout::{Rect, WorkspaceLayout, sidebar_workspace_close_rect};
 use daedalus_ui::presentation::{
@@ -90,13 +90,12 @@ impl WorkspaceControls {
                     description.push("Passed".into());
                 }
                 for status in workspace_publisher_statuses(workspace) {
-                    let level = match status.level {
-                        StatusLevel::Info => "Info",
-                        StatusLevel::Ok => "OK",
-                        StatusLevel::Warn => "Warning",
-                        StatusLevel::Error => "Error",
-                    };
-                    description.push(format!("{} · {level} · {}", status.source, status.label));
+                    description.push(format!(
+                        "{} · {} · {}",
+                        status.source,
+                        status.level.label(),
+                        status.label
+                    ));
                 }
                 if state.active_workspace_id == Some(workspace.id)
                     && let Some((source, detail)) = workspace_publisher_detail(workspace)

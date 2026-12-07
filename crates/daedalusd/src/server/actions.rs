@@ -4,7 +4,7 @@ use daedalus_proto::actions_v2::{
     ActionCall, ActionKind, ActionReply, ActionRequest, ActionValue, BoardSummary,
     SessionInspection, WorkspaceInspection,
 };
-use daedalus_proto::agent_plan::{Command, TaskStatus};
+use daedalus_proto::agent_plan::{Claim, Command, TaskStatus};
 use daedalus_proto::{ProtoError, ResponsePayload, WorkspaceId};
 
 pub(super) async fn execute(
@@ -75,27 +75,35 @@ pub(super) async fn execute(
         && let ResponsePayload::AgentPlan(plan_reply) = value.as_ref()
         && let Some(claim) = &plan_reply.claim
     {
-        // A cached acknowledgement cannot authorize work after the attempt is revoked.
-        let (current, _) = registry.agent_plan(workspace, None).await?;
-        let still_active = current.board.active.is_some_and(|plan| {
-            plan.id == claim.plan_id
-                && plan.tasks.iter().any(|task| {
-                    task.spec.id == claim.task.id
-                        && task.status == TaskStatus::Running
-                        && task
-                            .attempts
-                            .last()
-                            .is_some_and(|attempt| attempt.id == claim.attempt_id)
-                })
-        });
-        if !still_active {
-            return Err(ProtoError::InvalidRequest(
-                "This task claim is no longer active. Read the current plan before continuing."
-                    .into(),
-            ));
-        }
+        revalidate_claim(registry, workspace, claim).await?;
     }
     Ok(reply)
+}
+
+/// A cached acknowledgement cannot authorize work after the attempt is revoked.
+async fn revalidate_claim(
+    registry: &Registry,
+    workspace: WorkspaceId,
+    claim: &Claim,
+) -> Result<(), ProtoError> {
+    let (current, _) = registry.agent_plan(workspace, None).await?;
+    let still_active = current.board.active.is_some_and(|plan| {
+        plan.id == claim.plan_id
+            && plan.tasks.iter().any(|task| {
+                task.spec.id == claim.task.id
+                    && task.status == TaskStatus::Running
+                    && task
+                        .attempts
+                        .last()
+                        .is_some_and(|attempt| attempt.id == claim.attempt_id)
+            })
+    });
+    if !still_active {
+        return Err(ProtoError::InvalidRequest(
+            "This task claim is no longer active. Read the current plan before continuing.".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub(super) async fn close_workspace(

@@ -1,6 +1,34 @@
 //! Byte helpers that make clipboard text safe to send to a terminal.
 
-const BRACKETED_PASTE_FORBIDDEN: &[&[u8]] = &[b"\x1b[201~", b"\x1b[200~", b"\x9b201~", b"\x9b200~"];
+const BRACKETED_PASTE_FORBIDDEN: &[&[u8]] = &[
+    b"\x1b[201~",
+    b"\x1b[200~",
+    // U+009B (8-bit CSI) encoded as UTF-8.
+    b"\xc2\x9b201~",
+    b"\xc2\x9b200~",
+    b"\x9b201~",
+    b"\x9b200~",
+];
+
+/// True when `data[i]` is a continuation byte of a valid UTF-8 character, so a
+/// 0x9B there is text (`Û` is C3 9B) rather than a raw 8-bit CSI.
+fn is_inside_utf8_char(data: &[u8], i: usize) -> bool {
+    for back in 1..=3.min(i) {
+        let start = i - back;
+        let width = match data[start] {
+            0x80..=0xBF => continue,
+            0xC2..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF4 => 4,
+            _ => return false,
+        };
+        return width > back
+            && data
+                .get(start..start + width)
+                .is_some_and(|ch| std::str::from_utf8(ch).is_ok());
+    }
+    false
+}
 
 fn strip_bracketed_paste_markers(data: &[u8]) -> Vec<u8> {
     let mut current = data.to_vec();
@@ -12,6 +40,7 @@ fn strip_bracketed_paste_markers(data: &[u8]) -> Vec<u8> {
             if let Some(marker) = BRACKETED_PASTE_FORBIDDEN
                 .iter()
                 .find(|m| current[i..].starts_with(m))
+                .filter(|m| m[0] != 0x9b || !is_inside_utf8_char(&current, i))
             {
                 i += marker.len();
                 removed = true;

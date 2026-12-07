@@ -13,14 +13,32 @@ pub(super) async fn join_worker(worker: &mut Option<JoinHandle<()>>) -> Result<(
     }
 }
 
+/// Whether a task ending on its own is expected.
+#[derive(Clone, Copy)]
+pub(super) enum TaskKind {
+    /// Serves one connection; completing is its normal end.
+    Client,
+    /// Runs for the daemon's lifetime; completing before shutdown is unexpected.
+    Worker,
+}
+
+/// Whether the daemon was still running or already shutting down when the task ended.
+#[derive(Clone, Copy)]
+pub(super) enum Phase {
+    Running,
+    Shutdown,
+}
+
 pub(super) fn report_task_exit(
     task: &'static str,
-    long_running: bool,
-    shutting_down: bool,
+    kind: TaskKind,
+    phase: Phase,
     result: Result<(), JoinError>,
 ) {
+    let worker = matches!(kind, TaskKind::Worker);
+    let running = matches!(phase, Phase::Running);
     match result {
-        Ok(()) if long_running && !shutting_down => {
+        Ok(()) if worker && running => {
             warn!(
                 task,
                 reason = "completed",
@@ -31,7 +49,7 @@ pub(super) fn report_task_exit(
             // The panic payload can include paths or data from the task.
             error!(task, reason = "panic", "daemon task exited unexpectedly");
         }
-        Err(_) if !shutting_down => {
+        Err(_) if running => {
             warn!(
                 task,
                 reason = "cancelled",
@@ -79,9 +97,19 @@ mod tests {
             .with_writer(move || Capture(Arc::clone(&buffer)))
             .finish();
         tracing::subscriber::with_default(subscriber, || {
-            report_task_exit("widget_scheduler", true, false, panic_result);
-            report_task_exit("expected_cleanup", false, true, cancel_result);
-            report_task_exit("runtime_monitor", true, false, Ok(()));
+            report_task_exit(
+                "widget_scheduler",
+                TaskKind::Worker,
+                Phase::Running,
+                panic_result,
+            );
+            report_task_exit(
+                "expected_cleanup",
+                TaskKind::Client,
+                Phase::Shutdown,
+                cancel_result,
+            );
+            report_task_exit("runtime_monitor", TaskKind::Worker, Phase::Running, Ok(()));
         });
         let output = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
         assert!(

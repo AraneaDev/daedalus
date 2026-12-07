@@ -1,5 +1,6 @@
+use super::background_rpc::BackgroundRpc;
 use super::task_join::joined;
-use super::{UiCommand, UiEvent, UiEventSink, WorkbenchOperation, background_rpc};
+use super::{UiCommand, UiEvent, UiEventSink, WorkbenchOperation};
 use daedalus_proto::{ClientMessage, ResponsePayload, WorkspaceId};
 use std::path::Path;
 use std::sync::Arc;
@@ -89,25 +90,24 @@ impl<'a> RepoStatusLane<'a> {
         let Some(check) = self.pending.take() else {
             return;
         };
-        let endpoint = self.endpoint.to_path_buf();
-        let auth_token = self.auth_token.map(str::to_owned);
+        let rpc = BackgroundRpc::new(self.endpoint, self.auth_token);
         self.job.spawn(async move {
             // A slow repo read is advisory. Bound the separate connection,
             // authentication, and reply together without interrupting the session.
-            let result = tokio::time::timeout(
-                CHECK_TIMEOUT,
-                background_rpc::request(
-                    &endpoint,
-                    auth_token.as_deref(),
+            let response = rpc
+                .read(
                     "repo status",
                     check.request.clone(),
-                ),
-            )
-            .await;
-            let response = match result {
-                Ok(Ok(response @ ResponsePayload::WorkspaceRepoStatus(_))) => Some(response),
-                _ => None,
-            };
+                    CHECK_TIMEOUT,
+                    |response| {
+                        matches!(response, ResponsePayload::WorkspaceRepoStatus(_))
+                            .then_some(response)
+                    },
+                    "Unexpected repo status response.",
+                    "Repo status timed out.",
+                )
+                .await
+                .ok();
             (check, response)
         });
     }

@@ -341,14 +341,14 @@ fn picker_node(state: &AppState, control: Control, enabled: bool) -> Node {
 }
 
 fn button_label(settings: &SettingsDialog, control: Control) -> String {
+    if let Some(agent) = control.add_agent_name() {
+        return format!("Add {agent}");
+    }
     match control {
         Control::Prev => "Previous assignment".into(),
         Control::Next => "Next assignment".into(),
         Control::TogglePresetList => format!("{} presets", settings.label(control)),
         Control::Add => "Add command".into(),
-        Control::Agy => "Add Agy".into(),
-        Control::Claude => "Add Claude".into(),
-        Control::Codex => "Add Codex".into(),
         Control::GoToWidgetElement => "Go to selected element".into(),
         _ => settings.label(control),
     }
@@ -639,6 +639,7 @@ pub(crate) fn settings_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use daedalus_proto::actions::DefaultAgent;
 
     fn request(
         settings: &SettingsDialog,
@@ -866,7 +867,7 @@ mod tests {
     fn arguments_expose_preserved_multiline_text_runs_to_accessibility() {
         let mut state = AppState::new();
         state.settings.begin(vec![]);
-        click(&mut state, Control::Claude);
+        click(&mut state, Control::AddAgent(DefaultAgent::Claude));
         click(&mut state, Control::AddArgument);
         set(&mut state, Control::Argument(0), "one\r\n二\n");
         let tree = crate::accessibility::tree(&state, 1200., 900., 1.);
@@ -954,7 +955,7 @@ mod tests {
         use daedalus_ui::settings::PresetExecutable;
         let mut state = AppState::new();
         state.settings.begin(vec![]);
-        click(&mut state, Control::Claude);
+        click(&mut state, Control::AddAgent(DefaultAgent::Claude));
         click(&mut state, Control::ExecutablePreset);
         let tree = crate::accessibility::tree(&state, 1200., 900., 1.);
         let node = |control| {
@@ -989,7 +990,7 @@ mod tests {
     fn successful_preset_launch_announces_confirmation_and_focuses_the_preset() {
         let mut state = AppState::new();
         state.settings.begin(vec![]);
-        click(&mut state, Control::Claude);
+        click(&mut state, Control::AddAgent(DefaultAgent::Claude));
         let workspace = daedalus_proto::WorkspaceId::new();
         let launch = state.settings.start_preset_launch(workspace);
         assert!(
@@ -1237,9 +1238,9 @@ mod tests {
             assert_eq!(tree.focus, control_id(&state.settings, focus));
         };
         check_heading(&state, "No assignments", Control::Add);
-        click(&mut state, Control::Codex);
+        click(&mut state, Control::AddAgent(DefaultAgent::Codex));
         check_heading(&state, "1 of 1", Control::Name);
-        click(&mut state, Control::Claude);
+        click(&mut state, Control::AddAgent(DefaultAgent::Claude));
         check_heading(&state, "2 of 2", Control::Name);
         click(&mut state, Control::SelectAssignment(0));
         click(&mut state, Control::Remove);
@@ -1255,7 +1256,7 @@ mod tests {
         let mut state = AppState::new();
         state.settings.begin(vec![]);
         for _ in 0..4 {
-            click(&mut state, Control::Codex);
+            click(&mut state, Control::AddAgent(DefaultAgent::Codex));
         }
         let tree = crate::accessibility::tree(&state, 320., 480., 1.);
         assert!(!tree.nodes.iter().any(|(_, node)| {
@@ -1264,7 +1265,7 @@ mod tests {
                 Some("Previous assignment" | "Next assignment")
             )
         }));
-        click(&mut state, Control::Agy);
+        click(&mut state, Control::AddAgent(DefaultAgent::Agy));
         for (control, label, position) in [
             (Control::Next, "Next assignment", "1 of 5"),
             (Control::Prev, "Previous assignment", "5 of 5"),
@@ -1406,7 +1407,7 @@ mod tests {
 
         let mut state = AppState::new();
         state.settings.begin(vec![]);
-        click(&mut state, Control::Codex);
+        click(&mut state, Control::AddAgent(DefaultAgent::Codex));
         for value in ["", "one two", "three", "four"] {
             click(&mut state, Control::AddArgument);
             let field = state.settings.focus;
@@ -1455,13 +1456,13 @@ mod tests {
     fn a_previous_assignments_requests_cannot_change_the_current_draft() {
         let mut state = AppState::new();
         state.settings.begin(vec![]);
-        click(&mut state, Control::Codex);
+        click(&mut state, Control::AddAgent(DefaultAgent::Codex));
         let old_remove = request(&state.settings, Control::Remove, Action::Click, None);
-        click(&mut state, Control::Claude);
+        click(&mut state, Control::AddAgent(DefaultAgent::Claude));
         assert!(settings_action(&mut state, &old_remove).is_none());
         let old_launch = request(&state.settings, Control::Launch, Action::Click, None);
         state.settings.begin(vec![]);
-        click(&mut state, Control::Codex);
+        click(&mut state, Control::AddAgent(DefaultAgent::Codex));
         assert!(settings_action(&mut state, &old_launch).is_none());
     }
 }

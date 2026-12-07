@@ -217,7 +217,13 @@ impl SettingsDialog {
     }
 
     pub(super) fn assignment_rows(&self, pages: Vec<Control>) -> Vec<Vec<Control>> {
-        let mut rows = vec![pages, vec![Add, Agy, Claude, Codex]];
+        let add = std::iter::once(Add).chain(
+            DefaultAgent::ALL
+                .into_iter()
+                .map(AddAgent)
+                .filter(|control| control.add_agent_name().is_some()),
+        );
+        let mut rows = vec![pages, add.collect()];
         if self.assignments.is_empty() {
             self.preset_launch_rows(&mut rows);
             rows.push(vec![Cancel, Save, Launch]);
@@ -292,9 +298,7 @@ impl SettingsDialog {
             Remove => "Remove assignment".into(),
             LaunchAfterSaving => "Launch after saving".into(),
             Add => "+ Command".into(),
-            Agy => "+ Agy".into(),
-            Claude => "+ Claude".into(),
-            Codex => "+ Codex".into(),
+            AddAgent(_) => format!("+ {}", c.add_agent_name()?),
             Launch => self.assignment_launch_button(false),
             _ => return None,
         })
@@ -369,9 +373,7 @@ impl SettingsDialog {
     pub(super) fn apply_assignment_control(&mut self, c: Control) -> SettingsAction {
         if matches!(
             c,
-            Add | Agy
-                | Claude
-                | Codex
+            Add | AddAgent(_)
                 | Remove
                 | ChooseRole(_)
                 | AddArgument
@@ -400,11 +402,9 @@ impl SettingsDialog {
                     self.set_focus(SelectAssignment(first_revealed));
                 }
             }
-            Add | Agy | Claude | Codex => {
+            Add | AddAgent(_) => {
                 let agent = match c {
-                    Agy => Some(DefaultAgent::Agy),
-                    Claude => Some(DefaultAgent::Claude),
-                    Codex => Some(DefaultAgent::Codex),
+                    AddAgent(agent) => Some(agent),
                     _ => None,
                 };
                 let (executable, role) = agent.map_or(("", PaneRole::Runner), |agent| {

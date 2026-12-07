@@ -39,14 +39,7 @@ fn workspace_disclosure_labels(
 }
 
 fn widget_status_label(level: daedalus_proto::StatusLevel, text: &str) -> String {
-    use daedalus_proto::StatusLevel;
-    let severity = match level {
-        StatusLevel::Info => "Info",
-        StatusLevel::Ok => "OK",
-        StatusLevel::Warn => "Warning",
-        StatusLevel::Error => "Error",
-    };
-    format!("{severity} · {text}")
+    format!("{} · {text}", level.label())
 }
 
 fn service_observations(ws: &WorkspaceView, columns: usize) -> Vec<String> {

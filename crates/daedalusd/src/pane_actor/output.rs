@@ -46,6 +46,24 @@ pub(super) struct PaneOutput {
     events: EventPublisher,
 }
 
+/// A cell-less update that carries the current grid metadata, for runner metadata changes
+/// before any frame was sent.
+fn metadata_only_delta(pane_id: PaneId, seq: u64, snapshot: GridSnapshot) -> GridDelta {
+    GridDelta {
+        terminal_modes: snapshot.terminal_modes,
+        pane_id,
+        seq,
+        cols: snapshot.cols,
+        rows: snapshot.rows,
+        cursor: snapshot.cursor,
+        dirty_rows: Vec::new(),
+        history_generation: snapshot.history_generation,
+        scrollback_len: Some(snapshot.scrollback_len),
+        insight: None,
+        activity: None,
+    }
+}
+
 impl PaneOutput {
     pub(super) fn new(
         workspace_id: WorkspaceId,
@@ -194,19 +212,7 @@ impl PaneOutput {
                 None if metadata_dirty => {
                     // Leave the engine's initial grid dirtiness pending for real terminal output.
                     let snapshot = self.tracker.engine().snapshot(self.pane_id, seq);
-                    Some(GridDelta {
-                        terminal_modes: snapshot.terminal_modes,
-                        pane_id: self.pane_id,
-                        seq,
-                        cols: snapshot.cols,
-                        rows: snapshot.rows,
-                        cursor: snapshot.cursor,
-                        dirty_rows: Vec::new(),
-                        history_generation: snapshot.history_generation,
-                        scrollback_len: Some(snapshot.scrollback_len),
-                        insight: None,
-                        activity: None,
-                    })
+                    Some(metadata_only_delta(self.pane_id, seq, snapshot))
                 }
                 _ => None,
             });
@@ -220,44 +226,57 @@ impl PaneOutput {
                     self.last_frame = Some(delta.clone());
                     delta.dirty_rows = rows;
                 }
-                if received_output
-                    && self.role == PaneRole::Agent
-                    && let Some(row) = delta
-                        .dirty_rows
-                        .iter()
-                        .rev()
-                        .find(|row| {
-                            row.cells.iter().any(|cell| {
-                                cell.width > 0 && cell.text.chars().any(char::is_alphanumeric)
-                            })
-                        })
-                        .or_else(|| delta.dirty_rows.last())
-                {
-                    self.journal
-                        .record(daedalus_proto::ActivityKind::AgentOutput {
-                            pane_id: self.pane_id,
-                            abs_row: row.abs_row,
-                            pane_seq: delta.seq,
-                            history_generation: delta.history_generation,
-                        });
+                if received_output {
+                    self.record_agent_output(&delta);
                 }
-                let cells = delta.dirty_rows.iter().map(|row| row.cells.len()).sum();
-                let bytes = bound_viewport(&mut delta.dirty_rows, delta.cols, delta.rows);
-                self.frames.push_back((delta.clone(), cells, bytes));
-                self.retained_cells += cells;
-                self.retained_bytes += bytes;
-                while self.frames.len() > MAX_UPDATE_FRAMES
-                    || self.retained_cells > MAX_UPDATE_CELLS
-                    || self.retained_bytes > MAX_GRID_ROW_BYTES
-                {
-                    if let Some((_, cells, bytes)) = self.frames.pop_front() {
-                        self.retained_cells -= cells;
-                        self.retained_bytes -= bytes;
-                    }
-                }
+                let delta = self.retain_frame(delta);
                 let _ = self.events.send(ServerEvent::GridDelta(delta));
             }
         }
+    }
+
+    /// Journals the last row of an agent pane's output that carries visible text.
+    fn record_agent_output(&self, delta: &GridDelta) {
+        if self.role == PaneRole::Agent
+            && let Some(row) = delta
+                .dirty_rows
+                .iter()
+                .rev()
+                .find(|row| {
+                    row.cells
+                        .iter()
+                        .any(|cell| cell.width > 0 && cell.text.chars().any(char::is_alphanumeric))
+                })
+                .or_else(|| delta.dirty_rows.last())
+        {
+            self.journal
+                .record(daedalus_proto::ActivityKind::AgentOutput {
+                    pane_id: self.pane_id,
+                    abs_row: row.abs_row,
+                    pane_seq: delta.seq,
+                    history_generation: delta.history_generation,
+                });
+        }
+    }
+
+    /// Bounds the delta's viewport, keeps a copy for replay within the frame, cell and byte
+    /// budgets, and returns the bounded delta to broadcast.
+    fn retain_frame(&mut self, mut delta: GridDelta) -> GridDelta {
+        let cells = delta.dirty_rows.iter().map(|row| row.cells.len()).sum();
+        let bytes = bound_viewport(&mut delta.dirty_rows, delta.cols, delta.rows);
+        self.frames.push_back((delta.clone(), cells, bytes));
+        self.retained_cells += cells;
+        self.retained_bytes += bytes;
+        while self.frames.len() > MAX_UPDATE_FRAMES
+            || self.retained_cells > MAX_UPDATE_CELLS
+            || self.retained_bytes > MAX_GRID_ROW_BYTES
+        {
+            if let Some((_, cells, bytes)) = self.frames.pop_front() {
+                self.retained_cells -= cells;
+                self.retained_bytes -= bytes;
+            }
+        }
+        delta
     }
 
     pub(super) fn snapshot(&mut self) -> GridSnapshot {
@@ -353,5 +372,42 @@ impl PaneOutput {
         self.tracker
             .last_failure_trace()
             .or(self.direct_failure.as_ref())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::broadcast;
+
+    #[test]
+    fn retain_frame_evicts_oldest_past_frame_budget_and_keeps_totals() {
+        let (events, _receiver) = broadcast::channel(4);
+        let pane_id = PaneId::new();
+        let mut output = PaneOutput::new(
+            WorkspaceId::new(),
+            pane_id,
+            PaneRole::Service,
+            8,
+            2,
+            EventPublisher::new(events),
+            Default::default(),
+        );
+        let total = MAX_UPDATE_FRAMES as u64 + 3;
+        for seq in 1..=total {
+            let mut snapshot = output.tracker.engine().snapshot(pane_id, seq);
+            let mut delta = metadata_only_delta(pane_id, seq, snapshot.clone());
+            delta.dirty_rows = std::mem::take(&mut snapshot.rows_data);
+            let sent = output.retain_frame(delta);
+            assert_eq!(sent.seq, seq);
+        }
+        assert_eq!(output.frames.len(), MAX_UPDATE_FRAMES);
+        assert_eq!(output.frames.front().unwrap().0.seq, 4);
+        assert_eq!(output.frames.back().unwrap().0.seq, total);
+        let cells: usize = output.frames.iter().map(|(_, cells, _)| cells).sum();
+        let bytes: usize = output.frames.iter().map(|(_, _, bytes)| bytes).sum();
+        assert!(cells > 0);
+        assert_eq!(output.retained_cells, cells);
+        assert_eq!(output.retained_bytes, bytes);
     }
 }

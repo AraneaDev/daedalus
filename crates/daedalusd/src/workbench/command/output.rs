@@ -50,13 +50,7 @@ pub(super) fn project_fields(
             let result: WidgetResult = serde_json::from_str(&stdout)
                 .map_err(|error| format!("Invalid widget result: {error}"))?;
             fields.insert("label".into(), result.label);
-            let level = match result.level {
-                daedalus_proto::StatusLevel::Info => "info",
-                daedalus_proto::StatusLevel::Ok => "ok",
-                daedalus_proto::StatusLevel::Warn => "warn",
-                daedalus_proto::StatusLevel::Error => "error",
-            };
-            fields.insert("level".into(), level.into());
+            fields.insert("level".into(), result.level.id().into());
             fields.extend(
                 result
                     .details

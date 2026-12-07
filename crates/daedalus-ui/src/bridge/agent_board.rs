@@ -8,7 +8,8 @@ use std::{
 use uuid::Uuid;
 
 use super::{
-    UiEvent, background_rpc, lane_failure::LaneFailure, rpc::RpcConnection, typed_actions,
+    UiEvent, background_rpc, background_rpc::BackgroundRpc, lane_failure::LaneFailure,
+    rpc::RpcConnection, typed_actions,
 };
 use crate::ui_commands::WorkspaceScope;
 
@@ -231,15 +232,22 @@ async fn read_reply(
     endpoint: &Path,
     token: Option<&str>,
     message: ClientMessage,
-    current: impl FnOnce() -> bool,
+    current: impl FnOnce() -> bool + Send,
 ) -> Result<Reply, String> {
-    let operation = background_rpc::request_if(endpoint, token, "agent board", message, current);
-    match tokio::time::timeout(Duration::from_secs(5), operation).await {
-        Ok(Ok(ResponsePayload::AgentBus(reply))) => Ok(reply),
-        Ok(Ok(_)) => Err("Unexpected Agent Board response.".into()),
-        Ok(Err(error)) => Err(error),
-        Err(_) => Err("Agent Board request timed out.".into()),
-    }
+    BackgroundRpc::new(endpoint, token)
+        .read_if(
+            "agent board",
+            message,
+            Duration::from_secs(5),
+            |response| match response {
+                ResponsePayload::AgentBus(reply) => Some(reply),
+                _ => None,
+            },
+            "Unexpected Agent Board response.",
+            "Agent Board request timed out.",
+            current,
+        )
+        .await
 }
 
 async fn read_board(

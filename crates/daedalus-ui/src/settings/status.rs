@@ -5,15 +5,6 @@ use daedalus_proto::{
 };
 use uuid::Uuid;
 
-fn status_level_label(level: StatusLevel) -> &'static str {
-    match level {
-        StatusLevel::Info => "Info",
-        StatusLevel::Ok => "OK",
-        StatusLevel::Warn => "Warning",
-        StatusLevel::Error => "Error",
-    }
-}
-
 fn agent_state_label(state: AgentState) -> &'static str {
     match state {
         AgentState::Idle => "Idle",
@@ -301,8 +292,8 @@ impl SettingsDialog {
             }
             StatusNoAgents => "No agent terminal available.".into(),
             StatusSource | StatusLabel | StatusDetail => self.status_value(control)?.into(),
-            StatusLevelChoice => format!("Level · {}", status_level_label(self.status.level)),
-            ChooseStatusLevel(level) => status_level_label(level).into(),
+            StatusLevelChoice => format!("Level · {}", self.status.level.label()),
+            ChooseStatusLevel(level) => level.label().into(),
             PublishStatus => "Publish status".into(),
             ClearStatus => "Clear source".into(),
             AgentStateChoice => self.status.agent.map_or_else(

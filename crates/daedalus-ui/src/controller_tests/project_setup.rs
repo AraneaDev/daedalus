@@ -203,7 +203,7 @@ fn first_workspace_installs_a_tool_then_applies_review_to_same_workspace() {
         matches!(w.command(), UiCommand::ApplySetup { workspace_id, assignments, expected, .. }
             if workspace_id == id
                 && expected.assignments == expected_baseline
-                && assignments.iter().any(|a| a.id == "setup-runner" && a.argv == ["cargo", "test"]))
+                && assignments.iter().any(|a| a.id == "setup-runner" && a.name == "Tests" && a.argv == ["cargo", "test"]))
     );
     w.app.handle_daemon_event(UiEvent::SetupApplied {
         workspace_id: id,

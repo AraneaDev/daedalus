@@ -859,9 +859,7 @@ impl TextRenderer {
         let icon = match base {
             Control::AddArgument => Some(WorkbenchIcon::Add),
             Control::Add
-            | Control::Agy
-            | Control::Claude
-            | Control::Codex
+            | Control::AddAgent(_)
             | Control::CustomNew
             | Control::CustomElementAddLabel
             | Control::CustomElementAddStatus

@@ -26,7 +26,7 @@ impl DaedalusApp {
 
     pub(super) fn set_theme_preference(&mut self, preference: ThemePreference) {
         self.theme_preference = preference;
-        self.state.settings.profile_preferences.theme = preference;
+        self.state.settings.sync_theme(preference);
         self.apply_theme(preference.resolve(self.system_theme));
         if let Err(error) = self.preferences.save_theme(preference) {
             self.state.settings.show_error(format!(
@@ -60,7 +60,7 @@ impl DaedalusApp {
         if let Ok(mut default_agent) = self.bridge_default_agent.lock() {
             *default_agent = self.config.default_agent;
         }
-        self.state.settings.profile_preferences.agent = preset;
+        self.state.settings.sync_default_agent(preset);
         if let Err(error) = self.preferences.save_default_agent(preset) {
             self.state
                 .settings
@@ -70,7 +70,7 @@ impl DaedalusApp {
 
     pub(super) fn set_terminal_font_preference(&mut self, size: f32) {
         self.ui_config.font_size = size;
-        self.state.settings.profile_preferences.font_size = size.to_string();
+        self.state.settings.sync_font_size(size);
         self.set_font_size(size);
         if let Err(error) = self.preferences.save_terminal_font_size(size) {
             self.state
@@ -84,7 +84,7 @@ impl DaedalusApp {
         panel: daedalus_ui::sidebar_content::SidebarPanel,
         open: bool,
     ) {
-        self.state.settings.profile_preferences.sidebar_panels[panel.index()] = open;
+        self.state.settings.sync_sidebar_panel(panel, open);
         self.state.sidebar.panels[panel.index()] = open;
         if let Err(error) = self.preferences.save_sidebar_panel_default(panel, open) {
             self.state

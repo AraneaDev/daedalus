@@ -117,9 +117,7 @@ function renderSplitLayout() {
   const holder = splitHolder;
   const paneArea = byId("split-terminals");
   const extrasArea = byId("split-extras");
-  const focused = paneArea.contains(document.activeElement) ? document.activeElement : null;
-  const addAgentFocused = document.activeElement === addAgentButton;
-  const closeFocused = document.activeElement?.matches(".terminal-tab-close") ? document.activeElement : null;
+  const focus = captureSplitFocus(paneArea);
   const state = sharedLayout.cachedSettingsState(session.workspaceId);
   const panes = labeledPanes(session.activeWorkspace?.panes ?? []);
   const livePane = panes.find(([pane]) => pane.id === session.paneId)?.[0];
@@ -133,27 +131,21 @@ function renderSplitLayout() {
   if (layoutOverride && (layoutOverride.workspace !== session.workspaceId || (state && layoutOverride.savedSplit !== savedSplit))) {
     layoutOverride = undefined;
   }
-  const dividerFocused = splitHandles.includes(document.activeElement);
   const canSplit = Boolean(state && liveRole);
   const active = canSplit && (layoutOverride?.visible ?? savedSplit);
   updateAgentHeaderBadge(byId("terminal-agent-status"), active ? headerAgentState(livePane) : null);
   const starting = paneArea.hidden && active;
-  const toggle = byId("toggle-split");
-  toggle.parentElement.hidden = !canSplit;
-  toggle.setAttribute("aria-expanded", String(active));
-  if (active) setUtilityAction(toggle, "focus", "Focus terminal");
-  else setUtilityAction(toggle, "split", "Split terminals");
+  const toggle = syncSplitToggle(canSplit, active);
   const layoutChanged = holder.dataset.split !== String(active);
   holder.dataset.split = String(active);
-  if (active && closeFocused) terminalTabCloseFocus(closeFocused)?.focus({ preventScroll: true });
+  if (active && focus.closeFocused) terminalTabCloseFocus(focus.closeFocused)?.focus({ preventScroll: true });
   if (layoutChanged) revealTerminalTab();
   syncSplitHandles(active);
   paneArea.hidden = !active;
   if (!active) {
     delete holder.dataset.activeRole;
     placeAddAgentButton(liveRole === "agent" ? liveTerminalHeader : null);
-    if (addAgentFocused && !addAgentButton.hidden) addAgentButton.focus({ preventScroll: true });
-    else if (focused || dividerFocused) (canSplit ? toggle : session.paneId ? byId("terminal-capture") : byId("workbench")).focus({ preventScroll: true });
+    restoreSplitFocus(focus, false, paneArea, toggle, canSplit);
     return;
   }
   holder.dataset.activeRole = liveRole;
@@ -171,49 +163,86 @@ function renderSplitLayout() {
   const changed = paneArea.dataset.signature !== signature;
   if (changed) {
     paneArea.dataset.signature = signature;
-    const selection = JSON.stringify([session.workspaceId, session.workspaceGeneration]);
-    if (paneArea.dataset.workspace !== selection) {
-      paneArea.dataset.workspace = selection;
-      paneArea.replaceChildren(extrasArea);
-      extrasArea.replaceChildren();
-    }
-    const cards = new Map([...paneArea.querySelectorAll("[data-pane]")].map((card) => [card.dataset.pane, card]));
-    for (const [id, card] of cards) if (!activeIds.has(id)) card.remove();
-    const primaryCards = new Map();
-    const extras = [];
-    passive.forEach(([pane], index) => {
-      const { name, status, statusLabel, agentState } = headers[index];
-      const card = cards.get(pane.id) ?? createSplitCard(pane);
-      card.setAttribute("aria-label", name + " terminal");
-      const action = card.querySelector(".split-pane-focus");
-      action.textContent = name;
-      action.setAttribute("aria-label", "Focus " + name + " terminal");
-      action.dataset.status = status;
-      card.querySelector(".split-pane-status").textContent = "· " + statusLabel;
-      updateAgentHeaderBadge(card.querySelector(".terminal-agent-status"), agentState);
-      if (primaryIds.has(pane.id)) {
-        card.dataset.slot = pane.role;
-        primaryCards.set(pane.role, card);
-      } else {
-        delete card.dataset.slot;
-        extras.push(card);
-      }
-    });
-    const empty = new Map([...paneArea.querySelectorAll(".split-empty")].map((card) => [card.dataset.slot, card]));
-    const slots = splitRoles.filter((role) => role !== liveRole).map((role) =>
-      primaryCards.get(role) ?? empty.get(role) ?? createEmptySplitCard(role));
-    reconcileSplitChildren(paneArea, [...slots, extrasArea]);
-    reconcileSplitChildren(extrasArea, extras);
-    extrasArea.hidden = extras.length === 0;
+    reconcileSplitCards(paneArea, extrasArea, { passive, activeIds, headers, primaryIds, liveRole });
   }
   const agentHeader = liveRole === "agent" ? liveTerminalHeader : paneArea.querySelector('[data-slot="agent"] > header');
   placeAddAgentButton(agentHeader);
+  restoreSplitFocus(focus, true, paneArea, toggle, canSplit);
+  updateSplitDimensions();
+  if (starting || changed) void refreshSplitPanes();
+}
+
+// What had focus before a render rearranges the terminal layout. Read it before any DOM write.
+function captureSplitFocus(paneArea) {
+  const current = document.activeElement;
+  return {
+    focused: paneArea.contains(current) ? current : null,
+    addAgentFocused: current === addAgentButton,
+    closeFocused: current?.matches(".terminal-tab-close") ? current : null,
+    dividerFocused: splitHandles.includes(current),
+  };
+}
+
+// Puts focus back after the layout changed, so it does not fall to the document body.
+function restoreSplitFocus(focus, active, paneArea, toggle, canSplit) {
+  const { focused, addAgentFocused, dividerFocused } = focus;
+  if (!active) {
+    if (addAgentFocused && !addAgentButton.hidden) addAgentButton.focus({ preventScroll: true });
+    else if (focused || dividerFocused) (canSplit ? toggle : session.paneId ? byId("terminal-capture") : byId("workbench")).focus({ preventScroll: true });
+    return;
+  }
   if (addAgentFocused && document.activeElement !== addAgentButton) addAgentButton.focus({ preventScroll: true });
   else if (focused && document.activeElement !== focused) {
     (paneArea.contains(focused) ? focused : toggle).focus({ preventScroll: true });
   }
-  updateSplitDimensions();
-  if (starting || changed) void refreshSplitPanes();
+}
+
+function syncSplitToggle(canSplit, active) {
+  const toggle = byId("toggle-split");
+  toggle.parentElement.hidden = !canSplit;
+  toggle.setAttribute("aria-expanded", String(active));
+  if (active) setUtilityAction(toggle, "focus", "Focus terminal");
+  else setUtilityAction(toggle, "split", "Split terminals");
+  return toggle;
+}
+
+// Brings the split cards in line with the passive panes: one card per pane, the role
+// representatives in their slots (or an empty card), the rest in the extras area.
+function reconcileSplitCards(paneArea, extrasArea, { passive, activeIds, headers, primaryIds, liveRole }) {
+  const selection = JSON.stringify([session.workspaceId, session.workspaceGeneration]);
+  if (paneArea.dataset.workspace !== selection) {
+    paneArea.dataset.workspace = selection;
+    paneArea.replaceChildren(extrasArea);
+    extrasArea.replaceChildren();
+  }
+  const cards = new Map([...paneArea.querySelectorAll("[data-pane]")].map((card) => [card.dataset.pane, card]));
+  for (const [id, card] of cards) if (!activeIds.has(id)) card.remove();
+  const primaryCards = new Map();
+  const extras = [];
+  passive.forEach(([pane], index) => {
+    const { name, status, statusLabel, agentState } = headers[index];
+    const card = cards.get(pane.id) ?? createSplitCard(pane);
+    card.setAttribute("aria-label", name + " terminal");
+    const action = card.querySelector(".split-pane-focus");
+    action.textContent = name;
+    action.setAttribute("aria-label", "Focus " + name + " terminal");
+    action.dataset.status = status;
+    card.querySelector(".split-pane-status").textContent = "· " + statusLabel;
+    updateAgentHeaderBadge(card.querySelector(".terminal-agent-status"), agentState);
+    if (primaryIds.has(pane.id)) {
+      card.dataset.slot = pane.role;
+      primaryCards.set(pane.role, card);
+    } else {
+      delete card.dataset.slot;
+      extras.push(card);
+    }
+  });
+  const empty = new Map([...paneArea.querySelectorAll(".split-empty")].map((card) => [card.dataset.slot, card]));
+  const slots = splitRoles.filter((role) => role !== liveRole).map((role) =>
+    primaryCards.get(role) ?? empty.get(role) ?? createEmptySplitCard(role));
+  reconcileSplitChildren(paneArea, [...slots, extrasArea]);
+  reconcileSplitChildren(extrasArea, extras);
+  extrasArea.hidden = extras.length === 0;
 }
 
 function placeAddAgentButton(header) {

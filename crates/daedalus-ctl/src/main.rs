@@ -237,8 +237,13 @@ fn resolve_status_source(
 
 fn parse_agent_state(s: &str) -> Result<AgentState, String> {
     AgentState::from_cli_name(s).ok_or_else(|| {
+        let names: Vec<&str> = AgentState::CLI_NAMES
+            .iter()
+            .map(|&(name, _)| name)
+            .collect();
         format!(
-            "invalid agent state '{s}'; expected one of: idle, thinking, waiting, approval, waiting_for_approval, error"
+            "invalid agent state '{s}'; expected one of: {}",
+            names.join(", ")
         )
     })
 }
@@ -467,11 +472,61 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Helpers for tests that check a clap mirror of a protocol enum covers every variant.
+#[cfg(test)]
+mod enum_names {
+    use clap::ValueEnum;
+    use std::collections::BTreeSet;
+
+    /// The value names the CLI accepts for `T`, hidden ones included.
+    pub(crate) fn cli<T: ValueEnum>() -> BTreeSet<String> {
+        T::value_variants()
+            .iter()
+            .filter_map(|variant| variant.to_possible_value())
+            .map(|value| value.get_name().to_string())
+            .collect()
+    }
+
+    /// The serde wire names of already-serialized protocol values.
+    pub(crate) fn wire(values: impl IntoIterator<Item = serde_json::Value>) -> BTreeSet<String> {
+        values
+            .into_iter()
+            .map(|value| value.as_str().expect("unit variant").to_string())
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::commands::service::{render_launchd_plist, resolve_daedalusd_binary};
     use std::path::Path;
+
+    #[test]
+    fn level_arg_covers_every_status_level() {
+        let ids = StatusLevel::ALL.iter().map(|level| level.id().to_string());
+        assert_eq!(enum_names::cli::<LevelArg>(), ids.collect());
+        assert_eq!(
+            enum_names::cli::<LevelArg>(),
+            enum_names::wire(StatusLevel::ALL.map(|level| serde_json::to_value(level).unwrap()))
+        );
+    }
+
+    #[test]
+    fn role_arg_covers_every_pane_role() {
+        assert_eq!(
+            enum_names::cli::<RoleArg>(),
+            enum_names::wire(PaneRole::ALL.map(|role| serde_json::to_value(role).unwrap()))
+        );
+    }
+
+    #[test]
+    fn agent_state_hint_lists_the_cli_names() {
+        assert_eq!(
+            parse_agent_state("bogus").unwrap_err(),
+            "invalid agent state 'bogus'; expected one of: idle, thinking, waiting, approval, waiting_for_approval, error"
+        );
+    }
 
     #[test]
     fn agent_bridge_accepts_dispatch_flags() {

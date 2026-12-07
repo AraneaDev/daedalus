@@ -1,5 +1,5 @@
 use super::{
-    CommandLine, Control, Key, ModifiersState, NamedKey, PaneRole, ROLES, SetupReview, role_label,
+    CommandLine, Control, Key, ModifiersState, NamedKey, PaneRole, SetupReview, role_label,
 };
 use crate::text_edit::apply_line_key;
 
@@ -44,16 +44,16 @@ impl SetupReview {
 
     pub fn commands(&self) -> Result<Vec<(PaneRole, Vec<String>, bool)>, String> {
         let mut result = vec![];
-        for (i, role) in ROLES.into_iter().enumerate() {
+        for (i, role) in PaneRole::ALL.into_iter().enumerate() {
             let argv = self
                 .command_line()
                 .parse(&self.fields.values[i])
-                .map_err(|_| format!("Close the quote in the {} command.", role_label(i)))?;
+                .map_err(|_| format!("Close the quote in the {} command.", role_label(role)))?;
             if argv.is_empty() {
                 continue;
             }
             if argv[0].is_empty() {
-                return Err(format!("Enter an executable for {}.", role_label(i)));
+                return Err(format!("Enter an executable for {}.", role_label(role)));
             }
             result.push((role, argv, self.launch[i]));
         }
