@@ -1360,17 +1360,19 @@ fn browser_string_list(module: &str, name: &str) -> Vec<String> {
     serde_json::from_str(body).unwrap()
 }
 
-/// Reads `const name = new Map([["key", "label"], ...]);` from an embedded browser module.
-fn browser_map_table(module: &str, name: &str) -> std::collections::BTreeMap<String, String> {
+/// Reads `const name = new Map([["key", "label"], ...]);` from an embedded browser module, in order.
+fn browser_map_entries(module: &str, name: &str) -> Vec<(String, String)> {
     let (_, bytes) = super::assets::find(module).unwrap();
     let source = std::str::from_utf8(bytes).unwrap();
     let start = source.find(&format!("const {name} = new Map(")).unwrap();
     let body = &source[start..];
     let body = &body[body.find('(').unwrap() + 1..body.find(");").unwrap()];
-    serde_json::from_str::<Vec<(String, String)>>(body)
-        .unwrap()
-        .into_iter()
-        .collect()
+    serde_json::from_str(body).unwrap()
+}
+
+/// Reads `const name = new Map([["key", "label"], ...]);` from an embedded browser module.
+fn browser_map_table(module: &str, name: &str) -> std::collections::BTreeMap<String, String> {
+    browser_map_entries(module, name).into_iter().collect()
 }
 
 #[test]
@@ -1392,6 +1394,58 @@ fn browser_runner_tables_match_the_runner_presets() {
     assert_eq!(
         browser_map_table("/workbench-pane-footer.js", "runnerWidgetNames"),
         table(RunnerPreset::default_widget_name)
+    );
+}
+
+/// The Settings pane-widget preset choices per role: `paneWidgetPresets` in workbench-settings.js spreads
+/// `terminalRunnerLabels` from workbench-ui.js, so the spread is expanded from that Map in its order.
+#[test]
+fn browser_pane_widget_presets_match_the_runner_presets() {
+    use daedalus_proto::{PaneRole, RunnerPreset};
+    let (_, bytes) = super::assets::find("/workbench-settings.js").unwrap();
+    let source = std::str::from_utf8(bytes).unwrap();
+    let start = source.find("const paneWidgetPresets = {").unwrap();
+    let body = &source[start..];
+    let body = &body[body.find('{').unwrap() + 1..body.find("};").unwrap()];
+    let runner_labels = serde_json::to_string(&browser_map_entries(
+        "/workbench-ui.js",
+        "terminalRunnerLabels",
+    ))
+    .unwrap();
+    let spread = &runner_labels[1..runner_labels.len() - 1];
+    let browser: std::collections::BTreeMap<String, Vec<(String, String)>> = body
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let (role, list) = line.split_once(':').unwrap();
+            let list = list
+                .trim()
+                .trim_end_matches(',')
+                .replace("...terminalRunnerLabels", spread);
+            (role.to_owned(), serde_json::from_str(&list).unwrap())
+        })
+        .collect();
+    // The browser lists the preset named after the role first, then the rest in `RunnerPreset::ALL` order.
+    let presets = |role: PaneRole, own: Option<RunnerPreset>| {
+        own.into_iter()
+            .chain(
+                RunnerPreset::ALL
+                    .into_iter()
+                    .filter(|preset| preset.allowed_for(role) && Some(*preset) != own),
+            )
+            .map(|preset| (preset.id().to_owned(), preset.label().to_owned()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        browser,
+        std::collections::BTreeMap::from([
+            ("runner".to_owned(), presets(PaneRole::Runner, None)),
+            (
+                "service".to_owned(),
+                presets(PaneRole::Service, Some(RunnerPreset::Service))
+            ),
+        ])
     );
 }
 
