@@ -1866,23 +1866,14 @@ fn browser_activity_text_matches_the_desktop() {
     }
 
     for kind in &kinds {
-        // Known difference: the desktop writes the role in lower case ("agent exited"),
-        // the browser capitalises it with its role label ("Agent exited").
-        let browser_role = |text: String| match kind {
-            ActivityKind::Command { role, .. } | ActivityKind::Exit { role, .. } => text
-                .strip_prefix(&role.to_string())
-                .map(|rest| format!("{}{rest}", role.label()))
-                .unwrap(),
-            _ => text,
-        };
         assert_eq!(
             browser_activity_text(&journal, &agent_labels, kind),
-            browser_role(kind.journal_text()),
+            kind.journal_text(),
             "journal text for {kind:?}"
         );
         assert_eq!(
             browser_activity_text(&recap, &agent_labels, kind),
-            browser_role(kind.to_string()),
+            kind.to_string(),
             "recap text for {kind:?}"
         );
     }
