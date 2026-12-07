@@ -1,3 +1,4 @@
+use super::common::fetch_failure_trace;
 use crate::{
     PaneAction,
     client::{ClientError, DaemonClient},
@@ -105,27 +106,17 @@ pub(crate) async fn execute(
                 other => return Err(unexpected_response(other)),
             }
         }
-        PaneAction::Trace { pane_id } => {
-            match client
-                .request(ClientMessage::GetFailureTrace {
-                    pane_id: PaneId(pane_id),
-                })
-                .await?
-            {
-                ResponsePayload::FailureTrace(trace) => match trace {
-                    Some(t) => {
-                        println!(
-                            "exit_code={} command={}",
-                            t.exit_code,
-                            t.command.as_deref().unwrap_or("<unknown>")
-                        );
-                        println!("{}", t.output);
-                    }
-                    None => println!("no failure trace"),
-                },
-                other => return Err(unexpected_response(other)),
+        PaneAction::Trace { pane_id } => match fetch_failure_trace(client, pane_id).await? {
+            Some(t) => {
+                println!(
+                    "exit_code={} command={}",
+                    t.exit_code,
+                    t.command.as_deref().unwrap_or("<unknown>")
+                );
+                println!("{}", t.output);
             }
-        }
+            None => println!("no failure trace"),
+        },
     }
     Ok(())
 }
