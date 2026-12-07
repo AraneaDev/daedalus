@@ -46,6 +46,12 @@ pub struct SetupInspection {
     pub dependency_install: Option<Vec<String>>,
     pub host: String,
     pub platform: String,
+    /// Install argv per missing tool. `None` from daemons that predate it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_commands: Option<std::collections::BTreeMap<String, Vec<String>>>,
+    /// Official setup guide URL per missing tool. `None` from daemons that predate it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guides: Option<std::collections::BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

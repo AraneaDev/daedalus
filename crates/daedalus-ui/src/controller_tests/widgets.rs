@@ -10,6 +10,8 @@ fn setup_review_wheel_does_not_retarget_a_click_in_the_painted_form() {
         SetupInspection {
             host: "dev".into(),
             platform: "linux".into(),
+            install_commands: None,
+            guides: None,
             commands: vec![],
             available: vec!["codex".into()],
             dependency_install: None,

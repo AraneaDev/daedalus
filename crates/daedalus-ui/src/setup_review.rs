@@ -4,7 +4,6 @@ mod fields;
 
 use crate::geometry::Rect;
 pub use crate::geometry::relative_rect as region;
-use crate::setup_tools::{guide_url, install_command};
 use command_line::CommandLine;
 pub use controls::{SetupReviewLayout, modal_rect};
 use daedalus_proto::actions::DefaultAgent;
@@ -144,11 +143,12 @@ impl SetupReview {
             .get(self.missing_index % missing.len().max(1))
             .cloned()
     }
+    /// Daemons that predate setup recipes send none; the inspection then computes them locally.
     fn install(&self) -> Option<Vec<String>> {
-        install_command(&self.tool()?, self.inspection.as_ref()?)
+        self.inspection.as_ref()?.install_command(&self.tool()?)
     }
-    fn guide(&self) -> Option<&'static str> {
-        guide_url(&self.tool()?)
+    fn guide(&self) -> Option<&str> {
+        self.inspection.as_ref()?.guide_url(&self.tool()?)
     }
     pub fn detail(&self) -> String {
         if let Some(command) = self.install() {
@@ -400,6 +400,8 @@ mod tests {
             available: vec!["claude".into(), "npm".into()],
             host: "development".into(),
             platform: "linux".into(),
+            install_commands: None,
+            guides: None,
             dependency_install: Some(vec!["npm".into(), "ci".into()]),
         }
     }

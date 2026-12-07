@@ -1,6 +1,9 @@
 use super::{Shape, fields, json, object};
 use crate::{RecentProject, SetupInspection, types::*};
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+};
 
 shape!(
     u32,
@@ -48,6 +51,9 @@ record!(SetupInspection {
     dependency_install: Option<Vec<String>>,
     host: String,
     platform: String,
+} optional {
+    install_commands: BTreeMap<String, Vec<String>>,
+    guides: BTreeMap<String, String>,
 });
 
 record!(PaneTabActivity {

@@ -158,7 +158,10 @@ pub(crate) fn inspect(
         available,
         host,
         platform: std::env::consts::OS.into(),
-    })
+        install_commands: None,
+        guides: None,
+    }
+    .with_setup_recipes())
 }
 
 #[cfg(test)]
@@ -199,6 +202,7 @@ mod tests {
         )
         .unwrap();
         let inspection = inspect(dir.path(), vec![]).unwrap();
+        assert!(inspection.install_commands.is_some() && inspection.guides.is_some());
         assert!(
             inspection
                 .commands

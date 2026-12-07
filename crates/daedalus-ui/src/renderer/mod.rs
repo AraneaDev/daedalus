@@ -1552,6 +1552,8 @@ pub(crate) mod tests {
                 available: vec!["sh".into()],
                 host: "local".into(),
                 platform: "linux".into(),
+                install_commands: None,
+                guides: None,
                 dependency_install: None,
             },
         );

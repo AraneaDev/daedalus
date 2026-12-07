@@ -9,6 +9,7 @@ pub mod project;
 pub mod remote;
 pub mod rpc;
 mod runtime_paths;
+mod setup_recipes;
 pub mod transport;
 pub mod types;
 pub mod workbench;
