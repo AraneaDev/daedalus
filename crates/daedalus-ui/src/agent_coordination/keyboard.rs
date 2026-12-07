@@ -5,6 +5,23 @@ use daedalus_ui::agent_board::{self, Action, BoardLayout, EditorKind, PlanAction
 use daedalus_ui::input::SearchMove;
 use winit::keyboard::{Key, NamedKey};
 
+/// The focused action if the board still shows it, else the first action on
+/// the board, else the requested one when no board is laid out.
+fn reconcile_focus(board: Option<&BoardLayout>, requested: Action) -> Action {
+    board
+        .and_then(|board| {
+            let mut actions = board.items.iter().filter_map(|item| item.action.as_ref());
+            let first = actions.next()?;
+            let still_visible = first == &requested || actions.any(|action| action == &requested);
+            Some(if still_visible {
+                requested.clone()
+            } else {
+                first.clone()
+            })
+        })
+        .unwrap_or(requested)
+}
+
 impl DaedalusApp {
     pub(crate) fn agent_board_key(&mut self, key: &Key, text: Option<&str>, repeat: bool) -> bool {
         let shortcut = (self.modifiers.control_key() || self.modifiers.super_key())
@@ -28,34 +45,11 @@ impl DaedalusApp {
             return false;
         }
         if *key == Key::Named(NamedKey::Escape) {
-            let panel = &self.state.agent_board;
-            self.activate_agent_board(
-                if self.state.workspaces.len() > 1 && panel.workspace_picker_return.is_some() {
-                    Action::WorkspacePicker
-                } else if panel.activity_participant_open {
-                    Action::ActivityParticipantPicker
-                } else if panel.inbox_picker_open {
-                    Action::InboxPicker
-                } else if panel.task_filter_open {
-                    Action::TaskFilter
-                } else if let Some(editor) = panel.editor.as_ref() {
-                    if editor.plan_lead_open {
-                        Action::Plan(PlanAction::GoalLeadPicker(editor.session))
-                    } else if let Some(field) = editor.open_participant_picker
-                        && !panel.editor_submitting()
-                    {
-                        Action::ParticipantPicker(field, editor.session)
-                    } else {
-                        Action::CancelEdit
-                    }
-                } else if panel.plans.view.is_some() {
-                    back_action(panel)
-                } else if panel.details.is_some() {
-                    Action::CloseDetails
-                } else {
-                    Action::Toggle
-                },
-            );
+            let action = self
+                .state
+                .agent_board
+                .escape_action(self.state.workspaces.len() > 1);
+            self.activate_agent_board(action);
             return true;
         }
         let requested = self
@@ -67,31 +61,24 @@ impl DaedalusApp {
         let board = self
             .compute_current_layout()
             .and_then(|layout| layout.agent_board);
-        let current = board
-            .as_ref()
-            .and_then(|board| {
-                let mut actions = board.items.iter().filter_map(|item| item.action.as_ref());
-                let first = actions.next()?;
-                let still_visible =
-                    first == &requested || actions.any(|action| action == &requested);
-                Some(if still_visible {
-                    requested.clone()
-                } else {
-                    first.clone()
-                })
-            })
-            .unwrap_or(requested);
-        if let Some(board) = &board
-            && !matches!(current, Action::Field(..))
-            && let Key::Named(
-                direction
-                @ (NamedKey::PageUp | NamedKey::PageDown | NamedKey::Home | NamedKey::End),
-            ) = key
-            && self.scroll_agent_board_by_key(board, &current, *direction)
-        {
-            return true;
+        let current = reconcile_focus(board.as_ref(), requested);
+        if !self.agent_board_field_key(key, text, repeat, board.as_ref(), &current) {
+            self.agent_board_nav_key(key, repeat, board.as_ref(), current);
         }
-        if let Action::Field(field, session) = current
+        true
+    }
+
+    /// Keys typed while an editor field of the open editor has focus. Returns
+    /// false when focus is not on such a field.
+    fn agent_board_field_key(
+        &mut self,
+        key: &Key,
+        text: Option<&str>,
+        repeat: bool,
+        board: Option<&BoardLayout>,
+        current: &Action,
+    ) -> bool {
+        if let Action::Field(field, session) = *current
             && let Some(editor) = self
                 .state
                 .agent_board
@@ -149,8 +136,8 @@ impl DaedalusApp {
                 }
                 Key::Named(NamedKey::Tab | NamedKey::ArrowUp | NamedKey::ArrowDown) => {
                     self.move_agent_board_focus(
-                        board.as_ref(),
-                        current,
+                        board,
+                        current.clone(),
                         self.modifiers.shift_key() || *key == Key::Named(NamedKey::ArrowUp),
                     );
                 }
@@ -164,6 +151,28 @@ impl DaedalusApp {
             self.request_redraw();
             return true;
         }
+        false
+    }
+
+    /// Scrolling, outcome toggles, picker navigation, activation and focus
+    /// movement for every focus target that is not an editor field.
+    fn agent_board_nav_key(
+        &mut self,
+        key: &Key,
+        repeat: bool,
+        board: Option<&BoardLayout>,
+        current: Action,
+    ) {
+        if let Some(board) = board
+            && !matches!(current, Action::Field(..))
+            && let Key::Named(
+                direction
+                @ (NamedKey::PageUp | NamedKey::PageDown | NamedKey::Home | NamedKey::End),
+            ) = key
+            && self.scroll_agent_board_by_key(board, &current, *direction)
+        {
+            return;
+        }
         if let (
             Action::SetOutcome(outcome),
             Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight),
@@ -175,7 +184,7 @@ impl DaedalusApp {
             });
             self.state.agent_board.focused = Some(next.clone());
             self.activate_agent_board(next);
-            return true;
+            return;
         }
         if let Key::Named(direction @ (NamedKey::ArrowUp | NamedKey::ArrowDown)) = key
             && (self.move_task_filter_focus(&current, *direction == NamedKey::ArrowDown)
@@ -183,7 +192,7 @@ impl DaedalusApp {
                 || self.move_participant_focus(&current, *direction == NamedKey::ArrowDown)
                 || self.move_goal_lead_focus(&current, *direction == NamedKey::ArrowDown))
         {
-            return true;
+            return;
         }
         match key {
             Key::Named(NamedKey::Enter | NamedKey::Space) if !repeat => {
@@ -191,11 +200,10 @@ impl DaedalusApp {
             }
             Key::Named(NamedKey::Tab | NamedKey::ArrowUp | NamedKey::ArrowDown) => {
                 let reverse = self.modifiers.shift_key() || *key == Key::Named(NamedKey::ArrowUp);
-                self.move_agent_board_focus(board.as_ref(), current, reverse);
+                self.move_agent_board_focus(board, current, reverse);
             }
             _ => {}
         }
-        true
     }
 
     fn move_inbox_picker_focus(&mut self, current: &Action, forward: bool) -> bool {
