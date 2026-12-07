@@ -149,12 +149,11 @@ fn compose_error(mut reason: String, diagnostic: &[u8]) -> String {
     reason
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use tempfile::tempdir;
 
-    #[cfg(unix)]
     #[test]
     fn compose_down_passes_project_and_directory_and_reports_failures() {
         use std::process::Command;
@@ -203,7 +202,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn compose_deadline_covers_inherited_output_after_root_exits() {
         let dir = tempdir().unwrap();
