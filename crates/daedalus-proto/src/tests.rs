@@ -153,6 +153,48 @@ fn strips_embedded_and_nested_bracketed_paste_breakout_sequences() {
     );
 }
 
+fn bracketed(text: &[u8]) -> Vec<u8> {
+    [b"\x1b[200~".as_slice(), text, b"\x1b[201~".as_slice()].concat()
+}
+
+#[test]
+fn bracketed_paste_keeps_utf8_text_whose_continuation_byte_is_0x9b() {
+    // `Û` is C3 9B and `Л` is D0 9B: the 0x9B there is not an 8-bit CSI.
+    for text in ["Û200~", "Л201~", "aÛ200~bЛ201~c"] {
+        let wrapped = wrap_bracketed_paste(text.as_bytes());
+        assert_eq!(wrapped, bracketed(text.as_bytes()), "{text}");
+        assert!(std::str::from_utf8(&wrapped).is_ok(), "{text}");
+    }
+}
+
+#[test]
+fn bracketed_paste_strips_utf8_encoded_c1_csi_markers() {
+    // U+009B encoded as C2 9B is still a CSI to a UTF-8 terminal.
+    assert_eq!(
+        wrap_bracketed_paste("a\u{9b}200~b\u{9b}201~c".as_bytes()),
+        bracketed(b"abc")
+    );
+    // A U+009B that does not start a marker is ordinary text.
+    assert_eq!(
+        wrap_bracketed_paste("a\u{9b}x".as_bytes()),
+        bracketed("a\u{9b}x".as_bytes())
+    );
+}
+
+#[test]
+fn bracketed_paste_still_strips_a_lone_raw_0x9b_marker() {
+    assert_eq!(wrap_bracketed_paste(b"a\x9b200~b"), bracketed(b"ab"));
+    // 0x9B after a lead byte that it does not complete validly is still raw.
+    assert_eq!(
+        wrap_bracketed_paste(b"a\xe2\x9b201~b"),
+        bracketed(b"a\xe2b")
+    );
+    assert_eq!(
+        wrap_bracketed_paste(b"\xc3\x9b\x9b200~"),
+        bracketed("Û".as_bytes())
+    );
+}
+
 #[tokio::test]
 async fn round_trips_phase3_types_rpcs_and_events() {
     let (mut client, mut server) = duplex(16384);
