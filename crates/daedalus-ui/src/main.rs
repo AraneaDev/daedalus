@@ -19,10 +19,10 @@ mod terminal_commands;
 mod terminal_search;
 mod viewport;
 mod window_events;
+mod workbench_sync;
 mod workspace_activity;
 mod workspace_navigation;
 mod workspace_settings;
-mod workspace_sharing;
 mod worktree_dialog;
 
 use std::path::PathBuf;
@@ -122,7 +122,7 @@ struct DaedalusApp {
     project_setups: daedalus_ui::project_setups::ProjectSetups,
     widget_directory: PathBuf,
     watched_workbench: Option<WorkspaceId>,
-    layout_saves: std::collections::HashMap<WorkspaceId, workspace_sharing::LayoutSave>,
+    layout_saves: std::collections::HashMap<WorkspaceId, workbench_sync::LayoutSave>,
     layout_workspace: Option<WorkspaceId>,
     seeding_workbench: std::collections::HashSet<WorkspaceId>,
     widget_refresh_at: Option<Instant>,

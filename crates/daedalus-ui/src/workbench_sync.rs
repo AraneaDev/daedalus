@@ -11,6 +11,7 @@ mod import_review;
 mod layout_saves;
 pub(super) use layout_saves::LayoutSave;
 mod replies;
+mod sharing;
 mod snapshot;
 
 fn widget_readings_match_revision(results: &[WidgetSnapshot], revision: u64) -> bool {
