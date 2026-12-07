@@ -33,149 +33,201 @@ fn handle_overlay_click(
     height: f32,
     scale: f32,
 ) -> Option<OverlayClick> {
-    let clicked_item = |layout: &ChoicePickerLayout| {
-        layout.visible_rows().find_map(|(rect, row)| match row {
-            PickerRow::Choice(index) if rect.contains(x, y) => Some(index),
-            _ => None,
-        })
-    };
-    let overlay = state.active_overlay();
-    let effect = if overlay == Some(ActiveOverlay::LocalAction) {
-        let (_, [decline, approve]) =
-            daedalus_ui::layout::overlays::local_action_rects(width, height, scale);
-        if approve.contains(x, y) {
-            OverlayClick::Action(UiAction::DecideLocalAction(true))
-        } else if decline.contains(x, y) {
-            OverlayClick::Action(UiAction::DecideLocalAction(false))
-        } else {
-            OverlayClick::Consumed
+    let effect = match state.active_overlay()? {
+        ActiveOverlay::LocalAction => {
+            let (_, [decline, approve]) =
+                daedalus_ui::layout::overlays::local_action_rects(width, height, scale);
+            confirm_pair_click(
+                (approve, UiAction::DecideLocalAction(true)),
+                (decline, UiAction::DecideLocalAction(false)),
+                x,
+                y,
+            )
         }
-    } else if overlay == Some(ActiveOverlay::FailureRecipients)
-        && let Some(choices) = state.failure_recipients()
-    {
-        let layout = choice_picker_layout(
-            width,
-            height,
-            scale,
-            choices.agents.len(),
-            choices.selected,
-            false,
-        );
-        if !layout.modal.contains(x, y) {
-            OverlayClick::Action(UiAction::FailureRecipientCancel)
-        } else if let Some(index) = clicked_item(&layout) {
-            state.select_failure_recipient(index);
-            OverlayClick::Action(UiAction::FailureRecipientConfirm)
-        } else {
-            OverlayClick::Redraw
-        }
-    } else if overlay == Some(ActiveOverlay::SetupReview) {
-        OverlayClick::Setup(state.setup_review.click(x, y, width, height, scale))
-    } else if overlay == Some(ActiveOverlay::WorkspaceForm) {
-        OverlayClick::WorkspaceForm(state.workspace_form.click(x, y, width, height, scale))
-    } else if overlay == Some(ActiveOverlay::Settings) {
-        let pending = state.widget_actions_pending();
-        OverlayClick::Settings(
-            state
-                .settings
-                .click_with_widget_pending(x, y, width, height, scale, pending),
-        )
-    } else if overlay == Some(ActiveOverlay::ActionPalette) {
-        let layout = action_palette_choices_layout(width, height, scale, state);
-        if layout.close().contains(x, y) {
-            OverlayClick::Action(UiAction::ActionPaletteCancel)
-        } else if !layout.modal.contains(x, y) {
-            state.action_palette.close();
-            OverlayClick::Redraw
-        } else if state.action_palette.global && layout.query().contains(x, y) {
-            OverlayClick::Action(UiAction::CommandPaletteFocusQuery)
-        } else if let Some(index) = clicked_item(&layout) {
-            state.action_palette.selected_index = index;
-            OverlayClick::ConfirmAction
-        } else {
-            OverlayClick::Consumed
-        }
-    } else if overlay == Some(ActiveOverlay::AgentPicker) {
-        let layout = choice_picker_layout(
-            width,
-            height,
-            scale,
-            state.picker.choice_count(),
-            state.picker.selected_index,
-            false,
-        );
-        if layout.close().contains(x, y) {
-            OverlayClick::Action(UiAction::PickerCancel)
-        } else if !layout.modal.contains(x, y) {
-            state.picker.close();
-            OverlayClick::Redraw
-        } else if let Some(index) = clicked_item(&layout) {
-            state.picker.selected_index = index;
-            OverlayClick::Action(UiAction::PickerAdd)
-        } else {
-            OverlayClick::Consumed
-        }
-    } else if overlay == Some(ActiveOverlay::Worktree) {
-        let worktree = &state.worktree_modal;
-        let count = worktree.worktrees.len();
-        let (modal, list) =
-            WorktreeListLayout::for_view(width, height, scale, count, worktree.checkout_scroll);
-        if worktree_input_rect(modal, scale).contains(x, y) {
-            return Some(OverlayClick::Action(UiAction::WorktreeFocus(
-                daedalus_ui::state::WorktreeControl::Branch,
-            )));
-        }
-        for (intent, rect) in WorktreeModalState::BRANCH_INTENTS
-            .into_iter()
-            .zip(worktree_branch_intents(modal, scale))
-        {
-            if rect.contains(x, y) {
-                return Some(OverlayClick::Action(UiAction::WorktreeSelectBranch(intent)));
+        ActiveOverlay::FailureRecipients => {
+            let choices = state.failure_recipients()?;
+            let layout = choice_picker_layout(
+                width,
+                height,
+                scale,
+                choices.agents.len(),
+                choices.selected,
+                false,
+            );
+            if !layout.modal.contains(x, y) {
+                OverlayClick::Action(UiAction::FailureRecipientCancel)
+            } else if let Some(index) = clicked_choice(&layout, x, y) {
+                state.select_failure_recipient(index);
+                OverlayClick::Action(UiAction::FailureRecipientConfirm)
+            } else {
+                OverlayClick::Redraw
             }
         }
-        if state.daemon_features.worktree_discovery
-            && state.connection == ConnectionState::Connected
-        {
-            if !worktree.submitting
-                && let Some(index) = list
-                    .visible
-                    .clone()
-                    .find(|index| list.row(*index).contains(x, y))
-            {
-                let path = worktree.worktrees[index].path.clone();
-                return Some(OverlayClick::Action(UiAction::WorktreeOpenCheckout(path)));
+        ActiveOverlay::SetupReview => {
+            OverlayClick::Setup(state.setup_review.click(x, y, width, height, scale))
+        }
+        ActiveOverlay::WorkspaceForm => {
+            OverlayClick::WorkspaceForm(state.workspace_form.click(x, y, width, height, scale))
+        }
+        ActiveOverlay::Settings => {
+            let pending = state.widget_actions_pending();
+            OverlayClick::Settings(
+                state
+                    .settings
+                    .click_with_widget_pending(x, y, width, height, scale, pending),
+            )
+        }
+        ActiveOverlay::ActionPalette => {
+            let layout = action_palette_choices_layout(width, height, scale, state);
+            match choice_list_click(&layout, state.action_palette.global, x, y) {
+                ChoiceListHit::Close => OverlayClick::Action(UiAction::ActionPaletteCancel),
+                ChoiceListHit::Outside => {
+                    state.action_palette.close();
+                    OverlayClick::Redraw
+                }
+                ChoiceListHit::Query => OverlayClick::Action(UiAction::CommandPaletteFocusQuery),
+                ChoiceListHit::Choice(index) => {
+                    state.action_palette.selected_index = index;
+                    OverlayClick::ConfirmAction
+                }
+                ChoiceListHit::Inside => OverlayClick::Consumed,
             }
-            if worktree.discovery_error.is_some() && list.row(0).contains(x, y) {
-                return Some(OverlayClick::Action(UiAction::WorktreeRefresh));
+        }
+        ActiveOverlay::AgentPicker => {
+            let layout = choice_picker_layout(
+                width,
+                height,
+                scale,
+                state.picker.choice_count(),
+                state.picker.selected_index,
+                false,
+            );
+            match choice_list_click(&layout, false, x, y) {
+                ChoiceListHit::Close => OverlayClick::Action(UiAction::PickerCancel),
+                ChoiceListHit::Outside => {
+                    state.picker.close();
+                    OverlayClick::Redraw
+                }
+                ChoiceListHit::Choice(index) => {
+                    state.picker.selected_index = index;
+                    OverlayClick::Action(UiAction::PickerAdd)
+                }
+                ChoiceListHit::Query | ChoiceListHit::Inside => OverlayClick::Consumed,
             }
         }
-        OverlayClick::Action(worktree_modal_click(
-            modal,
-            scale,
-            state.can_create_worktree(),
-            x,
-            y,
-        ))
-    } else if overlay == Some(ActiveOverlay::CloseWorkspace) {
-        let modal = close_workspace_modal_rect(width, height, scale);
-        OverlayClick::Action(close_modal_click(modal, &state.close_modal, scale, x, y))
-    } else if overlay == Some(ActiveOverlay::CloseTerminal) {
-        if state.terminal_close_modal.submitting {
-            return Some(OverlayClick::Consumed);
+        ActiveOverlay::Worktree => {
+            OverlayClick::Action(worktree_click(state, (x, y), width, height, scale))
         }
-        let (_, [cancel, confirm]) =
-            daedalus_ui::layout::overlays::confirmation_rects(width, height, scale);
-        if cancel.contains(x, y) {
-            OverlayClick::Action(UiAction::TerminalClose(TerminalCloseAction::Cancel))
-        } else if confirm.contains(x, y) {
-            OverlayClick::Action(UiAction::TerminalClose(TerminalCloseAction::Confirm))
-        } else {
-            OverlayClick::Consumed
+        ActiveOverlay::CloseWorkspace => {
+            let modal = close_workspace_modal_rect(width, height, scale);
+            OverlayClick::Action(close_modal_click(modal, &state.close_modal, scale, x, y))
         }
-    } else {
-        return None;
+        ActiveOverlay::CloseTerminal => {
+            if state.terminal_close_modal.submitting {
+                return Some(OverlayClick::Consumed);
+            }
+            let (_, [cancel, confirm]) =
+                daedalus_ui::layout::overlays::confirmation_rects(width, height, scale);
+            confirm_pair_click(
+                (cancel, UiAction::TerminalClose(TerminalCloseAction::Cancel)),
+                (
+                    confirm,
+                    UiAction::TerminalClose(TerminalCloseAction::Confirm),
+                ),
+                x,
+                y,
+            )
+        }
+        ActiveOverlay::Search => return None,
     };
     Some(effect)
+}
+
+/// A two-button confirmation: the first button that contains the click wins, in the
+/// order given; any other click is swallowed by the modal.
+fn confirm_pair_click(
+    (first, first_action): (Rect, UiAction),
+    (second, second_action): (Rect, UiAction),
+    x: f32,
+    y: f32,
+) -> OverlayClick {
+    if first.contains(x, y) {
+        OverlayClick::Action(first_action)
+    } else if second.contains(x, y) {
+        OverlayClick::Action(second_action)
+    } else {
+        OverlayClick::Consumed
+    }
+}
+
+fn clicked_choice(layout: &ChoicePickerLayout, x: f32, y: f32) -> Option<usize> {
+    layout.visible_rows().find_map(|(rect, row)| match row {
+        PickerRow::Choice(index) if rect.contains(x, y) => Some(index),
+        _ => None,
+    })
+}
+
+/// Where a click landed in a choice list with a close button.
+enum ChoiceListHit {
+    Close,
+    Outside,
+    Query,
+    Choice(usize),
+    Inside,
+}
+
+/// Hit-tests a choice list in its order: close button, outside the modal, the query
+/// field (only when `query` is set), a choice row, anywhere else inside.
+fn choice_list_click(layout: &ChoicePickerLayout, query: bool, x: f32, y: f32) -> ChoiceListHit {
+    if layout.close().contains(x, y) {
+        ChoiceListHit::Close
+    } else if !layout.modal.contains(x, y) {
+        ChoiceListHit::Outside
+    } else if query && layout.query().contains(x, y) {
+        ChoiceListHit::Query
+    } else if let Some(index) = clicked_choice(layout, x, y) {
+        ChoiceListHit::Choice(index)
+    } else {
+        ChoiceListHit::Inside
+    }
+}
+
+fn worktree_click(
+    state: &AppState,
+    (x, y): (f32, f32),
+    width: f32,
+    height: f32,
+    scale: f32,
+) -> UiAction {
+    let worktree = &state.worktree_modal;
+    let count = worktree.worktrees.len();
+    let (modal, list) =
+        WorktreeListLayout::for_view(width, height, scale, count, worktree.checkout_scroll);
+    if worktree_input_rect(modal, scale).contains(x, y) {
+        return UiAction::WorktreeFocus(daedalus_ui::state::WorktreeControl::Branch);
+    }
+    for (intent, rect) in WorktreeModalState::BRANCH_INTENTS
+        .into_iter()
+        .zip(worktree_branch_intents(modal, scale))
+    {
+        if rect.contains(x, y) {
+            return UiAction::WorktreeSelectBranch(intent);
+        }
+    }
+    if state.daemon_features.worktree_discovery && state.connection == ConnectionState::Connected {
+        if !worktree.submitting
+            && let Some(index) = list
+                .visible
+                .clone()
+                .find(|index| list.row(*index).contains(x, y))
+        {
+            return UiAction::WorktreeOpenCheckout(worktree.worktrees[index].path.clone());
+        }
+        if worktree.discovery_error.is_some() && list.row(0).contains(x, y) {
+            return UiAction::WorktreeRefresh;
+        }
+    }
+    worktree_modal_click(modal, scale, state.can_create_worktree(), x, y)
 }
 
 pub(super) fn search_click(bar: Rect, x: f32, y: f32) -> Option<UiAction> {
