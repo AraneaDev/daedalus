@@ -2,7 +2,6 @@ use daedalus_proto::{AgentState, PaneStatus, StatusLevel};
 
 use crate::layout::Rect;
 use crate::layout::overlays::sanitize_scale;
-use crate::presentation::agent_state_label;
 use crate::theme::{Rgba, Theme};
 
 /// Formats `(label, color)` for an [`AgentState`] badge.
@@ -13,7 +12,7 @@ pub fn agent_state_badge(state: AgentState, theme: &Theme) -> (&'static str, Rgb
         AgentState::Idle => theme.status_ok,
         AgentState::Error => theme.status_err,
     };
-    (agent_state_label(state), color)
+    (state.header_label(), color)
 }
 
 pub(super) fn sidebar_branch_badge_rect(row_rect: Rect, scale_factor: f32) -> Rect {

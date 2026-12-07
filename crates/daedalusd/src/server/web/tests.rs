@@ -1687,3 +1687,71 @@ fn browser_status_level_tables_match_the_status_levels() {
         serde_label_table(&StatusLevel::ALL, StatusLevel::severity_label)
     );
 }
+
+/// Reads `const name = { key: ["a", "b"], ... };` from an embedded browser module.
+fn browser_array_table(
+    module: &str,
+    name: &str,
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    let (_, bytes) = super::assets::find(module).unwrap();
+    let source = std::str::from_utf8(bytes).unwrap();
+    let start = source.find(&format!("const {name} = {{")).unwrap();
+    let body = &source[start..];
+    let body = &body[body.find('{').unwrap() + 1..body.find("};").unwrap()];
+    body.split(']')
+        .map(|entry| entry.trim().trim_start_matches(',').trim())
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            let (key, values) = entry.split_once(':').unwrap();
+            let values = serde_json::from_str(&format!("{}]", values.trim())).unwrap();
+            (key.trim().trim_matches('"').to_owned(), values)
+        })
+        .collect()
+}
+
+#[test]
+fn browser_agent_status_tables_match_the_agent_states() {
+    use daedalus_proto::{AgentState, PaneStatus};
+    // The match fails to compile when a state is added without updating `ALL`.
+    let every_state = |state: AgentState| match state {
+        AgentState::Idle
+        | AgentState::Thinking
+        | AgentState::WaitingForApproval
+        | AgentState::Error => state,
+    };
+    assert_eq!(AgentState::ALL.map(every_state), AgentState::ALL);
+
+    let first = |table: std::collections::BTreeMap<String, Vec<String>>, column: usize| {
+        table
+            .into_iter()
+            .map(|(key, values)| (key, values[column].clone()))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let header = browser_array_table("/workbench-split-layout.js", "agentHeaderStates");
+    assert_eq!(
+        first(header.clone(), 0),
+        serde_label_table(&AgentState::ALL, AgentState::header_label)
+    );
+    assert_eq!(
+        first(header, 1),
+        serde_label_table(&AgentState::ALL, AgentState::header_description)
+    );
+
+    // The rail table also holds the process words shown when an Agent reports no state.
+    let mut rail = serde_label_table(&AgentState::ALL, AgentState::rail_label);
+    for status in [PaneStatus::Starting, PaneStatus::Busy, PaneStatus::Idle] {
+        let key = serde_json::to_value(status).unwrap();
+        let key = key.as_str().unwrap().to_owned();
+        let label = status.process_label().unwrap().to_owned();
+        // `idle` is both an Agent state and a process status; both read "Idle".
+        assert!(rail.get(&key).is_none_or(|existing| *existing == label));
+        rail.insert(key, label);
+    }
+    assert_eq!(
+        first(
+            browser_array_table("/workbench-workspace-rail-model.js", "workspaceAgentLabels"),
+            0
+        ),
+        rail
+    );
+}

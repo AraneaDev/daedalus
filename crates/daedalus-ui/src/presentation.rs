@@ -10,15 +10,6 @@ use crate::layout::{PaneRect, Rect};
 use crate::sidebar_content::workspace_publisher_detail;
 use crate::state::{AppState, WorkspaceView};
 
-pub fn agent_state_label(state: AgentState) -> &'static str {
-    match state {
-        AgentState::WaitingForApproval => "Approval",
-        AgentState::Thinking => "Thinking",
-        AgentState::Idle => "Idle",
-        AgentState::Error => "Error",
-    }
-}
-
 /// Reserves space for Agent status text at the end of the tab strip.
 pub fn pane_agent_status_rect(
     pane_rect: &PaneRect,
@@ -117,10 +108,7 @@ pub fn workspace_rail_status(state: &AppState, ws: &WorkspaceView) -> WorkspaceR
         .rfind(|pane| pane.role == PaneRole::Agent)
         .map(|p| p.status);
     let label = match agent {
-        Some(AgentState::WaitingForApproval) => "Needs reply",
-        Some(AgentState::Thinking) => "Thinking",
-        Some(AgentState::Idle) => "Idle",
-        Some(AgentState::Error) => "Error",
+        Some(agent) => agent.rail_label(),
         None => match terminal {
             Some(status) => status.process_label().unwrap_or("Exited"),
             None => "No Agent terminal",
