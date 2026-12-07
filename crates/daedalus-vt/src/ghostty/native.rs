@@ -118,12 +118,12 @@ impl Terminal {
     pub fn new(cols: u16, rows: u16, lines: usize) -> Self {
         let mut events = Box::<Vec<SemanticEvent>>::default();
         let user = std::ptr::from_mut(events.as_mut()).cast();
-        // SAFETY: the callback target outlives the newly allocated opaque terminal.
         let bytes = if lines == 0 {
             0
         } else {
             crate::MAX_SCROLLBACK_BYTES
         };
+        // SAFETY: the callback target outlives the newly allocated opaque terminal.
         let raw = unsafe { dd_ghostty_new(cols.max(1), rows.max(1), lines, bytes, user) };
         Self {
             handle: NonNull::new(raw).expect("Ghostty terminal allocation failed"),
