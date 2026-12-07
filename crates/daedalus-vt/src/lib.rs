@@ -824,6 +824,40 @@ mod tests {
     }
 
     #[test]
+    fn screen_switch_and_scrolling_output_in_one_feed_keep_primary_anchors() {
+        fn check(vt: &mut dyn VtEngine) {
+            // The cursor ends on the bottom row, so every later line scrolls.
+            vt.feed(b"anchor-line\r\nsecond\r\nthird\r\nfourth\r\n");
+            let anchor = vt.search("anchor-line", true)[0].abs_row;
+            let generation = vt.history_generation();
+
+            // Scrolling output followed by entering the alternate screen.
+            vt.feed(b"before-a\r\nbefore-b\r\n\x1b[?1049halt-one\r\nalt-two");
+            assert_eq!(vt.history_generation(), generation);
+
+            // Leaving the alternate screen and printing a selection, as fzf does.
+            vt.feed(b"\x1b[?1049la\r\nb\r\nc\r\n");
+            assert_eq!(vt.history_generation(), generation);
+            assert_eq!(vt.search("anchor-line", true)[0].abs_row, anchor);
+            assert_eq!(vt.row_text_from(anchor, 0), "anchor-line");
+            assert!(vt.history_offset_at(anchor, 2).is_some());
+
+            // The same round trip with the switch in DEC private mode 47.
+            vt.feed(b"\x1b[?47hx\x1b[?47ld\r\ne\r\n");
+            assert_eq!(vt.history_generation(), generation);
+            assert_eq!(vt.row_text_from(anchor, 0), "anchor-line");
+        }
+        let config = VtConfig {
+            cols: 16,
+            rows: 3,
+            scrollback_limit: 20,
+        };
+        check(&mut BuiltinVt::new(config));
+        #[cfg(feature = "ghostty-vt")]
+        check(&mut ghostty::GhosttyVt::new(config));
+    }
+
+    #[test]
     fn erasing_saved_lines_still_invalidates_anchors_after_an_alternate_screen() {
         fn check(vt: &mut dyn VtEngine) {
             vt.feed(b"anchor-line\r\nsecond\r\nthird\r\nfourth\r\n");

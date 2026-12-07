@@ -1,7 +1,7 @@
 mod native;
 
 use crate::{
-    MAX_TRACE_BYTES, SemanticEvent, VtConfig, VtEngine, search::search_rows,
+    MAX_TRACE_BYTES, SemanticEvent, VtConfig, VtEngine, search::search_rows, terminal_modes::Split,
     text_util::truncate_utf8_tail,
 };
 use daedalus_proto::{
@@ -183,12 +183,26 @@ impl VtEngine for GhosttyVt {
     fn feed(&mut self, bytes: &[u8]) -> Vec<SemanticEvent> {
         for chunk in bytes.chunks(256) {
             let mut start = 0;
-            for reset in self.modes.feed(chunk) {
-                if start < reset {
-                    self.feed_chunk(&chunk[start..reset], false);
+            for split in self.modes.feed(chunk) {
+                match split {
+                    Split::FullReset(reset) => {
+                        if start < reset {
+                            self.feed_chunk(&chunk[start..reset], false);
+                        }
+                        self.feed_chunk(&chunk[reset..=reset], true);
+                        start = reset + 1;
+                    }
+                    // Feed the switch alone, so the primary history is sampled at
+                    // the switch and output around it is not mistaken for pruning.
+                    Split::ScreenSwitch { start: switch, end } => {
+                        let switch = switch.max(start);
+                        if start < switch {
+                            self.feed_chunk(&chunk[start..switch], false);
+                        }
+                        self.feed_chunk(&chunk[switch..end], false);
+                        start = end;
+                    }
                 }
-                self.feed_chunk(&chunk[reset..=reset], true);
-                start = reset + 1;
             }
             if start < chunk.len() {
                 self.feed_chunk(&chunk[start..], false);
