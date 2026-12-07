@@ -1,10 +1,9 @@
-use super::activity_label;
 use crate::agent_board::label_layout::{
     BoardLabelLayout, board_label_width, with_board_label_layout,
 };
 use crate::agent_board::{
     ACTIVITY_REFRESH_LABEL, Action, ActivityType, AgentBoard, Appearance, Details, Rows, button,
-    control, label, outcome_label,
+    control, label,
 };
 use daedalus_proto::agent_bus::{Board, Event, EventKind, Request, Task};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -34,7 +33,7 @@ pub(in crate::agent_board) fn append_activity_event(
         rows.push(vec![control(
             format!(
                 "{} · {name} · {}",
-                outcome_label(*outcome),
+                outcome.label(),
                 activity_task_label(*task, briefs.get(task))
             ),
             Action::ResultDetails(event.sequence),
@@ -51,7 +50,7 @@ pub(in crate::agent_board) fn append_activity_event(
                     activity_task_label(*task, briefs.get(task))
                 )
             }
-            event => activity_label(event),
+            event => event.describe(),
         };
         cache.append(rows, &text, width, scale, Appearance::BoardMeta);
     }

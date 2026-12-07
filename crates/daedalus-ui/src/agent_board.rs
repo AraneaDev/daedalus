@@ -1,7 +1,7 @@
 use crate::state::AppState;
 pub use crate::ui_commands::WorkspaceScope;
 pub use daedalus_proto::agent_bus::TaskStage as Stage;
-use daedalus_proto::agent_bus::{ApprovalMode, Board, EventKind, Outcome, Request, Task};
+use daedalus_proto::agent_bus::{Board, EventKind, Request, Task};
 use daedalus_proto::{PaneId, PaneRole, WorkspaceId};
 use std::time::Instant;
 use uuid::Uuid;
@@ -409,20 +409,6 @@ pub fn retained_brief(panel: &AgentBoard, id: Uuid) -> Option<&Task> {
         })
 }
 
-fn policy_label(mode: ApprovalMode) -> &'static str {
-    match mode {
-        ApprovalMode::RequireApproval => "Require approval",
-        ApprovalMode::AutoStart => "Direct dispatch",
-    }
-}
-
-fn submit_label(mode: ApprovalMode) -> &'static str {
-    match mode {
-        ApprovalMode::RequireApproval => "Propose task",
-        ApprovalMode::AutoStart => "Dispatch task",
-    }
-}
-
 pub fn eligible_panes<'a>(
     state: &'a AppState,
     board: &'a Board,
@@ -505,13 +491,6 @@ fn navigation_row(tab: Tab) -> Vec<Cell> {
         )
     })
     .collect()
-}
-
-pub fn outcome_label(outcome: Outcome) -> &'static str {
-    match outcome {
-        Outcome::Completed => "Completed",
-        Outcome::Blocked => "Blocked",
-    }
 }
 
 pub(crate) const BOARD_TEXT_INSET: f32 = 9.;

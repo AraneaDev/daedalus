@@ -144,8 +144,11 @@ async function readInbox(view) {
 }
 on("refresh-inbox", "click", () => void readInbox(currentBoardView()));
 
+// An unknown outcome reads as `completed`.
+const outcomeLabels = { completed: "Completed", blocked: "Blocked" };
+const outcomeLabel = (outcome) => Object.hasOwn(outcomeLabels, outcome) ? outcomeLabels[outcome] : outcomeLabels.completed;
 function resultLabel(event) {
-  return (event.outcome === "blocked" ? "Blocked" : "Completed") + " · " + event.name;
+  return outcomeLabel(event.outcome) + " · " + event.name;
 }
 
 function openResultDetails(view, sequence) {

@@ -1887,3 +1887,211 @@ fn browser_activity_text_matches_the_desktop() {
         );
     }
 }
+
+#[test]
+fn browser_approval_policy_labels_match_the_approval_modes() {
+    use daedalus_proto::agent_bus::ApprovalMode;
+    // The match fails to compile when a mode is added without updating `ALL`.
+    let every_mode = |mode: ApprovalMode| match mode {
+        ApprovalMode::RequireApproval | ApprovalMode::AutoStart => mode,
+    };
+    assert_eq!(ApprovalMode::ALL.map(every_mode), ApprovalMode::ALL);
+
+    let module = "/workbench-agent-model.js";
+    assert_eq!(
+        browser_label_table(module, "policyLabels"),
+        serde_label_table(&ApprovalMode::ALL, ApprovalMode::label)
+    );
+    assert_eq!(
+        browser_label_table(module, "submitLabels"),
+        serde_label_table(&ApprovalMode::ALL, ApprovalMode::submit_label)
+    );
+
+    // The policy buttons in the Participants section: `data-board-policy="id">Label</button>`.
+    let (_, bytes) = super::assets::find("/").unwrap();
+    let html = std::str::from_utf8(bytes).unwrap();
+    let marker = "data-board-policy=\"";
+    let buttons = html
+        .match_indices(marker)
+        .map(|(at, _)| {
+            let rest = &html[at + marker.len()..];
+            let (id, rest) = rest.split_once('"').unwrap();
+            let text = &rest[rest.find('>').unwrap() + 1..rest.find("</button>").unwrap()];
+            (id.to_owned(), text.to_owned())
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(
+        buttons,
+        serde_label_table(&ApprovalMode::ALL, ApprovalMode::label)
+    );
+}
+
+/// Evaluates one `describeAgentEvent` return expression, `piece + piece + ...`, against an event.
+fn browser_event_text(
+    expression: &str,
+    event: &Value,
+    functions: &std::collections::BTreeMap<&str, std::collections::BTreeMap<String, String>>,
+    result_label: &str,
+) -> String {
+    let field = |path: &str| {
+        path.split('.')
+            .fold(event, |value, key| &value[key])
+            .as_str()
+            .unwrap_or_else(|| panic!("event field {path} in {event}"))
+            .to_owned()
+    };
+    expression
+        .split(" + ")
+        .map(|piece| {
+            if piece.starts_with('"') {
+                serde_json::from_str::<String>(piece).unwrap()
+            } else if piece == "resultLabel(event)" {
+                browser_event_text(result_label, event, functions, result_label)
+            } else if let Some(path) = piece.strip_prefix("event.") {
+                match path.strip_suffix(".slice(0, 8)") {
+                    Some(path) => field(path)[..8].to_owned(),
+                    None => field(path),
+                }
+            } else {
+                let (function, argument) =
+                    piece.strip_suffix(')').unwrap().split_once("(").unwrap();
+                let key = field(argument.strip_prefix("event.").unwrap());
+                functions[function][&key].clone()
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn browser_agent_event_text_matches_the_desktop() {
+    use daedalus_proto::PaneId;
+    use daedalus_proto::agent_bus::{ApprovalMode, EventKind, Outcome, Task};
+
+    let task = Task {
+        id: uuid::Uuid::new_v4(),
+        from: "lead".into(),
+        to: "worker".into(),
+        goal: "Ship it".into(),
+        done_when: "Tests pass".into(),
+        artifacts: Vec::new(),
+        claimed: false,
+    };
+    let mut events = vec![
+        EventKind::Joined {
+            name: "worker".into(),
+            pane: PaneId::new(),
+        },
+        EventKind::ParticipantLeft {
+            name: "worker".into(),
+        },
+        EventKind::OrchestratorSelected {
+            name: "lead".into(),
+        },
+        EventKind::TaskProposed { task: task.clone() },
+        EventKind::TaskRejected {
+            task: task.id,
+            to: "worker".into(),
+        },
+        EventKind::TaskDispatched { task: task.clone() },
+        EventKind::TaskClaimed {
+            name: "worker".into(),
+            task: task.id,
+        },
+        EventKind::TaskCancelled {
+            by: "lead".into(),
+            task: task.id,
+            to: "worker".into(),
+        },
+        EventKind::Message {
+            from: "lead".into(),
+            to: "worker".into(),
+            text: "Hello".into(),
+        },
+    ];
+    events.extend(ApprovalMode::ALL.map(|mode| EventKind::ApprovalModeChanged { mode }));
+    events.extend(Outcome::ALL.map(|outcome| EventKind::TaskFinished {
+        name: "worker".into(),
+        task: task.id,
+        outcome,
+        result: "Done".into(),
+    }));
+    // The matches fail to compile when a kind or outcome is added without a sample above.
+    let every_outcome = |outcome: Outcome| match outcome {
+        Outcome::Completed | Outcome::Blocked => outcome,
+    };
+    assert_eq!(Outcome::ALL.map(every_outcome), Outcome::ALL);
+    for event in &events {
+        match event {
+            EventKind::Joined { .. }
+            | EventKind::ParticipantLeft { .. }
+            | EventKind::OrchestratorSelected { .. }
+            | EventKind::ApprovalModeChanged { .. }
+            | EventKind::TaskProposed { .. }
+            | EventKind::TaskRejected { .. }
+            | EventKind::TaskDispatched { .. }
+            | EventKind::TaskClaimed { .. }
+            | EventKind::TaskFinished { .. }
+            | EventKind::TaskCancelled { .. }
+            | EventKind::Message { .. } => {}
+        }
+    }
+
+    let module = "/workbench-agent-activity.js";
+    let (_, bytes) = super::assets::find(module).unwrap();
+    let source = std::str::from_utf8(bytes).unwrap();
+    let body = &source[source.find("function describeAgentEvent(event) {").unwrap()..];
+    let body = &body[..body.find("default:").unwrap()];
+    let cases = body
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("case \""))
+        .map(|line| {
+            let (tag, rest) = line.split_once("\": return ").unwrap();
+            (tag.to_owned(), rest.strip_suffix(';').unwrap().to_owned())
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let result = &source[source.find("function resultLabel(event) {").unwrap()..];
+    let result = result[..result.find('}').unwrap()]
+        .split_once("return ")
+        .unwrap()
+        .1
+        .trim()
+        .strip_suffix(';')
+        .unwrap();
+    let functions = std::collections::BTreeMap::from([
+        (
+            "policyLabel",
+            browser_label_table("/workbench-agent-model.js", "policyLabels"),
+        ),
+        ("outcomeLabel", browser_label_table(module, "outcomeLabels")),
+    ]);
+    assert_eq!(
+        functions["outcomeLabel"],
+        serde_label_table(&Outcome::ALL, Outcome::label)
+    );
+
+    let tags = events
+        .iter()
+        .map(|event| {
+            serde_json::to_value(event).unwrap()["kind"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        cases
+            .keys()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>(),
+        tags
+    );
+    for event in &events {
+        let value = serde_json::to_value(event).unwrap();
+        let tag = value["kind"].as_str().unwrap();
+        assert_eq!(
+            browser_event_text(&cases[tag], &value, &functions, result),
+            event.describe(),
+            "event text for {tag}"
+        );
+    }
+}
