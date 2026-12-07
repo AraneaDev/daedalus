@@ -1,8 +1,12 @@
+use super::background_rpc::{self, BackgroundRpc};
 use super::lane_failure::{LaneFailure, reply, settle_one};
-use super::{DiagnosticReport, UiCommand, UiEvent, background_rpc, rpc::RpcConnection};
+use super::{DiagnosticReport, UiCommand, UiEvent, rpc::RpcConnection};
 use daedalus_proto::actions_v2::{ActionRequest, ActionValue};
 use daedalus_proto::transport::IpcStream;
-use daedalus_proto::{ActivityPage, ClientMessage, ResponsePayload, SetupInspection, WorkspaceId};
+use daedalus_proto::{
+    ActivityCursor, ActivityPage, ClientMessage, ResponsePayload, SetupInspection, WorkspaceId,
+};
+use std::future::Future;
 use std::path::Path;
 use std::time::Duration;
 use tokio::task::JoinHandle;
@@ -90,11 +94,10 @@ impl Lane {
                         executables: executables.clone(),
                     })
                 });
-                let endpoint = endpoint.to_owned();
-                let auth_token = auth_token.map(str::to_owned);
+                let read = inspect_setup(request, BackgroundRpc::new(endpoint, auth_token));
                 // A new inspection supersedes the earlier read of the same kind.
                 let task = tokio::spawn(async move {
-                    let result = inspect_setup(request, &endpoint, auth_token.as_deref()).await;
+                    let result = read.await;
                     UiEvent::SetupInspected { session, result }
                 });
                 self.setup = Some(Inspection::new(
@@ -136,17 +139,10 @@ impl Lane {
                 cursor,
                 token,
             } => {
-                let (workspace_id, token) = (*workspace_id, *token);
-                let request = conn.prepare_background(ClientMessage::ReadActivity {
-                    workspace_id,
-                    cursor: *cursor,
-                });
-                let endpoint = endpoint.to_owned();
-                let auth_token = auth_token.map(str::to_owned);
+                let token = *token;
+                let read = read_activity(conn, endpoint, auth_token, *workspace_id, *cursor);
                 let task = tokio::spawn(async move {
-                    match read_activity(&endpoint, auth_token.as_deref(), request, workspace_id)
-                        .await
-                    {
+                    match read.await {
                         Ok(page) => UiEvent::ActivityRead { token, page },
                         Err(_) => UiEvent::ActivityReadFailed(token),
                     }
@@ -159,16 +155,9 @@ impl Lane {
                 ticket,
             } => {
                 let (workspace_id, ticket) = (*workspace_id, *ticket);
-                let request = conn.prepare_background(ClientMessage::ReadActivity {
-                    workspace_id,
-                    cursor: *cursor,
-                });
-                let endpoint = endpoint.to_owned();
-                let auth_token = auth_token.map(str::to_owned);
+                let read = read_activity(conn, endpoint, auth_token, workspace_id, *cursor);
                 let task = tokio::spawn(async move {
-                    let result =
-                        read_activity(&endpoint, auth_token.as_deref(), request, workspace_id)
-                            .await;
+                    let result = read.await;
                     UiEvent::WorkspaceActivityRead {
                         workspace_id,
                         ticket,
@@ -186,25 +175,23 @@ impl Lane {
             UiCommand::InspectFailureTrace { pane_id, ticket } => {
                 let (pane_id, ticket) = (*pane_id, *ticket);
                 let request = conn.prepare_background(ClientMessage::GetFailureTrace { pane_id });
-                let endpoint = endpoint.to_owned();
-                let auth_token = auth_token.map(str::to_owned);
-                let task = tokio::spawn(async move {
-                    let read = background_rpc::request(
-                        &endpoint,
-                        auth_token.as_deref(),
-                        "Runner failure details",
-                        request,
-                    );
-                    let result = match tokio::time::timeout(INSPECTION_TIMEOUT, read).await {
-                        Ok(Ok(ResponsePayload::FailureTrace(trace)))
+                let read = BackgroundRpc::new(endpoint, auth_token).read(
+                    "Runner failure details",
+                    request,
+                    INSPECTION_TIMEOUT,
+                    move |reply| match reply {
+                        ResponsePayload::FailureTrace(trace)
                             if trace.as_ref().is_none_or(|trace| trace.pane_id == pane_id) =>
                         {
-                            Ok(trace)
+                            Some(trace)
                         }
-                        Ok(Ok(_)) => Err("Unexpected reply to Runner failure details.".into()),
-                        Ok(Err(error)) => Err(error),
-                        Err(_) => Err("Runner failure details timed out.".into()),
-                    };
+                        _ => None,
+                    },
+                    "Unexpected reply to Runner failure details.",
+                    "Runner failure details timed out.",
+                );
+                let task = tokio::spawn(async move {
+                    let result = read.await;
                     UiEvent::RunnerFailureTrace {
                         pane_id,
                         ticket,
@@ -222,36 +209,50 @@ impl Lane {
     }
 }
 
-async fn read_activity(
+/// One activity page of `workspace_id`, shared by the activity panel and the workspace view.
+fn read_activity(
+    conn: &RpcConnection,
     endpoint: &Path,
     auth_token: Option<&str>,
-    request: ClientMessage,
-    workspace: WorkspaceId,
-) -> Result<ActivityPage, String> {
-    let read = background_rpc::request(endpoint, auth_token, "activity", request);
-    match tokio::time::timeout(INSPECTION_TIMEOUT, read).await {
-        Ok(Ok(ResponsePayload::Activity(page))) if page.workspace_id == workspace => Ok(page),
-        Ok(Ok(_)) => Err("Unexpected workspace activity response. Try again.".into()),
-        Ok(Err(message)) => Err(message),
-        Err(_) => Err("Workspace activity timed out.".into()),
-    }
+    workspace_id: WorkspaceId,
+    cursor: Option<ActivityCursor>,
+) -> impl Future<Output = Result<ActivityPage, String>> + Send + 'static {
+    let request = conn.prepare_background(ClientMessage::ReadActivity {
+        workspace_id,
+        cursor,
+    });
+    BackgroundRpc::new(endpoint, auth_token).read(
+        "activity",
+        request,
+        INSPECTION_TIMEOUT,
+        move |reply| match reply {
+            ResponsePayload::Activity(page) if page.workspace_id == workspace_id => Some(page),
+            _ => None,
+        },
+        "Unexpected workspace activity response. Try again.",
+        "Workspace activity timed out.",
+    )
 }
 
 async fn inspect_setup(
     request: Option<ClientMessage>,
-    endpoint: &Path,
-    auth_token: Option<&str>,
+    rpc: BackgroundRpc,
 ) -> Result<SetupInspection, String> {
     let Some(request) = request else {
         return Err("Update the daemon on the workspace host to use guided setup.".into());
     };
-    let read = background_rpc::request(endpoint, auth_token, "setup inspection", request);
-    match tokio::time::timeout(INSPECTION_TIMEOUT, read).await {
-        Ok(Ok(ResponsePayload::SetupInspection(inspection))) => Ok(inspection),
-        Ok(Ok(_)) => Err("Unexpected reply to project inspection.".into()),
-        Ok(Err(message)) => Err(message),
-        Err(_) => Err("Setup inspection timed out.".into()),
-    }
+    rpc.read(
+        "setup inspection",
+        request,
+        INSPECTION_TIMEOUT,
+        |reply| match reply {
+            ResponsePayload::SetupInspection(inspection) => Some(inspection),
+            _ => None,
+        },
+        "Unexpected reply to project inspection.",
+        "Setup inspection timed out.",
+    )
+    .await
 }
 
 struct DiagnosticsRequest {

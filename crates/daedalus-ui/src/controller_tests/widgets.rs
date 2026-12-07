@@ -10,6 +10,8 @@ fn setup_review_wheel_does_not_retarget_a_click_in_the_painted_form() {
         SetupInspection {
             host: "dev".into(),
             platform: "linux".into(),
+            install_commands: None,
+            guides: None,
             commands: vec![],
             available: vec!["codex".into()],
             dependency_install: None,
@@ -338,7 +340,7 @@ fn widget_page_updates_the_current_workspace_and_saves_per_profile() {
     workbench.app.handle_settings_action(action);
 
     assert!(workbench.app.state.settings.open);
-    assert!(workbench.app.state.settings.widgets_saved);
+    assert!(workbench.app.state.settings.widgets_saved());
     assert_eq!(workbench.app.state.settings.label(Control::Cancel), "Done");
     assert!(
         workbench
@@ -383,4 +385,45 @@ fn failed_widget_save_keeps_the_previous_configuration_and_the_draft() {
     assert!(settings.open && settings.error.is_some());
     assert_eq!(settings.value(Control::RunnerLabel), Some("Edited"));
     assert_eq!(workbench.app.state.workspace_widgets[&id], previous);
+}
+
+#[test]
+fn workbench_reply_applies_only_to_the_view_that_sent_the_request() {
+    let mut w = Workbench::new();
+    let workspace = workspace("Replies");
+    let id = workspace.id;
+    w.app.state.set_workspaces(vec![workspace]);
+    w.app.state.select_workspace(id);
+    assert!(
+        w.app
+            .workbench_reply_applies(id, &WorkbenchOperation::Read, false)
+    );
+    let token = uuid::Uuid::new_v4();
+    for settings in [false, true] {
+        for operation in [
+            WorkbenchOperation::WidgetPreview(token),
+            WorkbenchOperation::ImportPreview(token),
+        ] {
+            assert!(!w.app.workbench_reply_applies(id, &operation, settings));
+        }
+    }
+    let navigation = w.app.state.terminal_navigation();
+    let button = |navigation| WorkbenchOperation::WidgetButton {
+        widget: "build".into(),
+        revision: 1,
+        navigation,
+        element: None,
+    };
+    assert!(
+        w.app
+            .workbench_reply_applies(id, &button(navigation), false)
+    );
+    assert!(
+        !w.app
+            .workbench_reply_applies(id, &button(navigation + 1), false)
+    );
+    assert!(
+        !w.app
+            .workbench_reply_applies(WorkspaceId::new(), &button(navigation), false)
+    );
 }

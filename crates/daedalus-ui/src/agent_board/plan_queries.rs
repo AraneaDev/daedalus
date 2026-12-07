@@ -34,27 +34,11 @@ pub fn online_lead_terminal(board: &agent_plan::Board, plan: &Plan) -> Option<Pa
 }
 
 pub(super) fn plan_status(status: PlanStatus) -> &'static str {
-    match status {
-        PlanStatus::WaitingForPlan => "Waiting for plan",
-        PlanStatus::AwaitingApproval => "Awaiting approval",
-        PlanStatus::Running => "In progress",
-        PlanStatus::Completed => "Completed",
-        PlanStatus::Cancelled => "Cancelled",
-    }
+    status.label()
 }
 
 pub(super) fn task_status(status: TaskStatus) -> &'static str {
-    match status {
-        TaskStatus::WaitingOnPrerequisites => "Waiting on prerequisites",
-        TaskStatus::WaitingForAssignee => "Waiting for assignee",
-        TaskStatus::WaitingForWriter => "Waiting for writer",
-        TaskStatus::Ready => "Ready",
-        TaskStatus::Running => "In progress",
-        TaskStatus::Blocked => "Blocked",
-        TaskStatus::Interrupted => "Interrupted",
-        TaskStatus::Done => "Done",
-        TaskStatus::Cancelled => "Cancelled",
-    }
+    status.label()
 }
 
 pub(super) fn next_goal_action(plan: &Plan) -> Option<String> {

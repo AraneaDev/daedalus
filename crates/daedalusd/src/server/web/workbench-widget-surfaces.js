@@ -50,6 +50,16 @@ export function renderWidgetStatus(label, level, presentation = "light_and_text"
   return status;
 }
 
+/** Width a composed widget needs for its sized cells, with or without forced-colors ink. */
+function composedWidth(cells, inset, gap, withForcedColors) {
+  return cells.reduce((width, cell) => {
+    const minimum = parseFloat(cell.style.getPropertyValue("--widget-cell-min"));
+    const ink = (withForcedColors && cell.style.getPropertyValue("--widget-cell-forced-ink-width"))
+      || cell.style.getPropertyValue("--widget-cell-ink-width");
+    return width + gap + Math.max(minimum, parseFloat(ink) + 2 * inset);
+  }, gap);
+}
+
 export function createWidgetSurfaces({
   actionRpc, currentDefinition, stableList, refreshWorkspaceSurface, settingsStatus,
   currentWidgetSettingsView, captureWidgetSettingsNavigation, openWidgetSettings,
@@ -282,6 +292,21 @@ export function createWidgetSurfaces({
   function renderWidgetStripItem(name, definition, result, invoke, openDetails) {
     const card = element("article");
     const display = definition?.display ?? {};
+    applyWidgetAppearance(card, display);
+
+    const elements = display.elements ?? [];
+    const actions = definition?.actions ?? [];
+    const primary = actions.find(({ id }) => id === display.primary_action);
+    const presentation = display.appearance?.status ?? "light_and_text";
+    const item = { name, display, actions, primary, presentation, result, invoke, openDetails };
+    if (!elements.length) return renderStandaloneWidget(card, item);
+
+    renderComposedElements(card, elements, item);
+    if (openDetails && elements.length) appendCompactShortcut(card, item);
+    return card;
+  }
+
+  function applyWidgetAppearance(card, display) {
     const appearance = display.appearance ?? {};
     card.className = "widget-strip-item";
     card.dataset.style = display.style ?? "badge";
@@ -294,27 +319,25 @@ export function createWidgetSurfaces({
       card.style.setProperty("--widget-width", appearance.width + "px");
       card.dataset.preferredWidth = String(appearance.width);
     }
+  }
 
-    const elements = display.elements ?? [];
-    const actions = definition?.actions ?? [];
-    const primary = actions.find(({ id }) => id === display.primary_action);
-    const presentation = appearance.status ?? "light_and_text";
-    if (!elements.length) {
-      const chip = primary ? createWidgetAction(primary, invoke, null)
-        : openDetails ? widgetStripDetails(name, openDetails) : element("h3");
-      const label = primary?.label ?? name;
-      if (chip.matches("button")) chip.setAttribute("aria-label", name === label ? name : name + " · " + label);
-      fillWidgetChip(chip, { name, label, icon: display.icon, result, presentation });
-      card.dataset.layout = "standalone";
-      card.append(chip);
-      if (result?.details?.length && (primary || !openDetails)) {
-        const details = openDetails ? widgetStripDetails(name, openDetails, true) : renderWidgetDetails(result.details);
-        details.classList.add("widget-chip-details");
-        card.append(details);
-      }
-      return card;
+  function renderStandaloneWidget(card, { name, display, primary, presentation, result, invoke, openDetails }) {
+    const chip = primary ? createWidgetAction(primary, invoke, null)
+      : openDetails ? widgetStripDetails(name, openDetails) : element("h3");
+    const label = primary?.label ?? name;
+    if (chip.matches("button")) chip.setAttribute("aria-label", name === label ? name : name + " · " + label);
+    fillWidgetChip(chip, { name, label, icon: display.icon, result, presentation });
+    card.dataset.layout = "standalone";
+    card.append(chip);
+    if (result?.details?.length && (primary || !openDetails)) {
+      const details = openDetails ? widgetStripDetails(name, openDetails, true) : renderWidgetDetails(result.details);
+      details.classList.add("widget-chip-details");
+      card.append(details);
     }
+    return card;
+  }
 
+  function renderComposedElements(card, elements, { name, display, actions, primary, presentation, result, invoke, openDetails }) {
     card.dataset.layout = "composed";
     const customTitle = elements.find(({ kind, text }) => kind === "label" && text === name);
     const actionIsTitle = !customTitle && ["button", "led"].includes(display.style) && primary?.label === name;
@@ -367,30 +390,24 @@ export function createWidgetSurfaces({
       }
     }
     if (display.primary_action) addWidgetAction(display.primary_action, null);
-    if (openDetails && elements.length) {
-      const details = widgetStripDetails(name, openDetails, true);
-      sizeWidgetCell(details, "", detailButtonWidth);
-      card.append(details);
-      const inset = { compact: 4, spacious: 9 }[card.dataset.density] ?? 6;
-      const gap = { compact: 2, spacious: 5 }[card.dataset.density] ?? 3;
-      const cells = [...card.children].filter((child) => child.classList.contains("widget-strip-cell"));
-      const composedWidth = (withForcedColors) => cells.reduce((width, cell) => {
-        const minimum = parseFloat(cell.style.getPropertyValue("--widget-cell-min"));
-        const ink = (withForcedColors && cell.style.getPropertyValue("--widget-cell-forced-ink-width"))
-          || cell.style.getPropertyValue("--widget-cell-ink-width");
-        return width + gap + Math.max(minimum, parseFloat(ink) + 2 * inset);
-      }, gap);
-      card.dataset.composedWidth = String(composedWidth(false));
-      card.dataset.forcedComposedWidth = String(composedWidth(true));
-      const shortcut = widgetStripDetails(name, openDetails);
-      fillWidgetChip(shortcut, {
-        name, icon: display.icon, result, presentation,
-      });
-      shortcut.classList.add("widget-strip-compact");
-      shortcut.hidden = true;
-      card.append(shortcut);
-    }
-    return card;
+  }
+
+  function appendCompactShortcut(card, { name, display, presentation, result, openDetails }) {
+    const details = widgetStripDetails(name, openDetails, true);
+    sizeWidgetCell(details, "", detailButtonWidth);
+    card.append(details);
+    const inset = { compact: 4, spacious: 9 }[card.dataset.density] ?? 6;
+    const gap = { compact: 2, spacious: 5 }[card.dataset.density] ?? 3;
+    const cells = [...card.children].filter((child) => child.classList.contains("widget-strip-cell"));
+    card.dataset.composedWidth = String(composedWidth(cells, inset, gap, false));
+    card.dataset.forcedComposedWidth = String(composedWidth(cells, inset, gap, true));
+    const shortcut = widgetStripDetails(name, openDetails);
+    fillWidgetChip(shortcut, {
+      name, icon: display.icon, result, presentation,
+    });
+    shortcut.classList.add("widget-strip-compact");
+    shortcut.hidden = true;
+    card.append(shortcut);
   }
 
   function fillWidgetChip(chip, { name, label = name, icon, result, presentation }) {

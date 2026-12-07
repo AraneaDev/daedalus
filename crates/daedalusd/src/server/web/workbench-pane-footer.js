@@ -1,5 +1,8 @@
 import { button, byId, element, stableList, terminalRunnerLabels } from "./workbench-ui.js";
 
+// The widget name for a runner preset when neither the config nor the pane names one.
+const runnerWidgetNames = new Map([["cargo-test", "Workspace tests"], ["cargo-check", "Compiler"]]);
+
 // The footer shows when either of its rows has content: pinned widgets or Cargo shortcuts.
 export function syncFooter() {
   byId("workbench-footer").hidden = byId("pinned-widgets").hidden && byId("cargo-shortcuts").hidden;
@@ -31,7 +34,7 @@ export function createPaneFooter({
     const preset = saved?.preset ?? defaults?.preset ?? inferredPanePreset(workspace, pane);
     const name = saved?.label?.trim() || defaults?.label?.trim() || paneSessionName(pane) ||
       terminalRunnerLabels.get(pane.launch_preset) ||
-      (preset === "cargo-test" ? "Workspace tests" : preset === "cargo-check" ? "Compiler" : roleLabels[role]);
+      (runnerWidgetNames.get(preset) ?? roleLabels[role]);
     const exited = typeof pane.status !== "string";
     const code = pane.status?.exited?.code;
     const status = exited ? (code == null ? "Stopped" : code === 0 ? "Completed" : "Failed")
@@ -101,7 +104,8 @@ export function createPaneFooter({
   function renderCargoShortcuts(workspace, config) {
     const generation = session.workspaceGeneration;
     const commands = workspace?.project?.tools?.some((tool) => tool.toLowerCase() === "cargo")
-      ? [["test", "Cargo Test"], ["check", "Cargo Check"]].filter(([command]) => !config["hide_cargo_" + command])
+      ? [...terminalRunnerLabels].map(([preset, label]) => [preset.replace(/^cargo-/, ""), label])
+        .filter(([command]) => !config["hide_cargo_" + command])
       : [];
     cargoShortcuts.hidden = !commands.length;
     syncFooter();

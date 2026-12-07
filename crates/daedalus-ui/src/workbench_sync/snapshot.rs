@@ -2,7 +2,7 @@ use super::DaedalusApp;
 use daedalus_proto::workbench::{WorkbenchState, WorkspaceDocument};
 use daedalus_proto::{ClientMessage, WorkspaceId};
 use daedalus_ui::bridge::WorkbenchOperation;
-use daedalus_ui::workspace_widgets::{self, WorkspaceWidgets};
+use daedalus_ui::workspace_widgets;
 
 impl DaedalusApp {
     pub(super) fn load_workbench(&mut self, id: WorkspaceId, state: WorkbenchState) {
@@ -19,11 +19,11 @@ impl DaedalusApp {
             self.flush_workbench_layout(id);
             return;
         }
-        if let Some(save) = self.layout_saves.get_mut(&id) {
+        if let Some(save) = self.workbench_sync.layout_saves.get_mut(&id) {
             save.rebase(&state);
         }
 
-        if state.revision == 0 && !self.layout_saves.contains_key(&id) {
+        if state.revision == 0 && !self.workbench_sync.layout_saves.contains_key(&id) {
             self.legacy_workbench_ready(id, &state.document);
         }
 
@@ -85,6 +85,7 @@ impl DaedalusApp {
                 .map(|(_, state)| state)
         };
         let pending_base = self
+            .workbench_sync
             .layout_saves
             .get(&id)
             .and_then(|save| save.base.as_ref());
@@ -101,11 +102,7 @@ impl DaedalusApp {
         settings: bool,
     ) {
         self.state.workspace_widgets.remove(&id);
-        let effective = state
-            .document
-            .pane_widgets
-            .clone()
-            .map(WorkspaceWidgets::from);
+        let effective = state.document.pane_widgets.clone();
         if let Some(widgets) = &effective {
             self.state.workspace_widgets.insert(id, widgets.clone());
         }
@@ -123,14 +120,14 @@ impl DaedalusApp {
         id: WorkspaceId,
         initial: &WorkspaceDocument,
     ) -> bool {
-        if self.seeding_workbench.contains(&id) {
+        if self.workbench_sync.seeding_workbench.contains(&id) {
             return false;
         }
         match workspace_widgets::load(&self.widget_directory, id) {
             Ok(None) => true,
             Ok(Some(legacy)) => {
                 let mut document = initial.clone();
-                document.pane_widgets = Some(legacy.into());
+                document.pane_widgets = Some(legacy);
                 if self.request_workbench_as(
                     id,
                     WorkbenchOperation::Migration,
@@ -139,7 +136,7 @@ impl DaedalusApp {
                         document,
                     },
                 ) {
-                    self.seeding_workbench.insert(id);
+                    self.workbench_sync.seeding_workbench.insert(id);
                 }
                 false
             }

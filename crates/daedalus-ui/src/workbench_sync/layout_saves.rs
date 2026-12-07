@@ -87,7 +87,7 @@ fn normalize_layout(layout: &WorkbenchLayout) -> WorkbenchLayout {
 
 impl DaedalusApp {
     pub(crate) fn workbench_layout_save_pending(&mut self, id: WorkspaceId) -> bool {
-        let Some(save) = self.layout_saves.get(&id) else {
+        let Some(save) = self.workbench_sync.layout_saves.get(&id) else {
             return false;
         };
         if save.base.is_none() {
@@ -98,16 +98,18 @@ impl DaedalusApp {
 
     pub(crate) fn prepare_active_workbench_layout(&mut self) {
         if !self.state.daemon_features.workbench
-            || self.layout_workspace == self.state.active_workspace_id
+            || self.workbench_sync.layout_workspace == self.state.active_workspace_id
         {
             return;
         }
-        self.layout_workspace = self.state.active_workspace_id;
+        self.workbench_sync.layout_workspace = self.state.active_workspace_id;
         self.pointer.end_drag();
         let layout = self
+            .workbench_sync
             .layout_workspace
             .and_then(|id| {
-                self.layout_saves
+                self.workbench_sync
+                    .layout_saves
                     .get(&id)
                     .map(|save| &save.desired)
                     .or_else(|| {
@@ -133,24 +135,28 @@ impl DaedalusApp {
         };
         let desired = self.pointer.splits.portable(!self.state.zoomed());
         let connected = self.state.connection == ConnectionState::Connected;
-        let save = self.layout_saves.entry(id).or_insert_with(|| {
-            let base = self
-                .state
-                .workbench
-                .as_ref()
-                .filter(|(owner, _)| *owner == id)
-                .map(|(_, base)| base);
-            LayoutSave {
-                desired: base.map_or_else(
-                    || PaneSplits::default().portable(false),
-                    |base| normalize_layout(&base.document.layout),
-                ),
-                base: base.filter(|_| connected).cloned(),
-                in_flight: None,
-                retry: None,
-                edits: LayoutEdits::default(),
-            }
-        });
+        let save = self
+            .workbench_sync
+            .layout_saves
+            .entry(id)
+            .or_insert_with(|| {
+                let base = self
+                    .state
+                    .workbench
+                    .as_ref()
+                    .filter(|(owner, _)| *owner == id)
+                    .map(|(_, base)| base);
+                LayoutSave {
+                    desired: base.map_or_else(
+                        || PaneSplits::default().portable(false),
+                        |base| normalize_layout(&base.document.layout),
+                    ),
+                    base: base.filter(|_| connected).cloned(),
+                    in_flight: None,
+                    retry: None,
+                    edits: LayoutEdits::default(),
+                }
+            });
         save.record(desired);
         if connected && save.base.is_none() {
             self.request_workbench(id, ClientMessage::GetWorkbench { workspace_id: id });
@@ -165,6 +171,7 @@ impl DaedalusApp {
             return;
         }
         let initial = self
+            .workbench_sync
             .layout_saves
             .get(&id)
             .filter(|save| save.in_flight.is_none())
@@ -176,7 +183,7 @@ impl DaedalusApp {
         {
             return;
         }
-        let Some(save) = self.layout_saves.get_mut(&id) else {
+        let Some(save) = self.workbench_sync.layout_saves.get_mut(&id) else {
             return;
         };
         let Some(base) = save.base.as_ref().filter(|_| save.in_flight.is_none()) else {
@@ -185,7 +192,7 @@ impl DaedalusApp {
         let confirmed = &base.document.layout;
         let layout = save.project(confirmed);
         if normalize_layout(confirmed) == normalize_layout(&layout) {
-            self.layout_saves.remove(&id);
+            self.workbench_sync.layout_saves.remove(&id);
             return;
         }
 
@@ -227,11 +234,16 @@ impl DaedalusApp {
         token: Uuid,
         response: Result<ResponsePayload, String>,
     ) {
-        let Some(save) = self.layout_saves.get_mut(&id).filter(|save| {
-            save.in_flight
-                .as_ref()
-                .is_some_and(|write| write.token == token)
-        }) else {
+        let Some(save) = self
+            .workbench_sync
+            .layout_saves
+            .get_mut(&id)
+            .filter(|save| {
+                save.in_flight
+                    .as_ref()
+                    .is_some_and(|write| write.token == token)
+            })
+        else {
             return;
         };
         let write = save.in_flight.take().expect("matching layout write");
@@ -257,14 +269,14 @@ impl DaedalusApp {
     }
 
     fn fail_layout_save(&mut self, id: WorkspaceId, message: String) {
-        if let Some(save) = self.layout_saves.get_mut(&id) {
+        if let Some(save) = self.workbench_sync.layout_saves.get_mut(&id) {
             save.pause();
         }
         self.show_toast(message, true);
     }
 
     pub(super) fn reconcile_workbench_layout(&mut self, id: WorkspaceId, layout: &WorkbenchLayout) {
-        self.layout_workspace = Some(id);
+        self.workbench_sync.layout_workspace = Some(id);
         let shared_layout_changed = self
             .state
             .workbench
@@ -275,7 +287,12 @@ impl DaedalusApp {
             self.cancel_divider_drag();
         }
         if !self.pointer.dragging_divider() {
-            if let Some(layout) = self.layout_saves.get(&id).map(|save| save.desired.clone()) {
+            if let Some(layout) = self
+                .workbench_sync
+                .layout_saves
+                .get(&id)
+                .map(|save| save.desired.clone())
+            {
                 self.show_workbench_layout(&layout);
             } else if shared_layout_changed {
                 self.show_workbench_layout(layout);
@@ -289,13 +306,13 @@ impl DaedalusApp {
     }
 
     pub(crate) fn pause_layout_saves(&mut self) {
-        for save in self.layout_saves.values_mut() {
+        for save in self.workbench_sync.layout_saves.values_mut() {
             save.pause();
         }
     }
 
     pub(crate) fn prune_layout_saves(&mut self) {
-        self.layout_saves.retain(|id, _| {
+        self.workbench_sync.layout_saves.retain(|id, _| {
             self.state
                 .workspaces
                 .iter()
@@ -310,6 +327,7 @@ impl DaedalusApp {
             return;
         }
         let reload: Vec<_> = self
+            .workbench_sync
             .layout_saves
             .iter()
             .filter(|(id, save)| {

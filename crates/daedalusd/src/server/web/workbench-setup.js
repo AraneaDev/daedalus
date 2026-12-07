@@ -378,27 +378,6 @@ function updateReviewLaunchLabel() {
   primary.querySelector(".review-action-compact").textContent = count ? starts : verb + " only";
 }
 
-const installers = {
-  codex: ["npm", "install", "-g", "@openai/codex"],
-  claude: ["npm", "install", "-g", "@anthropic-ai/claude-code"],
-  node: ["brew", "install", "node"],
-  npm: ["brew", "install", "node"],
-};
-const guides = {
-  codex: "https://developers.openai.com/codex/cli/",
-  claude: "https://code.claude.com/docs/en/setup",
-  agy: "https://antigravity.google/docs/cli/tutorial/",
-  cargo: "https://rust-lang.org/install",
-  rustc: "https://rust-lang.org/install",
-  npm: "https://nodejs.org/en/download",
-  node: "https://nodejs.org/en/download",
-  docker: "https://docs.docker.com/get-started/get-docker/",
-  composer: "https://getcomposer.org/download/",
-  python: "https://www.python.org/downloads/",
-  python3: "https://www.python.org/downloads/",
-  make: "https://www.gnu.org/software/make/",
-};
-
 function updateSetupTools() {
   if (!review) return;
   const available = new Set(review.inspection.available);
@@ -432,10 +411,11 @@ function updateSetupTools() {
   if (dependencies && available.has(dependencies[0])) {
     items.push(installButton("Install project dependencies", dependencies));
   }
+  const installers = review.inspection.install_commands ?? {};
+  const guides = review.inspection.guides ?? {};
   for (const tool of missing) {
-    const command = Object.hasOwn(installers, tool) && installers[tool];
-    if (command && available.has(command[0]) && (command[0] !== "brew" || review.inspection.platform === "macos")) {
-      items.push(installButton("Install " + tool, command));
+    if (Object.hasOwn(installers, tool)) {
+      items.push(installButton("Install " + tool, installers[tool]));
     }
     if (Object.hasOwn(guides, tool)) {
       const link = element("a", "Official " + tool + " setup guide");

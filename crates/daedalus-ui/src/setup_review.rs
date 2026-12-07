@@ -4,16 +4,15 @@ mod fields;
 
 use crate::geometry::Rect;
 pub use crate::geometry::relative_rect as region;
-use crate::setup_tools::{guide_url, install_command};
 use command_line::CommandLine;
 pub use controls::{SetupReviewLayout, modal_rect};
+use daedalus_proto::actions::DefaultAgent;
 use daedalus_proto::{PaneRole, SetupInspection};
 use fields::CommandFields;
 use std::path::PathBuf;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 pub const ROLES: [PaneRole; 3] = [PaneRole::Agent, PaneRole::Service, PaneRole::Runner];
-const AGENTS: [&str; 3] = ["codex", "claude", "agy"];
 
 pub fn role_label(index: usize) -> &'static str {
     ["Coding agent", "Development server", "Tests"][index]
@@ -76,11 +75,11 @@ impl SetupReview {
                 .map(|(_, cmd)| CommandLine::for_platform(&inspection.platform).format(cmd))
                 .unwrap_or_else(|| {
                     if role == PaneRole::Agent {
-                        AGENTS
-                            .iter()
-                            .find(|agent| inspection.available.iter().any(|exe| exe == **agent))
-                            .unwrap_or(&"codex")
-                            .to_string()
+                        DefaultAgent::detect(|agent| {
+                            inspection.available.iter().any(|exe| exe == agent)
+                        })
+                        .id()
+                        .to_string()
                     } else {
                         String::new()
                     }
@@ -144,11 +143,12 @@ impl SetupReview {
             .get(self.missing_index % missing.len().max(1))
             .cloned()
     }
+    /// Daemons that predate setup recipes send none; the inspection then computes them locally.
     fn install(&self) -> Option<Vec<String>> {
-        install_command(&self.tool()?, self.inspection.as_ref()?)
+        self.inspection.as_ref()?.install_command(&self.tool()?)
     }
-    fn guide(&self) -> Option<&'static str> {
-        guide_url(&self.tool()?)
+    fn guide(&self) -> Option<&str> {
+        self.inspection.as_ref()?.guide_url(&self.tool()?)
     }
     pub fn detail(&self) -> String {
         if let Some(command) = self.install() {
@@ -165,7 +165,12 @@ impl SetupReview {
             Err(_) => "Incomplete command",
             Ok(args) if args.is_empty() => "Optional",
             Ok(args) if self.available(&args[0]) => "Installed",
-            Ok(args) if AGENTS.contains(&args[0].as_str()) || self.checked.contains(&args[0]) => {
+            Ok(args)
+                if DefaultAgent::DETECTION_ORDER
+                    .iter()
+                    .any(|agent| agent.id() == args[0])
+                    || self.checked.contains(&args[0]) =>
+            {
                 "Missing"
             }
             _ => "Needs check",
@@ -272,11 +277,15 @@ impl SetupReview {
                 {
                     choices.push(self.command_line().format(command));
                 }
-                for agent in AGENTS.into_iter().chain(
-                    ["sh", "cmd"]
-                        .into_iter()
-                        .filter(|shell| self.available(shell)),
-                ) {
+                for agent in DefaultAgent::DETECTION_ORDER
+                    .map(DefaultAgent::id)
+                    .into_iter()
+                    .chain(
+                        ["sh", "cmd"]
+                            .into_iter()
+                            .filter(|shell| self.available(shell)),
+                    )
+                {
                     if !choices.iter().any(|choice| choice == agent) {
                         choices.push(agent.to_owned());
                     }
@@ -391,6 +400,8 @@ mod tests {
             available: vec!["claude".into(), "npm".into()],
             host: "development".into(),
             platform: "linux".into(),
+            install_commands: None,
+            guides: None,
             dependency_install: Some(vec!["npm".into(), "ci".into()]),
         }
     }

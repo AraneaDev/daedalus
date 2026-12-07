@@ -19,11 +19,15 @@ pub enum CargoPreset {
 impl CargoPreset {
     pub const ALL: [Self; 2] = [Self::Test, Self::Check];
 
-    pub const fn label(self) -> &'static str {
+    pub const fn runner_preset(self) -> daedalus_proto::RunnerPreset {
         match self {
-            Self::Test => "Cargo Test",
-            Self::Check => "Cargo Check",
+            Self::Test => daedalus_proto::RunnerPreset::CargoTest,
+            Self::Check => daedalus_proto::RunnerPreset::CargoCheck,
         }
+    }
+
+    pub const fn label(self) -> &'static str {
+        self.runner_preset().label()
     }
 
     pub const fn id(self) -> &'static str {
@@ -34,10 +38,7 @@ impl CargoPreset {
     }
 
     pub const fn launch_tag(self) -> &'static str {
-        match self {
-            Self::Test => daedalus_proto::CARGO_TEST_PRESET,
-            Self::Check => daedalus_proto::CARGO_CHECK_PRESET,
-        }
+        self.runner_preset().id()
     }
 
     pub fn from_launch_tag(tag: &str) -> Option<Self> {

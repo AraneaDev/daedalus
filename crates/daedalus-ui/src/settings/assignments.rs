@@ -2,41 +2,41 @@ use super::{Control, SettingsAction, SettingsDialog};
 use crate::assignments::Assignment;
 use Control::*;
 use daedalus_proto::PaneRole;
+use daedalus_proto::actions::DefaultAgent;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PresetExecutable {
     Custom,
-    Codex,
-    Claude,
-    Antigravity,
+    Agent(DefaultAgent),
     Cargo,
 }
 
 impl PresetExecutable {
-    pub(super) const ALL: [Self; 5] = [
-        Self::Custom,
-        Self::Codex,
-        Self::Claude,
-        Self::Antigravity,
-        Self::Cargo,
-    ];
+    /// Custom first, then every detectable agent CLI, then Cargo.
+    pub(super) const ALL: [Self; DefaultAgent::DETECTION_ORDER.len() + 2] = {
+        let agents = DefaultAgent::DETECTION_ORDER;
+        let mut all = [Self::Custom; DefaultAgent::DETECTION_ORDER.len() + 2];
+        let mut index = 0;
+        while index < agents.len() {
+            all[index + 1] = Self::Agent(agents[index]);
+            index += 1;
+        }
+        all[agents.len() + 1] = Self::Cargo;
+        all
+    };
 
     fn command(self) -> Option<&'static str> {
-        Some(match self {
-            Self::Custom => return None,
-            Self::Codex => "codex",
-            Self::Claude => "claude",
-            Self::Antigravity => "agy",
-            Self::Cargo => "cargo",
-        })
+        match self {
+            Self::Custom => None,
+            Self::Agent(agent) => Some(agent.id()),
+            Self::Cargo => Some("cargo"),
+        }
     }
 
     fn label(self) -> &'static str {
         match self {
             Self::Custom => "Custom executable",
-            Self::Codex => "Codex",
-            Self::Claude => "Claude",
-            Self::Antigravity => "Antigravity",
+            Self::Agent(agent) => agent.display_name(),
             Self::Cargo => "Cargo",
         }
     }
@@ -401,12 +401,15 @@ impl SettingsDialog {
                 }
             }
             Add | Agy | Claude | Codex => {
-                let (executable, role) = match c {
-                    Agy => ("agy", PaneRole::Agent),
-                    Claude => ("claude", PaneRole::Agent),
-                    Codex => ("codex", PaneRole::Agent),
-                    _ => ("", PaneRole::Runner),
+                let agent = match c {
+                    Agy => Some(DefaultAgent::Agy),
+                    Claude => Some(DefaultAgent::Claude),
+                    Codex => Some(DefaultAgent::Codex),
+                    _ => None,
                 };
+                let (executable, role) = agent.map_or(("", PaneRole::Runner), |agent| {
+                    (agent.id(), PaneRole::Agent)
+                });
                 let assignment = Assignment {
                     id: uuid::Uuid::new_v4().to_string(),
                     name: executable.into(),

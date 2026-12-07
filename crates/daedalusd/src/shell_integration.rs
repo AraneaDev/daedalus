@@ -31,6 +31,7 @@ pub struct ShellLaunchSpec {
 }
 
 impl ShellIntegration {
+    #[cfg(test)]
     pub fn prepare(runtime_dir: &Path) -> std::io::Result<Self> {
         Self::prepare_with_state_path(runtime_dir, None)
     }

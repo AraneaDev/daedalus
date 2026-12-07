@@ -93,14 +93,45 @@ pub enum DefaultAgent {
     Shell,
 }
 
+/// The single list of agent CLIs that Daedalus knows by name. The UI presets, the setup
+/// detection, the action schemas and the browser tables are all derived from or checked
+/// against this enum, so adding a CLI starts here.
 impl DefaultAgent {
-    pub fn as_str(self) -> &'static str {
+    /// Every agent in wire and schema order.
+    pub const ALL: [Self; 4] = [Self::Agy, Self::Claude, Self::Codex, Self::Shell];
+
+    /// The CLIs setup looks for, in order of preference, when a project declares no agent.
+    pub const DETECTION_ORDER: [Self; 3] = [Self::Codex, Self::Claude, Self::Agy];
+
+    /// The wire id, which is also the preset name and, except for `shell`, the executable.
+    pub const fn id(self) -> &'static str {
         match self {
             Self::Agy => "agy",
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Shell => "shell",
         }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        self.id()
+    }
+
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Agy => "Antigravity",
+            Self::Claude => "Claude",
+            Self::Codex => "Codex",
+            Self::Shell => "Shell",
+        }
+    }
+
+    /// The first CLI in `DETECTION_ORDER` that `installed` reports, or Codex when none is.
+    pub fn detect(mut installed: impl FnMut(&str) -> bool) -> Self {
+        Self::DETECTION_ORDER
+            .into_iter()
+            .find(|agent| installed(agent.id()))
+            .unwrap_or(Self::Codex)
     }
 }
 
@@ -306,7 +337,7 @@ impl From<ClientActionSource> for ActionOrigin {
 pub fn catalog() -> [ActionDefinition; 7] {
     let id = json!({"type": "string", "format": "uuid"});
     let provision_options = object_schema(json!({
-        "agent": {"enum": ["agy", "claude", "codex", "shell"]},
+        "agent": {"enum": DefaultAgent::ALL.map(DefaultAgent::id)},
         "cols": {"type": "integer", "minimum": 1, "maximum": 320},
         "rows": {"type": "integer", "minimum": 1, "maximum": 120},
         "launch_project_commands": {"type": "boolean"}

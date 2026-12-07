@@ -306,7 +306,7 @@ fn shared_layout_and_workspace_changes_retire_an_old_divider_drag() {
     assert_eq!(app.state.active_workspace_id, Some(second.id));
     app.handle_left_mouse_up();
     assert!(!app.pointer.dragging_divider());
-    assert!(!app.layout_saves.contains_key(&second.id));
+    assert!(!app.workbench_sync.layout_saves.contains_key(&second.id));
 }
 
 #[test]

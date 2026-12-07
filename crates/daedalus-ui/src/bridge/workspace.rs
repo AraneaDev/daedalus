@@ -4,8 +4,8 @@ use super::{DEFAULT_PANE_COLS, DEFAULT_PANE_ROWS, PaneSelection, UiEvent, UiEven
 use crate::agent_preset::AgentPreset;
 use crate::ui_commands::AgentReplacement;
 use daedalus_proto::actions::{
-    ActionRequest, ActionResult, ClientActionSource, DefaultAgent, PaneProvisionOptions,
-    PaneProvisionOutcome, ProvisionState, VERSION,
+    ActionRequest, ActionResult, ClientActionSource, PaneProvisionOptions, PaneProvisionOutcome,
+    ProvisionState, VERSION,
 };
 use daedalus_proto::actions_v2::{
     ActionRequest as ActionV2, ActionValue, BranchIntent, ProvisionedWorkspace,
@@ -303,14 +303,8 @@ pub(super) async fn create_and_populate_workspace(
 }
 
 fn provision_options(agent: AgentPreset, cols: u16, rows: u16) -> PaneProvisionOptions {
-    let agent = match agent {
-        AgentPreset::Agy => DefaultAgent::Agy,
-        AgentPreset::Claude => DefaultAgent::Claude,
-        AgentPreset::Codex => DefaultAgent::Codex,
-        AgentPreset::Shell => DefaultAgent::Shell,
-    };
     PaneProvisionOptions {
-        agent,
+        agent: agent.into(),
         cols,
         rows,
         launch_project_commands: true,

@@ -49,8 +49,6 @@ pub use crate::layout::overlays::{
 pub use crate::layout::picker::picker_modal_rect;
 pub use crate::layout::picker::{action_palette_layout, picker_item_rect, picker_row_stride};
 
-pub use crate::sidebar_content::format_git_status_suffix;
-
 /// Outcome when surface acquisition or presentation requires caller action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RenderError {
@@ -742,7 +740,7 @@ pub(crate) mod tests {
         let (mut state, layout) = make_state_with_agent_row();
         let theme = Theme::dark();
         let (width, height) = (1000., 700.);
-        state.picker.toggle();
+        state.picker.open_with(crate::state::AgentPreset::ALL[0]);
         state.picker.offer_focused_replacement(
             state.focused_pane_id().unwrap(),
             state.terminal_navigation(),
@@ -1076,7 +1074,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn agent_state_git_status_and_external_source_tag_helpers() {
+    fn agent_state_and_external_source_tag_helpers() {
         let theme = Theme::dark();
         assert_eq!(
             agent_state_badge(AgentState::WaitingForApproval, &theme),
@@ -1101,26 +1099,6 @@ pub(crate) mod tests {
         assert_eq!(format_external_source_tag("custom-ci"), "[CUS]");
         assert_eq!(format_external_source_tag("ci"), "[CI]");
         assert_eq!(format_external_source_tag("  "), "[EXT]");
-
-        assert_eq!(
-            format_git_status_suffix(&GitWorkspaceStatus {
-                is_worktree: true,
-                dirty: true,
-                ahead: 2,
-                behind: 1,
-            }),
-            "* ↑2 ↓1"
-        );
-        assert_eq!(
-            format_git_status_suffix(&GitWorkspaceStatus {
-                is_worktree: false,
-                dirty: false,
-                ahead: 3,
-                behind: 0,
-            }),
-            "↑3"
-        );
-        assert_eq!(format_git_status_suffix(&GitWorkspaceStatus::default()), "");
     }
 
     #[test]
@@ -1552,6 +1530,8 @@ pub(crate) mod tests {
                 available: vec!["sh".into()],
                 host: "local".into(),
                 platform: "linux".into(),
+                install_commands: None,
+                guides: None,
                 dependency_install: None,
             },
         );

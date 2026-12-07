@@ -193,7 +193,7 @@ test("browser Preferences offers the desktop theme palettes and keeps the standa
   await page.getByRole("heading", { name: userWorkspace.name, exact: true }).waitFor();
   assert.deepEqual(await appearance(), cases.at(-1).slice(1));
   await page.getByRole("button", { name: "Switch to dark theme", exact: true }).press("Enter");
-  assert.deepEqual(await appearance(), ["dark", "#08090b", "#f48e86"]);
+  assert.deepEqual(await appearance(), ["dark", "#08090b", "#f85149"]);
 });
 
 test("keyboard activation keeps a Settings navigation button visible on a short screen", async (t) => {

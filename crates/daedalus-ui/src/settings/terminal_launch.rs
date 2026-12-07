@@ -128,9 +128,7 @@ impl TerminalLaunchForm {
     fn preset_label(&self, preset: TerminalPreset) -> String {
         match preset {
             TerminalPreset::BuiltIn(AgentPreset::Shell) => "Default shell".into(),
-            TerminalPreset::BuiltIn(AgentPreset::Codex) => "Codex".into(),
-            TerminalPreset::BuiltIn(AgentPreset::Claude) => "Claude".into(),
-            TerminalPreset::BuiltIn(AgentPreset::Agy) => "Antigravity".into(),
+            TerminalPreset::BuiltIn(preset) => preset.display_name().into(),
             TerminalPreset::Custom => "Custom command".into(),
             TerminalPreset::Saved(index) => self
                 .assignments

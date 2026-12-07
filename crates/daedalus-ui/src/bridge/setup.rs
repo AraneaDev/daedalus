@@ -1,4 +1,5 @@
 use super::rpc::{RpcConnection, RpcError};
+use super::rpc_error::split_rpc_error;
 use super::typed_actions;
 use super::workspace::{emit_spawned_pane, finish_terminal_launch, load_workspace};
 use super::{
@@ -574,8 +575,8 @@ pub(super) async fn launch_stored(
     navigation: u64,
 ) -> Result<(), RpcError> {
     // Read the reviewed baseline immediately before launch, in case settings changed.
-    let result = match load_workspace(conn, workspace_id).await {
-        Ok(workspace) => workspace
+    let result = split_rpc_error(load_workspace(conn, workspace_id).await)?.and_then(|workspace| {
+        workspace
             .setup
             .ok_or_else(|| {
                 "This workspace has no saved pane setup. Open Settings to configure it.".to_owned()
@@ -583,10 +584,8 @@ pub(super) async fn launch_stored(
             .and_then(|entries| {
                 daedalus_proto::validate_assignments(&entries)?;
                 Ok(entries)
-            }),
-        Err(RpcError::Proto(error)) => Err(error.to_string()),
-        Err(error) => return Err(error),
-    };
+            })
+    });
     match result {
         Ok(entries) if conn.supports("setup.launch_reviewed") => {
             let action = ActionRequest::LaunchReviewed {

@@ -4,6 +4,7 @@ mod accessibility;
 mod accessibility_events;
 mod agent_coordination;
 mod agent_picker;
+mod clipboard;
 mod daemon_events;
 mod diagnostics;
 mod dialog_actions;
@@ -16,13 +17,15 @@ mod runner_failure;
 mod session_actions;
 mod setup;
 mod terminal_commands;
+mod terminal_history;
 mod terminal_search;
 mod viewport;
+mod widget_actions;
 mod window_events;
+mod workbench_sync;
 mod workspace_activity;
 mod workspace_navigation;
 mod workspace_settings;
-mod workspace_sharing;
 mod worktree_dialog;
 
 use std::path::PathBuf;
@@ -121,11 +124,7 @@ struct DaedalusApp {
     system_theme: Option<winit::window::Theme>,
     project_setups: daedalus_ui::project_setups::ProjectSetups,
     widget_directory: PathBuf,
-    watched_workbench: Option<WorkspaceId>,
-    layout_saves: std::collections::HashMap<WorkspaceId, workspace_sharing::LayoutSave>,
-    layout_workspace: Option<WorkspaceId>,
-    seeding_workbench: std::collections::HashSet<WorkspaceId>,
-    widget_refresh_at: Option<Instant>,
+    workbench_sync: workbench_sync::WorkbenchSync,
     daemon_home: Option<PathBuf>,
     setup: setup::SetupFlow,
     history: daedalus_ui::activity_history::ActivityHistory,
@@ -220,11 +219,7 @@ impl DaedalusApp {
         Self {
             project_setups: Default::default(),
             widget_directory,
-            watched_workbench: None,
-            layout_saves: Default::default(),
-            layout_workspace: None,
-            seeding_workbench: Default::default(),
-            widget_refresh_at: None,
+            workbench_sync: Default::default(),
             daemon_home: None,
             setup: Default::default(),
             history: daedalus_ui::activity_history::ActivityHistory::new(

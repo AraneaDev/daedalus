@@ -27,7 +27,7 @@ impl DaedalusApp {
         };
         self.diagnostics.report = None;
         self.diagnostics.ticket = None;
-        self.state.settings.error = None;
+        self.state.settings.clear_error();
         if self.state.connection == ConnectionState::Connected {
             let ticket = Uuid::new_v4();
             if self.send_command(UiCommand::InspectDiagnostics {

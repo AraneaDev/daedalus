@@ -1,4 +1,5 @@
 use clap::ValueEnum;
+use daedalus_proto::actions::DefaultAgent;
 
 /// First-class Agent pane CLI presets selectable via `--agent` or the in-app picker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, ValueEnum)]
@@ -11,7 +12,34 @@ pub enum AgentPreset {
 }
 
 impl AgentPreset {
-    pub const ALL: [Self; 4] = [Self::Agy, Self::Claude, Self::Codex, Self::Shell];
+    /// Picker order, taken from `DefaultAgent::ALL`.
+    pub const ALL: [Self; DefaultAgent::ALL.len()] = {
+        let mut all = [Self::Agy; DefaultAgent::ALL.len()];
+        let mut index = 0;
+        while index < all.len() {
+            all[index] = Self::from_default(DefaultAgent::ALL[index]);
+            index += 1;
+        }
+        all
+    };
+
+    const fn from_default(agent: DefaultAgent) -> Self {
+        match agent {
+            DefaultAgent::Agy => Self::Agy,
+            DefaultAgent::Claude => Self::Claude,
+            DefaultAgent::Codex => Self::Codex,
+            DefaultAgent::Shell => Self::Shell,
+        }
+    }
+
+    pub const fn default_agent(self) -> DefaultAgent {
+        match self {
+            Self::Agy => DefaultAgent::Agy,
+            Self::Claude => DefaultAgent::Claude,
+            Self::Codex => DefaultAgent::Codex,
+            Self::Shell => DefaultAgent::Shell,
+        }
+    }
 
     pub const fn label(&self) -> &'static str {
         match self {
@@ -23,20 +51,17 @@ impl AgentPreset {
     }
 
     pub const fn short_name(&self) -> &'static str {
-        match self {
-            Self::Agy => "agy",
-            Self::Claude => "claude",
-            Self::Codex => "codex",
-            Self::Shell => "shell",
-        }
+        self.default_agent().id()
+    }
+
+    pub const fn display_name(self) -> &'static str {
+        self.default_agent().display_name()
     }
 
     pub fn command(&self) -> Option<Vec<String>> {
         match self {
-            Self::Agy => Some(vec!["agy".to_string()]),
-            Self::Claude => Some(vec!["claude".to_string()]),
-            Self::Codex => Some(vec!["codex".to_string()]),
             Self::Shell => None,
+            _ => Some(vec![self.short_name().to_string()]),
         }
     }
 
@@ -50,4 +75,28 @@ impl AgentPreset {
     pub(crate) fn from_executable(program: &str) -> Option<Self> {
         daedalus_proto::agent_launch_preset(program).and_then(Self::from_cli_name)
     }
+}
+
+impl From<DefaultAgent> for AgentPreset {
+    fn from(agent: DefaultAgent) -> Self {
+        Self::from_default(agent)
+    }
+}
+
+impl From<AgentPreset> for DefaultAgent {
+    fn from(preset: AgentPreset) -> Self {
+        preset.default_agent()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn presets_follow_the_default_agent_list() {
+    assert_eq!(AgentPreset::ALL.map(DefaultAgent::from), DefaultAgent::ALL);
+    assert_eq!(
+        AgentPreset::ALL.map(|preset| preset.short_name()),
+        ["agy", "claude", "codex", "shell"]
+    );
+    assert_eq!(AgentPreset::Agy.command(), Some(vec!["agy".to_string()]));
+    assert_eq!(AgentPreset::Shell.command(), None);
 }

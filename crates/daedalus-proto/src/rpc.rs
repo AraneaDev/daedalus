@@ -1,7 +1,8 @@
+use crate::terminal_grid::{GridDelta, GridRow, GridSnapshot, SearchMatch};
 use crate::types::{
     AgentState, ContainerHealth, ExternalStatus, FailureTrace, GitWorkspaceStatus, GitWorktreeInfo,
-    GridDelta, GridRow, GridSnapshot, PaneId, PaneRole, PaneStatus, PaneSummary, PortMapping,
-    SearchMatch, StatusLevel, WorkspaceId, WorkspaceInfo,
+    PaneId, PaneRole, PaneStatus, PaneSummary, PortMapping, StatusLevel, WorkspaceId,
+    WorkspaceInfo,
 };
 use crate::workbench::{
     ConflictChoice, WidgetActionResult, WidgetDefinition, WidgetLibrary, WidgetResult,
@@ -46,6 +47,12 @@ pub struct SetupInspection {
     pub dependency_install: Option<Vec<String>>,
     pub host: String,
     pub platform: String,
+    /// Install argv per missing tool. `None` from daemons that predate it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_commands: Option<std::collections::BTreeMap<String, Vec<String>>>,
+    /// Official setup guide URL per missing tool. `None` from daemons that predate it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guides: Option<std::collections::BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
