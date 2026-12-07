@@ -3,6 +3,7 @@ use super::{
 };
 use crate::accept_backoff::AcceptBackoff;
 use crate::registry::Registry;
+use crate::watch_flag::wait_until_set;
 use catalog::CatalogScope;
 use daedalus_proto::actions::{ActionOrigin, ActionRequest, VERSION, catalog, error_code};
 use daedalus_proto::actions_v2::{ActionCall, ActionRequest as V2Request, EventCursor};
@@ -64,7 +65,7 @@ impl WebListener {
         let mut backoff = AcceptBackoff::new("web_workbench");
         loop {
             tokio::select! {
-                _ = super::wait_for_done(&mut shutdown) => break,
+                _ = wait_until_set(&mut shutdown) => break,
                 Some(result) = connections.join_next(), if !connections.is_empty() => {
                     report_task_exit("web_connection", TaskKind::Client, Phase::Running, result);
                 }

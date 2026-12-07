@@ -6,10 +6,7 @@ use super::cargo_controls::CargoControls;
 use super::choice_dialogs::{ChoiceControls, FailureRecipientControls};
 use super::modal_ids::ModalIds;
 use super::widget_footer::WidgetFooterControls;
-use super::{
-    active_workspace::agent_state_description, bounds, named, next_control_group,
-    workspace_controls::WorkspaceControls,
-};
+use super::{bounds, named, next_control_group, workspace_controls::WorkspaceControls};
 use accesskit::{Action, ActionRequest, Node, NodeId, Role, TreeId};
 use daedalus_proto::{PaneId, PaneRole, WorkspaceId};
 use daedalus_ui::layout::footer::WidgetFooterCellKind;
@@ -409,10 +406,10 @@ impl TerminalControls {
                 .get(&id)
                 .and_then(|pane| pane.summary.agent_state)
             {
-                let status = agent_state_description(agent);
+                let status = agent.header_description();
                 let description = match tab.description() {
                     Some(text) => format!("{text}. {status}"),
-                    None => status,
+                    None => status.to_owned(),
                 };
                 tab.set_description(description);
             }

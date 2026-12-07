@@ -30,49 +30,85 @@ export function createCommandPalette({
   let renderedCommandSignature = "";
   let renderedCommandPane;
 
+  const command = (label, run, available, action, extra = {}) => ({ label, run, available, action, ...extra });
+
+  function commandGroups({ terminalView, hasWorkspace, hasTerminal }) {
+    return {
+      Workspace: [
+        command("Terminals", () => byId("back-to-terminals").click(), !terminalView, null, { keywords: "back to terminal", icon: "terminal-actions" }),
+        command("New workspace", features().setup.askWorkspace, true, "workspace.create_manual"),
+        command("Workspace settings", () => byId("open-settings").click(), true, "settings.get"),
+        command("Agent Board", () => byId("open-board").click(), hasWorkspace, "agent.board"),
+        command("Refresh workspace", refreshAll, true, "workspace.state"),
+        command("Sharing", () => byId("open-sharing").click(), true, "sharing.repo_status"),
+        command("Activity", () => byId("open-activity").click(), hasWorkspace, "workspace.activity", { keywords: "workspace activity" }),
+        command("Workspace actions", () => byId("workspace-actions").click(), hasWorkspace, null, { icon: "launch" }),
+        command("Launch or stop sessions", () => openWorkspaceSessions(workspaceMenuScope()), hasWorkspace, null, { icon: "split" }),
+        command("Run saved tests", runSavedTests, currentSavedRunners().length > 0, "setup.launch_runner", { keywords: "run tests saved runners" }),
+        command("Project actions", () => openProjectActions(workspaceMenuScope()), Boolean(activeWorkspace()?.manifest?.actions?.length), null, { icon: "launch" }),
+      ],
+      Terminal: [
+        command("Search terminal", () => toggleSearch(true), hasTerminal, "terminal.search", { keywords: "find terminal text", shortcut: "F" }),
+        command("Add terminal", () => openPaneForm(), hasWorkspace, "terminal.spawn"),
+        command("Focus terminal", focusTerminalCapture, hasTerminal, "terminal.send_bytes"),
+        command("Show image preview", () => {
+          selectTerminalTab(imageTabId);
+          byId("terminals").querySelector('[aria-current="true"]')?.focus({ preventScroll: true });
+        }, terminalView && imagePreview.tab() != null, null, { icon: "image" }),
+        command("Terminal actions", showTerminalMenu, hasTerminal, null, { icon: "terminal-actions" }),
+        command("Inspect runner failure", showFailure, terminalView && paneSummary()?.role === "runner", "terminal.failure_trace"),
+        command("Close terminal", closeSelectedTerminal, hasTerminal && !imagePreview.selected(), "terminal.close",
+          { shortcut: "Shift+X", description: "Stops the selected terminal process after confirmation." }),
+        command("Close image preview", closeSelectedTerminal, hasTerminal && imagePreview.selected(), null,
+          { keywords: "close terminal", icon: "close", shortcut: "Shift+X" }),
+      ],
+      App: [
+        command(byId("theme-tooltip").textContent, toggleTheme, true, null, { keywords: "change theme", icon: byId("theme").dataset.icon }),
+        command("Diagnostics", showDiagnostics, true, "session.inspect"),
+      ],
+    };
+  }
+
+  // One group's rows. `focusLabel` names the row that should take focus back, if any.
+  function commandSection(group, matches, { first, focusLabel }) {
+    const section = element("div");
+    section.className = "command-group";
+    section.setAttribute("role", "group");
+    section.setAttribute("aria-label", group);
+    const heading = element("div", group);
+    heading.className = "command-group-heading";
+    heading.setAttribute("aria-hidden", "true");
+    section.append(heading);
+    let focusRow;
+    for (const [index, { label, run, action, icon = commandIcons[action], shortcut, description }] of matches.entries()) {
+      const row = button(label, () => { commands.close(); void run(); }, action, icon);
+      row.dataset.command = label;
+      if (first && index === 0) row.dataset.firstCommand = "";
+      if (shortcut) {
+        row.setAttribute("aria-keyshortcuts", commandPrimaryModifier.accessible + "+" + shortcut);
+        const key = element("kbd", commandPrimaryModifier.visible + "+" + shortcut);
+        key.setAttribute("aria-hidden", "true");
+        row.append(key);
+      }
+      if (description) {
+        row.classList.add("command-danger");
+        row.setAttribute("aria-description", description);
+      }
+      if (label === focusLabel) focusRow = row;
+      section.append(row);
+    }
+    return { section, focusRow };
+  }
+
   function renderCommands() {
     const query = commandQuery.value.trim().toLowerCase();
     const terminalView = !byId("terminals-view").hidden;
     const hasWorkspace = Boolean(activeWorkspace());
     const hasTerminal = terminalView && Boolean(paneId());
-    const groups = {
-      Workspace: [
-        ["Terminals", () => byId("back-to-terminals").click(), !terminalView, null, "back to terminal", "terminal-actions"],
-        ["New workspace", features().setup.askWorkspace, true, "workspace.create_manual"],
-        ["Workspace settings", () => byId("open-settings").click(), true, "settings.get"],
-        ["Agent Board", () => byId("open-board").click(), hasWorkspace, "agent.board"],
-        ["Refresh workspace", refreshAll, true, "workspace.state"],
-        ["Sharing", () => byId("open-sharing").click(), true, "sharing.repo_status"],
-        ["Activity", () => byId("open-activity").click(), hasWorkspace, "workspace.activity", "workspace activity"],
-        ["Workspace actions", () => byId("workspace-actions").click(), hasWorkspace, null, "", "launch"],
-        ["Launch or stop sessions", () => openWorkspaceSessions(workspaceMenuScope()), hasWorkspace, null, "", "split"],
-        ["Run saved tests", runSavedTests, currentSavedRunners().length > 0, "setup.launch_runner", "run tests saved runners"],
-        ["Project actions", () => openProjectActions(workspaceMenuScope()), Boolean(activeWorkspace()?.manifest?.actions?.length), null, "", "launch"],
-      ],
-      Terminal: [
-        ["Search terminal", () => toggleSearch(true), hasTerminal, "terminal.search", "find terminal text", undefined, "F"],
-        ["Add terminal", () => openPaneForm(), hasWorkspace, "terminal.spawn"],
-        ["Focus terminal", focusTerminalCapture, hasTerminal, "terminal.send_bytes"],
-        ["Show image preview", () => {
-          selectTerminalTab(imageTabId);
-          byId("terminals").querySelector('[aria-current="true"]')?.focus({ preventScroll: true });
-        }, terminalView && imagePreview.tab() != null, null, "", "image"],
-        ["Terminal actions", showTerminalMenu, hasTerminal, null, "", "terminal-actions"],
-        ["Inspect runner failure", showFailure, terminalView && paneSummary()?.role === "runner", "terminal.failure_trace"],
-        ["Close terminal", closeSelectedTerminal, hasTerminal && !imagePreview.selected(),
-          "terminal.close", "", undefined, "Shift+X", "Stops the selected terminal process after confirmation."],
-        ["Close image preview", closeSelectedTerminal, hasTerminal && imagePreview.selected(), null, "close terminal", "close", "Shift+X"],
-      ],
-      App: [
-        [byId("theme-tooltip").textContent, toggleTheme, true, null, "change theme", byId("theme").dataset.icon],
-        ["Diagnostics", showDiagnostics, true, "session.inspect"],
-      ],
-    };
+    const groups = commandGroups({ terminalView, hasWorkspace, hasTerminal });
     const order = hasTerminal ? ["Terminal", "Workspace", "App"] : ["Workspace", "Terminal", "App"];
-    const matchedGroups = order.map((group) => [group, groups[group].filter(([label, , available, , keywords = ""]) =>
-      available && `${label} ${keywords}`.toLowerCase().includes(query))])
-      .filter(([, matches]) => matches.length);
-    const signature = JSON.stringify(matchedGroups.map(([group, matches]) => [group, matches.map(([label]) => label)]));
+    const matchedGroups = matchCommands(groups, order, query);
+    const signature = JSON.stringify(matchedGroups.map(([group, matches]) => [group, matches.map(({ label }) => label)]));
     const paneChanged = renderedCommandPane !== paneId();
     if (signature === renderedCommandSignature && !paneChanged) return;
     renderedCommandSignature = signature;
@@ -81,34 +117,10 @@ export function createCommandPalette({
     const focused = document.activeElement;
     const focusedCommand = commandResults.contains(focused) ? focused.dataset.command : null;
     let nextFocus;
-    let first = true;
-    const sections = matchedGroups.map(([group, matches]) => {
-      const section = element("div");
-      section.className = "command-group";
-      section.setAttribute("role", "group");
-      section.setAttribute("aria-label", group);
-      const heading = element("div", group);
-      heading.className = "command-group-heading";
-      heading.setAttribute("aria-hidden", "true");
-      section.append(heading);
-      for (const [label, run, , action, , icon = commandIcons[action], shortcut, description] of matches) {
-        const row = button(label, () => { commands.close(); void run(); }, action, icon);
-        row.dataset.command = label;
-        if (first) row.dataset.firstCommand = "";
-        first = false;
-        if (shortcut) {
-          row.setAttribute("aria-keyshortcuts", commandPrimaryModifier.accessible + "+" + shortcut);
-          const key = element("kbd", commandPrimaryModifier.visible + "+" + shortcut);
-          key.setAttribute("aria-hidden", "true");
-          row.append(key);
-        }
-        if (description) {
-          row.classList.add("command-danger");
-          row.setAttribute("aria-description", description);
-        }
-        if (label === focusedCommand && !(paneChanged && group === "Terminal")) nextFocus = row;
-        section.append(row);
-      }
+    const sections = matchedGroups.map(([group, matches], index) => {
+      const focusLabel = paneChanged && group === "Terminal" ? null : focusedCommand;
+      const { section, focusRow } = commandSection(group, matches, { first: index === 0, focusLabel });
+      if (focusRow) nextFocus = focusRow;
       return section;
     });
     const scrollTop = commandResults.scrollTop;
@@ -178,4 +190,11 @@ export function createCommandPalette({
   });
 
   return { commandIcons };
+}
+
+// The available commands whose label or keywords contain `query`, as [group, matches] in `order`; empty groups dropped.
+function matchCommands(groups, order, query) {
+  return order.map((group) => [group, groups[group].filter(({ label, available, keywords = "" }) =>
+    available && `${label} ${keywords}`.toLowerCase().includes(query))])
+    .filter(([, matches]) => matches.length);
 }

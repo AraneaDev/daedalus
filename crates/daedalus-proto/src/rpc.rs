@@ -336,11 +336,30 @@ pub enum PersistenceHealth {
 }
 
 impl PersistenceHealth {
+    pub const ALL: [Self; 3] = [
+        Self::Durable,
+        Self::TemporarySnapshotRejected,
+        Self::NotConfigured,
+    ];
+
+    /// Shown when the daemon reports no persistence health.
+    pub const UNAVAILABLE: &'static str = "Workspace persistence health is unavailable.";
+
+    /// What this health means for the workspace, as diagnostics show it.
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Durable => "Workspace changes are saved.",
+            Self::TemporarySnapshotRejected => {
+                "Workspace changes are temporary. Repair the rejected snapshot and restart the daemon."
+            }
+            Self::NotConfigured => "Workspace persistence is not configured.",
+        }
+    }
+
+    /// The description, for the one health that warrants a warning.
     pub fn warning(self) -> Option<&'static str> {
         match self {
-            Self::TemporarySnapshotRejected => Some(
-                "Workspace changes are temporary. Repair the rejected snapshot and restart the daemon.",
-            ),
+            Self::TemporarySnapshotRejected => Some(self.description()),
             Self::Durable | Self::NotConfigured => None,
         }
     }

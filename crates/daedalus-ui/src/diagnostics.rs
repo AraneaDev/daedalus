@@ -184,12 +184,15 @@ impl DaedalusApp {
             if let Some(session) = &report.session {
                 use daedalus_proto::PersistenceHealth;
                 if self.state.persistence_warning().is_none() {
-                    session_lines.push(match session.persistence_health {
-                        Some(PersistenceHealth::Durable) => "Workspace changes are saved.",
-                        Some(PersistenceHealth::NotConfigured) => "Workspace persistence is not configured.",
-                        Some(PersistenceHealth::TemporarySnapshotRejected) => "Workspace changes are temporary. Repair the rejected snapshot and restart the daemon.",
-                        None => "Workspace persistence health is unavailable.",
-                    }.into());
+                    session_lines.push(
+                        session
+                            .persistence_health
+                            .map_or(
+                                PersistenceHealth::UNAVAILABLE,
+                                PersistenceHealth::description,
+                            )
+                            .into(),
+                    );
                 }
                 session_lines.push(format!("Session origin · {}", session.origin.label()));
                 session_lines.push(format!("Session ID · {}", session.session_id));

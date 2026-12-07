@@ -3,7 +3,7 @@ use super::{
     TerminalControls, WORKSPACE, WORKSPACE_TITLE, bounds, named,
 };
 use accesskit::{Action, Node, NodeId, Role};
-use daedalus_proto::{AgentState, PaneStatus};
+use daedalus_proto::PaneStatus;
 use daedalus_ui::layout::{WorkspaceControl, WorkspaceLayout};
 use daedalus_ui::selection::extract_viewport_text;
 use daedalus_ui::state::{AppState, ConnectionState, WorkspaceView};
@@ -145,7 +145,7 @@ pub(super) fn append_active_workspace(
         let mut description = status;
         if let Some(agent) = pane.summary.agent_state {
             description.push_str(". ");
-            description.push_str(&agent_state_description(agent));
+            description.push_str(agent.header_description());
         }
         let pane_layout = layout.and_then(|layout| layout.pane(state.focused_role));
         if let Some(pane_layout) = pane_layout {
@@ -177,11 +177,4 @@ pub(super) fn append_active_workspace(
         .unwrap_or(focus);
     nodes.push((WORKSPACE, workspace));
     focus
-}
-
-pub(super) fn agent_state_description(agent: AgentState) -> String {
-    match agent {
-        AgentState::WaitingForApproval => "Agent waiting for approval".into(),
-        _ => format!("Agent {agent}"),
-    }
 }

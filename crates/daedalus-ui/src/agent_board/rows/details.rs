@@ -1,7 +1,7 @@
 use super::{append_brief_lines, append_wrapped, append_wrapped_as, brief_fields};
 use crate::agent_board::{
     Action, AgentBoard, Appearance, Cell, Details, EditorKind, Rows, Stage, button,
-    cancellation_blocker, control, label, outcome_label, result_event, retained_brief,
+    cancellation_blocker, control, label, result_event, retained_brief,
 };
 use crate::state::AppState;
 use daedalus_proto::PaneRole;
@@ -70,7 +70,7 @@ fn result_detail_rows(rows: &mut Rows, panel: &AgentBoard, sequence: u64, span: 
     }) = result_event(panel, sequence)
     {
         rows.push(vec![label(
-            format!("{} · {name}", outcome_label(*outcome)),
+            format!("{} · {name}", outcome.label()),
             Appearance::Section,
         )]);
         let fields = retained_brief(panel, *task).map_or_else(

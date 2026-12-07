@@ -236,7 +236,7 @@ impl DaedalusApp {
             let status = focused_pane?.summary.agent_state?;
             daedalus_ui::presentation::pane_agent_status_rect(
                 layout.pane(role)?,
-                daedalus_ui::presentation::agent_state_label(status),
+                status.header_label(),
                 scale_factor,
             )
         };

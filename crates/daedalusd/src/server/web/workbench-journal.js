@@ -4,6 +4,7 @@ import {
   focusTerminalCapture, paneSummary, roleLabels, screen, session, setPane, showDialog, showTerminalRow,
   showTerminalSurface, viewport,
 } from "./workbench.js";
+import { workspaceStatusLevels } from "./workbench-workspace-rail-model.js";
 
 const journalReplays = new Map();
 let journal;
@@ -98,19 +99,42 @@ async function refreshJournal() {
     if (isCurrentJournal(expected)) byId("journal-status").textContent = error.message;
   } finally { expected.loading = false; }
 }
+// The journal and the recap word activity as the desktop does: proto `ActivityKind::journal_text`
+// and its `Display`. Placeholders name fields of the entry; {role} and {level} show their labels.
+const agentActivityLabels = {
+  idle: "Agent became idle", thinking: "Agent started thinking",
+  waiting_for_approval: "Check agent · approval signal", error: "Agent reported an error",
+};
+const journalActivityText = new Map([
+  ["AgentOutput", "Agent output · Row {row}"],
+  ["Command", "{role} command · exit {exit_code}"],
+  ["Exit", "{role} exited · code {exit_code}"],
+  ["ExitWithoutCode", "{role} exited"],
+  ["Ports", "Bound ports · {bound}"],
+  ["Containers", "Containers · {total} total, {unhealthy} unhealthy"],
+  ["Git", "Git status changed"],
+  ["External", "External status · {level}"],
+  ["ExternalCleared", "External status cleared"]
+]);
+const recapActivityText = new Map([
+  ["AgentOutput", "Agent pane produced output"],
+  ["Ports", "Ports changed · {bound} bound"],
+  ["Containers", "Containers · {total} reported, {unhealthy} unhealthy"]
+]);
+function activityText(templates, kind, data) {
+  if (kind === "Agent") return agentActivityLabels[data.state] ?? "Agent state · " + data.state.replaceAll("_", " ");
+  const key = kind === "Exit" && data.exit_code == null ? "ExitWithoutCode" : kind;
+  const template = templates.get(key) ?? journalActivityText.get(key);
+  if (template == null) return "Workspace updated";
+  return template.replaceAll(/\{(\w+)\}/g, (_, field) => {
+    if (field === "role") return roleLabels[data.role];
+    if (field === "row") return String(data.abs_row + 1);
+    if (field === "level") return workspaceStatusLevels[data.level] ?? data.level;
+    return String(data[field]);
+  });
+}
 function describeActivity(kind, data) {
-  switch (kind) {
-    case "AgentOutput": return "Agent output · Row " + (data.abs_row + 1);
-    case "Agent": return "Agent state · " + data.state.replaceAll("_", " ");
-    case "Command": return roleLabels[data.role] + " command · exit " + data.exit_code;
-    case "Exit": return roleLabels[data.role] + " exited" + (data.exit_code == null ? "" : " · exit " + data.exit_code);
-    case "Ports": return "Bound ports · " + data.bound;
-    case "Containers": return "Containers · " + data.total + " total, " + data.unhealthy + " unhealthy";
-    case "Git": return "Git status changed";
-    case "External": return "External status · " + data.level;
-    case "ExternalCleared": return "External status cleared";
-    default: return "Workspace updated";
-  }
+  return activityText(journalActivityText, kind, data);
 }
 
 const recapCursors = new Map();
@@ -184,15 +208,7 @@ function activityKind(entry) {
   return typeof entry.kind === "string" ? [entry.kind, {}] : Object.entries(entry.kind)[0];
 }
 function describeRecap(kind, data) {
-  if (kind === "AgentOutput") return "Agent pane produced output";
-  if (kind === "Agent") return ({
-    idle: "Agent became idle", thinking: "Agent started thinking",
-    waiting_for_approval: "Check agent · approval signal", error: "Agent reported an error",
-  })[data.state] ?? describeActivity(kind, data);
-  if (kind === "Ports") return "Ports changed · " + data.bound + " bound";
-  if (kind === "Exit") return roleLabels[data.role] + " exited" + (data.exit_code == null ? "" : " · code " + data.exit_code);
-  if (kind === "Containers") return "Containers · " + data.total + " reported, " + data.unhealthy + " unhealthy";
-  return describeActivity(kind, data);
+  return activityText(recapActivityText, kind, data);
 }
 function renderWorkspaceRecap(visit, { entries, gap }, first) {
   const latest = entries.slice().reverse().map(activityKind);

@@ -8,7 +8,7 @@ use super::{
     inbox_openers, inbox_rows, label,
     label_layout::{finish_layout, measure_board_label, wrapped_label_lines},
     navigation_row, participant_heading, participant_refresh_rows, participants_rows, plans,
-    policy_label, setup_step, submit_label, task_rows,
+    setup_step, task_rows,
 };
 use crate::{
     geometry::Rect,
@@ -1026,14 +1026,14 @@ fn layout_board_context(
     );
     let mut status = vec![
         label(lead, Appearance::Section),
-        label(policy_label(snapshot.mode), Appearance::Muted),
+        label(snapshot.mode.label(), Appearance::Muted),
     ];
     if flags.context_refresh {
         status.push(button("Refresh board", Action::CheckBoard));
     }
     if lead_online {
         status.push(control(
-            submit_label(snapshot.mode),
+            snapshot.mode.submit_label(),
             Action::Edit(EditorKind::Dispatch),
             Appearance::Primary,
         ));

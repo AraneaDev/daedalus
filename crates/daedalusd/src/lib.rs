@@ -18,6 +18,7 @@ mod setup;
 pub mod shell_integration;
 pub mod supervisor;
 mod terminal_wire;
+mod watch_flag;
 pub mod workbench;
 pub mod worktree;
 

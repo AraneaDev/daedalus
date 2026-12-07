@@ -1,4 +1,3 @@
-use super::activity_label;
 use crate::agent_board::label_layout::{board_label_width, with_board_label_layout};
 use crate::agent_board::{
     Action, AgentBoard, Appearance, Cell, EditorKind, Rows, button, control, label,
@@ -128,7 +127,7 @@ pub(in crate::agent_board) fn inbox_rows(
                     } else {
                         layout.append(
                             &mut rows,
-                            &activity_label(&event.kind),
+                            &event.kind.describe(),
                             label_width,
                             scale,
                             Appearance::BoardMeta,

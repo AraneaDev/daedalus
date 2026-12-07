@@ -3,8 +3,8 @@ use crate::bridge::UiEvent;
 use crate::pane_view::PaneViewState;
 use daedalus_proto::types::Workspace;
 use daedalus_proto::{
-    AgentState, ContainerHealth, ExternalStatus, GitWorkspaceStatus, PaneId, PaneRole, PortMapping,
-    ServerEvent,
+    ActivityKind, ContainerHealth, ExternalStatus, GitWorkspaceStatus, PaneId, PaneRole,
+    PortMapping, ServerEvent,
 };
 use std::collections::HashMap;
 
@@ -31,11 +31,8 @@ impl Recap {
                 state,
             } => {
                 if pane(*pane_id).and_then(|p| p.agent_state) != Some(*state) {
-                    self.record(*workspace_id, Some(*pane_id), || match state {
-                        AgentState::WaitingForApproval => "Check agent · approval signal".into(),
-                        AgentState::Error => "Agent reported an error".into(),
-                        AgentState::Idle => "Agent became idle".into(),
-                        AgentState::Thinking => "Agent started thinking".into(),
+                    self.record(*workspace_id, Some(*pane_id), || {
+                        state.activity_label().into()
                     });
                 }
             }
@@ -127,7 +124,10 @@ impl Recap {
         }
         if ws.bound_ports != *bound_ports {
             self.record(ws.id, None, || {
-                format!("Ports changed · {} bound", bound_ports.len())
+                ActivityKind::Ports {
+                    bound: bound_ports.len(),
+                }
+                .to_string()
             });
         }
         if ws.containers != *containers {

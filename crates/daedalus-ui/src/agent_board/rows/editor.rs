@@ -1,7 +1,7 @@
 use super::{append_brief_lines, append_wrapped, append_wrapped_as, brief_fields};
 use crate::agent_board::{
     Action, Appearance, Cell, Editor, EditorKind, Field, Rows, button, control, eligible_panes,
-    label, outcome_label, pane_name, submit_label,
+    label, pane_name,
 };
 use crate::state::AppState;
 use daedalus_proto::agent_bus::{ApprovalMode, Board, Outcome};
@@ -34,7 +34,7 @@ pub(in crate::agent_board) fn editor_rows(
     scale: f32,
 ) -> (Rows, Vec<Cell>) {
     let title = match editor.kind {
-        EditorKind::Dispatch => submit_label(board.mode),
+        EditorKind::Dispatch => board.mode.submit_label(),
         EditorKind::Join(_) if editor.goal_parent.is_some() => "Add existing terminal",
         _ => editor.kind.title(),
     };
@@ -153,7 +153,7 @@ pub(in crate::agent_board) fn editor_rows(
                 .into_iter()
                 .map(|outcome| {
                     control(
-                        outcome_label(outcome),
+                        outcome.label(),
                         Action::SetOutcome(outcome),
                         if editor.outcome == outcome {
                             Appearance::Selected
@@ -171,7 +171,7 @@ pub(in crate::agent_board) fn editor_rows(
         && state.agent_board.pending.is_none()
     {
         let label = match editor.kind {
-            EditorKind::Dispatch => submit_label(board.mode),
+            EditorKind::Dispatch => board.mode.submit_label(),
             EditorKind::Finish { .. } => "Save task outcome",
             EditorKind::Message => "Send message",
             EditorKind::Join(_) | EditorKind::Rebind { .. } => editor.kind.title(),

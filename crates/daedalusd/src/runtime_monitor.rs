@@ -11,6 +11,7 @@ pub use local_ports::{
 
 use crate::process::monitor_root::MonitorRoot;
 use crate::registry::Registry;
+use crate::watch_flag::wait_until_set;
 use crate::worktree;
 use bollard::Docker;
 use daedalus_proto::{ContainerHealth, GitWorkspaceStatus, PortMapping, WorkspaceId};
@@ -40,14 +41,6 @@ pub struct WorkspaceMonitorTarget {
 pub(crate) struct ActiveMonitorTarget {
     pub(crate) snapshot: WorkspaceMonitorTarget,
     pub(crate) monitor_roots: Vec<MonitorRoot>,
-}
-
-async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
-    while !*shutdown.borrow() {
-        if shutdown.changed().await.is_err() {
-            break;
-        }
-    }
 }
 
 /// Polls local ports, Git status, and Docker Compose health independently and
@@ -98,7 +91,7 @@ async fn tick_or_shutdown(
 ) -> bool {
     tokio::select! {
         biased;
-        _ = wait_for_shutdown(shutdown) => false,
+        _ = wait_until_set(shutdown) => false,
         _ = interval.tick() => true,
     }
 }
@@ -114,7 +107,7 @@ async fn resolve_local_sample(
             // surviving processes so their ports stay visible.
             tokio::select! {
                 biased;
-                _ = wait_for_shutdown(shutdown) => None,
+                _ = wait_until_set(shutdown) => None,
                 result = tokio::task::spawn_blocking(move || sample_ports(roots)) =>
                     Some(result.map_err(LocalProbeFailure::from_join).and_then(|sample| sample)),
             }
@@ -143,7 +136,7 @@ async fn monitor_local(
         }
         let result = tokio::select! {
             biased;
-            _ = wait_for_shutdown(&mut shutdown) => return,
+            _ = wait_until_set(&mut shutdown) => return,
             result = probe(&targets) => result
         };
         let mut failures = HashSet::new();
@@ -218,7 +211,7 @@ async fn monitor_git(
             }
             let finished = tokio::select! {
                 biased;
-                _ = wait_for_shutdown(&mut shutdown) => return,
+                _ = wait_until_set(&mut shutdown) => return,
                 result = probes.join_next() => result,
             };
             match finished {
@@ -267,7 +260,7 @@ async fn monitor_docker(
         if docker_client.is_none() {
             docker_client = tokio::select! {
                 biased;
-                _ = wait_for_shutdown(&mut shutdown) => return,
+                _ = wait_until_set(&mut shutdown) => return,
                 result = tokio::task::spawn_blocking(connect.clone()) => match result {
                     Ok(client) => client,
                     Err(error) => {
@@ -302,7 +295,7 @@ async fn monitor_docker(
             }
             let finished = tokio::select! {
                 biased;
-                _ = wait_for_shutdown(&mut shutdown) => return,
+                _ = wait_until_set(&mut shutdown) => return,
                 result = probes.join_next() => result,
             };
             match finished {
@@ -523,7 +516,7 @@ mod tests {
                 _ => {
                     let mut empty_ready = empty_ready.clone();
                     tokio::spawn(async move {
-                        wait_for_shutdown(&mut empty_ready).await;
+                        wait_until_set(&mut empty_ready).await;
                         HashMap::from([(id, Ok((Vec::new(), Vec::new())))])
                     })
                 }

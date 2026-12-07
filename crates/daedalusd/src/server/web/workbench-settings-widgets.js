@@ -4,7 +4,7 @@ import { createWidgetEditor } from "./workbench-widget-editor.js";
 import {
   beginWidgetResultRead, currentWidgetResultCache, endManualWidgetRead, manualWidgetRead, startManualWidgetRead,
 } from "./workbench-widget-results.js";
-import { renderWidgetDetails, renderWidgetResult } from "./workbench-widget-surfaces.js";
+import { renderWidgetDetails, renderWidgetResult, renderWidgetStripItem, reportMetrics } from "./workbench-widget-cards.js";
 import { currentLibraryConnection } from "./workbench-widget-template-library.js";
 
 function renderWidgetPicker(picker, parent, widgets, widget, actions) {
@@ -175,7 +175,7 @@ export function createWidgetSettings({
       const freshness = element("p", "Last read · " + (readAt ?? "Unavailable"));
       freshness.className = "widget-result-freshness";
       update.append(freshness);
-      const entries = [...widgetSurfaces().reportMetrics(elements, value), ...(value?.details ?? [])];
+      const entries = [...reportMetrics(elements, value), ...(value?.details ?? [])];
       if (entries.length) {
         const details = renderWidgetDetails(entries);
         details.open = Boolean(open);
@@ -269,7 +269,7 @@ export function createWidgetSettings({
 
   const { openWidgetEditor, syncWidgetEditorTemplates } = createWidgetEditor({
     cachedSettingsState, captureSettingsSection, currentDefinition, recordSettings, settingsStatus,
-    renderWidgetStripItem: (name, definition, result) => widgetSurfaces().renderWidgetStripItem(name, definition, result),
+    renderWidgetStripItem: (name, definition, result) => renderWidgetStripItem(name, definition, result),
     settingsSnapshot() {
       const { baseline, workspace } = browserSettings;
       return { baseline, workspace };

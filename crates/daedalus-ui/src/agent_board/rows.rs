@@ -15,8 +15,8 @@ pub(super) use participants::{participant_heading, participant_refresh_rows, par
 pub(super) use tasks::task_rows;
 
 use super::label_layout::{board_label_width, with_board_label_layout};
-use super::{Appearance, Rows, label, outcome_label, policy_label};
-use daedalus_proto::agent_bus::{EventKind, Task};
+use super::{Appearance, Rows, label};
+use daedalus_proto::agent_bus::Task;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -60,33 +60,6 @@ pub(in crate::agent_board) fn brief_fields(task: &Task) -> [String; 4] {
         format!("Artifacts · {artifacts}"),
         format!("From {} to {}", task.from, task.to),
     ]
-}
-
-pub(in crate::agent_board) fn activity_label(event: &EventKind) -> String {
-    match event {
-        EventKind::Message { from, to, text } => format!("{from} → {to} · {text}"),
-        EventKind::TaskProposed { task } => format!("Task proposed · {} → {}", task.goal, task.to),
-        EventKind::TaskDispatched { task } => format!("Task queued · {} → {}", task.goal, task.to),
-        EventKind::TaskRejected { to, .. } => format!("Proposal rejected · {to}"),
-        EventKind::TaskClaimed { name, task } => {
-            format!("Task claimed · {name} · {}", &task.to_string()[..8])
-        }
-        EventKind::TaskCancelled { by, to, .. } => format!("Task cancelled · {by} → {to}"),
-        EventKind::Joined { name, .. } => format!("Participant joined · {name}"),
-        EventKind::ParticipantLeft { name } => format!("Participant left · {name}"),
-        EventKind::OrchestratorSelected { name } => format!("Orchestrator selected · {name}"),
-        EventKind::ApprovalModeChanged { mode } => {
-            format!("Approval policy · {}", policy_label(*mode))
-        }
-        EventKind::TaskFinished {
-            name,
-            outcome,
-            result,
-            ..
-        } => {
-            format!("{} · {name} · {result}", outcome_label(*outcome))
-        }
-    }
 }
 
 pub(in crate::agent_board) fn append_brief_lines(

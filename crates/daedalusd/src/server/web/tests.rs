@@ -1683,7 +1683,478 @@ fn browser_status_level_tables_match_the_status_levels() {
         serde_label_table(&StatusLevel::ALL, StatusLevel::label)
     );
     assert_eq!(
-        browser_label_table("/workbench-widget-surfaces.js", "widgetLevels"),
+        browser_label_table("/workbench-widget-cards.js", "widgetLevels"),
         serde_label_table(&StatusLevel::ALL, StatusLevel::severity_label)
+    );
+}
+
+/// Reads `const name = { key: ["a", "b"], ... };` from an embedded browser module.
+fn browser_array_table(
+    module: &str,
+    name: &str,
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    let (_, bytes) = super::assets::find(module).unwrap();
+    let source = std::str::from_utf8(bytes).unwrap();
+    let start = source.find(&format!("const {name} = {{")).unwrap();
+    let body = &source[start..];
+    let body = &body[body.find('{').unwrap() + 1..body.find("};").unwrap()];
+    body.split(']')
+        .map(|entry| entry.trim().trim_start_matches(',').trim())
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            let (key, values) = entry.split_once(':').unwrap();
+            let values = serde_json::from_str(&format!("{}]", values.trim())).unwrap();
+            (key.trim().trim_matches('"').to_owned(), values)
+        })
+        .collect()
+}
+
+#[test]
+fn browser_agent_status_tables_match_the_agent_states() {
+    use daedalus_proto::{AgentState, PaneStatus};
+    // The match fails to compile when a state is added without updating `ALL`.
+    let every_state = |state: AgentState| match state {
+        AgentState::Idle
+        | AgentState::Thinking
+        | AgentState::WaitingForApproval
+        | AgentState::Error => state,
+    };
+    assert_eq!(AgentState::ALL.map(every_state), AgentState::ALL);
+
+    let first = |table: std::collections::BTreeMap<String, Vec<String>>, column: usize| {
+        table
+            .into_iter()
+            .map(|(key, values)| (key, values[column].clone()))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let header = browser_array_table("/workbench-split-layout.js", "agentHeaderStates");
+    assert_eq!(
+        first(header.clone(), 0),
+        serde_label_table(&AgentState::ALL, AgentState::header_label)
+    );
+    assert_eq!(
+        first(header, 1),
+        serde_label_table(&AgentState::ALL, AgentState::header_description)
+    );
+
+    // The rail table also holds the process words shown when an Agent reports no state.
+    let mut rail = serde_label_table(&AgentState::ALL, AgentState::rail_label);
+    for status in [PaneStatus::Starting, PaneStatus::Busy, PaneStatus::Idle] {
+        let key = serde_json::to_value(status).unwrap();
+        let key = key.as_str().unwrap().to_owned();
+        let label = status.process_label().unwrap().to_owned();
+        // `idle` is both an Agent state and a process status; both read "Idle".
+        assert!(rail.get(&key).is_none_or(|existing| *existing == label));
+        rail.insert(key, label);
+    }
+    assert_eq!(
+        first(
+            browser_array_table("/workbench-workspace-rail-model.js", "workspaceAgentLabels"),
+            0
+        ),
+        rail
+    );
+}
+
+/// Fills a `workbench-journal.js` activity template the way `activityText` does.
+fn browser_activity_text(
+    templates: &std::collections::BTreeMap<String, String>,
+    agent_labels: &std::collections::BTreeMap<String, String>,
+    kind: &daedalus_proto::ActivityKind,
+) -> String {
+    use daedalus_proto::{ActivityKind, PaneRole, StatusLevel};
+    let value = serde_json::to_value(kind).unwrap();
+    let (tag, data) = match &value {
+        Value::String(tag) => (tag.clone(), Value::Null),
+        Value::Object(map) => {
+            let (tag, data) = map.iter().next().unwrap();
+            (tag.clone(), data.clone())
+        }
+        other => panic!("unexpected activity shape {other}"),
+    };
+    if let ActivityKind::Agent { .. } = kind {
+        return agent_labels[data["state"].as_str().unwrap()].clone();
+    }
+    let key = match kind {
+        ActivityKind::Exit {
+            exit_code: None, ..
+        } => "ExitWithoutCode".to_owned(),
+        _ => tag,
+    };
+    let mut text = templates[&key].clone();
+    while let Some(start) = text.find('{') {
+        let end = start + text[start..].find('}').unwrap();
+        let field = &text[start + 1..end];
+        let filled = match field {
+            "role" => serde_json::from_value::<PaneRole>(data["role"].clone())
+                .unwrap()
+                .label()
+                .to_owned(),
+            "row" => (data["abs_row"].as_u64().unwrap() + 1).to_string(),
+            "level" => StatusLevel::from_id(data["level"].as_str().unwrap())
+                .unwrap()
+                .label()
+                .to_owned(),
+            field => data[field].to_string(),
+        };
+        text.replace_range(start..=end, &filled);
+    }
+    text
+}
+
+#[test]
+fn browser_activity_text_matches_the_desktop() {
+    use daedalus_proto::{ActivityKind, AgentState, PaneId, PaneRole, StatusLevel};
+    let module = "/workbench-journal.js";
+    let agent_labels = browser_label_table(module, "agentActivityLabels");
+    assert_eq!(
+        agent_labels,
+        serde_label_table(&AgentState::ALL, AgentState::activity_label)
+    );
+    let journal = browser_map_table(module, "journalActivityText");
+    let mut recap = journal.clone();
+    recap.extend(browser_map_table(module, "recapActivityText"));
+
+    let pane_id = PaneId::new();
+    let mut kinds = vec![
+        ActivityKind::AgentOutput {
+            pane_id,
+            abs_row: 12,
+            pane_seq: 3,
+            history_generation: 1,
+        },
+        ActivityKind::Ports { bound: 3 },
+        ActivityKind::Containers {
+            total: 4,
+            unhealthy: 1,
+        },
+        ActivityKind::Git,
+        ActivityKind::ExternalCleared,
+    ];
+    kinds.extend(AgentState::ALL.map(|state| ActivityKind::Agent { pane_id, state }));
+    kinds.extend(StatusLevel::ALL.map(|level| ActivityKind::External { level }));
+    for role in PaneRole::ALL {
+        kinds.push(ActivityKind::Command {
+            pane_id,
+            role,
+            exit_code: 2,
+        });
+        kinds.push(ActivityKind::Exit {
+            pane_id,
+            role,
+            exit_code: Some(1),
+        });
+        kinds.push(ActivityKind::Exit {
+            pane_id,
+            role,
+            exit_code: None,
+        });
+    }
+    // The match fails to compile when a kind is added without a sample above.
+    for kind in &kinds {
+        match kind {
+            ActivityKind::AgentOutput { .. }
+            | ActivityKind::Agent { .. }
+            | ActivityKind::Command { .. }
+            | ActivityKind::Exit { .. }
+            | ActivityKind::Ports { .. }
+            | ActivityKind::Containers { .. }
+            | ActivityKind::Git
+            | ActivityKind::External { .. }
+            | ActivityKind::ExternalCleared => {}
+        }
+    }
+
+    for kind in &kinds {
+        // Known difference: the desktop writes the role in lower case ("agent exited"),
+        // the browser capitalises it with its role label ("Agent exited").
+        let browser_role = |text: String| match kind {
+            ActivityKind::Command { role, .. } | ActivityKind::Exit { role, .. } => text
+                .strip_prefix(&role.to_string())
+                .map(|rest| format!("{}{rest}", role.label()))
+                .unwrap(),
+            _ => text,
+        };
+        assert_eq!(
+            browser_activity_text(&journal, &agent_labels, kind),
+            browser_role(kind.journal_text()),
+            "journal text for {kind:?}"
+        );
+        assert_eq!(
+            browser_activity_text(&recap, &agent_labels, kind),
+            browser_role(kind.to_string()),
+            "recap text for {kind:?}"
+        );
+    }
+}
+
+#[test]
+fn browser_approval_policy_labels_match_the_approval_modes() {
+    use daedalus_proto::agent_bus::ApprovalMode;
+    // The match fails to compile when a mode is added without updating `ALL`.
+    let every_mode = |mode: ApprovalMode| match mode {
+        ApprovalMode::RequireApproval | ApprovalMode::AutoStart => mode,
+    };
+    assert_eq!(ApprovalMode::ALL.map(every_mode), ApprovalMode::ALL);
+
+    let module = "/workbench-agent-model.js";
+    assert_eq!(
+        browser_label_table(module, "policyLabels"),
+        serde_label_table(&ApprovalMode::ALL, ApprovalMode::label)
+    );
+    assert_eq!(
+        browser_label_table(module, "submitLabels"),
+        serde_label_table(&ApprovalMode::ALL, ApprovalMode::submit_label)
+    );
+
+    // The policy buttons in the Participants section: `data-board-policy="id">Label</button>`.
+    let (_, bytes) = super::assets::find("/").unwrap();
+    let html = std::str::from_utf8(bytes).unwrap();
+    let marker = "data-board-policy=\"";
+    let buttons = html
+        .match_indices(marker)
+        .map(|(at, _)| {
+            let rest = &html[at + marker.len()..];
+            let (id, rest) = rest.split_once('"').unwrap();
+            let text = &rest[rest.find('>').unwrap() + 1..rest.find("</button>").unwrap()];
+            (id.to_owned(), text.to_owned())
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(
+        buttons,
+        serde_label_table(&ApprovalMode::ALL, ApprovalMode::label)
+    );
+}
+
+/// Evaluates one `describeAgentEvent` return expression, `piece + piece + ...`, against an event.
+fn browser_event_text(
+    expression: &str,
+    event: &Value,
+    functions: &std::collections::BTreeMap<&str, std::collections::BTreeMap<String, String>>,
+    result_label: &str,
+) -> String {
+    let field = |path: &str| {
+        path.split('.')
+            .fold(event, |value, key| &value[key])
+            .as_str()
+            .unwrap_or_else(|| panic!("event field {path} in {event}"))
+            .to_owned()
+    };
+    expression
+        .split(" + ")
+        .map(|piece| {
+            if piece.starts_with('"') {
+                serde_json::from_str::<String>(piece).unwrap()
+            } else if piece == "resultLabel(event)" {
+                browser_event_text(result_label, event, functions, result_label)
+            } else if let Some(path) = piece.strip_prefix("event.") {
+                match path.strip_suffix(".slice(0, 8)") {
+                    Some(path) => field(path)[..8].to_owned(),
+                    None => field(path),
+                }
+            } else {
+                let (function, argument) =
+                    piece.strip_suffix(')').unwrap().split_once("(").unwrap();
+                let key = field(argument.strip_prefix("event.").unwrap());
+                functions[function][&key].clone()
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn browser_agent_event_text_matches_the_desktop() {
+    use daedalus_proto::PaneId;
+    use daedalus_proto::agent_bus::{ApprovalMode, EventKind, Outcome, Task};
+
+    let task = Task {
+        id: uuid::Uuid::new_v4(),
+        from: "lead".into(),
+        to: "worker".into(),
+        goal: "Ship it".into(),
+        done_when: "Tests pass".into(),
+        artifacts: Vec::new(),
+        claimed: false,
+    };
+    let mut events = vec![
+        EventKind::Joined {
+            name: "worker".into(),
+            pane: PaneId::new(),
+        },
+        EventKind::ParticipantLeft {
+            name: "worker".into(),
+        },
+        EventKind::OrchestratorSelected {
+            name: "lead".into(),
+        },
+        EventKind::TaskProposed { task: task.clone() },
+        EventKind::TaskRejected {
+            task: task.id,
+            to: "worker".into(),
+        },
+        EventKind::TaskDispatched { task: task.clone() },
+        EventKind::TaskClaimed {
+            name: "worker".into(),
+            task: task.id,
+        },
+        EventKind::TaskCancelled {
+            by: "lead".into(),
+            task: task.id,
+            to: "worker".into(),
+        },
+        EventKind::Message {
+            from: "lead".into(),
+            to: "worker".into(),
+            text: "Hello".into(),
+        },
+    ];
+    events.extend(ApprovalMode::ALL.map(|mode| EventKind::ApprovalModeChanged { mode }));
+    events.extend(Outcome::ALL.map(|outcome| EventKind::TaskFinished {
+        name: "worker".into(),
+        task: task.id,
+        outcome,
+        result: "Done".into(),
+    }));
+    // The matches fail to compile when a kind or outcome is added without a sample above.
+    let every_outcome = |outcome: Outcome| match outcome {
+        Outcome::Completed | Outcome::Blocked => outcome,
+    };
+    assert_eq!(Outcome::ALL.map(every_outcome), Outcome::ALL);
+    for event in &events {
+        match event {
+            EventKind::Joined { .. }
+            | EventKind::ParticipantLeft { .. }
+            | EventKind::OrchestratorSelected { .. }
+            | EventKind::ApprovalModeChanged { .. }
+            | EventKind::TaskProposed { .. }
+            | EventKind::TaskRejected { .. }
+            | EventKind::TaskDispatched { .. }
+            | EventKind::TaskClaimed { .. }
+            | EventKind::TaskFinished { .. }
+            | EventKind::TaskCancelled { .. }
+            | EventKind::Message { .. } => {}
+        }
+    }
+
+    let module = "/workbench-agent-activity.js";
+    let (_, bytes) = super::assets::find(module).unwrap();
+    let source = std::str::from_utf8(bytes).unwrap();
+    let body = &source[source.find("function describeAgentEvent(event) {").unwrap()..];
+    let body = &body[..body.find("default:").unwrap()];
+    let cases = body
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("case \""))
+        .map(|line| {
+            let (tag, rest) = line.split_once("\": return ").unwrap();
+            (tag.to_owned(), rest.strip_suffix(';').unwrap().to_owned())
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let result = &source[source.find("function resultLabel(event) {").unwrap()..];
+    let result = result[..result.find('}').unwrap()]
+        .split_once("return ")
+        .unwrap()
+        .1
+        .trim()
+        .strip_suffix(';')
+        .unwrap();
+    let functions = std::collections::BTreeMap::from([
+        (
+            "policyLabel",
+            browser_label_table("/workbench-agent-model.js", "policyLabels"),
+        ),
+        ("outcomeLabel", browser_label_table(module, "outcomeLabels")),
+    ]);
+    assert_eq!(
+        functions["outcomeLabel"],
+        serde_label_table(&Outcome::ALL, Outcome::label)
+    );
+
+    let tags = events
+        .iter()
+        .map(|event| {
+            serde_json::to_value(event).unwrap()["kind"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        cases
+            .keys()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>(),
+        tags
+    );
+    for event in &events {
+        let value = serde_json::to_value(event).unwrap();
+        let tag = value["kind"].as_str().unwrap();
+        assert_eq!(
+            browser_event_text(&cases[tag], &value, &functions, result),
+            event.describe(),
+            "event text for {tag}"
+        );
+    }
+}
+
+#[test]
+fn browser_persistence_descriptions_match_the_persistence_health() {
+    use daedalus_proto::PersistenceHealth;
+    // The match fails to compile when a variant is added without updating `ALL`.
+    let every_health = |health: PersistenceHealth| match health {
+        PersistenceHealth::Durable
+        | PersistenceHealth::TemporarySnapshotRejected
+        | PersistenceHealth::NotConfigured => health,
+    };
+    assert_eq!(
+        PersistenceHealth::ALL.map(every_health),
+        PersistenceHealth::ALL
+    );
+
+    let module = "/workbench-diagnostics-report.js";
+    assert_eq!(
+        browser_label_table(module, "persistenceDescriptions"),
+        serde_label_table(&PersistenceHealth::ALL, PersistenceHealth::description)
+    );
+    let (_, bytes) = super::assets::find(module).unwrap();
+    let source = std::str::from_utf8(bytes).unwrap();
+    assert!(
+        source.contains(&format!(": \"{}\"", PersistenceHealth::UNAVAILABLE)),
+        "browser fallback text"
+    );
+
+    // `observePersistence` warns for `if (health === "A" ...)` and clears for the
+    // `else if (health === undefined || health === "B" ...)` branch.
+    let (_, bytes) = super::assets::find("/workbench-workspace-tools.js").unwrap();
+    let source = std::str::from_utf8(bytes).unwrap();
+    let names = |line: &str| {
+        line.split("health === \"")
+            .skip(1)
+            .map(|rest| rest.split_once('"').unwrap().0.to_owned())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let line = |prefix: &str| {
+        source
+            .lines()
+            .map(str::trim)
+            .find(|line| line.starts_with(prefix))
+            .unwrap()
+    };
+    let serde_names = |warns: bool| {
+        PersistenceHealth::ALL
+            .into_iter()
+            .filter(|health| health.warning().is_some() == warns)
+            .map(|health| {
+                serde_json::to_value(health)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(names(line("if (health === ")), serde_names(true));
+    assert_eq!(
+        names(line("} else if (health === undefined")),
+        serde_names(false)
     );
 }

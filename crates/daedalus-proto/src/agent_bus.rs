@@ -78,11 +78,44 @@ pub enum ApprovalMode {
     AutoStart,
 }
 
+impl ApprovalMode {
+    /// Every mode, in declaration order.
+    pub const ALL: [Self; 2] = [Self::RequireApproval, Self::AutoStart];
+
+    /// The name of the approval policy this mode sets.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::RequireApproval => "Require approval",
+            Self::AutoStart => "Direct dispatch",
+        }
+    }
+
+    /// The text of the button that sends a task under this mode.
+    pub const fn submit_label(self) -> &'static str {
+        match self {
+            Self::RequireApproval => "Propose task",
+            Self::AutoStart => "Dispatch task",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     Completed,
     Blocked,
+}
+
+impl Outcome {
+    /// Every outcome, in declaration order.
+    pub const ALL: [Self; 2] = [Self::Completed, Self::Blocked];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Completed => "Completed",
+            Self::Blocked => "Blocked",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -216,6 +249,32 @@ pub enum EventKind {
         to: String,
         text: String,
     },
+}
+
+impl EventKind {
+    /// The one-line activity text for this event.
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Message { from, to, text } => format!("{from} → {to} · {text}"),
+            Self::TaskProposed { task } => format!("Task proposed · {} → {}", task.goal, task.to),
+            Self::TaskDispatched { task } => format!("Task queued · {} → {}", task.goal, task.to),
+            Self::TaskRejected { to, .. } => format!("Proposal rejected · {to}"),
+            Self::TaskClaimed { name, task } => {
+                format!("Task claimed · {name} · {}", &task.to_string()[..8])
+            }
+            Self::TaskCancelled { by, to, .. } => format!("Task cancelled · {by} → {to}"),
+            Self::Joined { name, .. } => format!("Participant joined · {name}"),
+            Self::ParticipantLeft { name } => format!("Participant left · {name}"),
+            Self::OrchestratorSelected { name } => format!("Orchestrator selected · {name}"),
+            Self::ApprovalModeChanged { mode } => format!("Approval policy · {}", mode.label()),
+            Self::TaskFinished {
+                name,
+                outcome,
+                result,
+                ..
+            } => format!("{} · {name} · {result}", outcome.label()),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

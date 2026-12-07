@@ -159,7 +159,7 @@ export function createPickers({
     const rows = saved.length ? saved.map((assignment) => [
       "Launch " + assignment.name + " · " + assignment.role,
       () => launchWorkspaceSession(scope, assignment), assignment.role === "runner" ? "setup.launch_runner" : "setup.launch_assignment",
-    ]) : [["Add terminal", () => openPaneForm(false, null, workspaceChoicePicker.id), "terminal.spawn"]];
+    ]) : [["Add terminal", () => openPaneForm({ from: workspaceChoicePicker.id }), "terminal.spawn"]];
     for (const [pane, name] of labeledPanes(activeWorkspace().panes)) {
       if (typeof pane.status === "string") {
         rows.push(["Stop " + name, () => askCloseTerminal(pane.id, workspaceChoicePicker.id, name), "terminal.close"]);

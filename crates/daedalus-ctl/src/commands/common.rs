@@ -1,6 +1,8 @@
 use crate::client::{ClientError, DaemonClient};
-use daedalus_proto::{ClientMessage, PongInfo, ResponsePayload};
+use crate::unexpected_response;
+use daedalus_proto::{ClientMessage, FailureTrace, PaneId, PongInfo, ResponsePayload};
 use std::io::Write;
+use uuid::Uuid;
 
 pub(super) fn print_persistence_warning(warning: Option<&str>) {
     if let Some(message) = warning {
@@ -29,4 +31,20 @@ pub(super) async fn v2_capabilities(
         }
         _ => None,
     })
+}
+
+/// Requests the last failure trace captured for a pane.
+pub(super) async fn fetch_failure_trace(
+    client: &mut DaemonClient,
+    pane_id: Uuid,
+) -> Result<Option<FailureTrace>, ClientError> {
+    match client
+        .request(ClientMessage::GetFailureTrace {
+            pane_id: PaneId(pane_id),
+        })
+        .await?
+    {
+        ResponsePayload::FailureTrace(trace) => Ok(trace),
+        other => Err(unexpected_response(other)),
+    }
 }

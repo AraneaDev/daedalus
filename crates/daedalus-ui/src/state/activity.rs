@@ -21,16 +21,7 @@ impl WorkspaceActivityRow {
             Self::Notice(message) => message.clone(),
             Self::Entry { entry, .. } => {
                 let time = elapsed_label(entry.at_ms);
-                let description = match entry.kind {
-                    ActivityKind::AgentOutput { abs_row, .. } => {
-                        format!("Agent output · Row {}", abs_row.saturating_add(1))
-                    }
-                    ActivityKind::Ports { bound } => format!("Bound ports · {bound}"),
-                    ActivityKind::Containers { total, unhealthy } => {
-                        format!("Containers · {total} total, {unhealthy} unhealthy")
-                    }
-                    _ => entry.kind.to_string(),
-                };
+                let description = entry.kind.journal_text();
                 format!("{time} · {description}")
             }
         }

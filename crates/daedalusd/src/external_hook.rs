@@ -1,5 +1,6 @@
 use crate::accept_backoff::AcceptBackoff;
 use crate::registry::Registry;
+use crate::watch_flag::wait_until_set;
 use daedalus_proto::actions::ActionOrigin;
 use daedalus_proto::actions_v2::ActionKind;
 use daedalus_proto::transport::{IpcEndpoint, IpcListener, IpcStream, parse_endpoint};
@@ -137,7 +138,7 @@ async fn handle_hook_client(
         }
 
         let available = tokio::select! {
-            _ = wait_for_stop(&mut stop) => break,
+            _ = wait_until_set(&mut stop) => break,
             res = reader.fill_buf() => match res {
                 Ok(buf) => buf,
                 Err(e) => {
@@ -187,14 +188,6 @@ async fn handle_hook_client(
                 }
             }
             reader.consume(chunk_len);
-        }
-    }
-}
-
-async fn wait_for_stop(stop: &mut watch::Receiver<bool>) {
-    while !*stop.borrow() {
-        if stop.changed().await.is_err() {
-            break;
         }
     }
 }

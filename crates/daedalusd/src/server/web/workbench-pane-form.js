@@ -7,7 +7,7 @@ export function createPaneForm({
   activeWorkspace, workspaceId, workspaceGeneration, features, paneId, menuPane, actionRpc, announce, inDialog, labeledPanes, paneSummary, refreshWorkspace, setPane, showDialog, swapDialog, terminal, terminalMenuIsCurrent, terminalSize,
 }) {
   let paneRequest;
-  function openPaneForm(replace = false, reviewedPane = null, from, { agentOnly = false, opener } = {}) {
+  function openPaneForm({ replace = false, reviewedPane = null, from, agentOnly = false, opener } = {}) {
     if (!activeWorkspace()) return;
     const oldPane = replace ? paneSummary(reviewedPane) : null;
     if (replace && (reviewedPane !== paneId() || oldPane?.role !== "agent")) {
@@ -69,14 +69,14 @@ export function createPaneForm({
   }
   on("add-terminal", "click", () => openPaneForm());
   for (const id of ["terminal-add-agent", "board-start-agent"]) {
-    on(id, "click", (event) => openPaneForm(false, null, null, { agentOnly: true, opener: event.currentTarget }));
+    on(id, "click", (event) => openPaneForm({ agentOnly: true, opener: event.currentTarget }));
   }
   document.addEventListener("workbench:board-open-agent", ({ detail: opener }) => {
     if (opener instanceof HTMLButtonElement && opener.closest("#agent-board") && opener.getClientRects().length) {
-      openPaneForm(false, null, null, { agentOnly: true, opener });
+      openPaneForm({ agentOnly: true, opener });
     }
   });
-  on("replace-agent", "click", () => openPaneForm(true, terminalMenuIsCurrent() ? menuPane() : null));
+  on("replace-agent", "click", () => openPaneForm({ replace: true, reviewedPane: terminalMenuIsCurrent() ? menuPane() : null }));
   on("replace-focused-terminal", "click", () => {
     const previous = paneRequest;
     if (!previous?.replacementTarget || previous.selection !== terminal.paneSelection ||
@@ -84,7 +84,7 @@ export function createPaneForm({
       byId("pane-status").textContent = "The terminal selection changed. Reopen the dialog to continue.";
       return;
     }
-    openPaneForm(true, previous.replacementTarget);
+    openPaneForm({ replace: true, reviewedPane: previous.replacementTarget });
   });
   on("pane-preset", "change", updatePaneForm);
   function launchCommand(preset, reviewed) {

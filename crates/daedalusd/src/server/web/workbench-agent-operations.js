@@ -152,7 +152,7 @@ on("dispatch-task", "click", () => openDispatch(currentBoardView()));
 
 function openFinishTask(view, task) {
   openBoardOperation(view, "Report result", "Save task outcome", "agent.finish", (fields) => {
-    fields.append(boardBrief(task, true));
+    fields.append(boardBrief(task, { includeGoal: true }));
     requiredText(fields, "finish-result", "Result", 4096, "", 2);
     const choices = element("fieldset");
     choices.className = "board-outcome";
@@ -196,7 +196,7 @@ function openCancelTask(view, task, redispatch) {
   openBoardOperation(view, title, "Confirm cancellation", "agent.cancel", (fields) => {
     fields.append(element("p", "Cancellation releases the assignment. The terminal process can continue."));
     if (redispatch) fields.append(element("p", "After cancellation, choose a recipient and submit a separate task."));
-    fields.append(boardBrief(task, true));
+    fields.append(boardBrief(task, { includeGoal: true }));
   }, () => {
     const current = taskById(view, task.id);
     const from = orchestrator(view);

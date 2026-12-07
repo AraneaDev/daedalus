@@ -147,6 +147,54 @@ pub enum AgentState {
 }
 
 impl AgentState {
+    /// Every state, in declaration order.
+    pub const ALL: [Self; 4] = [
+        Self::Idle,
+        Self::Thinking,
+        Self::WaitingForApproval,
+        Self::Error,
+    ];
+
+    /// The short status shown in an Agent pane header and its badge.
+    pub const fn header_label(self) -> &'static str {
+        match self {
+            Self::Idle => "Idle",
+            Self::Thinking => "Thinking",
+            Self::WaitingForApproval => "Approval",
+            Self::Error => "Error",
+        }
+    }
+
+    /// The status the workspace rail shows for a workspace's Agent.
+    pub const fn rail_label(self) -> &'static str {
+        match self {
+            Self::Idle => "Idle",
+            Self::Thinking => "Thinking",
+            Self::WaitingForApproval => "Needs reply",
+            Self::Error => "Error",
+        }
+    }
+
+    /// The accessible description of an Agent pane in this state.
+    pub const fn header_description(self) -> &'static str {
+        match self {
+            Self::Idle => "Agent idle",
+            Self::Thinking => "Agent thinking",
+            Self::WaitingForApproval => "Agent waiting for approval",
+            Self::Error => "Agent error",
+        }
+    }
+
+    /// How the activity journal and recap word a change into this state.
+    pub const fn activity_label(self) -> &'static str {
+        match self {
+            Self::Idle => "Agent became idle",
+            Self::Thinking => "Agent started thinking",
+            Self::WaitingForApproval => "Check agent · approval signal",
+            Self::Error => "Agent reported an error",
+        }
+    }
+
     /// The names `from_cli_name` accepts, in the order the CLI lists them.
     /// `waiting-for-approval` is also accepted as an unlisted spelling of
     /// `waiting_for_approval`.

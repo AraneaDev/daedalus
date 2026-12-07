@@ -57,10 +57,16 @@ export function refreshAdaptiveTerminalInk(root, colors) {
   }
 }
 
-export function rowNode(row, cursor, highlights = [], printedLinks = []) {
-  const node = element("span");
-  node.className = "terminal-row";
-  node.dataset.row = row.abs_row;
+// The first link span that covers `col`, as `links.find` would.
+function linkAt(links, col) {
+  for (const link of links) {
+    if (link.start <= col && col < link.end) return link;
+  }
+  return undefined;
+}
+
+// Merge a row's cells into styled runs: adjacent single-width cells with the same look share one run.
+export function cellRuns(row, cursor, highlights = [], printedLinks = []) {
   const runs = [];
   const explicitLinks = (row.links ?? []).map((link) => ({ ...link, imagePath: filePngLink(link.url) }));
   for (let col = 0; col < row.cells.length; col++) {
@@ -71,9 +77,8 @@ export function rowNode(row, cursor, highlights = [], printedLinks = []) {
     let bg = terminalColor(cell.bg, "var(--well)");
     const inverse = flags.has("INVERSE");
     if (inverse) [fg, bg] = [bg, fg];
-    const includesCell = ({ start, end }) => start <= col && col < end;
-    const explicitLink = explicitLinks.find(includesCell);
-    const printedLink = explicitLink ? undefined : printedLinks.find(includesCell);
+    const explicitLink = linkAt(explicitLinks, col);
+    const printedLink = explicitLink ? undefined : linkAt(printedLinks, col);
     const url = (explicitLink ?? printedLink)?.url;
     const imagePath = (explicitLink ?? printedLink)?.imagePath;
     const isCursor = cursor != null && col <= cursor && cursor < col + cell.width;
@@ -94,52 +99,61 @@ export function rowNode(row, cursor, highlights = [], printedLinks = []) {
       });
     }
   }
-  for (const run of runs) {
-    const external = run.url && safeTerminalLink(run.url);
-    const href = run.imagePath ? "#image-peek" : external;
-    const part = element(href ? "a" : "span", run.text);
-    part.className = "terminal-cells";
-    if (href) {
-      part.href = href;
-      part.dataset.column = run.col;
-      if (run.imagePath) {
-        part.dataset.previewImage = run.imagePath;
-        part.dataset.agentAction = "terminal.preview_image";
-      }
-      if (external) {
-        part.target = "_blank";
-        part.rel = "noopener noreferrer";
-      }
-      part.title = run.imagePath || href;
-      if (run.printedLink) part.draggable = false;
+  return runs;
+}
+
+function runElement(run) {
+  const external = run.url && safeTerminalLink(run.url);
+  const href = run.imagePath ? "#image-peek" : external;
+  const part = element(href ? "a" : "span", run.text);
+  part.className = "terminal-cells";
+  if (href) {
+    part.href = href;
+    part.dataset.column = run.col;
+    if (run.imagePath) {
+      part.dataset.previewImage = run.imagePath;
+      part.dataset.agentAction = "terminal.preview_image";
     }
-    if (run.width > 1) {
-      part.classList.add("fixed-cell");
-      part.style.setProperty("--cells", run.width);
+    if (external) {
+      part.target = "_blank";
+      part.rel = "noopener noreferrer";
     }
-    if (run.isCursor) part.classList.add("terminal-cursor");
-    if (run.highlighted) part.classList.add("terminal-match");
-    if (run.highlighted === 2) part.classList.add("terminal-match-active");
-    const defaultInk = run.fg === "var(--terminal-text)" || run.fg === "var(--well)";
-    if (defaultInk && run.background && run.background !== "Default" && !run.flags.has("DIM")) {
-      const token = run.fg === "var(--well)" ? "well" : href ? "accent" : "terminal-text";
-      const ink = { token, background: run.background };
-      part.dataset.adaptiveInk = "";
-      adaptiveTerminalRuns.set(part, ink);
-      applyAdaptiveTerminalInk(part, ink);
-    } else if (run.fg !== "var(--terminal-text)") {
-      part.style.color = run.fg;
-    }
-    if (run.bg !== "var(--well)") {
-      part.classList.add("terminal-colored-background");
-      part.style.backgroundColor = run.bg;
-    }
-    if (run.flags.has("BOLD")) part.style.fontWeight = "bold";
-    if (run.flags.has("ITALIC")) part.style.fontStyle = "italic";
-    const decoration = [run.flags.has("UNDERLINE") || href ? "underline" : "", run.flags.has("STRIKETHROUGH") ? "line-through" : ""].filter(Boolean);
-    if (decoration.length) part.style.textDecoration = decoration.join(" ");
-    if (run.flags.has("DIM")) part.style.opacity = ".65";
-    node.append(part);
+    part.title = run.imagePath || href;
+    if (run.printedLink) part.draggable = false;
   }
+  if (run.width > 1) {
+    part.classList.add("fixed-cell");
+    part.style.setProperty("--cells", run.width);
+  }
+  if (run.isCursor) part.classList.add("terminal-cursor");
+  if (run.highlighted) part.classList.add("terminal-match");
+  if (run.highlighted === 2) part.classList.add("terminal-match-active");
+  const defaultInk = run.fg === "var(--terminal-text)" || run.fg === "var(--well)";
+  if (defaultInk && run.background && run.background !== "Default" && !run.flags.has("DIM")) {
+    const token = run.fg === "var(--well)" ? "well" : href ? "accent" : "terminal-text";
+    const ink = { token, background: run.background };
+    part.dataset.adaptiveInk = "";
+    adaptiveTerminalRuns.set(part, ink);
+    applyAdaptiveTerminalInk(part, ink);
+  } else if (run.fg !== "var(--terminal-text)") {
+    part.style.color = run.fg;
+  }
+  if (run.bg !== "var(--well)") {
+    part.classList.add("terminal-colored-background");
+    part.style.backgroundColor = run.bg;
+  }
+  if (run.flags.has("BOLD")) part.style.fontWeight = "bold";
+  if (run.flags.has("ITALIC")) part.style.fontStyle = "italic";
+  const decoration = [run.flags.has("UNDERLINE") || href ? "underline" : "", run.flags.has("STRIKETHROUGH") ? "line-through" : ""].filter(Boolean);
+  if (decoration.length) part.style.textDecoration = decoration.join(" ");
+  if (run.flags.has("DIM")) part.style.opacity = ".65";
+  return part;
+}
+
+export function rowNode(row, cursor, highlights = [], printedLinks = []) {
+  const node = element("span");
+  node.className = "terminal-row";
+  node.dataset.row = row.abs_row;
+  for (const run of cellRuns(row, cursor, highlights, printedLinks)) node.append(runElement(run));
   return node;
 }
