@@ -60,7 +60,7 @@ fn first_split_waits_for_the_revision_zero_snapshot_and_survives_reconnect() {
         Ok(ResponsePayload::Workbench(saved)),
     );
     assert!(!w.app.state.zoomed());
-    assert!(!w.app.layout_saves.contains_key(&id));
+    assert!(!w.app.workbench_sync.layout_saves.contains_key(&id));
 }
 
 #[test]
@@ -377,7 +377,7 @@ fn reconnect_reloads_a_layout_base_and_workspace_removal_discards_the_pending_sa
     w.app
         .handle_daemon_event(UiEvent::WorkspaceMembershipLoaded(Vec::new()));
     w.commands.try_iter().for_each(drop);
-    assert!(!w.app.layout_saves.contains_key(&id));
+    assert!(!w.app.workbench_sync.layout_saves.contains_key(&id));
     daemon_workbench_reply(
         &mut w,
         id,

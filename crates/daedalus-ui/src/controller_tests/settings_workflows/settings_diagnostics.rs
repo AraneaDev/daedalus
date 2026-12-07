@@ -346,7 +346,7 @@ fn selected_workspace_reads_repository_status_and_cached_widget_results() {
         Ok(ResponsePayload::Workbench(snapshot)),
     );
     w.commands.try_iter().for_each(drop);
-    w.app.widget_refresh_at = None;
+    w.app.workbench_sync.widget_refresh_at = None;
     w.app.poll_workbench();
 
     let requests: Vec<_> = w

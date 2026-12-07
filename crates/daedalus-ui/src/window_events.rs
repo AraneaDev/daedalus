@@ -319,7 +319,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
             .into_iter()
             .chain(self.history.deadline())
             .chain(self.action_feed.deadline())
-            .chain(self.widget_refresh_at)
+            .chain(self.workbench_sync.widget_refresh_at)
             .chain(self.agent_board_deadline())
             .chain(self.snapshot_retry_deadline())
             .min()

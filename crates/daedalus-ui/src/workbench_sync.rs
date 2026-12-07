@@ -4,14 +4,25 @@ use daedalus_proto::{ClientMessage, ResponsePayload, WorkspaceId};
 use daedalus_ui::bridge::{UiCommand, WorkbenchOperation};
 use daedalus_ui::state::ConnectionState;
 use daedalus_ui::widget_editor::WidgetSaveOutcome;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 mod import_review;
 mod layout_saves;
-pub(super) use layout_saves::LayoutSave;
+use layout_saves::LayoutSave;
 mod replies;
 mod sharing;
 mod snapshot;
+
+/// Desktop-side bookkeeping for the daemon workbench of each workspace.
+#[derive(Default)]
+pub(super) struct WorkbenchSync {
+    pub(super) watched_workbench: Option<WorkspaceId>,
+    pub(super) layout_saves: HashMap<WorkspaceId, LayoutSave>,
+    pub(super) layout_workspace: Option<WorkspaceId>,
+    pub(super) seeding_workbench: HashSet<WorkspaceId>,
+    pub(super) widget_refresh_at: Option<Instant>,
+}
 
 fn widget_readings_match_revision(results: &[WidgetSnapshot], revision: u64) -> bool {
     results.iter().all(|reading| {
@@ -134,24 +145,28 @@ impl DaedalusApp {
         if !self.state.daemon_features.workbench
             || self.state.connection != ConnectionState::Connected
         {
-            self.widget_refresh_at = None;
+            self.workbench_sync.widget_refresh_at = None;
             return;
         }
         let Some(id) = self.state.active_workspace_id else {
-            self.widget_refresh_at = None;
+            self.workbench_sync.widget_refresh_at = None;
             return;
         };
         let now = Instant::now();
         self.prepare_active_workbench_layout();
-        if self.watched_workbench != Some(id) {
-            self.watched_workbench = Some(id);
+        if self.workbench_sync.watched_workbench != Some(id) {
+            self.workbench_sync.watched_workbench = Some(id);
             self.state.workbench = None;
             self.state.widget_results.clear();
             self.state.workbench_repo_update = false;
             self.request_workbench(id, ClientMessage::WatchWorkbench { workspace_id: id });
         }
-        if self.widget_refresh_at.is_none_or(|at| now >= at) {
-            self.widget_refresh_at = Some(now + Duration::from_secs(3));
+        if self
+            .workbench_sync
+            .widget_refresh_at
+            .is_none_or(|at| now >= at)
+        {
+            self.workbench_sync.widget_refresh_at = Some(now + Duration::from_secs(3));
             self.request_workbench(id, ClientMessage::CheckWorkspaceRepo { workspace_id: id });
             self.request_widget_readings(id);
         }
@@ -264,7 +279,7 @@ impl DaedalusApp {
             return;
         }
         if matches!(operation, WorkbenchOperation::Migration) {
-            self.seeding_workbench.remove(&id);
+            self.workbench_sync.seeding_workbench.remove(&id);
         }
         let previous: Vec<_> = if settings {
             self.state.settings.control_order().collect()
