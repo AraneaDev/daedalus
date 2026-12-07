@@ -15,7 +15,7 @@ export function createImagePreview({
 
   function selectImageTab(selected) {
     if (selected && !imageTab) return;
-    if (selected && !byId("search-form").hidden) toggleSearch(false, false);
+    if (selected && !byId("search-form").hidden) toggleSearch({ open: false, restoreFocus: false });
     imageTabSelected = selected;
     imagePeek.hidden = !selected;
     renderTerminalTabs(currentWorkspace());

@@ -79,7 +79,7 @@ function renderParticipantCards(view, { participants, orchestrator }, actions) {
       const tasks = button("Tasks · " + assigned.length, () => actions.showParticipantTasks(view, name), null, "tasks");
       tasks.setAttribute("aria-label", tasks.textContent + " for " + name);
       tasks.dataset.focusKey = "participant-tasks";
-      controls.append(tasks, activityActions.inboxOpener(view, name, actions, true));
+      controls.append(tasks, activityActions.inboxOpener(view, name, actions, { fromParticipants: true }));
       if (online && orchestrator !== name) {
         const lead = button("Set orchestrator", () =>
           void actions.writeBoard(view, "agent.select_orchestrator", () => {

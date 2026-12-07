@@ -161,7 +161,11 @@ impl AppState {
             if configs
                 .clone()
                 .find_map(|c| c.show_warnings)
-                .unwrap_or(preset != Some(RunnerPreset::CargoTest.id()))
+                .unwrap_or_else(|| {
+                    preset
+                        .and_then(RunnerPreset::from_id)
+                        .is_none_or(RunnerPreset::shows_warnings_by_default)
+                })
                 && info.warnings > 0
             {
                 text.push_str(&format!(" · {} warnings", info.warnings));

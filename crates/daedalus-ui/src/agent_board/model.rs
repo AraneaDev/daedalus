@@ -223,6 +223,21 @@ pub struct Plans {
     pub write_error: bool,
 }
 
+impl Plans {
+    pub fn disconnected(&mut self) {
+        self.board = None;
+        self.pending = None;
+        self.checking = false;
+        self.refresh_at = None;
+        self.error = Some("Reconnect to review workspace plans.".into());
+        self.write_error = false;
+    }
+
+    pub fn busy(&self) -> bool {
+        self.pending.as_ref().is_some_and(|pending| pending.write)
+    }
+}
+
 #[derive(Debug)]
 pub struct Pending {
     pub ticket: Uuid,

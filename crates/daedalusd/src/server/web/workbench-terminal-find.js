@@ -8,7 +8,7 @@ export function createTerminalFind({
 }) {
   const findCasePreferences = new Map();
 
-  function toggleSearch(open = byId("search-form").hidden, restoreFocus = true) {
+  function toggleSearch({ open = byId("search-form").hidden, restoreFocus = true } = {}) {
     if (!currentPane()) return;
     if (open === byId("search-form").hidden) changeFindScope();
     if (open && imagePreviewSelected()) closeImagePreviewTab();
@@ -29,7 +29,7 @@ export function createTerminalFind({
   on("search-form", "keydown", (event) => {
     if (event.key === "Escape") {
       event.stopPropagation();
-      toggleSearch(false);
+      toggleSearch({ open: false });
     } else if (event.key === "F4" && !event.isComposing && !event.ctrlKey &&
         !event.altKey && !event.metaKey && !event.shiftKey) {
       event.preventDefault();

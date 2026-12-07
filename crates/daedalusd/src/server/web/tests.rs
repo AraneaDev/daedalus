@@ -1397,12 +1397,12 @@ fn browser_runner_tables_match_the_runner_presets() {
     );
 }
 
-/// The Settings pane-widget preset choices per role: `paneWidgetPresets` in workbench-settings.js spreads
-/// `terminalRunnerLabels` from workbench-ui.js, so the spread is expanded from that Map in its order.
+/// The Settings pane-widget preset choices per role: `paneWidgetPresets` in
+/// workbench-settings-pane-widgets.js spreads `terminalRunnerLabels` from workbench-ui.js, so the spread is expanded from that Map in its order.
 #[test]
 fn browser_pane_widget_presets_match_the_runner_presets() {
     use daedalus_proto::{PaneRole, RunnerPreset};
-    let (_, bytes) = super::assets::find("/workbench-settings.js").unwrap();
+    let (_, bytes) = super::assets::find("/workbench-settings-pane-widgets.js").unwrap();
     let source = std::str::from_utf8(bytes).unwrap();
     let start = source.find("const paneWidgetPresets = {").unwrap();
     let body = &source[start..];
@@ -1866,23 +1866,14 @@ fn browser_activity_text_matches_the_desktop() {
     }
 
     for kind in &kinds {
-        // Known difference: the desktop writes the role in lower case ("agent exited"),
-        // the browser capitalises it with its role label ("Agent exited").
-        let browser_role = |text: String| match kind {
-            ActivityKind::Command { role, .. } | ActivityKind::Exit { role, .. } => text
-                .strip_prefix(&role.to_string())
-                .map(|rest| format!("{}{rest}", role.label()))
-                .unwrap(),
-            _ => text,
-        };
         assert_eq!(
             browser_activity_text(&journal, &agent_labels, kind),
-            browser_role(kind.journal_text()),
+            kind.journal_text(),
             "journal text for {kind:?}"
         );
         assert_eq!(
             browser_activity_text(&recap, &agent_labels, kind),
-            browser_role(kind.to_string()),
+            kind.to_string(),
             "recap text for {kind:?}"
         );
     }
@@ -2157,4 +2148,472 @@ fn browser_persistence_descriptions_match_the_persistence_health() {
         names(line("} else if (health === undefined")),
         serde_names(false)
     );
+}
+
+/// Splits a JavaScript expression at `separator` outside string literals and brackets.
+fn split_browser_expression(text: &str, separator: char) -> Vec<&str> {
+    let (mut pieces, mut start, mut depth, mut quoted, mut escaped) = (vec![], 0, 0, false, false);
+    for (at, character) in text.char_indices() {
+        if quoted {
+            match character {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => quoted = false,
+                _ => {}
+            }
+            continue;
+        }
+        match character {
+            '"' => quoted = true,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            _ if character == separator && depth == 0 => {
+                pieces.push(text[start..at].trim());
+                start = at + character.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    pieces.push(text[start..].trim());
+    pieces.retain(|piece| !piece.is_empty());
+    pieces
+}
+
+/// The local-action approval dialog in `workbench-client-local.js` words each prompt the way
+/// `client_local::Prompt` does on the desktop.
+#[test]
+fn browser_local_action_prompt_matches_the_desktop() {
+    use daedalus_proto::actions_v2::client_local::{DocumentKind, Prompt};
+    use daedalus_proto::actions_v2::{ActionKind, action_ids};
+    let (_, bytes) = super::assets::find("/workbench-client-local.js").unwrap();
+    let source = std::str::from_utf8(bytes).unwrap();
+    let statement = |prefix: &str| {
+        let start = source.find(prefix).unwrap_or_else(|| panic!("{prefix}")) + prefix.len();
+        let rest = &source[start..];
+        rest[..rest.find(';').unwrap()].trim()
+    };
+    let literal = |text: &str| serde_json::from_str::<String>(text.trim()).unwrap();
+
+    // `const kind = request.kind === "a" ? "A" : "B";`
+    let (document, labels) = statement("const kind = request.kind === ")
+        .split_once(" ? ")
+        .unwrap();
+    let (when_document, otherwise) = labels.split_once(" : ").unwrap();
+    let document = literal(document);
+    let kind_label = |kind: &str| {
+        if kind == document {
+            literal(when_document)
+        } else {
+            literal(otherwise)
+        }
+    };
+    assert_eq!(
+        statement("const writeBytes = () => "),
+        "new TextEncoder().encode(request.text).length",
+        "the browser counts UTF-8 bytes, as `str::len` does"
+    );
+
+    // `"id": () => [title, target, approve],` per action the browser can carry out.
+    let start = source.find("const presentation = {").unwrap();
+    let body = &source[start..];
+    let body = &body[body.find('{').unwrap() + 1..body.find("};").unwrap()];
+    let presentation: std::collections::BTreeMap<String, Vec<&str>> =
+        split_browser_expression(body, ',')
+            .into_iter()
+            .map(|entry| {
+                let (id, expression) = entry.split_once(": () => ").unwrap();
+                let list = expression
+                    .strip_prefix('[')
+                    .unwrap()
+                    .strip_suffix(']')
+                    .unwrap();
+                (literal(id), split_browser_expression(list, ','))
+            })
+            .collect();
+
+    let evaluate = |expression: &str, request: &Value| -> String {
+        split_browser_expression(expression, '+')
+            .into_iter()
+            .map(|term| match term {
+                _ if term.starts_with('"') => literal(term),
+                "kind" => kind_label(request["kind"].as_str().unwrap()),
+                "writeBytes()" => request["text"].as_str().unwrap().len().to_string(),
+                _ => {
+                    let field = term.strip_prefix("request.").unwrap();
+                    request[field].as_str().unwrap().to_owned()
+                }
+            })
+            .collect()
+    };
+
+    let text = "naïve → text".to_owned();
+    let mut samples = vec![];
+    for id in action_ids()
+        .iter()
+        .filter(|id| ActionKind::from_id(id).unwrap().is_client_local())
+    {
+        // The match fails to compile when a client-local action is added without a sample here.
+        match ActionKind::from_id(id).unwrap() {
+            ActionKind::ClipboardReadText => samples.push(V2Request::ClipboardReadText {}),
+            ActionKind::ClipboardWriteText => {
+                samples.push(V2Request::ClipboardWriteText { text: text.clone() });
+            }
+            ActionKind::PickOpen => samples.extend(
+                [DocumentKind::Workspace, DocumentKind::WidgetTemplate]
+                    .map(|kind| V2Request::PickOpen { kind }),
+            ),
+            ActionKind::PickSave => {
+                samples.extend([DocumentKind::Workspace, DocumentKind::WidgetTemplate].map(
+                    |kind| V2Request::PickSave {
+                        kind,
+                        basename: "layout.toml".into(),
+                        text: text.clone(),
+                    },
+                ))
+            }
+            ActionKind::OpenUrl => samples.push(V2Request::OpenUrl {
+                url: "https://example.com/path?q=1".into(),
+            }),
+            // Only the desktop opens an editor; the browser leaves the request to it.
+            ActionKind::OpenEditor => assert!(!presentation.contains_key(*id), "{id}"),
+            kind => panic!("{} is not client-local", kind.id()),
+        }
+    }
+    let mut covered = std::collections::BTreeSet::new();
+    for request in samples {
+        let value = serde_json::to_value(&request).unwrap();
+        let id = value["action"].as_str().unwrap().to_owned();
+        let prompt = Prompt {
+            approval_id: Uuid::new_v4(),
+            requester: ActionOrigin::Http,
+            request,
+            expires_in_ms: 1000,
+        };
+        let [title, target, approve] = presentation[&id][..] else {
+            panic!("{id} has no [title, target, approve] triple");
+        };
+        assert_eq!(evaluate(title, &value), prompt.title(), "title of {id}");
+        assert_eq!(evaluate(target, &value), prompt.target(), "target of {id}");
+        assert_eq!(
+            evaluate(approve, &value),
+            prompt.approval_label(),
+            "approve of {id}"
+        );
+        covered.insert(id);
+    }
+    assert_eq!(
+        covered,
+        presentation.keys().cloned().collect(),
+        "browser actions without a desktop prompt"
+    );
+
+    // `let requester = "default";`, then `if (prompt.requester === "a") requester = "A";`, then
+    // `else if (["b", "c"].includes(prompt.requester)) {` with
+    // `requester = "Prefix " + (originLabels[prompt.requester] ?? prompt.requester);`.
+    let start = source.find("let requester = ").unwrap();
+    let block = &source[start..];
+    let block = &block[..block.find("byId(\"client-local-requester\")").unwrap()];
+    let statements: Vec<&str> = block
+        .split([';', '{', '}'])
+        .map(str::trim)
+        .filter(|statement| !statement.is_empty())
+        .collect();
+    let [fallback, direct, listed, labelled] = statements[..] else {
+        panic!("unexpected requester block {block}");
+    };
+    let fallback = literal(fallback.strip_prefix("let requester = ").unwrap());
+    let (direct, direct_label) = direct
+        .strip_prefix("if (prompt.requester === ")
+        .unwrap()
+        .split_once(") requester = ")
+        .unwrap();
+    let (direct, direct_label) = (literal(direct), literal(direct_label));
+    let listed: Vec<String> = serde_json::from_str(
+        listed
+            .strip_prefix("else if (")
+            .unwrap()
+            .strip_suffix(".includes(prompt.requester))")
+            .unwrap(),
+    )
+    .unwrap();
+    let prefix = literal(
+        labelled
+            .strip_prefix("requester = ")
+            .unwrap()
+            .strip_suffix(" + (originLabels[prompt.requester] ?? prompt.requester)")
+            .unwrap(),
+    );
+    let origin_labels = browser_label_table("/workbench-diagnostics-report.js", "originLabels");
+    // The match fails to compile when an origin is added without a row here.
+    let every_origin = |origin: ActionOrigin| match origin {
+        ActionOrigin::DaemonRpc
+        | ActionOrigin::DesktopDeclared
+        | ActionOrigin::CliDeclared
+        | ActionOrigin::Http
+        | ActionOrigin::HumanAuthenticated
+        | ActionOrigin::AutomationAuthenticated
+        | ActionOrigin::DaemonBackground
+        | ActionOrigin::LocalHook => origin,
+    };
+    for origin in [
+        ActionOrigin::DaemonRpc,
+        ActionOrigin::DesktopDeclared,
+        ActionOrigin::CliDeclared,
+        ActionOrigin::Http,
+        ActionOrigin::HumanAuthenticated,
+        ActionOrigin::AutomationAuthenticated,
+        ActionOrigin::DaemonBackground,
+        ActionOrigin::LocalHook,
+    ]
+    .map(every_origin)
+    {
+        let name = serde_json::to_value(origin).unwrap();
+        let name = name.as_str().unwrap();
+        let browser = if name == direct {
+            direct_label.clone()
+        } else if listed.iter().any(|listed| listed == name) {
+            prefix.clone() + origin_labels.get(name).map_or(name, String::as_str)
+        } else {
+            fallback.clone()
+        };
+        let prompt = Prompt {
+            approval_id: Uuid::new_v4(),
+            requester: origin,
+            request: V2Request::ClipboardReadText {},
+            expires_in_ms: 1000,
+        };
+        assert_eq!(browser, prompt.requester_label(), "requester for {name}");
+    }
+}
+
+/// The bundled browser modules by name, read through the embedded-asset table.
+fn browser_modules() -> Vec<(String, &'static str)> {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/server/web");
+    let mut modules: Vec<_> = std::fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".js"))
+        .map(|name| {
+            let (_, bytes) = super::assets::find(&format!("/{name}")).unwrap();
+            (name, std::str::from_utf8(bytes).unwrap())
+        })
+        .collect();
+    modules.sort();
+    modules
+}
+
+/// The byte offset and the arguments of every `name(...)` call in `source`, split at top-level commas.
+fn browser_call_arguments<'a>(source: &'a str, name: &str) -> Vec<(usize, Vec<&'a str>)> {
+    let call = format!("{name}(");
+    source
+        .match_indices(&call)
+        .filter(|(at, _)| {
+            !source[..*at].ends_with(|character: char| {
+                character.is_alphanumeric() || "_.$".contains(character)
+            })
+        })
+        .map(|(at, _)| {
+            let open = at + call.len();
+            let (mut depth, mut quoted, mut escaped) = (1, false, false);
+            let close = source[open..]
+                .char_indices()
+                .find(|(_, character)| {
+                    if quoted {
+                        match character {
+                            _ if escaped => escaped = false,
+                            '\\' => escaped = true,
+                            '"' => quoted = false,
+                            _ => {}
+                        }
+                        return false;
+                    }
+                    match character {
+                        '"' => quoted = true,
+                        '(' | '[' | '{' => depth += 1,
+                        ')' | ']' | '}' => depth -= 1,
+                        _ => {}
+                    }
+                    depth == 0
+                })
+                .unwrap()
+                .0;
+            (
+                at,
+                split_browser_expression(&source[open..open + close], ','),
+            )
+        })
+        .collect()
+}
+
+/// Every `actionRpc("id", fields, "Key")` in the browser names the reply key the published catalog
+/// declares for that action, so a wrong key is caught here rather than as "Unexpected response".
+#[test]
+fn browser_action_rpc_keys_match_the_catalog() {
+    use daedalus_proto::actions_v2::catalog;
+    let catalog: std::collections::BTreeMap<String, Value> = catalog()
+        .into_iter()
+        .map(|definition| (definition.id, definition.output_schema))
+        .collect();
+    let reply_key = |id: &str| -> String {
+        let result = &catalog
+            .get(id)
+            .unwrap_or_else(|| panic!("{id} is not in the catalog"))["properties"]["result"];
+        assert_eq!(
+            result["properties"]["type"]["const"], "rpc",
+            "{id} replies without an rpc payload"
+        );
+        let keys: Vec<&String> = result["properties"]["value"]["properties"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{id} has more than one reply key"))
+            .keys()
+            .collect();
+        let [key] = keys[..] else {
+            panic!("{id} declares reply keys {keys:?}");
+        };
+        key.clone()
+    };
+    let literal = |text: &str| serde_json::from_str::<String>(text).ok();
+    let modules = browser_modules();
+
+    let mut checked = 0;
+    for (module, source) in &modules {
+        for (at, arguments) in browser_call_arguments(source, "actionRpc") {
+            let line = source[..at].matches('\n').count() + 1;
+            let [id, _, key] = arguments[..] else {
+                panic!("{module}:{line}: actionRpc takes (id, fields, key): {arguments:?}");
+            };
+            let key = literal(key)
+                .unwrap_or_else(|| panic!("{module}:{line}: reply key {key} is not a literal"));
+            // An identifier id is read from `const id = <ternary of literals>;` in the same module, or from the
+            // matching argument of every call to the `const wrapper = (..., id, ...) =>` around it.
+            let ids: Vec<String> = match literal(id) {
+                Some(id) => vec![id],
+                None => {
+                    let before = &source[..at];
+                    let definition = format!("const {id} = ");
+                    let wrapper = before.rmatch_indices("const ").find_map(|(at, _)| {
+                        let (name, rest) = before[at + 6..].split_once(" = (")?;
+                        let parameters = &rest[..rest.find(") =>")?];
+                        let position = parameters
+                            .split(',')
+                            .position(|parameter| parameter.trim().split(' ').next() == Some(id))?;
+                        Some((name.to_owned(), position))
+                    });
+                    if let Some(at) = before.rfind(&definition) {
+                        let statement = &before[at + definition.len()..];
+                        let statement = &statement[..statement.find(';').unwrap()];
+                        // The ids are the literals the expression yields, not those it compares against.
+                        let pieces: Vec<&str> = statement.split('"').collect();
+                        pieces
+                            .iter()
+                            .enumerate()
+                            .skip(1)
+                            .step_by(2)
+                            .filter(|(at, _)| {
+                                !pieces[at - 1].trim_end().ends_with("===")
+                                    && !pieces[at - 1].trim_end().ends_with("!==")
+                            })
+                            .map(|(_, id)| (*id).to_owned())
+                            .collect()
+                    } else if let Some((wrapper, position)) = &wrapper {
+                        let position = *position;
+                        modules
+                            .iter()
+                            .flat_map(|(module, source)| {
+                                browser_call_arguments(source, wrapper).into_iter().map(
+                                    move |(at, arguments)| {
+                                        literal(arguments[position]).unwrap_or_else(|| {
+                                            panic!("{module}@{at}: {wrapper} id is not a literal")
+                                        })
+                                    },
+                                )
+                            })
+                            .collect()
+                    } else {
+                        panic!("{module}:{line}: cannot resolve action id {id}");
+                    }
+                }
+            };
+            assert!(!ids.is_empty(), "{module}:{line}: no action ids for {id}");
+            for id in ids {
+                assert_eq!(key, reply_key(&id), "{module}:{line}: reply key for {id}");
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked >= 20, "only {checked} actionRpc calls found");
+}
+
+/// Evaluates a footer condition of `&&`, `||`, parentheses and `preset !== "id"`-style comparisons,
+/// with `showWarnings` unset as it is when the widget config leaves it out.
+fn browser_footer_condition(expression: &str, preset: &str) -> bool {
+    let expression = expression.trim();
+    if let Some(inner) = expression
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+        .filter(|_| split_browser_expression(expression, '|').len() == 1)
+        .filter(|_| split_browser_expression(expression, '&').len() == 1)
+    {
+        return browser_footer_condition(inner, preset);
+    }
+    let alternatives = split_browser_expression(expression, '|');
+    if alternatives.len() > 1 {
+        return alternatives
+            .into_iter()
+            .any(|alternative| browser_footer_condition(alternative, preset));
+    }
+    let terms = split_browser_expression(expression, '&');
+    if terms.len() > 1 {
+        return terms
+            .into_iter()
+            .all(|term| browser_footer_condition(term, preset));
+    }
+    let (subject, operator, value) = if let Some((subject, value)) = expression.split_once(" !== ")
+    {
+        (subject, false, value)
+    } else if let Some((subject, value)) = expression.split_once(" === ") {
+        (subject, true, value)
+    } else {
+        panic!("unexpected footer condition {expression}");
+    };
+    match subject {
+        "preset" => (preset == serde_json::from_str::<String>(value).unwrap()) == operator,
+        // An unset `show_warnings` is `undefined` in the browser: neither `true` nor `false`.
+        "showWarnings" => !operator,
+        _ => panic!("unexpected footer subject {subject}"),
+    }
+}
+
+/// The runner footer shows warnings inline, by default, for exactly the presets the desktop does.
+/// The Command preset reports no counts on either side, so its default does not reach the footer.
+#[test]
+fn browser_footer_warning_default_matches_the_runner_presets() {
+    use daedalus_proto::RunnerPreset;
+    let (_, bytes) = super::assets::find("/workbench-pane-footer.js").unwrap();
+    let source = std::str::from_utf8(bytes).unwrap();
+    let prefix = "const inline = ";
+    let start = source.find(prefix).unwrap() + prefix.len();
+    let inline = &source[start..];
+    let inline = &inline[..inline.find(';').unwrap()];
+    let counts = "const counts = preset === \"command\" ? extra : details;";
+    assert!(
+        source.contains(counts),
+        "the footer moves Command counts aside"
+    );
+    for preset in RunnerPreset::ALL {
+        let shown = browser_footer_condition(inline, preset.id());
+        if preset == RunnerPreset::Command {
+            assert!(
+                !shown,
+                "the footer keeps Command warnings out of the summary"
+            );
+        } else {
+            assert_eq!(
+                shown,
+                preset.shows_warnings_by_default(),
+                "default warnings for {}",
+                preset.id()
+            );
+        }
+    }
 }

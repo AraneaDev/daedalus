@@ -361,8 +361,7 @@ impl DaedalusApp {
                 let expected = match &workspace.baseline {
                     Ok(baseline) => baseline.clone(),
                     Err(message) => {
-                        self.state.setup_review.busy = false;
-                        self.state.setup_review.feedback.clone_from(message);
+                        self.state.setup_review.fail(message.clone());
                         self.request_redraw();
                         return;
                     }
@@ -427,8 +426,7 @@ impl DaedalusApp {
                 }
                 return;
             }
-            self.state.setup_review.busy = false;
-            self.state.setup_review.feedback = message;
+            self.state.setup_review.fail(message);
         }
     }
 
@@ -484,21 +482,19 @@ impl DaedalusApp {
         let mutating = self.setup.awaiting_mutation.take().is_some();
         let uncertain = creating || mutating;
         if uncertain {
-            self.state.setup_review.open = false;
-            self.state.setup_review.busy = false;
+            self.state.setup_review.close();
             self.setup.workspace = None;
             self.show_toast("Connection lost during setup. Check the workspace list and Settings before retrying.", true);
             return;
         }
         if self.setup.installer.wait_for_snapshot() {
-            self.state.setup_review.open = false;
-            self.state.setup_review.busy = true;
+            self.state.setup_review.wait_for_install();
             return;
         }
         if self.state.setup_review.open || checking {
-            self.state.setup_review.busy = false;
-            self.state.setup_review.feedback =
-                "Connection lost. Check the workspace and tools after reconnecting.".into();
+            self.state
+                .setup_review
+                .fail("Connection lost. Check the workspace and tools after reconnecting.");
         }
     }
 

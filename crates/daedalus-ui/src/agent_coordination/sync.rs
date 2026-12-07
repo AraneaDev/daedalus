@@ -2,11 +2,11 @@ use super::DaedalusApp;
 use daedalus_proto::WorkspaceId;
 use daedalus_proto::agent_bus::{Board, Reply, Request};
 use daedalus_ui::agent_board::reply::{
-    apply_board_error, apply_board_snapshot, merge_events, take_reply_context,
+    ReplyContext, apply_board_error, apply_board_snapshot, apply_success_follow_ups, merge_events,
+    take_reply_context,
 };
 use daedalus_ui::agent_board::{
-    self, Action, BeginOutcome, Details, Dispatch, Editor, Field, InboxReceipt, ParticipantRoster,
-    Tab,
+    self, Action, BeginOutcome, Details, Dispatch, InboxReceipt, ParticipantRoster, Tab,
 };
 use daedalus_ui::bridge::UiCommand;
 use daedalus_ui::state::ConnectionState;
@@ -270,62 +270,7 @@ impl DaedalusApp {
             panel.participant_notice = Some(("Participants refreshed.".into(), false));
         }
         if context.succeeded {
-            if !context.failed_refresh {
-                let notice = match context.active {
-                    Some(Request::Approve { .. }) => Some("Task approved."),
-                    Some(Request::Reject { .. }) => Some("Task rejected."),
-                    Some(Request::Cancel { .. }) => Some("Task canceled."),
-                    Some(Request::Finish { .. }) => Some("Task finished."),
-                    Some(Request::SetApprovalMode { .. }) => Some("Approval mode updated."),
-                    _ => None,
-                };
-                if let Some(notice) = notice {
-                    panel.notice = Some((notice.into(), false));
-                }
-            }
-            if matches!(context.active, Some(Request::Join { .. })) && panel.plans_supported {
-                panel.plans.refresh_at = Some(Instant::now());
-            }
-            if context.submitted_editor.is_some()
-                && panel.editor.as_ref().map(|editor| editor.session) == context.submitted_editor
-                && !panel.restore_goal_draft(Some(workspace))
-            {
-                panel.editor = None;
-                if matches!(context.active, Some(Request::Finish { .. })) {
-                    panel.details = None;
-                }
-                if !panel.restore_attention_focus() {
-                    panel.focused = Some(if panel.details.is_some() {
-                        Action::CloseDetails
-                    } else {
-                        Action::Tab(panel.tab)
-                    });
-                }
-                panel.list_offset = 0.;
-            }
-            if context.same_selection
-                && matches!(
-                    context.active,
-                    Some(Request::Cancel { .. } | Request::Approve { .. } | Request::Reject { .. })
-                )
-            {
-                if panel.editor.is_none() {
-                    panel.dismiss_details(context.roster_ready);
-                } else {
-                    panel.details = None;
-                    panel.attention_return = None;
-                }
-            }
-            if context.same_selection
-                && let Some(task) = context.redispatch
-                && panel.editor.is_none()
-                && let Some(board) = &panel.snapshot
-            {
-                let editor = Editor::follow_up(board, Some(&task), None);
-                panel.focused = Some(Action::ParticipantPicker(Field::To, editor.session));
-                panel.editor = Some(editor);
-                panel.list_offset = 0.;
-            }
+            apply_success_follow_ups(panel, &context, workspace);
         }
         if visible
             && panel
@@ -335,13 +280,7 @@ impl DaedalusApp {
         {
             panel.refresh_at = None;
         }
-        self.dispatch_follow_up(
-            context.next,
-            context.queued_policy,
-            visible,
-            context.roster_ready,
-            context.failed_refresh,
-        );
+        self.dispatch_follow_up(context, visible);
         if let Some(name) = removed_inbox {
             self.save_workspace_view(|view| {
                 if view.board_inbox.as_ref() == Some(&name) {
@@ -353,14 +292,14 @@ impl DaedalusApp {
         self.request_redraw();
     }
 
-    fn dispatch_follow_up(
-        &mut self,
-        next: Option<Request>,
-        queued_policy: bool,
-        visible: bool,
-        roster_ready: bool,
-        failed_refresh: bool,
-    ) {
+    fn dispatch_follow_up(&mut self, context: ReplyContext, visible: bool) {
+        let ReplyContext {
+            next,
+            queued_policy,
+            roster_ready,
+            failed_refresh,
+            ..
+        } = context;
         let panel = &mut self.state.agent_board;
         let queued_refresh = visible && panel.refresh_queued;
         let next = next

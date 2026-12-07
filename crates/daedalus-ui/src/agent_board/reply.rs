@@ -1,6 +1,6 @@
 //! Pure reducers that apply an agent board reply to the panel state.
 
-use crate::agent_board::{self, Action, AgentBoard, EditorKind, InboxReceipt, Tab};
+use crate::agent_board::{self, Action, AgentBoard, Editor, EditorKind, Field, InboxReceipt, Tab};
 use daedalus_proto::WorkspaceId;
 use daedalus_proto::agent_bus::{Board, Event, EventPage, Request, Task};
 use std::time::{Duration, Instant};
@@ -290,6 +290,76 @@ pub fn restore_terminal_visit(panel: &mut AgentBoard, visible: bool, ticket: Uui
         } else {
             panel.focused = Some(Action::Tab(panel.tab));
         }
+    }
+}
+
+/// The notice a successful write shows, by the request that made it.
+fn completion_notice(request: &Request) -> Option<&'static str> {
+    match request {
+        Request::Approve { .. } => Some("Task approved."),
+        Request::Reject { .. } => Some("Task rejected."),
+        Request::Cancel { .. } => Some("Task canceled."),
+        Request::Finish { .. } => Some("Task finished."),
+        Request::SetApprovalMode { .. } => Some("Approval mode updated."),
+        _ => None,
+    }
+}
+
+/// Applies what a successful write changes besides the snapshot: its notice, the
+/// editor it closes, the details it dismisses and the follow-up editor it opens.
+pub fn apply_success_follow_ups(
+    panel: &mut AgentBoard,
+    context: &ReplyContext,
+    workspace: WorkspaceId,
+) {
+    if !context.failed_refresh {
+        let notice = context.active.as_ref().and_then(completion_notice);
+        if let Some(notice) = notice {
+            panel.notice = Some((notice.into(), false));
+        }
+    }
+    if matches!(context.active, Some(Request::Join { .. })) && panel.plans_supported {
+        panel.plans.refresh_at = Some(Instant::now());
+    }
+    if context.submitted_editor.is_some()
+        && panel.editor.as_ref().map(|editor| editor.session) == context.submitted_editor
+        && !panel.restore_goal_draft(Some(workspace))
+    {
+        panel.editor = None;
+        if matches!(context.active, Some(Request::Finish { .. })) {
+            panel.details = None;
+        }
+        if !panel.restore_attention_focus() {
+            panel.focused = Some(if panel.details.is_some() {
+                Action::CloseDetails
+            } else {
+                Action::Tab(panel.tab)
+            });
+        }
+        panel.list_offset = 0.;
+    }
+    if context.same_selection
+        && matches!(
+            context.active,
+            Some(Request::Cancel { .. } | Request::Approve { .. } | Request::Reject { .. })
+        )
+    {
+        if panel.editor.is_none() {
+            panel.dismiss_details(context.roster_ready);
+        } else {
+            panel.details = None;
+            panel.attention_return = None;
+        }
+    }
+    if context.same_selection
+        && let Some(task) = &context.redispatch
+        && panel.editor.is_none()
+        && let Some(board) = &panel.snapshot
+    {
+        let editor = Editor::follow_up(board, Some(task), None);
+        panel.focused = Some(Action::ParticipantPicker(Field::To, editor.session));
+        panel.editor = Some(editor);
+        panel.list_offset = 0.;
     }
 }
 
