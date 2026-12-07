@@ -28,7 +28,7 @@ use crate::supervisor::Supervisor;
 use daedalus_proto::transport::{IpcEndpoint, IpcListener, parse_endpoint};
 use daedalus_proto::{default_events_socket_path, default_state_file_path};
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{broadcast, watch};
@@ -45,6 +45,75 @@ fn same_file_identity(left: &std::path::Path, right: &std::path::Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let identity = |path| std::fs::metadata(path).map(|metadata| (metadata.dev(), metadata.ino()));
     identity(left).is_ok_and(|left| identity(right).is_ok_and(|right| left == right))
+}
+
+#[cfg(unix)]
+fn distinct_state_paths_error() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "The state file and Unix sockets must have distinct paths.",
+    )
+}
+
+/// Checks the bind arguments that need no filesystem work: the TCP token and the hook endpoint.
+fn validate_bind_inputs(
+    endpoint: &IpcEndpoint,
+    auth_token: Option<&str>,
+    events_socket_path: Option<&Path>,
+) -> std::io::Result<()> {
+    if matches!(endpoint, IpcEndpoint::Tcp(_))
+        && auth_token.is_none_or(|token| token.trim().is_empty())
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "TCP RPC listeners require a nonblank token (--auth-token or DAEDALUS_AUTH_TOKEN)",
+        ));
+    }
+    if let Some(events_path) = events_socket_path {
+        ExternalHookServer::validate_endpoint(events_path)?;
+    }
+    Ok(())
+}
+
+/// Rejects a state file whose path names one of the sockets, before anything is bound.
+#[cfg(unix)]
+fn reject_state_socket_paths(
+    endpoint: &IpcEndpoint,
+    events_socket_path: Option<&Path>,
+    store: &StateStore,
+) -> std::io::Result<()> {
+    let rpc_path = match endpoint {
+        IpcEndpoint::Local(path) => Some(path.as_path()),
+        IpcEndpoint::Tcp(_) => None,
+    };
+    if rpc_path
+        .into_iter()
+        .chain(events_socket_path)
+        .any(|path| same_file_destination(path, store.path(), cfg!(target_os = "macos")))
+    {
+        return Err(distinct_state_paths_error());
+    }
+    Ok(())
+}
+
+/// Rejects a state file that is the same file as a bound socket, removing the sockets first.
+#[cfg(unix)]
+fn reject_state_socket_identity(
+    listener: &IpcListener,
+    filesystem_rpc: bool,
+    external_hook: Option<&ExternalHookServer>,
+    state: &Path,
+) -> std::io::Result<()> {
+    if filesystem_rpc && same_file_identity(&listener.local_endpoint(), state)
+        || external_hook.is_some_and(|hook| same_file_identity(&hook.socket_path(), state))
+    {
+        listener.cleanup();
+        if let Some(hook) = external_hook {
+            hook.cleanup();
+        }
+        return Err(distinct_state_paths_error());
+    }
+    Ok(())
 }
 
 pub struct DaemonServer {
@@ -120,19 +189,11 @@ impl DaemonServer {
         auth_token: Option<String>,
     ) -> std::io::Result<Self> {
         let endpoint = parse_endpoint(&socket_path);
-        if matches!(endpoint, IpcEndpoint::Tcp(_))
-            && auth_token
-                .as_deref()
-                .is_none_or(|token| token.trim().is_empty())
-        {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "TCP RPC listeners require a nonblank token (--auth-token or DAEDALUS_AUTH_TOKEN)",
-            ));
-        }
-        if let Some(events_path) = &events_socket_path {
-            ExternalHookServer::validate_endpoint(events_path)?;
-        }
+        validate_bind_inputs(
+            &endpoint,
+            auth_token.as_deref(),
+            events_socket_path.as_deref(),
+        )?;
         let auth_token = auth_token.filter(|token| !token.is_empty());
         #[cfg(unix)]
         runtime_directory::prepare_if_managed(
@@ -145,20 +206,7 @@ impl DaemonServer {
         let state_store = state_path.map(StateStore::acquire).transpose()?;
         #[cfg(unix)]
         if let Some(store) = &state_store {
-            let rpc_path = match &endpoint {
-                IpcEndpoint::Local(path) => Some(path.as_path()),
-                IpcEndpoint::Tcp(_) => None,
-            };
-            if rpc_path
-                .into_iter()
-                .chain(events_socket_path.as_deref())
-                .any(|path| same_file_destination(path, store.path(), cfg!(target_os = "macos")))
-            {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "The state file and Unix sockets must have distinct paths.",
-                ));
-            }
+            reject_state_socket_paths(&endpoint, events_socket_path.as_deref(), store)?;
         }
         #[cfg(unix)]
         let state_destination = state_store.as_ref().map(|store| store.path().to_path_buf());
@@ -189,20 +237,13 @@ impl DaemonServer {
             None => None,
         };
         #[cfg(unix)]
-        if let Some(state) = state_destination
-            && (filesystem_rpc && same_file_identity(&listener.local_endpoint(), &state)
-                || external_hook
-                    .as_ref()
-                    .is_some_and(|hook| same_file_identity(&hook.socket_path(), &state)))
-        {
-            listener.cleanup();
-            if let Some(hook) = &external_hook {
-                hook.cleanup();
-            }
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "The state file and Unix sockets must have distinct paths.",
-            ));
+        if let Some(state) = state_destination {
+            reject_state_socket_identity(
+                &listener,
+                filesystem_rpc,
+                external_hook.as_ref(),
+                &state,
+            )?;
         }
         if let Err(err) = registry.restore_persisted_workspaces().await {
             warn!(error = %err, "workspace persistence disabled; preserving the existing state snapshot until daemon restart");
