@@ -1755,3 +1755,135 @@ fn browser_agent_status_tables_match_the_agent_states() {
         rail
     );
 }
+
+/// Fills a `workbench-journal.js` activity template the way `activityText` does.
+fn browser_activity_text(
+    templates: &std::collections::BTreeMap<String, String>,
+    agent_labels: &std::collections::BTreeMap<String, String>,
+    kind: &daedalus_proto::ActivityKind,
+) -> String {
+    use daedalus_proto::{ActivityKind, PaneRole, StatusLevel};
+    let value = serde_json::to_value(kind).unwrap();
+    let (tag, data) = match &value {
+        Value::String(tag) => (tag.clone(), Value::Null),
+        Value::Object(map) => {
+            let (tag, data) = map.iter().next().unwrap();
+            (tag.clone(), data.clone())
+        }
+        other => panic!("unexpected activity shape {other}"),
+    };
+    if let ActivityKind::Agent { .. } = kind {
+        return agent_labels[data["state"].as_str().unwrap()].clone();
+    }
+    let key = match kind {
+        ActivityKind::Exit {
+            exit_code: None, ..
+        } => "ExitWithoutCode".to_owned(),
+        _ => tag,
+    };
+    let mut text = templates[&key].clone();
+    while let Some(start) = text.find('{') {
+        let end = start + text[start..].find('}').unwrap();
+        let field = &text[start + 1..end];
+        let filled = match field {
+            "role" => serde_json::from_value::<PaneRole>(data["role"].clone())
+                .unwrap()
+                .label()
+                .to_owned(),
+            "row" => (data["abs_row"].as_u64().unwrap() + 1).to_string(),
+            "level" => StatusLevel::from_id(data["level"].as_str().unwrap())
+                .unwrap()
+                .label()
+                .to_owned(),
+            field => data[field].to_string(),
+        };
+        text.replace_range(start..=end, &filled);
+    }
+    text
+}
+
+#[test]
+fn browser_activity_text_matches_the_desktop() {
+    use daedalus_proto::{ActivityKind, AgentState, PaneId, PaneRole, StatusLevel};
+    let module = "/workbench-journal.js";
+    let agent_labels = browser_label_table(module, "agentActivityLabels");
+    assert_eq!(
+        agent_labels,
+        serde_label_table(&AgentState::ALL, AgentState::activity_label)
+    );
+    let journal = browser_map_table(module, "journalActivityText");
+    let mut recap = journal.clone();
+    recap.extend(browser_map_table(module, "recapActivityText"));
+
+    let pane_id = PaneId::new();
+    let mut kinds = vec![
+        ActivityKind::AgentOutput {
+            pane_id,
+            abs_row: 12,
+            pane_seq: 3,
+            history_generation: 1,
+        },
+        ActivityKind::Ports { bound: 3 },
+        ActivityKind::Containers {
+            total: 4,
+            unhealthy: 1,
+        },
+        ActivityKind::Git,
+        ActivityKind::ExternalCleared,
+    ];
+    kinds.extend(AgentState::ALL.map(|state| ActivityKind::Agent { pane_id, state }));
+    kinds.extend(StatusLevel::ALL.map(|level| ActivityKind::External { level }));
+    for role in PaneRole::ALL {
+        kinds.push(ActivityKind::Command {
+            pane_id,
+            role,
+            exit_code: 2,
+        });
+        kinds.push(ActivityKind::Exit {
+            pane_id,
+            role,
+            exit_code: Some(1),
+        });
+        kinds.push(ActivityKind::Exit {
+            pane_id,
+            role,
+            exit_code: None,
+        });
+    }
+    // The match fails to compile when a kind is added without a sample above.
+    for kind in &kinds {
+        match kind {
+            ActivityKind::AgentOutput { .. }
+            | ActivityKind::Agent { .. }
+            | ActivityKind::Command { .. }
+            | ActivityKind::Exit { .. }
+            | ActivityKind::Ports { .. }
+            | ActivityKind::Containers { .. }
+            | ActivityKind::Git
+            | ActivityKind::External { .. }
+            | ActivityKind::ExternalCleared => {}
+        }
+    }
+
+    for kind in &kinds {
+        // Known difference: the desktop writes the role in lower case ("agent exited"),
+        // the browser capitalises it with its role label ("Agent exited").
+        let browser_role = |text: String| match kind {
+            ActivityKind::Command { role, .. } | ActivityKind::Exit { role, .. } => text
+                .strip_prefix(&role.to_string())
+                .map(|rest| format!("{}{rest}", role.label()))
+                .unwrap(),
+            _ => text,
+        };
+        assert_eq!(
+            browser_activity_text(&journal, &agent_labels, kind),
+            browser_role(kind.journal_text()),
+            "journal text for {kind:?}"
+        );
+        assert_eq!(
+            browser_activity_text(&recap, &agent_labels, kind),
+            browser_role(kind.to_string()),
+            "recap text for {kind:?}"
+        );
+    }
+}

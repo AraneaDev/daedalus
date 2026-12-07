@@ -185,6 +185,16 @@ impl AgentState {
         }
     }
 
+    /// How the activity journal and recap word a change into this state.
+    pub const fn activity_label(self) -> &'static str {
+        match self {
+            Self::Idle => "Agent became idle",
+            Self::Thinking => "Agent started thinking",
+            Self::WaitingForApproval => "Check agent · approval signal",
+            Self::Error => "Agent reported an error",
+        }
+    }
+
     /// The names `from_cli_name` accepts, in the order the CLI lists them.
     /// `waiting-for-approval` is also accepted as an unlisted spelling of
     /// `waiting_for_approval`.
