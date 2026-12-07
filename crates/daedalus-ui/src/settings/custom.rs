@@ -10,6 +10,23 @@ mod elements;
 pub use elements::ElementCardControl;
 mod sharing;
 
+#[cfg(test)]
+mod mutation_tests;
+
+// What a widget control asked for, so the typed action needs no reconstruction.
+#[derive(Clone, Debug)]
+enum WidgetIntent {
+    Save { create: bool },
+    Duplicate { new_id: String },
+    Move { position: usize },
+    Pin,
+    Remove,
+}
+
+fn untyped(request: Option<ClientMessage>) -> Option<(ClientMessage, Option<WidgetIntent>)> {
+    request.map(|request| (request, None))
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct PendingWidgetRefresh {
     widget: String,
@@ -525,7 +542,7 @@ impl SettingsDialog {
                 .map_or(SettingsAction::None, SettingsAction::InspectWidget);
         }
         match self.custom_command(control) {
-            Ok(Some(request)) => {
+            Ok(Some((request, intent))) => {
                 let operation = match &request {
                     ClientMessage::PreviewWidget {
                         name, definition, ..
@@ -609,18 +626,20 @@ impl SettingsDialog {
                         } else {
                             None
                         };
-                        self.widget_mutation(control, &request).map_or_else(
-                            || {
-                                save_draft.map_or(
-                                    WorkbenchOperation::Read,
-                                    WorkbenchOperation::WidgetEdit,
-                                )
-                            },
-                            |action| WorkbenchOperation::WidgetMutation {
-                                action: Box::new(action),
-                                save_draft,
-                            },
-                        )
+                        intent
+                            .and_then(|intent| self.widget_mutation(intent, &request))
+                            .map_or_else(
+                                || {
+                                    save_draft.map_or(
+                                        WorkbenchOperation::Read,
+                                        WorkbenchOperation::WidgetEdit,
+                                    )
+                                },
+                                |action| WorkbenchOperation::WidgetMutation {
+                                    action: Box::new(action),
+                                    save_draft,
+                                },
+                            )
                     }
                     ClientMessage::ApplyWorkspaceCreation { .. } => {
                         WorkbenchOperation::ImportCreation {
@@ -651,7 +670,7 @@ impl SettingsDialog {
 
     fn widget_mutation(
         &self,
-        control: Control,
+        intent: WidgetIntent,
         request: &ClientMessage,
     ) -> Option<daedalus_proto::actions_v2::ActionRequest> {
         use daedalus_proto::actions_v2::ActionRequest;
@@ -666,90 +685,67 @@ impl SettingsDialog {
         };
         let (workspace_id, revision) = (*workspace_id, *revision);
         let before = self.custom.state.as_ref()?;
-        let action = if control == CustomSave {
-            let draft = self.custom.draft.as_ref()?;
-            let widget = document
-                .widgets
-                .iter()
-                .find(|widget| widget.id == draft.widget.id)?
-                .clone();
-            if before
-                .document
-                .widgets
-                .iter()
-                .any(|old| old.id == widget.id)
-            {
-                // The legacy transaction may embed a newly chosen library template.
-                if document.templates != before.document.templates {
-                    return None;
-                }
-                ActionRequest::WidgetUpdate {
-                    workspace_id,
-                    revision,
-                    widget,
-                }
-            } else {
-                ActionRequest::WidgetCreate {
-                    workspace_id,
-                    revision,
-                    widget,
+        let selected = || self.custom.selected();
+        let action = match intent {
+            WidgetIntent::Save { create } => {
+                let draft = self.custom.draft.as_ref()?;
+                let widget = document
+                    .widgets
+                    .iter()
+                    .find(|widget| widget.id == draft.widget.id)?
+                    .clone();
+                if create {
+                    ActionRequest::WidgetCreate {
+                        workspace_id,
+                        revision,
+                        widget,
+                    }
+                } else {
+                    // The legacy transaction may embed a newly chosen library template.
+                    if document.templates != before.document.templates {
+                        return None;
+                    }
+                    ActionRequest::WidgetUpdate {
+                        workspace_id,
+                        revision,
+                        widget,
+                    }
                 }
             }
-        } else {
-            let selected = self.custom.selected()?;
-            let widget_id = selected.id.clone();
-            match control {
-                CustomDuplicate => {
-                    let new_id = document
-                        .widgets
-                        .iter()
-                        .find(|widget| {
-                            !before
-                                .document
-                                .widgets
-                                .iter()
-                                .any(|old| old.id == widget.id)
-                        })?
-                        .id
-                        .clone();
-                    ActionRequest::WidgetDuplicate {
-                        workspace_id,
-                        revision,
-                        widget_id,
-                        new_id,
-                    }
-                }
-                CustomRemove => ActionRequest::WidgetRemove {
+            WidgetIntent::Duplicate { new_id } => ActionRequest::WidgetDuplicate {
+                workspace_id,
+                revision,
+                widget_id: selected()?.id.clone(),
+                new_id,
+            },
+            WidgetIntent::Remove => ActionRequest::WidgetRemove {
+                workspace_id,
+                revision,
+                widget_id: selected()?.id.clone(),
+            },
+            WidgetIntent::Move { position } => ActionRequest::WidgetMove {
+                workspace_id,
+                revision,
+                widget_id: selected()?.id.clone(),
+                position,
+            },
+            WidgetIntent::Pin => {
+                let selected = selected()?;
+                ActionRequest::WidgetPin {
                     workspace_id,
                     revision,
-                    widget_id,
-                },
-                CustomMove | CustomMoveLater => {
-                    let position = document
-                        .widgets
-                        .iter()
-                        .position(|widget| widget.id == widget_id)?
-                        + 1;
-                    ActionRequest::WidgetMove {
-                        workspace_id,
-                        revision,
-                        widget_id,
-                        position,
-                    }
-                }
-                CustomPin => ActionRequest::WidgetPin {
-                    workspace_id,
-                    revision,
-                    widget_id,
+                    widget_id: selected.id.clone(),
                     pinned: !selected.pinned,
-                },
-                _ => return None,
+                }
             }
         };
         Some(action)
     }
 
-    fn custom_command(&mut self, control: Control) -> Result<Option<ClientMessage>, String> {
+    fn custom_command(
+        &mut self,
+        control: Control,
+    ) -> Result<Option<(ClientMessage, Option<WidgetIntent>)>, String> {
         if control == CustomBack {
             if self.template_edit.is_some() {
                 self.close_template_editor();
@@ -855,33 +851,59 @@ impl SettingsDialog {
                 if let Some(draft) = &mut editor.draft {
                     draft.widget.pinned = !draft.widget.pinned;
                 } else {
-                    return Ok(editor.update_selected(id()?, |widgets, index| {
+                    let request = editor.update_selected(id()?, |widgets, index| {
                         widgets[index].pinned = !widgets[index].pinned;
-                    }));
+                    });
+                    return Ok(request.map(|request| (request, Some(WidgetIntent::Pin))));
                 }
             }
             CustomDuplicate => {
-                return Ok(editor.update_selected(id()?, |widgets, index| {
+                let new_id = uuid::Uuid::new_v4().to_string();
+                let request = editor.update_selected(id()?, |widgets, index| {
                     let mut copy = widgets[index].clone();
-                    copy.id = uuid::Uuid::new_v4().to_string();
+                    copy.id = new_id.clone();
                     copy.name.push_str(" copy");
                     widgets.insert(index + 1, copy);
-                }));
+                });
+                let intent = WidgetIntent::Duplicate { new_id };
+                return Ok(request.map(|request| (request, Some(intent))));
             }
             CustomRemove => {
-                return Ok(editor.update_selected(id()?, |widgets, index| {
+                let request = editor.update_selected(id()?, |widgets, index| {
                     widgets.remove(index);
-                }));
+                });
+                return Ok(request.map(|request| (request, Some(WidgetIntent::Remove))));
             }
             CustomMove | CustomMoveLater => {
-                return Ok(editor.update_selected(id()?, |widgets, index| {
+                let mut position = 0;
+                let request = editor.update_selected(id()?, |widgets, index| {
                     let target = if control == CustomMove {
                         index - 1
                     } else {
                         index + 1
                     };
                     widgets.swap(index, target);
-                }));
+                    position = target + 1;
+                });
+                let intent = WidgetIntent::Move { position };
+                return Ok(request.map(|request| (request, Some(intent))));
+            }
+            CustomSave if self.template_edit.is_none() => {
+                let request = self.definition_command(id()?, control)?;
+                let editor = &self.custom;
+                let create = editor
+                    .draft
+                    .as_ref()
+                    .zip(editor.state.as_ref())
+                    .is_some_and(|(draft, state)| {
+                        !state
+                            .document
+                            .widgets
+                            .iter()
+                            .any(|widget| widget.id == draft.widget.id)
+                    });
+                let intent = WidgetIntent::Save { create };
+                return Ok(request.map(|request| (request, Some(intent))));
             }
             CustomTemplate
             | ChooseWidgetTemplate(_)
@@ -906,10 +928,10 @@ impl SettingsDialog {
             | CustomPreview
             | CustomSave
             | CustomSaveTemplate => {
-                return self.definition_command(id()?, control);
+                return self.definition_command(id()?, control).map(untyped);
             }
             CustomRefresh | CustomViewAction(_) => {
-                return self.detail_command(id()?, control);
+                return self.detail_command(id()?, control).map(untyped);
             }
             CustomImport
             | CustomRepo
@@ -919,7 +941,7 @@ impl SettingsDialog {
             | CustomResolve
             | CustomResolveIncoming
             | CustomApplyImport => {
-                return self.sharing_command(id()?, control);
+                return self.sharing_command(id()?, control).map(untyped);
             }
             _ => {}
         }
