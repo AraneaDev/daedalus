@@ -272,11 +272,12 @@ impl DaedalusApp {
                     let mut assignments = Vec::new();
                     let mut launch = Vec::new();
                     for (role, argv, start) in rows {
-                        let (id, name) = match role {
-                            PaneRole::Agent => ("setup-agent", "Coding agent"),
-                            PaneRole::Service => ("setup-service", "Development server"),
-                            PaneRole::Runner => ("setup-runner", "Tests"),
+                        let id = match role {
+                            PaneRole::Agent => "setup-agent",
+                            PaneRole::Service => "setup-service",
+                            PaneRole::Runner => "setup-runner",
                         };
+                        let name = role.setup_label();
                         assignments.push(Assignment {
                             id: id.into(),
                             name: name.into(),

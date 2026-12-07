@@ -63,12 +63,24 @@ pub enum PaneRole {
 }
 
 impl PaneRole {
+    /// Every role, in display order.
+    pub const ALL: [Self; 3] = [Self::Agent, Self::Service, Self::Runner];
+
     /// The capitalised name shown for this role in pane headers and settings.
     pub const fn label(self) -> &'static str {
         match self {
             Self::Agent => "Agent",
             Self::Service => "Service",
             Self::Runner => "Runner",
+        }
+    }
+
+    /// The name project setup shows for this role, and saves as its assignment name.
+    pub const fn setup_label(self) -> &'static str {
+        match self {
+            Self::Agent => "Coding agent",
+            Self::Service => "Development server",
+            Self::Runner => "Tests",
         }
     }
 }

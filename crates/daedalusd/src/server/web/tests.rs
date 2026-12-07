@@ -1565,3 +1565,26 @@ fn browser_known_reads_match_the_non_mutating_catalog() {
         .collect();
     assert_eq!(unique, reads);
 }
+
+#[test]
+fn browser_role_tables_match_the_pane_roles() {
+    use daedalus_proto::PaneRole;
+    assert_eq!(
+        browser_label_table("/workbench.js", "roleLabels"),
+        serde_label_table(&PaneRole::ALL, PaneRole::label)
+    );
+    assert_eq!(
+        browser_string_list("/workbench-split-layout.js", "splitRoles"),
+        PaneRole::ALL
+            .map(|role| serde_json::to_value(role)
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .to_owned())
+            .to_vec()
+    );
+    assert_eq!(
+        browser_label_table("/workbench-setup.js", "reviewLabels"),
+        serde_label_table(&PaneRole::ALL, PaneRole::setup_label)
+    );
+}

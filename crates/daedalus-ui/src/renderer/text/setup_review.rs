@@ -5,6 +5,7 @@ use super::{
 use crate::layout::overlays::modal_choice_box;
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::setup_review::{Control, modal_rect, role_label};
+use daedalus_proto::PaneRole;
 use unicode_width::UnicodeWidthStr;
 
 impl TextRenderer {
@@ -70,7 +71,7 @@ impl TextRenderer {
             let status = review.status(i);
             let (role_bounds, status_bounds) = layout.summary_labels(i);
             line(
-                role_label(i),
+                role_label(PaneRole::ALL[i]),
                 role_bounds,
                 layout.body,
                 14.,
@@ -94,7 +95,7 @@ impl TextRenderer {
             );
             if review.details_expanded {
                 line(
-                    role_label(i),
+                    role_label(PaneRole::ALL[i]),
                     layout.command_heading(i),
                     layout.body,
                     12.,
