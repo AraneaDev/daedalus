@@ -2543,3 +2543,77 @@ fn browser_action_rpc_keys_match_the_catalog() {
     }
     assert!(checked >= 20, "only {checked} actionRpc calls found");
 }
+
+/// Evaluates a footer condition of `&&`, `||`, parentheses and `preset !== "id"`-style comparisons,
+/// with `showWarnings` unset as it is when the widget config leaves it out.
+fn browser_footer_condition(expression: &str, preset: &str) -> bool {
+    let expression = expression.trim();
+    if let Some(inner) = expression
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+        .filter(|_| split_browser_expression(expression, '|').len() == 1)
+        .filter(|_| split_browser_expression(expression, '&').len() == 1)
+    {
+        return browser_footer_condition(inner, preset);
+    }
+    let alternatives = split_browser_expression(expression, '|');
+    if alternatives.len() > 1 {
+        return alternatives
+            .into_iter()
+            .any(|alternative| browser_footer_condition(alternative, preset));
+    }
+    let terms = split_browser_expression(expression, '&');
+    if terms.len() > 1 {
+        return terms
+            .into_iter()
+            .all(|term| browser_footer_condition(term, preset));
+    }
+    let (subject, operator, value) = if let Some((subject, value)) = expression.split_once(" !== ")
+    {
+        (subject, false, value)
+    } else if let Some((subject, value)) = expression.split_once(" === ") {
+        (subject, true, value)
+    } else {
+        panic!("unexpected footer condition {expression}");
+    };
+    match subject {
+        "preset" => (preset == serde_json::from_str::<String>(value).unwrap()) == operator,
+        // An unset `show_warnings` is `undefined` in the browser: neither `true` nor `false`.
+        "showWarnings" => !operator,
+        _ => panic!("unexpected footer subject {subject}"),
+    }
+}
+
+/// The runner footer shows warnings inline, by default, for exactly the presets the desktop does.
+/// The Command preset reports no counts on either side, so its default does not reach the footer.
+#[test]
+fn browser_footer_warning_default_matches_the_runner_presets() {
+    use daedalus_proto::RunnerPreset;
+    let (_, bytes) = super::assets::find("/workbench-pane-footer.js").unwrap();
+    let source = std::str::from_utf8(bytes).unwrap();
+    let prefix = "const inline = ";
+    let start = source.find(prefix).unwrap() + prefix.len();
+    let inline = &source[start..];
+    let inline = &inline[..inline.find(';').unwrap()];
+    let counts = "const counts = preset === \"command\" ? extra : details;";
+    assert!(
+        source.contains(counts),
+        "the footer moves Command counts aside"
+    );
+    for preset in RunnerPreset::ALL {
+        let shown = browser_footer_condition(inline, preset.id());
+        if preset == RunnerPreset::Command {
+            assert!(
+                !shown,
+                "the footer keeps Command warnings out of the summary"
+            );
+        } else {
+            assert_eq!(
+                shown,
+                preset.shows_warnings_by_default(),
+                "default warnings for {}",
+                preset.id()
+            );
+        }
+    }
+}
