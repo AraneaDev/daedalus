@@ -672,18 +672,10 @@ impl SettingsDialog {
         } else if self.is_terminal_launch() {
             String::new()
         } else if self.is_standalone_output() {
-            self.custom
-                .preview
-                .as_ref()
-                .map_or_else(String::new, |result| {
-                    let level = match result.level {
-                        daedalus_proto::StatusLevel::Info => "Status",
-                        daedalus_proto::StatusLevel::Ok => "OK",
-                        daedalus_proto::StatusLevel::Warn => "Warning",
-                        daedalus_proto::StatusLevel::Error => "Error",
-                    };
-                    format!("{level} · {}", result.label)
-                })
+            self.custom.preview.as_ref().map_or_else(
+                String::new,
+                daedalus_proto::workbench::WidgetResult::status_text,
+            )
         } else if self.page == Page::Diagnostics {
             "Diagnostics and activity".into()
         } else if self.page == Page::Status {

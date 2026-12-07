@@ -961,3 +961,15 @@ fn serde_defaults_preserve_backward_compatibility_for_workspace_manifest_actions
     assert_eq!(decoded.agent_preset.as_deref(), Some("claude"));
     assert!(decoded.actions.is_empty());
 }
+
+#[test]
+fn status_level_ids_match_the_serde_names_and_rank_by_severity() {
+    for level in StatusLevel::ALL {
+        assert_eq!(serde_json::to_value(level).unwrap(), level.id());
+        assert_eq!(StatusLevel::from_id(level.id()), Some(level));
+    }
+    assert_eq!(StatusLevel::from_id("unknown"), None);
+    assert!(StatusLevel::ALL.windows(2).all(|pair| pair[0] < pair[1]));
+    assert_eq!(StatusLevel::Info.severity_label(), "Status");
+    assert_eq!(StatusLevel::Info.label(), "Info");
+}

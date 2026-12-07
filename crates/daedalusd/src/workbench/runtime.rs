@@ -52,18 +52,8 @@ pub fn evaluate_widget(
     if level == StatusLevel::Info {
         level = sources
             .values()
-            .filter_map(|fields| match fields.get("level")?.as_str() {
-                "ok" => Some(StatusLevel::Ok),
-                "warn" => Some(StatusLevel::Warn),
-                "error" => Some(StatusLevel::Error),
-                _ => None,
-            })
-            .max_by_key(|level| match level {
-                StatusLevel::Info => 0,
-                StatusLevel::Ok => 1,
-                StatusLevel::Warn => 2,
-                StatusLevel::Error => 3,
-            })
+            .filter_map(|fields| StatusLevel::from_id(fields.get("level")?))
+            .max()
             .unwrap_or(StatusLevel::Info);
         if let Some(rule) = definition
             .rules

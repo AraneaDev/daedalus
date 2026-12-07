@@ -5,12 +5,6 @@ use daedalus_proto::{AgentState, PaneRole, StatusLevel};
 
 const PANE_WIDGET_CHOICES: [Option<bool>; 3] = [None, Some(true), Some(false)];
 
-const STATUS_LEVELS: [StatusLevel; 4] = [
-    StatusLevel::Info,
-    StatusLevel::Ok,
-    StatusLevel::Warn,
-    StatusLevel::Error,
-];
 const AGENT_STATES: [AgentState; 4] = [
     AgentState::Idle,
     AgentState::Thinking,
@@ -252,7 +246,7 @@ impl SettingsDialog {
             Control::StatusAgentPane => (0..self.status.agents.len())
                 .map(Control::ChooseStatusAgent)
                 .collect(),
-            Control::StatusLevelChoice => STATUS_LEVELS
+            Control::StatusLevelChoice => StatusLevel::ALL
                 .into_iter()
                 .map(Control::ChooseStatusLevel)
                 .collect(),

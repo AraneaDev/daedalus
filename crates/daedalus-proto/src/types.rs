@@ -271,13 +271,53 @@ pub struct ContainerHealth {
     pub ports: Vec<u16>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Severity of a published status or widget result. Declaration order is the
+/// severity rank: `Info < Ok < Warn < Error`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StatusLevel {
     Info,
     Ok,
     Warn,
     Error,
+}
+
+impl StatusLevel {
+    /// Every level, from least to most severe.
+    pub const ALL: [Self; 4] = [Self::Info, Self::Ok, Self::Warn, Self::Error];
+
+    /// The wire name, equal to the serde serialization.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Ok => "ok",
+            Self::Warn => "warn",
+            Self::Error => "error",
+        }
+    }
+
+    /// The level whose wire name is `id`.
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|level| level.id() == id)
+    }
+
+    /// The capitalised name shown for this level next to a status.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Info => "Info",
+            Self::Ok => "OK",
+            Self::Warn => "Warning",
+            Self::Error => "Error",
+        }
+    }
+
+    /// The label a widget result shows: `Info` reads as "Status" there.
+    pub const fn severity_label(self) -> &'static str {
+        match self {
+            Self::Info => "Status",
+            level => level.label(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

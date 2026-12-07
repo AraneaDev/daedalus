@@ -1617,3 +1617,19 @@ fn browser_process_labels_match_the_pane_status_labels() {
         rust
     );
 }
+
+#[test]
+fn browser_status_level_tables_match_the_status_levels() {
+    use daedalus_proto::StatusLevel;
+    assert_eq!(
+        browser_label_table(
+            "/workbench-workspace-rail-model.js",
+            "workspaceStatusLevels"
+        ),
+        serde_label_table(&StatusLevel::ALL, StatusLevel::label)
+    );
+    assert_eq!(
+        browser_label_table("/workbench-widget-surfaces.js", "widgetLevels"),
+        serde_label_table(&StatusLevel::ALL, StatusLevel::severity_label)
+    );
+}
