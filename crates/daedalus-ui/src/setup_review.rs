@@ -12,10 +12,8 @@ use fields::CommandFields;
 use std::path::PathBuf;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
-pub const ROLES: [PaneRole; 3] = [PaneRole::Agent, PaneRole::Service, PaneRole::Runner];
-
-pub fn role_label(index: usize) -> &'static str {
-    ["Coding agent", "Development server", "Tests"][index]
+pub fn role_label(role: PaneRole) -> &'static str {
+    role.setup_label()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,7 +65,7 @@ pub struct SetupReview {
 
 impl SetupReview {
     pub fn begin(&mut self, name: String, folder: PathBuf, inspection: SetupInspection) {
-        let fields = ROLES.map(|role| {
+        let fields = PaneRole::ALL.map(|role| {
             inspection
                 .commands
                 .iter()
@@ -186,7 +184,7 @@ impl SetupReview {
     }
 
     pub fn open_label(&self, compact: bool) -> String {
-        let count = (0..ROLES.len())
+        let count = (0..PaneRole::ALL.len())
             .filter(|&index| self.starts_on_open(index))
             .count();
         if count == 0 {

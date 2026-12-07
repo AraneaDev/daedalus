@@ -387,3 +387,24 @@ fn print_json(value: serde_json::Value) -> Result<(), ClientError> {
     println!("{}", serde_json::to_string_pretty(&value)?);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::enum_names;
+
+    #[test]
+    fn style_covers_every_widget_style() {
+        // Exhaustive: a new WidgetStyle fails to compile here; add it to `all` too.
+        let all = [WidgetStyle::Badge, WidgetStyle::Button, WidgetStyle::Led];
+        for style in all {
+            match style {
+                WidgetStyle::Badge | WidgetStyle::Button | WidgetStyle::Led => {}
+            }
+        }
+        assert_eq!(
+            enum_names::cli::<Style>(),
+            enum_names::wire(all.map(|style| serde_json::to_value(style).unwrap()))
+        );
+    }
+}

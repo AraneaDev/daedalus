@@ -5,7 +5,7 @@ use Control::*;
 use daedalus_proto::workbench::{
     WidgetAction, WidgetDefinition, WidgetElement, WidgetResult, WorkbenchState,
 };
-use daedalus_proto::{ClientMessage, StatusLevel, WorkspaceId};
+use daedalus_proto::{ClientMessage, WorkspaceId};
 use std::borrow::Cow;
 
 impl SettingsDialog {
@@ -385,15 +385,7 @@ fn composed_detail(element: &WidgetElement, result: Option<&WidgetResult>) -> Op
     match element {
         WidgetElement::Label { text } => Some(text.clone()),
         WidgetElement::Status => Some(match result {
-            Some(result) => {
-                let level = match result.level {
-                    StatusLevel::Info => "Info",
-                    StatusLevel::Ok => "OK",
-                    StatusLevel::Warn => "Warning",
-                    StatusLevel::Error => "Error",
-                };
-                format!("Status · {} ({level})", result.label)
-            }
+            Some(result) => format!("Status · {} ({})", result.label, result.level.label()),
             None => "Status · No status".into(),
         }),
         WidgetElement::Counter { .. } | WidgetElement::Progress { .. } => {

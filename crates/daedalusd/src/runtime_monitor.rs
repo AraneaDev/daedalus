@@ -91,6 +91,38 @@ fn poll_interval(period: Duration) -> tokio::time::Interval {
     interval
 }
 
+/// Waits for the next poll tick. Returns false when shutdown wins instead.
+async fn tick_or_shutdown(
+    interval: &mut tokio::time::Interval,
+    shutdown: &mut watch::Receiver<bool>,
+) -> bool {
+    tokio::select! {
+        biased;
+        _ = wait_for_shutdown(shutdown) => false,
+        _ = interval.tick() => true,
+    }
+}
+
+/// Resamples a workspace whose roots lost a process. Returns None when shutdown wins.
+async fn resolve_local_sample(
+    shutdown: &mut watch::Receiver<bool>,
+    sample: LocalSample,
+) -> Option<LocalSample> {
+    match sample {
+        Ok((_, roots)) if roots.iter().any(|root| root.live_pid().is_none()) => {
+            // A pane can exit before its sample is published. Resample the
+            // surviving processes so their ports stay visible.
+            tokio::select! {
+                biased;
+                _ = wait_for_shutdown(shutdown) => None,
+                result = tokio::task::spawn_blocking(move || sample_ports(roots)) =>
+                    Some(result.map_err(LocalProbeFailure::from_join).and_then(|sample| sample)),
+            }
+        }
+        sample => Some(sample),
+    }
+}
+
 async fn monitor_local(
     registry: &Registry,
     mut shutdown: watch::Receiver<bool>,
@@ -100,10 +132,8 @@ async fn monitor_local(
     let mut interval = poll_interval(period);
     let mut unavailable = HashSet::new();
     loop {
-        tokio::select! {
-            biased;
-            _ = wait_for_shutdown(&mut shutdown) => return,
-            _ = interval.tick() => {}
+        if !tick_or_shutdown(&mut interval, &mut shutdown).await {
+            return;
         }
 
         let targets = registry.monitor_targets_with_roots().await;
@@ -127,18 +157,8 @@ async fn monitor_local(
                     let sample = local_by_ws
                         .remove(&id)
                         .unwrap_or(Err(LocalProbeFailure::MissingSample));
-                    let sample = match sample {
-                        Ok((_, roots)) if roots.iter().any(|root| root.live_pid().is_none()) => {
-                            // A pane can exit before its sample is published. Resample the
-                            // surviving processes so their ports stay visible.
-                            tokio::select! {
-                                biased;
-                                _ = wait_for_shutdown(&mut shutdown) => return,
-                                result = tokio::task::spawn_blocking(move || sample_ports(roots)) =>
-                                    result.map_err(LocalProbeFailure::from_join).and_then(|sample| sample),
-                            }
-                        }
-                        sample => sample,
+                    let Some(sample) = resolve_local_sample(&mut shutdown, sample).await else {
+                        return;
                     };
                     match sample {
                         Ok((mut ports, roots)) => {
@@ -173,10 +193,8 @@ async fn monitor_git(
     let mut interval = poll_interval(period);
     let mut unavailable = HashSet::new();
     loop {
-        tokio::select! {
-            biased;
-            _ = wait_for_shutdown(&mut shutdown) => return,
-            _ = interval.tick() => {}
+        if !tick_or_shutdown(&mut interval, &mut shutdown).await {
+            return;
         }
 
         let targets = registry.git_monitor_targets().await;
@@ -238,10 +256,8 @@ async fn monitor_docker(
     let mut unavailable = HashSet::new();
 
     loop {
-        tokio::select! {
-            biased;
-            _ = wait_for_shutdown(&mut shutdown) => return,
-            _ = interval.tick() => {}
+        if !tick_or_shutdown(&mut interval, &mut shutdown).await {
+            return;
         }
         let targets = registry.compose_monitor_targets().await;
         unavailable.retain(|id| targets.contains_key(id));

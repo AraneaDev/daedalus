@@ -1593,7 +1593,9 @@ pub(crate) mod tests {
         );
         state.setup_review.open = false;
         state.settings.begin(vec![]);
-        state.settings.activate(crate::settings::Control::Claude);
+        state.settings.activate(crate::settings::Control::AddAgent(
+            daedalus_proto::actions::DefaultAgent::Claude,
+        ));
         state
             .settings
             .set_focus(crate::settings::Control::Executable);

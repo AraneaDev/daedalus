@@ -1,4 +1,5 @@
-use super::{UiEvent, background_rpc};
+use super::UiEvent;
+use super::background_rpc::BackgroundRpc;
 use daedalus_proto::{ClientMessage, PaneId, ResponsePayload, WorkspaceId, rpc::ImagePreview};
 use std::path::Path;
 use std::time::Duration;
@@ -20,10 +21,9 @@ pub(super) fn start(
     pane_id: PaneId,
     token: Uuid,
 ) -> Id {
-    let endpoint = endpoint.to_path_buf();
-    let auth_token = auth_token.map(str::to_owned);
+    let rpc = BackgroundRpc::new(endpoint, auth_token);
     jobs.spawn(async move {
-        let result = fetch(&endpoint, auth_token.as_deref(), request).await;
+        let result = fetch(rpc, request).await;
         UiEvent::ImagePreview {
             pane_id,
             token,
@@ -33,19 +33,17 @@ pub(super) fn start(
     .id()
 }
 
-async fn fetch(
-    endpoint: &Path,
-    auth_token: Option<&str>,
-    request: ClientMessage,
-) -> Result<ImagePreview, String> {
-    let response = tokio::time::timeout(
+async fn fetch(rpc: BackgroundRpc, request: ClientMessage) -> Result<ImagePreview, String> {
+    rpc.read(
+        "image preview",
+        request,
         Duration::from_secs(30),
-        background_rpc::request(endpoint, auth_token, "image preview", request),
+        |response| match response {
+            ResponsePayload::ImagePreview(image) => Some(image).filter(ImagePreview::valid),
+            _ => None,
+        },
+        "Invalid preview received.",
+        "Image preview timed out.",
     )
     .await
-    .map_err(|_| "Image preview timed out.".to_string())??;
-    match response {
-        ResponsePayload::ImagePreview(image) if image.valid() => Ok(image),
-        _ => Err("Invalid preview received.".into()),
-    }
 }

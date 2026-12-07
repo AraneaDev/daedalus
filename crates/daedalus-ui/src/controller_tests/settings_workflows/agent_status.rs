@@ -342,13 +342,13 @@ fn marked_presets_launch_only_after_the_matching_save_succeeds() {
         (request_id, assignments)
     };
     for (preset, marked) in [
-        (Control::Claude, true),
-        (Control::Agy, true),
-        (Control::Codex, false),
+        (Control::AddAgent(DefaultAgent::Claude), true),
+        (Control::AddAgent(DefaultAgent::Agy), true),
+        (Control::AddAgent(DefaultAgent::Codex), false),
     ] {
         apply_control(&mut w, preset);
         if marked {
-            if preset == Control::Claude {
+            if preset == Control::AddAgent(DefaultAgent::Claude) {
                 assert_eq!(
                     w.app.state.settings.label(Control::Launch),
                     "Save & launch claude"

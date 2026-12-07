@@ -32,7 +32,37 @@ impl BackgroundRpc {
         unexpected: &'static str,
         timed_out: &'static str,
     ) -> Result<T, String> {
-        let operation = request(&self.endpoint, self.token.as_deref(), label, message);
+        self.read_if(
+            label,
+            message,
+            timeout,
+            extract,
+            unexpected,
+            timed_out,
+            || true,
+        )
+        .await
+    }
+
+    /// [`Self::read`], but sends nothing and fails if `current` returns false once connected.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn read_if<T>(
+        self,
+        label: &'static str,
+        message: ClientMessage,
+        timeout: Duration,
+        extract: impl FnOnce(ResponsePayload) -> Option<T> + Send + 'static,
+        unexpected: &'static str,
+        timed_out: &'static str,
+        current: impl FnOnce() -> bool + Send,
+    ) -> Result<T, String> {
+        let operation = request_if(
+            &self.endpoint,
+            self.token.as_deref(),
+            label,
+            message,
+            current,
+        );
         match tokio::time::timeout(timeout, operation).await {
             Ok(Ok(reply)) => extract(reply).ok_or_else(|| unexpected.into()),
             Ok(Err(error)) => Err(error),

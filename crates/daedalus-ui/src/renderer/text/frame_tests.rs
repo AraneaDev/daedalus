@@ -3,6 +3,7 @@ use crate::renderer::tests::make_state_with_agent_row;
 use crate::settings::Control;
 use crate::state::{AgentPreset, ConnectionState, SearchState};
 use daedalus_proto::PaneRole;
+use daedalus_proto::actions::DefaultAgent;
 
 struct Frame {
     device: wgpu::Device,
@@ -1720,7 +1721,10 @@ fn compact_launch_presets_fit_guidance_and_the_launch_button() {
             .iter()
             .any(|label| label == "Add a command or agent preset.")
     );
-    frame.state.settings.activate(Control::Claude);
+    frame
+        .state
+        .settings
+        .activate(Control::AddAgent(DefaultAgent::Claude));
     frame.labels(320., 480.);
 
     for label in [
@@ -1760,9 +1764,9 @@ fn launch_preset_shortcuts_keep_their_full_labels_and_icons_on_narrow_windows() 
     frame.state.settings.begin(vec![]);
     let shortcuts = [
         (Control::Add, "Command"),
-        (Control::Agy, "Agy"),
-        (Control::Claude, "Claude"),
-        (Control::Codex, "Codex"),
+        (Control::AddAgent(DefaultAgent::Agy), "Agy"),
+        (Control::AddAgent(DefaultAgent::Claude), "Claude"),
+        (Control::AddAgent(DefaultAgent::Codex), "Codex"),
     ];
     for (width, compact) in [(320., true), (400., true), (500., false), (1100., false)] {
         frame.labels(width, 600.);
@@ -1815,7 +1819,10 @@ fn compact_launch_preset_labels_stay_above_the_focused_fields() {
             .iter()
             .any(|label| label == "Name" || label == "Add argument")
     );
-    frame.state.settings.activate(Control::Claude);
+    frame
+        .state
+        .settings
+        .activate(Control::AddAgent(DefaultAgent::Claude));
     frame.state.settings.activate(Control::AddArgument);
     frame.state.settings.insert_text("first\n  second");
     for (control, caption) in [
@@ -2001,7 +2008,10 @@ fn preferences_keep_the_rail_and_open_choices_within_short_viewports() {
 fn wide_launch_preset_values_use_the_same_column() {
     let mut frame = Frame::new();
     frame.state.settings.begin(vec![]);
-    frame.state.settings.activate(Control::Claude);
+    frame
+        .state
+        .settings
+        .activate(Control::AddAgent(DefaultAgent::Claude));
     frame
         .state
         .settings
@@ -2136,7 +2146,10 @@ fn workspace_status_selectors_align_with_text_values() {
 fn settings_frame_draws_each_visible_argument_line() {
     let mut frame = Frame::new();
     frame.state.settings.begin(vec![]);
-    frame.state.settings.activate(Control::Claude);
+    frame
+        .state
+        .settings
+        .activate(Control::AddAgent(DefaultAgent::Claude));
     frame.state.settings.activate(Control::AddArgument);
     frame.state.settings.insert_text("first\n  second");
     frame.labels(1200., 800.);
@@ -2189,7 +2202,10 @@ fn settings_frame_shows_selected_command_and_validation_feedback() {
         (left_gap - right_gap).abs() <= 2.0,
         "button gutters: {left_gap}, {right_gap}"
     );
-    frame.state.settings.activate(Control::Codex);
+    frame
+        .state
+        .settings
+        .activate(Control::AddAgent(DefaultAgent::Codex));
     frame.labels(1200., 800.);
     let save = frame
         .renderer

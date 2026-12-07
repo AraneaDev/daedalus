@@ -1,6 +1,6 @@
 use super::runtime::SourceFields;
 use crate::worktree::GitObservation;
-use daedalus_proto::{PaneStatus, PaneSummary, RunnerInsight, StatusLevel, WorkspaceInfo};
+use daedalus_proto::{PaneStatus, PaneSummary, RunnerInsight, WorkspaceInfo};
 
 pub(crate) fn port_fields(
     workspace: &WorkspaceInfo,
@@ -31,7 +31,7 @@ pub(crate) fn published_fields(workspace: &WorkspaceInfo, key: &str) -> SourceFi
             |status| {
                 let mut fields = SourceFields::from([
                     ("label".into(), status.label.clone()),
-                    ("level".into(), level_name(status.level).into()),
+                    ("level".into(), status.level.id().into()),
                 ]);
                 if let Some(detail) = &status.detail {
                     fields.insert("detail".into(), detail.clone());
@@ -165,22 +165,13 @@ pub(crate) fn container_fields(workspace: &WorkspaceInfo, name: Option<&str>) ->
     ])
 }
 
-fn level_name(value: StatusLevel) -> &'static str {
-    match value {
-        StatusLevel::Info => "info",
-        StatusLevel::Ok => "ok",
-        StatusLevel::Warn => "warn",
-        StatusLevel::Error => "error",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::workbench::test_workspace;
     use daedalus_proto::{
         ContainerHealth, ExternalStatus, GitWorkspaceStatus, PaneId, PaneRole, PortMapping,
-        PortSource, WorkspaceId,
+        PortSource, StatusLevel, WorkspaceId,
     };
 
     #[test]

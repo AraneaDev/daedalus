@@ -63,12 +63,24 @@ pub enum PaneRole {
 }
 
 impl PaneRole {
+    /// Every role, in display order.
+    pub const ALL: [Self; 3] = [Self::Agent, Self::Service, Self::Runner];
+
     /// The capitalised name shown for this role in pane headers and settings.
     pub const fn label(self) -> &'static str {
         match self {
             Self::Agent => "Agent",
             Self::Service => "Service",
             Self::Runner => "Runner",
+        }
+    }
+
+    /// The name project setup shows for this role, and saves as its assignment name.
+    pub const fn setup_label(self) -> &'static str {
+        match self {
+            Self::Agent => "Coding agent",
+            Self::Service => "Development server",
+            Self::Runner => "Tests",
         }
     }
 }
@@ -113,6 +125,18 @@ pub enum PaneStatus {
     Exited { code: Option<i32> },
 }
 
+impl PaneStatus {
+    /// The word shown for a running process; `None` once it has exited.
+    pub const fn process_label(self) -> Option<&'static str> {
+        match self {
+            Self::Starting => Some("Starting"),
+            Self::Idle => Some("Idle"),
+            Self::Busy => Some("Busy"),
+            Self::Exited { .. } => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentState {
@@ -123,16 +147,28 @@ pub enum AgentState {
 }
 
 impl AgentState {
+    /// The names `from_cli_name` accepts, in the order the CLI lists them.
+    /// `waiting-for-approval` is also accepted as an unlisted spelling of
+    /// `waiting_for_approval`.
+    pub const CLI_NAMES: [(&'static str, Self); 6] = [
+        ("idle", Self::Idle),
+        ("thinking", Self::Thinking),
+        ("waiting", Self::WaitingForApproval),
+        ("approval", Self::WaitingForApproval),
+        ("waiting_for_approval", Self::WaitingForApproval),
+        ("error", Self::Error),
+    ];
+
     pub fn from_cli_name(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "idle" => Some(Self::Idle),
-            "thinking" => Some(Self::Thinking),
-            "waiting" | "approval" | "waiting_for_approval" | "waiting-for-approval" => {
-                Some(Self::WaitingForApproval)
-            }
-            "error" => Some(Self::Error),
-            _ => None,
-        }
+        let name = s.trim().to_ascii_lowercase();
+        let name = match name.as_str() {
+            "waiting-for-approval" => "waiting_for_approval",
+            name => name,
+        };
+        Self::CLI_NAMES
+            .iter()
+            .find(|(cli_name, _)| *cli_name == name)
+            .map(|&(_, state)| state)
     }
 }
 
@@ -247,13 +283,53 @@ pub struct ContainerHealth {
     pub ports: Vec<u16>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Severity of a published status or widget result. Declaration order is the
+/// severity rank: `Info < Ok < Warn < Error`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StatusLevel {
     Info,
     Ok,
     Warn,
     Error,
+}
+
+impl StatusLevel {
+    /// Every level, from least to most severe.
+    pub const ALL: [Self; 4] = [Self::Info, Self::Ok, Self::Warn, Self::Error];
+
+    /// The wire name, equal to the serde serialization.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Ok => "ok",
+            Self::Warn => "warn",
+            Self::Error => "error",
+        }
+    }
+
+    /// The level whose wire name is `id`.
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|level| level.id() == id)
+    }
+
+    /// The capitalised name shown for this level next to a status.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Info => "Info",
+            Self::Ok => "OK",
+            Self::Warn => "Warning",
+            Self::Error => "Error",
+        }
+    }
+
+    /// The label a widget result shows: `Info` reads as "Status" there.
+    pub const fn severity_label(self) -> &'static str {
+        match self {
+            Self::Info => "Status",
+            level => level.label(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

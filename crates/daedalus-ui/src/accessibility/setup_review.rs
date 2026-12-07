@@ -1,5 +1,6 @@
 use super::{SETUP_REVIEW, bounds, editable_field, named};
 use accesskit::{Action, ActionData, ActionRequest, Live, Node, NodeId, Role, Toggled, TreeId};
+use daedalus_proto::PaneRole;
 use daedalus_ui::layout::Rect;
 use daedalus_ui::setup_review::{Control, SetupAction, SetupReview, role_label};
 use daedalus_ui::state::{ActiveOverlay, AppState};
@@ -46,7 +47,7 @@ pub(super) fn fields(
         let mut node = match c {
             Control::Command(i) => {
                 let mut n = editable_field(
-                    &format!("{} command", role_label(i)),
+                    &format!("{} command", role_label(PaneRole::ALL[i])),
                     review.command(i),
                     NodeId(node_id.0 + 32),
                     review.selection(i),
@@ -59,7 +60,10 @@ pub(super) fn fields(
             Control::Launch(i) => {
                 let mut n = named(
                     Role::CheckBox,
-                    format!("Start {}", role_label(i).to_ascii_lowercase()),
+                    format!(
+                        "Start {}",
+                        role_label(PaneRole::ALL[i]).to_ascii_lowercase()
+                    ),
                 );
                 n.set_toggled(if review.starts_on_open(i) {
                     Toggled::True
@@ -151,7 +155,7 @@ pub(crate) fn setup_action(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use daedalus_proto::{PaneRole, SetupInspection};
+    use daedalus_proto::SetupInspection;
 
     #[test]
     fn focus_and_scroll_requests_reveal_compact_setup_fields() {
