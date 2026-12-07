@@ -103,7 +103,7 @@ on("board-approval-summary", "click", () => {
   if (first) first.focus();
 });
 
-function boardBrief(task, includeGoal = false, inspector = false) {
+function boardBrief(task, { includeGoal = false, inspector = false } = {}) {
   const brief = element("dl");
   brief.className = "board-brief";
   const pair = (label, value) => {
@@ -262,7 +262,7 @@ function renderTaskDetails(view, actions) {
     }, "terminal.snapshot", "launch"));
     const state = element("p", proposed ? "Needs approval" : task.claimed ? "In progress" : "Queued");
     state.className = "sr-only";
-    return [title, state, boardBrief(task, false, true),
+    return [title, state, boardBrief(task, { inspector: true }),
       ...(!online ? [element("p", "The recipient is offline. Reconnect them in Participants to keep the assignment.")] : []), controls];
   }, "button, #board-task-heading", byId("board-detail-back"));
   byId("board-detail").hidden = false;

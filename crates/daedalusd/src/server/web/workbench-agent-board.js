@@ -198,7 +198,7 @@ function showAgentBoard(focus = true) {
   const section = saved === "agents" ? "participants" : saved === "timeline" ? "activity" : saved;
   selectBoardSection(view, boardTabs.includes(section) ? section : "tasks", false);
   if (focus) byId("board-heading").focus();
-  void refreshBoard(view, true);
+  void refreshBoard(view, { explicit: true });
 }
 on("open-board", "click", () => showAgentBoard());
 on("back-to-terminals", "click", () => leaveAgentBoard());
@@ -311,7 +311,7 @@ const boardActions = {
   leaveAgentBoard, showParticipantTasks, writeBoard,
   closeTaskDetails: (view, focus) => taskActions.closeTaskDetails(view, focus),
   openAttention: (view, key, origin) => attentionActions.openAttention(view, key, origin),
-  openInbox: (view, name, fromParticipants) => activityActions.openInbox(view, name, fromParticipants),
+  openInbox: (view, name, options) => activityActions.openInbox(view, name, options),
   openRegistration: (view, pane) => participantActions.openRegistration(view, pane),
   showTaskDetails: (view, id, attentionOrigin) => taskActions.showTaskDetails(view, id, attentionOrigin),
 };
@@ -329,7 +329,7 @@ function readBoard(view) {
   return view.read;
 }
 
-async function refreshBoard(view, explicit = false, fromButton = false) {
+async function refreshBoard(view, { explicit = false, fromButton = false } = {}) {
   if (!view || !isCurrentBoard(view) || view.writing) return;
   const checking = view.requireCheck;
   const refreshingTasks = fromButton && view.section === "tasks";
@@ -385,7 +385,7 @@ on("reload-board", "click", async () => {
   byId("reload-board").setAttribute("aria-disabled", "true");
   boardStatus("Refreshing board…");
   try {
-    await refreshBoard(view, true, true);
+    await refreshBoard(view, { explicit: true, fromButton: true });
   } finally {
     view.refreshingFromButton = false;
     if (isCurrentBoard(view)) {

@@ -32,12 +32,12 @@ function describeAgentEvent(event) {
   }
 }
 function inboxOpener(view, name, actions, fromParticipants = false) {
-  const open = button("Open inbox", () => actions.openInbox(view, name, fromParticipants), "agent.inbox", "chevron-right");
+  const open = button("Open inbox", () => actions.openInbox(view, name, { fromParticipants }), "agent.inbox", "chevron-right");
   open.setAttribute("aria-label", "Open inbox · " + name);
   return open;
 }
 
-function openInbox(view, name, fromParticipants, focusThread = true) {
+function openInbox(view, name, { fromParticipants = false, focusThread = true } = {}) {
   if (!isCurrentBoard(view) || !member(view, name)) return;
   if (view.inboxSelection !== name) {
     view.inboxSelection = name;
@@ -52,7 +52,7 @@ function openInbox(view, name, fromParticipants, focusThread = true) {
 }
 on("inbox-recipient", "change", (event) => {
   const view = currentBoardView();
-  if (view?.section === "inbox") openInbox(view, event.currentTarget.value, false, false);
+  if (view?.section === "inbox") openInbox(view, event.currentTarget.value, { focusThread: false });
 });
 
 // What the inbox views may do. Views call these; they never name the controller directly.
@@ -200,7 +200,7 @@ function renderResultDetails(view) {
       }, "agent.dispatch", "forward");
       return [
         element("h3", resultLabel(event)),
-        brief ? boardBrief(brief, true, true) : element("p", "Task " + event.task),
+        brief ? boardBrief(brief, { includeGoal: true, inspector: true }) : element("p", "Task " + event.task),
         text, followup,
       ];
     });

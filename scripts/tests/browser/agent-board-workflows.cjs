@@ -1924,21 +1924,21 @@ test("Agent Board offers a direct action for each setup stage", async (t) => {
   await board.getByRole("button", { name: "Tasks", exact: true }).click();
   await choose.focus();
   state.board.orchestrator = "builder";
-  await page.evaluate(() => refreshBoard(boardView, true));
+  await page.evaluate(() => refreshBoard(boardView, { explicit: true }));
   assert.equal(await choose.isVisible(), false);
   assert(await board.getByRole("button", { name: "Tasks", exact: true }).evaluate((node) => node === document.activeElement));
 
   state.workspace = { ...userWorkspace, panes: userWorkspace.panes.filter(({ role }) => role !== "agent") };
   state.board.participants[0].online = false;
   await page.evaluate(() => refreshWorkspace(true));
-  await page.evaluate(() => refreshBoard(boardView, true));
+  await page.evaluate(() => refreshBoard(boardView, { explicit: true }));
   await board.getByRole("button", { name: "Reconnect a participant", exact: true }).press("Enter");
   const reconnect = board.getByRole("button", { name: "Reconnect participant · builder", exact: true });
   assert(await reconnect.evaluate((node) => node === document.activeElement));
   await board.getByRole("button", { name: "Tasks", exact: true }).click();
 
   state.board = emptyAgentBoard();
-  await page.evaluate(() => refreshBoard(boardView, true));
+  await page.evaluate(() => refreshBoard(boardView, { explicit: true }));
   await board.getByText("Open an Agent terminal, then register it in Participants.", { exact: true }).waitFor();
   const startAgent = board.getByRole("button", { name: "Open an Agent", exact: true });
   await startAgent.press("Enter");
@@ -2001,7 +2001,7 @@ test("Agent Board task creation follows orchestrator availability without losing
   const member = { name: "lead", pane: fixture.pane, online: true };
   state.board.orchestrator = member.name;
   state.board.participants = [member, { name: "builder", pane: secondPane, online: true }];
-  const refresh = () => page.evaluate(() => refreshBoard(boardView, true));
+  const refresh = () => page.evaluate(() => refreshBoard(boardView, { explicit: true }));
   await refresh();
   await entry.focus();
   member.online = false;
