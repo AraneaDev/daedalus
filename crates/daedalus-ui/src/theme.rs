@@ -943,22 +943,26 @@ mod tests {
         let browser = browser_ansi_palettes();
         assert_eq!(browser["ansiDark"].len(), 16);
         assert_eq!(browser["ansiLight"].len(), 16);
-        // The browser's "dark" and "light" themes use their own `ansiDark`/`ansiLight`
-        // palettes, which differ from the desktop's; every other preset must match.
-        let browser_own = [ThemeName::DaedalusDark, ThemeName::DaedalusLight];
+        // The browser's "dark" and "light" themes (and "system", which picks one of them)
+        // use `ansiDark`/`ansiLight` rather than a named preset.
+        let browser_key = |name: ThemeName| match name {
+            ThemeName::DaedalusDark => "ansiDark",
+            ThemeName::DaedalusLight => "ansiLight",
+            other => other.as_str(),
+        };
         for name in ThemeName::ALL {
-            let preset = browser.get(name.as_str());
-            if browser_own.contains(&name) {
-                assert!(preset.is_none(), "{name:?} is now a browser preset");
-                continue;
-            }
             let desktop: Vec<String> = Theme::from_preset(name).ansi_16.map(hex).to_vec();
-            assert_eq!(preset, Some(&desktop), "ANSI palette for {}", name.as_str());
+            assert_eq!(
+                browser.get(browser_key(name)),
+                Some(&desktop),
+                "ANSI palette for {}",
+                name.as_str()
+            );
         }
         assert_eq!(
             browser.len(),
-            2 + ThemeName::ALL.len() - browser_own.len(),
-            "browser preset without a desktop theme"
+            ThemeName::ALL.len(),
+            "browser palette without a desktop theme"
         );
     }
 }

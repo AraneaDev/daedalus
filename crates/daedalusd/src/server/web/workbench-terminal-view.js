@@ -4,12 +4,12 @@ import { mergeTerminalGrid } from "./workbench-terminal-state.js";
 import { byId, on } from "./workbench-ui.js";
 
 export const ansiDark = [
-  "#101419", "#f48e86", "#a4d68d", "#f5cf7b", "#a3bcff", "#e9a6f0", "#8cddd8", "#d2d9e3",
-  "#8595a8", "#ffc0b6", "#c5f3ab", "#ffe398", "#bcd4ff", "#f6c4ff", "#adf9f3", "#f9fbfd",
+  "#21262d", "#f85149", "#3fb950", "#d29922", "#58a6ff", "#bc8cff", "#39c5cf", "#b1bac4",
+  "#6e7681", "#ff7b72", "#56d364", "#e3b341", "#79c0ff", "#d2a8ff", "#56d4dd", "#f0f6fc",
 ];
 export const ansiLight = [
-  "#162330", "#a1322b", "#2c6323", "#74510c", "#2c4994", "#80458c", "#1b6365", "#526476",
-  "#566879", "#9f3931", "#336b24", "#775711", "#335bac", "#895294", "#256e70", "#243043",
+  "#073642", "#dc322f", "#859900", "#b58900", "#268bd2", "#d33682", "#2aa198", "#eee8d5",
+  "#002b36", "#cb4b16", "#586e75", "#657b83", "#839496", "#6c71c4", "#93a1a1", "#fdf6e3",
 ];
 export const ansiThemePresets = {
   "catppuccin-mocha": [
