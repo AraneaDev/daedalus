@@ -135,7 +135,7 @@ shape!(
 shape!(PaneRole, json!({"enum": ["agent", "service", "runner"]}));
 shape!(
     DefaultAgent,
-    json!({"enum": ["agy", "claude", "codex", "shell"]})
+    json!({"enum": DefaultAgent::ALL.map(DefaultAgent::id)})
 );
 shape!(BranchIntent, json!({"enum": ["create", "existing"]}));
 shape!(

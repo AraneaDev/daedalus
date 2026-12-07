@@ -32,12 +32,7 @@ pub(super) fn preference_theme_choices() -> impl Iterator<Item = Control> {
 }
 
 fn agent_name(preset: AgentPreset) -> &'static str {
-    match preset {
-        AgentPreset::Agy => "Antigravity",
-        AgentPreset::Claude => "Claude",
-        AgentPreset::Codex => "Codex",
-        AgentPreset::Shell => "Shell",
-    }
+    preset.display_name()
 }
 
 impl SettingsDialog {

@@ -360,9 +360,8 @@ function paneSessionName(pane) {
   return typeof name === "string" && name.trim() ? name : null;
 }
 
-const terminalAgentLabels = new Map([
-  ["claude", "Claude"], ["codex", "Codex"], ["agy", "Antigravity"], ["shell", "Agent"],
-]);
+const terminalAgentNames = { claude: "Claude", codex: "Codex", agy: "Antigravity" };
+const terminalAgentLabels = new Map([...Object.entries(terminalAgentNames), ["shell", "Agent"]]);
 
 function terminalAgentPreset(pane) {
   if (pane.role !== "agent") return null;

@@ -1,7 +1,8 @@
 /// Resolves built-in preset names used by project manifests and terminal launchers.
 pub fn canonical_agent_preset(name: &str) -> Option<&'static str> {
-    ["agy", "claude", "codex", "shell"]
+    crate::actions::DefaultAgent::ALL
         .into_iter()
+        .map(crate::actions::DefaultAgent::id)
         .find(|preset| name.trim().eq_ignore_ascii_case(preset))
 }
 

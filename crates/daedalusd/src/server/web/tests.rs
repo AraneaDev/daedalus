@@ -1350,6 +1350,46 @@ fn browser_label_table(module: &str, name: &str) -> std::collections::BTreeMap<S
         .collect()
 }
 
+/// Reads `const name = ["a", "b"];` from an embedded browser module.
+fn browser_string_list(module: &str, name: &str) -> Vec<String> {
+    let (_, bytes) = super::assets::find(module).unwrap();
+    let source = std::str::from_utf8(bytes).unwrap();
+    let start = source.find(&format!("const {name} = [")).unwrap();
+    let body = &source[start..];
+    let body = &body[body.find('[').unwrap()..=body.find("];").unwrap()];
+    serde_json::from_str(body).unwrap()
+}
+
+#[test]
+fn browser_agent_tables_match_the_default_agent_list() {
+    use daedalus_proto::actions::DefaultAgent;
+    let names = |agents: &[DefaultAgent]| -> std::collections::BTreeMap<String, String> {
+        agents
+            .iter()
+            .map(|agent| (agent.id().to_owned(), agent.display_name().to_owned()))
+            .collect()
+    };
+    let launchable: Vec<_> = DefaultAgent::ALL
+        .into_iter()
+        .filter(|agent| *agent != DefaultAgent::Shell)
+        .collect();
+    assert_eq!(
+        browser_label_table("/workbench.js", "terminalAgentNames"),
+        names(&launchable)
+    );
+    assert_eq!(
+        browser_label_table("/workbench-settings.js", "executablePresetNames"),
+        names(&DefaultAgent::DETECTION_ORDER)
+    );
+    let mut presets = browser_string_list("/workbench-pane-form.js", "agentPresetIds");
+    presets.sort();
+    let mut ids = DefaultAgent::ALL
+        .map(|agent| agent.id().to_owned())
+        .to_vec();
+    ids.sort();
+    assert_eq!(presets, ids);
+}
+
 #[test]
 fn browser_action_and_origin_labels_match_the_desktop() {
     use daedalus_proto::actions::ACTION_LABELS;

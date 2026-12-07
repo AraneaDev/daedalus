@@ -1,11 +1,12 @@
 use crate::{isolation, manifest};
+use daedalus_proto::actions::DefaultAgent;
 use daedalus_proto::{PaneRole, ProtoError, SetupInspection, WorkspaceManifest};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 const COMMON_TOOLS: &[&str] = &[
-    "codex", "claude", "agy", "sh", "cmd", "pwsh", "docker", "cargo", "npm", "node", "pnpm",
-    "yarn", "bun", "composer", "python", "python3", "make", "brew", "winget", "rustup",
+    "sh", "cmd", "pwsh", "docker", "cargo", "npm", "node", "pnpm", "yarn", "bun", "composer",
+    "python", "python3", "make", "brew", "winget", "rustup",
 ];
 
 #[cfg(unix)]
@@ -124,6 +125,7 @@ pub(crate) fn inspect(
     let mut commands = suggestions(root, manifest.workspace_manifest);
     let candidates: BTreeSet<_> = executables
         .into_iter()
+        .chain(DefaultAgent::DETECTION_ORDER.map(|agent| agent.id().to_string()))
         .chain(COMMON_TOOLS.iter().map(|s| s.to_string()))
         .chain(commands.iter().map(|(_, cmd)| cmd[0].clone()))
         .collect();
@@ -134,11 +136,8 @@ pub(crate) fn inspect(
         .filter(|name| available(root, name, &search))
         .collect();
     if !commands.iter().any(|(role, _)| *role == PaneRole::Agent) {
-        let agent = ["codex", "claude", "agy"]
-            .into_iter()
-            .find(|name| available.iter().any(|tool| tool == name))
-            .unwrap_or("codex");
-        commands.insert(0, (PaneRole::Agent, argv(&[agent])));
+        let agent = DefaultAgent::detect(|name| available.iter().any(|tool| tool == name));
+        commands.insert(0, (PaneRole::Agent, argv(&[agent.id()])));
     }
     let host = ["COMPUTERNAME", "HOSTNAME"]
         .into_iter()

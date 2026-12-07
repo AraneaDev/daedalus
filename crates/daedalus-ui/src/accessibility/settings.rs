@@ -866,7 +866,10 @@ mod tests {
         };
         assert_eq!(node(Control::ExecutablePreset).is_expanded(), Some(true));
         assert_eq!(
-            node(Control::ChooseExecutablePreset(PresetExecutable::Claude)).toggled(),
+            node(Control::ChooseExecutablePreset(PresetExecutable::Agent(
+                daedalus_proto::actions::DefaultAgent::Claude
+            )))
+            .toggled(),
             Some(Toggled::True)
         );
         let stale = request(
