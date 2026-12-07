@@ -112,8 +112,8 @@ mod tests {
     #[tokio::test]
     async fn wait_returns_after_the_delay_and_clears_the_pause() {
         let mut backoff = backoff();
-        backoff.failed(&failure());
         let started = Instant::now();
+        backoff.failed(&failure());
         tokio::time::timeout(Duration::from_secs(5), backoff.wait())
             .await
             .expect("backoff wait must finish");
