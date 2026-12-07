@@ -108,30 +108,7 @@ impl State {
     ) -> Result<Reply, ProtoError> {
         match request {
             Request::Join { name, pane } => self.join(name, pane, online),
-            Request::Leave { name } => {
-                self.participant(&name)?;
-                if self.plans.uses_participant(&name) {
-                    return Err(invalid(
-                        "Close the active plan before removing one of its participants",
-                    ));
-                }
-                if self
-                    .tasks
-                    .iter()
-                    .chain(&self.proposals)
-                    .any(|task| task.to == name)
-                {
-                    return Err(invalid(
-                        "Finish or cancel this participant's tasks and proposals before removing them",
-                    ));
-                }
-                self.participants.remove(&name);
-                if self.orchestrator.as_deref() == Some(&name) {
-                    self.orchestrator = None;
-                }
-                self.record(EventKind::ParticipantLeft { name })?;
-                Ok(self.updated())
-            }
+            Request::Leave { name } => self.leave(name),
             Request::SelectOrchestrator { name } => {
                 self.require_online(&name, online)?;
                 if self.orchestrator.as_deref() == Some(&name) {
@@ -175,17 +152,7 @@ impl State {
                 let task = self.take_proposal(task)?;
                 self.enqueue(task)
             }
-            Request::Reject { task } => {
-                if let Some(previous) = self.events.iter().find(|event| matches!(event.kind, EventKind::TaskRejected { task: id, .. } if id == task)) {
-                    return Ok(Reply::Updated { sequence: previous.sequence });
-                }
-                let proposal = self.take_proposal(task)?;
-                self.record(EventKind::TaskRejected {
-                    task,
-                    to: proposal.to,
-                })?;
-                Ok(self.updated())
-            }
+            Request::Reject { task } => self.reject(task),
             Request::Claim { name } => {
                 self.require_online(&name, online)?;
                 self.claim(name)
@@ -206,16 +173,7 @@ impl State {
                 };
                 self.finish(event)
             }
-            Request::Cancel { from, task } => {
-                self.require_orchestrator(&from, online)?;
-                let cancelled = take_task(&mut self.proposals, task)
-                    .or_else(|| take_task(&mut self.tasks, task));
-                let to = cancelled
-                    .ok_or_else(|| invalid("This workspace has no active task with that ID"))?
-                    .to;
-                self.record(EventKind::TaskCancelled { by: from, task, to })?;
-                Ok(self.updated())
-            }
+            Request::Cancel { from, task } => self.cancel(from, task, online),
             Request::Send { from, to, text } => {
                 self.require_online(&from, online)?;
                 self.participant(&to)?;
@@ -269,6 +227,63 @@ impl State {
         }
         self.participants.insert(name.clone(), pane);
         self.record(EventKind::Joined { name, pane })?;
+        Ok(self.updated())
+    }
+
+    fn leave(&mut self, name: String) -> Result<Reply, ProtoError> {
+        self.participant(&name)?;
+        if self.plans.uses_participant(&name) {
+            return Err(invalid(
+                "Close the active plan before removing one of its participants",
+            ));
+        }
+        if self
+            .tasks
+            .iter()
+            .chain(&self.proposals)
+            .any(|task| task.to == name)
+        {
+            return Err(invalid(
+                "Finish or cancel this participant's tasks and proposals before removing them",
+            ));
+        }
+        self.participants.remove(&name);
+        if self.orchestrator.as_deref() == Some(&name) {
+            self.orchestrator = None;
+        }
+        self.record(EventKind::ParticipantLeft { name })?;
+        Ok(self.updated())
+    }
+
+    fn reject(&mut self, task: Uuid) -> Result<Reply, ProtoError> {
+        if let Some(previous) = self.events.iter().find(
+            |event| matches!(event.kind, EventKind::TaskRejected { task: id, .. } if id == task),
+        ) {
+            return Ok(Reply::Updated {
+                sequence: previous.sequence,
+            });
+        }
+        let proposal = self.take_proposal(task)?;
+        self.record(EventKind::TaskRejected {
+            task,
+            to: proposal.to,
+        })?;
+        Ok(self.updated())
+    }
+
+    fn cancel(
+        &mut self,
+        from: String,
+        task: Uuid,
+        online: &HashSet<PaneId>,
+    ) -> Result<Reply, ProtoError> {
+        self.require_orchestrator(&from, online)?;
+        let cancelled =
+            take_task(&mut self.proposals, task).or_else(|| take_task(&mut self.tasks, task));
+        let to = cancelled
+            .ok_or_else(|| invalid("This workspace has no active task with that ID"))?
+            .to;
+        self.record(EventKind::TaskCancelled { by: from, task, to })?;
         Ok(self.updated())
     }
 
