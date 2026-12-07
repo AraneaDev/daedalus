@@ -18,8 +18,8 @@ pub use codec::{
     CodecError, MAX_FRAME_SIZE, encode_frame, read_frame, read_frame_with_limit, write_frame,
 };
 pub use launch_presets::{
-    CARGO_CHECK_PRESET, CARGO_TEST_PRESET, agent_launch_preset, canonical_agent_preset,
-    cargo_launch_preset, cargo_runner_launch_preset_for_args,
+    CARGO_CHECK_PRESET, CARGO_TEST_PRESET, RunnerPreset, agent_launch_preset,
+    canonical_agent_preset, cargo_launch_preset, cargo_runner_launch_preset_for_args,
 };
 pub use project::{Assignment, ProjectSetupBaseline, RecentProject, validate_assignments};
 pub use rpc::{

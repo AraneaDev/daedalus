@@ -1360,6 +1360,41 @@ fn browser_string_list(module: &str, name: &str) -> Vec<String> {
     serde_json::from_str(body).unwrap()
 }
 
+/// Reads `const name = new Map([["key", "label"], ...]);` from an embedded browser module.
+fn browser_map_table(module: &str, name: &str) -> std::collections::BTreeMap<String, String> {
+    let (_, bytes) = super::assets::find(module).unwrap();
+    let source = std::str::from_utf8(bytes).unwrap();
+    let start = source.find(&format!("const {name} = new Map(")).unwrap();
+    let body = &source[start..];
+    let body = &body[body.find('(').unwrap() + 1..body.find(");").unwrap()];
+    serde_json::from_str::<Vec<(String, String)>>(body)
+        .unwrap()
+        .into_iter()
+        .collect()
+}
+
+#[test]
+fn browser_runner_tables_match_the_runner_presets() {
+    use daedalus_proto::RunnerPreset;
+    let cargo = [RunnerPreset::CargoTest, RunnerPreset::CargoCheck];
+    fn table(
+        value: impl Fn(RunnerPreset) -> Option<&'static str>,
+    ) -> std::collections::BTreeMap<String, String> {
+        RunnerPreset::ALL
+            .into_iter()
+            .filter_map(|preset| Some((preset.id().to_owned(), value(preset)?.to_owned())))
+            .collect()
+    }
+    assert_eq!(
+        browser_map_table("/workbench-ui.js", "terminalRunnerLabels"),
+        table(|preset| cargo.contains(&preset).then_some(preset.label()))
+    );
+    assert_eq!(
+        browser_map_table("/workbench-pane-footer.js", "runnerWidgetNames"),
+        table(RunnerPreset::default_widget_name)
+    );
+}
+
 #[test]
 fn browser_agent_tables_match_the_default_agent_list() {
     use daedalus_proto::actions::DefaultAgent;
