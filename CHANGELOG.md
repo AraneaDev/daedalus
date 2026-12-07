@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.0.46](https://github.com/AraneaDev/daedalus/compare/v0.0.45...v0.0.46) (2026-12-07)
+
+
+### Bug Fixes
+
+* keep ghostty anchors across screen switches and give shared lists one source ([#132](https://github.com/AraneaDev/daedalus/issues/132)) ([2653ef6](https://github.com/AraneaDev/daedalus/commit/2653ef6c2cc5c2f68a159fe0a40aedc1cd9d1aa8))
+* keep pasted UTF-8 intact and give status, role and agent lists one source ([#134](https://github.com/AraneaDev/daedalus/issues/134)) ([0fe482f](https://github.com/AraneaDev/daedalus/commit/0fe482fb0fdb96976a5e243a5c57de20ca0d858c))
+
+
+### Refactoring
+
+* decompose pass 6 ([#135](https://github.com/AraneaDev/daedalus/issues/135)) ([66f7c64](https://github.com/AraneaDev/daedalus/commit/66f7c641ce2518dc631eaa06104067efa52b0fd1))
+* decompose pass 7 ([#136](https://github.com/AraneaDev/daedalus/issues/136)) ([df0265b](https://github.com/AraneaDev/daedalus/commit/df0265b6dfa0b338c45a00a75a013da19e508b6f))
+
 ## [0.0.45](https://github.com/AraneaDev/daedalus/compare/v0.0.44...v0.0.45) (2026-12-07)
 
 
