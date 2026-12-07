@@ -2385,3 +2385,161 @@ fn browser_local_action_prompt_matches_the_desktop() {
         assert_eq!(browser, prompt.requester_label(), "requester for {name}");
     }
 }
+
+/// The bundled browser modules by name, read through the embedded-asset table.
+fn browser_modules() -> Vec<(String, &'static str)> {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/server/web");
+    let mut modules: Vec<_> = std::fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".js"))
+        .map(|name| {
+            let (_, bytes) = super::assets::find(&format!("/{name}")).unwrap();
+            (name, std::str::from_utf8(bytes).unwrap())
+        })
+        .collect();
+    modules.sort();
+    modules
+}
+
+/// The byte offset and the arguments of every `name(...)` call in `source`, split at top-level commas.
+fn browser_call_arguments<'a>(source: &'a str, name: &str) -> Vec<(usize, Vec<&'a str>)> {
+    let call = format!("{name}(");
+    source
+        .match_indices(&call)
+        .filter(|(at, _)| {
+            !source[..*at].ends_with(|character: char| {
+                character.is_alphanumeric() || "_.$".contains(character)
+            })
+        })
+        .map(|(at, _)| {
+            let open = at + call.len();
+            let (mut depth, mut quoted, mut escaped) = (1, false, false);
+            let close = source[open..]
+                .char_indices()
+                .find(|(_, character)| {
+                    if quoted {
+                        match character {
+                            _ if escaped => escaped = false,
+                            '\\' => escaped = true,
+                            '"' => quoted = false,
+                            _ => {}
+                        }
+                        return false;
+                    }
+                    match character {
+                        '"' => quoted = true,
+                        '(' | '[' | '{' => depth += 1,
+                        ')' | ']' | '}' => depth -= 1,
+                        _ => {}
+                    }
+                    depth == 0
+                })
+                .unwrap()
+                .0;
+            (
+                at,
+                split_browser_expression(&source[open..open + close], ','),
+            )
+        })
+        .collect()
+}
+
+/// Every `actionRpc("id", fields, "Key")` in the browser names the reply key the published catalog
+/// declares for that action, so a wrong key is caught here rather than as "Unexpected response".
+#[test]
+fn browser_action_rpc_keys_match_the_catalog() {
+    use daedalus_proto::actions_v2::catalog;
+    let catalog: std::collections::BTreeMap<String, Value> = catalog()
+        .into_iter()
+        .map(|definition| (definition.id, definition.output_schema))
+        .collect();
+    let reply_key = |id: &str| -> String {
+        let result = &catalog
+            .get(id)
+            .unwrap_or_else(|| panic!("{id} is not in the catalog"))["properties"]["result"];
+        assert_eq!(
+            result["properties"]["type"]["const"], "rpc",
+            "{id} replies without an rpc payload"
+        );
+        let keys: Vec<&String> = result["properties"]["value"]["properties"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{id} has more than one reply key"))
+            .keys()
+            .collect();
+        let [key] = keys[..] else {
+            panic!("{id} declares reply keys {keys:?}");
+        };
+        key.clone()
+    };
+    let literal = |text: &str| serde_json::from_str::<String>(text).ok();
+    let modules = browser_modules();
+
+    let mut checked = 0;
+    for (module, source) in &modules {
+        for (at, arguments) in browser_call_arguments(source, "actionRpc") {
+            let line = source[..at].matches('\n').count() + 1;
+            let [id, _, key] = arguments[..] else {
+                panic!("{module}:{line}: actionRpc takes (id, fields, key): {arguments:?}");
+            };
+            let key = literal(key)
+                .unwrap_or_else(|| panic!("{module}:{line}: reply key {key} is not a literal"));
+            // An identifier id is read from `const id = <ternary of literals>;` in the same module, or from the
+            // matching argument of every call to the `const wrapper = (..., id, ...) =>` around it.
+            let ids: Vec<String> = match literal(id) {
+                Some(id) => vec![id],
+                None => {
+                    let before = &source[..at];
+                    let definition = format!("const {id} = ");
+                    let wrapper = before.rmatch_indices("const ").find_map(|(at, _)| {
+                        let (name, rest) = before[at + 6..].split_once(" = (")?;
+                        let parameters = &rest[..rest.find(") =>")?];
+                        let position = parameters
+                            .split(',')
+                            .position(|parameter| parameter.trim().split(' ').next() == Some(id))?;
+                        Some((name.to_owned(), position))
+                    });
+                    if let Some(at) = before.rfind(&definition) {
+                        let statement = &before[at + definition.len()..];
+                        let statement = &statement[..statement.find(';').unwrap()];
+                        // The ids are the literals the expression yields, not those it compares against.
+                        let pieces: Vec<&str> = statement.split('"').collect();
+                        pieces
+                            .iter()
+                            .enumerate()
+                            .skip(1)
+                            .step_by(2)
+                            .filter(|(at, _)| {
+                                !pieces[at - 1].trim_end().ends_with("===")
+                                    && !pieces[at - 1].trim_end().ends_with("!==")
+                            })
+                            .map(|(_, id)| (*id).to_owned())
+                            .collect()
+                    } else if let Some((wrapper, position)) = &wrapper {
+                        let position = *position;
+                        modules
+                            .iter()
+                            .flat_map(|(module, source)| {
+                                browser_call_arguments(source, wrapper).into_iter().map(
+                                    move |(at, arguments)| {
+                                        literal(arguments[position]).unwrap_or_else(|| {
+                                            panic!("{module}@{at}: {wrapper} id is not a literal")
+                                        })
+                                    },
+                                )
+                            })
+                            .collect()
+                    } else {
+                        panic!("{module}:{line}: cannot resolve action id {id}");
+                    }
+                }
+            };
+            assert!(!ids.is_empty(), "{module}:{line}: no action ids for {id}");
+            for id in ids {
+                assert_eq!(key, reply_key(&id), "{module}:{line}: reply key for {id}");
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked >= 20, "only {checked} actionRpc calls found");
+}
