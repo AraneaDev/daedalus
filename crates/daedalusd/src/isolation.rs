@@ -9,7 +9,7 @@ pub(crate) use compose::run_compose_down_with_env;
 pub(crate) use compose::sanitize_compose_project;
 use compose::{ParsedPortEntry, parse_compose_ports, render_compose_override};
 use daedalus_proto::WorkspaceId;
-use dotenv::{rewrite_localhost_url_port, scan_env_file};
+use dotenv::{EnvScanResult, rewrite_localhost_url_port, scan_env_file};
 use ports::allocate_port_offset;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{self, ErrorKind};
@@ -145,14 +145,38 @@ pub(crate) fn plan_workspace_isolation(
     extra_ports: &[u16],
     override_path: PathBuf,
 ) -> io::Result<PreparedWorkspaceIsolation> {
-    let mut env_scan = scan_env_file(root_dir)?;
-    env_scan
-        .port_vars
+    let scan = scan_workspace(root_dir, caller_env)?;
+    plan_from_scan(
+        scan,
+        compose_project,
+        slot_index,
+        caller_env,
+        reserved_ports,
+        extra_ports,
+        override_path,
+    )
+}
+
+/// What the workspace files say about ports: the `.env` variables the caller does not
+/// override, and the Compose file with its parsed port entries.
+struct IsolationScan {
+    env: EnvScanResult,
+    compose_file: Option<PathBuf>,
+    compose_services: ComposeServices,
+}
+
+type ComposeServices = BTreeMap<String, Vec<ParsedPortEntry>>;
+
+fn scan_workspace(
+    root_dir: &Path,
+    caller_env: &HashMap<String, String>,
+) -> io::Result<IsolationScan> {
+    let mut env = scan_env_file(root_dir)?;
+    env.port_vars
         .retain(|(key, _)| !caller_env.contains_key(key));
-    env_scan
-        .url_vars
+    env.url_vars
         .retain(|(key, _, _)| !caller_env.contains_key(key));
-    let mut env_lookup = env_scan.all_vars.clone();
+    let mut env_lookup = env.all_vars.clone();
     for (k, v) in caller_env {
         env_lookup.insert(k.clone(), v.clone());
     }
@@ -162,41 +186,26 @@ pub(crate) fn plan_workspace_isolation(
         Some(path) => parse_compose_ports(path, &env_lookup)?,
         None => BTreeMap::new(),
     };
+    Ok(IsolationScan {
+        env,
+        compose_file,
+        compose_services,
+    })
+}
 
-    let mut base_ports = BTreeSet::new();
-    for entries in compose_services.values() {
-        for entry in entries {
-            if let ParsedPortEntry::Remappable { host_port, .. } = entry {
-                base_ports.insert(*host_port);
-            }
-        }
-    }
-    for (_, port) in &env_scan.port_vars {
-        base_ports.insert(*port);
-    }
-    for (_, _, port) in &env_scan.url_vars {
-        base_ports.insert(*port);
-    }
-    for &port in extra_ports {
-        if port > 0 {
-            base_ports.insert(port);
-        }
-    }
-
+/// Allocates the port offset and assembles the plan from an already scanned workspace.
+fn plan_from_scan(
+    scan: IsolationScan,
+    compose_project: String,
+    slot_index: u16,
+    caller_env: &HashMap<String, String>,
+    reserved_ports: &HashSet<u16>,
+    extra_ports: &[u16],
+    override_path: PathBuf,
+) -> io::Result<PreparedWorkspaceIsolation> {
+    let base_ports = collect_base_ports(&scan.compose_services, &scan.env, extra_ports);
     let port_offset = allocate_port_offset(slot_index, &base_ports, reserved_ports)?;
-
-    let mut remapped_ports = HashMap::new();
-    if port_offset > 0 {
-        for &base in &base_ports {
-            let mapped = base.checked_add(port_offset).ok_or_else(|| {
-                io::Error::new(
-                    ErrorKind::InvalidInput,
-                    format!("port {base} + offset {port_offset} overflows u16"),
-                )
-            })?;
-            remapped_ports.insert(base, mapped);
-        }
-    }
+    let remapped_ports = remap_ports(&base_ports, port_offset)?;
     let effective_host_ports = if port_offset == 0 {
         base_ports.into_iter().collect()
     } else {
@@ -204,19 +213,14 @@ pub(crate) fn plan_workspace_isolation(
     };
 
     let mut injected_env = HashMap::new();
-    let (compose_project_name, compose_override) = match compose_file {
+    let (compose_project_name, compose_override) = match scan.compose_file {
         Some(base_path) => {
-            let yaml = render_compose_override(&compose_services, port_offset)?;
-            let sep = if cfg!(windows) { ";" } else { ":" };
+            let yaml = render_compose_override(&scan.compose_services, port_offset)?;
             let project = caller_env
                 .get(COMPOSE_PROJECT_NAME_ENV)
                 .cloned()
                 .unwrap_or(compose_project);
-            injected_env.insert(COMPOSE_PROJECT_NAME_ENV.to_string(), project.clone());
-            injected_env.insert(
-                "COMPOSE_FILE".to_string(),
-                format!("{}{sep}{}", base_path.display(), override_path.display()),
-            );
+            injected_env.extend(compose_injection(&project, &base_path, &override_path));
             (
                 Some(project).filter(|name| !name.is_empty()),
                 Some(PreparedComposeOverride {
@@ -234,19 +238,7 @@ pub(crate) fn plan_workspace_isolation(
         ),
     };
 
-    if port_offset > 0 {
-        for (key, port) in &env_scan.port_vars {
-            if let Some(mapped) = port.checked_add(port_offset) {
-                injected_env.insert(key.clone(), mapped.to_string());
-            }
-        }
-        for (key, raw_url, _) in &env_scan.url_vars {
-            if let Some(rewritten) = rewrite_localhost_url_port(raw_url, port_offset) {
-                injected_env.insert(key.clone(), rewritten);
-            }
-        }
-    }
-
+    injected_env.extend(remapped_env_vars(&scan.env, port_offset));
     for (k, v) in caller_env {
         injected_env.insert(k.clone(), v.clone());
     }
@@ -264,6 +256,86 @@ pub(crate) fn plan_workspace_isolation(
         compose_override,
         effective_host_ports,
     })
+}
+
+/// Every host port the workspace would bind before remapping: remappable Compose
+/// ports, `.env` port and localhost URL variables, and the non-zero extra ports.
+fn collect_base_ports(
+    compose_services: &ComposeServices,
+    env: &EnvScanResult,
+    extra_ports: &[u16],
+) -> BTreeSet<u16> {
+    let mut base_ports = BTreeSet::new();
+    for entries in compose_services.values() {
+        for entry in entries {
+            if let ParsedPortEntry::Remappable { host_port, .. } = entry {
+                base_ports.insert(*host_port);
+            }
+        }
+    }
+    for (_, port) in &env.port_vars {
+        base_ports.insert(*port);
+    }
+    for (_, _, port) in &env.url_vars {
+        base_ports.insert(*port);
+    }
+    for &port in extra_ports {
+        if port > 0 {
+            base_ports.insert(port);
+        }
+    }
+    base_ports
+}
+
+/// Maps each base port to `base + offset`; empty when the offset is zero.
+fn remap_ports(base_ports: &BTreeSet<u16>, port_offset: u16) -> io::Result<HashMap<u16, u16>> {
+    let mut remapped_ports = HashMap::new();
+    if port_offset > 0 {
+        for &base in base_ports {
+            let mapped = base.checked_add(port_offset).ok_or_else(|| {
+                io::Error::new(
+                    ErrorKind::InvalidInput,
+                    format!("port {base} + offset {port_offset} overflows u16"),
+                )
+            })?;
+            remapped_ports.insert(base, mapped);
+        }
+    }
+    Ok(remapped_ports)
+}
+
+/// `COMPOSE_PROJECT_NAME` and a `COMPOSE_FILE` that layers the override over the base file.
+fn compose_injection(
+    project: &str,
+    base_path: &Path,
+    override_path: &Path,
+) -> [(String, String); 2] {
+    let sep = if cfg!(windows) { ";" } else { ":" };
+    [
+        (COMPOSE_PROJECT_NAME_ENV.to_string(), project.to_string()),
+        (
+            "COMPOSE_FILE".to_string(),
+            format!("{}{sep}{}", base_path.display(), override_path.display()),
+        ),
+    ]
+}
+
+/// The `.env` port and localhost URL variables shifted by the offset; empty when it is zero.
+fn remapped_env_vars(env: &EnvScanResult, port_offset: u16) -> Vec<(String, String)> {
+    let mut vars = Vec::new();
+    if port_offset > 0 {
+        for (key, port) in &env.port_vars {
+            if let Some(mapped) = port.checked_add(port_offset) {
+                vars.push((key.clone(), mapped.to_string()));
+            }
+        }
+        for (key, raw_url, _) in &env.url_vars {
+            if let Some(rewritten) = rewrite_localhost_url_port(raw_url, port_offset) {
+                vars.push((key.clone(), rewritten));
+            }
+        }
+    }
+    vars
 }
 
 #[cfg(test)]
@@ -654,5 +726,45 @@ services:
         assert_eq!(plan.remapped_ports.get(&19000), Some(&19300));
         assert_eq!(plan.remapped_ports.get(&19080), Some(&19380));
         assert!(!plan.remapped_ports.contains_key(&0));
+    }
+
+    #[test]
+    fn collect_base_ports_merges_compose_env_and_nonzero_extra_ports() {
+        let compose = BTreeMap::from([(
+            "web".to_string(),
+            vec![ParsedPortEntry::Remappable {
+                host_ip: None,
+                host_port: 8080,
+                container_port: "80".to_string(),
+                protocol: None,
+            }],
+        )]);
+        let env = EnvScanResult {
+            all_vars: HashMap::new(),
+            port_vars: vec![("DB_PORT".to_string(), 5432)],
+            url_vars: vec![(
+                "API_URL".to_string(),
+                "http://localhost:3000".to_string(),
+                3000,
+            )],
+        };
+
+        let ports = collect_base_ports(&compose, &env, &[0, 9000, 8080]);
+
+        assert_eq!(ports, BTreeSet::from([3000, 5432, 8080, 9000]));
+    }
+
+    #[test]
+    fn remap_ports_reports_overflow_and_skips_zero_offset() {
+        let base = BTreeSet::from([3000, 65_500]);
+
+        assert!(remap_ports(&base, 0).unwrap().is_empty());
+        assert_eq!(
+            remap_ports(&BTreeSet::from([3000]), 100).unwrap(),
+            HashMap::from([(3000, 3100)])
+        );
+        let err = remap_ports(&base, 100).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+        assert_eq!(err.to_string(), "port 65500 + offset 100 overflows u16");
     }
 }
