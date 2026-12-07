@@ -1,4 +1,5 @@
 use super::*;
+use daedalus_proto::actions::DefaultAgent;
 use daedalus_proto::workbench::{WidgetDensity, WidgetStyle, WidgetSurface};
 use daedalus_proto::{PaneRole, StatusLevel};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -482,7 +483,7 @@ fn short_launch_preset_pickers_keep_options_open_when_scrolled() {
     let mut dialog = SettingsDialog::default();
     dialog.begin(Vec::new());
     dialog.custom_supported = true;
-    dialog.activate(Claude);
+    dialog.activate(AddAgent(DefaultAgent::Claude));
     let (width, height, dpi) = (320., 435., 1.);
     let modal = dialog.modal_rect(width, height, dpi);
     for trigger in [Role, ExecutablePreset] {
@@ -1105,8 +1106,8 @@ fn failed_launches_offer_a_focused_retry_in_launch_presets() {
 fn successful_preset_launch_keeps_the_editor_open_with_safe_focus() {
     let mut dialog = SettingsDialog::default();
     dialog.begin(Vec::new());
-    dialog.activate(Claude);
-    dialog.activate(Codex);
+    dialog.activate(AddAgent(DefaultAgent::Claude));
+    dialog.activate(AddAgent(DefaultAgent::Codex));
     dialog.activate(SelectAssignment(0));
     dialog.activate(Launch);
     let workspace = WorkspaceId::new();
@@ -1191,7 +1192,11 @@ fn plain_preset_save_preserves_unchanged_marks_and_clears_an_old_retry() {
 
 #[test]
 fn launch_presets_keep_marks_by_draft_until_removed_or_reopened() {
-    let kinds = [Claude, Agy, Codex];
+    let kinds = [
+        AddAgent(DefaultAgent::Claude),
+        AddAgent(DefaultAgent::Agy),
+        AddAgent(DefaultAgent::Codex),
+    ];
     let mut dialog = SettingsDialog::default();
     dialog.begin(Vec::new());
     for preset in kinds {
@@ -1233,7 +1238,7 @@ fn launch_presets_keep_marks_by_draft_until_removed_or_reopened() {
 fn editing_preserves_argument_boundaries_and_selection() {
     let mut dialog = SettingsDialog::default();
     dialog.begin(Vec::new());
-    dialog.activate(Codex);
+    dialog.activate(AddAgent(DefaultAgent::Codex));
     dialog.activate(Add);
     dialog.insert_text("Test");
     dialog.activate(Executable);
@@ -1272,14 +1277,14 @@ fn keyboard_edits_and_mouse_presets_share_the_same_controls() {
             .unwrap();
         dialog.click(r.x + r.width * 0.5, r.y + r.height * 0.5, w, h, dpi)
     };
-    click(&mut dialog, Claude);
+    click(&mut dialog, AddAgent(DefaultAgent::Claude));
     dialog.insert_text("αβ");
     dialog.key(&Key::Named(NamedKey::ArrowLeft), ModifiersState::empty());
     dialog.key(&Key::Named(NamedKey::Space), ModifiersState::empty());
     assert!(dialog.accessibility_description().contains("α β"));
     dialog.key(&Key::Named(NamedKey::Backspace), ModifiersState::empty());
     dialog.scroll_at(20, w, h, dpi);
-    click(&mut dialog, Agy);
+    click(&mut dialog, AddAgent(DefaultAgent::Agy));
     dialog.activate(SelectAssignment(0));
     let SettingsAction::Launch(entries, id) = click(&mut dialog, Launch) else {
         panic!()
@@ -1313,7 +1318,7 @@ fn keyboard_presets_and_long_unicode_names_keep_focus_visible() {
 fn invalid_drafts_focus_the_field_and_block_launch() {
     let mut dialog = SettingsDialog::default();
     dialog.begin(Vec::new());
-    dialog.activate(Claude);
+    dialog.activate(AddAgent(DefaultAgent::Claude));
     dialog.activate(Executable);
     dialog.insert_text("");
     assert!(matches!(dialog.activate(Launch), SettingsAction::None));
@@ -1325,7 +1330,7 @@ fn invalid_drafts_focus_the_field_and_block_launch() {
 fn arguments_scroll_with_keyboard_focus_and_reveal_validation_errors() {
     let mut dialog = SettingsDialog::default();
     dialog.begin(vec![]);
-    dialog.activate(Codex);
+    dialog.activate(AddAgent(DefaultAgent::Codex));
     let last = 11;
     for i in 0..=last {
         dialog.activate(AddArgument);
@@ -1386,7 +1391,7 @@ fn arguments_scroll_with_keyboard_focus_and_reveal_validation_errors() {
 fn enter_edits_one_multiline_argument_without_splitting_argv() {
     let mut dialog = SettingsDialog::default();
     dialog.begin(Vec::new());
-    dialog.activate(Claude);
+    dialog.activate(AddAgent(DefaultAgent::Claude));
     dialog.activate(AddArgument);
     dialog.insert_text("first");
     dialog.key(&Key::Named(NamedKey::Enter), ModifiersState::empty());
@@ -1430,7 +1435,7 @@ fn enter_edits_one_multiline_argument_without_splitting_argv() {
 fn multiline_argument_navigation_treats_crlf_as_one_break() {
     let mut dialog = SettingsDialog::default();
     dialog.begin(Vec::new());
-    dialog.activate(Claude);
+    dialog.activate(AddAgent(DefaultAgent::Claude));
     dialog.activate(AddArgument);
     let key =
         |dialog: &mut SettingsDialog, key| dialog.key(&Key::Named(key), ModifiersState::empty());
@@ -1451,7 +1456,7 @@ fn multiline_argument_navigation_treats_crlf_as_one_break() {
 fn single_line_fields_edit_by_grapheme() {
     let mut dialog = SettingsDialog::default();
     dialog.begin(Vec::new());
-    dialog.activate(Claude);
+    dialog.activate(AddAgent(DefaultAgent::Claude));
     let key =
         |dialog: &mut SettingsDialog, key| dialog.key(&Key::Named(key), ModifiersState::empty());
     dialog.set_value(Name, "xe\u{301}\u{1F44D}\u{1F3FD}");
@@ -1470,7 +1475,7 @@ fn executable_presets_replace_only_the_command() {
     let mut dialog = SettingsDialog::default();
     dialog.begin(Vec::new());
     assert!(!dialog.enabled(ExecutablePreset));
-    dialog.activate(Claude);
+    dialog.activate(AddAgent(DefaultAgent::Claude));
     dialog.activate(AddArgument);
     dialog.set_value(Argument(0), "two words");
 
@@ -1518,7 +1523,7 @@ fn executable_presets_replace_only_the_command() {
 fn assignment_role_opens_choices_and_escape_leaves_the_draft_unchanged() {
     let mut dialog = SettingsDialog::default();
     dialog.begin(vec![]);
-    dialog.activate(Claude);
+    dialog.activate(AddAgent(DefaultAgent::Claude));
     dialog.activate(Role);
     assert!(
         dialog
@@ -1548,7 +1553,7 @@ fn keyboard_navigation_replaces_selection_and_saves_a_changed_assignment_role() 
     dialog.begin(vec![]);
     let named =
         |dialog: &mut SettingsDialog, key| dialog.key(&Key::Named(key), ModifiersState::empty());
-    dialog.activate(Claude);
+    dialog.activate(AddAgent(DefaultAgent::Claude));
     named(&mut dialog, NamedKey::ArrowLeft);
     assert_eq!(dialog.selection(Name), 0..0);
     named(&mut dialog, NamedKey::Delete);

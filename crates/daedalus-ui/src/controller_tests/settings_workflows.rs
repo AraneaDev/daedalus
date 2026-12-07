@@ -1,4 +1,5 @@
 use super::*;
+use daedalus_proto::actions::DefaultAgent;
 use daedalus_proto::workbench::{
     ConflictChoice, MergeConflict, PaneWidgets, WorkbenchState, WorkspaceImportPreview,
 };
@@ -181,7 +182,7 @@ fn stale_painted_assignment_picker_option_does_not_activate_the_field_beneath_it
         ),
     ] {
         let mut w = modern_client(workspace("Launch presets"));
-        apply_control(&mut w, Control::Claude);
+        apply_control(&mut w, Control::AddAgent(DefaultAgent::Claude));
         apply_control(&mut w, picker);
         let settings = &w.app.state.settings;
         let layout = settings.layout(settings.modal_rect(1200., 900., 1.), 1.);
@@ -206,7 +207,7 @@ fn stale_painted_assignment_picker_option_does_not_activate_the_field_beneath_it
 #[test]
 fn keyboard_scrolling_cannot_retarget_a_queued_remove_argument_click() {
     let mut w = modern_client(workspace("Launch presets"));
-    apply_control(&mut w, Control::Claude);
+    apply_control(&mut w, Control::AddAgent(DefaultAgent::Claude));
     for (index, value) in [
         "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth",
     ]
