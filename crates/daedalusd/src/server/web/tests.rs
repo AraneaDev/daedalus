@@ -1397,12 +1397,12 @@ fn browser_runner_tables_match_the_runner_presets() {
     );
 }
 
-/// The Settings pane-widget preset choices per role: `paneWidgetPresets` in workbench-settings.js spreads
-/// `terminalRunnerLabels` from workbench-ui.js, so the spread is expanded from that Map in its order.
+/// The Settings pane-widget preset choices per role: `paneWidgetPresets` in
+/// workbench-settings-pane-widgets.js spreads `terminalRunnerLabels` from workbench-ui.js, so the spread is expanded from that Map in its order.
 #[test]
 fn browser_pane_widget_presets_match_the_runner_presets() {
     use daedalus_proto::{PaneRole, RunnerPreset};
-    let (_, bytes) = super::assets::find("/workbench-settings.js").unwrap();
+    let (_, bytes) = super::assets::find("/workbench-settings-pane-widgets.js").unwrap();
     let source = std::str::from_utf8(bytes).unwrap();
     let start = source.find("const paneWidgetPresets = {").unwrap();
     let body = &source[start..];
