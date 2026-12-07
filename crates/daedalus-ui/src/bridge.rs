@@ -186,74 +186,16 @@ async fn run_bridge(
     let mut bootstrapped = false;
     let session_id = uuid::Uuid::new_v4();
     let resize_claims = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
-    let mut backoff = INITIAL_BACKOFF;
-    let mut spawn_attempted = false;
-    let mut starting_daemon = None;
+    let mut reconnect = Reconnect::new();
 
     loop {
         match connect_endpoint(&config.socket_path).await {
             Ok((stream, tunnel)) => {
-                backoff = INITIAL_BACKOFF;
-                spawn_attempted = false;
-                starting_daemon = None;
+                reconnect.on_connected();
                 let mut conn = RpcConnection::new(stream, Arc::clone(&sink));
                 conn.session_id = session_id;
                 conn.resize_claims = Arc::clone(&resize_claims);
-
-                // A queue belongs to exactly one connection. Dropping the connection
-                // also invalidates commands accepted just before its loss.
-                let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
-                let initialized = initialize_session(
-                    &mut conn,
-                    &config,
-                    &sink,
-                    &mut bootstrapped,
-                    &session,
-                    cmd_tx,
-                )
-                .await;
-                match initialized {
-                    Ok(deferred) => {
-                        let endpoint = tunnel
-                            .as_ref()
-                            .map_or(config.socket_path.as_path(), |tunnel| {
-                                tunnel.local_endpoint()
-                            });
-                        session_loop(
-                            &mut conn,
-                            &sink,
-                            &mut cmd_rx,
-                            endpoint,
-                            config.auth_token.as_deref(),
-                            deferred,
-                        )
-                        .await;
-                    }
-                    Err(RpcError::Disconnected) => {}
-                    Err(RpcError::TimedOut) => {
-                        sink.emit(UiEvent::Toast {
-                            message: "Daemon setup timed out. Reconnecting.".into(),
-                            is_error: true,
-                        });
-                    }
-                    Err(RpcError::Proto(err)) => {
-                        warn!(error = %err, "session initialization RPC failed");
-                        sink.emit(UiEvent::Toast {
-                            message: format!("Daemon error: {err}"),
-                            is_error: true,
-                        });
-                    }
-                }
-                session.send_replace(None);
-                if cmd_rx.try_recv().is_ok() {
-                    sink.emit(UiEvent::Toast {
-                        message: "Connection lost. Pending commands were not sent.".into(),
-                        is_error: true,
-                    });
-                }
-                sink.emit(UiEvent::Disconnected);
-                conn.close().await;
-                tokio::time::sleep(RECONNECT_DELAY).await;
+                run_connected(conn, tunnel, &config, &sink, &session, &mut bootstrapped).await;
             }
             Err(err) => {
                 debug!(
@@ -261,43 +203,136 @@ async fn run_bridge(
                     error = %err,
                     "unable to connect to daedalusd"
                 );
-                if let Some(message) = daemon_startup_error(&mut starting_daemon) {
-                    warn!("{message}");
-                    sink.emit(UiEvent::Toast {
-                        message,
-                        is_error: true,
-                    });
-                }
-                if should_auto_spawn_daemon(
-                    config.auto_spawn_daemon,
-                    spawn_attempted,
-                    &config.socket_path,
-                ) {
-                    spawn_attempted = true;
-                    match spawn_daemon_detached(&config.socket_path, config.auth_token.as_deref()) {
-                        Ok((bin, child)) => {
-                            starting_daemon = Some(child);
-                            info!(
-                                binary = %bin.display(),
-                                socket = %config.socket_path.display(),
-                                "auto-spawned daedalusd"
-                            );
-                        }
-                        Err(spawn_err) => {
-                            warn!(error = %spawn_err, "failed to auto-spawn daedalusd");
-                            sink.emit(UiEvent::Toast {
-                                message: format!("Failed to launch daedalusd: {spawn_err}"),
-                                is_error: true,
-                            });
-                        }
-                    }
-                }
-
-                tokio::time::sleep(backoff).await;
-                backoff = (backoff * 2).min(MAX_BACKOFF);
+                reconnect.on_failure(&config, &sink).await;
             }
         }
     }
+}
+
+/// Reconnect state carried between connection attempts.
+struct Reconnect {
+    backoff: Duration,
+    spawn_attempted: bool,
+    starting_daemon: Option<std::process::Child>,
+}
+
+impl Reconnect {
+    fn new() -> Self {
+        Self {
+            backoff: INITIAL_BACKOFF,
+            spawn_attempted: false,
+            starting_daemon: None,
+        }
+    }
+
+    fn on_connected(&mut self) {
+        self.backoff = INITIAL_BACKOFF;
+        self.spawn_attempted = false;
+        self.starting_daemon = None;
+    }
+
+    /// Reports a daemon that died while starting, auto-spawns one when allowed, then backs off.
+    async fn on_failure(&mut self, config: &BridgeConfig, sink: &Arc<dyn UiEventSink>) {
+        if let Some(message) = daemon_startup_error(&mut self.starting_daemon) {
+            warn!("{message}");
+            sink.emit(UiEvent::Toast {
+                message,
+                is_error: true,
+            });
+        }
+        if should_auto_spawn_daemon(
+            config.auto_spawn_daemon,
+            self.spawn_attempted,
+            &config.socket_path,
+        ) {
+            self.spawn_attempted = true;
+            match spawn_daemon_detached(&config.socket_path, config.auth_token.as_deref()) {
+                Ok((bin, child)) => {
+                    self.starting_daemon = Some(child);
+                    info!(
+                        binary = %bin.display(),
+                        socket = %config.socket_path.display(),
+                        "auto-spawned daedalusd"
+                    );
+                }
+                Err(spawn_err) => {
+                    warn!(error = %spawn_err, "failed to auto-spawn daedalusd");
+                    sink.emit(UiEvent::Toast {
+                        message: format!("Failed to launch daedalusd: {spawn_err}"),
+                        is_error: true,
+                    });
+                }
+            }
+        }
+
+        tokio::time::sleep(self.backoff).await;
+        self.backoff = (self.backoff * 2).min(MAX_BACKOFF);
+    }
+}
+
+/// Runs one connected session, from initialization until the connection is lost.
+async fn run_connected(
+    mut conn: RpcConnection,
+    tunnel: Option<daedalus_proto::remote::SshTunnel>,
+    config: &BridgeConfig,
+    sink: &Arc<dyn UiEventSink>,
+    session: &watch::Sender<Option<mpsc::UnboundedSender<UiCommand>>>,
+    bootstrapped: &mut bool,
+) {
+    // A queue belongs to exactly one connection. Dropping the connection
+    // also invalidates commands accepted just before its loss.
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+    let initialized =
+        initialize_session(&mut conn, config, sink, bootstrapped, session, cmd_tx).await;
+    match initialized {
+        Ok(deferred) => {
+            let endpoint = tunnel
+                .as_ref()
+                .map_or(config.socket_path.as_path(), |tunnel| {
+                    tunnel.local_endpoint()
+                });
+            session_loop(
+                &mut conn,
+                sink,
+                &mut cmd_rx,
+                endpoint,
+                config.auth_token.as_deref(),
+                deferred,
+            )
+            .await;
+        }
+        Err(error) => {
+            if let RpcError::Proto(err) = &error {
+                warn!(error = %err, "session initialization RPC failed");
+            }
+            if let Some(toast) = init_failure_toast(&error) {
+                sink.emit(toast);
+            }
+        }
+    }
+    session.send_replace(None);
+    if cmd_rx.try_recv().is_ok() {
+        sink.emit(UiEvent::Toast {
+            message: "Connection lost. Pending commands were not sent.".into(),
+            is_error: true,
+        });
+    }
+    sink.emit(UiEvent::Disconnected);
+    conn.close().await;
+    tokio::time::sleep(RECONNECT_DELAY).await;
+}
+
+/// The toast for a session that failed to initialize. A plain disconnect needs none.
+fn init_failure_toast(error: &RpcError) -> Option<UiEvent> {
+    let message = match error {
+        RpcError::Disconnected => return None,
+        RpcError::TimedOut => "Daemon setup timed out. Reconnecting.".into(),
+        RpcError::Proto(err) => format!("Daemon error: {err}"),
+    };
+    Some(UiEvent::Toast {
+        message,
+        is_error: true,
+    })
 }
 
 async fn reconcile_membership(
