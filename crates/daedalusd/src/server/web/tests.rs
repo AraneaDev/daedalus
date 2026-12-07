@@ -2095,3 +2095,66 @@ fn browser_agent_event_text_matches_the_desktop() {
         );
     }
 }
+
+#[test]
+fn browser_persistence_descriptions_match_the_persistence_health() {
+    use daedalus_proto::PersistenceHealth;
+    // The match fails to compile when a variant is added without updating `ALL`.
+    let every_health = |health: PersistenceHealth| match health {
+        PersistenceHealth::Durable
+        | PersistenceHealth::TemporarySnapshotRejected
+        | PersistenceHealth::NotConfigured => health,
+    };
+    assert_eq!(
+        PersistenceHealth::ALL.map(every_health),
+        PersistenceHealth::ALL
+    );
+
+    let module = "/workbench-diagnostics-report.js";
+    assert_eq!(
+        browser_label_table(module, "persistenceDescriptions"),
+        serde_label_table(&PersistenceHealth::ALL, PersistenceHealth::description)
+    );
+    let (_, bytes) = super::assets::find(module).unwrap();
+    let source = std::str::from_utf8(bytes).unwrap();
+    assert!(
+        source.contains(&format!(": \"{}\"", PersistenceHealth::UNAVAILABLE)),
+        "browser fallback text"
+    );
+
+    // `observePersistence` warns for `if (health === "A" ...)` and clears for the
+    // `else if (health === undefined || health === "B" ...)` branch.
+    let (_, bytes) = super::assets::find("/workbench-workspace-tools.js").unwrap();
+    let source = std::str::from_utf8(bytes).unwrap();
+    let names = |line: &str| {
+        line.split("health === \"")
+            .skip(1)
+            .map(|rest| rest.split_once('"').unwrap().0.to_owned())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let line = |prefix: &str| {
+        source
+            .lines()
+            .map(str::trim)
+            .find(|line| line.starts_with(prefix))
+            .unwrap()
+    };
+    let serde_names = |warns: bool| {
+        PersistenceHealth::ALL
+            .into_iter()
+            .filter(|health| health.warning().is_some() == warns)
+            .map(|health| {
+                serde_json::to_value(health)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(names(line("if (health === ")), serde_names(true));
+    assert_eq!(
+        names(line("} else if (health === undefined")),
+        serde_names(false)
+    );
+}
