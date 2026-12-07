@@ -236,7 +236,7 @@ fn modern_pane_widget_changes_wait_for_the_daemon() {
     let (target, operation, revision, document) = next_pane_save(&w);
     assert_eq!((target, revision), (id, 1));
     assert!(w.app.state.settings.is_saving());
-    assert!(!w.app.state.settings.widgets_saved);
+    assert!(!w.app.state.settings.widgets_saved());
     assert!(!w.app.widget_directory.exists());
     assert!(!w.app.state.workspace_widgets.contains_key(&id));
 
@@ -251,7 +251,7 @@ fn modern_pane_widget_changes_wait_for_the_daemon() {
         WorkbenchOperation::Read,
         Ok(ResponsePayload::Workbench(accepted.clone())),
     );
-    assert!(!w.app.state.settings.widgets_saved);
+    assert!(!w.app.state.settings.widgets_saved());
     assert!(w.app.state.settings.is_saving());
     daemon_workbench_reply(
         &mut w,
@@ -259,7 +259,7 @@ fn modern_pane_widget_changes_wait_for_the_daemon() {
         operation,
         Ok(ResponsePayload::Workbench(accepted)),
     );
-    assert!(w.app.state.settings.widgets_saved);
+    assert!(w.app.state.settings.widgets_saved());
     assert!(!w.app.state.settings.is_saving());
     assert!(!w.app.widget_directory.exists());
     assert_eq!(
@@ -351,7 +351,7 @@ fn stale_pane_save_preserves_the_draft_and_requires_review_before_retry() {
         stale_operation,
         Ok(ResponsePayload::WorkbenchConflict(accepted)),
     );
-    assert!(!second.app.state.settings.widgets_saved);
+    assert!(!second.app.state.settings.widgets_saved());
     assert!(!second.app.state.settings.is_saving());
     assert!(
         second
@@ -423,7 +423,7 @@ fn stale_pane_save_preserves_the_draft_and_requires_review_before_retry() {
         WorkbenchOperation::Read,
         Ok(ResponsePayload::Workbench(accepted)),
     );
-    assert!(second.app.state.settings.widgets_saved);
+    assert!(second.app.state.settings.widgets_saved());
     for client in [&first, &second] {
         assert_eq!(
             client.app.state.workspace_widgets[&id]
@@ -497,7 +497,7 @@ fn failed_pane_widget_requests_and_disconnection_keep_the_draft() {
         interrupted,
         Ok(ResponsePayload::Workbench(accepted)),
     );
-    assert!(!w.app.state.settings.widgets_saved);
+    assert!(!w.app.state.settings.widgets_saved());
     assert!(!w.app.state.workspace_widgets.contains_key(&id));
 
     apply_control(&mut w, Control::Save);

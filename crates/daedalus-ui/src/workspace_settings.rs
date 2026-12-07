@@ -77,7 +77,9 @@ impl DaedalusApp {
                 self.state
                     .settings
                     .begin_with_setup_baseline(entries, baseline);
-                self.state.settings.widget_workspace = Some(id);
+                self.state
+                    .settings
+                    .begin_workbench(id, self.state.daemon_features.workbench);
                 self.state
                     .settings
                     .set_sharing_workspace_label(sharing_destination);
@@ -482,8 +484,7 @@ impl DaedalusApp {
         }) {
             Ok(widgets) => {
                 self.state.workspace_widgets.insert(id, widgets.clone());
-                self.state.settings.reset_pane_widget_draft(widgets);
-                self.state.settings.widgets_saved = true;
+                self.state.settings.mark_pane_widgets_saved(widgets);
                 self.schedule_resize_flush();
             }
             Err(error) => self.state.settings.show_error(error),

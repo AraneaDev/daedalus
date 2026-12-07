@@ -340,7 +340,7 @@ fn widget_page_updates_the_current_workspace_and_saves_per_profile() {
     workbench.app.handle_settings_action(action);
 
     assert!(workbench.app.state.settings.open);
-    assert!(workbench.app.state.settings.widgets_saved);
+    assert!(workbench.app.state.settings.widgets_saved());
     assert_eq!(workbench.app.state.settings.label(Control::Cancel), "Done");
     assert!(
         workbench

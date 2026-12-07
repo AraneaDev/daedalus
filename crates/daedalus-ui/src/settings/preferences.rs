@@ -36,6 +36,10 @@ fn agent_name(preset: AgentPreset) -> &'static str {
 }
 
 impl SettingsDialog {
+    pub fn set_profile_preferences(&mut self, preferences: ProfilePreferences) {
+        self.profile_preferences = preferences;
+    }
+
     pub fn begin_local_preferences(&mut self) {
         self.begin(Vec::new());
         self.local_preferences_only = true;

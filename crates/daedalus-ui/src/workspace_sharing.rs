@@ -112,7 +112,6 @@ impl DaedalusApp {
     }
 
     pub(super) fn prepare_workbench_settings(&mut self, id: WorkspaceId) {
-        self.state.settings.custom_supported = self.state.daemon_features.workbench;
         if !self.state.daemon_features.workbench {
             return;
         }
@@ -507,8 +506,7 @@ impl DaedalusApp {
                     .get(&id)
                     .cloned()
                     .unwrap_or_default();
-                self.state.settings.reset_pane_widget_draft(widgets);
-                self.state.settings.widgets_saved = true;
+                self.state.settings.mark_pane_widgets_saved(widgets);
             }
             Ok(ResponsePayload::WorkbenchConflict(state)) => {
                 self.load_workbench(id, state);
@@ -584,8 +582,7 @@ impl DaedalusApp {
         if !self.state.settings.open {
             return;
         }
-        self.state.settings.open_custom_page();
-        self.state.settings.focus = daedalus_ui::settings::Control::CustomNew;
+        self.state.settings.open_custom_new();
         if let Some((workspace, state)) = &self.state.workbench
             && self.state.active_workspace_id == Some(*workspace)
             && (index.is_none()

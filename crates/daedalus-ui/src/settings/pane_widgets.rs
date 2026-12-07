@@ -109,6 +109,15 @@ impl SettingsDialog {
         self.automatic_runner_widget = runner;
     }
 
+    pub fn widgets_saved(&self) -> bool {
+        self.widgets_saved
+    }
+
+    pub fn mark_pane_widgets_saved(&mut self, widgets: WorkspaceWidgets) {
+        self.reset_pane_widget_draft(widgets);
+        self.widgets_saved = true;
+    }
+
     pub fn reset_pane_widget_draft(&mut self, widgets: WorkspaceWidgets) {
         let controls = self
             .is_pane_widgets_page()
