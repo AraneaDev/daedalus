@@ -1683,7 +1683,7 @@ fn browser_status_level_tables_match_the_status_levels() {
         serde_label_table(&StatusLevel::ALL, StatusLevel::label)
     );
     assert_eq!(
-        browser_label_table("/workbench-widget-surfaces.js", "widgetLevels"),
+        browser_label_table("/workbench-widget-cards.js", "widgetLevels"),
         serde_label_table(&StatusLevel::ALL, StatusLevel::severity_label)
     );
 }
