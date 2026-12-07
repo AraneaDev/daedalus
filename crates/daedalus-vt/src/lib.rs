@@ -9,7 +9,7 @@ mod text_util;
 
 use daedalus_proto::{
     CursorState, GridDelta, GridRow, GridSnapshot, HistoryPageBounds, PaneId, SearchMatch,
-    TerminalModes, types::MAX_TERMINAL_GRID_CELLS,
+    TerminalModes, terminal_grid::MAX_TERMINAL_GRID_CELLS,
 };
 use std::ops::Range;
 use std::path::PathBuf;
@@ -253,7 +253,7 @@ mod tests {
 
     #[test]
     fn hyperlink_limits_and_resize_do_not_leave_stale_targets() {
-        use daedalus_proto::types::LinkSpan;
+        use daedalus_proto::terminal_grid::LinkSpan;
         let pane = PaneId::new();
         let mut vt = BuiltinVt::new(VtConfig {
             cols: 80,

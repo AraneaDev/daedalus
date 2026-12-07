@@ -370,10 +370,8 @@ fn rpc(kind: &str, value: Value) -> Value {
 }
 
 fn output(kind: ActionKind) -> Value {
-    use crate::types::{
-        FailureTrace, GitWorktreeInfo, GridDelta, GridRow, GridSnapshot, PaneSummary, SearchMatch,
-        WorkspaceInfo,
-    };
+    use crate::terminal_grid::{GridDelta, GridRow, GridSnapshot, SearchMatch};
+    use crate::types::{FailureTrace, GitWorktreeInfo, PaneSummary, WorkspaceInfo};
     use ActionKind::*;
     use coordination::ReplyShape;
     let provision = || {

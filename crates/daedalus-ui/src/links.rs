@@ -68,7 +68,7 @@ mod tests {
         assert_eq!(browser_link_at(&rows[..1], 0, 5), None);
         rows[0].wraps = false;
         assert_eq!(browser_link_at(&rows, 1, 1), None);
-        rows[1].links.push(daedalus_proto::types::LinkSpan {
+        rows[1].links.push(daedalus_proto::terminal_grid::LinkSpan {
             start: 8,
             end: 12,
             url: "https://different.example/".into(),
@@ -94,7 +94,7 @@ mod tests {
         assert_eq!(browser_link_at(&rows, 0, 17), None);
 
         let mut labeled = row("Build report", false);
-        labeled.links.push(daedalus_proto::types::LinkSpan {
+        labeled.links.push(daedalus_proto::terminal_grid::LinkSpan {
             start: 0,
             end: 12,
             url: "file:///workspace/Build%20report.png".into(),

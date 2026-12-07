@@ -70,7 +70,7 @@ pub struct TrackedOutcome {
 }
 
 pub struct CommandTracker {
-    activity: Option<daedalus_proto::types::TerminalActivity>,
+    activity: Option<daedalus_proto::terminal_grid::TerminalActivity>,
     pane_id: PaneId,
     engine: Box<dyn VtEngine>,
     status: PaneStatus,
@@ -117,7 +117,7 @@ impl CommandTracker {
         self.runner.as_ref().map(|r| r.snapshot())
     }
 
-    pub fn activity(&self) -> Option<&daedalus_proto::types::TerminalActivity> {
+    pub fn activity(&self) -> Option<&daedalus_proto::terminal_grid::TerminalActivity> {
         self.activity.as_ref()
     }
 

@@ -1,7 +1,8 @@
+use crate::terminal_grid::{GridDelta, GridRow, GridSnapshot, SearchMatch};
 use crate::types::{
     AgentState, ContainerHealth, ExternalStatus, FailureTrace, GitWorkspaceStatus, GitWorktreeInfo,
-    GridDelta, GridRow, GridSnapshot, PaneId, PaneRole, PaneStatus, PaneSummary, PortMapping,
-    SearchMatch, StatusLevel, WorkspaceId, WorkspaceInfo,
+    PaneId, PaneRole, PaneStatus, PaneSummary, PortMapping, StatusLevel, WorkspaceId,
+    WorkspaceInfo,
 };
 use crate::workbench::{
     ConflictChoice, WidgetActionResult, WidgetDefinition, WidgetLibrary, WidgetResult,

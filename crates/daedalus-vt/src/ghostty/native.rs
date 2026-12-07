@@ -1,5 +1,5 @@
 use crate::{SemanticEvent, builtin::parse_osc7_file_uri};
-use daedalus_proto::types::LinkSpan;
+use daedalus_proto::terminal_grid::LinkSpan;
 use daedalus_proto::{Cell, CellFlags, Color};
 use std::{ffi::c_void, ptr::NonNull};
 

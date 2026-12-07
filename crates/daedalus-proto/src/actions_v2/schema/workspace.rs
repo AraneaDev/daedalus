@@ -1,5 +1,5 @@
 use super::{Shape, fields, json, object};
-use crate::{RecentProject, SetupInspection, types::*};
+use crate::{RecentProject, SetupInspection, terminal_grid::*, types::*};
 use std::{
     collections::{BTreeMap, HashMap},
     path::PathBuf,

@@ -1,4 +1,6 @@
-use daedalus_proto::{Cell, GridDelta, GridRow, MAX_FRAME_SIZE, ServerEvent, types::LinkSpan};
+use daedalus_proto::{
+    Cell, GridDelta, GridRow, MAX_FRAME_SIZE, ServerEvent, terminal_grid::LinkSpan,
+};
 
 // Leave space for the response, terminal state, and update batch headers.
 pub(crate) const MAX_GRID_ROW_BYTES: usize = MAX_FRAME_SIZE - 256 * 1024;

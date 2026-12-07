@@ -5,11 +5,13 @@ pub mod agent_bus;
 pub mod agent_plan;
 pub mod codec;
 mod launch_presets;
+mod paste;
 pub mod project;
 pub mod remote;
 pub mod rpc;
 mod runtime_paths;
 mod setup_recipes;
+pub mod terminal_grid;
 pub mod transport;
 pub mod types;
 pub mod workbench;
@@ -22,6 +24,7 @@ pub use launch_presets::{
     CARGO_CHECK_PRESET, CARGO_TEST_PRESET, RunnerPreset, agent_launch_preset,
     canonical_agent_preset, cargo_launch_preset, cargo_runner_launch_preset_for_args,
 };
+pub use paste::{single_line_paste, wrap_bracketed_paste};
 pub use project::{Assignment, ProjectSetupBaseline, RecentProject, validate_assignments};
 pub use rpc::{
     ClientMessage, PersistenceHealth, PongInfo, ProtoError, Request, ResponsePayload, ServerEvent,
@@ -31,13 +34,15 @@ pub use runtime_paths::{
     default_config_file_path, default_events_socket_path, default_runtime_dir, default_socket_path,
     default_state_file_path, strip_windows_verbatim_prefix,
 };
+pub use terminal_grid::{
+    Cell, CellFlags, Color, CursorState, GridDelta, GridRow, GridSnapshot, HistoryPageBounds,
+    MouseTracking, SearchMatch, SearchSpan, TerminalModes,
+};
 pub use types::{
-    AgentState, Cell, CellFlags, Color, ContainerHealth, CursorState, CustomAction, ExternalStatus,
-    FailureTrace, GitWorkspaceStatus, GitWorktreeInfo, GridDelta, GridRow, GridSnapshot,
-    HistoryPageBounds, MouseTracking, PaneId, PaneRole, PaneStatus, PaneSummary, PortMapping,
-    PortSource, ProjectInfo, RunnerInsight, SearchMatch, SearchSpan, SidebarWidget, StatusLevel,
-    StatusProvider, TerminalModes, WidgetConfig, WorkspaceId, WorkspaceInfo, WorkspaceManifest,
-    single_line_paste, wrap_bracketed_paste,
+    AgentState, ContainerHealth, CustomAction, ExternalStatus, FailureTrace, GitWorkspaceStatus,
+    GitWorktreeInfo, PaneId, PaneRole, PaneStatus, PaneSummary, PortMapping, PortSource,
+    ProjectInfo, RunnerInsight, SidebarWidget, StatusLevel, StatusProvider, WidgetConfig,
+    WorkspaceId, WorkspaceInfo, WorkspaceManifest,
 };
 
 #[cfg(test)]
