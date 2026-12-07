@@ -249,7 +249,7 @@ impl SettingsDialog {
                     .map(|preset| Control::ChoosePaneWidgetPreset(role, preset))
                     .collect()
             }
-            Control::StatusAgentPane => (0..self.diagnostics.agents.len())
+            Control::StatusAgentPane => (0..self.status.agents.len())
                 .map(Control::ChooseStatusAgent)
                 .collect(),
             Control::StatusLevelChoice => STATUS_LEVELS
@@ -293,7 +293,7 @@ impl SettingsDialog {
     }
 
     pub fn picker_option_selected(&self, control: Control) -> Option<bool> {
-        let panel = &self.diagnostics;
+        let panel = &self.status;
         let current_element = |draft: &crate::widget_editor::WidgetDraft| {
             control.element_card_index().or(draft.editing_element)
         };

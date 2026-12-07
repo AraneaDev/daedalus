@@ -190,7 +190,7 @@ fn workspace_status_validates_fields_and_preserves_the_selected_agent() {
     ] {
         apply_control(&mut w, Control::AgentStateChoice);
         apply_control(&mut w, Control::ChooseAgentState(state));
-        assert_eq!(w.app.state.settings.diagnostics.agent, Some((agent, state)));
+        assert_eq!(w.app.state.settings.status.agent, Some((agent, state)));
         assert!(w.idle());
     }
     apply_control(&mut w, Control::SetAgentStatus);
@@ -309,7 +309,7 @@ fn status_editor_selects_a_live_agent_without_switching_terminals() {
             .contains("Review agent")
     );
     assert_eq!(
-        w.app.state.settings.diagnostics.agent,
+        w.app.state.settings.status.agent,
         Some((agent, daedalus_proto::AgentState::Thinking))
     );
     w.app.handle_settings_action(old);

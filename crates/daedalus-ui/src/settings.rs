@@ -19,6 +19,7 @@ pub use crate::widget_editor::{AdvancedField, WidgetElementKind};
 pub use custom::{ElementCardControl, WidgetAppearanceGroup};
 mod diagnostics;
 mod preset_launch;
+mod status;
 mod templates;
 pub use diagnostics::DiagnosticSection;
 mod fields;
@@ -95,7 +96,6 @@ pub struct SettingsDialog {
     workspace_draft: workspace::WorkspaceDraft,
     pub profile_preferences: ProfilePreferences,
     local_preferences_only: bool,
-    pending_status: Option<diagnostics::PendingStatusUpdate>,
     page: Page,
     open_picker: Option<Control>,
     terminal_launch: Option<terminal_launch::TerminalLaunchForm>,
@@ -110,6 +110,7 @@ pub struct SettingsDialog {
     template_library_needs_reload: bool,
     template_notice: Option<&'static str>,
     pub diagnostics: diagnostics::Diagnostics,
+    pub status: status::StatusForm,
     pub widgets: WorkspaceWidgets,
     pane_widget_baseline: WorkspaceWidgets,
     custom_pane_presets: std::collections::HashMap<PaneRole, pane_widgets::CustomPresetDraft>,
@@ -478,7 +479,7 @@ impl SettingsDialog {
             assignments: assignments::AssignmentPage::new(entries),
             setup_baseline,
             initial_preset_defaults,
-            pending_status: self.pending_status.take(),
+            status: self.status.reopened(),
             pending_widget_refreshes: std::mem::take(&mut self.pending_widget_refreshes),
             ..Default::default()
         };
