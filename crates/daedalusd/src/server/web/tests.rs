@@ -1413,7 +1413,7 @@ fn browser_agent_tables_match_the_default_agent_list() {
         names(&launchable)
     );
     assert_eq!(
-        browser_label_table("/workbench-settings.js", "executablePresetNames"),
+        browser_label_table("/workbench-settings-launch.js", "executablePresetNames"),
         names(&DefaultAgent::DETECTION_ORDER)
     );
     let mut presets = browser_string_list("/workbench-pane-form.js", "agentPresetIds");
