@@ -19,6 +19,7 @@ import { startBrowserPreferences } from "./workbench-browser-preferences.js";
 import * as clipboard from "./workbench-client-local.js";
 import * as settings from "./workbench-settings.js";
 import * as setup from "./workbench-setup.js";
+import { askWorkspace } from "./workbench-recent-projects.js";
 import { startSplitLayout } from "./workbench-split-layout.js";
 import { startWidgetResults } from "./workbench-widget-results.js";
 import { actionRpc, paneSummary, scheduleResize, session, setTheme, startWorkbench } from "./workbench.js";
@@ -44,4 +45,5 @@ attention.startAgentAttention(plans, operations);
 participants.startAgentParticipants(operations, activity, { actionRpc, session });
 operations.startAgentOperations(plans, activity);
 clipboard.startLocalClient();
-startWorkbench({ board: { captureBoardVisit, leaveAgentBoard }, clipboard, coordination, settings, setup });
+startWorkbench({ board: { captureBoardVisit, leaveAgentBoard }, clipboard, coordination, settings,
+  setup: { ...setup, askWorkspace } });

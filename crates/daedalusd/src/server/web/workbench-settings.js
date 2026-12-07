@@ -1,7 +1,7 @@
 import { syncBrowserPreferences } from "./workbench-browser-preferences.js";
 import { startDiagnostics } from "./workbench-diagnostics.js";
 import { stringifyWorkbenchJson } from "./workbench-json.js";
-import { assignmentArguments, assignmentFieldValue, presetEditorField } from "./workbench-setup.js";
+import { assignmentArguments, assignmentFieldValue, presetEditorField } from "./workbench-assignment-fields.js";
 import { currentSplitPercent } from "./workbench-split-layout.js";
 import {
   button, byId, element, labeledInput, on, scrollViewportWithKey, selectOptions, setValue, stableList,

@@ -1,167 +1,14 @@
-import { readBrowserPreference } from "./workbench-browser-preferences.js";
+import { assignmentArguments, assignmentFieldValue } from "./workbench-assignment-fields.js";
+import { initialSize, provisionOptions, reportProvision, setupInspection } from "./workbench-saved-launch.js";
 import {
-  button, byId, element, labeledInput, on, stableList, storageGet, storageSet,
+  button, byId, element, labeledInput, on, storageGet, storageSet,
 } from "./workbench-ui.js";
 import {
-  actionRpc, announce, captureTerminalNavigation, chooseWorkspace, distinctWorkspacePath, errorLabels, execute,
-  inDialog, paneSummary, parseEnvironment, refreshWorkspace, roleLabels, rpc, session, setPane, showDialog,
-  swapDialog, terminalSize,
+  announce, chooseWorkspace, errorLabels, execute, inDialog, parseEnvironment, refreshWorkspace, rpc, session,
+  setPane, showDialog, swapDialog,
 } from "./workbench.js";
 
 const reviewLabels = { agent: "Coding agent", service: "Development server", runner: "Tests" };
-const initialSize = { cols: 120, rows: 40 };
-function provisionOptions(agent = "shell", launchProjectCommands = false) {
-  return { agent, ...initialSize, launch_project_commands: launchProjectCommands };
-}
-function reportProvision(result, success) {
-  const failed = result.outcomes.filter(({ state }) => state === "failed");
-  const fallback = result.outcomes.filter(({ state }) => state === "started_fallback_shell");
-  if (failed.length) announce("Could not start " + failed.map(({ role }) => roleLabels[role]).join(", ") + ". Use Start default terminals to retry.", true);
-  else if (fallback.length) announce(success + " A shell was started for " + fallback.map(({ role }) => roleLabels[role]).join(", ") + ".");
-  else announce(success);
-}
-
-function setupInspection(root, executables) {
-  return execute("setup.inspect", { root_dir: root, executables }).then((result) => rpc(result, "SetupInspection"));
-}
-
-function matchesSavedAssignment(current, reviewed) {
-  return Boolean(current && reviewed && current.id === reviewed.id && current.name === reviewed.name &&
-    current.role === reviewed.role && current.argv.length === reviewed.argv.length &&
-    current.argv.every((arg, index) => arg === reviewed.argv[index]));
-}
-
-async function launchSavedRunner(target, generation, assignment) {
-  if (session.activeWorkspace?.id !== target || session.workspaceId !== target || session.workspaceGeneration !== generation) {
-    announce("The workspace changed. Open Launch again.", true);
-    return;
-  }
-  const current = session.activeWorkspace.setup?.find(({ id }) => id === assignment.id);
-  if (current?.role !== "runner" || !matchesSavedAssignment(current, assignment)) {
-    announce("This saved runner changed. Open Launch again.", true);
-    return;
-  }
-  const canSelect = captureTerminalNavigation(target);
-  try {
-    const pane = await actionRpc("setup.launch_runner", {
-      workspace_id: target, expected: assignment, ...terminalSize(),
-    }, "PaneSpawned");
-    await refreshWorkspace(true);
-    if (canSelect() && paneSummary(pane.id)) setPane(pane.id);
-    announce("Saved tests started.");
-  } catch (error) {
-    announce(error.message, true);
-  }
-}
-
-let recentProjectsOpening = 0;
-async function askWorkspace() {
-  const dialog = byId("create-workspace");
-  if (dialog.open) return;
-  byId("create-status").textContent = "";
-  byId("new-agent").value = readBrowserPreference("default-agent") || "shell";
-  showDialog("create-workspace");
-  await listRecentProjects();
-}
-function recentProjectAge(lastUsed, now) {
-  const timestamp = Number(lastUsed);
-  if (lastUsed == null || !Number.isFinite(timestamp)) return "";
-  const age = Math.max(0, now - timestamp);
-  const count = (seconds, unit) => {
-    const value = Math.floor(age / seconds);
-    return value + " " + unit + (value === 1 ? "" : "s") + " ago";
-  };
-  if (age < 60) return "just now";
-  if (age < 3600) return count(60, "minute");
-  if (age < 86400) return count(3600, "hour");
-  if (age < 172800) return "yesterday";
-  return count(86400, "day");
-}
-
-function recentProjectRow(project, now, otherPaths) {
-  const { name, root_dir: root, last_used: lastUsed, has_setup: saved } = project;
-  const label = name + (saved ? " · Open saved setup" : "");
-  const age = recentProjectAge(lastUsed, now);
-  const node = button("", (event) => openRecentProject(project, event.currentTarget));
-  node.className = "recent-project";
-  const duplicate = otherPaths.length > 0;
-  node.classList.toggle("recent-project-duplicate", duplicate);
-  node.classList.toggle("recent-project-saved", saved);
-  node.title = root;
-  node.dataset.focusKey = root;
-  node.setAttribute("aria-label", label);
-  node.setAttribute("aria-description", age ? root + " · " + age : root);
-
-  const nameText = element("span", duplicate ? name : label);
-  nameText.className = "recent-project-name";
-  const path = element("span");
-  path.className = "recent-project-path";
-  const isolatedPath = element("bdi", duplicate ? distinctWorkspacePath(root, otherPaths) : root);
-  path.append(isolatedPath);
-  const time = element("span", age);
-  time.className = "recent-project-age";
-  node.append(nameText, path, time);
-  return node;
-}
-
-function openRecentProject({ name, root_dir: root, has_setup: saved }, trigger) {
-  if (saved) {
-    void inDialog("create-workspace", "create-status", trigger, async () => {
-      const inspection = await setupInspection(root, setupTools);
-      const entries = rpc(await execute("workspace.list"), "Workspaces");
-      const opened = entries.find(({ root_dir: directory }) => directory === root) ?? await createManual(name, root);
-      const workspace = rpc(await execute("workspace.state", { workspace_id: opened.id }), "WorkspaceResolved");
-      await chooseWorkspace(workspace.id);
-      startReview({ workspace, name, root, preset: byId("new-agent").value, inspection, from: "create-workspace" });
-    }, "Checking project on the daemon host…");
-    return;
-  }
-  byId("new-name").value = name;
-  byId("new-directory").value = root;
-  byId("submit-create").focus();
-}
-
-async function listRecentProjects() {
-  const dialog = byId("create-workspace");
-  const opening = ++recentProjectsOpening;
-  const isCurrent = () => dialog.open && recentProjectsOpening === opening;
-  const recent = byId("recent-projects");
-  const list = byId("recent-list");
-  const status = byId("recent-status");
-  const retry = byId("retry-recent");
-  if (document.activeElement === retry) byId("new-directory").focus({ preventScroll: true });
-  retry.hidden = true;
-  recent.hidden = false;
-  status.textContent = "Loading recent projects…";
-  try {
-    const projects = rpc(await execute("workspace.recent"), "RecentProjects");
-    if (!isCurrent()) return;
-    const now = Math.floor(Date.now() / 1000);
-    const signature = JSON.stringify(projects.map((project) => [project, recentProjectAge(project.last_used, now)]));
-    stableList(list, signature, () => projects.map((project) => {
-      const otherPaths = projects.filter(({ name, root_dir: root }) => name === project.name && root !== project.root_dir)
-        .map(({ root_dir: root }) => root);
-      return recentProjectRow(project, now, otherPaths);
-    }), "button", byId("new-directory"));
-    status.textContent = "";
-    recent.hidden = projects.length === 0;
-  } catch {
-    if (isCurrent()) {
-      status.textContent = "Could not load recent projects.";
-      retry.hidden = false;
-    }
-  }
-}
-
-on("retry-recent", "click", () => void listRecentProjects());
-
-on("recent-list", "keydown", (event) => {
-  if (!["ArrowUp", "ArrowDown"].includes(event.key) || !event.target.matches("button")) return;
-  event.preventDefault();
-  const next = event.key === "ArrowUp" ? event.target.previousElementSibling : event.target.nextElementSibling;
-  next?.focus();
-});
-
 let review;
 const setupTools = ["codex", "claude", "agy", "sh", "cmd", "npm", "node", "brew"];
 function defaultAssignments(inspection, preset) {
@@ -198,73 +45,6 @@ function populateReview(assignments) {
   assignments.forEach((assignment) => addAssignment(assignment, assignment.role === "agent"));
   byId("launch-saved").hidden = !review.baseline.assignments?.length;
   updateSetupTools();
-}
-
-function assignmentFieldValue(input, saved = "", edited = (value) => value) {
-  input.value = saved;
-  let changed = false;
-  input.addEventListener("input", () => { changed = true; });
-  // HTML form controls can normalize line breaks when displaying a saved value.
-  return {
-    read: () => changed ? edited(input.value) : saved,
-    set: (value) => {
-      input.value = value;
-      changed = true;
-    },
-  };
-}
-
-function presetEditorField(parent, label, id, input) {
-  const field = element("div");
-  field.className = "assignment-field";
-  parent.append(field);
-  return labeledInput(field, label, id, input);
-}
-
-function assignmentArguments(parent, id, label, values = [], { onChange, compact = false } = {}) {
-  const list = element("div");
-  list.className = "assignment-arguments";
-  const rows = [];
-  let sequence = 0;
-  const add = button("Add argument", () => {
-    append("").focus();
-    updateLabels();
-    onChange?.();
-  }, undefined, "add");
-  function updateLabels() {
-    rows.forEach((row, index) => {
-      row.label.textContent = label() + (index + 1);
-      row.remove.setAttribute("aria-label", "Remove " + row.label.textContent.toLowerCase());
-      if (compact) row.remove.title = row.remove.getAttribute("aria-label");
-    });
-  }
-  function append(value) {
-    const row = element("div");
-    row.className = "assignment-argument";
-    const input = element("textarea");
-    input.rows = 1;
-    const { read } = assignmentFieldValue(input, value);
-    if (onChange) input.addEventListener("input", onChange);
-    const field = compact ? presetEditorField : labeledInput;
-    const [rowLabel] = field(row, "", id + "-argument-" + ++sequence, input);
-    const remove = button(compact ? "" : "Remove", () => {
-      const index = rows.findIndex((entry) => entry.input === input);
-      rows.splice(index, 1);
-      row.remove();
-      (rows[index]?.input ?? rows.at(-1)?.input ?? add).focus();
-      updateLabels();
-      onChange?.();
-    }, undefined, "close");
-    if (compact) remove.classList.add("dialog-icon-only");
-    row.append(remove);
-    list.append(row);
-    rows.push({ input, label: rowLabel, remove, read });
-    return input;
-  }
-  values.forEach(append);
-  updateLabels();
-  parent.append(list, add);
-  return { updateLabels, read: () => rows.map(({ read }) => read()) };
 }
 
 function addAssignment(assignment = {}, launch = false) {
@@ -484,7 +264,6 @@ function submitWorkspace(trigger) {
     }
   }, trigger.id === "submit-create" ? "Checking project on the daemon host…" : "Creating workspace…");
 }
-on("new-workspace", "click", () => void askWorkspace());
 on("workspace-form", "submit", (event) => {
   event.preventDefault();
   submitWorkspace(byId("submit-create"));
@@ -492,12 +271,6 @@ on("workspace-form", "submit", (event) => {
 for (const id of ["create-pending", "create-defaults", "create-empty"]) {
   on(id, "click", (event) => submitWorkspace(event.currentTarget));
 }
-on("review-back", "click", () => {
-  if (!byId("setup-review").dataset.busy && review?.from === "create-workspace" && !review.workspace) {
-    swapDialog("setup-review", "create-workspace");
-    void listRecentProjects();
-  }
-});
 on("add-assignment", "click", () => { addAssignment().focus(); updateSetupTools(); });
 on("check-tools", "click", (event) => {
   void inDialog("setup-review", "review-status", event.currentTarget, async () => {
@@ -640,6 +413,6 @@ on("provision", "click", async (event) => {
 });
 
 export {
-  askWorkspace, assignmentArguments, assignmentFieldValue, createManual, launchSavedRunner,
-  matchesSavedAssignment, presetEditorField, provisionOptions, reportProvision,
-};
+  launchSavedRunner, matchesSavedAssignment, provisionOptions, reportProvision,
+} from "./workbench-saved-launch.js";
+export { createManual, review, setupTools, startReview };
