@@ -701,7 +701,7 @@ mod tests {
         );
         assert_eq!(
             state.recap.lines(id),
-            ["Agent terminal · Build passed", "agent command · exit 0"]
+            ["Agent terminal · Build passed", "Agent command · exit 0"]
         );
     }
 

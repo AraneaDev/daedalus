@@ -81,15 +81,24 @@ impl Recap {
             }) => {
                 if let Some(p) = pane(*pane_id) {
                     self.record(p.workspace_id, Some(*pane_id), || {
-                        format!("{} command · exit {exit_code}", p.role)
+                        ActivityKind::Command {
+                            pane_id: *pane_id,
+                            role: p.role,
+                            exit_code: *exit_code,
+                        }
+                        .to_string()
                     });
                 }
             }
             UiEvent::ServerEvent(ServerEvent::PaneExited { pane_id, exit_code }) => {
                 if let Some(p) = pane(*pane_id) {
-                    self.record(p.workspace_id, Some(*pane_id), || match exit_code {
-                        Some(code) => format!("{} exited · code {code}", p.role),
-                        None => format!("{} exited", p.role),
+                    self.record(p.workspace_id, Some(*pane_id), || {
+                        ActivityKind::Exit {
+                            pane_id: *pane_id,
+                            role: p.role,
+                            exit_code: *exit_code,
+                        }
+                        .to_string()
                     });
                 }
             }

@@ -31,7 +31,7 @@ function describeAgentEvent(event) {
     default: return "Agent Board updated";
   }
 }
-function inboxOpener(view, name, actions, fromParticipants = false) {
+function inboxOpener(view, name, actions, { fromParticipants = false } = {}) {
   const open = button("Open inbox", () => actions.openInbox(view, name, { fromParticipants }), "agent.inbox", "chevron-right");
   open.setAttribute("aria-label", "Open inbox · " + name);
   return open;

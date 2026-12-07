@@ -2,10 +2,11 @@ use super::preview_at;
 use crate::{DaedalusApp, agent_coordination::BoardScrollRegion, viewport::ViewportMetrics};
 use daedalus_proto::PaneId;
 use daedalus_ui::layout::{
-    HitTarget, SIDEBAR_ROW_LOGICAL_GAP, SIDEBAR_ROW_LOGICAL_HEIGHT, hit_test,
+    HitTarget, SIDEBAR_ROW_LOGICAL_GAP, SIDEBAR_ROW_LOGICAL_HEIGHT, WorkspaceLayout, hit_test,
     picker::picker_row_stride,
 };
 use daedalus_ui::state::ActiveOverlay;
+use winit::dpi::PhysicalPosition;
 use winit::event::MouseScrollDelta;
 
 const WHEEL_SCROLL_LINES: isize = 3;
@@ -31,6 +32,14 @@ pub(crate) struct WheelScroll {
 
 fn dominant_scroll_axis(x: f32, y: f32) -> f32 {
     if x.abs() >= y.abs() { x } else { y }
+}
+
+/// Vertical wheel distance in logical pixels: `line` per line, physical pixels over `scale`.
+fn logical_wheel_distance(delta: MouseScrollDelta, line: f32, scale: f32) -> f32 {
+    match delta {
+        MouseScrollDelta::LineDelta(_, y) => y * line,
+        MouseScrollDelta::PixelDelta(position) => position.y as f32 / scale,
+    }
 }
 
 impl WheelScroll {
@@ -230,63 +239,15 @@ impl DaedalusApp {
         let scale_factor = metrics.scale_factor;
         let (cell_w, cell_h) = metrics.cell;
         let layout = self.layout_for(metrics);
-        if let Some(board) = &layout.agent_board
-            && board
-                .bounds
-                .contains(self.pointer.position.0, self.pointer.position.1)
+        if self.scroll_board_at(&layout, delta, scale_factor)
+            || self.scroll_tabs_at(&layout, delta, scale_factor)
         {
-            let inspector = board.inspector_scroll.as_ref().filter(|_| {
-                board.inspector.is_some_and(|bounds| {
-                    bounds.contains(self.pointer.position.0, self.pointer.position.1)
-                })
-            });
-            let (region, scroll) = if let Some(scroll) = inspector {
-                (BoardScrollRegion::Inspector, Some(scroll))
-            } else {
-                (BoardScrollRegion::List, board.list_scroll.as_ref())
-            };
-            self.wheel_scroll = WheelScroll::default();
-            if let Some(scroll) = scroll {
-                let distance = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => y * 24.,
-                    MouseScrollDelta::PixelDelta(position) => position.y as f32 / scale_factor,
-                };
-                self.scroll_agent_board(region, scroll, scroll.offset - distance);
-            }
-            return;
-        }
-
-        if let Some(scroll) = layout.terminal_tab_scroll
-            && scroll
-                .viewport
-                .contains(self.pointer.position.0, self.pointer.position.1)
-        {
-            let distance = match delta {
-                MouseScrollDelta::LineDelta(x, y) => dominant_scroll_axis(x, y) * 32.,
-                MouseScrollDelta::PixelDelta(position) => {
-                    dominant_scroll_axis(position.x as f32, position.y as f32) / scale_factor
-                }
-            };
-            self.wheel_scroll = WheelScroll::default();
-            self.scroll_terminal_tabs(scroll, scroll.offset - distance);
             return;
         }
         if preview_at(&layout, &self.state, self.pointer.position) {
             return;
         }
-        if let Some(list) = layout.sidebar_content.as_ref()
-            && layout.sidebar.is_some_and(|sidebar| {
-                sidebar.contains(self.pointer.position.0, self.pointer.position.1)
-            })
-        {
-            let distance = match delta {
-                MouseScrollDelta::LineDelta(_, y) => {
-                    y * (SIDEBAR_ROW_LOGICAL_HEIGHT + SIDEBAR_ROW_LOGICAL_GAP)
-                }
-                MouseScrollDelta::PixelDelta(position) => position.y as f32 / scale_factor,
-            };
-            self.wheel_scroll = WheelScroll::default();
-            self.scroll_sidebar(list, list.scroll_offset - distance);
+        if self.scroll_sidebar_at(&layout, delta, scale_factor) {
             return;
         }
 
@@ -321,6 +282,99 @@ impl DaedalusApp {
         } else {
             self.wheel_scroll = WheelScroll::default();
         }
+    }
+
+    /// Scrolls the agent board region under the pointer; false when the pointer is elsewhere.
+    fn scroll_board_at(
+        &mut self,
+        layout: &WorkspaceLayout,
+        delta: MouseScrollDelta,
+        scale_factor: f32,
+    ) -> bool {
+        let Some(board) = &layout.agent_board else {
+            return false;
+        };
+        if !board
+            .bounds
+            .contains(self.pointer.position.0, self.pointer.position.1)
+        {
+            return false;
+        }
+        let inspector = board.inspector_scroll.as_ref().filter(|_| {
+            board.inspector.is_some_and(|bounds| {
+                bounds.contains(self.pointer.position.0, self.pointer.position.1)
+            })
+        });
+        let (region, scroll) = if let Some(scroll) = inspector {
+            (BoardScrollRegion::Inspector, Some(scroll))
+        } else {
+            (BoardScrollRegion::List, board.list_scroll.as_ref())
+        };
+        self.wheel_scroll = WheelScroll::default();
+        if let Some(scroll) = scroll {
+            let distance = logical_wheel_distance(delta, 24., scale_factor);
+            self.scroll_agent_board(region, scroll, scroll.offset - distance);
+        }
+        true
+    }
+
+    /// Scrolls the terminal tab strip under the pointer along the dominant axis; false
+    /// when the pointer is elsewhere.
+    fn scroll_tabs_at(
+        &mut self,
+        layout: &WorkspaceLayout,
+        delta: MouseScrollDelta,
+        scale_factor: f32,
+    ) -> bool {
+        let Some(scroll) = layout.terminal_tab_scroll else {
+            return false;
+        };
+        if !scroll
+            .viewport
+            .contains(self.pointer.position.0, self.pointer.position.1)
+        {
+            return false;
+        }
+        let dominant = match delta {
+            MouseScrollDelta::LineDelta(x, y) => {
+                MouseScrollDelta::LineDelta(0., dominant_scroll_axis(x, y))
+            }
+            MouseScrollDelta::PixelDelta(position) => {
+                MouseScrollDelta::PixelDelta(PhysicalPosition::new(
+                    0.,
+                    dominant_scroll_axis(position.x as f32, position.y as f32).into(),
+                ))
+            }
+        };
+        let distance = logical_wheel_distance(dominant, 32., scale_factor);
+        self.wheel_scroll = WheelScroll::default();
+        self.scroll_terminal_tabs(scroll, scroll.offset - distance);
+        true
+    }
+
+    /// Scrolls the sidebar under the pointer; false when the pointer is elsewhere.
+    fn scroll_sidebar_at(
+        &mut self,
+        layout: &WorkspaceLayout,
+        delta: MouseScrollDelta,
+        scale_factor: f32,
+    ) -> bool {
+        let Some(list) = layout.sidebar_content.as_ref() else {
+            return false;
+        };
+        if !layout.sidebar.is_some_and(|sidebar| {
+            sidebar.contains(self.pointer.position.0, self.pointer.position.1)
+        }) {
+            return false;
+        }
+        let distance = logical_wheel_distance(
+            delta,
+            SIDEBAR_ROW_LOGICAL_HEIGHT + SIDEBAR_ROW_LOGICAL_GAP,
+            scale_factor,
+        );
+        self.wheel_scroll = WheelScroll::default();
+        self.scroll_sidebar(list, list.scroll_offset - distance);
+        true
     }
 }
 

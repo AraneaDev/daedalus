@@ -106,6 +106,24 @@ impl SetupReview {
         }
     }
 
+    /// Stops waiting and shows `message`, keeping the review as it is.
+    pub fn fail(&mut self, message: impl Into<String>) {
+        self.busy = false;
+        self.feedback = message.into();
+    }
+
+    /// Hides the review and stops waiting.
+    pub fn close(&mut self) {
+        self.open = false;
+        self.busy = false;
+    }
+
+    /// Hides the review while an installer that may still be running is awaited.
+    pub fn wait_for_install(&mut self) {
+        self.open = false;
+        self.busy = true;
+    }
+
     pub fn revision(&self) -> u64 {
         self.revision
     }

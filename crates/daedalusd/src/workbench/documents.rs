@@ -1,8 +1,8 @@
 use daedalus_proto::validate_assignments;
 use daedalus_proto::workbench::{
     MAX_WIDGET_WIDTH, MIN_WIDGET_WIDTH, TemplateDocument, WORKSPACE_FORMAT_VERSION, WidgetAction,
-    WidgetDefinition, WidgetElement, WidgetSource, WidgetTemplate, WorkspaceCommand,
-    WorkspaceDocument,
+    WidgetAppearance, WidgetDefinition, WidgetElement, WidgetSource, WidgetTemplate,
+    WorkspaceCommand, WorkspaceDocument,
 };
 use std::collections::HashSet;
 use thiserror::Error;
@@ -136,7 +136,19 @@ pub fn validate_template(template: &WidgetTemplate) -> Result<(), DocumentError>
 }
 
 pub fn validate_definition(definition: &WidgetDefinition, path: &str) -> Result<(), DocumentError> {
-    let appearance = &definition.display.appearance;
+    validate_appearance(&definition.display.appearance, path)?;
+    let sources = source_ids(definition, path)?;
+    validate_field_refs(definition, &sources, path)?;
+    let actions = action_ids(definition, path)?;
+    if let Some(id) = &definition.display.primary_action
+        && !actions.contains(id.as_str())
+    {
+        return invalid(format!("{path} references unknown primary action '{id}'"));
+    }
+    validate_elements(definition, &actions, path)
+}
+
+fn validate_appearance(appearance: &WidgetAppearance, path: &str) -> Result<(), DocumentError> {
     if appearance.accent.is_some() && appearance.accent_rgb().is_none() {
         return invalid(format!("{path} requires an accent color in #RRGGBB format"));
     }
@@ -147,6 +159,14 @@ pub fn validate_definition(definition: &WidgetDefinition, path: &str) -> Result<
             "{path} requires a preferred width between {MIN_WIDGET_WIDTH} and {MAX_WIDGET_WIDTH}"
         ));
     }
+    Ok(())
+}
+
+/// Validates each source and returns their IDs.
+fn source_ids<'a>(
+    definition: &'a WidgetDefinition,
+    path: &str,
+) -> Result<HashSet<&'a str>, DocumentError> {
     let mut sources = HashSet::new();
     for named in &definition.sources {
         insert_id(&mut sources, &named.id, &format!("source in {path}"))?;
@@ -161,6 +181,15 @@ pub fn validate_definition(definition: &WidgetDefinition, path: &str) -> Result<
             }
         }
     }
+    Ok(sources)
+}
+
+/// Checks that every displayed, ruled or element field names a known source and a field.
+fn validate_field_refs(
+    definition: &WidgetDefinition,
+    sources: &HashSet<&str>,
+    path: &str,
+) -> Result<(), DocumentError> {
     for field in definition
         .display
         .summary
@@ -188,6 +217,14 @@ pub fn validate_definition(definition: &WidgetDefinition, path: &str) -> Result<
             ));
         }
     }
+    Ok(())
+}
+
+/// Validates each action and returns their IDs.
+fn action_ids<'a>(
+    definition: &'a WidgetDefinition,
+    path: &str,
+) -> Result<HashSet<&'a str>, DocumentError> {
     let mut actions = HashSet::new();
     for action in &definition.actions {
         insert_id(&mut actions, &action.id, &format!("action in {path}"))?;
@@ -206,11 +243,14 @@ pub fn validate_definition(definition: &WidgetDefinition, path: &str) -> Result<
             }
         }
     }
-    if let Some(id) = &definition.display.primary_action
-        && !actions.contains(id.as_str())
-    {
-        return invalid(format!("{path} references unknown primary action '{id}'"));
-    }
+    Ok(actions)
+}
+
+fn validate_elements(
+    definition: &WidgetDefinition,
+    actions: &HashSet<&str>,
+    path: &str,
+) -> Result<(), DocumentError> {
     for (index, element) in definition.display.elements.iter().enumerate() {
         let element_path = format!("{path} element {}", index + 1);
         match element {

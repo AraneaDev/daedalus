@@ -233,15 +233,7 @@ impl DaedalusApp {
                 return;
             }
             SessionAction::Launch { assignment, saved } => {
-                let (assignments, currently_saved) = match self.session_launches(workspace) {
-                    Ok(current) => current,
-                    Err(error) => {
-                        self.show_toast(error, true);
-                        return;
-                    }
-                };
-                if saved != currently_saved || !assignments.contains(&assignment) {
-                    self.show_toast("Saved sessions changed. Open Launch again.", false);
+                if !self.confirm_launch(workspace, &assignment, saved) {
                     return;
                 }
                 let launch = if saved && assignment.role == PaneRole::Runner {
@@ -261,26 +253,8 @@ impl DaedalusApp {
                 workspace: expected_workspace,
                 assignment,
             } => {
-                if workspace != expected_workspace {
-                    self.show_toast(
-                        "The active workspace changed. Open Saved runners again.",
-                        true,
-                    );
+                if !self.confirm_saved_runner(workspace, expected_workspace, &assignment) {
                     return;
-                }
-                match self.project_setups.load(workspace) {
-                    Ok(entries) if entries.contains(&assignment) => {}
-                    Ok(_) => {
-                        self.show_toast(
-                            "The saved runner changed. Open Saved runners again.",
-                            true,
-                        );
-                        return;
-                    }
-                    Err(error) => {
-                        self.show_toast(error, true);
-                        return;
-                    }
                 }
                 self.launch_assignment(workspace, assignment, AssignmentLaunch::ReviewedRunner)
             }
@@ -313,6 +287,55 @@ impl DaedalusApp {
         };
         if !sent {
             self.show_toast("Reconnect to manage sessions.", true);
+        }
+    }
+
+    /// Whether a Launch choice still matches the saved sessions; toasts why not.
+    fn confirm_launch(
+        &mut self,
+        workspace: WorkspaceId,
+        assignment: &Assignment,
+        saved: bool,
+    ) -> bool {
+        let (assignments, currently_saved) = match self.session_launches(workspace) {
+            Ok(current) => current,
+            Err(error) => {
+                self.show_toast(error, true);
+                return false;
+            }
+        };
+        if saved != currently_saved || !assignments.contains(assignment) {
+            self.show_toast("Saved sessions changed. Open Launch again.", false);
+            return false;
+        }
+        true
+    }
+
+    /// Whether a saved runner choice is still in the active workspace's saved setups;
+    /// toasts why not.
+    fn confirm_saved_runner(
+        &mut self,
+        workspace: WorkspaceId,
+        expected_workspace: WorkspaceId,
+        assignment: &Assignment,
+    ) -> bool {
+        if workspace != expected_workspace {
+            self.show_toast(
+                "The active workspace changed. Open Saved runners again.",
+                true,
+            );
+            return false;
+        }
+        match self.project_setups.load(workspace) {
+            Ok(entries) if entries.contains(assignment) => true,
+            Ok(_) => {
+                self.show_toast("The saved runner changed. Open Saved runners again.", true);
+                false
+            }
+            Err(error) => {
+                self.show_toast(error, true);
+                false
+            }
         }
     }
 

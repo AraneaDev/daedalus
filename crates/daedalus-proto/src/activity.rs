@@ -97,13 +97,13 @@ impl fmt::Display for ActivityKind {
             Self::Agent { state, .. } => f.write_str(state.activity_label()),
             Self::Command {
                 role, exit_code, ..
-            } => write!(f, "{role} command · exit {exit_code}"),
+            } => write!(f, "{} command · exit {exit_code}", role.label()),
             Self::Exit {
                 role,
                 exit_code: Some(code),
                 ..
-            } => write!(f, "{role} exited · code {code}"),
-            Self::Exit { role, .. } => write!(f, "{role} exited"),
+            } => write!(f, "{} exited · code {code}", role.label()),
+            Self::Exit { role, .. } => write!(f, "{} exited", role.label()),
             Self::Ports { bound } => write!(f, "Ports changed · {bound} bound"),
             Self::Containers { total, unhealthy } => {
                 write!(f, "Containers · {total} reported, {unhealthy} unhealthy")
@@ -119,6 +119,28 @@ impl fmt::Display for ActivityKind {
 mod tests {
     use super::*;
     use crate::ResponsePayload;
+
+    #[test]
+    fn command_and_exit_text_name_the_role_with_its_label() {
+        let pane_id = PaneId::new();
+        let exit = |role, exit_code| ActivityKind::Exit {
+            pane_id,
+            role,
+            exit_code,
+        };
+        assert_eq!(
+            exit(PaneRole::Agent, Some(1)).to_string(),
+            "Agent exited · code 1"
+        );
+        assert_eq!(exit(PaneRole::Service, None).to_string(), "Service exited");
+        let command = ActivityKind::Command {
+            pane_id,
+            role: PaneRole::Runner,
+            exit_code: 2,
+        };
+        assert_eq!(command.to_string(), "Runner command · exit 2");
+        assert_eq!(command.journal_text(), "Runner command · exit 2");
+    }
 
     #[test]
     fn previous_daemon_pong_defaults_to_no_journal() {

@@ -1,7 +1,12 @@
 use super::DaedalusApp;
+use daedalus_proto::actions_v2::WorkspaceInspection;
 use daedalus_proto::{AgentState, PaneRole, PaneStatus, WorkspaceId};
 use daedalus_ui::bridge::{DiagnosticReport, UiCommand};
-use daedalus_ui::{settings::DiagnosticSection, state::ConnectionState};
+use daedalus_ui::{
+    settings::DiagnosticSection,
+    state::{ConnectionState, WorkspaceView},
+};
+use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 /// The settings diagnostics page's daemon request and its last result.
@@ -133,81 +138,24 @@ impl DaedalusApp {
             .as_ref()
             .filter(|(target, _)| *target == id)
             .map(|(_, report)| report);
-        let inspection = report.and_then(|report| report.workspace.as_ref());
-        let mut workspace_lines = Vec::new();
-        if let Some(workspace) = workspace {
-            workspace_lines.push(format!(
-                "{} · {}",
-                workspace.name,
-                workspace.root_dir.display()
-            ));
-            workspace_lines.push(format!("Workspace ID · {id}"));
-        }
-        if let Some(inspection) = inspection {
-            workspace_lines.push(format!(
-                "Workbench revision · {}",
-                inspection.workbench_revision
-            ));
-        }
-        if let Some(workspace) = workspace {
-            workspace_lines.push(format!("Open terminals · {}", workspace.panes.len()));
-        }
-        if let Some(inspection) = inspection {
-            workspace_lines.push(format!(
-                "Agent board · {} participants, {} proposals, {} tasks",
-                inspection.board.participants, inspection.board.proposals, inspection.board.tasks
-            ));
-        }
-        let mut session_lines = vec![format!("Connection · {:?}", self.state.connection)];
-        let last = self
+        let inspection = report.and_then(|report| report.workspace.as_deref());
+        let workspace_lines = workspace_lines(id, workspace, inspection);
+        let refresh = self
             .diagnostics
             .refresh
             .filter(|(workspace, _)| *workspace == id)
-            .and_then(|(_, time)| time.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or_else(
-                || "Unavailable".into(),
-                |duration| {
-                    let seconds = duration.as_secs() % 86_400;
-                    format!(
-                        "{:02}:{:02}:{:02} UTC",
-                        seconds / 3600,
-                        seconds / 60 % 60,
-                        seconds % 60
-                    )
-                },
-            );
-        session_lines.push(format!("Last successful refresh · {last}"));
-        if let Some(warning) = self.state.persistence_warning() {
-            session_lines.push(warning.into());
-        }
-        if let Some(report) = report {
-            if let Some(session) = &report.session {
-                use daedalus_proto::PersistenceHealth;
-                if self.state.persistence_warning().is_none() {
-                    session_lines.push(
-                        session
-                            .persistence_health
-                            .map_or(
-                                PersistenceHealth::UNAVAILABLE,
-                                PersistenceHealth::description,
-                            )
-                            .into(),
-                    );
-                }
-                session_lines.push(format!("Session origin · {}", session.origin.label()));
-                session_lines.push(format!("Session ID · {}", session.session_id));
-            }
-            session_lines.push(format!(
-                "Daemon {} · {} terminal · {} isolation",
-                report.daemon, report.terminal, report.isolation
-            ));
-        } else if self
+            .map(|(_, time)| time);
+        let waiting = self
             .diagnostics
             .ticket
-            .is_some_and(|(target, _)| target == id)
-        {
-            session_lines.push("Waiting for daemon diagnostics…".into());
-        }
+            .is_some_and(|(target, _)| target == id);
+        let session_lines = session_lines(
+            self.state.connection,
+            refresh,
+            self.state.persistence_warning(),
+            report,
+            waiting,
+        );
         self.sync_status_targets();
         let activity_section = if self.action_feed.supported() {
             DiagnosticSection::RecentActivity
@@ -232,5 +180,154 @@ impl DaedalusApp {
             Err(error) => self.state.settings.show_error(error),
         }
         self.request_redraw();
+    }
+}
+
+fn workspace_lines(
+    id: WorkspaceId,
+    workspace: Option<&WorkspaceView>,
+    inspection: Option<&WorkspaceInspection>,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(workspace) = workspace {
+        lines.push(format!(
+            "{} · {}",
+            workspace.name,
+            workspace.root_dir.display()
+        ));
+        lines.push(format!("Workspace ID · {id}"));
+    }
+    if let Some(inspection) = inspection {
+        lines.push(format!(
+            "Workbench revision · {}",
+            inspection.workbench_revision
+        ));
+    }
+    if let Some(workspace) = workspace {
+        lines.push(format!("Open terminals · {}", workspace.panes.len()));
+    }
+    if let Some(inspection) = inspection {
+        lines.push(format!(
+            "Agent board · {} participants, {} proposals, {} tasks",
+            inspection.board.participants, inspection.board.proposals, inspection.board.tasks
+        ));
+    }
+    lines
+}
+
+fn session_lines(
+    connection: ConnectionState,
+    refresh: Option<SystemTime>,
+    persistence_warning: Option<&'static str>,
+    report: Option<&DiagnosticReport>,
+    waiting: bool,
+) -> Vec<String> {
+    let mut lines = vec![format!("Connection · {connection:?}")];
+    let last = refresh
+        .and_then(format_utc_clock)
+        .unwrap_or_else(|| "Unavailable".into());
+    lines.push(format!("Last successful refresh · {last}"));
+    if let Some(warning) = persistence_warning {
+        lines.push(warning.into());
+    }
+    if let Some(report) = report {
+        if let Some(session) = &report.session {
+            use daedalus_proto::PersistenceHealth;
+            if persistence_warning.is_none() {
+                lines.push(
+                    session
+                        .persistence_health
+                        .map_or(
+                            PersistenceHealth::UNAVAILABLE,
+                            PersistenceHealth::description,
+                        )
+                        .into(),
+                );
+            }
+            lines.push(format!("Session origin · {}", session.origin.label()));
+            lines.push(format!("Session ID · {}", session.session_id));
+        }
+        lines.push(format!(
+            "Daemon {} · {} terminal · {} isolation",
+            report.daemon, report.terminal, report.isolation
+        ));
+    } else if waiting {
+        lines.push("Waiting for daemon diagnostics…".into());
+    }
+    lines
+}
+
+/// Time of day of `time` as `HH:MM:SS UTC`, or `None` before the Unix epoch.
+fn format_utc_clock(time: SystemTime) -> Option<String> {
+    let seconds = time.duration_since(UNIX_EPOCH).ok()?.as_secs() % 86_400;
+    Some(format!(
+        "{:02}:{:02}:{:02} UTC",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn utc_clock_shows_the_time_of_day() {
+        let time = UNIX_EPOCH + Duration::from_secs(3 * 86_400 + 13 * 3600 + 5 * 60 + 9);
+        assert_eq!(format_utc_clock(time).as_deref(), Some("13:05:09 UTC"));
+        assert_eq!(
+            format_utc_clock(UNIX_EPOCH).as_deref(),
+            Some("00:00:00 UTC")
+        );
+        assert_eq!(format_utc_clock(UNIX_EPOCH - Duration::from_secs(1)), None);
+    }
+
+    #[test]
+    fn session_lines_without_a_report() {
+        let waiting = session_lines(ConnectionState::Connected, None, None, None, true);
+        assert_eq!(
+            waiting,
+            [
+                "Connection · Connected",
+                "Last successful refresh · Unavailable",
+                "Waiting for daemon diagnostics…",
+            ]
+        );
+        let idle = session_lines(ConnectionState::Connected, None, None, None, false);
+        assert_eq!(idle.len(), 2);
+    }
+
+    #[test]
+    fn session_lines_with_a_report_skip_the_waiting_line() {
+        let report = DiagnosticReport {
+            daemon: "1.0".into(),
+            terminal: "vt".into(),
+            isolation: "none".into(),
+            workspace: None,
+            session: None,
+        };
+        let lines = session_lines(
+            ConnectionState::Connected,
+            Some(UNIX_EPOCH + Duration::from_secs(61)),
+            Some("Saving is failing."),
+            Some(&report),
+            true,
+        );
+        assert_eq!(
+            lines,
+            [
+                "Connection · Connected",
+                "Last successful refresh · 00:01:01 UTC",
+                "Saving is failing.",
+                "Daemon 1.0 · vt terminal · none isolation",
+            ]
+        );
+    }
+
+    #[test]
+    fn workspace_lines_are_empty_without_a_workspace_or_report() {
+        assert!(workspace_lines(WorkspaceId(uuid::Uuid::nil()), None, None).is_empty());
     }
 }

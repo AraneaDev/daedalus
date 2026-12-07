@@ -86,6 +86,13 @@ impl RunnerPreset {
     pub fn from_id(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|preset| preset.id() == id)
     }
+
+    /// Whether a runner widget shows warning counts when its config leaves `show_warnings`
+    /// unset. The browser footer keeps a copy in `workbench-pane-footer.js`, checked by a
+    /// daemon test.
+    pub const fn shows_warnings_by_default(self) -> bool {
+        !matches!(self, Self::CargoTest)
+    }
 }
 
 pub const CARGO_TEST_PRESET: &str = RunnerPreset::CargoTest.id();
