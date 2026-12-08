@@ -599,11 +599,15 @@ mod saved_default_assignment_tests {
             .await
             .unwrap();
         let saved = service("setup-service", &["docker", "compose", "up"]);
-        reg.project_setups.write().await.confirm(
-            checkout.path().canonicalize().unwrap(),
-            vec![saved.clone()],
-            None,
-        );
+        // Key the setup the way the registry recorded the root: `canonicalize` spells
+        // Windows paths differently.
+        let root = reg.workspaces.read().await[&ws.id]
+            .canonical_root_dir
+            .clone();
+        reg.project_setups
+            .write()
+            .await
+            .confirm(root, vec![saved.clone()], None);
         assert_eq!(reg.workbench(ws.id).await.unwrap().revision, 0);
 
         let found = reg
