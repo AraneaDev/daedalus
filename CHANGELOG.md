@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.0.47](https://github.com/AraneaDev/daedalus/compare/v0.0.46...v0.0.47) (2026-12-08)
+
+
+### Bug Fixes
+
+* **daemon:** stop the pane scope on teardown ([#137](https://github.com/AraneaDev/daedalus/issues/137)) ([69d9c97](https://github.com/AraneaDev/daedalus/commit/69d9c97398a8010a0c2022c284709e6c6660dae6))
+
+
+### Refactoring
+
+* remove test-only import cycles ([#138](https://github.com/AraneaDev/daedalus/issues/138)) ([aae5a58](https://github.com/AraneaDev/daedalus/commit/aae5a58d8462f0f4684baf5f7b5df31d56bca70b))
+
 ## [0.0.46](https://github.com/AraneaDev/daedalus/compare/v0.0.45...v0.0.46) (2026-12-07)
 
 
