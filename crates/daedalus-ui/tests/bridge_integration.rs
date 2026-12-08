@@ -3626,7 +3626,30 @@ async fn stop_and_start_use_typed_actions_or_ask_to_upgrade_the_daemon() {
             }
             while !matches!(events.recv().await.unwrap(), UiEvent::Connected) {}
 
-            assert!(bridge.send(UiCommand::StopWorkspace { workspace_id }));
+            if typed {
+                // A refused stop is reported to the confirmation dialog that asked.
+                assert!(bridge.send(UiCommand::StopWorkspace {
+                    workspace_id,
+                    session: 6,
+                }));
+                let request: Request = read_frame(&mut session).await.unwrap().unwrap();
+                assert!(matches!(request.payload, ClientMessage::ExecuteActionV2(_)));
+                write_frame(
+                    &mut session,
+                    &ServerMessage::Response {
+                        id: request.id,
+                        result: Err(daedalus_proto::ProtoError::Internal(
+                            "compose stop failed".into(),
+                        )),
+                    },
+                )
+                .await
+                .unwrap();
+            }
+            assert!(bridge.send(UiCommand::StopWorkspace {
+                workspace_id,
+                session: 7,
+            }));
             assert!(bridge.send(UiCommand::StartWorkspace {
                 workspace_id,
                 default_agent: AgentPreset::Shell,
@@ -3694,9 +3717,15 @@ async fn stop_and_start_use_typed_actions_or_ask_to_upgrade_the_daemon() {
             .await;
             let mut toasts = Vec::new();
             let mut ensured = Vec::new();
+            let mut stop_failures = Vec::new();
             loop {
                 match events.recv().await.unwrap() {
                     UiEvent::Toast { message, is_error } => toasts.push((message, is_error)),
+                    UiEvent::WorkspaceStopFailed {
+                        workspace_id: id,
+                        session,
+                        message,
+                    } => stop_failures.push((id, session, message)),
                     UiEvent::WorkspacePanesEnsured {
                         workspace_id: id,
                         complete,
@@ -3707,14 +3736,26 @@ async fn stop_and_start_use_typed_actions_or_ask_to_upgrade_the_daemon() {
             }
             if typed {
                 assert!(toasts.is_empty(), "{toasts:?}");
+                assert_eq!(stop_failures.len(), 1, "{stop_failures:?}");
+                assert_eq!(stop_failures[0].0, workspace_id);
+                assert_eq!(stop_failures[0].1, 6);
+                assert!(
+                    stop_failures[0].2.contains("compose stop failed"),
+                    "{stop_failures:?}"
+                );
                 assert_eq!(ensured, [(workspace_id, true)]);
             } else {
                 assert_eq!(
+                    stop_failures,
+                    [(
+                        workspace_id,
+                        7,
+                        "Upgrade the daemon to stop workspaces.".to_string()
+                    )]
+                );
+                assert_eq!(
                     toasts,
-                    [
-                        ("Upgrade the daemon to stop workspaces.".to_string(), true),
-                        ("Upgrade the daemon to start workspaces.".to_string(), true),
-                    ]
+                    [("Upgrade the daemon to start workspaces.".to_string(), true)]
                 );
                 assert_eq!(ensured, [(workspace_id, false)]);
             }

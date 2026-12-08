@@ -717,7 +717,13 @@ fn stopping_and_starting_a_workspace_follows_its_running_state() {
     w.app
         .handle_ui_action(UiAction::CommandPaletteSetQuery("stop workspace".into()));
     w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
-    assert!(matches!(w.command(), UiCommand::StopWorkspace { workspace_id } if workspace_id == id));
+    assert!(w.idle(), "Stop workspace asks for confirmation first");
+    w.app.handle_ui_action(UiAction::WorkspaceStop(
+        daedalus_ui::input::StopWorkspaceAction::Confirm,
+    ));
+    assert!(
+        matches!(w.command(), UiCommand::StopWorkspace { workspace_id, .. } if workspace_id == id)
+    );
 
     // The daemon keeps the workspace listed, stopped and without terminals.
     let mut stopped = running.clone();

@@ -2,7 +2,7 @@ import { imageTabId } from "./workbench-image-preview.js";
 import { button, byId, element, on } from "./workbench-ui.js";
 
 export function createCommandPalette({
-  activeWorkspace, announce, execute, paneId, features, capture, closeSelectedTerminal, currentSavedRunners, dialogs, focusTerminalCapture, imagePreview, openPaneForm, openProjectActions, openWorkspaceSessions, paneSummary, refreshAll, runSavedTests, selectTerminalTab, showDiagnostics, showDialog, showFailure, showTerminalMenu, toggleSearch, toggleTheme, workspaceMenuScope,
+  activeWorkspace, announce, execute, paneId, features, capture, closeSelectedTerminal, currentSavedRunners, dialogs, focusTerminalCapture, imagePreview, inDialog, openPaneForm, openProjectActions, openWorkspaceSessions, paneSummary, refreshAll, runSavedTests, selectTerminalTab, showDiagnostics, showDialog, showFailure, showTerminalMenu, sidebarWorkspaces, toggleSearch, toggleTheme, workspaceLabel, workspaceMenuScope,
 }) {
   const commands = byId("commands");
   const commandQuery = byId("command-query");
@@ -32,24 +32,57 @@ export function createCommandPalette({
 
   const command = (label, run, available, action, extra = {}) => ({ label, run, available, action, ...extra });
 
+  const runningTerminals = (workspace) => (workspace?.panes ?? []).filter(({ status }) => !status?.exited).length;
+
+  // Stop asks first, like the desktop: Cancel is focused, so Enter alone never stops anything.
+  let stoppingWorkspace;
+  function askStopWorkspace(workspace) {
+    if (!workspace || !runningTerminals(workspace)) return;
+    stoppingWorkspace = workspace.id;
+    const count = runningTerminals(workspace);
+    const terminals = count === 1 ? "1 running terminal" : count + " running terminals";
+    byId("stop-workspace-heading").textContent =
+      "Stop " + workspaceLabel(workspace, [...sidebarWorkspaces().values()]) + "?";
+    byId("stop-workspace-summary").textContent = workspace.compose_project_name
+      ? "This stops " + terminals + " and runs docker compose stop. Containers and volumes are kept. Start workspace brings them back."
+      : "This stops " + terminals + ". Start workspace brings them back.";
+    byId("stop-workspace-status").textContent = "";
+    showDialog("confirm-stop-workspace");
+  }
+  // The confirmation retires once stopping no longer applies to the workspace it names.
+  document.addEventListener("workbench:workspace", ({ detail }) => {
+    const dialog = byId("confirm-stop-workspace");
+    if (!dialog.open || dialog.dataset.busy) return;
+    if (detail?.id !== stoppingWorkspace || !runningTerminals(detail)) dialog.close();
+  });
+  on("confirm-stop-workspace", "keydown", (event) => {
+    if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey ||
+        !event.target.matches(".dialog-actions button") || !["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+    const target = event.key === "ArrowLeft" ? event.currentTarget.querySelector("[data-close]") : byId("submit-stop-workspace");
+    if (target.disabled) return;
+    event.preventDefault();
+    target.focus();
+  });
+  on("submit-stop-workspace", "click", (event) => {
+    const workspaceId = stoppingWorkspace;
+    void inDialog("confirm-stop-workspace", "stop-workspace-status", event.currentTarget, async () => {
+      if (activeWorkspace()?.id !== workspaceId) throw new Error("The active workspace changed. Open Stop workspace again.");
+      await execute("workspace.stop", { workspace_id: workspaceId });
+      byId("confirm-stop-workspace").close();
+      announce("Workspace stopped.");
+      await refreshAll();
+    }, "Stopping workspace…");
+  });
+
   // Stop keeps the workspace listed with its containers; Start brings both back. Every window
   // learns the new state from the workspace list.
   function workspacePower() {
     const workspace = activeWorkspace();
     const connected = byId("empty-state").dataset.kind !== "unavailable";
-    const running = (workspace?.panes ?? []).some(({ status }) => !status?.exited);
+    const running = runningTerminals(workspace) > 0;
     // Like the desktop: a workspace whose terminals are all gone or exited can start again.
     const startable = Boolean(workspace) && (workspace.stopped || (!running && !workspace.default_panes_pending));
-    const stop = async () => {
-      try {
-        await execute("workspace.stop", { workspace_id: workspace.id });
-        announce("Workspace stopped.");
-      } catch (error) {
-        announce(error.message, true);
-      } finally {
-        await refreshAll();
-      }
-    };
+    const stop = () => askStopWorkspace(workspace);
     const start = async () => {
       const { provisionOptions, reportProvision } = features().setup;
       try {
@@ -62,7 +95,8 @@ export function createCommandPalette({
     };
     return [
       command("Stop workspace", stop, connected && running, "workspace.stop",
-        { keywords: "docker compose stop containers terminals", icon: "interrupt" }),
+        { keywords: "docker compose stop containers terminals", icon: "interrupt",
+          description: "Stops the terminals and Compose containers of this workspace after confirmation." }),
       command("Start workspace", start, connected && startable, "workspace.start",
         { keywords: "docker compose start containers terminals", icon: "launch" }),
     ];

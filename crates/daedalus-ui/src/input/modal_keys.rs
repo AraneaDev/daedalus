@@ -1,4 +1,4 @@
-use super::{TerminalCloseAction, UiAction, is_primary_shift_char};
+use super::{StopWorkspaceAction, TerminalCloseAction, UiAction, is_primary_shift_char};
 use crate::state::ActiveOverlay;
 pub use crate::text_edit::filter_modal_text;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -45,6 +45,21 @@ pub(super) fn translate(
                 UiAction::Ignore
             } else {
                 UiAction::TerminalClose(action)
+            }
+        }
+        ActiveOverlay::StopWorkspace => {
+            let action = match key {
+                Key::Named(NamedKey::Escape) => StopWorkspaceAction::Cancel,
+                Key::Named(NamedKey::Tab) => StopWorkspaceAction::CycleFocus,
+                Key::Named(NamedKey::ArrowLeft) => StopWorkspaceAction::Focus(false),
+                Key::Named(NamedKey::ArrowRight) => StopWorkspaceAction::Focus(true),
+                Key::Named(NamedKey::Enter | NamedKey::Space) => StopWorkspaceAction::Activate,
+                _ => return UiAction::Ignore,
+            };
+            if mods.control_key() || mods.alt_key() || mods.super_key() {
+                UiAction::Ignore
+            } else {
+                UiAction::WorkspaceStop(action)
             }
         }
         ActiveOverlay::Search => translate_search_key(key, text, mods, is_macos),

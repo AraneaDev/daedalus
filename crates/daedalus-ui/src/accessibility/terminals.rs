@@ -194,6 +194,11 @@ impl TerminalControls {
             .register_terminal_close(session, &mut self.serial)
     }
 
+    pub(super) fn register_stop_workspace(&mut self, session: u64) -> NodeId {
+        self.modal_ids
+            .register_stop_workspace(session, &mut self.serial)
+    }
+
     pub(super) fn register_dividers(&mut self, workspace: WorkspaceId) -> NodeId {
         self.modal_ids
             .register_dividers(workspace, &mut self.serial)

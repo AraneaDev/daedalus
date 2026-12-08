@@ -442,8 +442,24 @@ test("stopping a workspace keeps its rail card marked stopped until Start brings
   const card = page.getByTestId("workspace-" + userWorkspace.id);
   await card.waitFor();
   assert.deepEqual(await powerCommands(), ["Stop workspace"]);
-  await palette.getByRole("button", { name: "Stop workspace", exact: true }).click();
+  const stopRow = palette.getByRole("button", { name: "Stop workspace", exact: true });
+  assert.match(await stopRow.getAttribute("aria-description"), /after confirmation/);
+  await stopRow.click();
+  const confirmation = page.getByRole("dialog", { name: "Stop Fixture project?", exact: true });
+  await confirmation.waitFor();
+  assert.equal(await confirmation.getAttribute("aria-describedby") !== null, true);
+  await confirmation.getByText("This stops 2 running terminals. Start workspace brings them back.", { exact: true }).waitFor();
+  assert(await confirmation.getByRole("button", { name: "Cancel", exact: true })
+    .evaluate((node) => node === document.activeElement), "Cancel is the default");
+  await page.keyboard.press("Escape");
+  await confirmation.waitFor({ state: "hidden" });
+  assert.equal(calls.some(({ request }) => request.action === "workspace.stop"), false);
+
+  assert.deepEqual(await powerCommands(), ["Stop workspace"]);
+  await stopRow.click();
+  await confirmation.getByRole("button", { name: "Stop workspace", exact: true }).click();
   await poll(() => calls.some(({ request }) => request.action === "workspace.stop"));
+  await confirmation.waitFor({ state: "hidden" });
   const stop = calls.find(({ request }) => request.action === "workspace.stop");
   assert.equal(stop.request.workspace_id, userWorkspace.id);
   assert.match(stop.request_id, uuid);

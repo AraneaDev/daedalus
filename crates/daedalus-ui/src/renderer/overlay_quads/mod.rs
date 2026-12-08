@@ -95,6 +95,7 @@ pub(super) fn collect_overlay_quads(
         Some(ActiveOverlay::Worktree) => output.worktree(),
         Some(ActiveOverlay::CloseWorkspace) => output.close_workspace(),
         Some(ActiveOverlay::CloseTerminal) => output.close_terminal(),
+        Some(ActiveOverlay::StopWorkspace) => output.stop_workspace(),
         Some(ActiveOverlay::LocalAction) => output.local_action(),
         _ => output.inline(layout),
     }

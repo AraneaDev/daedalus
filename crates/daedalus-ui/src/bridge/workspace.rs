@@ -82,20 +82,34 @@ pub(super) async fn stop_workspace(
     conn: &RpcConnection,
     sink: &Arc<dyn UiEventSink>,
     workspace_id: WorkspaceId,
+    session: u64,
 ) -> Result<(), RpcError> {
-    if !conn.supports("workspace.stop") {
-        sink.emit(UiEvent::Toast {
-            message: "Upgrade the daemon to stop workspaces.".into(),
-            is_error: true,
+    let fail = |message: String| {
+        sink.emit(UiEvent::WorkspaceStopFailed {
+            workspace_id,
+            session,
+            message,
         });
+    };
+    if !conn.supports("workspace.stop") {
+        fail("Upgrade the daemon to stop workspaces.".into());
         return Ok(());
     }
-    let value = conn
-        .action(ActionV2::StopWorkspace { workspace_id })
-        .await?;
-    match typed_actions::rpc_value(value)? {
-        ResponsePayload::Ok => Ok(()),
-        _ => Err(typed_actions::unexpected("workspace stop")),
+    let stop = async {
+        let value = conn
+            .action(ActionV2::StopWorkspace { workspace_id })
+            .await?;
+        match typed_actions::rpc_value(value)? {
+            ResponsePayload::Ok => Ok(()),
+            _ => Err(typed_actions::unexpected("workspace stop")),
+        }
+    };
+    match stop.await {
+        Err(RpcError::Proto(error)) => {
+            fail(error.to_string());
+            Ok(())
+        }
+        result => result,
     }
 }
 

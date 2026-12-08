@@ -89,8 +89,65 @@ impl AppState {
     }
 
     fn workspace_has_running_terminals(&self, ws: &super::WorkspaceView) -> bool {
+        self.running_terminal_count(ws) > 0
+    }
+
+    fn running_terminal_count(&self, ws: &super::WorkspaceView) -> usize {
         self.workspace_panes(ws)
-            .any(|pane| !matches!(pane.status, daedalus_proto::PaneStatus::Exited { .. }))
+            .filter(|pane| !matches!(pane.status, daedalus_proto::PaneStatus::Exited { .. }))
+            .count()
+    }
+
+    /// Whether the Stop workspace confirmation for `id` still applies: connected, still
+    /// the active workspace, and still running terminals.
+    pub fn can_stop_workspace(&self, id: WorkspaceId) -> bool {
+        self.connection == ConnectionState::Connected
+            && self
+                .active_stoppable_workspace()
+                .is_some_and(|ws| ws.id == id)
+    }
+
+    /// Closes the Stop workspace confirmation once stopping no longer applies, which is
+    /// also how a successful stop closes it.
+    pub fn refresh_stop_workspace_modal(&mut self) {
+        if self
+            .stop_workspace_modal
+            .target
+            .is_some_and(|id| !self.can_stop_workspace(id))
+        {
+            self.stop_workspace_modal.close();
+        }
+    }
+
+    fn stopping_workspace(&self) -> Option<&super::WorkspaceView> {
+        let target = self.stop_workspace_modal.target?;
+        self.workspaces.iter().find(|ws| ws.id == target)
+    }
+
+    pub fn stopping_workspace_title(&self) -> Option<String> {
+        let ws = self.stopping_workspace()?;
+        Some(format!(
+            "Stop {}?",
+            crate::workspace_labels::workspace_display_label(ws, &self.workspaces)
+        ))
+    }
+
+    pub fn stopping_workspace_notice(&self) -> Option<String> {
+        let ws = self.stopping_workspace()?;
+        let count = self.running_terminal_count(ws);
+        let terminals = if count == 1 {
+            "1 running terminal".to_string()
+        } else {
+            format!("{count} running terminals")
+        };
+        Some(if ws.compose_project_name.is_some() {
+            format!(
+                "This stops {terminals} and runs docker compose stop. \
+                 Containers and volumes are kept. Start workspace brings them back."
+            )
+        } else {
+            format!("This stops {terminals}. Start workspace brings them back.")
+        })
     }
 
     pub fn refresh_command_palette(&mut self) {

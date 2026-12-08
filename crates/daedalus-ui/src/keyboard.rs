@@ -199,6 +199,7 @@ impl DaedalusApp {
                 | ActiveOverlay::AgentPicker
                 | ActiveOverlay::CloseWorkspace
                 | ActiveOverlay::CloseTerminal
+                | ActiveOverlay::StopWorkspace
                 | ActiveOverlay::LocalAction,
             ) => {}
             None if self.state.recap.keyboard_row.is_none()

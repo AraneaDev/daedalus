@@ -11,6 +11,7 @@ use winit::{
 };
 
 mod command_palette;
+mod stop_workspace;
 
 mod pointer_input;
 mod project_setup;

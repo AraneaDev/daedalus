@@ -591,8 +591,11 @@ async fn handle_command(
             )
             .await?;
         }
-        UiCommand::StopWorkspace { workspace_id } => {
-            workspace::stop_workspace(conn, sink, workspace_id).await?;
+        UiCommand::StopWorkspace {
+            workspace_id,
+            session,
+        } => {
+            workspace::stop_workspace(conn, sink, workspace_id, session).await?;
         }
         UiCommand::StartWorkspace {
             workspace_id,

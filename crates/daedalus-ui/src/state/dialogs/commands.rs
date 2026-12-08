@@ -272,8 +272,13 @@ impl GlobalCommand {
     }
 
     pub fn confirmation_description(self) -> Option<&'static str> {
-        (self == Self::CloseTerminal)
-            .then_some("Stops the selected terminal process after confirmation.")
+        match self {
+            Self::CloseTerminal => Some("Stops the selected terminal process after confirmation."),
+            Self::StopWorkspace => Some(
+                "Stops the terminals and Compose containers of this workspace after confirmation.",
+            ),
+            _ => None,
+        }
     }
 
     pub fn ui_action(self) -> UiAction {

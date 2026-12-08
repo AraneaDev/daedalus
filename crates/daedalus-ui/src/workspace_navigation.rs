@@ -1,7 +1,8 @@
 use super::DaedalusApp;
 use daedalus_proto::WorkspaceId;
 use daedalus_ui::bridge::UiCommand;
-use daedalus_ui::state::ConnectionState;
+use daedalus_ui::input::StopWorkspaceAction;
+use daedalus_ui::state::{ActiveOverlay, ConnectionState};
 
 impl DaedalusApp {
     pub(super) fn create_new_workspace(&mut self) {
@@ -88,15 +89,59 @@ impl DaedalusApp {
         }
     }
 
-    /// Asks the daemon to stop the active workspace's terminals and Compose containers.
+    /// Opens the confirmation for stopping the active workspace's terminals and Compose
+    /// containers. Nothing stops until the dialog is confirmed.
     pub(super) fn stop_active_workspace(&mut self) {
-        if self.state.connection != ConnectionState::Connected {
+        let Some(workspace_id) = self.state.active_stoppable_workspace().map(|ws| ws.id) else {
+            return;
+        };
+        if self.state.active_overlay().is_none() && self.state.can_stop_workspace(workspace_id) {
+            self.pointer.end_drag();
+            self.state.stop_workspace_modal.open(workspace_id);
+            self.request_redraw();
+        }
+    }
+
+    pub(super) fn stop_workspace_action(&mut self, action: StopWorkspaceAction) {
+        if self.state.active_overlay() != Some(ActiveOverlay::StopWorkspace)
+            || self.state.stop_workspace_modal.submitting
+        {
             return;
         }
-        if let Some(ws) = self.state.active_stoppable_workspace() {
-            let workspace_id = ws.id;
-            self.send_command(UiCommand::StopWorkspace { workspace_id });
+        let target = self
+            .state
+            .stop_workspace_modal
+            .target
+            .expect("visible stop workspace confirmation");
+        let can_confirm = self.state.can_stop_workspace(target);
+        let modal = &mut self.state.stop_workspace_modal;
+        let action = match action {
+            StopWorkspaceAction::Activate if modal.confirm_focused && can_confirm => {
+                StopWorkspaceAction::Confirm
+            }
+            StopWorkspaceAction::Activate => StopWorkspaceAction::Cancel,
+            action => action,
+        };
+        match action {
+            StopWorkspaceAction::CycleFocus => {
+                modal.confirm_focused = can_confirm && !modal.confirm_focused
+            }
+            StopWorkspaceAction::Focus(confirm) => modal.confirm_focused = can_confirm && confirm,
+            StopWorkspaceAction::Cancel => modal.close(),
+            StopWorkspaceAction::Confirm if can_confirm => {
+                let session = modal.session();
+                if self.send_command(UiCommand::StopWorkspace {
+                    workspace_id: target,
+                    session,
+                }) {
+                    self.state.stop_workspace_modal.start_submission();
+                } else {
+                    self.show_toast("Reconnect to stop this workspace.", true);
+                }
+            }
+            _ => {}
         }
+        self.request_redraw();
     }
 
     /// Asks the daemon to start the stopped active workspace and its terminals.

@@ -1397,6 +1397,28 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn stop_workspace_focus_moves_the_underline_between_its_buttons() {
+        let (mut state, layout) = make_state_with_agent_row();
+        state.connection = crate::state::ConnectionState::Connected;
+        state
+            .stop_workspace_modal
+            .open(state.active_workspace_id.unwrap());
+        let theme = Theme::dark();
+        let (_, buttons) = crate::layout::overlays::confirmation_rects(1200., 800., 1.);
+        for confirm in [false, true] {
+            state.stop_workspace_modal.confirm_focused = confirm;
+            let (quads, base) = collect_quads(&state, &layout, &theme, 1200., 800., 1., (8., 19.));
+            for (index, rect) in buttons.into_iter().enumerate() {
+                assert_control_frame(&quads[base as usize..], rect, theme.border_unfocused);
+                assert_eq!(
+                    has_focus_underline(&quads[base as usize..], rect, &theme),
+                    index == usize::from(confirm)
+                );
+            }
+        }
+    }
+
     fn assert_control_frame(quads: &[QuadInstance], rect: Rect, color: Rgba) {
         let edges: Vec<_> = quads
             .iter()

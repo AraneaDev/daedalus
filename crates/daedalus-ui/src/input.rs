@@ -67,6 +67,7 @@ pub enum UiAction {
     CloseWorkspaceFromSidebar(WorkspaceId),
     CloseTerminal,
     TerminalClose(TerminalCloseAction),
+    WorkspaceStop(StopWorkspaceAction),
     ToggleSearch,
     ShowImagePreview,
     NewWorkspace,
@@ -177,6 +178,16 @@ pub enum TerminalCloseAction {
     Confirm,
 }
 
+/// Keys and clicks of the Stop workspace confirmation, mirroring [`TerminalCloseAction`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopWorkspaceAction {
+    CycleFocus,
+    Focus(bool),
+    Activate,
+    Cancel,
+    Confirm,
+}
+
 impl KeyRepeatGuard {
     pub fn press(&mut self, key: PhysicalKey, repeat: bool, action: UiAction) -> UiAction {
         if repeat && self.consumed.contains(&key) {
@@ -197,6 +208,7 @@ impl KeyRepeatGuard {
                 | UiAction::ToggleWorktreeModal
                 | UiAction::CloseTerminal
                 | UiAction::TerminalClose(_)
+                | UiAction::WorkspaceStop(_)
                 | UiAction::OpenCloseWorkspaceModal
                 | UiAction::ToggleWorkspaceRunning
                 | UiAction::ToggleSearch

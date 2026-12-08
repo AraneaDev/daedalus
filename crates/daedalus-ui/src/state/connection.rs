@@ -75,6 +75,7 @@ impl AppState {
             );
         }
         self.close_modal.submitting = false;
+        self.stop_workspace_modal.close();
         if self.worktree_modal.discovery_pending {
             self.worktree_modal.discovery_pending = false;
             self.worktree_modal.discovery_error = Some("Reconnect to list worktrees.".into());

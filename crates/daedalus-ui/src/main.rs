@@ -507,6 +507,7 @@ impl DaedalusApp {
             UiAction::SwitchWorkspaceNext => self.switch_workspace_by(1),
             UiAction::SwitchWorkspacePrev => self.switch_workspace_by(-1),
             UiAction::StopWorkspace => self.stop_active_workspace(),
+            UiAction::WorkspaceStop(action) => self.stop_workspace_action(action),
             UiAction::StartWorkspace => self.start_active_workspace(),
             UiAction::ToggleWorkspaceRunning => {
                 if self.state.active_startable_workspace().is_some() {

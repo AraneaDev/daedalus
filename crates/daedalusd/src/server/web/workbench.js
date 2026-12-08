@@ -738,6 +738,7 @@ const { commandIcons } = createCommandPalette({
   dialogs,
   focusTerminalCapture,
   imagePreview,
+  inDialog,
   openPaneForm,
   openProjectActions,
   openWorkspaceSessions,
@@ -749,8 +750,10 @@ const { commandIcons } = createCommandPalette({
   showDialog,
   showFailure,
   showTerminalMenu,
+  sidebarWorkspaces,
   toggleSearch,
   toggleTheme,
+  workspaceLabel,
   workspaceMenuScope,
 });
 function startWorkbench(services) {
