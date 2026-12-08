@@ -255,6 +255,8 @@ async fn typed_worktree_lifecycle_provisions_once_and_removes_the_checkout() {
         page.events
             .iter()
             .filter(|event| event.workspace_id == Some(workspace_id))
+            // Runtime observations can land at any moment, so only requested actions count.
+            .filter(|event| event.origin != ActionOrigin::DaemonBackground)
             .map(|event| event.action.as_str())
             .collect::<Vec<_>>(),
         ["worktree.create", "workspace.close"]
