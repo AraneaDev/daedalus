@@ -338,14 +338,14 @@ impl ProcessHandle {
         self.torn_down = true;
 
         let deadline = Instant::now() + timeout;
-        // Keep time for a final KILL and reset even if the liveness probe stalls.
+        // Keep time for a final KILL, stop and reset even if the liveness probe stalls.
         let grace_deadline = if self.systemd_unit.is_some() {
-            deadline - (SYSTEMD_CALL_TIMEOUT * 2).min(timeout / 2)
+            deadline - (SYSTEMD_CALL_TIMEOUT * 3).min(timeout / 2)
         } else {
             deadline
         };
         if self.try_wait_exit().is_some() && !self.has_live_processes(systemctl, grace_deadline) {
-            self.reset_failed_unit(systemctl, deadline);
+            self.release_unit(systemctl, deadline);
             return;
         }
 
@@ -353,7 +353,7 @@ impl ProcessHandle {
         while Instant::now() < grace_deadline {
             if self.try_wait_exit().is_some() && !self.has_live_processes(systemctl, grace_deadline)
             {
-                self.reset_failed_unit(systemctl, deadline);
+                self.release_unit(systemctl, deadline);
                 return;
             }
             std::thread::sleep(
@@ -366,7 +366,7 @@ impl ProcessHandle {
         self.send_signal(Signal::SIGKILL, systemctl, deadline);
         let _ = self.child.kill();
         let _ = self.child.wait();
-        self.reset_failed_unit(systemctl, deadline);
+        self.release_unit(systemctl, deadline);
     }
 
     #[cfg(windows)]
@@ -415,9 +415,13 @@ impl ProcessHandle {
         }
     }
 
+    /// Stop the scope before clearing a failed state. A scope whose process was
+    /// killed while `systemd-run` was still registering it stays active without
+    /// processes, and systemd never collects it on its own.
     #[cfg(unix)]
-    fn reset_failed_unit(&self, systemctl: &Path, deadline: Instant) {
+    fn release_unit(&self, systemctl: &Path, deadline: Instant) {
         if let Some(unit) = &self.systemd_unit {
+            let _ = run_systemctl_quiet(systemctl, &["stop", unit], deadline);
             let _ = run_systemctl_quiet(systemctl, &["reset-failed", unit], deadline);
         }
     }
@@ -780,6 +784,24 @@ exit 17
         assert!(trace.contains("--user is-active --quiet"));
         assert!(trace.contains("--user kill -s SIGKILL"));
         assert!(trace.contains("--user reset-failed"));
+    }
+
+    /// A pane killed while `systemd-run` is still registering its scope leaves the
+    /// scope active without processes. systemd never sees it empty, so only an
+    /// explicit stop removes it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn systemd_teardown_stops_a_scope_left_active_without_processes() {
+        let trace = teardown_against_fake_systemctl("echo ready; exec /bin/sleep 30", "");
+        let calls: Vec<&str> = trace.lines().collect();
+        let stop = calls
+            .iter()
+            .position(|call| *call == "--user stop daedalus-test.scope");
+        let reset = calls
+            .iter()
+            .position(|call| *call == "--user reset-failed daedalus-test.scope");
+        assert!(stop.is_some(), "teardown never stopped the scope: {trace}");
+        assert!(stop < reset, "stop must come before reset-failed: {trace}");
     }
 
     #[test]
