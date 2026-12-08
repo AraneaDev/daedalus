@@ -77,6 +77,8 @@ fn global_command_icon(command: GlobalCommand) -> Option<WorkbenchIcon> {
         }
         GlobalCommand::PreviousWorkspace => Some(WorkbenchIcon::ChevronLeft),
         GlobalCommand::NextWorkspace => Some(WorkbenchIcon::ChevronRight),
+        GlobalCommand::MoveProjectUp => Some(WorkbenchIcon::ChevronUp),
+        GlobalCommand::MoveProjectDown => Some(WorkbenchIcon::ChevronDown),
         GlobalCommand::ToggleWorkspaceSidebar => Some(WorkbenchIcon::Folder),
         GlobalCommand::RunTests => Some(WorkbenchIcon::Launch),
         GlobalCommand::ForwardControlK => Some(WorkbenchIcon::Forward),
