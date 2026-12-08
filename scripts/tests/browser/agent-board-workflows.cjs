@@ -559,7 +559,7 @@ test("New goal scrolls its long fields from the fixed Back action", async (t) =>
       })),
     ];
   });
-  await page.setViewportSize({ width: 960, height: 480 });
+  await page.setViewportSize({ width: 1020, height: 480 });
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   await board.getByRole("button", { name: "New goal", exact: true }).click();
@@ -608,7 +608,7 @@ test("Agent Board goal drafts show the selection while editing in place", async 
     ];
   }, { deviceScaleFactor: 1.5 });
   await page.emulateMedia({ colorScheme: "dark" });
-  await page.setViewportSize({ width: 960, height: 600 });
+  await page.setViewportSize({ width: 1020, height: 600 });
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   await board.getByRole("button", { name: "New goal", exact: true }).click();
@@ -677,7 +677,7 @@ test("Agent Board goal drafts show the selection while editing in place", async 
   assert(noticeBounds.y + noticeBounds.height <= create.y, "Notices should clear Create goal");
   await notice.evaluate((node) => { node.textContent = ""; });
 
-  await page.setViewportSize({ width: 960, height: 220 });
+  await page.setViewportSize({ width: 1020, height: 220 });
   const taskList = board.locator("#board-destinations");
   const taskScroll = await taskList.evaluate((node) => node.scrollTop);
   const fields = draft.locator("#board-operation-fields");

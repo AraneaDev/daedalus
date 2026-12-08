@@ -1,6 +1,6 @@
 use crate::geometry::BUTTON_HEIGHT;
 
-pub const SIDEBAR_LOGICAL_WIDTH: f32 = 240.0;
+pub const SIDEBAR_LOGICAL_WIDTH: f32 = 300.0;
 pub const HEADER_LOGICAL_HEIGHT: f32 = BUTTON_HEIGHT + 2.0;
 pub const BANNER_LOGICAL_HEIGHT: f32 = 24.0;
 pub const VIEWPORT_LOGICAL_PAD: f32 = 6.0;
