@@ -108,6 +108,7 @@ pub fn workspace_rail_status(state: &AppState, ws: &WorkspaceView) -> WorkspaceR
         .rfind(|pane| pane.role == PaneRole::Agent)
         .map(|p| p.status);
     let label = match agent {
+        _ if ws.stopped => "Stopped",
         Some(agent) => agent.rail_label(),
         None => match terminal {
             Some(status) => status.process_label().unwrap_or("Exited"),

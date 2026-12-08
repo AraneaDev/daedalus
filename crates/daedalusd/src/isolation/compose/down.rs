@@ -7,6 +7,38 @@ use std::time::Duration;
 use tokio::io::AsyncReadExt;
 
 const COMPOSE_DOWN_TIMEOUT: Duration = Duration::from_secs(15);
+/// `stop` waits for each container's own stop timeout, so allow more than `down` needs.
+const COMPOSE_STOP_TIMEOUT: Duration = Duration::from_secs(60);
+const COMPOSE_START_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The Compose lifecycle subcommands the daemon runs for a workspace project.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ComposeSubcommand {
+    /// Removes the project's containers and networks.
+    Down,
+    /// Stops the project's containers and keeps them, with their volumes.
+    Stop,
+    /// Starts the project's existing, stopped containers.
+    Start,
+}
+
+impl ComposeSubcommand {
+    fn as_arg(self) -> &'static str {
+        match self {
+            Self::Down => "down",
+            Self::Stop => "stop",
+            Self::Start => "start",
+        }
+    }
+
+    fn timeout(self) -> Duration {
+        match self {
+            Self::Down => COMPOSE_DOWN_TIMEOUT,
+            Self::Stop => COMPOSE_STOP_TIMEOUT,
+            Self::Start => COMPOSE_START_TIMEOUT,
+        }
+    }
+}
 
 /// Runs `docker compose -p <compose_project_name> down` inside `root_dir` with a 15-second timeout.
 #[cfg(test)]
@@ -19,26 +51,86 @@ pub(crate) fn run_compose_down_with_env(
     compose_project_name: &str,
     workspace_env: &HashMap<String, String>,
 ) -> Result<(), String> {
-    let mut command = crate::background_command("docker");
-    command.envs(workspace_env);
-    compose_down(
-        command,
+    run_compose_with_env(
         root_dir,
         compose_project_name,
-        COMPOSE_DOWN_TIMEOUT,
+        workspace_env,
+        ComposeSubcommand::Down,
     )
 }
 
+/// Runs `docker compose -p <compose_project_name> stop`, keeping containers and volumes.
+pub(crate) fn run_compose_stop_with_env(
+    root_dir: &Path,
+    compose_project_name: &str,
+    workspace_env: &HashMap<String, String>,
+) -> Result<(), String> {
+    run_compose_with_env(
+        root_dir,
+        compose_project_name,
+        workspace_env,
+        ComposeSubcommand::Stop,
+    )
+}
+
+/// Runs `docker compose -p <compose_project_name> start` for previously stopped containers.
+pub(crate) fn run_compose_start_with_env(
+    root_dir: &Path,
+    compose_project_name: &str,
+    workspace_env: &HashMap<String, String>,
+) -> Result<(), String> {
+    run_compose_with_env(
+        root_dir,
+        compose_project_name,
+        workspace_env,
+        ComposeSubcommand::Start,
+    )
+}
+
+fn run_compose_with_env(
+    root_dir: &Path,
+    compose_project_name: &str,
+    workspace_env: &HashMap<String, String>,
+    subcommand: ComposeSubcommand,
+) -> Result<(), String> {
+    let mut command = crate::background_command("docker");
+    command.envs(workspace_env);
+    compose_run(
+        command,
+        root_dir,
+        compose_project_name,
+        subcommand,
+        subcommand.timeout(),
+    )
+}
+
+#[cfg(test)]
 fn compose_down(
+    cmd: std::process::Command,
+    root_dir: &Path,
+    compose_project_name: &str,
+    timeout: Duration,
+) -> Result<(), String> {
+    compose_run(
+        cmd,
+        root_dir,
+        compose_project_name,
+        ComposeSubcommand::Down,
+        timeout,
+    )
+}
+
+fn compose_run(
     mut cmd: std::process::Command,
     root_dir: &Path,
     compose_project_name: &str,
+    subcommand: ComposeSubcommand,
     timeout: Duration,
 ) -> Result<(), String> {
     cmd.arg("compose")
         .arg("-p")
         .arg(compose_project_name)
-        .arg("down")
+        .arg(subcommand.as_arg())
         .current_dir(root_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -48,20 +140,24 @@ fn compose_down(
     // directly by tests. Drive cancellable pipe reads without nesting runtimes.
     if tokio::runtime::Handle::try_current().is_ok() {
         return std::thread::Builder::new()
-            .spawn(move || capture_compose(cmd, timeout))
+            .spawn(move || capture_compose(cmd, subcommand, timeout))
             .map_err(|error| format!("failed to start docker compose capture: {error}"))?
             .join()
             .map_err(|_| "docker compose capture thread panicked".to_string())?;
     }
-    capture_compose(cmd, timeout)
+    capture_compose(cmd, subcommand, timeout)
 }
 
-fn capture_compose(cmd: std::process::Command, timeout: Duration) -> Result<(), String> {
+fn capture_compose(
+    cmd: std::process::Command,
+    subcommand: ComposeSubcommand,
+    timeout: Duration,
+) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|error| format!("failed to start docker compose capture: {error}"))?;
-    let result = runtime.block_on(wait_for_compose(cmd.into(), timeout));
+    let result = runtime.block_on(wait_for_compose(cmd.into(), subcommand, timeout));
     // Windows wraps synchronous pipes in blocking tasks. Do not wait on a
     // canceled pipe read if a helper still holds its write end.
     runtime.shutdown_background();
@@ -70,6 +166,7 @@ fn capture_compose(cmd: std::process::Command, timeout: Duration) -> Result<(), 
 
 async fn wait_for_compose(
     mut command: tokio::process::Command,
+    subcommand: ComposeSubcommand,
     timeout: Duration,
 ) -> Result<(), String> {
     let deadline = tokio::time::Instant::now() + timeout;
@@ -101,12 +198,15 @@ async fn wait_for_compose(
                 return Ok(());
             }
             return Err(compose_error(
-                format!("docker compose down failed ({status})"),
+                format!("docker compose {} failed ({status})", subcommand.as_arg()),
                 &diagnostic,
             ));
         }
         Ok(Err(error)) => format!("failed to collect docker compose output: {error}"),
-        Err(_) => format!("docker compose down timed out after {timeout:?}"),
+        Err(_) => format!(
+            "docker compose {} timed out after {timeout:?}",
+            subcommand.as_arg()
+        ),
     };
     drop(stdout);
     drop(stderr);
@@ -199,6 +299,55 @@ mod tests {
             run_compose_down(&dir.path().join("missing"), "test")
                 .unwrap_err()
                 .contains("failed to spawn")
+        );
+    }
+
+    #[test]
+    fn compose_stop_and_start_keep_containers_and_name_the_failed_subcommand() {
+        use std::process::Command;
+        let dir = tempdir().unwrap();
+        let shell = |script: &str| {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", script, "docker"]);
+            command
+        };
+        for subcommand in [ComposeSubcommand::Stop, ComposeSubcommand::Start] {
+            compose_run(
+                shell(r#"printf '%s\n' "$@" > args"#),
+                dir.path(),
+                "project name",
+                subcommand,
+                Duration::from_secs(5),
+            )
+            .unwrap();
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("args")).unwrap(),
+                format!("compose\n-p\nproject name\n{}\n", subcommand.as_arg())
+            );
+        }
+        let err = compose_run(
+            shell("echo 'engine offline' >&2; exit 3"),
+            dir.path(),
+            "test",
+            ComposeSubcommand::Stop,
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("docker compose stop failed") && err.contains("engine offline"),
+            "{err}"
+        );
+        let err = compose_run(
+            shell("exec sleep 30"),
+            dir.path(),
+            "test",
+            ComposeSubcommand::Start,
+            Duration::from_millis(30),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("docker compose start timed out after 30ms"),
+            "{err}"
         );
     }
 

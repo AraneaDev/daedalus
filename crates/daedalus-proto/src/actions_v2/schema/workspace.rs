@@ -181,6 +181,7 @@ record!(WorkspaceInfo {
     setup: Option<Vec<crate::project::Assignment>>,
 } optional {
     compose_teardown_available: bool,
+    stopped: bool,
 });
 
 record!(FailureTrace {

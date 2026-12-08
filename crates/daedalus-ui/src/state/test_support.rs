@@ -57,6 +57,7 @@ pub(super) fn make_workspace_with_three_panes() -> (WorkspaceInfo, PaneId, PaneI
         project: Default::default(),
         setup: None,
         default_panes_pending: None,
+        stopped: false,
         id: ws_id,
         name: "demo".to_string(),
         root_dir: PathBuf::from("/tmp/repo"),

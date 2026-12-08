@@ -441,6 +441,7 @@ pub(crate) mod tests {
             project: Default::default(),
             setup: None,
             default_panes_pending: None,
+            stopped: false,
             id: ws_id,
             name: "main".to_string(),
             root_dir: PathBuf::from("/tmp/repo"),

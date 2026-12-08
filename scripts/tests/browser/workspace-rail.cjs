@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { join } = require("node:path");
 const { test } = require("node:test");
-const { spawnedPane, start, userWorkspace } = require("./fixture.cjs");
+const { poll, spawnedPane, start, userWorkspace, uuid } = require("./fixture.cjs");
 
 test("duplicate rail cards show their distinct locations and keep restored focus in view", async (t) => {
   const branch = "feature-" + "long".repeat(26);
@@ -428,4 +428,48 @@ test("workspace chrome offers branch context, a collapsible rail and local Focus
   assert(await page.evaluate(() => document.documentElement.scrollHeight === innerHeight));
   await page.setViewportSize({ width: 320, height: 720 });
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+});
+
+test("stopping a workspace keeps its rail card marked stopped until Start brings it back", async (t) => {
+  const { page, calls } = await start(t);
+  const palette = page.getByTestId("command-palette");
+  const powerCommands = async () => {
+    await page.getByTestId("open-commands").click();
+    await palette.waitFor();
+    const labels = await palette.locator("[data-command]").evaluateAll((rows) => rows.map((row) => row.dataset.command));
+    return labels.filter((label) => label === "Stop workspace" || label === "Start workspace");
+  };
+  const card = page.getByTestId("workspace-" + userWorkspace.id);
+  await card.waitFor();
+  assert.deepEqual(await powerCommands(), ["Stop workspace"]);
+  await palette.getByRole("button", { name: "Stop workspace", exact: true }).click();
+  await poll(() => calls.some(({ request }) => request.action === "workspace.stop"));
+  const stop = calls.find(({ request }) => request.action === "workspace.stop");
+  assert.equal(stop.request.workspace_id, userWorkspace.id);
+  assert.match(stop.request_id, uuid);
+  await card.getByText("Stopped", { exact: true }).waitFor();
+
+  assert.deepEqual(await powerCommands(), ["Start workspace"]);
+  await palette.getByRole("button", { name: "Start workspace", exact: true }).click();
+  await poll(() => calls.some(({ request }) => request.action === "workspace.start"));
+  const startCall = calls.find(({ request }) => request.action === "workspace.start");
+  assert.equal(startCall.request.workspace_id, userWorkspace.id);
+  assert.equal(startCall.request.options.launch_project_commands, true, "Start launches the saved setup");
+  await poll(async () => await card.getByText("Stopped", { exact: true }).count() === 0);
+  assert.deepEqual(await powerCommands(), ["Stop workspace"]);
+});
+
+test("a workspace whose terminals all exited offers Start workspace", async (t) => {
+  const exited = { ...userWorkspace, default_panes_pending: false,
+    panes: userWorkspace.panes.map((pane) => ({ ...pane, status: { exited: { code: 0 } } })) };
+  const { page, calls } = await start(t, exited);
+  const palette = page.getByTestId("command-palette");
+  await page.getByTestId("workspace-" + exited.id).waitFor();
+  await page.getByTestId("open-commands").click();
+  await palette.waitFor();
+  const labels = await palette.locator("[data-command]").evaluateAll((rows) => rows.map((row) => row.dataset.command));
+  assert(labels.includes("Start workspace"), labels.join(", "));
+  assert(!labels.includes("Stop workspace"), labels.join(", "));
+  await palette.getByRole("button", { name: "Start workspace", exact: true }).click();
+  await poll(() => calls.some(({ request }) => request.action === "workspace.start"));
 });

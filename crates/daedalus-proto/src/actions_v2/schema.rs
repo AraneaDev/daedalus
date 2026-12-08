@@ -289,6 +289,8 @@ fn description(kind: ActionKind) -> &'static str {
         ProvisionWorkspace => "Provision missing default terminals",
         RecentProjects => "List recent daemon-host projects",
         CloseWorkspace => "Close a workspace with explicit teardown options",
+        StopWorkspace => "Stop a workspace's terminals and Compose containers and keep it listed",
+        StartWorkspace => "Start a stopped workspace's Compose containers and default terminals",
         DiscoverWorktrees => "Discover worktrees on the daemon host",
         CreateWorktree => "Open a workspace in a new or existing branch",
         InspectSetup => "Inspect suggested commands and available executables",
@@ -438,7 +440,9 @@ fn output(kind: ActionKind) -> Value {
                 vec!["session_id".into(), "origin".into()],
             ),
         ),
-        CreateWorkspace | ProvisionWorkspace | CreateWorktree => result("provisioned", provision()),
+        CreateWorkspace | ProvisionWorkspace | StartWorkspace | CreateWorktree => {
+            result("provisioned", provision())
+        }
         DiscoverWorktrees => rpc("Worktrees", Vec::<GitWorktreeInfo>::shape()),
         InspectSetup => rpc("SetupInspection", crate::SetupInspection::shape()),
         SaveAndLaunch | LaunchReviewed => result(
@@ -550,10 +554,9 @@ fn output(kind: ActionKind) -> Value {
         | AgentFinish
         | AgentCancel
         | AgentSend => agent_bus(ReplyShape::Updated),
-        CloseWorkspace | RunWorkspaceAction | ClosePane | TerminalInput | TerminalBytes
-        | TerminalPaste | TerminalResize | PublishStatus | ClearStatus | SetAgentStatus => {
-            result("rpc", json!({"const": "Ok"}))
-        }
+        CloseWorkspace | StopWorkspace | RunWorkspaceAction | ClosePane | TerminalInput
+        | TerminalBytes | TerminalPaste | TerminalResize | PublishStatus | ClearStatus
+        | SetAgentStatus => result("rpc", json!({"const": "Ok"})),
     }
 }
 

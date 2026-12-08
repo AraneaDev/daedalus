@@ -100,6 +100,7 @@ fn workspace(id: WorkspaceId, setup: Option<Vec<Assignment>>) -> WorkspaceInfo {
         injected_env: Default::default(),
         panes: vec![],
         default_panes_pending: None,
+        stopped: false,
         port_offset: 0,
         compose_project_name: None,
         compose_teardown_available: None,

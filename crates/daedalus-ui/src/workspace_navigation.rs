@@ -1,6 +1,7 @@
 use super::DaedalusApp;
 use daedalus_proto::WorkspaceId;
 use daedalus_ui::bridge::UiCommand;
+use daedalus_ui::state::ConnectionState;
 
 impl DaedalusApp {
     pub(super) fn create_new_workspace(&mut self) {
@@ -84,6 +85,35 @@ impl DaedalusApp {
             } else {
                 self.activate_workspace(next);
             }
+        }
+    }
+
+    /// Asks the daemon to stop the active workspace's terminals and Compose containers.
+    pub(super) fn stop_active_workspace(&mut self) {
+        if self.state.connection != ConnectionState::Connected {
+            return;
+        }
+        if let Some(ws) = self.state.active_stoppable_workspace() {
+            let workspace_id = ws.id;
+            self.send_command(UiCommand::StopWorkspace { workspace_id });
+        }
+    }
+
+    /// Asks the daemon to start the stopped active workspace and its terminals.
+    pub(super) fn start_active_workspace(&mut self) {
+        if self.state.connection != ConnectionState::Connected {
+            return;
+        }
+        let Some(ws) = self.state.active_startable_workspace() else {
+            return;
+        };
+        let workspace_id = ws.id;
+        if self.send_command(UiCommand::StartWorkspace {
+            workspace_id,
+            default_agent: self.config.default_agent,
+        }) {
+            self.state.mark_workspace_spawning(workspace_id);
+            self.request_redraw();
         }
     }
 

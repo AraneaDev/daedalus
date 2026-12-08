@@ -171,6 +171,15 @@ pub enum UiCommand {
         remove_worktree: bool,
         force_remove_worktree: bool,
     },
+    /// Stop every terminal and the Compose containers of a workspace, keeping it listed.
+    StopWorkspace {
+        workspace_id: WorkspaceId,
+    },
+    /// Start a stopped workspace's Compose containers and terminals.
+    StartWorkspace {
+        workspace_id: WorkspaceId,
+        default_agent: AgentPreset,
+    },
     LaunchAssignment {
         workspace_id: WorkspaceId,
         assignment: crate::assignments::Assignment,

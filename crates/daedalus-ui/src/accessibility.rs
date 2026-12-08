@@ -1596,6 +1596,7 @@ mod tests {
             project: Default::default(),
             setup: None,
             default_panes_pending: None,
+            stopped: false,
             id: ws,
             name: "Project".into(),
             root_dir: "/project".into(),

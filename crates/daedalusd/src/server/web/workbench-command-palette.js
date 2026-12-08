@@ -2,7 +2,7 @@ import { imageTabId } from "./workbench-image-preview.js";
 import { button, byId, element, on } from "./workbench-ui.js";
 
 export function createCommandPalette({
-  activeWorkspace, paneId, features, capture, closeSelectedTerminal, currentSavedRunners, dialogs, focusTerminalCapture, imagePreview, openPaneForm, openProjectActions, openWorkspaceSessions, paneSummary, refreshAll, runSavedTests, selectTerminalTab, showDiagnostics, showDialog, showFailure, showTerminalMenu, toggleSearch, toggleTheme, workspaceMenuScope,
+  activeWorkspace, announce, execute, paneId, features, capture, closeSelectedTerminal, currentSavedRunners, dialogs, focusTerminalCapture, imagePreview, openPaneForm, openProjectActions, openWorkspaceSessions, paneSummary, refreshAll, runSavedTests, selectTerminalTab, showDiagnostics, showDialog, showFailure, showTerminalMenu, toggleSearch, toggleTheme, workspaceMenuScope,
 }) {
   const commands = byId("commands");
   const commandQuery = byId("command-query");
@@ -32,6 +32,42 @@ export function createCommandPalette({
 
   const command = (label, run, available, action, extra = {}) => ({ label, run, available, action, ...extra });
 
+  // Stop keeps the workspace listed with its containers; Start brings both back. Every window
+  // learns the new state from the workspace list.
+  function workspacePower() {
+    const workspace = activeWorkspace();
+    const connected = byId("empty-state").dataset.kind !== "unavailable";
+    const running = (workspace?.panes ?? []).some(({ status }) => !status?.exited);
+    // Like the desktop: a workspace whose terminals are all gone or exited can start again.
+    const startable = Boolean(workspace) && (workspace.stopped || (!running && !workspace.default_panes_pending));
+    const stop = async () => {
+      try {
+        await execute("workspace.stop", { workspace_id: workspace.id });
+        announce("Workspace stopped.");
+      } catch (error) {
+        announce(error.message, true);
+      } finally {
+        await refreshAll();
+      }
+    };
+    const start = async () => {
+      const { provisionOptions, reportProvision } = features().setup;
+      try {
+        const result = await execute("workspace.start", { workspace_id: workspace.id, options: provisionOptions("shell", true) });
+        await refreshAll();
+        reportProvision(result, "Workspace started.");
+      } catch (error) {
+        announce(error.message, true);
+      }
+    };
+    return [
+      command("Stop workspace", stop, connected && running, "workspace.stop",
+        { keywords: "docker compose stop containers terminals", icon: "interrupt" }),
+      command("Start workspace", start, connected && startable, "workspace.start",
+        { keywords: "docker compose start containers terminals", icon: "launch" }),
+    ];
+  }
+
   function commandGroups({ terminalView, hasWorkspace, hasTerminal }) {
     return {
       Workspace: [
@@ -45,6 +81,7 @@ export function createCommandPalette({
         command("Workspace actions", () => byId("workspace-actions").click(), hasWorkspace, null, { icon: "launch" }),
         command("Launch or stop sessions", () => openWorkspaceSessions(workspaceMenuScope()), hasWorkspace, null, { icon: "split" }),
         command("Run saved tests", runSavedTests, currentSavedRunners().length > 0, "setup.launch_runner", { keywords: "run tests saved runners" }),
+        ...workspacePower(),
         command("Project actions", () => openProjectActions(workspaceMenuScope()), Boolean(activeWorkspace()?.manifest?.actions?.length), null, { icon: "launch" }),
       ],
       Terminal: [

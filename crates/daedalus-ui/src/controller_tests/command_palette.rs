@@ -679,3 +679,103 @@ fn close_uses_authoritative_compose_availability_on_open_and_submit() {
         matches!(w.command(), UiCommand::CloseWorkspace { id: target, compose_down: false, .. } if target == id)
     );
 }
+
+#[test]
+fn stopping_and_starting_a_workspace_follows_its_running_state() {
+    use daedalus_ui::state::GlobalCommand;
+    let mut w = Workbench::new();
+    w.app.state.connection = ConnectionState::Connected;
+    let running = workspace("Hotel");
+    let id = running.id;
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![running.clone()]));
+    while !w.idle() {}
+    let labels = |w: &mut Workbench| {
+        w.app.handle_ui_action(UiAction::ToggleCommandPalette);
+        let labels: Vec<_> = w
+            .app
+            .state
+            .action_palette
+            .commands
+            .iter()
+            .map(|command| command.label())
+            .filter(|label| label.ends_with(" workspace") && label.starts_with("St"))
+            .collect();
+        w.app.handle_ui_action(UiAction::ActionPaletteCancel);
+        labels
+    };
+    assert_eq!(labels(&mut w), ["Stop workspace"]);
+    assert_eq!(
+        GlobalCommand::StopWorkspace.shortcut(false, false),
+        Some("Ctrl+Shift+O")
+    );
+    assert_eq!(
+        GlobalCommand::StartWorkspace.shortcut(true, false),
+        Some("Cmd+Shift+O")
+    );
+    w.app.handle_ui_action(UiAction::ToggleCommandPalette);
+    w.app
+        .handle_ui_action(UiAction::CommandPaletteSetQuery("stop workspace".into()));
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(matches!(w.command(), UiCommand::StopWorkspace { workspace_id } if workspace_id == id));
+
+    // The daemon keeps the workspace listed, stopped and without terminals.
+    let mut stopped = running.clone();
+    stopped.panes.clear();
+    stopped.stopped = true;
+    stopped.default_panes_pending = Some(false);
+    w.app
+        .handle_daemon_event(UiEvent::WorkspaceMembershipLoaded(vec![stopped]));
+    assert!(
+        w.idle(),
+        "a stopped workspace does not start its terminals by itself"
+    );
+    let ws = w.app.state.active_workspace().unwrap();
+    assert_eq!(
+        daedalus_ui::presentation::workspace_rail_status(&w.app.state, ws).label,
+        "Stopped"
+    );
+    assert_eq!(labels(&mut w), ["Start workspace"]);
+
+    w.app.handle_ui_action(UiAction::ToggleWorkspaceRunning);
+    assert!(
+        matches!(w.command(), UiCommand::StartWorkspace { workspace_id, .. } if workspace_id == id)
+    );
+    assert!(w.app.state.spawning_workspaces.contains(&id));
+
+    w.app.state.connection = ConnectionState::Reconnecting;
+    assert!(labels(&mut w).is_empty());
+    w.app.handle_ui_action(UiAction::ToggleWorkspaceRunning);
+    assert!(w.idle());
+}
+
+#[test]
+fn a_workspace_whose_terminals_all_exited_offers_start_instead_of_stop() {
+    let mut w = Workbench::new();
+    w.app.state.connection = ConnectionState::Connected;
+    let mut exited = workspace("Hotel");
+    for pane in &mut exited.panes {
+        pane.status = PaneStatus::Exited { code: Some(0) };
+    }
+    exited.default_panes_pending = Some(false);
+    let id = exited.id;
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![exited]));
+    while !w.idle() {}
+    w.app.handle_ui_action(UiAction::ToggleCommandPalette);
+    let labels: Vec<_> = w
+        .app
+        .state
+        .action_palette
+        .commands
+        .iter()
+        .map(|command| command.label())
+        .collect();
+    assert!(labels.contains(&"Start workspace"), "{labels:?}");
+    assert!(!labels.contains(&"Stop workspace"), "{labels:?}");
+    w.app.handle_ui_action(UiAction::ActionPaletteCancel);
+    w.app.handle_ui_action(UiAction::ToggleWorkspaceRunning);
+    assert!(
+        matches!(w.command(), UiCommand::StartWorkspace { workspace_id, .. } if workspace_id == id)
+    );
+}

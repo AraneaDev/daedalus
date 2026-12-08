@@ -3089,6 +3089,8 @@ async fn ambiguous_legacy_roots_survive_new_state_writes_without_becoming_active
         compose_project_name: None,
         compose_project_override: None,
         compose_requires_caller_environment: false,
+        stopped: false,
+        relaunch_assignments: Vec::new(),
     };
     let mut state = crate::persistence::PersistedState::default();
     state.workspaces.push(unresolved.clone());

@@ -591,6 +591,15 @@ async fn handle_command(
             )
             .await?;
         }
+        UiCommand::StopWorkspace { workspace_id } => {
+            workspace::stop_workspace(conn, sink, workspace_id).await?;
+        }
+        UiCommand::StartWorkspace {
+            workspace_id,
+            default_agent,
+        } => {
+            workspace::start_workspace(conn, sink, workspace_id, default_agent).await?;
+        }
         UiCommand::LaunchAssignment {
             workspace_id,
             assignment,

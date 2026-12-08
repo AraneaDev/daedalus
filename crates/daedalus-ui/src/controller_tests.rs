@@ -162,6 +162,7 @@ fn workspace(name: &str) -> WorkspaceInfo {
         project: Default::default(),
         setup: None,
         default_panes_pending: None,
+        stopped: false,
         injected_env: Default::default(),
         port_offset: 0,
         compose_project_name: None,

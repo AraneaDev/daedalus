@@ -18,6 +18,7 @@ the focused shell or terminal program needs that key.
 | `Ctrl+Shift+G` | Toggle the agent board. Escape returns keyboard focus to the terminal. |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Switch to the next / previous workspace |
 | `Ctrl+Shift+S` | Open Workspace settings |
+| `Ctrl+Shift+O` | Stop the active workspace: stop its terminals and run `docker compose stop`, keeping its containers and volumes. When the workspace is stopped, or none of its terminals is running, run `docker compose start` and relaunch its saved terminals. |
 | `Ctrl+Shift+U` | Open Launch or stop sessions |
 | `Ctrl+Shift+P` | Open/close Agent preset picker (`agy`, `claude`, `codex`, `shell`) |
 | `Ctrl+Shift+X` | Close the focused terminal and stop its process. You can also click × on the selected terminal tab. |

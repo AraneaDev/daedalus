@@ -75,6 +75,12 @@ pub enum UiAction {
     ToggleStandardTheme,
     SwitchWorkspaceNext,
     SwitchWorkspacePrev,
+    /// Stop the active workspace's terminals and Compose containers, keeping it listed.
+    StopWorkspace,
+    /// Start a stopped active workspace again.
+    StartWorkspace,
+    /// Start the active workspace when it is stopped, otherwise stop it.
+    ToggleWorkspaceRunning,
     SelectWorkspace(WorkspaceId),
     CopySelection,
     PasteClipboard,
@@ -192,6 +198,7 @@ impl KeyRepeatGuard {
                 | UiAction::CloseTerminal
                 | UiAction::TerminalClose(_)
                 | UiAction::OpenCloseWorkspaceModal
+                | UiAction::ToggleWorkspaceRunning
                 | UiAction::ToggleSearch
                 | UiAction::ShowImagePreview
                 | UiAction::WorkspaceSettings
@@ -446,6 +453,7 @@ fn translate_primary_shift_char(ch: &str) -> UiAction {
         "p" => UiAction::ToggleAgentPicker,
         "w" => UiAction::ToggleWorktreeModal,
         "d" => UiAction::OpenCloseWorkspaceModal,
+        "o" => UiAction::ToggleWorkspaceRunning,
         "x" => UiAction::CloseTerminal,
         "f" => UiAction::ToggleSearch,
         "n" => UiAction::NewWorkspace,
@@ -751,6 +759,8 @@ mod tests {
             ("V", UiAction::PasteClipboard),
             ("E", UiAction::ForwardFailureToAgent),
             ("X", UiAction::CloseTerminal),
+            ("O", UiAction::ToggleWorkspaceRunning),
+            ("o", UiAction::ToggleWorkspaceRunning),
         ];
 
         for (ch, expected) in cases {

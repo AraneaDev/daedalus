@@ -21,6 +21,7 @@ fn test_workspace(root_dir: std::path::PathBuf) -> daedalus_proto::WorkspaceInfo
         injected_env: Default::default(),
         panes: Vec::new(),
         default_panes_pending: None,
+        stopped: false,
         port_offset: 0,
         compose_project_name: None,
         compose_teardown_available: None,

@@ -28,6 +28,14 @@ impl AppState {
             (NextWorkspace, self.workspaces.len() > 1),
             (PreviousWorkspace, self.workspaces.len() > 1),
             (
+                StopWorkspace,
+                connected && self.active_stoppable_workspace().is_some(),
+            ),
+            (
+                StartWorkspace,
+                connected && self.active_startable_workspace().is_some(),
+            ),
+            (
                 SidebarPanel(crate::sidebar_panel::SidebarPanel::Details),
                 workspace,
             ),
@@ -62,6 +70,27 @@ impl AppState {
             CommandGroup::App => 2,
         });
         commands
+    }
+
+    /// The active workspace when it has running terminals that Stop workspace would stop.
+    pub fn active_stoppable_workspace(&self) -> Option<&super::WorkspaceView> {
+        self.active_workspace()
+            .filter(|ws| self.workspace_has_running_terminals(ws))
+    }
+
+    /// The active workspace when Start workspace applies: the user stopped it, or every
+    /// terminal is gone or exited and no default terminals are about to start.
+    pub fn active_startable_workspace(&self) -> Option<&super::WorkspaceView> {
+        self.active_workspace().filter(|ws| {
+            !self.spawning_workspaces.contains(&ws.id)
+                && (ws.stopped
+                    || (!ws.needs_default_panes() && !self.workspace_has_running_terminals(ws)))
+        })
+    }
+
+    fn workspace_has_running_terminals(&self, ws: &super::WorkspaceView) -> bool {
+        self.workspace_panes(ws)
+            .any(|pane| !matches!(pane.status, daedalus_proto::PaneStatus::Exited { .. }))
     }
 
     pub fn refresh_command_palette(&mut self) {
