@@ -104,7 +104,8 @@ fn run_compose_with_env(
     )
 }
 
-#[cfg(test)]
+// Only the unix-only tests below call it.
+#[cfg(all(test, unix))]
 fn compose_down(
     cmd: std::process::Command,
     root_dir: &Path,
