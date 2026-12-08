@@ -404,7 +404,8 @@ on("provision", "click", async (event) => {
   byId("workspace-menu").close();
   try {
     const rawOptions = storageGet(sessionStorage, "daedalus.provision." + workspace.id);
-    const options = rawOptions ? JSON.parse(rawOptions) : provisionOptions();
+    // Like the desktop app, start the saved setup when no launch choice was stored.
+    const options = rawOptions ? JSON.parse(rawOptions) : provisionOptions("shell", true);
     const result = await execute("workspace.provision", { workspace_id: workspace.id, options });
     await refreshWorkspace(true);
     reportProvision(result, "Default terminals ready.");
