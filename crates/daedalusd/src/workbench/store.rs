@@ -680,7 +680,7 @@ mod tests {
 
     #[tokio::test]
     async fn restored_workbench_cache_discards_stale_scheduler_reads_on_close() {
-        use crate::workbench::widget_refresh::WidgetCommands;
+        use std::sync::atomic::{AtomicBool, Ordering};
         let root = tempfile::tempdir().unwrap();
         let store = WorkbenchStore::new(Some(root.path().into()));
         let id = WorkspaceId::new();
@@ -691,7 +691,9 @@ mod tests {
         };
         let path = store.workspace_path(id).unwrap();
         write_json_atomic(&path, &raw).unwrap();
-        let registration = Arc::new(WidgetCommands::default());
+        // Stands in for the workspace's widget registration: the store only sees
+        // whether it is still open.
+        let registration = Arc::new(AtomicBool::new(true));
         store.scheduled_workspace(id, None, || true).await.unwrap();
         let pending = {
             let store = store.clone();
@@ -700,12 +702,12 @@ mod tests {
             let reader = tokio::spawn(async move {
                 paused.await.unwrap();
                 store
-                    .scheduled_workspace(id, None, move || snapshot.is_open())
+                    .scheduled_workspace(id, None, move || snapshot.load(Ordering::SeqCst))
                     .await
             });
             (resume, reader)
         };
-        registration.close();
+        registration.store(false, Ordering::SeqCst);
         store.evict_workspace(id);
         pending.0.send(()).unwrap();
         assert!(

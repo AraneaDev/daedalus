@@ -375,8 +375,6 @@ impl WidgetSchedule {
 mod tests {
     use super::super::test_support::{command_source, wait_for};
     use super::*;
-    use crate::registry::Registry;
-    use crate::supervisor::{IsolationMode, Supervisor};
     use daedalus_proto::workbench::WorkspaceDocument;
 
     #[test]
@@ -390,25 +388,15 @@ mod tests {
         assert!(matches!(refresh.for_source(&source), Trigger::Timer));
     }
 
-    async fn workspace_at(path: &std::path::Path) -> Arc<WorkspaceInfo> {
-        let (events, _) = tokio::sync::broadcast::channel(16);
-        let registry = Registry::new(
-            Supervisor::with_mode(IsolationMode::PgidFallback),
-            crate::shell_integration::ShellIntegration::prepare(path).unwrap(),
-            events,
-        );
-        Arc::new(
-            registry
-                .create_workspace("Scheduling".into(), path.into(), HashMap::new())
-                .await
-                .unwrap(),
-        )
+    // The scheduler only reads the workspace's root directory.
+    fn workspace_at(path: &std::path::Path) -> Arc<WorkspaceInfo> {
+        Arc::new(super::super::test_workspace(path.into()))
     }
 
     #[tokio::test]
     async fn retired_sources_cannot_start_reserved_runs_or_be_revived_by_stale_snapshots() {
         let dir = tempfile::tempdir().unwrap();
-        let workspace = workspace_at(dir.path()).await;
+        let workspace = workspace_at(dir.path());
         let commands = WidgetCommands::default();
         let source = command_source("retired", "touch unexpected");
         let Refresh::Run(run) = commands.refresh(0, &workspace, "test", &source, Trigger::Runner)
@@ -444,7 +432,7 @@ mod tests {
     #[tokio::test]
     async fn independent_timers_and_coalesced_runner_requests_keep_one_run_per_source() {
         let dir = tempfile::tempdir().unwrap();
-        let workspace = workspace_at(dir.path()).await;
+        let workspace = workspace_at(dir.path());
         let commands = WidgetCommands::default();
         let slow = command_source(
             "slow",
