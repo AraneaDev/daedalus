@@ -582,9 +582,8 @@ prompt | Out-Null
 
     #[cfg(unix)]
     fn run_interactive_shell(shell: &str, rc: &str, steps: &[ShellStep]) -> ShellRun {
-        use crate::supervisor::{IsolationMode, Supervisor};
-        use daedalus_proto::{PaneId, PaneRole, WorkspaceId};
         use daedalus_vt::{VtConfig, create_vt_engine};
+        use portable_pty::{CommandBuilder, PtySize, native_pty_system};
         use std::io::{Read, Write};
         use std::sync::mpsc;
         use std::time::{Duration, Instant};
@@ -609,26 +608,32 @@ prompt | Out-Null
                 fake_home.to_string_lossy().into_owned(),
             );
         }
-        let supervisor = Supervisor::with_mode(IsolationMode::PgidFallback);
-
         let mut env = HashMap::new();
         env.insert("HOME".to_string(), fake_home.to_string_lossy().into_owned());
         env.insert("PS1".to_string(), "$ ".to_string());
 
-        let mut spawned = supervisor
-            .spawn_pty(
-                WorkspaceId::new(),
-                PaneId::new(),
-                PaneRole::Runner,
-                &cwd,
-                80,
-                24,
-                &launch,
-                &env,
-            )
+        // Start the shell the way a pane's process does, without the supervisor:
+        // the supervisor depends on this module, so the tests stay below it.
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
             .unwrap();
+        let mut command = CommandBuilder::new(&launch.program);
+        command.args(&launch.args);
+        command.cwd(&cwd);
+        command.env("TERM", "xterm-256color");
+        for (key, value) in env.iter().chain(&launch.extra_env) {
+            command.env(key, value);
+        }
+        let mut child = pair.slave.spawn_command(command).unwrap();
+        drop(pair.slave);
+        let mut writer = pair.master.take_writer().unwrap();
 
-        let mut reader = spawned.reader;
+        let mut reader = pair.master.try_clone_reader().unwrap();
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
         std::thread::spawn(move || {
             let mut buf = [0u8; 4096];
@@ -658,8 +663,8 @@ prompt | Out-Null
             };
             for event in vt.feed(&chunk) {
                 if let daedalus_vt::SemanticEvent::TerminalReply(bytes) = &event {
-                    spawned.writer.write_all(bytes).unwrap();
-                    spawned.writer.flush().unwrap();
+                    writer.write_all(bytes).unwrap();
+                    writer.flush().unwrap();
                 }
                 all_events.push(event);
             }
@@ -671,8 +676,8 @@ prompt | Out-Null
                     .any(|window| window == *marker)
             }) {
                 if !input.is_empty() {
-                    spawned.writer.write_all(input).unwrap();
-                    spawned.writer.flush().unwrap();
+                    writer.write_all(input).unwrap();
+                    writer.flush().unwrap();
                 }
                 next += 1;
                 step_start = output.len();
@@ -680,9 +685,10 @@ prompt | Out-Null
             }
         }
 
-        drop(spawned.writer);
-        drop(spawned.master);
-        spawned.handle.teardown();
+        drop(writer);
+        drop(pair.master);
+        let _ = child.kill();
+        let _ = child.wait();
         let output = String::from_utf8_lossy(&output).into_owned();
         assert_eq!(
             next,
