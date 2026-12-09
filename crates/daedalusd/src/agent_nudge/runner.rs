@@ -77,10 +77,18 @@ async fn deliver(registry: &Registry, delivery: Delivery) {
         } => (workspace, name, pane, text, false),
     };
     // The pane may have changed hands or been typed into since `due` looked.
-    let target = registry.agent_nudge_target(workspace, &name).await;
-    let Ok(Some((handle, view))) = target else {
-        debug!(%workspace, %name, "Dropped a nudge for a participant without its pane");
-        return;
+    let (handle, view) = match registry.agent_nudge_target(workspace, &name).await {
+        Ok(Some(target)) => target,
+        Ok(None) => {
+            debug!(%workspace, %name, "Dropped a nudge for a participant without its pane");
+            return;
+        }
+        Err(error) => {
+            // The lookup failed, not the participant: keep what was due for the next window.
+            debug!(%workspace, %name, %error, "Could not look up an agent pane before a nudge");
+            registry.with_nudges(|nudges| nudges.failed(workspace, &name));
+            return;
+        }
     };
     if view.pane != pane {
         debug!(%workspace, %name, "Dropped a nudge for a pane that changed hands");
