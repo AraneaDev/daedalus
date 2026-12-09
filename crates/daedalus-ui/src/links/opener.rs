@@ -101,6 +101,23 @@ pub fn default_system_opener_for_os(os: HostOs) -> &'static str {
     }
 }
 
+/// The invocation that opens `url` in the default browser.
+///
+/// On Windows `explorer.exe` opens a URL with a query string as a folder window, so the URL goes
+/// to the shell's protocol handler instead, which starts the default browser.
+fn url_open_command(url: &str, os: HostOs) -> (String, Vec<String>) {
+    match os {
+        HostOs::Windows => (
+            "rundll32.exe".to_string(),
+            vec!["url.dll,FileProtocolHandler".to_string(), url.to_string()],
+        ),
+        HostOs::MacOs | HostOs::Other => (
+            default_system_opener_for_os(os).to_string(),
+            vec![url.to_string()],
+        ),
+    }
+}
+
 pub(super) fn build_open_command_with_env(
     link: &DetectedLink,
     editor: Option<&str>,
@@ -114,7 +131,7 @@ pub(super) fn build_open_command_with_env(
             if !is_safe_http_url(url) {
                 return None;
             }
-            Some((system_opener.to_string(), vec![url.clone()]))
+            Some(url_open_command(url, os))
         }
         DetectedLink::File { path, line, col } => {
             let path_str = path.to_string_lossy().into_owned();
