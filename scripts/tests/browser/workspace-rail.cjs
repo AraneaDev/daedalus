@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { join } = require("node:path");
 const { test } = require("node:test");
-const { spawnedPane, start, userWorkspace } = require("./fixture.cjs");
+const { poll, spawnedPane, start, userWorkspace, uuid } = require("./fixture.cjs");
 
 test("duplicate rail cards show their distinct locations and keep restored focus in view", async (t) => {
   const branch = "feature-" + "long".repeat(26);
@@ -428,4 +428,46 @@ test("workspace chrome offers branch context, a collapsible rail and local Focus
   assert(await page.evaluate(() => document.documentElement.scrollHeight === innerHeight));
   await page.setViewportSize({ width: 320, height: 720 });
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+});
+
+test("moving a project reorders the rail through the daemon and stops at the edges", async (t) => {
+  const first = { ...userWorkspace, name: "First project", project: { repository: "/fixture/first", tools: [] } };
+  const second = {
+    ...userWorkspace, id: "5e000000-0000-4000-8000-000000000002", name: "Second project", root_dir: "/fixture/second",
+    project: { repository: "/fixture/second", tools: [] }, slot_index: 1, panes: [],
+  };
+  const loose = {
+    ...userWorkspace, id: "5e000000-0000-4000-8000-000000000003", name: "Loose folder", root_dir: "/fixture/loose",
+    project: { repository: null, tools: [] }, slot_index: 2, git_branch: null, panes: [],
+  };
+  const { page, calls } = await start(t, first, (_, state) => {
+    state.workspaces = [first, second, loose];
+  });
+  const palette = page.getByTestId("command-palette");
+  const moveCommands = async () => {
+    await page.getByTestId("open-commands").click();
+    await palette.waitFor();
+    const labels = await palette.locator("[data-command]").evaluateAll((rows) => rows.map((row) => row.dataset.command));
+    return labels.filter((label) => label.startsWith("Move project"));
+  };
+  const rowTop = async (workspace) => (await page.getByTestId("workspace-" + workspace.id).boundingBox()).y;
+  await page.getByTestId("workspace-" + first.id).waitFor();
+  assert(await rowTop(first) < await rowTop(second));
+
+  assert.deepEqual(await moveCommands(), ["Move project down"]);
+  await palette.getByRole("button", { name: "Move project down", exact: true }).click();
+  await poll(() => calls.some(({ request }) => request.action === "workspace.set_project_order"));
+  const call = calls.find(({ request }) => request.action === "workspace.set_project_order");
+  assert.deepEqual(call.request.repositories, ["/fixture/second", "/fixture/first"]);
+  assert.match(call.request_id, uuid);
+  await page.waitForFunction(([top, bottom]) => {
+    const y = (id) => document.querySelector('[data-testid="workspace-' + id + '"]')?.getBoundingClientRect().y;
+    return y(top) < y(bottom);
+  }, [second.id, first.id]);
+
+  assert.deepEqual(await moveCommands(), ["Move project up"]);
+  await page.keyboard.press("Escape");
+  await page.getByTestId("workspace-" + loose.id).click();
+  await page.waitForFunction((name) => document.getElementById("workspace-name")?.textContent === name, loose.name);
+  assert.deepEqual(await moveCommands(), []);
 });

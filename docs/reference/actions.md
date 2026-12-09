@@ -94,6 +94,7 @@ All successful replies include an event cursor.
 | `workspace.provision` | Write | `options`, `workspace_id` | `provisioned` |
 | `workspace.recent` | Read | None | `RecentProjects` |
 | `workspace.run_manifest_action` | Write | `action_id`, `workspace_id` | `Ok` |
+| `workspace.set_project_order` | Write | `repositories` | `Ok` |
 | `workspace.state` | Read | `workspace_id` | `WorkspaceResolved` |
 | `worktree.create` | Write | `branch`, `intent`, `options`, `repo_dir` | `provisioned` |
 | `worktree.list` | Read | `repo_dir` | `Worktrees` |

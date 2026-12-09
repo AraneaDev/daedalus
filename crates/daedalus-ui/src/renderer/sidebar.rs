@@ -238,7 +238,7 @@ impl Card {
             } else {
                 theme.status_err
             };
-            let rect = sidebar_docker_pill_rect(rect, s);
+            let rect = sidebar_docker_pill_rect(rect, &label, s);
             card.status_width = (rect.x - card.rect.x - 45. * s).max(1.);
             card.badges.push(Badge {
                 kind: BadgeKind::Docker,

@@ -22,9 +22,11 @@ pub(super) fn sidebar_branch_badge_rect(row_rect: Rect, scale_factor: f32) -> Re
     Rect::new(left, row_rect.y + 24. * s, width, 16. * s)
 }
 
-pub(super) fn sidebar_docker_pill_rect(row_rect: Rect, scale_factor: f32) -> Rect {
+/// Right-aligned pill sized to `label` at the badge font (~7px a column plus the
+/// 8px text inset), never narrower than the old fixed 64px.
+pub(super) fn sidebar_docker_pill_rect(row_rect: Rect, label: &str, scale_factor: f32) -> Rect {
     let s = sanitize_scale(scale_factor);
-    let w = 64.0 * s;
+    let w = (label.chars().count() as f32 * 7.0 + 8.0).max(64.0) * s;
     Rect::new(
         row_rect.right() - w - 6.0 * s,
         row_rect.y + 43. * s,
@@ -68,5 +70,25 @@ pub(super) fn status_dot_color(status: PaneStatus, theme: &Theme) -> Rgba {
         PaneStatus::Busy => theme.status_busy,
         PaneStatus::Starting => theme.border_focused,
         PaneStatus::Exited { .. } => theme.text_muted,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn docker_pill_grows_to_fit_its_label_and_stays_right_aligned() {
+        let row = Rect::new(0., 0., 300., 60.);
+        let short = sidebar_docker_pill_rect(row, "docker 2/2", 1.);
+        let long = sidebar_docker_pill_rect(row, "docker 10/12 !", 1.);
+        assert!(short.width >= 64.);
+        assert!(long.width > short.width);
+        // 8px of text inset plus ~7px a column at the badge font size.
+        assert!(long.width >= 14. * 7. + 8.);
+        assert!((short.right() - (row.right() - 6.)).abs() < 1e-3);
+        assert!((long.right() - (row.right() - 6.)).abs() < 1e-3);
+        let doubled = sidebar_docker_pill_rect(row, "docker 2/2", 2.);
+        assert!((doubled.width - short.width * 2.).abs() < 1e-3);
     }
 }

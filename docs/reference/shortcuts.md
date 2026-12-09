@@ -3,8 +3,9 @@
 ![Browser command palette showing searchable workspace and terminal commands](../screenshots/browser-command-palette.png)
 
 These shortcuts are for the desktop app. On macOS, use `Cmd+Shift+letter` for shortcuts
-shown as `Ctrl+Shift+letter`. Workspace switching with `Ctrl+Tab` and `Ctrl+Shift+Tab`
-uses the physical Ctrl key on macOS.
+shown as `Ctrl+Shift+letter`. Workspace switching with `Ctrl+Tab` and `Ctrl+Shift+Tab`,
+and moving a project with `Ctrl+Shift+PageUp` and `Ctrl+Shift+PageDown`, use the physical
+Ctrl key on macOS.
 
 On Linux and Windows, open the command palette and choose **Send Ctrl+K to terminal** when
 the focused shell or terminal program needs that key.
@@ -17,6 +18,7 @@ the focused shell or terminal program needs that key.
 | `Ctrl+Shift+B` | Toggle workspace sidebar |
 | `Ctrl+Shift+G` | Toggle the agent board. Escape returns keyboard focus to the terminal. |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Switch to the next / previous workspace |
+| `Ctrl+Shift+PageUp` / `Ctrl+Shift+PageDown` | Move the active workspace's project up or down in the sidebar. The order is kept by the daemon and shared by every window. |
 | `Ctrl+Shift+S` | Open Workspace settings |
 | `Ctrl+Shift+U` | Open Launch or stop sessions |
 | `Ctrl+Shift+P` | Open/close Agent preset picker (`agy`, `claude`, `codex`, `shell`) |

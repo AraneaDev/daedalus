@@ -87,6 +87,13 @@ impl DaedalusApp {
         }
     }
 
+    /// Asks the daemon to move the active project group; it answers with a membership change.
+    pub(super) fn move_project(&mut self, up: bool) {
+        if let Some(repositories) = self.state.moved_project_order(up) {
+            self.send_command(UiCommand::SetProjectOrder { repositories });
+        }
+    }
+
     pub(super) fn activate_workspace(&mut self, id: WorkspaceId) {
         self.state.clear_divider_focus();
         if self.state.active_workspace_id == Some(id) {

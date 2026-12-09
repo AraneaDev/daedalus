@@ -43,3 +43,69 @@ pub(crate) fn repository_groups(workspaces: &[WorkspaceView]) -> Vec<(Option<&Pa
     }
     groups
 }
+
+/// The full repository order after moving `active` one group up or down, or `None` when it
+/// cannot move. Folders outside a repository have no position to move.
+pub(crate) fn moved_project_order(
+    groups: &[Option<&Path>],
+    active: Option<&Path>,
+    up: bool,
+) -> Option<Vec<std::path::PathBuf>> {
+    let active = active?;
+    let mut order: Vec<&Path> = groups.iter().flatten().copied().collect();
+    let index = order.iter().position(|repo| *repo == active)?;
+    let neighbour = if up {
+        index.checked_sub(1)?
+    } else {
+        Some(index + 1).filter(|next| *next < order.len())?
+    };
+    order.swap(index, neighbour);
+    Some(order.into_iter().map(Path::to_path_buf).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn paths(list: &[&str]) -> Vec<PathBuf> {
+        list.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn moving_a_project_swaps_it_with_its_neighbour_and_pins_every_repository() {
+        let groups = [
+            Some(Path::new("/a")),
+            Some(Path::new("/b")),
+            Some(Path::new("/c")),
+            None,
+        ];
+        assert_eq!(
+            moved_project_order(&groups, Some(Path::new("/b")), true),
+            Some(paths(&["/b", "/a", "/c"]))
+        );
+        assert_eq!(
+            moved_project_order(&groups, Some(Path::new("/b")), false),
+            Some(paths(&["/a", "/c", "/b"]))
+        );
+    }
+
+    #[test]
+    fn a_project_at_the_edge_or_outside_a_repository_does_not_move() {
+        let groups = [Some(Path::new("/a")), Some(Path::new("/b")), None];
+        assert_eq!(
+            moved_project_order(&groups, Some(Path::new("/a")), true),
+            None
+        );
+        assert_eq!(
+            moved_project_order(&groups, Some(Path::new("/b")), false),
+            None
+        );
+        assert_eq!(moved_project_order(&groups, None, true), None);
+        assert_eq!(moved_project_order(&groups, None, false), None);
+        assert_eq!(
+            moved_project_order(&[Some(Path::new("/a"))], Some(Path::new("/a")), false),
+            None
+        );
+    }
+}
