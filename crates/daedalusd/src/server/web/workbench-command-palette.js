@@ -34,19 +34,27 @@ export function createCommandPalette({
   const command = (label, run, available, action, extra = {}) => ({ label, run, available, action, ...extra });
 
   const runningTerminals = (workspace) => (workspace?.panes ?? []).filter(({ status }) => !status?.exited).length;
+  const runningContainers = (workspace) =>
+    (workspace?.containers ?? []).filter(({ state }) => state?.toLowerCase() === "running").length;
+  // Like the desktop: Stop applies while terminals or Compose containers are running.
+  const stoppable = (workspace) => runningTerminals(workspace) > 0 || runningContainers(workspace) > 0;
 
   // Stop asks first, like the desktop: Cancel is focused, so Enter alone never stops anything.
   let stoppingWorkspace;
   function askStopWorkspace(workspace) {
-    if (!workspace || !runningTerminals(workspace)) return;
+    if (!workspace || !stoppable(workspace)) return;
     stoppingWorkspace = workspace.id;
     const count = runningTerminals(workspace);
     const terminals = count === 1 ? "1 running terminal" : count + " running terminals";
+    const containerCount = runningContainers(workspace);
+    const containers = containerCount === 1 ? "1 running container" : containerCount + " running containers";
     byId("stop-workspace-heading").textContent =
       "Stop " + workspaceLabel(workspace, [...sidebarWorkspaces().values()]) + "?";
-    byId("stop-workspace-summary").textContent = workspace.compose_project_name
-      ? "This stops " + terminals + " and runs docker compose stop. Containers and volumes are kept. Start workspace brings them back."
-      : "This stops " + terminals + ". Start workspace brings them back.";
+    const kept = "Containers and volumes are kept. Start workspace brings them back.";
+    byId("stop-workspace-summary").textContent = !workspace.compose_project_name
+      ? (count ? "This stops " + terminals + ". Start workspace brings them back." : "Start workspace brings it back.")
+      : count ? "This stops " + terminals + " and runs docker compose stop. " + kept
+        : "This runs docker compose stop for " + containers + ". " + kept;
     byId("stop-workspace-status").textContent = "";
     showDialog("confirm-stop-workspace");
   }
@@ -54,7 +62,7 @@ export function createCommandPalette({
   document.addEventListener("workbench:workspace", ({ detail }) => {
     const dialog = byId("confirm-stop-workspace");
     if (!dialog.open || dialog.dataset.busy) return;
-    if (detail?.id !== stoppingWorkspace || !runningTerminals(detail)) dialog.close();
+    if (detail?.id !== stoppingWorkspace || !stoppable(detail)) dialog.close();
   });
   on("confirm-stop-workspace", "keydown", (event) => {
     if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey ||
@@ -95,7 +103,7 @@ export function createCommandPalette({
       }
     };
     return [
-      command("Stop workspace", stop, connected && running, "workspace.stop",
+      command("Stop workspace", stop, connected && stoppable(workspace), "workspace.stop",
         { keywords: "docker compose stop containers terminals", icon: "interrupt",
           description: "Stops the terminals and Compose containers of this workspace after confirmation." }),
       command("Start workspace", start, connected && startable, "workspace.start",
