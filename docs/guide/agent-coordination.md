@@ -186,6 +186,10 @@ to start working (or 5 minutes) as a nudge. If the terminal does not become quie
 minutes, the daemon gives up. The timeline then shows **Brief not delivered** and offers **Copy
 brief**, so you can paste it yourself.
 
+Nudges and typed briefs go only to terminals launched as Claude, Codex or Agy. A terminal started
+as a shell never has anything typed into it: its brief shows **Brief not delivered** at once, with
+**Copy brief**, and it gets no nudges.
+
 ### Nudges
 
 An agent that sits idle does not notice new work. When something arrives for it, the daemon

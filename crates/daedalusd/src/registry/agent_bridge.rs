@@ -145,11 +145,15 @@ impl Registry {
         let Ok(activity) = handle.activity().await else {
             return Ok(None);
         };
+        let Ok(summary) = handle.summary().await else {
+            return Ok(None);
+        };
         let view = PaneView {
             pane: member.pane,
             idle: is_idle(activity.agent_state),
             last_input: activity.last_input,
             nudges: member.nudges,
+            client_known: agent_client(summary.launch_preset.as_deref()).is_some(),
         };
         Ok(Some((handle, view)))
     }
@@ -198,12 +202,7 @@ impl Registry {
                 panes.last_output.insert(handle.id(), wall_ms);
             }
             if let Ok(pane) = handle.summary().await {
-                if let Some(client) = pane
-                    .launch_preset
-                    .as_deref()
-                    .and_then(canonical_agent_preset)
-                    .filter(|preset| *preset != DefaultAgent::Shell.id())
-                {
+                if let Some(client) = agent_client(pane.launch_preset.as_deref()) {
                     panes.presets.insert(pane.id, client.to_owned());
                 }
                 match pane.status {
@@ -228,6 +227,13 @@ impl Registry {
             tracing::warn!(workspace = %id, pane = %pane.id(), %error, "Could not save stopped agent pane");
         }
     }
+}
+
+/// The agent client (`claude`, `codex`, `agy`) a pane was launched as, never `shell`.
+fn agent_client(launch_preset: Option<&str>) -> Option<&'static str> {
+    launch_preset
+        .and_then(canonical_agent_preset)
+        .filter(|preset| *preset != DefaultAgent::Shell.id())
 }
 
 fn note(nudges: &mut Nudges, id: WorkspaceId, feed: &Feed) {

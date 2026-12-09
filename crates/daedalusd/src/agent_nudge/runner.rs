@@ -2,7 +2,7 @@
 
 use super::{Delivery, PaneView, quiet};
 use crate::registry::Registry;
-use daedalus_proto::ProtoError;
+use daedalus_proto::{ProtoError, WorkspaceId};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -60,12 +60,7 @@ async fn deliver(registry: &Registry, delivery: Delivery) {
             name,
             brief,
         } => {
-            if let Err(error) = registry
-                .agent_brief_undelivered(workspace, name.clone(), brief)
-                .await
-            {
-                warn!(%workspace, %name, %error, "Could not record an undelivered agent brief");
-            }
+            undelivered(registry, workspace, name, brief).await;
             return;
         }
         Delivery::Nudge {
@@ -91,6 +86,14 @@ async fn deliver(registry: &Registry, delivery: Delivery) {
         debug!(%workspace, %name, "Dropped a nudge for a pane that changed hands");
         return;
     }
+    if !view.client_known {
+        // Typed at a shell prompt, the line would run as a command. Offer the brief to copy.
+        debug!(%workspace, %name, "Dropped a nudge for a pane not launched as an agent client");
+        if !nudge {
+            undelivered(registry, workspace, name, text).await;
+        }
+        return;
+    }
     if !ready(&view, nudge) {
         registry.with_nudges(|nudges| nudges.failed(workspace, &name));
         return;
@@ -98,6 +101,15 @@ async fn deliver(registry: &Registry, delivery: Delivery) {
     if let Err(error) = handle.paste_unattended(text.into_bytes()).await {
         warn!(%workspace, %name, %error, "Could not type a nudge into an agent pane");
         registry.with_nudges(|nudges| nudges.failed(workspace, &name));
+    }
+}
+
+async fn undelivered(registry: &Registry, workspace: WorkspaceId, name: String, brief: String) {
+    if let Err(error) = registry
+        .agent_brief_undelivered(workspace, name.clone(), brief)
+        .await
+    {
+        warn!(%workspace, %name, %error, "Could not record an undelivered agent brief");
     }
 }
 

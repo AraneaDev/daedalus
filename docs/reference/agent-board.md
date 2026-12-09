@@ -137,6 +137,10 @@ the agent to start working (or 5 minutes), like a nudge. A brief does not wait f
 where it runs. After 2 minutes without a quiet moment the daemon drops the brief and records
 **Brief not delivered** on the timeline, with the text. The row offers **Copy brief**.
 
+Nudges and typed briefs go only to a terminal whose launch preset is Claude, Codex or Agy. For a
+terminal started as a shell, the brief is recorded as **Brief not delivered** at once, with **Copy
+brief**, and its nudge triggers are dropped.
+
 ## Refresh and writes
 
 In Participants, selecting an approval policy marks it **Unsaved** while the current policy
