@@ -98,13 +98,13 @@ Each participant carries a client, a model, a nudge switch and the time its term
 produced output. The detail line in **Participants** reads:
 
 ```text
-Client · model · role · Online/Offline[ · Nudges off][ · active 12s ago]
+Name · Client · model · role · Online/Offline[ · Nudges off][ · active 12s ago][ · workload]
 ```
 
 For a participant with a client, the model shows as **model unknown** until one is known. A
-participant with no client shows role and availability only. The role is **Orchestrator** or
-**Participant**. **Nudges off** appears only while the switch is off. The activity part is
-left out when the terminal has not produced output yet.
+participant with no client leaves out the client and model. A workload segment can end the line. The
+role is **Orchestrator** or **Participant**. **Nudges off** appears only while the switch is off.
+The activity part is left out when the terminal has not produced output yet.
 
 The client is detected from the terminal's command, or set with `dae join --client`. The model
 is self-reported: the agent passes it with `dae join --model`, as free text trimmed to 64
@@ -113,7 +113,7 @@ characters, and the daemon does not verify it.
 **Pause nudges** and **Resume nudges** sit in the participant admin group, beside **Set
 orchestrator** and **Remove**. The label names what a click does. They send `agent.set_nudges`,
 which an agent token may call within its own workspace. `dae nudges on|off` switches only the
-caller's own participant, and `daedalus-ctl agent nudges NAME on|off` is the form for a person.
+caller's own participant, and `daedalus-ctl agent nudges on|off NAME` is the form for a person.
 
 ## Nudges and briefs
 
@@ -130,11 +130,12 @@ lead, a plan sent back, a teammate's report and a finished direct task. A partic
 loses its pending triggers, and a terminal that now belongs to someone else receives nothing.
 Reading the inbox clears pending message triggers and claiming clears pending task triggers.
 
-A join from the board, or from a client that asks for it, queues a brief for the same
-terminal under the same quiet rules. A brief does not wait for the nudge switch. `dae join` does
-not queue one: it prints the brief in the terminal where it runs. After 2 minutes without a
-quiet moment the daemon drops the brief and records **Brief not delivered** on the timeline,
-with the text. The row offers **Copy brief**.
+Joining or reconnecting a terminal from the desktop app or the browser board queues a brief for that
+terminal under the same quiet rules. A delivered brief starts the 30-second window and the wait for
+the agent to start working (or 5 minutes), like a nudge. A brief does not wait for the nudge switch.
+`dae join` and `daedalus-ctl agent join` do not queue one: they print the brief in the terminal
+where it runs. After 2 minutes without a quiet moment the daemon drops the brief and records
+**Brief not delivered** on the timeline, with the text. The row offers **Copy brief**.
 
 ## Refresh and writes
 

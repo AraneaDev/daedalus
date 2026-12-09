@@ -177,12 +177,14 @@ dae ask reviewer "Patch ready at 9ac39bd"
 
 ### Briefs
 
-When a participant joins from the board, the daemon types a short brief into its terminal. The
-brief names the agent, the lead, the team and the commands above, and it ends with `Start
-with: dae next`. `dae join` prints the same brief in your terminal instead of typing it. The
-brief goes in under the same quiet rules as a nudge. If the terminal does not become quiet
-within 2 minutes, the daemon gives up. The timeline then shows **Brief not delivered** and
-offers **Copy brief**, so you can paste it yourself.
+When you join or reconnect a terminal from the desktop app or the browser board, the daemon types
+a short brief into it. The brief names the agent, the lead, the team and the commands above, and
+it ends with `Start with: dae next`. `dae join` and `daedalus-ctl agent join` print the same brief
+in your terminal instead of typing it. The brief goes in under the same quiet rules as a nudge,
+even when nudges are off, and it starts the same 30-second window and the same wait for the agent
+to start working (or 5 minutes) as a nudge. If the terminal does not become quiet within 2
+minutes, the daemon gives up. The timeline then shows **Brief not delivered** and offers **Copy
+brief**, so you can paste it yourself.
 
 ### Nudges
 
@@ -206,10 +208,9 @@ participant every 30 seconds. After a nudge it sends nothing more until the agen
 working, which means its detected state leaves Idle, or 5 minutes pass. The echo of the nudge
 itself does not count as starting work, and neither a nudge nor a brief counts as your typing.
 
-The lead gets nudges too, ending in `Run: dae team`: when you send a plan back, when a teammate
-reports a result, and when a direct task is finished. Reading your inbox or
-claiming a task clears the nudges that are no longer news. If a participant leaves, its
-pending nudges are dropped.
+The lead gets nudges too, ending in `Run: dae team`: when a plan is sent back to the lead, when a
+teammate reports a result, and when a direct task is finished. Reading your inbox or claiming a task
+clears the nudges that are no longer news. If a participant leaves, its pending nudges are dropped.
 
 ### Switch nudges off
 
@@ -218,11 +219,11 @@ An agent runs `dae nudges off` to stop its own nudges and `dae nudges on` to bri
 from another shell:
 
 ```sh
-daedalus-ctl agent nudges builder off --workspace WORKSPACE_UUID
+daedalus-ctl agent nudges off builder --workspace WORKSPACE_UUID
 ```
 
-On the board, **Pause nudges** and **Resume nudges** in **Participants** do the same. A paused
-participant shows **Nudges off** on its row.
+On the board, **Pause nudges** and **Resume nudges** in **Participants** do the same. A brief is
+still typed when nudges are off. A paused participant shows **Nudges off** on its row.
 
 ### Agent identity
 
