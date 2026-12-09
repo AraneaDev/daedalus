@@ -496,7 +496,10 @@ fn reconnect_discards_retired_reads_and_preserves_new_goal_choices() {
     open(&mut w, PlanView::Overview);
     assert!(shown(&w, "No goals yet."));
     assert!(rendered_board(&w).items.iter().any(|item| {
-        item.action == Some(Action::Plan(PlanAction::Close)) && item.rect.width <= 88.
+        // "Back to tasks" names where it goes, and still fits its label.
+        item.action == Some(Action::Plan(PlanAction::Close))
+            && item.label == "Back to tasks"
+            && item.rect.width <= 128.
     }));
     click(&mut w, Action::Plan(PlanAction::Close));
     click(&mut w, Action::Plan(PlanAction::NewGoal));

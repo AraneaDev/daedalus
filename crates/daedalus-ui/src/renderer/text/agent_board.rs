@@ -1477,18 +1477,18 @@ mod tests {
             None,
         );
         for (scale, mode, policy, orchestrator) in [
-            (1., ApprovalMode::RequireApproval, "Require approval", None),
+            (1., ApprovalMode::RequireApproval, "Approval required", None),
             (1.25, ApprovalMode::AutoStart, "Direct dispatch", None),
             (
                 1.,
                 ApprovalMode::RequireApproval,
-                "Require approval",
+                "Approval required",
                 Some("an orchestrator with a long display name"),
             ),
             (
                 1.5,
                 ApprovalMode::RequireApproval,
-                "Require approval",
+                "Approval required",
                 Some("release-coordination-lead"),
             ),
         ] {

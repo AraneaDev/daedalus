@@ -121,6 +121,14 @@ fn setup_guidance_rows(text: &str, action_label: &str, width: f32, scale: f32) -
     }
 }
 
+/// How the header states the approval policy. The policy buttons keep the mode's own label.
+fn policy_status(mode: daedalus_proto::agent_bus::ApprovalMode) -> &'static str {
+    match mode {
+        daedalus_proto::agent_bus::ApprovalMode::RequireApproval => "Approval required",
+        daedalus_proto::agent_bus::ApprovalMode::AutoStart => "Direct dispatch",
+    }
+}
+
 fn context_row_geometry(
     lead: &str,
     policy: &str,
@@ -130,7 +138,9 @@ fn context_row_geometry(
 ) -> (f32, f32, f32) {
     let half = width / 2.;
     let gap = BOARD_ITEM_GAP * scale;
-    let (policy_width, policy_height) = if compact {
+    // The policy takes only the room its words need, so it reads with the orchestrator line
+    // instead of floating halfway across the board.
+    let (policy_width, policy_height) = {
         let (_, natural_width) =
             measure_board_label(policy, f32::INFINITY, scale, Appearance::ContextPolicy);
         let fitted = natural_width.ceil().min(half);
@@ -139,11 +149,16 @@ fn context_row_geometry(
         } else {
             wrapped_label_lines(policy, fitted, scale, Appearance::ContextPolicy)
         };
-        (fitted, lines as f32 * BOARD_CONTEXT_POLICY_LINE_HEIGHT)
-    } else {
-        (half, 0.)
+        let height = if compact {
+            lines as f32 * BOARD_CONTEXT_POLICY_LINE_HEIGHT
+        } else {
+            0.
+        };
+        (fitted, height)
     };
-    let lead_width = width - policy_width;
+    // Desktop rows end one gap short of the column like every other row; the compact header
+    // runs the policy to the edge.
+    let lead_width = width - policy_width - if compact { 0. } else { gap };
     let inset = if compact {
         BOARD_TEXT_INSET
     } else {
@@ -154,12 +169,7 @@ fn context_row_geometry(
     let padding = if compact { BOARD_ITEM_GAP } else { 8. };
     let height = ((lines as f32 * BOARD_CONTEXT_LINE_HEIGHT).max(policy_height) + padding) * scale;
     // The row painter removes one gap from each column. Keep only the interior gap.
-    let policy_span = if compact {
-        policy_width + gap
-    } else {
-        policy_width
-    };
-    (lead_width, policy_span, height)
+    (lead_width, policy_width + gap, height)
 }
 
 fn board_body_row_height(line: &[Cell], standard: f32, scale: f32, width: f32) -> f32 {
@@ -692,7 +702,16 @@ impl LayoutBuilder {
                         | Action::AttentionBack,
                     ),
                 ),
-            ] => Some(88. * scale),
+            ] => Some(
+                if matches!(
+                    line.as_slice(),
+                    [_, (_, _, Some(Action::Plan(PlanAction::Close)))]
+                ) {
+                    128.
+                } else {
+                    88.
+                } * scale,
+            ),
             [_, (_, _, Some(Action::CancelEdit))] if self.goal_editor => Some(88. * scale),
             [_, (_, _, Some(Action::RefreshInbox(_)))] => Some(132. * scale),
             [_, (_, _, Some(Action::Inbox(_)))] if self.tab == Tab::Inbox => Some(148. * scale),
@@ -1041,7 +1060,7 @@ fn layout_board_context(
     );
     let mut status = vec![
         label(lead, Appearance::Section),
-        label(snapshot.mode.label(), Appearance::Muted),
+        label(policy_status(snapshot.mode), Appearance::Muted),
     ];
     if flags.context_refresh {
         status.push(button("Refresh board", Action::CheckBoard));
@@ -1053,7 +1072,8 @@ fn layout_board_context(
             Appearance::Primary,
         ));
     }
-    if panel.tab == Tab::Tasks && flags.goal_editor.is_none() && plans::can_create(state) {
+    // Keep the action bar the same on every tab so it does not shift as tabs change.
+    if flags.goal_editor.is_none() && plans::can_create(state) {
         status.push(control(
             "New goal",
             Action::Plan(PlanAction::NewGoal),
@@ -1084,7 +1104,14 @@ fn layout_board_context(
     let context_fits = flags.roomy_context
         && (!compact_details || capacity.saturating_sub(b.top) >= 4 + usize::from(stacked_actions));
     if flags.board_editor.is_none() && context_fits {
-        let status_span = if stacked_actions { w } else { w - actions_span };
+        // Desktop widths put the actions at the end of the tab row, which saves a row and
+        // keeps the orchestrator line free to read.
+        let inline_actions = flags.wide && !actions.is_empty() && !stacked_actions;
+        let status_span = if stacked_actions || inline_actions {
+            w
+        } else {
+            w - actions_span
+        };
         let mut policy = status.pop().unwrap();
         if narrow_context {
             policy.1 = Appearance::ContextPolicy;
@@ -1113,16 +1140,16 @@ fn layout_board_context(
         if stacked_actions {
             b.top += 1;
             b.push(
-                actions,
+                actions.clone(),
                 b.row_y(b.top) + b.context_extra,
                 row_height,
                 x,
                 actions_span.min(w),
                 None,
             );
-        } else {
+        } else if !inline_actions {
             b.push(
-                actions,
+                actions.clone(),
                 b.row_y(b.top),
                 row_height,
                 x + status_span,
@@ -1147,14 +1174,28 @@ fn layout_board_context(
                 b.context_extra += total - needed as f32 * row_height;
             }
         }
-        b.push(
-            navigation,
-            b.row_y(b.top) + b.context_extra,
-            row_height,
-            x,
-            w,
-            None,
-        );
+        let navigation_y = b.row_y(b.top) + b.context_extra;
+        if inline_actions {
+            let gap = BOARD_ITEM_GAP * scale;
+            b.push(
+                navigation,
+                navigation_y,
+                row_height,
+                x,
+                (w - actions_span - gap).max(0.),
+                None,
+            );
+            b.push(
+                actions,
+                navigation_y,
+                row_height,
+                x + w - actions_span,
+                actions_span,
+                None,
+            );
+        } else {
+            b.push(navigation, navigation_y, row_height, x, w, None);
+        }
         b.top += 1;
     } else if flags.board_editor.is_none() && (panel.details.is_none() || compact_details) {
         if compact_details && capacity.saturating_sub(b.top) >= 3 {

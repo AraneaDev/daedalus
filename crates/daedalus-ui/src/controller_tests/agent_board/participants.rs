@@ -1041,7 +1041,7 @@ fn compact_agent_board_keeps_the_orchestrator_and_policy_readable() {
     let approval = board
         .items
         .iter()
-        .find(|item| item.label == "Require approval")
+        .find(|item| item.label == "Approval required")
         .unwrap();
     let refresh = board
         .items
@@ -1061,4 +1061,70 @@ fn compact_agent_board_keeps_the_orchestrator_and_policy_readable() {
     assert!(approval.rect.right() <= board.bounds.right());
     assert!(context.rect.bottom() <= refresh.rect.y);
     assert!(refresh.rect.bottom() <= tabs.rect.y);
+}
+
+#[test]
+fn the_desktop_header_puts_actions_beside_the_tabs_on_every_tab() {
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::{
+        agent_board::{EditorKind, PlanAction, Tab, layout},
+        layout::Rect,
+    };
+
+    let mut w = Workbench::new();
+    let ws = workspace("Desktop header");
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            participants: vec![Participant {
+                name: "lead".into(),
+                pane,
+                online: true,
+            }],
+            orchestrator: Some("lead".into()),
+            ..Default::default()
+        },
+    );
+    w.app.state.agent_board.plans_supported = true;
+    w.app.state.agent_board.plans.board = Some(daedalus_proto::agent_plan::Board {
+        participants: vec![Participant {
+            name: "lead".into(),
+            pane,
+            online: true,
+        }],
+        ..Default::default()
+    });
+    for tab in [Tab::Tasks, Tab::Participants, Tab::Activity] {
+        w.app.state.agent_board.tab = tab;
+        let board = layout(&w.app.state, Rect::new(0., 0., 1400., 900.), 1.);
+        let rect = |action: Action| {
+            board
+                .items
+                .iter()
+                .find(|item| item.action.as_ref() == Some(&action))
+                .unwrap_or_else(|| panic!("{action:?} missing on {tab:?}"))
+                .rect
+        };
+        let tasks = rect(Action::Tab(Tab::Tasks));
+        let propose = rect(Action::Edit(EditorKind::Dispatch));
+        assert_eq!(propose.y, tasks.y, "actions share the tab row on {tab:?}");
+        assert!(tasks.right() < propose.x);
+        assert_eq!(rect(Action::Plan(PlanAction::NewGoal)).y, tasks.y);
+        let policy = board
+            .items
+            .iter()
+            .find(|item| item.label == "Approval required")
+            .unwrap();
+        let lead = board
+            .items
+            .iter()
+            .find(|item| item.label == "Orchestrator · lead · Online")
+            .unwrap();
+        assert_eq!(policy.rect.y, lead.rect.y);
+        assert!(policy.rect.y < tasks.y);
+    }
 }

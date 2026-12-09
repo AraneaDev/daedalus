@@ -850,7 +850,13 @@ impl List {
         };
         let mut header = vec![label(title, appearance)];
         if let Some(action) = back {
-            header.push(button("Back", action));
+            // Closing the goals view returns to the task list, so say where Back goes.
+            let label = if action == Action::Plan(PlanAction::Close) {
+                "Back to tasks"
+            } else {
+                "Back"
+            };
+            header.push(button(label, action));
         }
         (header, self.rows)
     }
