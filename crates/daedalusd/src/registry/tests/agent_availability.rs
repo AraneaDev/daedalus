@@ -103,6 +103,9 @@ impl AvailabilityFixture {
         self.bus(Request::Join {
             name: "lead".into(),
             pane,
+            model: None,
+            client: None,
+            deliver_brief: false,
         })
         .await
         .unwrap();
@@ -156,6 +159,9 @@ async fn inbox_and_timeline_do_not_query_pane_summaries() {
         .bus(Request::Join {
             name: "reader".into(),
             pane,
+            model: None,
+            client: None,
+            deliver_brief: false,
         })
         .await
         .unwrap();

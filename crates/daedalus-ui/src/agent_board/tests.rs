@@ -108,6 +108,10 @@ fn inbox_messages_wrap_at_word_boundaries_and_keep_authored_lines() {
             name: "worker".into(),
             pane: PaneId::new(),
             online: true,
+            client: None,
+            model: None,
+            nudges: true,
+            last_output_at: None,
         }],
         ..Board::default()
     };

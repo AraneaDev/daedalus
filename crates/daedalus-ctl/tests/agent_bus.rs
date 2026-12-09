@@ -346,8 +346,9 @@ async fn orchestrator_dispatches_to_already_open_panes_and_workers_report_back()
         ],
     )
     .await;
-    let Reply::Inbox { tasks, messages } =
-        request(&socket, &workspace, &["inbox", "reviewer"]).await
+    let Reply::Inbox {
+        tasks, messages, ..
+    } = request(&socket, &workspace, &["inbox", "reviewer"]).await
     else {
         panic!("expected the reviewer inbox");
     };

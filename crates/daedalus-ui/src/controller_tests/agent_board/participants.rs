@@ -44,11 +44,19 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
                 name: "builder".into(),
                 pane,
                 online: true,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             },
             Participant {
                 name: "lead".into(),
                 pane: PaneId::new(),
                 online: false,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             },
         ],
         tasks: [
@@ -157,6 +165,7 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
                 cursor: 12,
                 gap: true,
             },
+            unread: None,
         },
     );
     w.app.receive_agent_board(id, ticket, Ok(board));
@@ -470,6 +479,10 @@ fn desktop_roster_refresh_works_without_a_board_snapshot() {
                 name: "lead".into(),
                 pane,
                 online: true,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             }],
         },
     );
@@ -509,6 +522,10 @@ fn participant_actions_wrap_without_stretching_or_squeezing_buttons() {
                 name: "builder".into(),
                 pane,
                 online: true,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             }],
             ..Default::default()
         },
@@ -617,11 +634,19 @@ fn narrow_participant_roster_leaves_room_for_the_name_and_presence() {
                     name: "lead".into(),
                     pane,
                     online: true,
+                    client: None,
+                    model: None,
+                    nudges: true,
+                    last_output_at: None,
                 },
                 Participant {
                     name: name.into(),
                     pane: daedalus_proto::PaneId::new(),
                     online: false,
+                    client: None,
+                    model: None,
+                    nudges: true,
+                    last_output_at: None,
                 },
             ],
             orchestrator: Some("lead".into()),
@@ -672,6 +697,10 @@ fn active_goal_blocks_participant_removal_even_without_standalone_assignments() 
                 name: "builder".into(),
                 pane,
                 online: true,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             }],
             ..Board::default()
         },
@@ -765,6 +794,10 @@ fn removing_a_participant_asks_first_and_keeping_restores_focus() {
                 name: "builder".into(),
                 pane,
                 online: true,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             }],
             ..Board::default()
         },
@@ -869,6 +902,10 @@ fn participant_removal_returns_focus_to_the_tab_after_live_updates() {
                 name: "builder".into(),
                 pane,
                 online: true,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             }],
             ..Default::default()
         };
@@ -963,6 +1000,10 @@ fn message_pickers_offer_online_senders_and_registered_recipients() {
                 name: name.into(),
                 pane: PaneId::new(),
                 online,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             })
             .collect(),
             ..Default::default()
@@ -1142,6 +1183,10 @@ fn compact_agent_board_keeps_the_orchestrator_and_policy_readable() {
                 name: name.into(),
                 pane,
                 online: true,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             }],
             orchestrator: Some(name.into()),
             ..Default::default()
@@ -1199,6 +1244,10 @@ fn the_desktop_header_puts_actions_beside_the_tabs_on_every_tab() {
                 name: "lead".into(),
                 pane,
                 online: true,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             }],
             orchestrator: Some("lead".into()),
             ..Default::default()
@@ -1210,6 +1259,10 @@ fn the_desktop_header_puts_actions_beside_the_tabs_on_every_tab() {
             name: "lead".into(),
             pane,
             online: true,
+            client: None,
+            model: None,
+            nudges: true,
+            last_output_at: None,
         }],
         ..Default::default()
     });

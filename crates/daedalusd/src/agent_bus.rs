@@ -324,11 +324,14 @@ mod tests {
                             Request::Join {
                                 name: name.into(),
                                 pane,
+                                model: None,
+                                client: None,
+                                deliver_brief: false,
                             },
                             &[pane].into(),
                         )
                         .unwrap();
-                    let Reply::Updated { sequence } = reply else {
+                    let Reply::Updated { sequence, .. } = reply else {
                         panic!("expected a membership update");
                     };
                     sequence
@@ -384,6 +387,9 @@ mod tests {
             request(Request::Join {
                 name: name.into(),
                 pane,
+                model: None,
+                client: None,
+                deliver_brief: false,
             });
         }
         request(Request::SelectOrchestrator {
@@ -449,6 +455,9 @@ mod tests {
             request(Request::Join {
                 name: name.into(),
                 pane,
+                model: None,
+                client: None,
+                deliver_brief: false,
             });
         }
         request(Request::SelectOrchestrator {
@@ -478,6 +487,9 @@ mod tests {
         request(Request::Join {
             name: "worker".into(),
             pane: resumed_pane,
+            model: None,
+            client: None,
+            deliver_brief: false,
         });
         for _ in 0..2 {
             assert!(
@@ -558,7 +570,10 @@ mod tests {
                 workspace,
                 Request::Join {
                     name: "worker".into(),
-                    pane
+                    pane,
+                    model: None,
+                    client: None,
+                    deliver_brief: false,
                 },
                 &online
             ),

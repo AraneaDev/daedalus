@@ -13,6 +13,10 @@ fn standalone_claim_control_explains_managed_work_until_it_is_released() {
             name: "builder".into(),
             pane: PaneId::new(),
             online: true,
+            client: None,
+            model: None,
+            nudges: true,
+            last_output_at: None,
         }],
         tasks: vec![Task {
             id: uuid::Uuid::new_v4(),
@@ -107,6 +111,10 @@ fn failed_agent_write_keeps_the_editor_and_drops_the_waiting_action() {
             name: "builder".into(),
             pane: ws.panes[0].id,
             online: true,
+            client: None,
+            model: None,
+            nudges: true,
+            last_output_at: None,
         }],
         ..Board::default()
     };
@@ -573,6 +581,10 @@ fn submitted_standalone_board_editor_pauses_edits_until_failure() {
             name: "lead".into(),
             pane: daedalus_proto::PaneId::new(),
             online: true,
+            client: None,
+            model: None,
+            nudges: true,
+            last_output_at: None,
         }],
         ..Default::default()
     };
@@ -687,6 +699,10 @@ fn dispatch_form_uses_shared_bounds_and_editable_accesskit_fields() {
                     name: name.into(),
                     pane: daedalus_proto::PaneId::new(),
                     online: true,
+                    client: None,
+                    model: None,
+                    nudges: true,
+                    last_output_at: None,
                 })
                 .collect(),
             ..Default::default()
@@ -965,6 +981,10 @@ fn rejected_checked_dispatch_preserves_the_draft_until_the_operator_retries() {
                 name: "lead".into(),
                 pane: daedalus_proto::PaneId::new(),
                 online: true,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             }],
             ..Default::default()
         };
@@ -1213,6 +1233,9 @@ fn agent_board_keyboard_edits_a_join_request_and_escape_returns_terminal_focus()
         Request::Join {
             name: "reviewer".into(),
             pane,
+            model: None,
+            client: None,
+            deliver_brief: false,
         },
     );
     board_reply(
@@ -1224,6 +1247,10 @@ fn agent_board_keyboard_edits_a_join_request_and_escape_returns_terminal_focus()
                 name: "reviewer".into(),
                 pane,
                 online: true,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             }],
             ..Board::default()
         }),
@@ -1272,6 +1299,10 @@ fn compact_accessible_dispatch_shows_its_validation_error() {
                     name: name.into(),
                     pane: PaneId::new(),
                     online: true,
+                    client: None,
+                    model: None,
+                    nudges: true,
+                    last_output_at: None,
                 })
                 .collect(),
             ..Default::default()

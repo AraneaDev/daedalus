@@ -242,7 +242,7 @@ define_actions! {
     PreviewCreation { root_dir: PathBuf, source: WorkspaceImportSource, linked: bool } => "sharing.preview_creation", false;
     ApplyCreation { preview: WorkspaceCreationPreview } => "sharing.apply_creation", true;
     RepoStatus { workspace_id: WorkspaceId } => "sharing.repo_status", false;
-    AgentJoin { workspace_id: WorkspaceId, name: String, pane: PaneId } => "agent.join", true;
+    AgentJoin { workspace_id: WorkspaceId, name: String, pane: PaneId, model: Option<String>, client: Option<String>, deliver_brief: bool } => "agent.join", true;
     AgentLeave { workspace_id: WorkspaceId, name: String } => "agent.leave", true;
     AgentSelectOrchestrator { workspace_id: WorkspaceId, name: String } => "agent.select_orchestrator", true;
     AgentList { workspace_id: WorkspaceId } => "agent.list", false;
@@ -260,6 +260,8 @@ define_actions! {
     AgentSend { workspace_id: WorkspaceId, from: String, to: String, text: String } => "agent.send", true;
     AgentInbox { workspace_id: WorkspaceId, name: String, after: u64 } => "agent.inbox", false;
     AgentTimeline { workspace_id: WorkspaceId, after: u64 } => "agent.timeline", false;
+    AgentSetNudges { workspace_id: WorkspaceId, name: String, enabled: bool } => "agent.set_nudges", true;
+    AgentReadInbox { workspace_id: WorkspaceId, name: String } => "agent.read_inbox", true;
     PublishStatus { workspace_id: WorkspaceId, source: String, level: StatusLevel, label: String, detail: Option<String> } => "status.publish", true;
     ClearStatus { workspace_id: WorkspaceId, source: Option<String> } => "status.clear", true;
     SetAgentStatus { pane_id: PaneId, state: AgentState } => "status.set_agent", true;

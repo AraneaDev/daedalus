@@ -31,7 +31,7 @@ macro_rules! agent_bus_actions {
 }
 
 agent_bus_actions! {
-    Join { name, pane } => AgentJoin,
+    Join { name, pane, model, client, deliver_brief } => AgentJoin,
     Leave { name } => AgentLeave,
     SelectOrchestrator { name } => AgentSelectOrchestrator,
     List => AgentList,
@@ -46,4 +46,6 @@ agent_bus_actions! {
     Send { from, to, text } => AgentSend,
     Inbox { name, after } => AgentInbox,
     Timeline { after } => AgentTimeline,
+    SetNudges { name, enabled } => AgentSetNudges,
+    ReadInbox { name } => AgentReadInbox,
 }

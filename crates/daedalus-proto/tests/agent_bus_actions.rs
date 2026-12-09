@@ -5,7 +5,7 @@ use std::ops::ControlFlow;
 use uuid::Uuid;
 
 #[test]
-fn standalone_agent_bus_actions_round_trip_all_fifteen_requests() {
+fn standalone_agent_bus_actions_round_trip_all_seventeen_requests() {
     let workspace = WorkspaceId::new();
     let pane = PaneId::new();
     let task = Uuid::new_v4();
@@ -14,6 +14,9 @@ fn standalone_agent_bus_actions_round_trip_all_fifteen_requests() {
             Request::Join {
                 name: "lead".into(),
                 pane,
+                model: Some("opus".into()),
+                client: Some("claude".into()),
+                deliver_brief: true,
             },
             "agent.join",
             true,
@@ -97,6 +100,21 @@ fn standalone_agent_bus_actions_round_trip_all_fifteen_requests() {
             false,
         ),
         (Request::Timeline { after: 59 }, "agent.timeline", false),
+        (
+            Request::SetNudges {
+                name: "worker".into(),
+                enabled: false,
+            },
+            "agent.set_nudges",
+            true,
+        ),
+        (
+            Request::ReadInbox {
+                name: "worker".into(),
+            },
+            "agent.read_inbox",
+            true,
+        ),
     ];
 
     for (request, id, mutates) in cases {

@@ -10,6 +10,9 @@ async fn participants(daemon: &mut TypedFixture, workspace_id: WorkspaceId) -> P
                 workspace_id,
                 name: name.into(),
                 pane,
+                model: None,
+                client: None,
+                deliver_brief: false,
             })
             .await;
     }
@@ -123,6 +126,9 @@ async fn approved_tasks_claim_in_enqueue_order_and_survive_offline_reconnect() {
             workspace_id,
             name: "worker".into(),
             pane: replacement.id,
+            model: None,
+            client: None,
+            deliver_brief: false,
         })
         .await;
     let recovered = board(&mut daemon, workspace_id).await;

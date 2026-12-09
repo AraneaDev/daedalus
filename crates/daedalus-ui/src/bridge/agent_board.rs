@@ -148,7 +148,7 @@ fn validate(board: &Board, request: &Request, check: AgentBoardCheck) -> Result<
         |name: &str| board.orchestrator.as_deref() == Some(name) && board.participant_online(name);
     let stale_task = "The task changed. Check the latest board before taking another action.";
     match request {
-        Request::Join { name, pane } => {
+        Request::Join { name, pane, .. } => {
             let same_name = participant(name);
             let returning_owner = check.reconnect.then_some(name.as_str());
             if !board.can_bind_pane(*pane, returning_owner)
@@ -442,6 +442,10 @@ mod tests {
                 name: "worker".into(),
                 pane: PaneId::new(),
                 online: true,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             }],
             managed_busy: vec!["worker".into()],
             ..Board::default()
@@ -465,11 +469,19 @@ mod tests {
                     name: "retained".into(),
                     pane: bound,
                     online: false,
+                    client: None,
+                    model: None,
+                    nudges: true,
+                    last_output_at: None,
                 },
                 Participant {
                     name: "other".into(),
                     pane: PaneId::new(),
                     online: false,
+                    client: None,
+                    model: None,
+                    nudges: true,
+                    last_output_at: None,
                 },
             ],
             ..Default::default()
@@ -477,6 +489,9 @@ mod tests {
         let join = |name: &str, pane| Request::Join {
             name: name.into(),
             pane,
+            model: None,
+            client: None,
+            deliver_brief: false,
         };
         let register = AgentBoardCheck::default();
         let reconnect = AgentBoardCheck {
@@ -689,7 +704,11 @@ mod tests {
             &mut mutation,
             &ServerMessage::Response {
                 id: frame.id,
-                result: Ok(ResponsePayload::AgentBus(Reply::Updated { sequence: 8 })),
+                result: Ok(ResponsePayload::AgentBus(Reply::Updated {
+                    sequence: 8,
+                    joined_as: None,
+                    brief: None,
+                })),
             },
         )
         .await
@@ -700,7 +719,7 @@ mod tests {
         assert!(
             matches!(receive.try_recv().unwrap(), UiEvent::AgentBoardDetail {
             workspace_id: id, ticket: response_ticket, reply,
-        } if id == workspace_id && response_ticket == ticket && matches!(*reply, Reply::Updated { sequence: 8 }))
+        } if id == workspace_id && response_ticket == ticket && matches!(*reply, Reply::Updated { sequence: 8, .. }))
         );
         drop(refresh);
         assert!(

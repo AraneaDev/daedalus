@@ -79,6 +79,7 @@ impl State {
                         *after,
                         |kind| matches!(kind, EventKind::Message { to, .. } if to == name),
                     )?,
+                    unread: None,
                 })
             }),
             Request::Timeline { after } => self
@@ -97,6 +98,10 @@ impl State {
                 name: name.clone(),
                 pane,
                 online: online.contains(&pane),
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             })
             .collect()
     }
@@ -107,7 +112,7 @@ impl State {
         online: &HashSet<PaneId>,
     ) -> Result<Reply, ProtoError> {
         match request {
-            Request::Join { name, pane } => self.join(name, pane, online),
+            Request::Join { name, pane, .. } => self.join(name, pane, online),
             Request::Leave { name } => self.leave(name),
             Request::SelectOrchestrator { name } => {
                 self.require_online(&name, online)?;
@@ -180,6 +185,9 @@ impl State {
                 require_text("Message", &text, 4096)?;
                 self.record(EventKind::Message { from, to, text })?;
                 Ok(self.updated())
+            }
+            Request::SetNudges { .. } | Request::ReadInbox { .. } => {
+                Err(invalid("The daemon does not serve this request yet"))
             }
             Request::List | Request::Board | Request::Inbox { .. } | Request::Timeline { .. } => {
                 Err(ProtoError::Internal(
@@ -261,6 +269,8 @@ impl State {
         ) {
             return Ok(Reply::Updated {
                 sequence: previous.sequence,
+                joined_as: None,
+                brief: None,
             });
         }
         let proposal = self.take_proposal(task)?;
@@ -350,6 +360,8 @@ impl State {
         if let Some(previous) = self.events.iter().find(|previous| previous.kind == event) {
             return Ok(Reply::Updated {
                 sequence: previous.sequence,
+                joined_as: None,
+                brief: None,
             });
         }
         let index = self
@@ -393,6 +405,8 @@ impl State {
     fn updated(&self) -> Reply {
         Reply::Updated {
             sequence: self.sequence,
+            joined_as: None,
+            brief: None,
         }
     }
 

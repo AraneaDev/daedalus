@@ -2023,7 +2023,12 @@ fn browser_agent_event_text_matches_the_desktop() {
             | EventKind::TaskClaimed { .. }
             | EventKind::TaskFinished { .. }
             | EventKind::TaskCancelled { .. }
-            | EventKind::Message { .. } => {}
+            | EventKind::Message { .. }
+            | EventKind::PlanTaskReady { .. }
+            | EventKind::PlanSentBack { .. }
+            | EventKind::PlanTaskReported { .. }
+            | EventKind::BriefUndelivered { .. }
+            | EventKind::Unknown => {}
         }
     }
 

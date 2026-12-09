@@ -31,6 +31,9 @@ impl Fixture {
             fixture.bus(Request::Join {
                 name: name.into(),
                 pane,
+                model: None,
+                client: None,
+                deliver_brief: false,
             });
         }
         fixture.bus(Request::SelectOrchestrator {
@@ -274,6 +277,9 @@ fn standalone_board_reports_managed_occupancy_until_the_attempt_is_released() {
     f.bus(Request::Join {
         name: "builder".into(),
         pane: replacement,
+        model: None,
+        client: None,
+        deliver_brief: false,
     });
     assert_eq!(
         f.board().board.active.unwrap().tasks[0].status,
@@ -323,6 +329,9 @@ fn restart_interrupts_unrecognized_pane_and_recovery_invalidates_only_the_old_at
     f.bus(Request::Join {
         name: "builder".into(),
         pane: replacement,
+        model: None,
+        client: None,
+        deliver_brief: false,
     });
     let recover = |confirm_stopped| Command::Recover {
         plan_id: f.id,
@@ -361,6 +370,9 @@ fn cancelled_writer_holds_successor_until_offline_disposition_is_confirmed() {
     f.bus(Request::Join {
         name: "builder".into(),
         pane: f.builder,
+        model: None,
+        client: None,
+        deliver_brief: false,
     });
     f.id = Uuid::new_v4();
     f.start(vec![task("rewrite", "reviewer", TaskAccess::Write, &[])]);

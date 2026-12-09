@@ -174,6 +174,9 @@ impl Agent {
                 Request::Join {
                     name,
                     pane: PaneId(pane),
+                    model: None,
+                    client: None,
+                    deliver_brief: false,
                 },
             ),
             Action::Orchestrator { name, target } => (target, Request::SelectOrchestrator { name }),
