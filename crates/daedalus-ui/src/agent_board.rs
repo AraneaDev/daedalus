@@ -544,6 +544,8 @@ fn navigation_row(tab: Tab) -> Vec<Cell> {
 }
 
 pub(crate) const BOARD_TEXT_INSET: f32 = 9.;
+/// Extra space above a section heading in the board body, so sections read as groups.
+const BOARD_SECTION_SPACE: f32 = 10.;
 /// Outer margin of the board on desktop-width layouts, in logical pixels.
 pub(crate) const BOARD_WIDE_MARGIN: f32 = 24.;
 /// Widest the board grows before it centres, in logical pixels.

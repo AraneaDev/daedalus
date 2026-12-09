@@ -1,11 +1,11 @@
 use super::{
     Action, AgentBoard, Appearance, BOARD_CONTEXT_LINE_HEIGHT, BOARD_CONTEXT_POLICY_LINE_HEIGHT,
     BOARD_EXPLANATION_LINE_HEIGHT, BOARD_ITEM_GAP, BOARD_MAX_WIDTH, BOARD_META_LINE_HEIGHT,
-    BOARD_RESULT_LINE_HEIGHT, BOARD_SCROLLBAR_GUTTER, BOARD_TEXT_INSET, BOARD_WIDE_MARGIN, Board,
-    COMPACT_CONTEXT_WIDTH, COMPACT_TAB_STRIP_WIDTH, Cell, Details, Editor, EditorKind,
-    INBOX_MESSAGE_LINE_HEIGHT, PlanAction, PlanView, Rows, Tab, activity_rows, attention, button,
-    control, details_header, details_rows, editor_rows, feedback, inbox_compose, inbox_header,
-    inbox_openers, inbox_rows, label,
+    BOARD_RESULT_LINE_HEIGHT, BOARD_SCROLLBAR_GUTTER, BOARD_SECTION_SPACE, BOARD_TEXT_INSET,
+    BOARD_WIDE_MARGIN, Board, COMPACT_CONTEXT_WIDTH, COMPACT_TAB_STRIP_WIDTH, Cell, Details,
+    Editor, EditorKind, INBOX_MESSAGE_LINE_HEIGHT, PlanAction, PlanView, Rows, Tab, activity_rows,
+    attention, button, control, details_header, details_rows, editor_rows, feedback, inbox_compose,
+    inbox_header, inbox_openers, inbox_rows, label,
     label_layout::{finish_layout, measure_board_label, wrapped_label_lines},
     navigation_row, participant_action_width, participant_heading, participant_refresh_rows,
     participants_rows, plans, setup_step, task_rows,
@@ -1536,7 +1536,17 @@ fn layout_body_rows(
     let variable = flags.board_editor.is_none() && panel.plans.view.is_none();
     let mut offsets = Vec::with_capacity(rows.len() + 1);
     offsets.push(0.);
-    for line in &rows {
+    // Space above each section heading after the first, so sections read as groups.
+    let mut leads = Vec::with_capacity(rows.len());
+    for (index, line) in rows.iter().enumerate() {
+        let lead = if variable
+            && index > 0
+            && matches!(line.first(), Some((_, Appearance::Section, None)))
+        {
+            BOARD_SECTION_SPACE * scale
+        } else {
+            0.
+        };
         let height = if variable
             || matches!(
                 line.as_slice(),
@@ -1546,7 +1556,8 @@ fn layout_body_rows(
         } else {
             row_height
         };
-        offsets.push(offsets.last().unwrap() + height.min(list_view.height));
+        leads.push(lead);
+        offsets.push(offsets.last().unwrap() + (lead + height).min(list_view.height));
     }
     let actions = rows
         .iter()
@@ -1589,11 +1600,12 @@ fn layout_body_rows(
         .skip(visible.start)
         .take(visible.len())
     {
-        let height = offsets[index + 1] - offsets[index];
+        let lead = leads[index];
+        let height = offsets[index + 1] - offsets[index] - lead;
         let line_span = body_span(&line, span);
         b.push(
             line,
-            list_y + offsets[index] - offset,
+            list_y + offsets[index] + lead - offset,
             height,
             list_x,
             line_span,

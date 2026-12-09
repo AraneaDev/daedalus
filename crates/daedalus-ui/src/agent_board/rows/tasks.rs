@@ -156,10 +156,12 @@ pub(in crate::agent_board) fn task_rows(panel: &AgentBoard, board: &Board, wide:
             ),
             Appearance::Muted,
         )]);
-    } else if wide {
+    } else if wide && groups.iter().all(|group| group.len() > 1) {
         rows.extend(columns(&[&groups[0], &groups[1]]));
     } else {
-        rows.extend(groups.into_iter().flatten());
+        // A stage with no tasks would only add an empty heading, or an empty column on wide
+        // boards, so the stage that has tasks takes the full width.
+        rows.extend(groups.into_iter().filter(|group| group.len() > 1).flatten());
     }
     rows
 }

@@ -1260,3 +1260,90 @@ fn the_wide_board_uses_the_screen_with_even_margins_and_shared_edges() {
             .all(|&x| x == left)
     );
 }
+
+#[test]
+fn the_board_spaces_sections_and_drops_empty_task_stages() {
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::agent_board::{Appearance, Tab, layout};
+    use daedalus_ui::layout::Rect;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Board rhythm");
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    let queued = Task {
+        id: uuid::Uuid::new_v4(),
+        from: "lead".into(),
+        to: "lead".into(),
+        goal: "Check the release notes".into(),
+        done_when: "Notes reviewed".into(),
+        artifacts: vec![],
+        claimed: false,
+    };
+    show_board(
+        &mut w,
+        id,
+        Board {
+            participants: vec![Participant {
+                name: "lead".into(),
+                pane,
+                online: true,
+            }],
+            orchestrator: Some("lead".into()),
+            tasks: vec![queued.clone()],
+            ..Default::default()
+        },
+    );
+    let board = layout(&w.app.state, Rect::new(0., 0., 1400., 900.), 1.);
+    let item = |label: &str| {
+        board
+            .items
+            .iter()
+            .find(|item| item.label == label)
+            .unwrap_or_else(|| panic!("missing {label}"))
+    };
+    // Only one stage has tasks: no empty "In progress" heading or column.
+    assert!(
+        !board
+            .items
+            .iter()
+            .any(|item| item.label.starts_with("In progress"))
+    );
+    let heading = item("Queued · 1");
+    let task = item(&queued.goal);
+    assert_eq!(task.rect.x, heading.rect.x);
+    assert!(
+        task.rect.width > 1000.,
+        "the only stage takes the full width: {}",
+        task.rect.width
+    );
+    // A heading after other rows gets extra space above it.
+    let above = board
+        .items
+        .iter()
+        .filter(|other| {
+            other.rect.bottom() <= heading.rect.y && other.rect.x < heading.rect.right()
+        })
+        .map(|other| other.rect.bottom())
+        .fold(f32::MIN, f32::max);
+    assert!(
+        heading.rect.y - above >= 10.,
+        "space above the heading: {}",
+        heading.rect.y - above
+    );
+
+    w.app.state.agent_board.tab = Tab::Participants;
+    let board = layout(&w.app.state, Rect::new(0., 0., 1400., 900.), 1.);
+    let sections = board
+        .items
+        .iter()
+        .filter(|item| item.appearance == Appearance::Section && item.label == "Participants")
+        .collect::<Vec<_>>();
+    let policy = board
+        .items
+        .iter()
+        .find(|item| item.action == Some(Action::Mode(ApprovalMode::RequireApproval)))
+        .unwrap();
+    assert!(sections[0].rect.y - policy.rect.bottom() >= 10.);
+}
