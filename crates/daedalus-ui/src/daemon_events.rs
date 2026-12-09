@@ -319,6 +319,15 @@ impl DaedalusApp {
                     .terminal_close_modal
                     .fail_submission(pane_id, session, message);
             }
+            UiEvent::WorkspaceStopFailed {
+                workspace_id,
+                session,
+                message,
+            } => {
+                self.state
+                    .stop_workspace_modal
+                    .fail_submission(workspace_id, session, message);
+            }
             UiEvent::PaneClosed { pane_id } => self.on_pane_closed(pane_id),
             UiEvent::Snapshot(snapshot) => {
                 let pane_id = snapshot.pane_id;
@@ -463,6 +472,7 @@ impl DaedalusApp {
             self.run_pane_search();
         }
         self.state.recap.select(self.state.active_workspace_id);
+        self.state.refresh_stop_workspace_modal();
         if ctx.previous_workspace != self.state.active_workspace_id {
             self.cancel_divider_drag();
             self.prepare_active_workbench_layout();

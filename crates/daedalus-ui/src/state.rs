@@ -24,7 +24,8 @@ pub use activity::WorkspaceActivityRow;
 pub use dialogs::{
     ActionPaletteState, AgentPickerChoice, AgentReplacement, CloseTerminalModalState,
     CloseWorkspaceControl, CloseWorkspaceModalState, CommandGroup, GlobalCommand, PickerState,
-    SessionAction, TerminalMenuAction, WorkspaceLaunchAction, WorktreeControl, WorktreeModalState,
+    SessionAction, StopWorkspaceModalState, TerminalMenuAction, WorkspaceLaunchAction,
+    WorktreeControl, WorktreeModalState,
 };
 pub use search::{SearchControl, SearchState};
 pub use view::{
@@ -117,6 +118,7 @@ pub enum ActiveOverlay {
     Worktree,
     CloseWorkspace,
     CloseTerminal,
+    StopWorkspace,
     LocalAction,
     Search,
 }
@@ -186,6 +188,7 @@ pub struct AppState {
     pub worktree_modal: WorktreeModalState,
     pub close_modal: CloseWorkspaceModalState,
     pub terminal_close_modal: CloseTerminalModalState,
+    pub stop_workspace_modal: StopWorkspaceModalState,
     pub local_prompt: LocalPromptView,
     pub search: Option<SearchState>,
     pub spawning_workspaces: HashSet<WorkspaceId>,
@@ -227,6 +230,10 @@ impl AppState {
             (
                 self.terminal_close_modal.target.is_some(),
                 ActiveOverlay::CloseTerminal,
+            ),
+            (
+                self.stop_workspace_modal.target.is_some(),
+                ActiveOverlay::StopWorkspace,
             ),
             (self.search.is_some(), ActiveOverlay::Search),
         ]
@@ -294,6 +301,7 @@ impl AppState {
             worktree_modal: WorktreeModalState::default(),
             close_modal: CloseWorkspaceModalState::default(),
             terminal_close_modal: CloseTerminalModalState::default(),
+            stop_workspace_modal: StopWorkspaceModalState::default(),
             local_prompt: LocalPromptView::default(),
             search: None,
             spawning_workspaces: HashSet::new(),

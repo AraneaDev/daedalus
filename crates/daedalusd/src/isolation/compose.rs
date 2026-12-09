@@ -3,7 +3,9 @@ mod ports;
 
 #[cfg(test)]
 pub use down::run_compose_down;
-pub(crate) use down::run_compose_down_with_env;
+pub(crate) use down::{
+    run_compose_down_with_env, run_compose_start_with_env, run_compose_stop_with_env,
+};
 pub(super) use ports::{ParsedPortEntry, parse_compose_ports, render_compose_override};
 use std::path::{Path, PathBuf};
 

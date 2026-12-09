@@ -164,6 +164,8 @@ pub enum GlobalCommand {
     AddTerminal,
     NextWorkspace,
     PreviousWorkspace,
+    StopWorkspace,
+    StartWorkspace,
     MoveProjectUp,
     MoveProjectDown,
     ToggleWorkspaceSidebar,
@@ -194,6 +196,8 @@ impl GlobalCommand {
             Self::AddTerminal => "Add terminal",
             Self::NextWorkspace => "Next workspace",
             Self::PreviousWorkspace => "Previous workspace",
+            Self::StopWorkspace => "Stop workspace",
+            Self::StartWorkspace => "Start workspace",
             Self::MoveProjectUp => "Move project up",
             Self::MoveProjectDown => "Move project down",
             Self::ToggleWorkspaceSidebar => "Toggle workspace sidebar",
@@ -235,6 +239,8 @@ impl GlobalCommand {
             Self::ResizeTerminalSplits => "resize terminal splits (f6)",
             Self::CloseImagePreview => "close terminal",
             Self::RunTests => "run tests saved runners",
+            Self::StopWorkspace => "docker compose stop containers terminals",
+            Self::StartWorkspace => "docker compose start containers terminals",
             _ => "",
         };
         self.label().to_lowercase().contains(query) || aliases.contains(query)
@@ -257,6 +263,7 @@ impl GlobalCommand {
             Self::WorkspaceSessions => ("Cmd+Shift+U", "Ctrl+Shift+U"),
             Self::NextWorkspace => ("Ctrl+Tab", "Ctrl+Tab"),
             Self::PreviousWorkspace => ("Ctrl+Shift+Tab", "Ctrl+Shift+Tab"),
+            Self::StopWorkspace | Self::StartWorkspace => ("Cmd+Shift+O", "Ctrl+Shift+O"),
             Self::MoveProjectUp => ("Ctrl+Shift+PageUp", "Ctrl+Shift+PageUp"),
             Self::MoveProjectDown => ("Ctrl+Shift+PageDown", "Ctrl+Shift+PageDown"),
             Self::ToggleWorkspaceSidebar => ("Cmd+Shift+B", "Ctrl+Shift+B"),
@@ -271,8 +278,13 @@ impl GlobalCommand {
     }
 
     pub fn confirmation_description(self) -> Option<&'static str> {
-        (self == Self::CloseTerminal)
-            .then_some("Stops the selected terminal process after confirmation.")
+        match self {
+            Self::CloseTerminal => Some("Stops the selected terminal process after confirmation."),
+            Self::StopWorkspace => Some(
+                "Stops the terminals and Compose containers of this workspace after confirmation.",
+            ),
+            _ => None,
+        }
     }
 
     pub fn ui_action(self) -> UiAction {
@@ -287,6 +299,8 @@ impl GlobalCommand {
             Self::AddTerminal => UiAction::OpenTerminalLaunch,
             Self::NextWorkspace => UiAction::SwitchWorkspaceNext,
             Self::PreviousWorkspace => UiAction::SwitchWorkspacePrev,
+            Self::StopWorkspace => UiAction::StopWorkspace,
+            Self::StartWorkspace => UiAction::StartWorkspace,
             Self::MoveProjectUp => UiAction::MoveProject { up: true },
             Self::MoveProjectDown => UiAction::MoveProject { up: false },
             Self::ToggleWorkspaceSidebar => UiAction::ToggleSidebar,

@@ -5,9 +5,11 @@ mod ports;
 pub(crate) use compose::find_compose_file;
 #[cfg(test)]
 pub use compose::run_compose_down;
-pub(crate) use compose::run_compose_down_with_env;
 pub(crate) use compose::sanitize_compose_project;
 use compose::{ParsedPortEntry, parse_compose_ports, render_compose_override};
+pub(crate) use compose::{
+    run_compose_down_with_env, run_compose_start_with_env, run_compose_stop_with_env,
+};
 use daedalus_proto::WorkspaceId;
 use dotenv::{EnvScanResult, rewrite_localhost_url_port, scan_env_file};
 use ports::allocate_port_offset;

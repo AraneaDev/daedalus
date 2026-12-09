@@ -110,6 +110,25 @@ impl OverlayQuads<'_> {
     }
 
     pub(super) fn close_terminal(&mut self) {
+        let state = &self.state.terminal_close_modal;
+        let confirm_enabled = state
+            .target
+            .is_some_and(|id| self.state.can_close_terminal(id));
+        let focused = state.confirm_focused && confirm_enabled;
+        self.confirmation(focused, state.submitting);
+    }
+
+    pub(super) fn stop_workspace(&mut self) {
+        let state = &self.state.stop_workspace_modal;
+        let confirm_enabled = state
+            .target
+            .is_some_and(|id| self.state.can_stop_workspace(id));
+        let focused = state.confirm_focused && confirm_enabled;
+        self.confirmation(focused, state.submitting);
+    }
+
+    /// Frame and Cancel/confirm buttons of a two-button confirmation.
+    fn confirmation(&mut self, confirm_focused: bool, submitting: bool) {
         let (modal, buttons) =
             crate::layout::overlays::confirmation_rects(self.screen.0, self.screen.1, self.s);
         let metrics = close_modal_metrics(modal, self.s);
@@ -121,11 +140,7 @@ impl OverlayQuads<'_> {
             self.border_w,
             metrics.header(modal).height,
         );
-        let state = &self.state.terminal_close_modal;
-        let confirm_enabled = state
-            .target
-            .is_some_and(|id| self.state.can_close_terminal(id));
-        let focused = usize::from(state.confirm_focused && confirm_enabled);
+        let focused = usize::from(confirm_focused);
         for (index, rect) in buttons.into_iter().enumerate() {
             push_control(
                 self.quads,
@@ -135,7 +150,7 @@ impl OverlayQuads<'_> {
                 self.border_w,
                 4. * metrics.scale,
             );
-            if !state.submitting && index == focused {
+            if !submitting && index == focused {
                 push_focus_underline(self.quads, rect, metrics.scale, self.theme.text_muted);
             }
         }

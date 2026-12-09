@@ -505,6 +505,10 @@ pub struct Workspace<P> {
     /// Older daemons omit this capability.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compose_teardown_available: Option<bool>,
+    /// The user stopped this workspace: its terminals and Compose containers stay stopped
+    /// until it is started again. Older daemons omit this and never stop workspaces.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
 }
 
 impl<P> Workspace<P> {
@@ -529,11 +533,12 @@ impl<P> Workspace<P> {
             project: self.project,
             setup: self.setup,
             compose_teardown_available: self.compose_teardown_available,
+            stopped: self.stopped,
         }
     }
 
     pub fn needs_default_panes(&self) -> bool {
-        self.default_panes_pending.unwrap_or(self.panes.is_empty())
+        !self.stopped && self.default_panes_pending.unwrap_or(self.panes.is_empty())
     }
 }
 

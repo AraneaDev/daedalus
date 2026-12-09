@@ -28,6 +28,14 @@ impl AppState {
             (NextWorkspace, self.workspaces.len() > 1),
             (PreviousWorkspace, self.workspaces.len() > 1),
             (
+                StopWorkspace,
+                connected && self.active_stoppable_workspace().is_some(),
+            ),
+            (
+                StartWorkspace,
+                connected && self.active_startable_workspace().is_some(),
+            ),
+            (
                 MoveProjectUp,
                 connected && self.moved_project_order(true).is_some(),
             ),
@@ -70,6 +78,84 @@ impl AppState {
             CommandGroup::App => 2,
         });
         commands
+    }
+
+    /// The active workspace when it has running terminals that Stop workspace would stop.
+    pub fn active_stoppable_workspace(&self) -> Option<&super::WorkspaceView> {
+        self.active_workspace()
+            .filter(|ws| self.workspace_has_running_terminals(ws))
+    }
+
+    /// The active workspace when Start workspace applies: the user stopped it, or every
+    /// terminal is gone or exited and no default terminals are about to start.
+    pub fn active_startable_workspace(&self) -> Option<&super::WorkspaceView> {
+        self.active_workspace().filter(|ws| {
+            !self.spawning_workspaces.contains(&ws.id)
+                && (ws.stopped
+                    || (!ws.needs_default_panes() && !self.workspace_has_running_terminals(ws)))
+        })
+    }
+
+    fn workspace_has_running_terminals(&self, ws: &super::WorkspaceView) -> bool {
+        self.running_terminal_count(ws) > 0
+    }
+
+    fn running_terminal_count(&self, ws: &super::WorkspaceView) -> usize {
+        self.workspace_panes(ws)
+            .filter(|pane| !matches!(pane.status, daedalus_proto::PaneStatus::Exited { .. }))
+            .count()
+    }
+
+    /// Whether the Stop workspace confirmation for `id` still applies: connected, still
+    /// the active workspace, and still running terminals.
+    pub fn can_stop_workspace(&self, id: WorkspaceId) -> bool {
+        self.connection == ConnectionState::Connected
+            && self
+                .active_stoppable_workspace()
+                .is_some_and(|ws| ws.id == id)
+    }
+
+    /// Closes the Stop workspace confirmation once stopping no longer applies, which is
+    /// also how a successful stop closes it.
+    pub fn refresh_stop_workspace_modal(&mut self) {
+        if self
+            .stop_workspace_modal
+            .target
+            .is_some_and(|id| !self.can_stop_workspace(id))
+        {
+            self.stop_workspace_modal.close();
+        }
+    }
+
+    fn stopping_workspace(&self) -> Option<&super::WorkspaceView> {
+        let target = self.stop_workspace_modal.target?;
+        self.workspaces.iter().find(|ws| ws.id == target)
+    }
+
+    pub fn stopping_workspace_title(&self) -> Option<String> {
+        let ws = self.stopping_workspace()?;
+        Some(format!(
+            "Stop {}?",
+            crate::workspace_labels::workspace_display_label(ws, &self.workspaces)
+        ))
+    }
+
+    pub fn stopping_workspace_notice(&self) -> Option<String> {
+        let ws = self.stopping_workspace()?;
+        let count = self.running_terminal_count(ws);
+        let terminals = if count == 1 {
+            "1 running terminal".to_string()
+        } else {
+            format!("{count} running terminals")
+        };
+        Some(if ws.compose_project_name.is_some() {
+            format!(
+                "This stops {terminals} and runs docker compose stop. \
+                 Containers and volumes are kept. Start workspace brings them back."
+            )
+        } else {
+            format!("This stops {terminals}. Start workspace brings them back.")
+        })
     }
 
     /// The repository order after moving the active workspace's project one group up or

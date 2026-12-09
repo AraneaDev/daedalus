@@ -150,6 +150,8 @@ impl Registry {
             compose_project_name: None,
             compose_project_override: None,
             compose_requires_caller_environment: false,
+            stopped: false,
+            relaunch_assignments: Vec::new(),
         });
         entry.slot_index = slot_index;
         Self::prepare_registered_workspace(
@@ -521,6 +523,8 @@ fn build_workspace_record(
         },
         compose_removed: false,
         worktree_removed: false,
+        stopped: entry.stopped,
+        relaunch_assignments: entry.relaunch_assignments.clone(),
         lifecycle: Default::default(),
         widget_commands: Default::default(),
         journal: Journal::default(),

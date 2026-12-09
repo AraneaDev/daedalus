@@ -254,7 +254,10 @@ impl Registry {
         let ws = workspaces
             .get(&workspace_id)
             .ok_or(ProtoError::WorkspaceNotFound(workspace_id))?;
-        if matches!(&ws.default_panes, DefaultPanes::Pending(done) if !done.contains(&role)) {
+        // A stopped workspace starts its terminals only through Start.
+        if !ws.stopped
+            && matches!(&ws.default_panes, DefaultPanes::Pending(done) if !done.contains(&role))
+        {
             drop(workspaces);
             let saved = match project_commands {
                 ProjectCommands::Launch => {

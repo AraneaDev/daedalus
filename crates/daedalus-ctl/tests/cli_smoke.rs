@@ -2040,6 +2040,7 @@ mod workspace_import_peer {
             project: Default::default(),
             setup: None,
             default_panes_pending: None,
+            stopped: false,
             slot_index: 0,
             injected_env: Default::default(),
             panes: Vec::new(),

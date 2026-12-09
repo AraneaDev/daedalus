@@ -34,7 +34,13 @@ impl AppState {
                 Some("Choose Launch → Start default terminals."),
             ));
         }
-        let title = if workspace.panes.is_empty() {
+        let saved_setup = workspace
+            .setup
+            .as_ref()
+            .is_some_and(|setup| !setup.is_empty());
+        let title = if workspace.stopped {
+            "Workspace stopped"
+        } else if workspace.panes.is_empty() {
             "No terminals open"
         } else {
             match role {
@@ -43,7 +49,14 @@ impl AppState {
                 PaneRole::Runner => "No runner terminal open",
             }
         };
-        Some((title, Some("Choose Launch to start a session.")))
+        let hint = if (workspace.stopped || workspace.panes.is_empty()) && saved_setup {
+            "Choose Start workspace to relaunch its saved terminals."
+        } else if workspace.stopped {
+            "Choose Start workspace to start its terminals again."
+        } else {
+            "Choose Launch to start a session."
+        };
+        Some((title, Some(hint)))
     }
 
     pub fn focus_clicked_pane(&mut self, role: PaneRole) {

@@ -248,6 +248,70 @@ impl TextRenderer {
         width: f32,
         height: f32,
     ) {
+        let close = &state.terminal_close_modal;
+        let lines = std::iter::once((state.closing_terminal_notice().to_owned(), theme.text_muted))
+            .chain(
+                state
+                    .closing_terminal_label()
+                    .map(|label| (label, theme.text_primary)),
+            )
+            .chain(submission_line(close.submission_status(), theme))
+            .collect();
+        self.build_confirmation_items(
+            theme,
+            (width, height),
+            Confirmation {
+                title: "Close terminal?",
+                title_icon: WorkbenchIcon::Close,
+                lines,
+                confirm: "Close terminal",
+                confirm_icon: WorkbenchIcon::Close,
+                enabled: !close.submitting
+                    && close.target.is_some_and(|id| state.can_close_terminal(id)),
+            },
+        );
+    }
+
+    pub(super) fn build_stop_workspace_items(
+        &mut self,
+        state: &AppState,
+        theme: &Theme,
+        width: f32,
+        height: f32,
+    ) {
+        let modal = &state.stop_workspace_modal;
+        let title = state
+            .stopping_workspace_title()
+            .unwrap_or_else(|| "Stop workspace?".into());
+        let lines = state
+            .stopping_workspace_notice()
+            .map(|notice| (notice, theme.text_muted))
+            .into_iter()
+            .chain(submission_line(modal.submission_status(), theme))
+            .collect();
+        self.build_confirmation_items(
+            theme,
+            (width, height),
+            Confirmation {
+                title: &title,
+                title_icon: WorkbenchIcon::Interrupt,
+                lines,
+                confirm: "Stop workspace",
+                confirm_icon: WorkbenchIcon::Interrupt,
+                enabled: !modal.submitting
+                    && modal.target.is_some_and(|id| state.can_stop_workspace(id)),
+            },
+        );
+    }
+
+    /// A two-button confirmation: title, wrapped lines, then Cancel and a destructive
+    /// confirm button.
+    fn build_confirmation_items(
+        &mut self,
+        theme: &Theme,
+        (width, height): (f32, f32),
+        dialog: Confirmation<'_>,
+    ) {
         let (modal, [cancel, confirm]) =
             crate::layout::overlays::confirmation_rects(width, height, self.scale_factor);
         let metrics = close_modal_metrics(modal, self.scale_factor);
@@ -255,8 +319,8 @@ impl TextRenderer {
         let font_scale = s / self.scale_factor;
         let inset = if metrics.compact { 8. } else { 16. } * s;
         self.push_dialog_title(
-            "Close terminal?",
-            WorkbenchIcon::Close,
+            dialog.title,
+            dialog.title_icon,
             metrics.header(modal),
             theme.text_primary,
             0.,
@@ -270,29 +334,7 @@ impl TextRenderer {
         );
         let line = 16. * s;
         let mut top = content.y;
-        for (text, color) in
-            std::iter::once((state.closing_terminal_notice().to_owned(), theme.text_muted))
-                .chain(
-                    state
-                        .closing_terminal_label()
-                        .map(|label| (label, theme.text_primary)),
-                )
-                .chain(
-                    state
-                        .terminal_close_modal
-                        .submission_status()
-                        .map(|(message, error)| {
-                            (
-                                message.to_owned(),
-                                if error {
-                                    theme.status_err
-                                } else {
-                                    theme.text_muted
-                                },
-                            )
-                        }),
-                )
-        {
+        for (text, color) in dialog.lines {
             if let Some(item) = self.build_chrome_text(
                 ChromeLineSpec {
                     text: &text,
@@ -316,22 +358,19 @@ impl TextRenderer {
                 self.modal_items.push(item);
             }
         }
-        let close = &state.terminal_close_modal;
-        let enabled =
-            !close.submitting && close.target.is_some_and(|id| state.can_close_terminal(id));
         for (text, rect, color) in [
             ("Cancel", cancel, theme.text_primary),
             (
-                "Close terminal",
+                dialog.confirm,
                 confirm,
-                if enabled {
+                if dialog.enabled {
                     theme.status_err
                 } else {
                     theme.text_muted
                 },
             ),
         ] {
-            let icon_space = if text == "Close terminal" && rect.width >= 112. * s {
+            let icon_space = if text == dialog.confirm && rect.width >= 112. * s {
                 20. * s
             } else {
                 0.
@@ -356,10 +395,32 @@ impl TextRenderer {
             if let Some(item) = self.build_chrome_text(label, ChromeText::CENTERED) {
                 if icon_space > 0. {
                     let icon = Rect::new(item.left - icon_space, rect.y, 14. * s, rect.height);
-                    self.modal_icon(WorkbenchIcon::Close, icon, 14. * s, color);
+                    self.modal_icon(dialog.confirm_icon, icon, 14. * s, color);
                 }
                 self.modal_items.push(item);
             }
         }
     }
+}
+
+struct Confirmation<'a> {
+    title: &'a str,
+    title_icon: WorkbenchIcon,
+    lines: Vec<(String, theme::Rgba)>,
+    confirm: &'a str,
+    confirm_icon: WorkbenchIcon,
+    enabled: bool,
+}
+
+fn submission_line(status: Option<(&str, bool)>, theme: &Theme) -> Option<(String, theme::Rgba)> {
+    status.map(|(message, error)| {
+        (
+            message.to_owned(),
+            if error {
+                theme.status_err
+            } else {
+                theme.text_muted
+            },
+        )
+    })
 }

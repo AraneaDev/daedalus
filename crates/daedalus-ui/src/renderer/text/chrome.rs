@@ -605,6 +605,38 @@ mod tests {
     }
 
     #[test]
+    fn an_emptied_workspace_points_at_start_workspace() {
+        let (mut state, _) = make_state_with_agent_row();
+        let id = state.focused_pane_id().unwrap();
+        state.remove_session(id);
+        let workspace = state.active_workspace_mut().unwrap();
+        workspace.default_panes_pending = Some(false);
+        workspace.setup = Some(vec![daedalus_proto::Assignment {
+            id: "coding-agent".into(),
+            name: "Coding agent".into(),
+            role: PaneRole::Agent,
+            argv: vec!["claude".into()],
+        }]);
+        assert_eq!(
+            state.terminal_guidance(PaneRole::Agent),
+            Some((
+                "No terminals open",
+                Some("Choose Start workspace to relaunch its saved terminals.")
+            ))
+        );
+        let workspace = state.active_workspace_mut().unwrap();
+        workspace.setup = None;
+        workspace.stopped = true;
+        assert_eq!(
+            state.terminal_guidance(PaneRole::Agent),
+            Some((
+                "Workspace stopped",
+                Some("Choose Start workspace to start its terminals again.")
+            ))
+        );
+    }
+
+    #[test]
     fn empty_terminal_guidance_tracks_default_terminal_startup_and_connection() {
         let (mut state, _) = make_state_with_agent_row();
         let id = state.focused_pane_id().unwrap();

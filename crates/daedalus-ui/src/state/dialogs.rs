@@ -3,6 +3,7 @@ mod agent_picker;
 mod close_terminal;
 mod close_workspace;
 mod commands;
+mod stop_workspace;
 mod worktree;
 
 pub use action_palette::ActionPaletteState;
@@ -13,4 +14,5 @@ pub use commands::{
     AgentReplacement, CommandGroup, GlobalCommand, SessionAction, TerminalMenuAction,
     WorkspaceLaunchAction,
 };
+pub use stop_workspace::StopWorkspaceModalState;
 pub use worktree::{WorktreeControl, WorktreeModalState};

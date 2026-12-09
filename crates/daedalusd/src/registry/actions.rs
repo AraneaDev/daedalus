@@ -128,7 +128,8 @@ impl Registry {
                         workspace.name.clone(),
                         workspace.root_dir.clone(),
                         workspace.pane_ids.clone(),
-                        matches!(workspace.default_panes, DefaultPanes::Pending(_)),
+                        !workspace.stopped
+                            && matches!(workspace.default_panes, DefaultPanes::Pending(_)),
                     )
                 };
                 Ok(ActionResult::WorkspaceState {

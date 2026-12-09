@@ -1131,7 +1131,7 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
 @media (forced-colors: active) {
   #terminal-menu .button-list button:focus-visible { border-inline-start-color: Highlight; }
 }
-#submit-close { justify-content: center; }
+#submit-close, #submit-stop-workspace { justify-content: center; }
 #terminal-input-form { margin-top: 8px; padding-top: 4px; border-top: 1px solid var(--line); }
 #terminal-input-form .controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: center; }
 #terminal-input-form :is(input, button) { padding-block: 3px; }
@@ -2646,20 +2646,20 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
   .form-grid > label { margin-block-start: var(--space-1); }
 }
 
-:is(#client-local-approval, #workspace-close-dialog, #confirm-close) { max-width: min(440px, calc(100vw - 24px)); }
-:is(#client-local-approval, #workspace-close-dialog, #confirm-close)[open] {
+:is(#client-local-approval, #workspace-close-dialog, #confirm-close, #confirm-stop-workspace) { max-width: min(440px, calc(100vw - 24px)); }
+:is(#client-local-approval, #workspace-close-dialog, #confirm-close, #confirm-stop-workspace)[open] {
   --dialog-inset: 16px;
   min-height: min(272px, calc(100dvh - 24px));
 }
-:is(#client-local-approval, #confirm-close)[open] {
+:is(#client-local-approval, #confirm-close, #confirm-stop-workspace)[open] {
   display: flex; flex-direction: column;
   padding-block-end: 28px;
 }
-:is(#client-local-approval, #workspace-close-dialog, #confirm-close) > h2 { min-height: 38px; font-size: 14px; font-weight: 400; }
-:is(#client-local-approval, #workspace-close-dialog, #confirm-close) > p { font-size: 13px; }
+:is(#client-local-approval, #workspace-close-dialog, #confirm-close, #confirm-stop-workspace) > h2 { min-height: 38px; font-size: 14px; font-weight: 400; }
+:is(#client-local-approval, #workspace-close-dialog, #confirm-close, #confirm-stop-workspace) > p { font-size: 13px; }
 #client-local-requester { color: var(--muted); }
 #client-local-target { overflow-wrap: anywhere; max-height: 45vh; overflow: auto; }
-#client-local-approval > .controls, #confirm-close > .dialog-actions {
+#client-local-approval > .controls, :is(#confirm-close, #confirm-stop-workspace) > .dialog-actions {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
   margin-block-start: auto; padding-block-start: var(--space-3);
 }
@@ -2694,7 +2694,7 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
   .dialog-action-full { display: none; }
   .dialog-action-compact { display: inline; }
 }
-:is(#workspace-close-dialog, #confirm-close) > h2 { margin-block-end: 8px; }
+:is(#workspace-close-dialog, #confirm-close, #confirm-stop-workspace) > h2 { margin-block-end: 8px; }
 #close-pane-summary { color: var(--muted); line-height: 16px; }
 #close-pane-target { margin-block-start: 3px; line-height: 16px; overflow-wrap: anywhere; }
 :is(#close-pane-target, #close-pane-status):empty { display: none; }
@@ -2703,12 +2703,12 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
   max-block-size: min(36dvh, 12em); overflow: auto;
 }
 @media (min-width: 781px) and (not (pointer: coarse)) {
-  :is(#client-local-approval, #workspace-close-dialog, #confirm-close) button { min-height: var(--button-height); padding-block: 0; font-size: 13px; }
+  :is(#client-local-approval, #workspace-close-dialog, #confirm-close, #confirm-stop-workspace) button { min-height: var(--button-height); padding-block: 0; font-size: 13px; }
   #workspace-close-options > .checkbox { min-height: 32px; }
 }
 @media (max-width: 780px), (pointer: coarse) {
   #client-local-approval > .controls button,
-  #confirm-close > .dialog-actions button,
+  :is(#confirm-close, #confirm-stop-workspace) > .dialog-actions button,
   #workspace-close-form .dialog-actions button,
   #workspace-close-options > .checkbox { min-height: var(--control-touch-height); }
 }

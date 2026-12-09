@@ -60,6 +60,8 @@ const workspaceAgentLabels = {
 };
 
 function workspaceAgent(workspace) {
+  // Mirrors the desktop rail: a stopped workspace says so until it is started again.
+  if (workspace.stopped) return ["Stopped", "muted"];
   const agents = (workspace.panes ?? []).filter(({ role }) => role === "agent");
   if (agents.some((pane) => typeof pane.status === "string" && pane.agent_state === "waiting_for_approval")) {
     return workspaceAgentLabels.waiting_for_approval;

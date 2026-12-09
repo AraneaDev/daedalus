@@ -293,6 +293,7 @@ async fn round_trips_phase3_types_rpcs_and_events() {
         setup: None,
         compose_teardown_available: Some(true),
         default_panes_pending: None,
+        stopped: false,
         id: ws_id,
         name: "feat-auth".to_string(),
         root_dir: PathBuf::from("/tmp/wt1"),
@@ -468,6 +469,7 @@ async fn round_trips_manifest_and_search_rpcs() {
         setup: None,
         compose_teardown_available: None,
         default_panes_pending: None,
+        stopped: false,
         id: ws_id,
         name: "manifest-ws".to_string(),
         root_dir: PathBuf::from("/tmp/manifest-ws"),
@@ -658,6 +660,7 @@ async fn round_trips_v0_0_3_types_rpcs_and_events() {
         setup: None,
         compose_teardown_available: None,
         default_panes_pending: None,
+        stopped: false,
         id: ws_id,
         name: "wt1".to_string(),
         root_dir: PathBuf::from("/tmp/wt1"),
@@ -933,6 +936,7 @@ async fn round_trips_v0_0_6_auth_action_rpcs_and_manifest_actions() {
         setup: None,
         compose_teardown_available: None,
         default_panes_pending: None,
+        stopped: false,
         id: ws_id,
         name: "actions-ws".to_string(),
         root_dir: PathBuf::from("/tmp/actions-ws"),
@@ -1000,4 +1004,30 @@ fn status_level_ids_match_the_serde_names_and_rank_by_severity() {
     assert!(StatusLevel::ALL.windows(2).all(|pair| pair[0] < pair[1]));
     assert_eq!(StatusLevel::Info.severity_label(), "Status");
     assert_eq!(StatusLevel::Info.label(), "Info");
+}
+
+#[test]
+fn stopped_workspaces_round_trip_and_older_daemons_read_as_running() {
+    let id = WorkspaceId::new();
+    let older = serde_json::json!({
+        "id": id, "name": "api", "root_dir": "/src/api", "slot_index": 0,
+        "injected_env": {}, "panes": []
+    });
+    let mut workspace: WorkspaceInfo = serde_json::from_value(older).unwrap();
+    assert!(!workspace.stopped);
+    assert!(
+        serde_json::to_value(&workspace)
+            .unwrap()
+            .get("stopped")
+            .is_none(),
+        "a running workspace keeps the wire format older clients know"
+    );
+    workspace.stopped = true;
+    let encoded = rmp_serde::to_vec_named(&workspace).unwrap();
+    let decoded: WorkspaceInfo = rmp_serde::from_slice(&encoded).unwrap();
+    assert!(decoded.stopped);
+    assert!(
+        !decoded.needs_default_panes(),
+        "a stopped workspace waits for Start"
+    );
 }

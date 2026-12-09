@@ -30,6 +30,7 @@ impl AppState {
         self.picker.close();
         self.worktree_modal.close();
         self.terminal_close_modal.close();
+        self.stop_workspace_modal.close();
         self.advance_terminal_navigation();
     }
 

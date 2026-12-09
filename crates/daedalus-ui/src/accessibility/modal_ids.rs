@@ -10,6 +10,7 @@ use daedalus_proto::WorkspaceId;
 pub(crate) struct ModalIds {
     close_modal: Option<(u64, NodeId)>,
     close_terminal: Option<(u64, NodeId)>,
+    stop_workspace: Option<(u64, NodeId)>,
     local_prompt: Option<(uuid::Uuid, NodeId)>,
     search: Option<(u64, NodeId)>,
     dividers: Option<(WorkspaceId, NodeId)>,
@@ -63,6 +64,21 @@ impl ModalIds {
 
     pub(super) fn terminal_close_base(&self, session: u64) -> Option<NodeId> {
         self.close_terminal
+            .filter(|(opened, _)| *opened == session)
+            .map(|(_, base)| base)
+    }
+
+    pub(super) fn register_stop_workspace(&mut self, session: u64, serial: &mut u64) -> NodeId {
+        if let Some(base) = self.stop_workspace_base(session) {
+            return base;
+        }
+        let base = next_control_group(serial);
+        self.stop_workspace = Some((session, base));
+        base
+    }
+
+    pub(super) fn stop_workspace_base(&self, session: u64) -> Option<NodeId> {
+        self.stop_workspace
             .filter(|(opened, _)| *opened == session)
             .map(|(_, base)| base)
     }

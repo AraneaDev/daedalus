@@ -76,6 +76,83 @@ pub(super) async fn close_workspace(
     close.map(|_| ())
 }
 
+/// Stops the workspace's terminals and Compose containers. The daemon announces the
+/// membership change, so every window reloads the stopped workspace.
+pub(super) async fn stop_workspace(
+    conn: &RpcConnection,
+    sink: &Arc<dyn UiEventSink>,
+    workspace_id: WorkspaceId,
+    session: u64,
+) -> Result<(), RpcError> {
+    let fail = |message: String| {
+        sink.emit(UiEvent::WorkspaceStopFailed {
+            workspace_id,
+            session,
+            message,
+        });
+    };
+    if !conn.supports("workspace.stop") {
+        fail("Upgrade the daemon to stop workspaces.".into());
+        return Ok(());
+    }
+    let stop = async {
+        let value = conn
+            .action(ActionV2::StopWorkspace { workspace_id })
+            .await?;
+        match typed_actions::rpc_value(value)? {
+            ResponsePayload::Ok => Ok(()),
+            _ => Err(typed_actions::unexpected("workspace stop")),
+        }
+    };
+    match stop.await {
+        Err(RpcError::Proto(error)) => {
+            fail(error.to_string());
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+/// Starts a stopped workspace's Compose containers, then publishes the terminals the
+/// daemon started for it.
+pub(super) async fn start_workspace(
+    conn: &RpcConnection,
+    sink: &Arc<dyn UiEventSink>,
+    workspace_id: WorkspaceId,
+    default_agent: AgentPreset,
+) -> Result<(), RpcError> {
+    let result = async {
+        if !conn.supports("workspace.start") {
+            sink.emit(UiEvent::Toast {
+                message: "Upgrade the daemon to start workspaces.".into(),
+                is_error: true,
+            });
+            return Err(None);
+        }
+        let action = ActionV2::StartWorkspace {
+            workspace_id,
+            options: provision_options(default_agent, DEFAULT_PANE_COLS, DEFAULT_PANE_ROWS),
+        };
+        let provisioned = provision_result(conn, action).await.map_err(Some)?;
+        let workspace = load_workspace(conn, workspace_id).await.map_err(Some)?;
+        publish_provisioned(conn, sink, workspace, provisioned.outcomes)
+            .await
+            .map_err(Some)
+    }
+    .await;
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            // Let the client offer Start again instead of waiting on terminals.
+            sink.emit(UiEvent::WorkspacePanesEnsured {
+                workspace_id,
+                complete: false,
+            });
+            error.map_or(Ok(()), Err)
+        }
+    }
+}
+
 /// Stores the project order on the daemon, which then announces a membership change so
 /// every window reloads its list in the new order.
 pub(super) async fn set_project_order(
@@ -794,6 +871,7 @@ mod tests {
             project: Default::default(),
             setup: None,
             default_panes_pending,
+            stopped: false,
         }
     }
 

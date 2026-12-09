@@ -93,6 +93,35 @@ fn short_terminal_close_keeps_failure_visible_with_a_long_session_name() {
 }
 
 #[test]
+fn stop_workspace_confirmation_names_the_workspace_and_keeps_failures_visible() {
+    let mut frame = Frame::new();
+    frame.state.connection = ConnectionState::Connected;
+    let workspace = frame.state.active_workspace_id.unwrap();
+    frame.state.stop_workspace_modal.open(workspace);
+    let title = frame.state.stopping_workspace_title().unwrap();
+    let notice = frame.state.stopping_workspace_notice().unwrap();
+
+    let labels = frame.labels(1200., 800.);
+    for expected in [title.as_str(), notice.as_str(), "Cancel", "Stop workspace"] {
+        assert!(
+            labels.iter().any(|label| label == expected),
+            "{expected:?} missing from {labels:?}"
+        );
+    }
+
+    let modal = &mut frame.state.stop_workspace_modal;
+    modal.start_submission();
+    let labels = frame.labels(1200., 800.);
+    assert!(labels.iter().any(|label| label == "Stopping workspace…"));
+
+    let modal = &mut frame.state.stop_workspace_modal;
+    modal.fail_submission(workspace, modal.session(), "Compose stop failed.".into());
+    let labels = frame.labels(320., 192.);
+    assert!(labels.iter().any(|label| label == "Compose stop failed."));
+    assert!(labels.iter().any(|label| label == "Stop workspace"));
+}
+
+#[test]
 fn diagnostics_render_compact_actions_and_name_the_focused_action() {
     use crate::renderer::workbench_icons::WorkbenchIcon;
     let mut frame = Frame::new();

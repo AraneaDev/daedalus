@@ -1,10 +1,10 @@
 use super::{
     ACTIONS, CLOSE, CLOSE_TERMINAL, FAILURE_RECIPIENTS, LOCAL_ACTION, NEW_WORKSPACE, PICKER,
-    SEARCH, SETTINGS, SETUP_REVIEW, TerminalControls, WORKTREE,
+    SEARCH, SETTINGS, SETUP_REVIEW, STOP_WORKSPACE, TerminalControls, WORKTREE,
 };
 use super::{
     close_terminal, close_workspace, local_action, named, search, settings, setup_review,
-    workspace_form, worktree,
+    stop_workspace, workspace_form, worktree,
 };
 use accesskit::{Node, NodeId, Role};
 use daedalus_ui::layout::Rect;
@@ -22,6 +22,13 @@ pub(super) fn describe(state: &AppState) -> Option<(NodeId, Node)> {
             prompt.approval_label()
         ));
         return Some((LOCAL_ACTION, dialog));
+    }
+    if overlay == Some(ActiveOverlay::StopWorkspace) {
+        let title = state.stopping_workspace_title();
+        let mut dialog = named(Role::Dialog, title.as_deref().unwrap_or("Stop workspace?"));
+        dialog.set_modal();
+        dialog.set_description(state.stopping_workspace_notice().unwrap_or_default());
+        return Some((STOP_WORKSPACE, dialog));
     }
     let (id, label, description) = if overlay == Some(ActiveOverlay::FailureRecipients)
         && let Some(choices) = state.failure_recipients()
@@ -229,6 +236,9 @@ pub(super) fn append(
         }
         CLOSE_TERMINAL => {
             close_terminal::append(state, &mut node, nodes, (width, height, scale), controls)
+        }
+        STOP_WORKSPACE => {
+            stop_workspace::append(state, &mut node, nodes, (width, height, scale), controls)
         }
         FAILURE_RECIPIENTS | PICKER | ACTIONS => {
             controls.append_choices(state, id, &mut node, nodes, (width, height, scale))
