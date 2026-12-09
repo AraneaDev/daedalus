@@ -506,6 +506,16 @@ impl DaedalusApp {
             }
             UiAction::SwitchWorkspaceNext => self.switch_workspace_by(1),
             UiAction::SwitchWorkspacePrev => self.switch_workspace_by(-1),
+            UiAction::StopWorkspace => self.stop_active_workspace(),
+            UiAction::WorkspaceStop(action) => self.stop_workspace_action(action),
+            UiAction::StartWorkspace => self.start_active_workspace(),
+            UiAction::ToggleWorkspaceRunning => {
+                if self.state.active_startable_workspace().is_some() {
+                    self.start_active_workspace();
+                } else {
+                    self.stop_active_workspace();
+                }
+            }
             UiAction::MoveProject { up } => self.move_project(up),
             UiAction::SelectWorkspace(id) => self.activate_workspace(id),
             UiAction::CloseWorkspaceFromSidebar(id) => self.open_close_modal_for_workspace(id),

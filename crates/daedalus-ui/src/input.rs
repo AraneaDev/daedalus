@@ -67,6 +67,7 @@ pub enum UiAction {
     CloseWorkspaceFromSidebar(WorkspaceId),
     CloseTerminal,
     TerminalClose(TerminalCloseAction),
+    WorkspaceStop(StopWorkspaceAction),
     ToggleSearch,
     ShowImagePreview,
     NewWorkspace,
@@ -75,6 +76,12 @@ pub enum UiAction {
     ToggleStandardTheme,
     SwitchWorkspaceNext,
     SwitchWorkspacePrev,
+    /// Stop the active workspace's terminals and Compose containers, keeping it listed.
+    StopWorkspace,
+    /// Start a stopped active workspace again.
+    StartWorkspace,
+    /// Start the active workspace when it is stopped, otherwise stop it.
+    ToggleWorkspaceRunning,
     /// Move the active workspace's project group one place up or down in the sidebar.
     MoveProject {
         up: bool,
@@ -175,6 +182,16 @@ pub enum TerminalCloseAction {
     Confirm,
 }
 
+/// Keys and clicks of the Stop workspace confirmation, mirroring [`TerminalCloseAction`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopWorkspaceAction {
+    CycleFocus,
+    Focus(bool),
+    Activate,
+    Cancel,
+    Confirm,
+}
+
 impl KeyRepeatGuard {
     pub fn press(&mut self, key: PhysicalKey, repeat: bool, action: UiAction) -> UiAction {
         if repeat && self.consumed.contains(&key) {
@@ -195,7 +212,9 @@ impl KeyRepeatGuard {
                 | UiAction::ToggleWorktreeModal
                 | UiAction::CloseTerminal
                 | UiAction::TerminalClose(_)
+                | UiAction::WorkspaceStop(_)
                 | UiAction::OpenCloseWorkspaceModal
+                | UiAction::ToggleWorkspaceRunning
                 | UiAction::ToggleSearch
                 | UiAction::ShowImagePreview
                 | UiAction::WorkspaceSettings
@@ -455,6 +474,7 @@ fn translate_primary_shift_char(ch: &str) -> UiAction {
         "p" => UiAction::ToggleAgentPicker,
         "w" => UiAction::ToggleWorktreeModal,
         "d" => UiAction::OpenCloseWorkspaceModal,
+        "o" => UiAction::ToggleWorkspaceRunning,
         "x" => UiAction::CloseTerminal,
         "f" => UiAction::ToggleSearch,
         "n" => UiAction::NewWorkspace,
@@ -760,6 +780,8 @@ mod tests {
             ("V", UiAction::PasteClipboard),
             ("E", UiAction::ForwardFailureToAgent),
             ("X", UiAction::CloseTerminal),
+            ("O", UiAction::ToggleWorkspaceRunning),
+            ("o", UiAction::ToggleWorkspaceRunning),
         ];
 
         for (ch, expected) in cases {

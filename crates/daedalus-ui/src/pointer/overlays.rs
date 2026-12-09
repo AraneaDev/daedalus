@@ -1,5 +1,5 @@
 use super::{DaedalusApp, ViewportMetrics};
-use daedalus_ui::input::{TerminalCloseAction, UiAction};
+use daedalus_ui::input::{StopWorkspaceAction, TerminalCloseAction, UiAction};
 use daedalus_ui::layout::Rect;
 use daedalus_ui::layout::overlays::{
     WorktreeListLayout, close_modal_cancel_rect, close_modal_compose_rect,
@@ -133,6 +133,22 @@ fn handle_overlay_click(
                 (
                     confirm,
                     UiAction::TerminalClose(TerminalCloseAction::Confirm),
+                ),
+                x,
+                y,
+            )
+        }
+        ActiveOverlay::StopWorkspace => {
+            if state.stop_workspace_modal.submitting {
+                return Some(OverlayClick::Consumed);
+            }
+            let (_, [cancel, confirm]) =
+                daedalus_ui::layout::overlays::confirmation_rects(width, height, scale);
+            confirm_pair_click(
+                (cancel, UiAction::WorkspaceStop(StopWorkspaceAction::Cancel)),
+                (
+                    confirm,
+                    UiAction::WorkspaceStop(StopWorkspaceAction::Confirm),
                 ),
                 x,
                 y,

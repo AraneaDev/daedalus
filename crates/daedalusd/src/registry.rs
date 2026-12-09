@@ -17,6 +17,7 @@ mod workbench_config;
 mod workbench_import;
 mod workspace_actions;
 mod workspace_close;
+mod workspace_power;
 mod workspace_registration;
 
 pub use self::workspace_close::WorktreeRemoval;
@@ -63,6 +64,11 @@ struct WorkspaceRecord {
     default_panes: DefaultPanes,
     compose_removed: bool,
     worktree_removed: bool,
+    /// The user stopped this workspace. Its terminals and Compose containers stay stopped,
+    /// and default terminals are not provisioned, until it is started again.
+    stopped: bool,
+    /// Saved assignment IDs a stopped reviewed-setup workspace relaunches on start.
+    relaunch_assignments: Vec<String>,
     lifecycle: std::sync::Arc<Mutex<()>>,
     widget_commands: Arc<WidgetCommands>,
     journal: Journal,
@@ -99,9 +105,7 @@ impl WorkspaceRecord {
             slot_index: self.slot_index,
             injected_env: self.injected_env.clone(),
             panes,
-            default_panes_pending: Some(
-                !self.worktree_removed && matches!(self.default_panes, DefaultPanes::Pending(_)),
-            ),
+            default_panes_pending: Some(self.default_panes_pending()),
             port_offset: self.port_offset,
             compose_project_name: self.compose_project_name.clone(),
             git_branch: self.git_branch.clone(),
@@ -116,7 +120,15 @@ impl WorkspaceRecord {
                 self.compose_teardown_project(reserved_projects),
                 Ok(Some(_))
             )),
+            stopped: self.stopped,
         }
+    }
+
+    /// Whether clients should start the default terminals. A stopped workspace waits for Start.
+    fn default_panes_pending(&self) -> bool {
+        !self.worktree_removed
+            && !self.stopped
+            && matches!(self.default_panes, DefaultPanes::Pending(_))
     }
 
     fn snapshot_handles(
@@ -148,6 +160,8 @@ impl WorkspaceRecord {
                 self.compose_environment,
                 ComposeEnvironment::Reconstructible
             ),
+            stopped: self.stopped,
+            relaunch_assignments: self.relaunch_assignments.clone(),
         }
     }
 

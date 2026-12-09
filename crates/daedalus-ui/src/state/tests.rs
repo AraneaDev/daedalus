@@ -812,6 +812,7 @@ fn dormant_workspace_helpers_prevent_double_spawning() {
         project: Default::default(),
         setup: None,
         default_panes_pending: None,
+        stopped: false,
         id: ws_id,
         name: "dormant".to_string(),
         root_dir: PathBuf::from("/tmp/dormant"),

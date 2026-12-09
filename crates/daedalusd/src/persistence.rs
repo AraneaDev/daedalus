@@ -36,6 +36,12 @@ pub struct PersistedWorkspace {
     /// The managed project may depend on caller values that are never saved.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compose_requires_caller_environment: bool,
+    /// The user stopped the workspace; it stays stopped across a daemon restart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
+    /// Saved assignment IDs a stopped reviewed-setup workspace relaunches on start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relaunch_assignments: Vec<String>,
 }
 
 impl PersistedWorkspace {
@@ -460,6 +466,8 @@ mod tests {
                 compose_project_name: Some("alpha".to_string()),
                 compose_project_override: None,
                 compose_requires_caller_environment: true,
+                stopped: false,
+                relaunch_assignments: Vec::new(),
             }],
             ..PersistedState::default()
         };
@@ -558,6 +566,8 @@ mod tests {
                 compose_project_name: None,
                 compose_project_override: Some("external".to_string()),
                 compose_requires_caller_environment: false,
+                stopped: false,
+                relaunch_assignments: Vec::new(),
             }],
             ..PersistedState::default()
         };
@@ -577,6 +587,8 @@ mod tests {
                 compose_project_name: None,
                 compose_project_override: None,
                 compose_requires_caller_environment: false,
+                stopped: false,
+                relaunch_assignments: Vec::new(),
             }],
             ..PersistedState::default()
         };

@@ -718,6 +718,8 @@ impl TextRenderer {
                 self.build_close_modal_items(state, theme, screen_w, screen_h);
             } else if overlay == Some(ActiveOverlay::CloseTerminal) {
                 self.build_close_terminal_items(state, theme, screen_w, screen_h);
+            } else if overlay == Some(ActiveOverlay::StopWorkspace) {
+                self.build_stop_workspace_items(state, theme, screen_w, screen_h);
             } else if let Some(ref search) = state.search {
                 self.build_search_bar_items(search, state, layout, theme);
             }

@@ -430,6 +430,66 @@ test("workspace chrome offers branch context, a collapsible rail and local Focus
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 });
 
+test("stopping a workspace keeps its rail card marked stopped until Start brings it back", async (t) => {
+  const { page, calls } = await start(t);
+  const palette = page.getByTestId("command-palette");
+  const powerCommands = async () => {
+    await page.getByTestId("open-commands").click();
+    await palette.waitFor();
+    const labels = await palette.locator("[data-command]").evaluateAll((rows) => rows.map((row) => row.dataset.command));
+    return labels.filter((label) => label === "Stop workspace" || label === "Start workspace");
+  };
+  const card = page.getByTestId("workspace-" + userWorkspace.id);
+  await card.waitFor();
+  assert.deepEqual(await powerCommands(), ["Stop workspace"]);
+  const stopRow = palette.getByRole("button", { name: "Stop workspace", exact: true });
+  assert.match(await stopRow.getAttribute("aria-description"), /after confirmation/);
+  await stopRow.click();
+  const confirmation = page.getByRole("dialog", { name: "Stop Fixture project?", exact: true });
+  await confirmation.waitFor();
+  assert.equal(await confirmation.getAttribute("aria-describedby") !== null, true);
+  await confirmation.getByText("This stops 2 running terminals. Start workspace brings them back.", { exact: true }).waitFor();
+  assert(await confirmation.getByRole("button", { name: "Cancel", exact: true })
+    .evaluate((node) => node === document.activeElement), "Cancel is the default");
+  await page.keyboard.press("Escape");
+  await confirmation.waitFor({ state: "hidden" });
+  assert.equal(calls.some(({ request }) => request.action === "workspace.stop"), false);
+
+  assert.deepEqual(await powerCommands(), ["Stop workspace"]);
+  await stopRow.click();
+  await confirmation.getByRole("button", { name: "Stop workspace", exact: true }).click();
+  await poll(() => calls.some(({ request }) => request.action === "workspace.stop"));
+  await confirmation.waitFor({ state: "hidden" });
+  const stop = calls.find(({ request }) => request.action === "workspace.stop");
+  assert.equal(stop.request.workspace_id, userWorkspace.id);
+  assert.match(stop.request_id, uuid);
+  await card.getByText("Stopped", { exact: true }).waitFor();
+
+  assert.deepEqual(await powerCommands(), ["Start workspace"]);
+  await palette.getByRole("button", { name: "Start workspace", exact: true }).click();
+  await poll(() => calls.some(({ request }) => request.action === "workspace.start"));
+  const startCall = calls.find(({ request }) => request.action === "workspace.start");
+  assert.equal(startCall.request.workspace_id, userWorkspace.id);
+  assert.equal(startCall.request.options.launch_project_commands, true, "Start launches the saved setup");
+  await poll(async () => await card.getByText("Stopped", { exact: true }).count() === 0);
+  assert.deepEqual(await powerCommands(), ["Stop workspace"]);
+});
+
+test("a workspace whose terminals all exited offers Start workspace", async (t) => {
+  const exited = { ...userWorkspace, default_panes_pending: false,
+    panes: userWorkspace.panes.map((pane) => ({ ...pane, status: { exited: { code: 0 } } })) };
+  const { page, calls } = await start(t, exited);
+  const palette = page.getByTestId("command-palette");
+  await page.getByTestId("workspace-" + exited.id).waitFor();
+  await page.getByTestId("open-commands").click();
+  await palette.waitFor();
+  const labels = await palette.locator("[data-command]").evaluateAll((rows) => rows.map((row) => row.dataset.command));
+  assert(labels.includes("Start workspace"), labels.join(", "));
+  assert(!labels.includes("Stop workspace"), labels.join(", "));
+  await palette.getByRole("button", { name: "Start workspace", exact: true }).click();
+  await poll(() => calls.some(({ request }) => request.action === "workspace.start"));
+});
+
 test("moving a project reorders the rail through the daemon and stops at the edges", async (t) => {
   const first = { ...userWorkspace, name: "First project", project: { repository: "/fixture/first", tools: [] } };
   const second = {

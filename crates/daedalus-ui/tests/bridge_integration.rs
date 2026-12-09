@@ -3540,6 +3540,236 @@ async fn held_live_snapshot_recovery_does_not_delay_primary_input() {
 }
 
 #[tokio::test]
+async fn stop_and_start_use_typed_actions_or_ask_to_upgrade_the_daemon() {
+    use daedalus_proto::actions_v2::{
+        ActionReply, ActionRequest, ActionValue, EventCursor, ProvisionedWorkspace,
+    };
+    use tokio::net::{TcpListener, TcpStream};
+    use uuid::Uuid;
+
+    async fn respond(peer: &mut TcpStream, id: u64, payload: ResponsePayload) {
+        write_frame(
+            peer,
+            &ServerMessage::Response {
+                id,
+                result: Ok(payload),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    async fn reply(peer: &mut TcpStream, id: u64, result: ActionValue) {
+        let cursor = EventCursor {
+            epoch: Uuid::new_v4(),
+            sequence: 1,
+        };
+        respond(
+            peer,
+            id,
+            ResponsePayload::ActionV2(Box::new(ActionReply { result, cursor })),
+        )
+        .await;
+    }
+
+    let workspace_id = daedalus_proto::WorkspaceId::new();
+    for typed in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let bridge = DaemonBridge::start(
+            BridgeConfig {
+                bootstrap_explicit_dir: false,
+                socket_path: format!("tcp://{}", listener.local_addr().unwrap()).into(),
+                initial_dir: ".".into(),
+                default_agent: AgentPreset::Shell,
+                auto_spawn_daemon: false,
+                auth_token: Some("fixture-token".into()),
+            },
+            Arc::new(ChannelSink { tx }),
+        );
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let (mut session, _) = listener.accept().await.unwrap();
+            let action_v2_ids = if typed {
+                vec!["workspace.stop".into(), "workspace.start".into()]
+            } else {
+                Vec::new()
+            };
+            for (expected, response) in [
+                (
+                    ClientMessage::Authenticate {
+                        token: "fixture-token".into(),
+                    },
+                    ResponsePayload::Ok,
+                ),
+                (
+                    ClientMessage::Ping,
+                    ResponsePayload::Pong(daedalus_proto::PongInfo {
+                        version: "test".into(),
+                        action_v2_ids,
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    ClientMessage::Subscribe {
+                        pane_ids: None,
+                        project_setup_events: false,
+                    },
+                    ResponsePayload::Ok,
+                ),
+                (
+                    ClientMessage::ListWorkspaces,
+                    ResponsePayload::Workspaces(vec![]),
+                ),
+            ] {
+                let request: Request = read_frame(&mut session).await.unwrap().unwrap();
+                assert_eq!(request.payload, expected);
+                respond(&mut session, request.id, response).await;
+            }
+            while !matches!(events.recv().await.unwrap(), UiEvent::Connected) {}
+
+            if typed {
+                // A refused stop is reported to the confirmation dialog that asked.
+                assert!(bridge.send(UiCommand::StopWorkspace {
+                    workspace_id,
+                    session: 6,
+                }));
+                let request: Request = read_frame(&mut session).await.unwrap().unwrap();
+                assert!(matches!(request.payload, ClientMessage::ExecuteActionV2(_)));
+                write_frame(
+                    &mut session,
+                    &ServerMessage::Response {
+                        id: request.id,
+                        result: Err(daedalus_proto::ProtoError::Internal(
+                            "compose stop failed".into(),
+                        )),
+                    },
+                )
+                .await
+                .unwrap();
+            }
+            assert!(bridge.send(UiCommand::StopWorkspace {
+                workspace_id,
+                session: 7,
+            }));
+            assert!(bridge.send(UiCommand::StartWorkspace {
+                workspace_id,
+                default_agent: AgentPreset::Shell,
+            }));
+            if typed {
+                let request: Request = read_frame(&mut session).await.unwrap().unwrap();
+                let ClientMessage::ExecuteActionV2(call) = request.payload else {
+                    panic!("expected the typed stop action")
+                };
+                assert_eq!(call.request, ActionRequest::StopWorkspace { workspace_id });
+                assert!(call.request_id.is_some(), "a write carries a request id");
+                reply(&mut session, request.id, ResponsePayload::Ok.into()).await;
+
+                let request: Request = read_frame(&mut session).await.unwrap().unwrap();
+                let ClientMessage::ExecuteActionV2(call) = request.payload else {
+                    panic!("expected the typed start action")
+                };
+                let ActionRequest::StartWorkspace {
+                    workspace_id: started,
+                    options,
+                } = call.request
+                else {
+                    panic!("expected workspace.start, got {:?}", call.request)
+                };
+                assert_eq!(started, workspace_id);
+                assert!(
+                    options.launch_project_commands,
+                    "Start launches saved setups"
+                );
+                reply(
+                    &mut session,
+                    request.id,
+                    ActionValue::Provisioned(ProvisionedWorkspace {
+                        workspace_id,
+                        outcomes: Vec::new(),
+                    }),
+                )
+                .await;
+                let request: Request = read_frame(&mut session).await.unwrap().unwrap();
+                assert_eq!(request.payload, ClientMessage::ListWorkspaces);
+                let mut workspace: daedalus_proto::WorkspaceInfo =
+                    serde_json::from_value(serde_json::json!({
+                        "id": workspace_id, "name": "hotel", "root_dir": "/src/hotel",
+                        "slot_index": 0, "injected_env": {}, "panes": []
+                    }))
+                    .unwrap();
+                workspace.default_panes_pending = Some(false);
+                respond(
+                    &mut session,
+                    request.id,
+                    ResponsePayload::Workspaces(vec![workspace]),
+                )
+                .await;
+            }
+            // The next frame belongs to this later command, so an older daemon was never
+            // sent either action.
+            assert!(bridge.send(UiCommand::ReconcileWorkspaceMembership));
+            let request: Request = read_frame(&mut session).await.unwrap().unwrap();
+            assert_eq!(request.payload, ClientMessage::ListWorkspaces);
+            respond(
+                &mut session,
+                request.id,
+                ResponsePayload::Workspaces(vec![]),
+            )
+            .await;
+            let mut toasts = Vec::new();
+            let mut ensured = Vec::new();
+            let mut stop_failures = Vec::new();
+            loop {
+                match events.recv().await.unwrap() {
+                    UiEvent::Toast { message, is_error } => toasts.push((message, is_error)),
+                    UiEvent::WorkspaceStopFailed {
+                        workspace_id: id,
+                        session,
+                        message,
+                    } => stop_failures.push((id, session, message)),
+                    UiEvent::WorkspacePanesEnsured {
+                        workspace_id: id,
+                        complete,
+                    } => ensured.push((id, complete)),
+                    UiEvent::WorkspaceMembershipLoaded(_) => break,
+                    _ => {}
+                }
+            }
+            if typed {
+                assert!(toasts.is_empty(), "{toasts:?}");
+                assert_eq!(stop_failures.len(), 1, "{stop_failures:?}");
+                assert_eq!(stop_failures[0].0, workspace_id);
+                assert_eq!(stop_failures[0].1, 6);
+                assert!(
+                    stop_failures[0].2.contains("compose stop failed"),
+                    "{stop_failures:?}"
+                );
+                assert_eq!(ensured, [(workspace_id, true)]);
+            } else {
+                assert_eq!(
+                    stop_failures,
+                    [(
+                        workspace_id,
+                        7,
+                        "Upgrade the daemon to stop workspaces.".to_string()
+                    )]
+                );
+                assert_eq!(
+                    toasts,
+                    [("Upgrade the daemon to start workspaces.".to_string(), true)]
+                );
+                assert_eq!(ensured, [(workspace_id, false)]);
+            }
+            tokio::task::spawn_blocking(move || bridge.shutdown())
+                .await
+                .unwrap();
+            drop(session);
+        })
+        .await
+        .expect("stop and start bridge test stalled");
+    }
+}
+
+#[tokio::test]
 async fn project_order_uses_the_typed_action_or_asks_to_upgrade_the_daemon() {
     use daedalus_proto::actions_v2::{ActionReply, ActionRequest, EventCursor};
     use tokio::net::{TcpListener, TcpStream};

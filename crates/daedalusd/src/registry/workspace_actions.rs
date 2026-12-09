@@ -88,6 +88,17 @@ impl Registry {
                     .await?;
                 (Reply::Ok.into(), Some(workspace_id), true)
             }
+            StopWorkspace { workspace_id } => {
+                self.stop_workspace(workspace_id).await?;
+                (Reply::Ok.into(), Some(workspace_id), true)
+            }
+            StartWorkspace {
+                workspace_id,
+                options,
+            } => {
+                let outcomes = self.start_workspace(workspace_id, options).await?;
+                provisioned(workspace_id, outcomes, true)
+            }
             DiscoverWorktrees { repo_dir } => (
                 Reply::Worktrees(self.discover_worktrees(repo_dir).await?).into(),
                 None,

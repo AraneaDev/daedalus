@@ -175,6 +175,17 @@ pub enum UiCommand {
         remove_worktree: bool,
         force_remove_worktree: bool,
     },
+    /// Stop every terminal and the Compose containers of a workspace, keeping it listed.
+    StopWorkspace {
+        workspace_id: WorkspaceId,
+        /// The confirmation dialog session a failure is reported back to.
+        session: u64,
+    },
+    /// Start a stopped workspace's Compose containers and terminals.
+    StartWorkspace {
+        workspace_id: WorkspaceId,
+        default_agent: AgentPreset,
+    },
     LaunchAssignment {
         workspace_id: WorkspaceId,
         assignment: crate::assignments::Assignment,
@@ -474,6 +485,12 @@ pub enum UiEvent {
     },
     TerminalCloseFailed {
         pane_id: PaneId,
+        session: u64,
+        message: String,
+    },
+    /// Stop workspace failed; shown in the confirmation dialog of `session`.
+    WorkspaceStopFailed {
+        workspace_id: WorkspaceId,
         session: u64,
         message: String,
     },

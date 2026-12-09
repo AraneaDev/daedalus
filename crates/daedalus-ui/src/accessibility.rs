@@ -2,6 +2,7 @@ mod agent_board;
 mod workspace_form;
 pub(super) use workspace_form::workspace_action;
 mod setup_review;
+mod stop_workspace;
 pub(super) use setup_review::setup_action;
 mod active_workspace;
 mod cargo_controls;
@@ -43,6 +44,7 @@ const ACTIONS: NodeId = NodeId(8);
 const WORKTREE: NodeId = NodeId(9);
 const CLOSE: NodeId = NodeId(10);
 const CLOSE_TERMINAL: NodeId = NodeId(30);
+const STOP_WORKSPACE: NodeId = NodeId(38);
 const LOCAL_ACTION: NodeId = NodeId(26);
 const FAILURE_RECIPIENTS: NodeId = NodeId(16);
 const SEARCH: NodeId = NodeId(11);
@@ -120,6 +122,9 @@ pub(super) fn action(
     }
     if overlay == Some(ActiveOverlay::CloseTerminal) {
         return close_terminal::action(state, request, controls);
+    }
+    if overlay == Some(ActiveOverlay::StopWorkspace) {
+        return stop_workspace::action(state, request, controls);
     }
     if overlay != Some(ActiveOverlay::Worktree) {
         return None;
@@ -1596,6 +1601,7 @@ mod tests {
             project: Default::default(),
             setup: None,
             default_panes_pending: None,
+            stopped: false,
             id: ws,
             name: "Project".into(),
             root_dir: "/project".into(),
@@ -2343,6 +2349,57 @@ mod tests {
         state.connection = ConnectionState::Connected;
         state.terminal_close_modal.close();
         state.terminal_close_modal.open(pane);
+        workbench_tree(&state, 1280., 800., 1., &mut controls);
+        assert_eq!(super::action(&state, &request, &controls), None);
+    }
+
+    #[test]
+    fn stop_workspace_confirmation_is_modal_cancel_focused_and_rejects_stale_clicks() {
+        use daedalus_ui::{input::StopWorkspaceAction, layout::overlays::confirmation_rects};
+        let mut state = agent_workspace();
+        state.connection = ConnectionState::Connected;
+        let workspace = state.active_workspace_id.unwrap();
+        state.stop_workspace_modal.open(workspace);
+        let mut controls = TerminalControls::default();
+        let tree = workbench_tree(&state, 1280., 800., 1., &mut controls);
+        let modal = tree
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == STOP_WORKSPACE)
+            .unwrap();
+        let (frame, [cancel, confirm]) = confirmation_rects(1280., 800., 1.);
+        assert!(modal.1.is_modal());
+        assert_eq!(modal.1.label(), state.stopping_workspace_title().as_deref());
+        assert_eq!(
+            modal.1.description(),
+            state.stopping_workspace_notice().as_deref()
+        );
+        assert_eq!(modal.1.bounds(), Some(bounds(frame)));
+        let find = |label| {
+            tree.nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label))
+                .unwrap()
+        };
+        assert_eq!(tree.focus, find("Cancel").0);
+        assert_eq!(find("Cancel").1.bounds(), Some(bounds(cancel)));
+        let stop = find("Stop workspace");
+        assert_eq!(stop.1.bounds(), Some(bounds(confirm)));
+        let request = ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: stop.0,
+            data: None,
+        };
+        assert_eq!(
+            super::action(&state, &request, &controls),
+            Some(UiAction::WorkspaceStop(StopWorkspaceAction::Confirm))
+        );
+        state.connection = ConnectionState::Reconnecting;
+        assert_eq!(super::action(&state, &request, &controls), None);
+        state.connection = ConnectionState::Connected;
+        state.stop_workspace_modal.close();
+        state.stop_workspace_modal.open(workspace);
         workbench_tree(&state, 1280., 800., 1., &mut controls);
         assert_eq!(super::action(&state, &request, &controls), None);
     }

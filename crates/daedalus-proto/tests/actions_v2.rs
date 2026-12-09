@@ -238,6 +238,62 @@ fn plan_actions_use_strict_command_shapes_and_an_additive_reply() {
 }
 
 #[test]
+fn workspace_stop_and_start_are_mutating_actions_with_ok_and_provisioned_replies() {
+    use daedalus_proto::actions::{DefaultAgent, PaneProvisionOptions};
+    let workspace_id = Uuid::new_v4();
+    let parse = |request: serde_json::Value| {
+        ActionCall::from_json(
+            json!({"request_id": Uuid::new_v4(), "session_id": null, "request": request})
+                .to_string()
+                .as_bytes(),
+        )
+    };
+    let stop = parse(json!({"action": "workspace.stop", "workspace_id": workspace_id})).unwrap();
+    assert_eq!(
+        stop.request,
+        ActionRequest::StopWorkspace {
+            workspace_id: daedalus_proto::WorkspaceId(workspace_id)
+        }
+    );
+    assert!(stop.request.mutates());
+    let options =
+        json!({"agent": "shell", "cols": 80, "rows": 24, "launch_project_commands": true});
+    let start = parse(
+        json!({"action": "workspace.start", "workspace_id": workspace_id, "options": options}),
+    )
+    .unwrap();
+    assert_eq!(
+        start.request,
+        ActionRequest::StartWorkspace {
+            workspace_id: daedalus_proto::WorkspaceId(workspace_id),
+            options: PaneProvisionOptions {
+                agent: DefaultAgent::Shell,
+                cols: 80,
+                rows: 24,
+                launch_project_commands: true,
+            },
+        }
+    );
+    assert!(start.request.mutates());
+    assert!(parse(json!({"action": "workspace.start", "workspace_id": workspace_id})).is_err());
+
+    let catalog = daedalus_proto::actions_v2::catalog();
+    let reply = |id: &str| {
+        catalog
+            .iter()
+            .find(|entry| entry.id == id)
+            .unwrap()
+            .output_schema["properties"]["result"]
+            .clone()
+    };
+    assert_eq!(
+        reply("workspace.stop")["properties"]["value"],
+        json!({"const": "Ok"})
+    );
+    assert_eq!(reply("workspace.start"), reply("workspace.provision"));
+}
+
+#[test]
 fn project_order_action_is_a_mutating_workspace_action_with_an_ok_reply() {
     let call = ActionCall::from_json(
         json!({

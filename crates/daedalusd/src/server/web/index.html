@@ -634,6 +634,15 @@
       <button id="submit-close" type="button" class="dialog-icon danger" data-icon="close" data-agent-action="terminal.close">Close terminal</button>
     </div>
   </dialog>
+  <dialog id="confirm-stop-workspace" aria-labelledby="stop-workspace-heading" aria-describedby="stop-workspace-summary" data-testid="stop-workspace-dialog">
+    <h2 id="stop-workspace-heading" class="dialog-icon" data-icon="interrupt">Stop workspace?</h2>
+    <p id="stop-workspace-summary"></p>
+    <p id="stop-workspace-status" role="status" tabindex="-1"></p>
+    <div class="dialog-actions">
+      <button type="button" autofocus data-close>Cancel</button>
+      <button id="submit-stop-workspace" type="button" class="dialog-icon danger" data-icon="interrupt" data-agent-action="workspace.stop">Stop workspace</button>
+    </div>
+  </dialog>
   <dialog id="settings" aria-labelledby="settings-heading">
     <header><h2 id="settings-heading" class="dialog-icon" data-icon="settings">Workspace settings</h2><button class="dialog-icon" data-icon="close" type="button" data-close aria-label="Close" title="Close"></button></header>
     <nav id="settings-sections" class="controls dialog-nav settings-rail" aria-label="Settings sections">
