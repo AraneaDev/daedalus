@@ -3,7 +3,8 @@ use crate::agent_board::{
     pane_name,
 };
 use crate::state::AppState;
-use daedalus_proto::agent_bus::{ApprovalMode, Board, Participant, Request};
+use daedalus_proto::agent_bus::{ApprovalMode, Board, Participant, Request, agent_client_label};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(in crate::agent_board) fn participant_refresh_rows(panel: &AgentBoard) -> Rows {
     let mut rows = vec![vec![
@@ -24,11 +25,41 @@ pub(in crate::agent_board) fn participant_refresh_rows(panel: &AgentBoard) -> Ro
     rows
 }
 
+/// "active 12s ago", "active 4m ago" or "active 2h ago", or `None` when the pane has not
+/// produced output since the daemon started. Output stamped after `now_ms` counts as now.
+pub(in crate::agent_board) fn last_activity_label(
+    last_output_at: Option<u64>,
+    now_ms: u64,
+) -> Option<String> {
+    let seconds = now_ms.saturating_sub(last_output_at?) / 1000;
+    Some(match seconds {
+        0..60 => format!("active {seconds}s ago"),
+        60..3600 => format!("active {}m ago", seconds / 60),
+        _ => format!("active {}h ago", seconds / 3600),
+    })
+}
+
+fn wall_clock_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
 pub(in crate::agent_board) fn participant_heading(
     member: &Participant,
     orchestrator: Option<&str>,
     separated: bool,
     workload: Option<&str>,
+) -> Vec<Cell> {
+    participant_heading_at(member, orchestrator, separated, workload, wall_clock_ms())
+}
+
+fn participant_heading_at(
+    member: &Participant,
+    orchestrator: Option<&str>,
+    separated: bool,
+    workload: Option<&str>,
+    now_ms: u64,
 ) -> Vec<Cell> {
     let presence = if member.online { "Online" } else { "Offline" };
     let role = if orchestrator == Some(member.name.as_str()) {
@@ -36,7 +67,21 @@ pub(in crate::agent_board) fn participant_heading(
     } else {
         "Participant"
     };
-    let mut heading = format!("{} · {role} · {presence}", member.name);
+    let mut heading = member.name.clone();
+    if let Some(client) = &member.client {
+        heading.push_str(" · ");
+        heading.push_str(agent_client_label(client));
+        heading.push_str(" · ");
+        heading.push_str(member.model.as_deref().unwrap_or("model unknown"));
+    }
+    heading.push_str(&format!(" · {role} · {presence}"));
+    if !member.nudges {
+        heading.push_str(" · Nudges off");
+    }
+    if let Some(active) = last_activity_label(member.last_output_at, now_ms) {
+        heading.push_str(" · ");
+        heading.push_str(&active);
+    }
     if let Some(workload) = workload {
         heading.push_str(" · ");
         heading.push_str(workload);
@@ -62,6 +107,8 @@ pub(in crate::agent_board) fn participant_action_width(cell: &Cell) -> Option<f3
         Action::ParticipantTasks(_) => 112.,
         Action::Inbox(_) => 136.,
         Action::Lead(_) => 168.,
+        Action::SetNudges { enabled: false, .. } => 160.,
+        Action::SetNudges { enabled: true, .. } => 168.,
         Action::ConfirmLeave(Some(_)) => 112.,
         Action::ConfirmLeave(None) => 168.,
         Action::Request(Request::Leave { .. }) => 184.,
@@ -199,6 +246,24 @@ pub(in crate::agent_board) fn participants_rows(
                 Action::Lead(member.name.clone()),
             ));
         }
+        // The switch sits with the admin actions, and its label names what a click does.
+        actions.push(if member.nudges {
+            button(
+                "Pause nudges",
+                Action::SetNudges {
+                    name: member.name.clone(),
+                    enabled: false,
+                },
+            )
+        } else {
+            button(
+                "Resume nudges",
+                Action::SetNudges {
+                    name: member.name.clone(),
+                    enabled: true,
+                },
+            )
+        });
         let removal_blocker = state.agent_board.participant_removal_blocker(&member.name);
         if removal_blocker.is_none()
             && state.agent_board.confirm_leave.as_ref() == Some(&member.name)

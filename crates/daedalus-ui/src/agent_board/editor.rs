@@ -467,7 +467,7 @@ impl Editor {
                 pane: *pane,
                 model: None,
                 client: None,
-                deliver_brief: false,
+                deliver_brief: true,
             },
             EditorKind::Reconnect(_) => return Err("Choose a replacement terminal.".into()),
             EditorKind::Rebind { name, pane } => Request::Join {
@@ -475,7 +475,7 @@ impl Editor {
                 pane: *pane,
                 model: None,
                 client: None,
-                deliver_brief: false,
+                deliver_brief: true,
             },
             EditorKind::Dispatch => Request::Dispatch {
                 from: self.required(Field::From)?,

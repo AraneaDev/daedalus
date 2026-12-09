@@ -784,7 +784,15 @@ impl LayoutBuilder {
             matches!(
                 cell,
                 (_, Appearance::DisabledRemove(_), _)
-                    | (_, _, Some(Action::ConfirmLeave(Some(_)) | Action::Lead(_)))
+                    | (
+                        _,
+                        _,
+                        Some(
+                            Action::ConfirmLeave(Some(_))
+                                | Action::Lead(_)
+                                | Action::SetNudges { .. }
+                        )
+                    )
             )
         };
         let admin_from = participant_widths

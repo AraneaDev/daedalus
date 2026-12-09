@@ -1584,7 +1584,7 @@ fn register_existing_terminal_preserves_the_goal_editor() {
         pane: reviewer.id,
         model: None,
         client: None,
-        deliver_brief: false,
+        deliver_brief: true,
     };
     let failed = board_request(&w, id, join.clone());
     board_reply(&mut w, id, failed, Err("Terminal is busy".into()));
@@ -1628,7 +1628,7 @@ fn register_existing_terminal_preserves_the_goal_editor() {
             pane: observer.id,
             model: None,
             client: None,
-            deliver_brief: false,
+            deliver_brief: true,
         },
     );
     click_label(&mut w, "Back");
@@ -1673,7 +1673,7 @@ fn goal_draft_survives_a_competing_plan_and_offline_roster() {
             pane,
             model: None,
             client: None,
-            deliver_brief: false,
+            deliver_brief: true,
         },
     );
     board.participants = vec![participant("builder", pane, true)];
@@ -1777,7 +1777,7 @@ fn goal_draft_survives_a_competing_plan_and_offline_roster() {
             pane: other_pane,
             model: None,
             client: None,
-            deliver_brief: false,
+            deliver_brief: true,
         },
     );
 

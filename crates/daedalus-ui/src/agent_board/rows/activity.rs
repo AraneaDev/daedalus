@@ -53,6 +53,9 @@ pub(in crate::agent_board) fn append_activity_event(
             event => event.describe(),
         };
         cache.append(rows, &text, width, scale, Appearance::BoardMeta);
+        if let EventKind::BriefUndelivered { brief, .. } = &event.kind {
+            rows.push(vec![button("Copy brief", Action::CopyBrief(brief.clone()))]);
+        }
     }
 }
 

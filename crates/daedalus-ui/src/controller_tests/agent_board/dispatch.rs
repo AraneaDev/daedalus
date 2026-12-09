@@ -1235,7 +1235,7 @@ fn agent_board_keyboard_edits_a_join_request_and_escape_returns_terminal_focus()
             pane,
             model: None,
             client: None,
-            deliver_brief: false,
+            deliver_brief: true,
         },
     );
     board_reply(

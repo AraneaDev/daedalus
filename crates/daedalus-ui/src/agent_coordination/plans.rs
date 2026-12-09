@@ -391,7 +391,7 @@ impl DaedalusApp {
             }
         }
     }
-    fn copy_board_text(&mut self, text: String, success: &str) {
+    pub(super) fn copy_board_text(&mut self, text: String, success: &str) {
         self.state.agent_board.notice = Some(match self.write_clipboard_text(text) {
             Ok(()) => (success.into(), false),
             Err(error) => (error, true),

@@ -236,6 +236,7 @@ fn describe_action(
             }
         }
         Action::Lead(name)
+        | Action::SetNudges { name, .. }
         | Action::Inbox(name)
         | Action::ParticipantTasks(name)
         | Action::Edit(EditorKind::Reconnect(name))
