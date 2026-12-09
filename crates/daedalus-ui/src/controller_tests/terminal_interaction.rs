@@ -910,3 +910,66 @@ fn exited_terminal_preserves_history_and_selection_when_input_is_attempted() {
     );
     assert!(w.idle());
 }
+
+#[test]
+fn selecting_terminal_text_claims_the_size_only_after_a_plain_click() {
+    use daedalus_proto::{Cell, GridRow};
+
+    // Another client owns the size. A press that claims it resizes the terminal, the
+    // resize starts a new history generation and that clears the selection being
+    // dragged, so Ctrl+C on Windows then found nothing to copy.
+    let mut w = Workbench::new();
+    let ws = workspace("Size claim");
+    let pane_id = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.state.connection = ConnectionState::Connected;
+    w.app.state.terminal_resize_ownership = true;
+    w.app.state.panes.get_mut(&pane_id).unwrap().viewport_rows = vec![GridRow {
+        row_index: 0,
+        abs_row: 0,
+        wraps: false,
+        wrap_column: None,
+        links: Vec::new(),
+        cells: "copy me"
+            .chars()
+            .map(|ch| Cell {
+                text: ch.to_string(),
+                ..Default::default()
+            })
+            .collect(),
+    }];
+    let metrics = ViewportMetrics {
+        size: (960, 640).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let area = w
+        .app
+        .layout_for(metrics)
+        .pane(PaneRole::Agent)
+        .unwrap()
+        .viewport;
+
+    w.app.pointer.position = (area.x + 1., area.y + 1.);
+    w.app.click_at(metrics);
+    w.app.move_pointer(area.x + 33., area.y + 1., Some(metrics));
+    w.app.handle_left_mouse_up();
+    let view = &w.app.state.panes[&pane_id];
+    let selection = view.selection.expect("the drag selects text");
+    assert_eq!(
+        daedalus_ui::selection::extract_selected_text(view.visible_rows(), &selection),
+        "copy"
+    );
+    assert!(w.idle(), "a selecting drag leaves the terminal size alone");
+
+    // A plain click selects nothing, so it takes the size as before. It lands past the
+    // text, away from the first press, so it is not read as a double click.
+    w.app.pointer.position = (area.x + 81., area.y + 1.);
+    w.app.click_at(metrics);
+    w.app.handle_left_mouse_up();
+    assert!(w.app.state.panes[&pane_id].selection.is_none());
+    assert!(matches!(
+        w.command(),
+        UiCommand::ClaimTerminalSize(target) if target == pane_id
+    ));
+}
