@@ -12,8 +12,11 @@ that pane and workspace.
 
 ## Views and actions
 
-- The header shows the orchestrator and approval policy. **Propose task** under required approval
-  and **Dispatch task** under direct dispatch each send standalone work to one participant.
+- The header shows the orchestrator and the policy in effect, **Approval required** or **Direct
+  dispatch**. On wide layouts the destination tabs share one row with **Propose task** or
+  **Dispatch task** and **New goal**; the selected tab is outlined rather than filled, so it does
+  not read as an action. **Propose task** under required approval and **Dispatch task** under
+  direct dispatch each send standalone work to one participant.
   When the workspace lacks an online orchestrator, the Board shows the next setup action.
   **Open an Agent** opens the agent picker, **Register a terminal** opens registration with an
   eligible terminal selected, **Choose an orchestrator** leads to the online roster, and
@@ -22,11 +25,13 @@ that pane and workspace.
   proposals, the exact managed revision awaiting approval, blocked or interrupted managed attempts,
   offline participants with queued or active standalone assignments, and retained write holds.
   Group standalone assignments by offline participant and use a single recovery entry for a
-  managed attempt and its associated write hold. The approval count links to the first proposal.
+  managed attempt and its associated write hold. The approval count, **Needs approval**, sits at
+  the end of the **Standalone tasks** heading and links to the first proposal.
   Back returns focus to the originating review or the next available decision.
 - **Standalone tasks** groups unclaimed tasks under **Queued** and claimed tasks under
-  **In progress**. **Standalone tasks for** filters those lists by recipient and leaves
-  **Needs you** workspace-wide. Participants’ **Tasks** counts show queued and active assignments.
+  **In progress**, leaving out a stage with no tasks. **Standalone tasks for** filters those lists
+  by recipient and leaves **Needs you** workspace-wide. Participants’ **Tasks** counts show queued
+  and active assignments.
   Opening a count applies the recipient filter and focuses it. Task details show the goal,
   completion condition, artifacts, and participants before presenting actions. The details
   open beside the task list at wide widths and provide an in-board Back control at narrow widths.
@@ -56,20 +61,24 @@ that pane and workspace.
   If a newer revision arrives, review it before applying a decision. A pending feedback draft
   is available when you reopen **Send back** for the same goal.
 - Participants shows each agent’s role, availability and workload. **Open terminal** or
-  **Reconnect** leads each row, with the **Tasks** and **Open inbox** shortcuts next. Use the
-  secondary controls to select an orchestrator or remove a participant. The reason remains
+  **Reconnect** leads each row, with the **Tasks** and **Open inbox** shortcuts next. Each action
+  takes the width of its label. **Set orchestrator** and **Remove** form a quieter group at the
+  row's end. **Remove** asks before writing: the row shows what removal does, offers **Remove
+  participant** in the danger style and **Keep participant**, and focuses Keep. The reason remains
   available when removal is blocked. Change the workspace approval policy in its own section.
+  Refresh controls sit at the end of the **Participants** and **Events** headings.
 - Inbox shows the selected thread immediately. On compact views, use **Inbox recipient** to
   switch threads. Wide views keep the roster beside the thread. **Send a message** uses the
   selected recipient and stays available while reading when an online sender is available.
   The selection, messages, cursor, and loading state are scoped to the workspace and participant.
   Late replies from a previous selection leave the current thread intact.
 - Managed goals use `agent.plan.get` and `agent.plan.apply`. Tasks shows the active goal state,
-  completion count, and next actor. **Goals** opens the active goal and history. Plans require
+  completion count, and next actor. **View goals**, at the end of the **Goals** heading, opens the
+  active goal and history; **Back to tasks** returns to the task list. Plans require
   approval of the reviewed revision under either standalone dispatch policy. If a plan refresh
   fails, both clients show a warning and keep the last successful plan snapshot, including its
   **Needs you** entries and current review. A successful refresh updates those entries.
-- **New goal** is available in Tasks and Goals whenever there is no active goal and an online
+- **New goal** is available in the Board header whenever there is no active goal and an online
   participant or eligible Agent terminal is available. The managed lead is selected in the draft.
   **Add existing terminal** registers an open, unbound Agent terminal with `agent.join`. Confirmed
   registration persists independently of the goal. Restore the draft and let the operator select
