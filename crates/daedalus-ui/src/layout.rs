@@ -34,6 +34,8 @@ pub const PERSISTENCE_NOTICE_VERTICAL_INSET: f32 = 3.;
 pub const AGENT_WIDTH_RATIO: f32 = 0.55;
 // Below this width the right column cannot comfortably fit the Runner title and action.
 const MIN_SPLIT_CANVAS_LOGICAL_WIDTH: f32 = 560.0;
+/// The terminal canvas a forced-open sidebar never covers.
+const MIN_SIDEBAR_CANVAS_LOGICAL_WIDTH: f32 = 80.0;
 
 const AGENT_PILL_LOGICAL_WIDTH: f32 = 116.0;
 const RUNNER_PILL_LOGICAL_WIDTH: f32 = 176.0;
@@ -697,7 +699,9 @@ fn resolve_workbench_canvas(input: &LayoutInput, metrics: &LayoutMetrics) -> Wor
                     && window_h >= 520.0 * metrics.scale_factor)),
     );
     let (sidebar, sidebar_w) = if show_sidebar {
-        let mut w = metrics.sidebar_width.min(window_w);
+        // Even when forced open on a narrow window, the sidebar leaves the terminal room.
+        let min_canvas = MIN_SIDEBAR_CANVAS_LOGICAL_WIDTH * metrics.scale_factor;
+        let mut w = metrics.sidebar_width.min((window_w - min_canvas).max(0.0));
         if input.zoomed && input.sidebar_override.is_none() {
             let terminal_h = (window_h
                 - FOCUSED_HEADER_LOGICAL_HEIGHT * metrics.scale_factor
@@ -937,16 +941,16 @@ mod tests {
     fn unzoomed_layout_splits_55_22_5_22_5_percent() {
         let layout = compute_layout(&default_input());
         let sidebar = layout.sidebar.expect("sidebar should be visible");
-        assert_eq!(sidebar, Rect::new(0.0, 0.0, 240.0, 800.0));
+        assert_eq!(sidebar, Rect::new(0.0, 0.0, SIDEBAR_LOGICAL_WIDTH, 800.0));
         assert!(layout.banner.is_none());
         assert_eq!(layout.panes.len(), 3);
 
         let agent = layout.pane(PaneRole::Agent).unwrap();
         let service = layout.pane(PaneRole::Service).unwrap();
         let runner = layout.pane(PaneRole::Runner).unwrap();
-        assert_eq!(agent.outer, Rect::new(244.0, 4.0, 542.0, 792.0));
-        assert_eq!(service.outer, Rect::new(794.0, 4.0, 442.0, 392.0));
-        assert_eq!(runner.outer, Rect::new(794.0, 404.0, 442.0, 392.0));
+        assert_eq!(agent.outer, Rect::new(304.0, 4.0, 509.0, 792.0));
+        assert_eq!(service.outer, Rect::new(821.0, 4.0, 415.0, 392.0));
+        assert_eq!(runner.outer, Rect::new(821.0, 404.0, 415.0, 392.0));
 
         // Agent always gets preset action pill; Service never; Runner only on failure
         assert_eq!(agent.action_pill.unwrap().width, 116.0);
@@ -961,7 +965,7 @@ mod tests {
         splits.move_divider(Divider::Column, 0.7);
         splits.move_divider(Divider::RightRow, 0.625);
         let wide = compute_split_layout(&input, &splits);
-        assert_eq!(wide.pane(PaneRole::Agent).unwrap().outer.width, 692.);
+        assert_eq!(wide.pane(PaneRole::Agent).unwrap().outer.width, 650.);
         assert_eq!(wide.pane(PaneRole::Runner).unwrap().outer.y, 504.);
 
         input.window_w = 320.;
@@ -1234,6 +1238,28 @@ mod tests {
     }
 
     #[test]
+    fn a_forced_open_sidebar_leaves_the_terminal_room_on_a_narrow_window() {
+        for scale in [1., 2.] {
+            for zoomed in [false, true] {
+                let layout = compute_layout(&LayoutInput {
+                    window_w: 320. * scale,
+                    window_h: 568. * scale,
+                    scale_factor: scale,
+                    sidebar_override: Some(true),
+                    zoomed,
+                    ..default_input()
+                });
+                let sidebar = layout.sidebar.unwrap();
+                assert!(sidebar.width > 0.);
+                assert!(
+                    320. * scale - sidebar.right() >= 80. * scale,
+                    "zoomed {zoomed} at {scale}: sidebar {sidebar:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn zoomed_layout_gives_focused_role_100_percent_of_canvas() {
         let mut input = default_input();
         input.zoomed = true;
@@ -1244,7 +1270,15 @@ mod tests {
         assert_eq!(layout.panes.len(), 1);
         let pane = &layout.panes[0];
         assert_eq!(pane.role, PaneRole::Runner);
-        assert_eq!(pane.outer, Rect::new(240.0, 0.0, 1000.0, 800.0));
+        assert_eq!(
+            pane.outer,
+            Rect::new(
+                SIDEBAR_LOGICAL_WIDTH,
+                0.0,
+                1240.0 - SIDEBAR_LOGICAL_WIDTH,
+                800.0
+            )
+        );
         assert!(pane.action_pill.is_some());
     }
 
@@ -1260,7 +1294,10 @@ mod tests {
                     ..default_input()
                 });
                 let rail = layout.sidebar.unwrap();
-                assert_eq!(rail, Rect::new(0., 0., 240. * scale, 800. * scale));
+                assert_eq!(
+                    rail,
+                    Rect::new(0., 0., SIDEBAR_LOGICAL_WIDTH * scale, 800. * scale)
+                );
                 assert!(layout.panes.iter().all(|pane| pane.outer.x >= rail.right()));
                 let header = layout.sidebar_toggle.unwrap();
                 assert_eq!(header.x, rail.x);
@@ -1331,7 +1368,8 @@ mod tests {
             };
             let layout = compute_layout(&input);
             let sidebar = layout.sidebar.unwrap();
-            assert_eq!(sidebar.width, SIDEBAR_LOGICAL_WIDTH * scale);
+            // Capped so the terminal keeps 80px; the controls must still fit at that width.
+            assert_eq!(sidebar.width, SIDEBAR_LOGICAL_WIDTH.min(320. - 80.) * scale);
             assert_eq!(layout.panes[0].outer.x, sidebar.right());
             let list = crate::sidebar_content::SidebarContent::plain(10, sidebar, 0, scale);
             let settings = settings_button(layout.sidebar_toggle.unwrap(), list.arrows, scale);

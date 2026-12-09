@@ -323,7 +323,7 @@ kbd { margin-inline-start: var(--space-1); font-size: .75rem; }
   .topbar .utility-button:focus-visible { border-block-end: 2px solid Highlight; }
 }
 .layout {
-  display: grid; flex: 1; min-height: 0; grid-template-columns: 240px minmax(0, 1fr);
+  display: grid; flex: 1; min-height: 0; grid-template-columns: 300px minmax(0, 1fr);
 }
 .rail {
   --workspace-selection: #162b23;

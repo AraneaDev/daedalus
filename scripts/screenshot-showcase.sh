@@ -673,6 +673,8 @@ settings_control "Refresh board" activate
 settings_control "Board refreshed."
 capture agent-board-plans-feedback 1440x900+0+0
 xdotool key Escape
+# Keep the queued task on screen: the board needs its 1200px width for one action row.
+xdotool windowsize --sync "$window" 1500 900
 settings_control "Tasks" activate
 settings_control "Check service restart handling" activate
 settings_control "Open terminal" activate
@@ -827,10 +829,11 @@ for number in {01..14}; do
 done
 settings_control "Rail workspace 01" center >/dev/null
 settings_control "Connected. Running widget preview…" hidden
-xdotool mousemove --window "$window" 354 125 mousedown 1 sleep .1 \
-    mousemove --window "$window" 354 137
+# The rail scrollbar sits just inside the sidebar edge, which focus mode caps here.
+xdotool mousemove --window "$window" 369 125 mousedown 1 sleep .1 \
+    mousemove --window "$window" 369 137
 capture workspace-rail-scrollbar-partial 1440x900+0+0
-xdotool mousemove --window "$window" 354 810 sleep .1 mouseup 1
+xdotool mousemove --window "$window" 369 810 sleep .1 mouseup 1
 settings_control "Rail workspace 14" center >/dev/null
 capture workspace-rail-scrollbar 1440x900+0+0
 
