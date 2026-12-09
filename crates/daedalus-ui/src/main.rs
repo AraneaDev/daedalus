@@ -516,6 +516,7 @@ impl DaedalusApp {
                     self.stop_active_workspace();
                 }
             }
+            UiAction::MoveProject { up } => self.move_project(up),
             UiAction::SelectWorkspace(id) => self.activate_workspace(id),
             UiAction::CloseWorkspaceFromSidebar(id) => self.open_close_modal_for_workspace(id),
             UiAction::ShowImagePreview => self.activate_session(HitTarget::SelectImageTab),

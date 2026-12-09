@@ -36,6 +36,14 @@ impl AppState {
                 connected && self.active_startable_workspace().is_some(),
             ),
             (
+                MoveProjectUp,
+                connected && self.moved_project_order(true).is_some(),
+            ),
+            (
+                MoveProjectDown,
+                connected && self.moved_project_order(false).is_some(),
+            ),
+            (
                 SidebarPanel(crate::sidebar_panel::SidebarPanel::Details),
                 workspace,
             ),
@@ -148,6 +156,17 @@ impl AppState {
         } else {
             format!("This stops {terminals}. Start workspace brings them back.")
         })
+    }
+
+    /// The repository order after moving the active workspace's project one group up or
+    /// down, or `None` when it is already at that edge or belongs to no repository.
+    pub fn moved_project_order(&self, up: bool) -> Option<Vec<std::path::PathBuf>> {
+        let groups: Vec<_> = crate::workspace_labels::repository_groups(&self.workspaces)
+            .into_iter()
+            .map(|(repository, _)| repository)
+            .collect();
+        let active = self.active_workspace()?.project.repository.as_deref();
+        crate::workspace_labels::moved_project_order(&groups, active, up)
     }
 
     pub fn refresh_command_palette(&mut self) {

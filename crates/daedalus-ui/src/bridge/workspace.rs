@@ -153,6 +153,29 @@ pub(super) async fn start_workspace(
     }
 }
 
+/// Stores the project order on the daemon, which then announces a membership change so
+/// every window reloads its list in the new order.
+pub(super) async fn set_project_order(
+    conn: &RpcConnection,
+    sink: &Arc<dyn UiEventSink>,
+    repositories: Vec<PathBuf>,
+) -> Result<(), RpcError> {
+    if !conn.supports("workspace.set_project_order") {
+        sink.emit(UiEvent::Toast {
+            message: "Upgrade the daemon to reorder projects.".into(),
+            is_error: true,
+        });
+        return Ok(());
+    }
+    let value = conn
+        .action(ActionV2::SetProjectOrder { repositories })
+        .await?;
+    match typed_actions::rpc_value(value)? {
+        ResponsePayload::Ok => Ok(()),
+        _ => Err(typed_actions::unexpected("project order")),
+    }
+}
+
 pub(super) async fn add_agent(
     conn: &RpcConnection,
     sink: &Arc<dyn UiEventSink>,

@@ -27,7 +27,7 @@ test("opening for later preserves host environment and the default terminals can
   });
   assert.deepEqual(calls.find(({ request }) => request.action === "workspace.provision").request, {
     action: "workspace.provision", workspace_id: fixture.workspace,
-    options: { agent: "shell", cols: 120, rows: 40, launch_project_commands: false },
+    options: { agent: "shell", cols: 120, rows: 40, launch_project_commands: true },
   });
 });
 

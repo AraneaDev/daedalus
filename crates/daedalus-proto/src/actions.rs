@@ -243,6 +243,7 @@ pub const ACTION_LABELS: &[(&str, &str)] = &[
     ("workspace.close", "Closed workspace"),
     ("workspace.stop", "Stopped workspace"),
     ("workspace.start", "Started workspace"),
+    ("workspace.set_project_order", "Reordered projects"),
     ("workspace.provision", "Started default terminals"),
     ("worktree.create", "Opened worktree"),
     ("setup.save_and_launch", "Saved terminal setup"),

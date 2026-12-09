@@ -292,3 +292,35 @@ fn workspace_stop_and_start_are_mutating_actions_with_ok_and_provisioned_replies
     );
     assert_eq!(reply("workspace.start"), reply("workspace.provision"));
 }
+
+#[test]
+fn project_order_action_is_a_mutating_workspace_action_with_an_ok_reply() {
+    let call = ActionCall::from_json(
+        json!({
+            "request_id": Uuid::new_v4(),
+            "session_id": null,
+            "request": {"action": "workspace.set_project_order", "repositories": ["/src/b", "/src/a"]}
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        call.request,
+        ActionRequest::SetProjectOrder {
+            repositories: vec!["/src/b".into(), "/src/a".into()],
+        }
+    );
+    assert!(call.request.mutates());
+    let catalog = daedalus_proto::actions_v2::catalog();
+    let entry = catalog
+        .iter()
+        .find(|entry| entry.id == "workspace.set_project_order")
+        .unwrap();
+    assert_eq!(
+        entry.output_schema["properties"]["result"]["properties"]["value"],
+        json!({"const": "Ok"})
+    );
+    let missing = json!({"request_id": null, "session_id": null, "request": {"action": "workspace.set_project_order"}});
+    assert!(ActionCall::from_json(missing.to_string().as_bytes()).is_err());
+}

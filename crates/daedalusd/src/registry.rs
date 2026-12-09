@@ -6,6 +6,7 @@ pub(crate) mod client_local;
 mod inspection;
 mod panes;
 mod persistence;
+mod project_order;
 mod projects;
 mod runtime_observation;
 mod settings_actions;
@@ -218,6 +219,8 @@ pub struct Registry {
     create_lock: Arc<Mutex<()>>,
     recent_projects: Arc<RwLock<Vec<PersistedRecentProject>>>,
     project_setups: Arc<RwLock<projects::ProjectSetupState>>,
+    /// Repository paths in the order workspace lists group their projects.
+    project_order: RwLock<Vec<PathBuf>>,
     /// Recent-project folders whose blocking check has not finished yet.
     recent_checks_in_flight: Arc<std::sync::Mutex<HashSet<PathBuf>>>,
     worktrees_dir: std::sync::RwLock<Option<PathBuf>>,
@@ -264,6 +267,7 @@ impl Registry {
             create_lock: Default::default(),
             recent_projects: Default::default(),
             project_setups: Default::default(),
+            project_order: Default::default(),
             recent_checks_in_flight: Default::default(),
             worktrees_dir: std::sync::RwLock::new(None),
             workspaces: Default::default(),

@@ -34,6 +34,18 @@ function workspaceGroups(entries) {
   });
 }
 
+// The full repository order after moving the active workspace's project one group up or
+// down, or null when it is at that edge or belongs to no repository. Mirrors the desktop.
+function movedProjectOrder(entries, activeId, up) {
+  const order = [...new Set(entries.map((workspace) => workspace.project?.repository).filter(Boolean))];
+  const active = entries.find(({ id }) => id === activeId)?.project?.repository;
+  const index = active ? order.indexOf(active) : -1;
+  const neighbour = index + (up ? -1 : 1);
+  if (index < 0 || neighbour < 0 || neighbour >= order.length) return null;
+  [order[index], order[neighbour]] = [order[neighbour], order[index]];
+  return order;
+}
+
 function workspaceBranch(workspace) {
   const git = workspace.git_status;
   const slot = workspace.slot_index > 0 ? "wt" + workspace.slot_index : "";
@@ -133,7 +145,7 @@ function workspaceCheckLabel(key, status) {
 }
 
 export {
-  distinctWorkspacePath, workspaceAgent, workspaceBranch, workspaceCheckLabel, workspaceChecks, workspaceGroups,
+  distinctWorkspacePath, movedProjectOrder, workspaceAgent, workspaceBranch, workspaceCheckLabel, workspaceChecks, workspaceGroups,
   workspaceLabel, workspaceLocation, workspacePathSuffixes, workspacePublisherTag, workspaceRowModel, workspaceRunner,
   workspaceStatusLevels, workspaceToolRows,
 };

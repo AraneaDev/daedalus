@@ -909,7 +909,7 @@ pub(crate) mod tests {
         assert!(cards.cards[0].status.ends_with("· 2 ports"));
         assert_eq!(
             format_docker_health(&ws.containers),
-            Some(("1/2 up !".to_string(), false))
+            Some(("docker 1/2 !".to_string(), false))
         );
     }
 

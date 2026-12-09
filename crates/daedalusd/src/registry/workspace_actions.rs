@@ -383,6 +383,10 @@ impl Registry {
                     false,
                 )
             }
+            SetProjectOrder { repositories } => {
+                self.set_project_order(repositories).await?;
+                (Reply::Ok.into(), None, true)
+            }
             RunWorkspaceAction {
                 workspace_id,
                 action_id,

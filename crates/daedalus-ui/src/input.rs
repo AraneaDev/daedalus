@@ -82,6 +82,10 @@ pub enum UiAction {
     StartWorkspace,
     /// Start the active workspace when it is stopped, otherwise stop it.
     ToggleWorkspaceRunning,
+    /// Move the active workspace's project group one place up or down in the sidebar.
+    MoveProject {
+        up: bool,
+    },
     SelectWorkspace(WorkspaceId),
     CopySelection,
     PasteClipboard,
@@ -401,6 +405,11 @@ fn translate_workbench_shortcut(
     if ctrl && shift && !alt {
         if matches!(key, Key::Named(NamedKey::Tab)) {
             return Some(UiAction::SwitchWorkspacePrev);
+        }
+        if let Key::Named(named @ (NamedKey::PageUp | NamedKey::PageDown)) = key {
+            return Some(UiAction::MoveProject {
+                up: *named == NamedKey::PageUp,
+            });
         }
         if !is_macos && let Key::Character(ch) = key {
             return Some(translate_primary_shift_char(ch));
@@ -821,6 +830,21 @@ mod tests {
             t(&named_key(NamedKey::End), None, shift),
             UiAction::ScrollToBottom
         );
+    }
+
+    #[test]
+    fn ctrl_shift_page_keys_move_the_active_project_on_every_platform() {
+        let cs = ModifiersState::CONTROL | ModifiersState::SHIFT;
+        for translate in [t, t_macos] {
+            assert_eq!(
+                translate(&named_key(NamedKey::PageUp), None, cs),
+                UiAction::MoveProject { up: true }
+            );
+            assert_eq!(
+                translate(&named_key(NamedKey::PageDown), None, cs),
+                UiAction::MoveProject { up: false }
+            );
+        }
     }
 
     #[test]

@@ -1,5 +1,6 @@
 import { imageTabId } from "./workbench-image-preview.js";
 import { button, byId, element, on } from "./workbench-ui.js";
+import { movedProjectOrder } from "./workbench-workspace-rail-model.js";
 
 export function createCommandPalette({
   activeWorkspace, announce, execute, paneId, features, capture, closeSelectedTerminal, currentSavedRunners, dialogs, focusTerminalCapture, imagePreview, inDialog, openPaneForm, openProjectActions, openWorkspaceSessions, paneSummary, refreshAll, runSavedTests, selectTerminalTab, showDiagnostics, showDialog, showFailure, showTerminalMenu, sidebarWorkspaces, toggleSearch, toggleTheme, workspaceLabel, workspaceMenuScope,
@@ -102,6 +103,22 @@ export function createCommandPalette({
     ];
   }
 
+  // The daemon keeps the order and every window reads it back from the workspace list.
+  function moveProject(up) {
+    const connected = byId("empty-state").dataset.kind !== "unavailable";
+    const repositories = connected && movedProjectOrder([...sidebarWorkspaces().values()], activeWorkspace()?.id, up);
+    const run = async () => {
+      try {
+        await execute("workspace.set_project_order", { repositories });
+        await refreshAll();
+      } catch (error) {
+        announce(error.message, true);
+      }
+    };
+    return command(up ? "Move project up" : "Move project down", run, Boolean(repositories), "workspace.set_project_order",
+      { icon: up ? "chevron-up" : "chevron-down" });
+  }
+
   function commandGroups({ terminalView, hasWorkspace, hasTerminal }) {
     return {
       Workspace: [
@@ -116,6 +133,8 @@ export function createCommandPalette({
         command("Launch or stop sessions", () => openWorkspaceSessions(workspaceMenuScope()), hasWorkspace, null, { icon: "split" }),
         command("Run saved tests", runSavedTests, currentSavedRunners().length > 0, "setup.launch_runner", { keywords: "run tests saved runners" }),
         ...workspacePower(),
+        moveProject(true),
+        moveProject(false),
         command("Project actions", () => openProjectActions(workspaceMenuScope()), Boolean(activeWorkspace()?.manifest?.actions?.length), null, { icon: "launch" }),
       ],
       Terminal: [

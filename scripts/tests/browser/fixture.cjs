@@ -81,6 +81,7 @@ const mutates = new Set([
   "terminal.take_resize_ownership", "workspace.create_manual", "setup.save_and_launch", "setup.launch_reviewed",
   "terminal.forward_failure", "worktree.create", "workspace.close", "setup.launch_runner",
   "workspace.stop", "workspace.start",
+  "workspace.set_project_order",
 ]);
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -475,6 +476,15 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
         state.workspace = started;
         if (state.workspaces) state.workspaces = state.workspaces.map((ws) => ws.id === started.id ? started : ws);
         result = { type: "provisioned", value: { workspace_id: started.id, outcomes: started.panes.map(({ id, role }) => ({ role, pane_id: id, state: "started" })) } };
+        break;
+      }
+      case "workspace.set_project_order": {
+        // Like the daemon: listed repositories in order, then other repositories, then loose folders.
+        const rank = ({ project }) => !project?.repository ? 2 * data.repositories.length + 1
+          : data.repositories.includes(project.repository) ? data.repositories.indexOf(project.repository)
+            : data.repositories.length;
+        if (state.workspaces) state.workspaces = [...state.workspaces].sort((a, b) => rank(a) - rank(b));
+        result = { type: "rpc", value: "Ok" };
         break;
       }
       case "setup.inspect": result = rpc("SetupInspection", state.inspection ?? inspection); break;

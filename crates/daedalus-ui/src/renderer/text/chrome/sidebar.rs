@@ -667,7 +667,11 @@ mod tests {
         layout.enable_layout_button(1.);
         renderer.build_sidebar_toggle_text(&state, &layout, &Theme::dark(), None);
         let disclosure = renderer.chrome_items.last().unwrap();
-        assert!(matches!(disclosure.buffer.lines[0].text(), "▾ List" | "▾"));
+        // Which complete label fits depends on the platform's font metrics.
+        assert!(matches!(
+            disclosure.buffer.lines[0].text(),
+            "▾ Workspaces" | "▾ List" | "▾"
+        ));
         let edge = layout.layout_button.unwrap().x;
         assert!(
             disclosure

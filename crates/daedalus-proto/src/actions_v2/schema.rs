@@ -291,6 +291,7 @@ fn description(kind: ActionKind) -> &'static str {
         CloseWorkspace => "Close a workspace with explicit teardown options",
         StopWorkspace => "Stop a workspace's terminals and Compose containers and keep it listed",
         StartWorkspace => "Start a stopped workspace's Compose containers and default terminals",
+        SetProjectOrder => "Set the order of project repositories in workspace lists",
         DiscoverWorktrees => "Discover worktrees on the daemon host",
         CreateWorktree => "Open a workspace in a new or existing branch",
         InspectSetup => "Inspect suggested commands and available executables",
@@ -554,9 +555,9 @@ fn output(kind: ActionKind) -> Value {
         | AgentFinish
         | AgentCancel
         | AgentSend => agent_bus(ReplyShape::Updated),
-        CloseWorkspace | StopWorkspace | RunWorkspaceAction | ClosePane | TerminalInput
-        | TerminalBytes | TerminalPaste | TerminalResize | PublishStatus | ClearStatus
-        | SetAgentStatus => result("rpc", json!({"const": "Ok"})),
+        CloseWorkspace | StopWorkspace | SetProjectOrder | RunWorkspaceAction | ClosePane
+        | TerminalInput | TerminalBytes | TerminalPaste | TerminalResize | PublishStatus
+        | ClearStatus | SetAgentStatus => result("rpc", json!({"const": "Ok"})),
     }
 }
 

@@ -192,6 +192,7 @@ define_actions! {
     CloseWorkspace { workspace_id: WorkspaceId, compose_down: bool, remove_worktree: bool, force_remove_worktree: bool } => "workspace.close", true;
     StopWorkspace { workspace_id: WorkspaceId } => "workspace.stop", true;
     StartWorkspace { workspace_id: WorkspaceId, options: PaneProvisionOptions } => "workspace.start", true;
+    SetProjectOrder { repositories: Vec<PathBuf> } => "workspace.set_project_order", true;
     DiscoverWorktrees { repo_dir: PathBuf } => "worktree.list", false;
     CreateWorktree { repo_dir: PathBuf, branch: String, intent: BranchIntent, options: PaneProvisionOptions } => "worktree.create", true;
     InspectSetup { root_dir: PathBuf, executables: Vec<String> } => "setup.inspect", false;

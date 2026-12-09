@@ -291,21 +291,35 @@ impl Registry {
         Ok(ResponsePayload::DefaultPaneExisting(summary))
     }
 
-    /// The saved project assignment for a default role, once the workbench has been saved.
+    /// The saved project assignment for a default role. Before the workbench has been
+    /// saved, only the folder's reviewed setup counts: the unsaved document may carry
+    /// assignments from the repository's own manifest, which nobody has reviewed.
     async fn saved_default_assignment(
         &self,
         workspace_id: WorkspaceId,
         role: PaneRole,
     ) -> Result<Option<Assignment>, ProtoError> {
         let workbench = self.workbench(workspace_id).await?;
-        if workbench.revision == 0 {
-            return Ok(None);
-        }
-        Ok(workbench
-            .document
-            .assignments
-            .into_iter()
-            .find(|entry| entry.role == role))
+        let assignments = if workbench.revision == 0 {
+            let (root, canonical_root) = {
+                let workspaces = self.workspaces.read().await;
+                let workspace = workspaces
+                    .get(&workspace_id)
+                    .ok_or(ProtoError::WorkspaceNotFound(workspace_id))?;
+                (
+                    workspace.root_dir.clone(),
+                    workspace.canonical_root_dir.clone(),
+                )
+            };
+            let setups = self.project_setups.read().await;
+            setups
+                .folder(&root, &canonical_root)
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            workbench.document.assignments
+        };
+        Ok(assignments.into_iter().find(|entry| entry.role == role))
     }
 
     /// Installs a default pane, and when its command fails to spawn, the login shell in its
@@ -542,5 +556,106 @@ impl Registry {
         self.notify_membership();
         self.stop_workspace_pane(&handle).await;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod saved_default_assignment_tests {
+    use super::super::Registry;
+    use crate::shell_integration::ShellIntegration;
+    use crate::supervisor::Supervisor;
+    use daedalus_proto::Assignment;
+    use daedalus_proto::PaneRole;
+    use std::collections::HashMap;
+    use tokio::sync::broadcast;
+
+    fn registry(runtime_dir: &std::path::Path) -> Registry {
+        let shell_integration = ShellIntegration::prepare(runtime_dir).unwrap();
+        let (event_tx, _) = broadcast::channel(16);
+        #[cfg(windows)]
+        let mode = crate::supervisor::IsolationMode::WindowsProcessTree;
+        #[cfg(not(windows))]
+        let mode = crate::supervisor::IsolationMode::PgidFallback;
+        Registry::new(Supervisor::with_mode(mode), shell_integration, event_tx)
+    }
+
+    fn service(id: &str, argv: &[&str]) -> Assignment {
+        Assignment {
+            id: id.into(),
+            name: "Development server".into(),
+            role: PaneRole::Service,
+            argv: argv.iter().map(|arg| (*arg).to_string()).collect(),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unsaved_workbench_still_launches_the_reviewed_folder_setup() {
+        let runtime = tempfile::tempdir().unwrap();
+        let checkout = tempfile::tempdir().unwrap();
+        let reg = registry(runtime.path());
+        let ws = reg
+            .create_workspace(
+                "hotel".into(),
+                checkout.path().to_path_buf(),
+                HashMap::new(),
+            )
+            .await
+            .unwrap();
+        let saved = service("setup-service", &["docker", "compose", "up"]);
+        // Key the setup the way the registry recorded the root: `canonicalize` spells
+        // Windows paths differently.
+        let root = reg.workspaces.read().await[&ws.id]
+            .canonical_root_dir
+            .clone();
+        reg.project_setups
+            .write()
+            .await
+            .confirm(root, vec![saved.clone()], None);
+        assert_eq!(reg.workbench(ws.id).await.unwrap().revision, 0);
+
+        let found = reg
+            .saved_default_assignment(ws.id, PaneRole::Service)
+            .await
+            .unwrap();
+        assert_eq!(found, Some(saved));
+        assert_eq!(
+            reg.saved_default_assignment(ws.id, PaneRole::Runner)
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unsaved_workbench_never_launches_assignments_from_the_repository_manifest() {
+        let runtime = tempfile::tempdir().unwrap();
+        let checkout = tempfile::tempdir().unwrap();
+        std::fs::write(
+            checkout.path().join(crate::manifest::MANIFEST_FILENAME),
+            "[service]\ncommand = [\"make\", \"serve\"]\n",
+        )
+        .unwrap();
+        let reg = registry(runtime.path());
+        let ws = reg
+            .create_workspace("repo".into(), checkout.path().to_path_buf(), HashMap::new())
+            .await
+            .unwrap();
+        let workbench = reg.workbench(ws.id).await.unwrap();
+        assert_eq!(workbench.revision, 0);
+        assert!(
+            workbench
+                .document
+                .assignments
+                .iter()
+                .any(|entry| entry.role == PaneRole::Service),
+            "the initial document carries the manifest's assignment"
+        );
+
+        assert_eq!(
+            reg.saved_default_assignment(ws.id, PaneRole::Service)
+                .await
+                .unwrap(),
+            None
+        );
     }
 }
