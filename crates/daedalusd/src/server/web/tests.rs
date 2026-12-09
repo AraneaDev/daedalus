@@ -1998,6 +1998,10 @@ fn browser_agent_event_text_matches_the_desktop() {
             to: "worker".into(),
             text: "Hello".into(),
         },
+        EventKind::BriefUndelivered {
+            name: "worker".into(),
+            brief: "Run: dae next".into(),
+        },
     ];
     events.extend(ApprovalMode::ALL.map(|mode| EventKind::ApprovalModeChanged { mode }));
     events.extend(Outcome::ALL.map(|outcome| EventKind::TaskFinished {
