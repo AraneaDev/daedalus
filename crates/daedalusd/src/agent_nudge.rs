@@ -202,10 +202,18 @@ fn more(count: usize, noun: &str) -> String {
     }
 }
 
-/// One line of at most `GOAL_LIMIT` characters, in double quotes, without the `$` and backtick
-/// a shell would expand inside them.
+/// Free text made inert inside double quotes typed at a shell: `$`, backticks, `\` and the
+/// history `!` are dropped, and `"` becomes `'` so the text cannot close the quotes.
+pub(crate) fn shell_quotable(text: &str) -> String {
+    text.chars()
+        .filter(|c| !matches!(c, '$' | '`' | '\\' | '!'))
+        .map(|c| if c == '"' { '\'' } else { c })
+        .collect()
+}
+
+/// One line of at most `GOAL_LIMIT` characters, in double quotes, with [`shell_quotable`] text.
 fn quote(text: &str) -> String {
-    let safe: String = text.chars().filter(|c| !matches!(c, '$' | '`')).collect();
+    let safe = shell_quotable(text);
     let flat = safe.split_whitespace().collect::<Vec<_>>().join(" ");
     format!("\"{}\"", cut(&flat, GOAL_LIMIT))
 }
@@ -389,15 +397,11 @@ impl Nudges {
             if agent.last_nudge.is_some() && view.is_some_and(|view| !view.idle) {
                 agent.worked = true;
             }
-            // A pane not launched as an agent client gets nothing typed: its brief is
-            // given up at once, so the board offers it to copy, and its triggers are dropped.
-            if let Some(view) = view.filter(|view| !view.client_known) {
-                if agent
-                    .brief
-                    .as_ref()
-                    .is_some_and(|brief| brief.pane == view.pane)
-                {
-                    let brief = agent.brief.take().expect("brief is pending");
+            // A pane not launched as an agent client gets nothing typed: any queued brief,
+            // whatever pane it names, is given up at once so the board offers it to copy,
+            // and its triggers are dropped.
+            if view.is_some_and(|view| !view.client_known) {
+                if let Some(brief) = agent.brief.take() {
                     deliveries.push(Delivery::BriefExpired {
                         workspace,
                         name: name.clone(),
@@ -1136,5 +1140,46 @@ mod tests {
             ),
             ["[daedalus] builder reported a task (blocked). Run: dae team"]
         );
+    }
+
+    #[test]
+    fn quoted_goals_cannot_leave_their_quotes() {
+        for goal in [
+            "x\"; rm -rf ~; echo \"",
+            "Fix the path C:\\temp\\",
+            "Ship it! now !!",
+        ] {
+            let mut bench = Bench::new();
+            bench.note(vec![dispatched("builder", goal)]);
+            let line = bench.due(Instant::now(), quiet(bench.builder)).remove(0);
+            assert_eq!(line.matches('"').count(), 2, "{line}");
+            assert!(!line.contains('\\') && !line.contains('!'), "{line}");
+        }
+        let mut bench = Bench::new();
+        bench.note(vec![dispatched("builder", "x\"; rm -rf ~; echo \"")]);
+        assert_eq!(
+            bench.due(Instant::now(), quiet(bench.builder)),
+            ["[daedalus] New task from lead: \"x'; rm -rf ~; echo '\". Run: dae next"]
+        );
+    }
+
+    #[test]
+    fn a_shell_pane_expires_a_brief_queued_for_another_pane() {
+        let mut bench = Bench::new();
+        let workspace = bench.workspace;
+        let builder = bench.builder;
+        bench
+            .nudges
+            .queue_brief(workspace, "builder", PaneId::new(), "the brief".into());
+        let t0 = Instant::now();
+        assert_eq!(
+            bench.nudges.due(t0, &views(&[("builder", shell(builder))])),
+            [Delivery::BriefExpired {
+                workspace,
+                name: "builder".into(),
+                brief: "the brief".into(),
+            }]
+        );
+        assert!(bench.nudges.waiting(t0).is_empty());
     }
 }
