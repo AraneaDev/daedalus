@@ -531,3 +531,22 @@ test("moving a project reorders the rail through the daemon and stops at the edg
   await page.waitForFunction((name) => document.getElementById("workspace-name")?.textContent === name, loose.name);
   assert.deepEqual(await moveCommands(), []);
 });
+
+test("a workspace with running containers but no terminals can still stop", async (t) => {
+  const container = (name, state) => ({ name, service: name, state, health: null, ports: [] });
+  const hotel = {
+    ...userWorkspace, panes: [], default_panes_pending: false, compose_project_name: "application-hotel",
+    containers: [container("db", "running"), container("app", "exited")],
+  };
+  const { page, calls } = await start(t, hotel);
+  const palette = page.getByTestId("command-palette");
+  await page.getByTestId("workspace-" + hotel.id).waitFor();
+  await page.getByTestId("open-commands").click();
+  await palette.waitFor();
+  await palette.getByRole("button", { name: "Stop workspace", exact: true }).click();
+  const confirmation = page.getByRole("dialog", { name: "Stop Fixture project?", exact: true });
+  await confirmation.getByText("This runs docker compose stop for 1 running container. "
+    + "Containers and volumes are kept. Start workspace brings them back.", { exact: true }).waitFor();
+  await confirmation.getByRole("button", { name: "Stop workspace", exact: true }).click();
+  await poll(() => calls.some(({ request }) => request.action === "workspace.stop"));
+});
