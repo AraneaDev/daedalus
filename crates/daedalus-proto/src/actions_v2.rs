@@ -242,7 +242,7 @@ define_actions! {
     PreviewCreation { root_dir: PathBuf, source: WorkspaceImportSource, linked: bool } => "sharing.preview_creation", false;
     ApplyCreation { preview: WorkspaceCreationPreview } => "sharing.apply_creation", true;
     RepoStatus { workspace_id: WorkspaceId } => "sharing.repo_status", false;
-    AgentJoin { workspace_id: WorkspaceId, name: String, pane: PaneId, model: Option<String>, client: Option<String>, deliver_brief: bool } => "agent.join", true;
+    AgentJoin { workspace_id: WorkspaceId, name: String, pane: PaneId, model: Option<String>, client: Option<String>, deliver_brief: Option<bool> } => "agent.join", true;
     AgentLeave { workspace_id: WorkspaceId, name: String } => "agent.leave", true;
     AgentSelectOrchestrator { workspace_id: WorkspaceId, name: String } => "agent.select_orchestrator", true;
     AgentList { workspace_id: WorkspaceId } => "agent.list", false;

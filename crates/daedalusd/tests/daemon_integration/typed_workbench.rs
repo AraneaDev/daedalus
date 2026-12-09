@@ -259,7 +259,7 @@ async fn typed_agent_board_coordinates_approval_claim_and_handoff() {
                     pane,
                     model: None,
                     client: None,
-                    deliver_brief: false,
+                    deliver_brief: None,
                 })
                 .await,
             AgentReply::Updated { .. }

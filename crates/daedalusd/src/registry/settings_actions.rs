@@ -755,7 +755,7 @@ mod tests {
             pane,
             model: None,
             client: None,
-            deliver_brief: false,
+            deliver_brief: None,
         };
         assert!(
             registry
