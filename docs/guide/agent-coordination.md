@@ -117,7 +117,10 @@ before the upgrade get the token when they restart.
 
 `next` polls an empty inbox for the given number of seconds and returns a task with its ID,
 goal, completion condition, and artifact references. A pending task stays queued while its recipient
-has a claimed task. Any joined participant can message another participant directly.
+has a claimed task. Any joined participant can message another participant directly. Inside an
+agent terminal, `dae` does the same without names or IDs (see
+[For agents: dae and nudges](#for-agents-dae-and-nudges)). From another shell, use the full
+form.
 
 ```sh
 daedalus-ctl agent next builder --wait 30 --workspace WORKSPACE_UUID
@@ -138,6 +141,96 @@ are resolved.
 Participant names identify work within the daemon's shared trust model. Clients connected to the
 daemon can change the approval mode and decide proposals. Each coding agent calls `agent next`
 when it can take work.
+
+## For agents: dae and nudges
+
+`dae` is the short form of `daedalus-ctl agent` for the agent inside a Daedalus terminal. It
+reads the workspace and the pane from the terminal's environment and finds your own
+participant name from the pane, so a command needs no UUIDs and no `--workspace`. It prints
+short text by default and the daemon's JSON with `--json`. Every `daedalus-ctl agent` subcommand
+still works with explicit arguments, and `dae X` is the same as `daedalus-ctl agent X`.
+
+`dae` exists only inside a Daedalus agent terminal. Anywhere else it exits with one line that
+points you to `daedalus-ctl agent`. In a terminal that has not joined the board, a command that
+needs your name says `This terminal has not joined the board. Run: dae join NAME`.
+
+| Command | Does |
+|---|---|
+| `dae join [NAME] [--model M] [--client C]` | Join the board from this terminal. `NAME` defaults to the client name, made unique (`claude`, `claude-2`). |
+| `dae next [--wait S]` | Resume your claimed task or claim the next one. Tasks from an approved goal plan come before direct tasks. |
+| `dae done "summary" [--commit SHA] [--tests TEXT] [--artifact PATH]` | Finish the claimed task as completed. |
+| `dae blocked "why"` | Finish the claimed task as blocked. |
+| `dae ask NAME "message"` | Message a participant. `dae send` is the same command. |
+| `dae inbox` | Read your unread messages. Add `--all` for the whole history. |
+| `dae team` | List who is on the board with client, model, state and last activity. |
+| `dae nudges on\|off` | Switch your own nudges. |
+
+With no claimed task, `dae done` and `dae blocked` say `Nothing is claimed. Run: dae next` and
+exit with code 1.
+
+```sh
+dae join builder --model "Opus 5.5"
+dae next --wait 30
+dae done "Readiness check committed" --commit 9ac39bd --tests "6 tests passed"
+dae ask reviewer "Patch ready at 9ac39bd"
+```
+
+### Briefs
+
+When a participant joins from the board, the daemon types a short brief into its terminal. The
+brief names the agent, the lead, the team and the commands above, and it ends with `Start
+with: dae next`. `dae join` prints the same brief in your terminal instead of typing it. The
+brief goes in under the same quiet rules as a nudge. If the terminal does not become quiet
+within 2 minutes, the daemon gives up. The timeline then shows **Brief not delivered** and
+offers **Copy brief**, so you can paste it yourself.
+
+### Nudges
+
+An agent that sits idle does not notice new work. When something arrives for it, the daemon
+types one line into its terminal. The line is a bracketed paste followed by Enter:
+
+```text
+[daedalus] New task from lead: "Pin the drag anchor". 2 new messages (lead, reviewer). Run: dae next
+```
+
+A nudge goes in only when all of these hold:
+
+- the terminal is online and its detected state is Idle (never waiting for approval, thinking
+  or in error),
+- nobody has typed in it for 10 seconds, from any client,
+- nudges are on for that participant.
+
+Several events collapse into one line, and the last words say what to run: `Run: dae next`
+for a task, `Run: dae inbox` for messages only. The daemon sends at most one nudge per
+participant every 30 seconds. After a nudge it sends nothing more until the agent starts
+working, which means its detected state leaves Idle, or 5 minutes pass. The echo of the nudge
+itself does not count as starting work, and neither a nudge nor a brief counts as your typing.
+
+The lead gets nudges too, ending in `Run: dae team`: when you send a plan back, when a teammate
+reports a result, and when a direct task is finished. Reading your inbox or
+claiming a task clears the nudges that are no longer news. If a participant leaves, its
+pending nudges are dropped.
+
+### Switch nudges off
+
+An agent runs `dae nudges off` to stop its own nudges and `dae nudges on` to bring them back.
+`dae nudges` takes no name: an agent can switch only its own. You can switch any participant
+from another shell:
+
+```sh
+daedalus-ctl agent nudges builder off --workspace WORKSPACE_UUID
+```
+
+On the board, **Pause nudges** and **Resume nudges** in **Participants** do the same. A paused
+participant shows **Nudges off** on its row.
+
+### Agent identity
+
+A participant has a client (Claude, Codex or Agy) and a model. The daemon detects the client
+from the terminal's command, or you pass it with `dae join --client`. It cannot see the model.
+The model is whatever the agent reports with `dae join --model`, up to 64 characters, so treat
+it as the agent's own claim. Until it reports one, the board says **model unknown**. The board
+also shows when the terminal last produced output, for example **active 12s ago**.
 
 ## Run an approved plan
 
@@ -194,9 +287,15 @@ Open **Needs you** in Tasks to review and approve the proposed revision, or run
 `daedalus-ctl agent plan approve PLAN_ID REVISION`. **Needs you** also links to standalone
 proposals, blocked or interrupted plan attempts, offline participants with assigned work, and
 write holds that need review.
-Workers can wait for an approved task, then report against the attempt ID in the claim reply.
+Workers wait for an approved task with `dae next --wait 30`, which claims a ready plan task
+before any direct task, and report it with `dae done` or `dae blocked`. Behind them are the
+explicit plan commands. They report against the attempt ID in the claim reply, and they take a
+result file.
 
 ```sh
+dae next --wait 30
+dae done "Readiness check committed" --commit 9ac39bd --tests "6 tests passed"
+
 daedalus-ctl agent plan claim PLAN_ID builder --wait 30
 daedalus-ctl agent plan report PLAN_ID build ATTEMPT_ID builder completed --file result.json
 daedalus-ctl agent plan claim PLAN_ID reviewer --wait 30
