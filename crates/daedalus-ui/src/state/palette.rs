@@ -80,10 +80,11 @@ impl AppState {
         commands
     }
 
-    /// The active workspace when it has running terminals that Stop workspace would stop.
+    /// The active workspace when it has running terminals or containers for Stop workspace.
     pub fn active_stoppable_workspace(&self) -> Option<&super::WorkspaceView> {
-        self.active_workspace()
-            .filter(|ws| self.workspace_has_running_terminals(ws))
+        self.active_workspace().filter(|ws| {
+            self.workspace_has_running_terminals(ws) || running_container_count(ws) > 0
+        })
     }
 
     /// The active workspace when Start workspace applies: the user stopped it, or every
@@ -107,7 +108,7 @@ impl AppState {
     }
 
     /// Whether the Stop workspace confirmation for `id` still applies: connected, still
-    /// the active workspace, and still running terminals.
+    /// the active workspace, and still running terminals or containers.
     pub fn can_stop_workspace(&self, id: WorkspaceId) -> bool {
         self.connection == ConnectionState::Connected
             && self
@@ -142,19 +143,33 @@ impl AppState {
 
     pub fn stopping_workspace_notice(&self) -> Option<String> {
         let ws = self.stopping_workspace()?;
-        let count = self.running_terminal_count(ws);
-        let terminals = if count == 1 {
-            "1 running terminal".to_string()
-        } else {
-            format!("{count} running terminals")
+        let terminals = match self.running_terminal_count(ws) {
+            0 => None,
+            1 => Some("1 running terminal".to_string()),
+            count => Some(format!("{count} running terminals")),
         };
-        Some(if ws.compose_project_name.is_some() {
-            format!(
+        let compose = ws.compose_project_name.is_some();
+        Some(match (terminals, compose) {
+            (Some(terminals), true) => format!(
                 "This stops {terminals} and runs docker compose stop. \
                  Containers and volumes are kept. Start workspace brings them back."
-            )
-        } else {
-            format!("This stops {terminals}. Start workspace brings them back.")
+            ),
+            (None, true) => {
+                let count = running_container_count(ws);
+                let containers = if count == 1 {
+                    "1 running container".to_string()
+                } else {
+                    format!("{count} running containers")
+                };
+                format!(
+                    "This runs docker compose stop for {containers}. \
+                     Containers and volumes are kept. Start workspace brings them back."
+                )
+            }
+            (Some(terminals), false) => {
+                format!("This stops {terminals}. Start workspace brings them back.")
+            }
+            (None, false) => "Start workspace brings it back.".to_string(),
         })
     }
 
@@ -291,4 +306,13 @@ impl AppState {
             crate::workspace_labels::workspace_display_label(&ws, &self.workspaces);
         true
     }
+}
+
+/// Containers of the workspace's Compose project that are running, healthy or not:
+/// Stop workspace has something to stop while any of them runs.
+fn running_container_count(ws: &super::WorkspaceView) -> usize {
+    ws.containers
+        .iter()
+        .filter(|container| container.state.eq_ignore_ascii_case("running"))
+        .count()
 }
