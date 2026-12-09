@@ -2002,8 +2002,24 @@ fn browser_agent_event_text_matches_the_desktop() {
             name: "worker".into(),
             brief: "Run: dae next".into(),
         },
+        EventKind::PlanTaskReady {
+            plan: uuid::Uuid::new_v4(),
+            task_id: "drag-anchor".into(),
+            assignee: "worker".into(),
+        },
+        EventKind::PlanSentBack {
+            plan: uuid::Uuid::new_v4(),
+            lead: "lead".into(),
+        },
     ];
     events.extend(ApprovalMode::ALL.map(|mode| EventKind::ApprovalModeChanged { mode }));
+    events.extend(Outcome::ALL.map(|outcome| EventKind::PlanTaskReported {
+        plan: uuid::Uuid::new_v4(),
+        task_id: "drag-anchor".into(),
+        assignee: "worker".into(),
+        lead: "lead".into(),
+        outcome,
+    }));
     events.extend(Outcome::ALL.map(|outcome| EventKind::TaskFinished {
         name: "worker".into(),
         task: task.id,

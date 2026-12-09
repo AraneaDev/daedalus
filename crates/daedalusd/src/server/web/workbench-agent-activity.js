@@ -29,6 +29,9 @@ function describeAgentEvent(event) {
     case "task_cancelled": return "Task cancelled · " + event.by + " → " + event.to;
     case "message": return event.from + " → " + event.to + " · " + event.text;
     case "task_finished": return resultLabel(event) + " · " + event.result;
+    case "plan_task_ready": return "Plan task ready · " + event.task_id + " → " + event.assignee;
+    case "plan_sent_back": return "Plan sent back · " + event.lead;
+    case "plan_task_reported": return "Plan task " + outcomeLabel(event.outcome) + " · " + event.assignee + " · " + event.task_id;
     case "brief_undelivered": return "Brief not delivered · " + event.name;
     default: return "Agent Board updated";
   }
