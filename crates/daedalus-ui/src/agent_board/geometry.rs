@@ -3,12 +3,12 @@ use super::{
     BOARD_EXPLANATION_LINE_HEIGHT, BOARD_ITEM_GAP, BOARD_MAX_WIDTH, BOARD_META_LINE_HEIGHT,
     BOARD_RESULT_LINE_HEIGHT, BOARD_SCROLLBAR_GUTTER, BOARD_TEXT_INSET, BOARD_WIDE_MARGIN, Board,
     COMPACT_CONTEXT_WIDTH, COMPACT_TAB_STRIP_WIDTH, Cell, Details, Editor, EditorKind,
-    INBOX_MESSAGE_LINE_HEIGHT, PARTICIPANT_ACTION_SPAN, PlanAction, PlanView, Rows, Tab,
-    activity_rows, attention, button, control, details_header, details_rows, editor_rows, feedback,
-    inbox_compose, inbox_header, inbox_openers, inbox_rows, label,
+    INBOX_MESSAGE_LINE_HEIGHT, PlanAction, PlanView, Rows, Tab, activity_rows, attention, button,
+    control, details_header, details_rows, editor_rows, feedback, inbox_compose, inbox_header,
+    inbox_openers, inbox_rows, label,
     label_layout::{finish_layout, measure_board_label, wrapped_label_lines},
-    navigation_row, participant_heading, participant_refresh_rows, participants_rows, plans,
-    setup_step, task_rows,
+    navigation_row, participant_action_width, participant_heading, participant_refresh_rows,
+    participants_rows, plans, setup_step, task_rows,
 };
 use crate::{
     geometry::Rect,
@@ -761,9 +761,44 @@ impl LayoutBuilder {
             _ if standalone_setup => span.min(SETUP_BUTTON_SPAN * scale),
             _ => (span - refresh_column - tab_gaps).max(0.) / (other_columns.max(1) as f32 + extra),
         };
-        let mut offset = 0.;
+        // Participant actions are sized to their labels; when the row has room, Remove sits
+        // apart at its far end.
+        let participant_widths = (self.tab == Tab::Participants)
+            .then(|| {
+                line.iter()
+                    .map(participant_action_width)
+                    .collect::<Option<Vec<_>>>()
+            })
+            .flatten()
+            .map(|widths: Vec<f32>| {
+                let total: f32 = widths.iter().sum::<f32>() * scale;
+                let fit = if total > span { span / total } else { 1. };
+                widths
+                    .into_iter()
+                    .map(|width| width * scale * fit)
+                    .collect::<Vec<_>>()
+            });
+        // Admin actions (Set orchestrator, Remove) gather at the far end of the row, away
+        // from the routine ones.
+        let is_admin = |cell: &Cell| {
+            matches!(
+                cell,
+                (_, Appearance::DisabledRemove(_), _)
+                    | (_, _, Some(Action::ConfirmLeave(Some(_)) | Action::Lead(_)))
+            )
+        };
+        let admin_from = participant_widths
+            .as_ref()
+            .and_then(|_| line.iter().position(is_admin))
+            .filter(|&first| first > 0 && line[first..].iter().all(is_admin));
+        let mut offset: f32 = 0.;
         for (index, (label, appearance, action)) in line.into_iter().enumerate() {
-            let width = if let Some(widths) = inbox_header_widths {
+            let width = if let Some(widths) = &participant_widths {
+                if admin_from == Some(index) {
+                    offset = offset.max(span - widths[index..].iter().sum::<f32>());
+                }
+                widths[index]
+            } else if let Some(widths) = inbox_header_widths {
                 widths[index]
             } else {
                 match trailing_width {
@@ -1094,12 +1129,17 @@ fn layout_board_context(
             Appearance::Primary,
         ));
     }
-    // Keep the action bar the same on every tab so it does not shift as tabs change.
+    // Keep the action bar the same on every tab so it does not shift as tabs change. With
+    // Propose task beside it, New goal is the second choice rather than a second primary.
     if flags.goal_editor.is_none() && plans::can_create(state) {
         status.push(control(
             "New goal",
             Action::Plan(PlanAction::NewGoal),
-            Appearance::Primary,
+            if lead_online {
+                Appearance::Button
+            } else {
+                Appearance::Primary
+            },
         ));
     }
     let navigation = navigation_row(panel.tab);
@@ -1265,8 +1305,15 @@ fn layout_board_lists(
                 tasks
             }
             Tab::Participants => {
-                let columns = (w / (PARTICIPANT_ACTION_SPAN * scale)).floor().max(1.);
-                participants_rows(state, snapshot, columns as usize)
+                // Pack against the width rows actually get, which loses the scrollbar gutter
+                // when the margin is too narrow to hold it.
+                let gutter = BOARD_SCROLLBAR_GUTTER * scale;
+                let span = if flags.pad >= gutter {
+                    w
+                } else {
+                    (w - gutter).max(0.)
+                };
+                participants_rows(state, snapshot, span / scale)
             }
             Tab::Inbox if flags.split_inbox => {
                 let mut header = inbox_header(panel);
@@ -1449,30 +1496,7 @@ fn layout_body_rows(
         ) {
             return span.min(320. * scale);
         }
-        if panel.tab == Tab::Participants
-            && panel.editor.is_none()
-            && panel.plans.view.is_none()
-            && matches!(
-                line.first(),
-                Some((_, Appearance::DisabledRemove(_), _))
-                    | Some((
-                        _,
-                        _,
-                        Some(
-                            Action::Request(Request::List | Request::Leave { .. })
-                                | Action::Inbox(_)
-                                | Action::ParticipantTasks(_)
-                                | Action::Lead(_)
-                                | Action::Focus(_)
-                                | Action::Edit(EditorKind::Reconnect(_))
-                        )
-                    ))
-            )
-        {
-            span.min(line.len() as f32 * PARTICIPANT_ACTION_SPAN * scale)
-        } else {
-            span
-        }
+        span
     };
     let (list_x, body_width) = if flags.workspace_picker {
         (flags.picker_left, flags.picker_width)

@@ -113,6 +113,7 @@ fn label_style(
             (13., theme.border_focused, false)
         }
         Appearance::PendingChoice => (13., theme.branch_accent.unwrap_or(theme.text_muted), false),
+        Appearance::Danger => (13., theme.status_err, false),
         Appearance::Approval if approval_hovered => (13., theme.border_focused, false),
         _ => (13., theme.text_primary, false),
     };
@@ -177,6 +178,7 @@ fn label_padding(
                         | Action::Lead(_)
                         | Action::Focus(_)
                         | Action::Edit(EditorKind::Reconnect(_))
+                        | Action::ConfirmLeave(_)
                         | Action::Request(Request::Leave { .. })
                 )
             ));
@@ -648,17 +650,17 @@ impl TextRenderer {
                 return true;
             }
         }
-        if matches!(item.action, Some(Action::Request(Request::Leave { .. })))
-            || matches!(item.appearance, Appearance::DisabledRemove(_))
+        if matches!(
+            item.action,
+            Some(Action::ConfirmLeave(Some(_)) | Action::Request(Request::Leave { .. }))
+        ) || matches!(item.appearance, Appearance::DisabledRemove(_))
         {
-            self.board_editor_label(
-                ChromeLineSpec {
-                    text: "Remove",
-                    ..spec
-                },
-                WorkbenchIcon::Close,
-                true,
-            );
+            let text = if matches!(item.action, Some(Action::Request(Request::Leave { .. }))) {
+                "Remove participant"
+            } else {
+                "Remove"
+            };
+            self.board_editor_label(ChromeLineSpec { text, ..spec }, WorkbenchIcon::Close, true);
             return true;
         }
         false

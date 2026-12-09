@@ -31,8 +31,8 @@ pub use plans::{PlanAction, PlanView};
 pub use requests::{BeginOutcome, Dispatch, RequestFollowup};
 use rows::{
     activity_rows, append_wrapped, details_header, details_rows, editor_rows, event_participants,
-    inbox_compose, inbox_header, inbox_openers, inbox_rows, participant_heading,
-    participant_refresh_rows, participants_rows, task_rows,
+    inbox_compose, inbox_header, inbox_openers, inbox_rows, participant_action_width,
+    participant_heading, participant_refresh_rows, participants_rows, task_rows,
 };
 
 impl ActivityType {
@@ -174,13 +174,28 @@ impl AgentBoard {
         if self.tab != Tab::Participants || self.editor.is_some() || self.plans.view.is_some() {
             return;
         }
-        if let Some(Action::Request(Request::Leave { name })) = &self.focused
-            && (self.participant_removal_blocker(name).is_some()
+        // The open question belongs to one participant; a blocker or departure closes it.
+        let asking = match &self.focused {
+            Some(Action::Request(Request::Leave { name }) | Action::ConfirmLeave(Some(name))) => {
+                Some(name.clone())
+            }
+            Some(Action::ConfirmLeave(None)) => self.confirm_leave.clone(),
+            _ => None,
+        }
+        .or_else(|| self.confirm_leave.clone());
+        if let Some(name) = asking
+            && (self.participant_removal_blocker(&name).is_some()
                 || self.snapshot.as_ref().is_some_and(|board| {
-                    !board.participants.iter().any(|member| member.name == *name)
+                    !board.participants.iter().any(|member| member.name == name)
                 }))
         {
-            self.focused = Some(Action::Tab(Tab::Participants));
+            if matches!(
+                self.focused,
+                Some(Action::Request(Request::Leave { .. }) | Action::ConfirmLeave(_))
+            ) {
+                self.focused = Some(Action::Tab(Tab::Participants));
+            }
+            self.confirm_leave = None;
         }
     }
 
@@ -311,12 +326,19 @@ pub enum Appearance {
     Muted,
     EditorFeedback,
     Section,
-    ParticipantHeading { name_len: usize, separated: bool },
+    ParticipantHeading {
+        name_len: usize,
+        separated: bool,
+    },
     Context,
     ContextPolicy,
     Explanation,
-    SectionStatus { failed: bool },
-    BoardFeedback { failed: bool },
+    SectionStatus {
+        failed: bool,
+    },
+    BoardFeedback {
+        failed: bool,
+    },
     DisabledRemove(ParticipantRemovalBlocker),
     BoardMeta,
     BriefLine,
@@ -328,13 +350,19 @@ pub enum Appearance {
     AttentionReason,
     DisabledAttention,
     DisabledPicker,
-    Task { selected: bool },
+    Task {
+        selected: bool,
+    },
     Button,
     Selected,
     PendingChoice,
     Primary,
+    /// A control that removes something; drawn in the error colour.
+    Danger,
     Approval,
-    Checkbox { checked: bool },
+    Checkbox {
+        checked: bool,
+    },
     Input,
 }
 
@@ -492,8 +520,6 @@ pub fn pane_name(state: &AppState, pane: PaneId) -> String {
         .map(|(_, label)| label)
         .unwrap_or_else(|| pane.to_string())
 }
-
-const PARTICIPANT_ACTION_SPAN: f32 = 152.;
 
 fn navigation_row(tab: Tab) -> Vec<Cell> {
     [

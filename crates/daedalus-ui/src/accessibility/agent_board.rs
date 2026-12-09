@@ -239,6 +239,7 @@ fn describe_action(
         | Action::Inbox(name)
         | Action::ParticipantTasks(name)
         | Action::Edit(EditorKind::Reconnect(name))
+        | Action::ConfirmLeave(Some(name))
         | Action::Request(Request::Claim { name } | Request::Leave { name }) => {
             child.set_description(name.clone());
         }
