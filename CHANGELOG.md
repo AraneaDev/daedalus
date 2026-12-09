@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.0.48](https://github.com/AraneaDev/daedalus/compare/v0.0.47...v0.0.48) (2026-12-09)
+
+
+### Features
+
+* reorder projects in the sidebar, name Docker in the container badge ([#140](https://github.com/AraneaDev/daedalus/issues/140)) ([f255891](https://github.com/AraneaDev/daedalus/commit/f255891a0ccf7acd8b9ffafa66875159ccb3f2e0))
+* stop and start a whole workspace ([#141](https://github.com/AraneaDev/daedalus/issues/141)) ([507d3fb](https://github.com/AraneaDev/daedalus/commit/507d3fb07c0c09c51b9d53c1b289d67f26391943))
+* widen the sidebar from 240 to 300 pixels ([#143](https://github.com/AraneaDev/daedalus/issues/143)) ([322efce](https://github.com/AraneaDev/daedalus/commit/322efcea0791dbafd5647251e8a45eaf8a691455))
+
+
+### Bug Fixes
+
+* **deps:** move serde off the yanked 1.0.229 ([#146](https://github.com/AraneaDev/daedalus/issues/146)) ([b416691](https://github.com/AraneaDev/daedalus/commit/b416691768a6090c14f629f207e9d0e0aa997334))
+* launch the saved setup when starting default terminals ([#142](https://github.com/AraneaDev/daedalus/issues/142)) ([32c197a](https://github.com/AraneaDev/daedalus/commit/32c197a40132ce900b019ef7a9be4660c1dcd86a))
+
 ## [0.0.47](https://github.com/AraneaDev/daedalus/compare/v0.0.46...v0.0.47) (2026-12-08)
 
 
