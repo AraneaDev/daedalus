@@ -630,7 +630,7 @@ printf -v long_brief 'Check each deployment note in the release log. %.0s' {1..3
 xdotool windowsize --sync "$window" 1560 1020
 settings_control "Refresh board" activate
 settings_control "Review task" activate "Review the full release log. To reviewer · Awaiting approval"
-settings_control "Task details"
+settings_control "Review the full release log"
 xdotool windowsize --sync "$window" 564 720
 settings_control "Participants"
 settings_control "Propose task"
@@ -678,7 +678,7 @@ xdotool windowsize --sync "$window" 1500 900
 settings_control "Tasks" activate
 settings_control "Check service restart handling" activate
 settings_control "Open terminal" activate
-settings_control "Task details" hidden
+settings_control "Check service restart handling" hidden
 xdotool key ctrl+shift+g
 settings_control "Goal · Check service restart handling"
 settings_control "Cancel task" activate

@@ -282,7 +282,9 @@ fn agent_board_approves_the_visible_proposal_and_ignores_retired_replies() {
     assert_eq!(added[0].color, theme.text_muted.to_array());
     assert_eq!(height, 1.);
     assert!(x > approve.x && y > approve.y);
-    assert!(y + height <= approve.bottom() && width < approve.width / 2.);
+    // Approve is sized to its label in the pinned footer, so the underline only has to stay
+    // inside it.
+    assert!(y + height <= approve.bottom() && x + width < approve.right());
 
     workbench.app.pointer.painted_agent_board = Some((id, board));
     workbench.app.click_at(metrics);

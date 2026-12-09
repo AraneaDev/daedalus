@@ -533,7 +533,7 @@ struct LayoutBuilder {
     top: usize,
     context_extra: f32,
     inspector: Option<(Vec<Cell>, Rows, f32)>,
-    goal_submit: Option<Vec<Cell>>,
+    inspector_footer: Option<Vec<Cell>>,
     editor_actions: Option<Vec<Cell>>,
 }
 
@@ -552,7 +552,7 @@ impl LayoutBuilder {
             top: 0,
             context_extra: 0.,
             inspector: None,
-            goal_submit: None,
+            inspector_footer: None,
             editor_actions: None,
         }
     }
@@ -1375,7 +1375,7 @@ fn layout_board_lists(
         let header_y = b.row_y(b.top) + b.context_extra;
         b.top += 1;
         let span = if wide { inspector_span } else { w };
-        let detail_rows = details_rows(
+        let mut detail_rows = details_rows(
             state,
             panel,
             snapshot,
@@ -1388,12 +1388,24 @@ fn layout_board_lists(
             (span - 10. * scale).max(0.),
             scale,
         );
+        // Approve and Reject stay pinned below a long brief, like a goal revision's decision.
+        if let Some(index) = detail_rows.iter().position(|line| {
+            matches!(
+                line.as_slice(),
+                [
+                    (_, _, Some(Action::Approve(_))),
+                    (_, _, Some(Action::Reject(_)))
+                ]
+            )
+        }) {
+            b.inspector_footer = Some(detail_rows.remove(index));
+        }
         if wide {
-            b.inspector = Some((details_header(selection), detail_rows, header_y));
+            b.inspector = Some((details_header(selection, snapshot), detail_rows, header_y));
         } else {
             b.rows.extend(detail_rows);
             b.inspector = Some((
-                details_header(selection),
+                details_header(selection, snapshot),
                 std::mem::take(&mut b.rows),
                 header_y,
             ));
@@ -1457,7 +1469,7 @@ fn layout_goal_editor(flags: &BoardFlags, b: &mut LayoutBuilder, state: &AppStat
         draft.last().map(Vec::as_slice),
         Some([(_, _, Some(Action::Submit))])
     ) {
-        b.goal_submit = draft.pop();
+        b.inspector_footer = draft.pop();
     }
     let header_y = b.row_y(b.top) + b.context_extra;
     b.top += 1;
@@ -1608,14 +1620,14 @@ fn layout_inspector_pane(
     let panel = &state.agent_board;
     let (row_height, scale) = (b.row_height, b.scale);
     let gutter_outside = b.pad >= BOARD_SCROLLBAR_GUTTER * scale;
-    let goal_submit = b.goal_submit.take();
+    let inspector_footer = b.inspector_footer.take();
     let mut goal_footer = None;
     let inspector_scroll =
         b.inspector
             .take()
             .zip(inspector_bounds)
             .map(|((header, mut rows, _), bounds)| {
-                let (content, footer) = if let Some(submit) = goal_submit {
+                let (content, footer) = if let Some(submit) = inspector_footer {
                     if bounds.height >= 2. * row_height + 8. * scale {
                         let height = bounds.height - row_height;
                         let content = Rect::new(bounds.x, bounds.y, bounds.width, height);
@@ -1642,15 +1654,21 @@ fn layout_inspector_pane(
                     },
                 );
                 if let Some((submit, footer)) = footer {
-                    let span = ((112. + BOARD_ITEM_GAP) * scale).min(footer.width);
-                    b.push(
-                        submit,
-                        footer.y,
-                        row_height,
-                        footer.right() - span,
-                        span,
-                        None,
-                    );
+                    // A task decision starts under the brief it decides on; a goal's submit
+                    // ends the form on the right.
+                    let decision = submit.len() > 1;
+                    let span = (if decision {
+                        280.
+                    } else {
+                        112. + BOARD_ITEM_GAP
+                    } * scale)
+                        .min(footer.width);
+                    let left = if decision {
+                        footer.x
+                    } else {
+                        footer.right() - span
+                    };
+                    b.push(submit, footer.y, row_height, left, span, None);
                     goal_footer = Some(footer);
                 }
                 scroll

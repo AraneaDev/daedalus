@@ -83,7 +83,7 @@ fn a_confirmed_offline_cancellation_keeps_the_redispatch_draft_after_a_failed_re
 
 #[test]
 fn agent_board_keeps_the_selected_task_beside_its_inspector_on_wide_windows() {
-    use daedalus_ui::agent_board::layout;
+    use daedalus_ui::agent_board::{Appearance, layout};
     use daedalus_ui::layout::Rect;
 
     let mut w = Workbench::new();
@@ -131,6 +131,13 @@ fn agent_board_keeps_the_selected_task_beside_its_inspector_on_wide_windows() {
         approve.right() < 1300.,
         "keep the inspector within reading distance"
     );
+    let title = board
+        .items
+        .iter()
+        .find(|item| item.label == proposal.goal && item.appearance == Appearance::Section)
+        .expect("the inspector is titled with the task's goal");
+    assert_eq!(title.rect.y, by_action(Action::CloseDetails).y);
+    assert!(!board.items.iter().any(|item| item.label == "Task details"));
 
     let narrow = layout(&w.app.state, Rect::new(0., 0., 440., 760.), 1.);
     assert!(
@@ -364,7 +371,8 @@ fn agent_board_accessibility_has_distinct_scrollbars_for_the_list_and_inspector(
             .any(|(_, node)| node.label() == Some(label))
     };
     assert!(!contains(&initial, "Check report 29"));
-    assert!(!contains(&initial, "Approve task"));
+    // The decision is pinned below the brief, so it is reachable before any scrolling.
+    assert!(contains(&initial, "Approve task"));
     assert!(
         w.app
             .handle_agent_board_accessibility(&layout, &details_request)
