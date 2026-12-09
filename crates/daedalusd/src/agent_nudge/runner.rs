@@ -29,7 +29,7 @@ pub(crate) fn spawn(
 }
 
 async fn run_once(registry: &Registry) {
-    let waiting = registry.with_nudges(|nudges| nudges.waiting());
+    let waiting = registry.with_nudges(|nudges| nudges.waiting(Instant::now()));
     let mut views = HashMap::new();
     for (workspace, name) in waiting {
         match registry.agent_nudge_target(workspace, &name).await {

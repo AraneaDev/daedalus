@@ -19,7 +19,6 @@ pub(crate) struct PaneView {
     /// The detected agent state is Idle.
     pub idle: bool,
     pub last_input: Option<Instant>,
-    pub last_output: Option<Instant>,
     pub nudges: bool,
 }
 
@@ -81,6 +80,9 @@ struct Agent {
     last_attempt: Option<Instant>,
     /// When the last delivered nudge went out, to wait for the agent's reaction.
     last_nudge: Option<Instant>,
+    /// The agent left Idle at a tick after `last_nudge`. Raw output does not count: the
+    /// terminal echoing the pasted line is output too.
+    worked: bool,
     /// What the last delivery took, restored when its paste fails.
     in_flight: Option<InFlight>,
 }
@@ -117,6 +119,7 @@ struct InFlight {
     pending: Pending,
     brief: Option<Brief>,
     last_nudge: Option<Instant>,
+    worked: bool,
 }
 
 impl Pending {
@@ -340,6 +343,7 @@ impl Nudges {
             agent.brief = flight.brief;
         }
         agent.last_nudge = flight.last_nudge;
+        agent.worked = flight.worked;
     }
 
     /// Forgets a workspace that closed.
@@ -347,11 +351,18 @@ impl Nudges {
         self.agents.retain(|(space, _), _| *space != workspace);
     }
 
-    /// Participants with something to deliver.
-    pub(crate) fn waiting(&self) -> Vec<(WorkspaceId, String)> {
+    /// Participants with something to deliver, or whose reaction to a nudge is still awaited.
+    pub(crate) fn waiting(&self, now: Instant) -> Vec<(WorkspaceId, String)> {
         self.agents
             .iter()
-            .filter(|(_, agent)| agent.brief.is_some() || !agent.pending.is_empty())
+            .filter(|(_, agent)| {
+                agent.brief.is_some()
+                    || !agent.pending.is_empty()
+                    || !agent.worked
+                        && agent
+                            .last_nudge
+                            .is_some_and(|last| now.saturating_duration_since(last) < REACTION)
+            })
             .map(|(key, _)| key.clone())
             .collect()
     }
@@ -366,6 +377,9 @@ impl Nudges {
         for ((workspace, name), agent) in &mut self.agents {
             let (workspace, name) = (*workspace, name.clone());
             let view = pane(workspace, &name);
+            if agent.last_nudge.is_some() && view.is_some_and(|view| !view.idle) {
+                agent.worked = true;
+            }
             if let Some(brief) = &mut agent.brief {
                 let since = *brief.since.get_or_insert(now);
                 if let Some(view) = view.filter(|view| view.pane == brief.pane && quiet(view, now))
@@ -381,9 +395,11 @@ impl Nudges {
                         pending: Pending::default(),
                         brief: Some(brief),
                         last_nudge: agent.last_nudge,
+                        worked: agent.worked,
                     });
                     agent.last_attempt = Some(now);
                     agent.last_nudge = Some(now);
+                    agent.worked = false;
                     continue;
                 }
                 if now.saturating_duration_since(since) >= BRIEF_TIMEOUT {
@@ -407,11 +423,12 @@ impl Nudges {
             {
                 continue;
             }
-            if let Some(last) = agent.last_nudge {
-                let reacted = view.last_output.is_some_and(|output| output > last);
-                if !reacted && now.saturating_duration_since(last) < REACTION {
-                    continue;
-                }
+            if !agent.worked
+                && agent
+                    .last_nudge
+                    .is_some_and(|last| now.saturating_duration_since(last) < REACTION)
+            {
+                continue;
             }
             let pending = std::mem::take(&mut agent.pending);
             deliveries.push(Delivery::Nudge {
@@ -424,9 +441,11 @@ impl Nudges {
                 pending,
                 brief: None,
                 last_nudge: agent.last_nudge,
+                worked: agent.worked,
             });
             agent.last_attempt = Some(now);
             agent.last_nudge = Some(now);
+            agent.worked = false;
         }
         deliveries
     }
@@ -506,8 +525,14 @@ mod tests {
             pane,
             idle: true,
             last_input: None,
-            last_output: None,
             nudges: true,
+        }
+    }
+
+    fn busy(pane: PaneId) -> PaneView {
+        PaneView {
+            idle: false,
+            ..quiet(pane)
         }
     }
 
@@ -677,43 +702,64 @@ mod tests {
         bench.note(vec![message("lead", "builder")]);
         let t0 = Instant::now();
         assert_eq!(bench.due(t0, quiet(bench.builder)), [ONE_MESSAGE]);
+        assert!(bench.due(t0 + secs(5), busy(bench.builder)).is_empty());
         bench.note(vec![message("reviewer", "builder")]);
-        let reacted = PaneView {
-            last_output: Some(t0 + secs(5)),
-            ..quiet(bench.builder)
-        };
-        assert!(bench.due(t0 + secs(10), reacted).is_empty());
-        assert!(bench.due(t0 + secs(29), reacted).is_empty());
+        assert!(bench.due(t0 + secs(10), quiet(bench.builder)).is_empty());
+        assert!(bench.due(t0 + secs(29), quiet(bench.builder)).is_empty());
         assert_eq!(
-            bench.due(t0 + secs(30), reacted),
+            bench.due(t0 + secs(30), quiet(bench.builder)),
             ["[daedalus] 1 new message (reviewer). Run: dae inbox"]
         );
     }
 
     #[test]
-    fn after_a_nudge_nothing_more_until_output_or_five_minutes() {
+    fn after_a_nudge_nothing_more_until_the_agent_works_or_five_minutes() {
         let mut bench = Bench::new();
         bench.note(vec![message("lead", "builder")]);
         let t0 = Instant::now();
-        let earlier_output = PaneView {
-            last_output: Some(t0 - secs(1)),
-            ..quiet(bench.builder)
-        };
-        assert_eq!(bench.due(t0, earlier_output), [ONE_MESSAGE]);
+        // Working before the nudge says nothing about the agent reacting to it.
+        assert!(bench.due(t0 - secs(1), busy(bench.builder)).is_empty());
+        assert_eq!(bench.due(t0, quiet(bench.builder)), [ONE_MESSAGE]);
         bench.note(vec![message("lead", "builder")]);
-        // Output from before the nudge says nothing about the agent reacting to it.
-        assert!(bench.due(t0 + secs(40), earlier_output).is_empty());
-        assert!(bench.due(t0 + secs(299), earlier_output).is_empty());
-        assert_eq!(bench.due(t0 + secs(300), earlier_output), [ONE_MESSAGE]);
+        assert!(bench.due(t0 + secs(40), quiet(bench.builder)).is_empty());
+        assert!(bench.due(t0 + secs(299), quiet(bench.builder)).is_empty());
+        assert_eq!(
+            bench.due(t0 + secs(300), quiet(bench.builder)),
+            [ONE_MESSAGE]
+        );
 
         let t1 = t0 + secs(300);
         bench.note(vec![message("lead", "builder")]);
         assert!(bench.due(t1 + secs(40), quiet(bench.builder)).is_empty());
-        let reacted = PaneView {
-            last_output: Some(t1 + secs(1)),
-            ..quiet(bench.builder)
-        };
-        assert_eq!(bench.due(t1 + secs(40), reacted), [ONE_MESSAGE]);
+        // The agent starts working on its own tick, then settles back to Idle.
+        assert!(bench.due(t1 + secs(42), busy(bench.builder)).is_empty());
+        assert_eq!(
+            bench.due(t1 + secs(54), quiet(bench.builder)),
+            [ONE_MESSAGE]
+        );
+    }
+
+    #[test]
+    fn the_echo_of_a_nudge_is_not_a_reaction() {
+        let mut bench = Bench::new();
+        bench.note(vec![message("lead", "builder")]);
+        let t0 = Instant::now();
+        assert_eq!(bench.due(t0, quiet(bench.builder)), [ONE_MESSAGE]);
+        // The terminal draws the pasted line a few milliseconds later. That output is not
+        // part of the view at all: the agent stays Idle, so nothing says it reacted.
+        assert!(
+            bench
+                .due(t0 + Duration::from_millis(5), quiet(bench.builder))
+                .is_empty()
+        );
+        assert!(bench.due(t0 + secs(2), quiet(bench.builder)).is_empty());
+        bench.note(vec![message("reviewer", "builder")]);
+        assert!(bench.due(t0 + secs(31), quiet(bench.builder)).is_empty());
+        assert!(bench.due(t0 + secs(299), quiet(bench.builder)).is_empty());
+        assert_eq!(
+            bench.due(t0 + secs(300), quiet(bench.builder)),
+            ["[daedalus] 1 new message (reviewer). Run: dae inbox"]
+        );
     }
 
     #[test]
@@ -933,15 +979,17 @@ mod tests {
                 result: "own work".into(),
             },
         ]);
-        let reacted = PaneView {
-            last_output: Some(t0 + secs(1)),
-            ..quiet(lead)
-        };
+        assert!(
+            bench
+                .nudges
+                .due(t0 + secs(1), &views(&[("lead", busy(lead))]))
+                .is_empty()
+        );
         assert_eq!(
             lines(
                 bench
                     .nudges
-                    .due(t0 + secs(30), &views(&[("lead", reacted)]))
+                    .due(t0 + secs(30), &views(&[("lead", quiet(lead))]))
             ),
             ["[daedalus] builder reported \"B\" (blocked). Run: dae team"]
         );

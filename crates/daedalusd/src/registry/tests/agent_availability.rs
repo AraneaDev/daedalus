@@ -373,7 +373,11 @@ async fn bus_writes_feed_the_nudger() {
     };
     let waiting = || {
         fixture.registry.with_nudges(|nudges| {
-            let mut names: Vec<_> = nudges.waiting().into_iter().map(|(_, name)| name).collect();
+            let mut names: Vec<_> = nudges
+                .waiting(std::time::Instant::now())
+                .into_iter()
+                .map(|(_, name)| name)
+                .collect();
             names.sort();
             names
         })

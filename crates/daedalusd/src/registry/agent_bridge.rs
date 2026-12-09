@@ -149,7 +149,6 @@ impl Registry {
             pane: member.pane,
             idle: is_idle(activity.agent_state),
             last_input: activity.last_input,
-            last_output: activity.last_output,
             nudges: member.nudges,
         };
         Ok(Some((handle, view)))
