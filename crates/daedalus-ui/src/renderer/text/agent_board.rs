@@ -206,7 +206,7 @@ fn label_padding(
 fn action_icon(item: &Item, state: &AppState) -> Option<(WorkbenchIcon, bool)> {
     let icon = match item.action {
         Some(Action::Lead(_)) => (WorkbenchIcon::Check, true),
-        Some(Action::Plan(PlanAction::Open(PlanView::Overview))) if item.label == "Goals" => {
+        Some(Action::Plan(PlanAction::Open(PlanView::Overview))) if item.label == "View goals" => {
             (WorkbenchIcon::Board, true)
         }
         Some(Action::Approve(_)) => (WorkbenchIcon::Check, false),
@@ -430,6 +430,7 @@ impl TextRenderer {
             }
             Some(
                 Action::TaskFilter
+                | Action::ActivityParticipantPicker
                 | Action::ParticipantPicker(..)
                 | Action::Plan(PlanAction::GoalLeadPicker(_)),
             ) => {
@@ -513,6 +514,10 @@ impl TextRenderer {
                     .editor
                     .as_ref()
                     .is_some_and(|editor| editor.plan_lead_open),
+            ),
+            Some(Action::ActivityParticipantPicker) => (
+                "Activity participant",
+                state.agent_board.activity_participant_open,
             ),
             _ => ("Standalone tasks for", state.agent_board.task_filter_open),
         };

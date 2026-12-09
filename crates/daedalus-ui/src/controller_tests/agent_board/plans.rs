@@ -493,6 +493,16 @@ fn reconnect_discards_retired_reads_and_preserves_new_goal_choices() {
         }),
     );
     assert!(shown(&w, "Goals"));
+    // The goals entry is a heading with a button sized to its label, not a full-width bar.
+    let items = rendered_board(&w).items;
+    let heading = items.iter().find(|item| item.label == "Goals").unwrap();
+    let view = items
+        .iter()
+        .find(|item| item.action == Some(Action::Plan(PlanAction::Open(PlanView::Overview))))
+        .unwrap();
+    assert_eq!(view.label, "View goals");
+    assert_eq!(view.rect.y, heading.rect.y);
+    assert!(view.rect.width <= 136.);
     open(&mut w, PlanView::Overview);
     assert!(shown(&w, "No goals yet."));
     assert!(rendered_board(&w).items.iter().any(|item| {

@@ -6,10 +6,10 @@ use crate::state::AppState;
 use daedalus_proto::agent_bus::{ApprovalMode, Board, Participant, Request};
 
 pub(in crate::agent_board) fn participant_refresh_rows(panel: &AgentBoard) -> Rows {
-    let mut rows = vec![vec![button(
-        "Refresh participants",
-        Action::Request(Request::List),
-    )]];
+    let mut rows = vec![vec![
+        label("Participants", Appearance::Section),
+        button("Refresh participants", Action::Request(Request::List)),
+    ]];
     let feedback = if panel.participant_refresh_pending() {
         Some(("Refreshing participants…", false))
     } else {

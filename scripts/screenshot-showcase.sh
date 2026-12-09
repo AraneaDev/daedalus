@@ -577,7 +577,7 @@ xdotool windowsize --sync "$window" 1560 820
 settings_control "Back to terminals"
 capture agent-coordination 1560x820+0+0
 xdotool windowsize --sync "$window" 1440 900
-settings_control "Goals" activate
+settings_control "View goals" activate
 settings_control "No goals yet."
 capture agent-board-plans-empty 1440x900+0+0
 xdotool key Escape
@@ -667,7 +667,7 @@ xdotool key Home
 xdotool key --repeat 6 shift+Right
 capture agent-board-draft-selection 1440x900+0+0
 xdotool key Escape
-settings_control "Goals" activate
+settings_control "View goals" activate
 settings_control "No goals yet."
 settings_control "Refresh board" activate
 settings_control "Board refreshed."

@@ -715,6 +715,28 @@ impl LayoutBuilder {
             [_, (_, _, Some(Action::CancelEdit))] if self.goal_editor => Some(88. * scale),
             [_, (_, _, Some(Action::RefreshInbox(_)))] => Some(132. * scale),
             [_, (_, _, Some(Action::Inbox(_)))] if self.tab == Tab::Inbox => Some(148. * scale),
+            // A section heading with one control keeps the control at the end of the row,
+            // sized to the control rather than stretched across the board.
+            [
+                (_, Appearance::Section, None),
+                (
+                    _,
+                    _,
+                    Some(
+                        Action::CheckBoard
+                        | Action::Request(Request::List)
+                        | Action::RefreshActivity,
+                    ),
+                ),
+            ] => Some(refresh_span),
+            [
+                (_, Appearance::Section, None),
+                (_, _, Some(Action::FocusApprovals)),
+            ] => Some(176. * scale),
+            [
+                (_, Appearance::Section, None),
+                (_, _, Some(Action::Plan(PlanAction::Open(_)))),
+            ] => Some(136. * scale),
             _ => None,
         }
         .map(|width| width.min(span / 2.))
@@ -1417,7 +1439,14 @@ fn layout_body_rows(
         if matches!(line, [(_, _, Some(Action::SaveMode))]) {
             return span.min((160. + BOARD_ITEM_GAP) * scale);
         }
-        if matches!(line, [(_, _, Some(Action::TaskFilter | Action::Filter(_)))]) {
+        if matches!(
+            line,
+            [(
+                _,
+                _,
+                Some(Action::TaskFilter | Action::Filter(_) | Action::ActivityParticipantPicker)
+            )]
+        ) {
             return span.min(320. * scale);
         }
         if panel.tab == Tab::Participants

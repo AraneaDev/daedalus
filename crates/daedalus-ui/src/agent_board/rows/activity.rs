@@ -97,10 +97,10 @@ pub(in crate::agent_board) fn activity_rows(
     span: f32,
     scale: f32,
 ) -> Rows {
-    let mut rows = vec![vec![button(
-        ACTIVITY_REFRESH_LABEL,
-        Action::RefreshActivity,
-    )]];
+    let mut rows = vec![vec![
+        label("Events", Appearance::Section),
+        button(ACTIVITY_REFRESH_LABEL, Action::RefreshActivity),
+    ]];
     rows.push(
         [
             ActivityType::All,
