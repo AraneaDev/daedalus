@@ -364,7 +364,7 @@ test("workspace chrome offers branch context, a collapsible rail and local Focus
   });
   assert.deepEqual(chrome, [40, 40, true, [[32, 29], [32, 29], [32, 29], [32, 29]]]);
   const railFrame = rail.locator("..");
-  assert.equal((await railFrame.boundingBox()).width, 240);
+  assert.equal((await railFrame.boundingBox()).width, 300);
   const focusRail = await railFrame.boundingBox();
   assert.equal((await page.locator(".rail-header").boundingBox()).height, 32);
   assert.equal((await toggle.locator("span").boundingBox()).x - focusRail.x, 26);
