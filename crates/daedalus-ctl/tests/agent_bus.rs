@@ -715,3 +715,134 @@ async fn agent_plan_cli_hands_a_builder_commit_to_the_reviewer() {
     shutdown.send(()).unwrap();
     daemon.await.unwrap().unwrap();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn dae_short_forms_resolve_the_workspace_and_participant_from_the_pane() {
+    let directory = tempfile::tempdir().unwrap();
+    let socket = directory.path().join("daemon.sock");
+    let server = DaemonServer::bind_with_options(
+        socket.clone(),
+        directory.path().join("runtime"),
+        None,
+        Some(directory.path().join("state.json")),
+        Supervisor::with_mode(IsolationMode::PgidFallback),
+    )
+    .await
+    .unwrap();
+    let (shutdown, done) = oneshot::channel();
+    let daemon = tokio::spawn(server.serve(async {
+        let _ = done.await;
+    }));
+    let workspace = stdout(
+        ctl(&socket)
+            .args(["workspace", "create", "Dae", "--dir"])
+            .arg(directory.path())
+            .output()
+            .await
+            .unwrap(),
+    );
+    let [lead, builder] = [
+        spawn_agent(&socket, &workspace).await,
+        spawn_agent(&socket, &workspace).await,
+    ];
+    let bin = directory.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let program = bin.join("dae");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_daedalus-ctl"), &program).unwrap();
+    let dae = |pane: Option<&str>, args: &[&str]| {
+        let mut command = Command::new(&program);
+        command
+            .arg("--socket")
+            .arg(&socket)
+            .env_remove("DAEDALUS_AUTH_TOKEN")
+            .env_remove("DAEDALUS_PANE_ID")
+            .env("DAEDALUS_WORKSPACE_ID", &workspace)
+            .kill_on_drop(true);
+        command.args(args);
+        if let Some(pane) = pane {
+            command.env("DAEDALUS_PANE_ID", pane);
+        }
+        command
+    };
+    // `dae agent --socket S ...`: the socket flag is global, so it parses after `agent`.
+    let run = |pane: &str, args: &[&str]| dae(Some(pane), args).output();
+
+    let joined = stdout(
+        run(&builder, &["join", "builder", "--model", "Sonnet 5.5"])
+            .await
+            .unwrap(),
+    );
+    assert!(joined.ends_with("Joined as builder."), "{joined}");
+    assert!(stdout(run(&lead, &["join", "lead"]).await.unwrap()).ends_with("Joined as lead."));
+    request(&socket, &workspace, &["orchestrator", "lead"]).await;
+    request(&socket, &workspace, &["approval-mode", "auto-start"]).await;
+    request(
+        &socket,
+        &workspace,
+        &[
+            "dispatch",
+            "lead",
+            "builder",
+            "Pin the drag anchor",
+            "--done-when",
+            "it holds",
+        ],
+    )
+    .await;
+
+    let team = stdout(run(&lead, &["team"]).await.unwrap());
+    assert!(
+        team.contains("builder  Agent · Sonnet 5.5     online"),
+        "{team}"
+    );
+    let next = stdout(run(&builder, &["next"]).await.unwrap());
+    assert!(next.contains("from lead: Pin the drag anchor"), "{next}");
+    assert_eq!(
+        stdout(
+            run(&builder, &["done", "Anchored", "--path", "a.rs"])
+                .await
+                .unwrap()
+        ),
+        "Reported the task as completed."
+    );
+    let again = run(&builder, &["done", "Twice"]).await.unwrap();
+    assert!(!again.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&again.stderr).trim(),
+        "Nothing is claimed. Run: dae next"
+    );
+
+    assert_eq!(
+        stdout(run(&lead, &["send", "builder", "hello"]).await.unwrap()),
+        "Sent to builder."
+    );
+    assert_eq!(
+        stdout(run(&builder, &["inbox"]).await.unwrap()),
+        "lead: hello"
+    );
+    assert_eq!(
+        stdout(run(&builder, &["inbox"]).await.unwrap()),
+        "No new messages."
+    );
+    assert_eq!(
+        stdout(run(&builder, &["nudges", "off"]).await.unwrap()),
+        "Nudges off for builder."
+    );
+    let named = run(&builder, &["nudges", "off", "lead"]).await.unwrap();
+    assert!(!named.status.success());
+    assert!(String::from_utf8_lossy(&named.stderr).contains("only its own nudges"));
+
+    let outside = dae(None, &["team"]).output().await.unwrap();
+    assert_eq!(outside.status.code(), Some(1));
+    let message = String::from_utf8_lossy(&outside.stderr);
+    assert_eq!(message.lines().count(), 1, "{message}");
+    assert!(
+        message.contains("inside a Daedalus agent terminal"),
+        "{message}"
+    );
+    assert!(message.contains("daedalus-ctl agent"), "{message}");
+
+    shutdown.send(()).unwrap();
+    daemon.await.unwrap().unwrap();
+}
