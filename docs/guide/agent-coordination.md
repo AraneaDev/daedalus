@@ -103,7 +103,9 @@ pane. When the daemon has a token, each agent terminal it starts receives its ow
 `DAEDALUS_AUTH_TOKEN` instead of the daemon's. That token reaches the agent and plan commands of
 its own workspace only. It can propose a goal plan, claim, report and message, but approving a
 task or a plan, rejecting a task and changing the approval mode stay with you. Terminals opened
-before the upgrade get the token when they restart. `next` polls an empty inbox for the given number of seconds and returns a task with its ID,
+before the upgrade get the token when they restart.
+
+`next` polls an empty inbox for the given number of seconds and returns a task with its ID,
 goal, completion condition, and artifact references. A pending task stays queued while its recipient
 has a claimed task. Any joined participant can message another participant directly.
 
