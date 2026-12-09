@@ -188,10 +188,6 @@
                 aria-label="Refresh board" title="Refresh board" data-agent-action="agent.board">
                 <span class="board-refresh-tooltip" aria-hidden="true">Refresh board</span>
               </button>
-              <div id="board-task-actions">
-                <button id="dispatch-task" class="primary dialog-icon" data-icon="forward" type="button" data-agent-action="agent.dispatch" hidden disabled>Propose task</button>
-                <button id="board-new-goal" class="primary dialog-icon" data-icon="add" type="button" data-agent-action="agent.plan.apply" hidden disabled>New goal</button>
-              </div>
             </div>
           </div>
           <p id="board-guidance" hidden>
@@ -199,12 +195,18 @@
             <button id="board-setup" class="dialog-icon" data-icon="participants" type="button">Go to Participants</button>
           </p>
         </header>
-        <nav id="board-sections" class="controls" aria-label="Agent Board destinations">
-          <button type="button" data-board-section="tasks">Tasks</button>
-          <button type="button" data-board-section="participants" data-agent-action="agent.list">Participants</button>
-          <button type="button" data-board-section="inbox" data-agent-action="agent.inbox">Inbox</button>
-          <button type="button" data-board-section="activity" data-agent-action="agent.timeline">Activity</button>
-        </nav>
+        <div id="board-nav-row">
+          <nav id="board-sections" class="controls" aria-label="Agent Board destinations">
+            <button type="button" data-board-section="tasks">Tasks</button>
+            <button type="button" data-board-section="participants" data-agent-action="agent.list">Participants</button>
+            <button type="button" data-board-section="inbox" data-agent-action="agent.inbox">Inbox</button>
+            <button type="button" data-board-section="activity" data-agent-action="agent.timeline">Activity</button>
+          </nav>
+          <div id="board-task-actions">
+            <button id="dispatch-task" class="primary dialog-icon" data-icon="forward" type="button" data-agent-action="agent.dispatch" hidden disabled>Propose task</button>
+            <button id="board-new-goal" class="primary dialog-icon" data-icon="add" type="button" data-agent-action="agent.plan.apply" hidden disabled>New goal</button>
+          </div>
+        </div>
         <div id="board-content">
           <div id="board-destinations">
             <section id="board-tasks" aria-label="Tasks">
@@ -216,8 +218,10 @@
                 </section>
                 <section id="board-plan" class="plan-board" aria-label="Goal plan" data-agent-action="agent.plan.get"></section>
               </div>
-              <h3 id="board-standalone-heading" hidden>Standalone tasks</h3>
-              <button id="board-approval-summary" type="button" aria-controls="board-attention" hidden></button>
+              <header id="board-standalone-bar" class="board-section-heading">
+                <h3 id="board-standalone-heading" hidden>Standalone tasks</h3>
+                <button id="board-approval-summary" type="button" aria-controls="board-attention" hidden></button>
+              </header>
               <div class="board-task-filter" hidden>
                 <label for="board-task-filter">Standalone tasks for</label>
                 <select id="board-task-filter"><option value="">All participants</option></select>
@@ -235,10 +239,13 @@
                 <p id="board-policy-draft" hidden></p>
                 <button id="save-approval-mode" class="dialog-icon" data-icon="save" type="button" data-agent-action="agent.set_approval_mode" hidden>Save approval mode</button>
               </div>
-              <button id="refresh-participants" class="dialog-icon board-refresh" data-icon="refresh"
-                type="button" aria-label="Refresh participants" title="Refresh participants" data-agent-action="agent.list">
-                <span class="board-refresh-tooltip" aria-hidden="true">Refresh participants</span>
-              </button>
+              <header class="board-section-heading">
+                <h3 id="board-participants-heading">Participants</h3>
+                <button id="refresh-participants" class="dialog-icon board-refresh" data-icon="refresh"
+                  type="button" aria-label="Refresh participants" title="Refresh participants" data-agent-action="agent.list">
+                  <span class="board-refresh-tooltip" aria-hidden="true">Refresh participants</span>
+                </button>
+              </header>
               <p id="participants-status" class="board-meta" role="status" aria-live="polite"></p>
               <ul id="board-registration" aria-label="Unregistered Agent terminals" hidden></ul>
               <p id="board-registration-empty" class="board-meta" hidden></p>
@@ -259,16 +266,20 @@
                   <button id="refresh-inbox" class="dialog-icon" data-icon="refresh" type="button" data-agent-action="agent.inbox">Refresh inbox</button>
                 </div>
                 <p id="inbox-status" class="board-meta" role="status"></p>
+                <p id="inbox-next" class="board-meta" hidden></p>
                 <ul id="inbox-tasks" aria-label="Inbox tasks"></ul>
                 <ol id="inbox-list" aria-label="Inbox messages"></ol>
               </div>
               <ul id="inbox-chooser" aria-label="Inbox participants"></ul>
             </section>
             <section id="board-activity" aria-label="Activity" hidden>
-              <button id="refresh-timeline" class="dialog-icon board-refresh" data-icon="refresh" type="button"
-                aria-label="Check for new events" title="Check for new events" data-agent-action="agent.timeline">
-                <span class="board-refresh-tooltip" aria-hidden="true">Check for new events</span>
-              </button>
+              <header class="board-section-heading">
+                <h3 id="board-events-heading">Events</h3>
+                <button id="refresh-timeline" class="dialog-icon board-refresh" data-icon="refresh" type="button"
+                  aria-label="Check for new events" title="Check for new events" data-agent-action="agent.timeline">
+                  <span class="board-refresh-tooltip" aria-hidden="true">Check for new events</span>
+                </button>
+              </header>
               <div id="board-activity-filters" hidden>
                 <div role="group" aria-label="Activity type">
                   <button type="button" data-activity-type="all" aria-pressed="true">All</button>
@@ -279,6 +290,7 @@
                 <select id="board-activity-participant"></select>
               </div>
               <p id="timeline-status" role="status"></p>
+              <p id="timeline-next" class="board-meta" hidden></p>
               <ol id="board-timeline-list"></ol>
             </section>
           </div>

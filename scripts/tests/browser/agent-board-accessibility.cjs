@@ -143,7 +143,8 @@ test("Agent Board buttons look compact with mouse and touch", async (t) => {
     };
   });
   assert(control.icon.includes("/workbench-icons/check.svg"));
-  assert.equal(control.inset, "4px");
+  // Participant actions take the width of their label, so they keep the full 12px inset.
+  assert.equal(control.inset, "12px");
   assert.equal(control.height, 29);
   assert(control.textFits && control.iconFits && control.singleLine, JSON.stringify(control));
   await page.setViewportSize({ width: 480, height: 640 });

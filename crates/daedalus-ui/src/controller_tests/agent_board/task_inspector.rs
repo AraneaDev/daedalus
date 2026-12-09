@@ -83,7 +83,7 @@ fn a_confirmed_offline_cancellation_keeps_the_redispatch_draft_after_a_failed_re
 
 #[test]
 fn agent_board_keeps_the_selected_task_beside_its_inspector_on_wide_windows() {
-    use daedalus_ui::agent_board::layout;
+    use daedalus_ui::agent_board::{Appearance, layout};
     use daedalus_ui::layout::Rect;
 
     let mut w = Workbench::new();
@@ -131,6 +131,13 @@ fn agent_board_keeps_the_selected_task_beside_its_inspector_on_wide_windows() {
         approve.right() < 1300.,
         "keep the inspector within reading distance"
     );
+    let title = board
+        .items
+        .iter()
+        .find(|item| item.label == proposal.goal && item.appearance == Appearance::Section)
+        .expect("the inspector is titled with the task's goal");
+    assert_eq!(title.rect.y, by_action(Action::CloseDetails).y);
+    assert!(!board.items.iter().any(|item| item.label == "Task details"));
 
     let narrow = layout(&w.app.state, Rect::new(0., 0., 440., 760.), 1.);
     assert!(
@@ -364,7 +371,8 @@ fn agent_board_accessibility_has_distinct_scrollbars_for_the_list_and_inspector(
             .any(|(_, node)| node.label() == Some(label))
     };
     assert!(!contains(&initial, "Check report 29"));
-    assert!(!contains(&initial, "Approve task"));
+    // The decision is pinned below the brief, so it is reachable before any scrolling.
+    assert!(contains(&initial, "Approve task"));
     assert!(
         w.app
             .handle_agent_board_accessibility(&layout, &details_request)
@@ -1188,4 +1196,154 @@ fn agent_board_list_scrolls_and_keyboard_focus_reveals_offscreen_tasks() {
         );
         assert!(landed.items.iter().any(|item| item.action.is_some() && item.action == w.app.state.agent_board.focused));
     }
+}
+
+#[test]
+fn the_wide_board_uses_the_screen_with_even_margins_and_shared_edges() {
+    use daedalus_ui::agent_board::{Appearance, layout};
+    use daedalus_ui::layout::Rect;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Margins");
+    let id = ws.id;
+    let proposal = Task {
+        id: uuid::Uuid::new_v4(),
+        from: "lead".into(),
+        to: "builder".into(),
+        goal: "Review the readiness probe".into(),
+        done_when: "Checks pass".into(),
+        artifacts: vec![],
+        claimed: false,
+    };
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            proposals: vec![proposal],
+            ..Default::default()
+        },
+    );
+
+    // A 2560 px window at 1.5x leaves about 1400 logical px beside the sidebar.
+    let bounds = Rect::new(300., 0., 1400., 900.);
+    let board = layout(&w.app.state, bounds, 1.);
+    let left = board
+        .items
+        .iter()
+        .map(|item| item.rect.x)
+        .fold(f32::MAX, f32::min);
+    let right = board
+        .items
+        .iter()
+        .map(|item| item.rect.right())
+        .fold(0., f32::max);
+    assert_eq!(left, bounds.x + 24., "a 24 px margin on the left");
+    assert!(
+        (bounds.right() - 24. - 4. - right).abs() < 0.5,
+        "the board reaches the right margin instead of centring in a narrow column: {right}"
+    );
+
+    // Headings start at the same edge as the controls and cards below them.
+    let starts = |appearance: Appearance| {
+        board
+            .items
+            .iter()
+            .filter(|item| item.appearance == appearance)
+            .map(|item| item.rect.x)
+            .collect::<Vec<_>>()
+    };
+    assert!(starts(Appearance::Section).iter().all(|&x| x == left));
+    assert!(
+        starts(Appearance::AttentionSurface)
+            .iter()
+            .all(|&x| x == left)
+    );
+}
+
+#[test]
+fn the_board_spaces_sections_and_drops_empty_task_stages() {
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::agent_board::{Appearance, Tab, layout};
+    use daedalus_ui::layout::Rect;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Board rhythm");
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    let queued = Task {
+        id: uuid::Uuid::new_v4(),
+        from: "lead".into(),
+        to: "lead".into(),
+        goal: "Check the release notes".into(),
+        done_when: "Notes reviewed".into(),
+        artifacts: vec![],
+        claimed: false,
+    };
+    show_board(
+        &mut w,
+        id,
+        Board {
+            participants: vec![Participant {
+                name: "lead".into(),
+                pane,
+                online: true,
+            }],
+            orchestrator: Some("lead".into()),
+            tasks: vec![queued.clone()],
+            ..Default::default()
+        },
+    );
+    let board = layout(&w.app.state, Rect::new(0., 0., 1400., 900.), 1.);
+    let item = |label: &str| {
+        board
+            .items
+            .iter()
+            .find(|item| item.label == label)
+            .unwrap_or_else(|| panic!("missing {label}"))
+    };
+    // Only one stage has tasks: no empty "In progress" heading or column.
+    assert!(
+        !board
+            .items
+            .iter()
+            .any(|item| item.label.starts_with("In progress"))
+    );
+    let heading = item("Queued · 1");
+    let task = item(&queued.goal);
+    assert_eq!(task.rect.x, heading.rect.x);
+    assert!(
+        task.rect.width > 1000.,
+        "the only stage takes the full width: {}",
+        task.rect.width
+    );
+    // A heading after other rows gets extra space above it.
+    let above = board
+        .items
+        .iter()
+        .filter(|other| {
+            other.rect.bottom() <= heading.rect.y && other.rect.x < heading.rect.right()
+        })
+        .map(|other| other.rect.bottom())
+        .fold(f32::MIN, f32::max);
+    assert!(
+        heading.rect.y - above >= 10.,
+        "space above the heading: {}",
+        heading.rect.y - above
+    );
+
+    w.app.state.agent_board.tab = Tab::Participants;
+    let board = layout(&w.app.state, Rect::new(0., 0., 1400., 900.), 1.);
+    let sections = board
+        .items
+        .iter()
+        .filter(|item| item.appearance == Appearance::Section && item.label == "Participants")
+        .collect::<Vec<_>>();
+    let policy = board
+        .items
+        .iter()
+        .find(|item| item.action == Some(Action::Mode(ApprovalMode::RequireApproval)))
+        .unwrap();
+    assert!(sections[0].rect.y - policy.rect.bottom() >= 10.);
 }

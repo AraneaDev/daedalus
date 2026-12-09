@@ -8,10 +8,14 @@ use daedalus_proto::PaneRole;
 use daedalus_proto::agent_bus::{Board, EventKind, Task};
 use uuid::Uuid;
 
-pub(in crate::agent_board) fn details_header(details: Details) -> Vec<Cell> {
+pub(in crate::agent_board) fn details_header(details: Details, board: &Board) -> Vec<Cell> {
     let title = match details {
         Details::Result(_) => "Result details",
-        Details::Task(_) => "Task details",
+        // The task's goal says which task this is; the generic title is the fallback once
+        // the task is gone.
+        Details::Task(id) => board
+            .task(id)
+            .map_or("Task details", |task| task.goal.as_str()),
         Details::Cancel {
             redispatch: true, ..
         } => "Cancel and redispatch",

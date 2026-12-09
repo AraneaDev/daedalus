@@ -1,4 +1,4 @@
-use super::action_auth::Credentials;
+use super::action_auth::{Credentials, Grant};
 use super::dispatch_request;
 use super::outbound::{Outbound, OutboundFrame};
 use super::subscription::{SubscriberExit, Subscription, forward_subscriber_events};
@@ -6,7 +6,7 @@ use crate::watch_flag::wait_until_set;
 
 use crate::registry::Registry;
 use crate::registry::client_local::DesktopRegistration;
-use daedalus_proto::actions::ActionOrigin;
+use daedalus_proto::WorkspaceId;
 use daedalus_proto::actions_v2::client_local::ClientType;
 use daedalus_proto::transport::{IpcReadHalf, IpcStream, IpcWriteHalf};
 use daedalus_proto::{
@@ -30,12 +30,12 @@ pub(super) async fn authenticate_connection<S>(
     credentials: &Credentials,
     shutdown: &mut watch::Receiver<bool>,
     deadline: Instant,
-) -> Result<Option<ActionOrigin>, CodecError>
+) -> Result<Option<Grant>, CodecError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     if let Some(origin) = credentials.default_ipc_origin() {
-        return Ok(Some(origin));
+        return Ok(Some(Grant::full(origin)));
     }
     let handshake_frame_limit = credentials
         .longest_ipc_token_len()
@@ -46,7 +46,7 @@ where
             read_frame_with_limit::<_, Request>(stream, handshake_frame_limit).await?
         {
             let origin = match request.payload {
-                ClientMessage::Authenticate { token } => credentials.authenticate_ipc(&token),
+                ClientMessage::Authenticate { token } => credentials.grant_ipc(&token),
                 _ => Err(ProtoError::Unauthorized("authentication required".into())),
             };
             let (origin, result) = match origin {
@@ -80,7 +80,7 @@ where
     }
 }
 
-pub(super) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     let max_len = a.len().max(b.len());
     let mut diff = a.len() ^ b.len();
     for i in 0..max_len {
@@ -119,7 +119,7 @@ struct ConnState {
     registry: Arc<Registry>,
     credentials: Arc<Credentials>,
     filter: Arc<Subscription>,
-    origin: ActionOrigin,
+    grant: Grant,
     local_registration: Option<DesktopRegistration>,
 }
 
@@ -130,7 +130,7 @@ pub(super) async fn handle_client(
     mut shutdown: watch::Receiver<bool>,
     auth_deadline: Instant,
 ) {
-    let origin = match authenticate_connection(
+    let grant = match authenticate_connection(
         &mut stream,
         &credentials,
         &mut shutdown,
@@ -138,7 +138,7 @@ pub(super) async fn handle_client(
     )
     .await
     {
-        Ok(Some(origin)) => origin,
+        Ok(Some(grant)) => grant,
         Ok(None) => return,
         Err(error) => {
             debug!(kind = ?std::mem::discriminant(&error), "RPC authentication ended");
@@ -172,7 +172,7 @@ pub(super) async fn handle_client(
             registry,
             credentials,
             filter,
-            origin,
+            grant,
             local_registration: None,
         },
     );
@@ -294,16 +294,19 @@ async fn dispatch_connection_message(
     state: &mut ConnState,
     payload: ClientMessage,
 ) -> Result<ResponsePayload, ProtoError> {
+    if let Some(workspace) = state.grant.workspace
+        && !matches!(payload, ClientMessage::Authenticate { .. })
+        && !agent_scope_allows(&payload, workspace)
+    {
+        return Err(ProtoError::Unauthorized(
+            "This agent token only reaches agent and plan actions in its own workspace.".into(),
+        ));
+    }
     match payload {
-        ClientMessage::Authenticate { token } => {
-            state
-                .credentials
-                .authenticate_ipc(&token)
-                .map(|authenticated| {
-                    state.origin = authenticated;
-                    ResponsePayload::Ok
-                })
-        }
+        ClientMessage::Authenticate { token } => state.credentials.grant_ipc(&token).map(|grant| {
+            state.grant = grant;
+            ResponsePayload::Ok
+        }),
         ClientMessage::RegisterDesktopClient { session_id } => {
             if state.local_registration.is_some() {
                 Err(ProtoError::InvalidRequest(
@@ -329,7 +332,47 @@ async fn dispatch_connection_message(
                 "Register this desktop connection first.".into(),
             )),
         },
-        other => dispatch_request(&state.registry, &state.filter, other, state.origin).await,
+        other => dispatch_request(&state.registry, &state.filter, other, state.grant.origin).await,
+    }
+}
+
+/// Whether an agent pane's token, scoped to `workspace`, may send `payload`. It reaches the
+/// agent bus and goal plans of its own workspace, and nothing that sets policy or decides
+/// on a task: approving, rejecting and the approval mode stay with the person.
+pub(super) fn agent_scope_allows(payload: &ClientMessage, workspace: WorkspaceId) -> bool {
+    use daedalus_proto::actions_v2::ActionRequest as Action;
+    use daedalus_proto::agent_bus::Request as Bus;
+    match payload {
+        ClientMessage::Ping => true,
+        ClientMessage::AgentBus {
+            workspace_id,
+            request,
+        } => {
+            *workspace_id == workspace
+                && !matches!(
+                    request,
+                    Bus::Approve { .. } | Bus::Reject { .. } | Bus::SetApprovalMode { .. }
+                )
+        }
+        ClientMessage::ExecuteActionV2(call) => match &call.request {
+            Action::AgentJoin { workspace_id, .. }
+            | Action::AgentLeave { workspace_id, .. }
+            | Action::AgentSelectOrchestrator { workspace_id, .. }
+            | Action::AgentList { workspace_id }
+            | Action::AgentBoard { workspace_id }
+            | Action::AgentPlanGet { workspace_id }
+            | Action::AgentPlanApply { workspace_id, .. }
+            | Action::AgentDispatch { workspace_id, .. }
+            | Action::AgentDispatchChecked { workspace_id, .. }
+            | Action::AgentClaim { workspace_id, .. }
+            | Action::AgentFinish { workspace_id, .. }
+            | Action::AgentCancel { workspace_id, .. }
+            | Action::AgentSend { workspace_id, .. }
+            | Action::AgentInbox { workspace_id, .. }
+            | Action::AgentTimeline { workspace_id, .. } => *workspace_id == workspace,
+            _ => false,
+        },
+        _ => false,
     }
 }
 
@@ -349,5 +392,87 @@ pub(super) fn encode_rpc_response(
             })
         }
         encoded => encoded,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent_token::AgentKey;
+    use crate::shell_integration::ShellIntegration;
+    use crate::supervisor::{IsolationMode, Supervisor};
+    use daedalus_proto::agent_bus::Request as Bus;
+
+    #[tokio::test]
+    async fn an_agent_token_connection_is_refused_outside_its_scope_until_it_reauthenticates() {
+        let runtime = tempfile::TempDir::new().unwrap();
+        #[cfg(windows)]
+        let supervisor = Supervisor::with_mode(IsolationMode::WindowsProcessTree);
+        #[cfg(not(windows))]
+        let supervisor = Supervisor::with_mode(IsolationMode::PgidFallback);
+        let (event_tx, _) = broadcast::channel(16);
+        let registry = Arc::new(Registry::new(
+            supervisor,
+            ShellIntegration::prepare(runtime.path()).unwrap(),
+            event_tx,
+        ));
+        let credentials = Arc::new(Credentials::shared(Some("daemon secret".into())));
+        let own = WorkspaceId::new();
+        let token = AgentKey::from_daemon_token(Some("daemon secret"))
+            .unwrap()
+            .token(own);
+        let mut state = ConnState {
+            registry,
+            credentials: Arc::clone(&credentials),
+            filter: Arc::default(),
+            grant: credentials.grant_ipc(&token).unwrap(),
+            local_registration: None,
+        };
+        let refused = |result: Result<ResponsePayload, ProtoError>| matches!(result, Err(ProtoError::Unauthorized(message)) if message.contains("agent token"));
+        assert!(refused(
+            dispatch_connection_message(&mut state, ClientMessage::ListWorkspaces).await
+        ));
+        assert!(refused(
+            dispatch_connection_message(
+                &mut state,
+                ClientMessage::AgentBus {
+                    workspace_id: WorkspaceId::new(),
+                    request: Bus::Board,
+                },
+            )
+            .await
+        ));
+        assert!(refused(
+            dispatch_connection_message(
+                &mut state,
+                ClientMessage::RegisterDesktopClient {
+                    session_id: uuid::Uuid::new_v4(),
+                },
+            )
+            .await
+        ));
+        // Its own workspace's board gets past the scope; the empty registry answers it.
+        let own_board = dispatch_connection_message(
+            &mut state,
+            ClientMessage::AgentBus {
+                workspace_id: own,
+                request: Bus::Board,
+            },
+        )
+        .await;
+        assert!(!refused(own_board), "the scope admits its own workspace");
+
+        dispatch_connection_message(
+            &mut state,
+            ClientMessage::Authenticate {
+                token: "daemon secret".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            !refused(dispatch_connection_message(&mut state, ClientMessage::ListWorkspaces).await),
+            "the daemon token lifts the scope"
+        );
     }
 }

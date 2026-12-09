@@ -1336,7 +1336,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn agent_board_focus_keeps_the_button_border_and_adds_an_underline() {
+    fn agent_board_focus_keeps_the_button_border_and_adds_a_ring() {
         use crate::agent_board::Action;
 
         let (mut state, mut layout) = make_state_with_agent_row();
@@ -1363,16 +1363,19 @@ pub(crate) mod tests {
             })
             .map(|quad| quad.color)
             .collect();
-        assert_eq!(edges, [theme.border_unfocused.to_array()]);
+        // The control keeps its own border, and focus adds a 2 px ring in the primary text
+        // colour, which meets 3:1 against every board fill (the 1 px muted underline did not).
+        assert_eq!(
+            edges,
+            [
+                theme.border_unfocused.to_array(),
+                theme.text_primary.to_array()
+            ]
+        );
         assert!(quads.iter().any(|quad| {
-            quad.rect
-                == [
-                    refresh.x + 8.,
-                    refresh.bottom() - 1.,
-                    refresh.width - 16.,
-                    1.,
-                ]
-                && quad.color == theme.text_muted.to_array()
+            quad.rect == [refresh.x, refresh.y, refresh.width, refresh.height]
+                && quad.style[1] == 2.
+                && quad.color == theme.text_primary.to_array()
         }));
     }
 

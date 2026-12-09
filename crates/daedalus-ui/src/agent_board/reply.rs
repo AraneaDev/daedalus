@@ -2,7 +2,7 @@
 
 use crate::agent_board::{self, Action, AgentBoard, Editor, EditorKind, Field, InboxReceipt, Tab};
 use daedalus_proto::WorkspaceId;
-use daedalus_proto::agent_bus::{Board, Event, EventPage, Request, Task};
+use daedalus_proto::agent_bus::{ApprovalMode, Board, Event, EventPage, Request, Task};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -195,6 +195,9 @@ pub fn apply_board_snapshot(
         };
         if !panel.notice.as_ref().is_some_and(|(_, failed)| *failed) {
             panel.notice = Some((message.into(), false));
+            // A plain confirmation fades; one that asks for a check stays until acted on.
+            panel.notice_expires =
+                (!panel.needs_review).then(|| Instant::now() + agent_board::ROUTINE_NOTICE_TTL);
         }
         if panel.tab == Tab::Inbox {
             panel.inbox_load_pending = panel.inbox_member.is_some();
@@ -293,16 +296,24 @@ pub fn restore_terminal_visit(panel: &mut AgentBoard, visible: bool, ticket: Uui
     }
 }
 
-/// The notice a successful write shows, by the request that made it.
-fn completion_notice(request: &Request) -> Option<&'static str> {
-    match request {
-        Request::Approve { .. } => Some("Task approved."),
-        Request::Reject { .. } => Some("Task rejected."),
-        Request::Cancel { .. } => Some("Task canceled."),
-        Request::Finish { .. } => Some("Task finished."),
-        Request::SetApprovalMode { .. } => Some("Approval mode updated."),
-        _ => None,
-    }
+/// The notice a successful write shows, by the request that made it. `auto_start` says
+/// whether a new task went straight to its recipient.
+fn completion_notice(request: &Request, auto_start: bool) -> Option<String> {
+    Some(match request {
+        Request::Approve { .. } => "Task approved.".into(),
+        Request::Reject { .. } => "Task rejected.".into(),
+        Request::Cancel { .. } => "Task canceled.".into(),
+        Request::Finish { .. } => "Task finished.".into(),
+        Request::SetApprovalMode { .. } => "Approval mode updated.".into(),
+        Request::Dispatch { to, .. } if auto_start => format!("Task dispatched to {to}."),
+        Request::Dispatch { .. } => "Task proposed. It waits for approval.".into(),
+        Request::Send { to, .. } => format!("Message sent to {to}."),
+        Request::Join { name, .. } => format!("{name} registered."),
+        Request::Leave { name } => format!("{name} removed from the board."),
+        Request::SelectOrchestrator { name } => format!("{name} is now the orchestrator."),
+        Request::Claim { name } => format!("{name} claimed the next task."),
+        _ => return None,
+    })
 }
 
 /// Applies what a successful write changes besides the snapshot: its notice, the
@@ -313,9 +324,16 @@ pub fn apply_success_follow_ups(
     workspace: WorkspaceId,
 ) {
     if !context.failed_refresh {
-        let notice = context.active.as_ref().and_then(completion_notice);
+        let auto_start = panel
+            .snapshot
+            .as_ref()
+            .is_some_and(|board| board.mode == ApprovalMode::AutoStart);
+        let notice = context
+            .active
+            .as_ref()
+            .and_then(|request| completion_notice(request, auto_start));
         if let Some(notice) = notice {
-            panel.notice = Some((notice.into(), false));
+            panel.notice = Some((notice, false));
         }
     }
     if matches!(context.active, Some(Request::Join { .. })) && panel.plans_supported {

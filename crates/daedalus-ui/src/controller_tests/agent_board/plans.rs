@@ -493,10 +493,23 @@ fn reconnect_discards_retired_reads_and_preserves_new_goal_choices() {
         }),
     );
     assert!(shown(&w, "Goals"));
+    // The goals entry is a heading with a button sized to its label, not a full-width bar.
+    let items = rendered_board(&w).items;
+    let heading = items.iter().find(|item| item.label == "Goals").unwrap();
+    let view = items
+        .iter()
+        .find(|item| item.action == Some(Action::Plan(PlanAction::Open(PlanView::Overview))))
+        .unwrap();
+    assert_eq!(view.label, "View goals");
+    assert_eq!(view.rect.y, heading.rect.y);
+    assert!(view.rect.width <= 136.);
     open(&mut w, PlanView::Overview);
     assert!(shown(&w, "No goals yet."));
     assert!(rendered_board(&w).items.iter().any(|item| {
-        item.action == Some(Action::Plan(PlanAction::Close)) && item.rect.width <= 88.
+        // "Back to tasks" names where it goes, and still fits its label.
+        item.action == Some(Action::Plan(PlanAction::Close))
+            && item.label == "Back to tasks"
+            && item.rect.width <= 128.
     }));
     click(&mut w, Action::Plan(PlanAction::Close));
     click(&mut w, Action::Plan(PlanAction::NewGoal));
@@ -1993,4 +2006,64 @@ fn goal_lead_picker_collapses_after_selection_and_updates_teammates() {
         item.label == "Teammate · builder"
             && item.appearance == Appearance::Checkbox { checked: true }
     }));
+}
+
+#[test]
+fn goal_errors_read_as_failures_and_empty_tasks_name_the_next_step() {
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::agent_board::Appearance;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Goal failures");
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            participants: vec![Participant {
+                name: "lead".into(),
+                pane,
+                online: true,
+            }],
+            orchestrator: Some("lead".into()),
+            ..Board::default()
+        },
+    );
+    w.app.state.agent_board.plans_supported = true;
+    w.app.state.agent_board.plans.error = Some("The plan service is unavailable.".into());
+    let items = rendered_board(&w).items;
+    let error = items
+        .iter()
+        .find(|item| item.label == "The plan service is unavailable.")
+        .expect("the goal error is shown");
+    // In the error colour, announced as an alert rather than muted text.
+    assert_eq!(error.appearance, Appearance::SectionStatus { failed: true });
+    assert!(items.iter().any(|item| {
+        item.label == "Use Propose task to assign work to a participant."
+            && item.appearance == Appearance::Explanation
+    }));
+    let layout = w.app.layout_for(ViewportMetrics {
+        size: (1450, 840).into(),
+        scale_factor: 1.,
+        cell: (8., 18.),
+    });
+    let mut controls = crate::accessibility::TerminalControls::default();
+    let tree = crate::accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        1450.,
+        840.,
+        1.,
+        &mut controls,
+        None,
+        Some(&layout),
+    );
+    let (_, node) = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("The plan service is unavailable."))
+        .unwrap();
+    assert_eq!(node.role(), accesskit::Role::Alert);
+    assert_eq!(node.live(), Some(accesskit::Live::Assertive));
 }

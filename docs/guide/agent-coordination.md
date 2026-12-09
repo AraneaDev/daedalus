@@ -7,9 +7,15 @@ Use **Open an Agent** to open the agent picker or **Register a terminal** to beg
 with an available Agent terminal. **Choose an orchestrator** and **Reconnect a participant**
 take you to the relevant action in **Participants**.
 
-In **Tasks**, review proposals and decisions for the whole workspace under **Needs you**. Use
-**Standalone tasks for** or a participant’s **Tasks** count to filter their queued and active
-standalone work. Choose **All participants** to clear the filter. With an online orchestrator,
+The Board header shows the orchestrator and the approval policy in effect, **Approval
+required** or **Direct dispatch**. On a wide window, **Propose task** and **New goal** sit at the
+end of the row with the **Tasks**, **Participants**, **Inbox** and **Activity** tabs.
+
+In **Tasks**, review proposals and decisions for the whole workspace under **Needs you**.
+**Needs approval** at the end of the **Standalone tasks** heading counts pending proposals and
+takes you to them. Use **Standalone tasks for** or a participant’s **Tasks** count to filter their
+queued and active standalone work. Choose **All participants** to clear the filter. A stage with
+no tasks is left out, so the stage with work gets the space. With an online orchestrator,
 **Propose task** sends standalone work for approval and **Dispatch task** queues work for the
 recipient to claim under direct dispatch.
 
@@ -21,7 +27,11 @@ recipient to claim under direct dispatch.
 
 Each row in **Participants** shows the agent’s role, availability, and assigned work. Use
 **Open terminal** or **Reconnect** to reach the participant’s terminal. **Tasks** and
-**Open inbox** take you to their work and messages.
+**Open inbox** take you to their work and messages. **Set orchestrator** and **Remove** sit
+apart at the end of the row. **Remove** asks first: confirm with **Remove participant**, or
+choose **Keep participant** to leave the roster as it is. A participant with assigned work
+cannot be removed until that work is finished or cancelled. **Refresh participants** sits at the
+end of the **Participants** heading.
 
 **Inbox** opens the selected thread and defaults new messages to its recipient. Use **Inbox
 recipient** in a compact view, or the roster beside the thread at wider widths, to switch
@@ -44,7 +54,7 @@ filter after refreshing the Board. If the task is gone, the Board returns to the
 
 With focus on an Agent Board tab, use **Page Up** and **Page Down** to scroll its list.
 **Home** and **End** jump to the beginning and end. In task or result details, focus
-**Back** and use the same keys to scroll the inspector.
+**Back to tasks** and use the same keys to scroll the inspector.
 
 Use `daedalus-ctl workspace list --json` to find the workspace and pane IDs. Register your
 chosen model's pane as `lead`, register the other panes, and select the lead as orchestrator.
@@ -99,7 +109,13 @@ Add artifact references one per line. Desktop also accepts a single-line comma-s
 list. Add a line break to keep a comma inside a single reference.
 
 Give the coding agent its participant name and workspace ID so it can claim work from its
-pane. `next` polls an empty inbox for the given number of seconds and returns a task with its ID,
+pane. When the daemon has a token, each agent terminal it starts receives its own
+`DAEDALUS_AUTH_TOKEN` instead of the daemon's. That token reaches the agent and plan commands of
+its own workspace only. It can propose a goal plan, claim, report and message, but approving a
+task or a plan, rejecting a task and changing the approval mode stay with you. Terminals opened
+before the upgrade get the token when they restart.
+
+`next` polls an empty inbox for the given number of seconds and returns a task with its ID,
 goal, completion condition, and artifact references. A pending task stays queued while its recipient
 has a claimed task. Any joined participant can message another participant directly.
 
@@ -125,7 +141,8 @@ when it can take work.
 
 ## Run an approved plan
 
-Choose **New goal** from **Tasks** or **Goals**. The Tasks summary shows the active goal’s state,
+Choose **New goal** in the Board header. **View goals** in **Tasks** opens the goals overview, and
+**Back to tasks** returns to the task list. The Tasks summary shows the active goal’s state,
 completed tasks, and next action. The draft prefers the saved lead,
 or the orchestrator when no lead is saved. If that choice is unavailable, the first online
 participant starts as lead. Other online participants start checked as teammates. Review these

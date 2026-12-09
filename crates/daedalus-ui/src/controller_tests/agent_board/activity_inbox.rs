@@ -525,9 +525,11 @@ fn board_participants_and_inbox_rejects_delayed_messages_across_threads_and_work
         .iter()
         .find(|item| item.label == expected["primaryOnline"].as_str().unwrap())
         .unwrap();
+    // Open terminal repeats on every participant row, so it is a plain button; the header's
+    // Propose task stays the one primary.
     assert_eq!(
         primary.appearance,
-        daedalus_ui::agent_board::Appearance::Primary
+        daedalus_ui::agent_board::Appearance::Button
     );
     assert!(
         visual
