@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.0.49](https://github.com/AraneaDev/daedalus/compare/v0.0.48...v0.0.49) (2026-12-09)
+
+
+### Features
+
+* **ui:** make the Agent Board roomy and calm on desktop ([#148](https://github.com/AraneaDev/daedalus/issues/148)) ([58cfd20](https://github.com/AraneaDev/daedalus/commit/58cfd20e508ecbd04d5b73658ad450f53272fa2b))
+
+
+### Bug Fixes
+
+* offer Stop workspace while Compose containers run ([#147](https://github.com/AraneaDev/daedalus/issues/147)) ([d4b08fc](https://github.com/AraneaDev/daedalus/commit/d4b08fc7943a6a8136c1d823a96e69ce1cb287dd))
+* **ui:** open web links in the browser on Windows ([#150](https://github.com/AraneaDev/daedalus/issues/150)) ([6fe66fa](https://github.com/AraneaDev/daedalus/commit/6fe66fa32f5fd1bdd7eaf5e65710a6731c470615))
+
 ## [0.0.48](https://github.com/AraneaDev/daedalus/compare/v0.0.47...v0.0.48) (2026-12-09)
 
 
