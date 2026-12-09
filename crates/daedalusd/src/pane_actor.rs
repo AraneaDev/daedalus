@@ -105,6 +105,8 @@ enum PaneCmd {
     Paste {
         data: Vec<u8>,
         submit: bool,
+        /// False for daemon-originated pastes, which must not count as someone typing.
+        attended: bool,
         reply: oneshot::Sender<Result<(), ProtoError>>,
     },
     Resize {
@@ -145,6 +147,9 @@ enum PaneCmd {
     },
     GetSummary {
         reply: oneshot::Sender<PaneSummary>,
+    },
+    GetActivity {
+        reply: oneshot::Sender<PaneActivity>,
     },
     SetAgentState {
         state: AgentState,
@@ -188,6 +193,17 @@ struct WriteRequest {
     reply: oneshot::Sender<Result<(), ProtoError>>,
 }
 
+/// When a pane last took input from a client and last produced output.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PaneActivity {
+    /// Last input from a person or client. Daemon pastes made with `paste_unattended` do not count.
+    pub last_input: Option<Instant>,
+    pub last_output: Option<Instant>,
+    /// Unix milliseconds of the last output, refreshed at most every `OUTPUT_WALL_THROTTLE_MS`.
+    pub last_output_wall_ms: Option<u64>,
+    pub agent_state: Option<AgentState>,
+}
+
 #[derive(Debug, Clone)]
 pub struct PaneHandle {
     id: PaneId,
@@ -204,6 +220,7 @@ impl PaneHandle {
         mut summary: PaneSummary,
         status: impl Fn() -> daedalus_proto::PaneStatus + Send + 'static,
         verify_stopped: impl Fn() -> bool + Send + 'static,
+        activity: impl Fn() -> PaneActivity + Send + 'static,
     ) -> Self {
         let (cmd_tx, mut cmd_rx) = mpsc::channel(4);
         let handle = Self {
@@ -223,6 +240,9 @@ impl PaneHandle {
                     }
                     PaneCmd::VerifyStopped { reply } => {
                         let _ = reply.send(verify_stopped());
+                    }
+                    PaneCmd::GetActivity { reply } => {
+                        let _ = reply.send(activity());
                     }
                     _ => panic!("Unexpected command sent to availability fixture: {cmd:?}"),
                 }
@@ -390,6 +410,15 @@ impl PaneHandle {
         Ok(summary)
     }
 
+    pub async fn activity(&self) -> Result<PaneActivity, ProtoError> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(PaneCmd::GetActivity { reply: tx })
+            .await
+            .map_err(|_| ProtoError::PaneNotFound(self.id))?;
+        rx.await.map_err(|_| ProtoError::PaneNotFound(self.id))
+    }
+
     pub async fn send_input(&self, data: Vec<u8>) -> Result<(), ProtoError> {
         let (tx, rx) = oneshot::channel();
         self.cmd_tx
@@ -400,19 +429,31 @@ impl PaneHandle {
     }
 
     pub async fn paste(&self, data: Vec<u8>) -> Result<(), ProtoError> {
-        self.paste_input(data, false).await
+        self.paste_input(data, false, true).await
     }
 
     pub(crate) async fn paste_and_submit(&self, data: Vec<u8>) -> Result<(), ProtoError> {
-        self.paste_input(data, true).await
+        self.paste_input(data, true, true).await
     }
 
-    async fn paste_input(&self, data: Vec<u8>, submit: bool) -> Result<(), ProtoError> {
+    /// Pastes and submits like `paste_and_submit`, without counting as input from a client.
+    #[allow(dead_code)] // The nudger (agent bus) is the first caller.
+    pub(crate) async fn paste_unattended(&self, data: Vec<u8>) -> Result<(), ProtoError> {
+        self.paste_input(data, true, false).await
+    }
+
+    async fn paste_input(
+        &self,
+        data: Vec<u8>,
+        submit: bool,
+        attended: bool,
+    ) -> Result<(), ProtoError> {
         let (tx, rx) = oneshot::channel();
         self.cmd_tx
             .send(PaneCmd::Paste {
                 data,
                 submit,
+                attended,
                 reply: tx,
             })
             .await
@@ -744,3 +785,7 @@ async fn teardown_pane(
 #[cfg(test)]
 #[path = "pane_actor/output_tests.rs"]
 mod output_tests;
+
+#[cfg(test)]
+#[path = "pane_actor/activity_tests.rs"]
+mod activity_tests;

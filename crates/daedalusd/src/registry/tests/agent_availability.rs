@@ -2,7 +2,7 @@ use super::*;
 use daedalus_proto::actions::ActionOrigin;
 use daedalus_proto::agent_bus::{Reply as BusReply, Request};
 use daedalus_proto::agent_plan::{Claim, Command, Reply, TaskAccess, TaskSpec, TaskStatus};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use uuid::Uuid;
 
 #[derive(Default)]
@@ -11,6 +11,8 @@ struct PaneProbe {
     stopped: AtomicBool,
     summaries: AtomicUsize,
     stop_checks: AtomicUsize,
+    /// Unix ms of the pane's last output, 0 while it has written nothing.
+    last_output_ms: AtomicU64,
 }
 
 struct AvailabilityFixture {
@@ -51,6 +53,7 @@ impl AvailabilityFixture {
         });
         let read = probe.clone();
         let verify = probe.clone();
+        let output = probe.clone();
         let handle = PaneHandle::availability_fixture(
             PaneSummary {
                 id: pane,
@@ -79,6 +82,10 @@ impl AvailabilityFixture {
             move || {
                 verify.stop_checks.fetch_add(1, Relaxed);
                 verify.stopped.load(Relaxed)
+            },
+            move || crate::pane_actor::PaneActivity {
+                last_output_wall_ms: Some(output.last_output_ms.load(Relaxed)).filter(|ms| *ms > 0),
+                ..Default::default()
             },
         );
         self.registry.panes.write().await.insert(pane, handle);
@@ -220,6 +227,32 @@ async fn joins_take_the_client_from_the_pane_launch_preset() {
         joined,
         [("agent", shell, None), ("claude", claude, Some("claude"))]
     );
+}
+
+#[tokio::test]
+async fn participants_carry_the_wall_clock_time_of_their_panes_last_output() {
+    let fixture = AvailabilityFixture::new().await;
+    let (pane, probe) = fixture.pane(false).await;
+    fixture
+        .bus(Request::Join {
+            name: "lead".into(),
+            pane,
+            model: None,
+            client: None,
+            deliver_brief: false,
+        })
+        .await
+        .unwrap();
+    async fn last_output(fixture: &AvailabilityFixture) -> Option<u64> {
+        let BusReply::Members { participants, .. } = fixture.bus(Request::List).await.unwrap()
+        else {
+            panic!("expected members");
+        };
+        participants[0].last_output_at
+    }
+    assert_eq!(last_output(&fixture).await, None);
+    probe.last_output_ms.store(1_700_000_000_000, Relaxed);
+    assert_eq!(last_output(&fixture).await, Some(1_700_000_000_000));
 }
 
 #[tokio::test]
