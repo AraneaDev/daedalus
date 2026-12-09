@@ -239,8 +239,12 @@ def check_dae():
     result = subprocess.run(
         ["/usr/bin/dae", "--help"], capture_output=True, text=True, timeout=10
     )
-    if result.returncode != 0 or "Usage: dae agent" not in result.stdout or "inbox" not in result.stdout:
-        raise RuntimeError(f"/usr/bin/dae --help is not the agent help: {result.stdout} {result.stderr}")
+    help_text = result.stdout
+    agent_help = "Usage: dae agent" in help_text and "inbox" in help_text
+    if result.returncode != 0 or not agent_help:
+        raise RuntimeError(
+            f"/usr/bin/dae --help is not the agent help: {help_text} {result.stderr}"
+        )
 
 
 def main(version):

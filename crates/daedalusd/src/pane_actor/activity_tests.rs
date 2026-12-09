@@ -1,6 +1,9 @@
 use super::*;
+#[cfg(unix)]
 use crate::shell_integration::ShellLaunchSpec;
+#[cfg(unix)]
 use crate::supervisor::{IsolationMode, Supervisor};
+#[cfg(unix)]
 use std::collections::HashMap;
 
 /// A real PTY running `cat`, which echoes whatever it is given back as output.

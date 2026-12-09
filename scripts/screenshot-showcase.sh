@@ -456,6 +456,17 @@ elif actions == ["center"]:
         return None
 
     print(*until(f"position of {label}", center))
+elif actions == ["pattern"]:
+    # The label is a regular expression for text that changes, such as "active 4s ago".
+    pattern = re.compile(label)
+
+    def present():
+        return any(
+            pattern.fullmatch(a11y.property(node, "Name"))
+            for node in a11y.find_all(tree, label.split(" ", 1)[0], prefix=True)
+        )
+
+    until(f"text matching {label}", present)
 elif actions == ["hidden"]:
     until(f"hide {label}", lambda: not a11y.find(tree, label))
 elif actions == ["dismiss-if-open"]:
@@ -584,7 +595,7 @@ xdotool key Escape
 xdotool windowsize --sync "$window" 1560 820
 settings_control "Participants" activate
 settings_control "Tasks · 0"
-settings_control "reviewer · Participant · Online · 1 in progress · 1 awaiting approval"
+settings_control "reviewer · Participant · Online( · active [0-9]+[smh] ago)? · 1 in progress · 1 awaiting approval" pattern
 capture agent-board-participants 1560x820+0+0
 xdotool windowsize --sync "$window" 480 900
 capture agent-board-participants-compact 480x900+0+0
