@@ -320,17 +320,19 @@ mod tests {
         );
         assert_eq!(
             build_open_command_with_env(&ok, None, None, None, HostOs::Windows),
+            // explorer.exe opens a URL with a query string as a folder window, so a URL goes
+            // to the shell's protocol handler, which starts the default browser.
             Some((
-                "explorer.exe".to_string(),
-                vec!["https://example.com/a?x=1&y=$(whoami);id".to_string()]
+                "rundll32.exe".to_string(),
+                vec![
+                    "url.dll,FileProtocolHandler".to_string(),
+                    "https://example.com/a?x=1&y=$(whoami);id".to_string()
+                ]
             ))
         );
         assert_eq!(
             build_open_command(&ok, None),
-            Some((
-                default_system_opener_for_os(HostOs::current()).to_string(),
-                vec!["https://example.com/a?x=1&y=$(whoami);id".to_string()]
-            ))
+            build_open_command_with_env(&ok, None, None, None, HostOs::current())
         );
 
         let bad = DetectedLink::Url("javascript:alert(1)".to_string());
