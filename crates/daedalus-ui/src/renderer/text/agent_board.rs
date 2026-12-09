@@ -180,7 +180,7 @@ fn label_padding(
                         | Action::Request(Request::Leave { .. })
                 )
             ));
-    (if context_policy {
+    (if context_policy || item.appearance.is_bare_text() {
         0.
     } else if compact_navigation {
         1.
@@ -1579,7 +1579,8 @@ mod tests {
         );
         assert_eq!(button.rect.height, crate::layout::BUTTON_HEIGHT);
         assert!(guidance.rect.bottom() <= button.rect.y);
-        assert_eq!(guidance.rect.x + BOARD_TEXT_INSET, button.rect.x);
+        // Bare guidance text starts at the column edge, so the button lines up under it.
+        assert_eq!(guidance.rect.x, button.rect.x);
 
         state.agent_board.tab = Tab::Participants;
         let empty = crate::agent_board::layout(&state, Rect::new(0., 0., 320., 640.), 1.);

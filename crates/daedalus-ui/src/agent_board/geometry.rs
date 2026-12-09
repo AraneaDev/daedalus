@@ -1,11 +1,11 @@
 use super::{
     Action, AgentBoard, Appearance, BOARD_CONTEXT_LINE_HEIGHT, BOARD_CONTEXT_POLICY_LINE_HEIGHT,
-    BOARD_EXPLANATION_LINE_HEIGHT, BOARD_ITEM_GAP, BOARD_META_LINE_HEIGHT,
-    BOARD_RESULT_LINE_HEIGHT, BOARD_TEXT_INSET, Board, COMPACT_CONTEXT_WIDTH,
-    COMPACT_TAB_STRIP_WIDTH, Cell, Details, Editor, EditorKind, INBOX_MESSAGE_LINE_HEIGHT,
-    PARTICIPANT_ACTION_SPAN, PlanAction, PlanView, Rows, Tab, activity_rows, attention, button,
-    control, details_header, details_rows, editor_rows, feedback, inbox_compose, inbox_header,
-    inbox_openers, inbox_rows, label,
+    BOARD_EXPLANATION_LINE_HEIGHT, BOARD_ITEM_GAP, BOARD_MAX_WIDTH, BOARD_META_LINE_HEIGHT,
+    BOARD_RESULT_LINE_HEIGHT, BOARD_SCROLLBAR_GUTTER, BOARD_TEXT_INSET, BOARD_WIDE_MARGIN, Board,
+    COMPACT_CONTEXT_WIDTH, COMPACT_TAB_STRIP_WIDTH, Cell, Details, Editor, EditorKind,
+    INBOX_MESSAGE_LINE_HEIGHT, PARTICIPANT_ACTION_SPAN, PlanAction, PlanView, Rows, Tab,
+    activity_rows, attention, button, control, details_header, details_rows, editor_rows, feedback,
+    inbox_compose, inbox_header, inbox_openers, inbox_rows, label,
     label_layout::{finish_layout, measure_board_label, wrapped_label_lines},
     navigation_row, participant_heading, participant_refresh_rows, participants_rows, plans,
     setup_step, task_rows,
@@ -218,6 +218,7 @@ fn board_body_row_height(line: &[Cell], standard: f32, scale: f32, width: f32) -
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn layout_inspector(
     panel: &AgentBoard,
     header: Vec<Cell>,
@@ -225,8 +226,10 @@ fn layout_inspector(
     bounds: Rect,
     header_height: f32,
     scale: f32,
+    gutter_outside: bool,
     push: &mut impl FnMut(Vec<Cell>, f32, f32, f32, f32, Option<Rect>),
 ) -> BoardScroll {
+    let gutter = BOARD_SCROLLBAR_GUTTER * scale;
     push(
         header,
         bounds.y,
@@ -239,7 +242,7 @@ fn layout_inspector(
     let viewport = Rect::new(
         bounds.x,
         bounds.y + header_height + inset,
-        bounds.width,
+        bounds.width + if gutter_outside { gutter } else { 0. },
         (bounds.height - header_height - 2. * inset).max(0.),
     );
     let actions = rows
@@ -249,7 +252,11 @@ fn layout_inspector(
     if viewport.height <= 0. {
         return board_scroll(viewport, scale, 0., 0., actions, None);
     }
-    let span = (viewport.width - 10. * scale).max(0.);
+    let span = if gutter_outside {
+        bounds.width
+    } else {
+        (viewport.width - gutter).max(0.)
+    };
     let mut offsets = Vec::with_capacity(rows.len() + 1);
     offsets.push(0.);
     for line in &rows {
@@ -352,8 +359,15 @@ impl<'a> BoardFlags<'a> {
             .as_ref()
             .filter(|_| !workspace_picker && goal_editor.is_none());
 
-        let pad = 8. * scale;
-        let w = (bounds.width - 2. * pad).clamp(0., 1120. * scale);
+        // Desktop layouts get a real margin; phone-width layouts keep every pixel.
+        let pad = if wide {
+            BOARD_WIDE_MARGIN
+        } else if bounds.width >= 480. * scale {
+            16.
+        } else {
+            8.
+        } * scale;
+        let w = (bounds.width - 2. * pad).clamp(0., BOARD_MAX_WIDTH * scale);
         let x = bounds.x + (bounds.width - w) / 2.;
         let width = text_columns(w, scale);
         let gap = 24. * scale;
@@ -365,7 +379,13 @@ impl<'a> BoardFlags<'a> {
             && panel.editor.is_none()
             && panel.inbox_member.is_some()
             && panel.snapshot.is_some();
-        let list_span = (w - gap) * if split_inbox { 0.30 } else { 0.53 };
+        // The list keeps a readable measure on wide screens; the inspector takes the rest.
+        let list_span = if split_inbox {
+            (w - gap) * 0.30
+        } else {
+            let room = (w - gap).max(0.);
+            (room * 0.45).clamp((360. * scale).min(room), 640. * scale)
+        };
         let inspector_span = w - gap - list_span;
         let minimum_rows = if panel
             .editor
@@ -694,15 +714,10 @@ impl LayoutBuilder {
             _ => 0.,
         };
         let standalone_setup = matches!(line.as_slice(), [(_, _, Some(Action::SetupNext))]);
-        let setup_inset = if standalone_setup {
-            BOARD_TEXT_INSET * scale
-        } else {
-            0.
-        };
         let other_columns = line.len().saturating_sub(usize::from(refresh_column > 0.));
         let cell_width = match line.as_slice() {
             [(_, _, Some(Action::Edit(EditorKind::Message)))] => span.min(156. * scale),
-            _ if standalone_setup => (span - setup_inset).min(SETUP_BUTTON_SPAN * scale),
+            _ if standalone_setup => span.min(SETUP_BUTTON_SPAN * scale),
             _ => (span - refresh_column - tab_gaps).max(0.) / (other_columns.max(1) as f32 + extra),
         };
         let mut offset = 0.;
@@ -721,7 +736,7 @@ impl LayoutBuilder {
                 }
             };
             let mut rect = Rect::new(
-                left + offset + setup_inset,
+                left + offset,
                 y,
                 if navigation {
                     width
@@ -1394,11 +1409,24 @@ fn layout_body_rows(
     } else {
         (flags.x, if split { flags.list_span } else { flags.w })
     };
-    let list_view = Rect::new(list_x, list_y, body_width, (list_bottom - list_y).max(0.));
+    // With a desktop margin the scrollbar sits in it, so rows keep the column's full width
+    // and line up with the header above.
+    let gutter = BOARD_SCROLLBAR_GUTTER * scale;
+    let outside = flags.pad >= gutter;
+    let list_view = Rect::new(
+        list_x,
+        list_y,
+        body_width + if outside { gutter } else { 0. },
+        (list_bottom - list_y).max(0.),
+    );
     if rows.is_empty() || list_view.height <= 0. {
         return None;
     }
-    let span = (body_width - 10. * scale).max(0.);
+    let span = if outside {
+        body_width
+    } else {
+        (body_width - gutter).max(0.)
+    };
     let variable = flags.board_editor.is_none() && panel.plans.view.is_none();
     let mut offsets = Vec::with_capacity(rows.len() + 1);
     offsets.push(0.);
@@ -1485,6 +1513,7 @@ fn layout_inspector_pane(
 ) -> (Option<BoardScroll>, Option<Rect>) {
     let panel = &state.agent_board;
     let (row_height, scale) = (b.row_height, b.scale);
+    let gutter_outside = b.pad >= BOARD_SCROLLBAR_GUTTER * scale;
     let goal_submit = b.goal_submit.take();
     let mut goal_footer = None;
     let inspector_scroll =
@@ -1513,6 +1542,7 @@ fn layout_inspector_pane(
                     content,
                     row_height,
                     scale,
+                    gutter_outside,
                     &mut |line, y, height, left, span, viewport| {
                         b.push(line, y, height, left, span, viewport)
                     },

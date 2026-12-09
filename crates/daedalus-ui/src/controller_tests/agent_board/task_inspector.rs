@@ -1189,3 +1189,66 @@ fn agent_board_list_scrolls_and_keyboard_focus_reveals_offscreen_tasks() {
         assert!(landed.items.iter().any(|item| item.action.is_some() && item.action == w.app.state.agent_board.focused));
     }
 }
+
+#[test]
+fn the_wide_board_uses_the_screen_with_even_margins_and_shared_edges() {
+    use daedalus_ui::agent_board::{Appearance, layout};
+    use daedalus_ui::layout::Rect;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Margins");
+    let id = ws.id;
+    let proposal = Task {
+        id: uuid::Uuid::new_v4(),
+        from: "lead".into(),
+        to: "builder".into(),
+        goal: "Review the readiness probe".into(),
+        done_when: "Checks pass".into(),
+        artifacts: vec![],
+        claimed: false,
+    };
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            proposals: vec![proposal],
+            ..Default::default()
+        },
+    );
+
+    // A 2560 px window at 1.5x leaves about 1400 logical px beside the sidebar.
+    let bounds = Rect::new(300., 0., 1400., 900.);
+    let board = layout(&w.app.state, bounds, 1.);
+    let left = board
+        .items
+        .iter()
+        .map(|item| item.rect.x)
+        .fold(f32::MAX, f32::min);
+    let right = board
+        .items
+        .iter()
+        .map(|item| item.rect.right())
+        .fold(0., f32::max);
+    assert_eq!(left, bounds.x + 24., "a 24 px margin on the left");
+    assert!(
+        (bounds.right() - 24. - 4. - right).abs() < 0.5,
+        "the board reaches the right margin instead of centring in a narrow column: {right}"
+    );
+
+    // Headings start at the same edge as the controls and cards below them.
+    let starts = |appearance: Appearance| {
+        board
+            .items
+            .iter()
+            .filter(|item| item.appearance == appearance)
+            .map(|item| item.rect.x)
+            .collect::<Vec<_>>()
+    };
+    assert!(starts(Appearance::Section).iter().all(|&x| x == left));
+    assert!(
+        starts(Appearance::AttentionSurface)
+            .iter()
+            .all(|&x| x == left)
+    );
+}

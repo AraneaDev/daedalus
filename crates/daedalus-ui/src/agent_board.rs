@@ -338,6 +338,29 @@ pub enum Appearance {
     Input,
 }
 
+impl Appearance {
+    /// Text painted straight on the board, with no control or card behind it. It starts at
+    /// the column edge so headings line up with the buttons and cards around them.
+    pub(crate) fn is_bare_text(self) -> bool {
+        matches!(
+            self,
+            Self::Title
+                | Self::EditorTitle
+                | Self::Muted
+                | Self::EditorFeedback
+                | Self::Section
+                | Self::ParticipantHeading { .. }
+                | Self::Context
+                | Self::Explanation
+                | Self::SectionStatus { .. }
+                | Self::BoardMeta
+                | Self::BriefLine
+                | Self::ResultBody
+                | Self::MessageBody
+        )
+    }
+}
+
 pub fn agent_panes(state: &AppState) -> impl Iterator<Item = PaneId> + '_ {
     state.active_workspace().into_iter().flat_map(|workspace| {
         workspace.panes.iter().copied().filter(|id| {
@@ -495,6 +518,12 @@ fn navigation_row(tab: Tab) -> Vec<Cell> {
 }
 
 pub(crate) const BOARD_TEXT_INSET: f32 = 9.;
+/// Outer margin of the board on desktop-width layouts, in logical pixels.
+pub(crate) const BOARD_WIDE_MARGIN: f32 = 24.;
+/// Widest the board grows before it centres, in logical pixels.
+pub(crate) const BOARD_MAX_WIDTH: f32 = 1680.;
+/// Room for a list scrollbar, which sits in the margin when there is one.
+pub(crate) const BOARD_SCROLLBAR_GUTTER: f32 = 10.;
 pub(crate) const ACTIVITY_REFRESH_LABEL: &str = "Check for new events";
 pub(crate) const BOARD_CONTEXT_FONT_SIZE: f32 = 14.;
 pub(crate) const BOARD_CONTEXT_LINE_HEIGHT: f32 = 19.6;
