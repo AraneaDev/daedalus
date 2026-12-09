@@ -16,6 +16,9 @@ for program in daedalus-ui daedalusd daedalus-ctl; do
     install -m755 "target/release/$program" "$app/Contents/MacOS/$program"
     ln -s "/Applications/Daedalus.app/Contents/MacOS/$program" "$stage/usr/local/bin/$program"
 done
+# dae is the short agent command: a real copy of daedalus-ctl, picked by its file name.
+install -m755 target/release/daedalus-ctl "$app/Contents/MacOS/dae"
+ln -s /Applications/Daedalus.app/Contents/MacOS/dae "$stage/usr/local/bin/dae"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>

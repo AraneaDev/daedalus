@@ -18,6 +18,7 @@
         <Component Id="Daemon" Guid="*"><File Source="target/release/daedalusd.exe" /></Component>
         <Component Id="Control" Guid="*">
           <File Source="target/release/daedalus-ctl.exe" KeyPath="yes" />
+          <File Id="Dae" Source="target/release/dae.exe" />
           <Environment Id="AddPath" Name="PATH" Value="[INSTALLFOLDER]" Action="set" Part="last" System="yes" />
         </Component>
       </Directory>
