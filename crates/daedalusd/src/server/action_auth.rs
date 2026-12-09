@@ -1,6 +1,7 @@
 use super::constant_time_eq;
-use daedalus_proto::ProtoError;
+use crate::agent_token::{self, AgentKey};
 use daedalus_proto::actions::ActionOrigin;
+use daedalus_proto::{ProtoError, WorkspaceId};
 use std::io;
 
 #[derive(Default)]
@@ -8,14 +9,51 @@ pub(super) struct Credentials {
     shared: Option<String>,
     human: Option<String>,
     automation: Option<String>,
+    /// Checks the workspace-scoped tokens agent panes receive.
+    agent_key: Option<AgentKey>,
+}
+
+/// What an RPC connection may do once authenticated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Grant {
+    pub(super) origin: ActionOrigin,
+    /// Set for an agent pane token: only agent and plan actions in this workspace.
+    pub(super) workspace: Option<WorkspaceId>,
+}
+
+impl Grant {
+    pub(super) fn full(origin: ActionOrigin) -> Self {
+        Self {
+            origin,
+            workspace: None,
+        }
+    }
 }
 
 impl Credentials {
     pub(super) fn shared(shared: Option<String>) -> Self {
         Self {
+            agent_key: AgentKey::from_daemon_token(shared.as_deref()),
             shared,
             ..Self::default()
         }
+    }
+
+    /// Authenticates an RPC token, including an agent pane's workspace-scoped one. Agents
+    /// act as automation, so they can propose plans but not create or approve them.
+    pub(super) fn grant_ipc(&self, token: &str) -> Result<Grant, ProtoError> {
+        self.authenticate_ipc(token)
+            .map(Grant::full)
+            .or_else(|error| {
+                self.agent_key
+                    .as_ref()
+                    .and_then(|key| key.verify(token))
+                    .map(|workspace| Grant {
+                        origin: ActionOrigin::AutomationAuthenticated,
+                        workspace: Some(workspace),
+                    })
+                    .ok_or(error)
+            })
     }
 
     pub(super) fn configure_roles(
@@ -64,6 +102,7 @@ impl Credentials {
         [&self.shared, &self.human, &self.automation]
             .into_iter()
             .filter_map(|token| token.as_ref().map(String::len))
+            .chain(self.agent_key.as_ref().map(|_| agent_token::TOKEN_LEN))
             .max()
             .unwrap_or(0)
     }

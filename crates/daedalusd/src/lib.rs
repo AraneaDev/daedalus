@@ -1,6 +1,7 @@
 mod accept_backoff;
 mod agent_bus;
 pub mod agent_detector;
+pub mod agent_token;
 mod event_broadcast;
 pub mod external_hook;
 mod file_read;
