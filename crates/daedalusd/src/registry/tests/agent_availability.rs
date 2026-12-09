@@ -358,3 +358,70 @@ async fn plan_keeps_probing_retained_cancelled_writer_without_an_active_plan() {
     );
     assert_eq!(writer.stop_checks.load(Relaxed), 2);
 }
+
+#[tokio::test]
+async fn bus_writes_feed_the_nudger() {
+    let fixture = AvailabilityFixture::new().await;
+    let (lead, _) = fixture.pane(false).await;
+    let (builder, _) = fixture.pane(false).await;
+    let join = |name: &str, pane, deliver_brief| Request::Join {
+        name: name.into(),
+        pane,
+        model: None,
+        client: None,
+        deliver_brief,
+    };
+    let waiting = || {
+        fixture.registry.with_nudges(|nudges| {
+            let mut names: Vec<_> = nudges.waiting().into_iter().map(|(_, name)| name).collect();
+            names.sort();
+            names
+        })
+    };
+    fixture.bus(join("lead", lead, false)).await.unwrap();
+    assert!(waiting().is_empty());
+    fixture.bus(join("builder", builder, true)).await.unwrap();
+    assert_eq!(waiting(), ["builder"]);
+
+    fixture
+        .bus(Request::Send {
+            from: "builder".into(),
+            to: "lead".into(),
+            text: "ready".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(waiting(), ["builder", "lead"]);
+    fixture
+        .bus(Request::ReadInbox {
+            name: "lead".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(waiting(), ["builder"]);
+
+    let (pane, view) = fixture
+        .registry
+        .agent_nudge_target(fixture.workspace, "builder")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((pane.id(), view.pane), (builder, builder));
+    // No detected agent state is not Idle.
+    assert!(!view.idle);
+
+    fixture
+        .registry
+        .agent_brief_undelivered(fixture.workspace, "builder".into(), "the brief".into())
+        .await
+        .unwrap();
+    let BusReply::Timeline { page } = fixture.bus(Request::Timeline { after: 0 }).await.unwrap()
+    else {
+        panic!("expected a timeline");
+    };
+    assert!(page.events.iter().any(|event| matches!(
+        &event.kind,
+        daedalus_proto::agent_bus::EventKind::BriefUndelivered { name, brief }
+            if name == "builder" && brief.starts_with("the brief")
+    )));
+}

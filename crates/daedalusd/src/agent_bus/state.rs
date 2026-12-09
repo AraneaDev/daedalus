@@ -1,7 +1,7 @@
 mod plans;
 
-use super::PaneAvailability;
 use super::brief::brief;
+use super::{Feed, PaneAvailability};
 use daedalus_proto::agent_bus::{
     ApprovalMode, Board, Event, EventKind, EventPage, Participant, Reply, Request, Task,
     agent_client_label,
@@ -154,6 +154,45 @@ impl State {
                     && matches!(&event.kind, EventKind::Message { to, .. } if to == name)
             })
             .collect()
+    }
+
+    /// Participants saved before read cursors existed have read everything so far.
+    pub(super) fn seed_read_cursors(&mut self) {
+        let sequence = self.sequence;
+        for name in self.participants.keys() {
+            self.read_cursors.entry(name.clone()).or_insert(sequence);
+        }
+    }
+
+    /// Events recorded after `after`, with the board and lead as they stand now.
+    pub(super) fn feed(&self, after: u64, panes: &PaneAvailability) -> Feed {
+        let board = match self.read(&Request::Board, panes) {
+            Ok(Reply::Board(board)) => board,
+            _ => Board::default(),
+        };
+        Feed {
+            events: self
+                .events
+                .iter()
+                .filter(|event| event.sequence > after)
+                .cloned()
+                .collect(),
+            board,
+            lead: self.lead(),
+        }
+    }
+
+    /// Records a brief the daemon gave up typing, unless `name` left meanwhile.
+    pub(super) fn brief_undelivered(
+        &mut self,
+        name: String,
+        brief: String,
+    ) -> Result<bool, ProtoError> {
+        if !self.participants.contains_key(&name) {
+            return Ok(false);
+        }
+        self.record(EventKind::BriefUndelivered { name, brief })?;
+        Ok(true)
     }
 
     /// Whether profiles or read cursors differ from `before`. Neither records an event.

@@ -1,5 +1,6 @@
 use super::{PaneHandle, PaneRole, PaneStatus, ProtoError, Registry, WorkspaceId};
-use crate::agent_bus::PaneAvailability;
+use crate::agent_bus::{Feed, PaneAvailability};
+use crate::agent_nudge::{Nudges, PaneView, is_idle};
 use daedalus_proto::actions::ActionOrigin;
 use daedalus_proto::actions::DefaultAgent;
 use daedalus_proto::agent_bus::{ApprovalMode, Reply, Request};
@@ -41,9 +42,42 @@ impl Registry {
         } else {
             self.agent_pane_availability(id).await?.0
         };
-        self.agent_bus
+        let brief_pane = match &request {
+            Request::Join {
+                pane,
+                deliver_brief: true,
+                ..
+            } => Some(*pane),
+            _ => None,
+        };
+        let reader = match &request {
+            Request::ReadInbox { name } => Some(name.clone()),
+            _ => None,
+        };
+        let (reply, committed, feed) = self
+            .agent_bus
             .request(id, request, expected_mode, panes, lifecycle)
-            .await
+            .await?;
+        self.with_nudges(|nudges| {
+            if let Some(feed) = &feed {
+                note(nudges, id, feed);
+            }
+            if let Some(name) = &reader {
+                nudges.inbox_read(id, name);
+            }
+            if let (
+                Some(pane),
+                Reply::Updated {
+                    joined_as: Some(name),
+                    brief: Some(brief),
+                    ..
+                },
+            ) = (brief_pane, &reply)
+            {
+                nudges.queue_brief(id, name, pane, brief.clone());
+            }
+        });
+        Ok((reply, committed))
     }
 
     pub(crate) async fn agent_plan(
@@ -62,7 +96,79 @@ impl Registry {
                 }
             }
         }
-        self.agent_bus.plan(id, command, panes, lifecycle).await
+        let claimant = match &command {
+            Some((Command::Claim { assignee, .. }, _)) => Some(assignee.clone()),
+            _ => None,
+        };
+        let (reply, changed, feed) = self.agent_bus.plan(id, command, panes, lifecycle).await?;
+        if let Some(feed) = &feed {
+            self.with_nudges(|nudges| {
+                note(nudges, id, feed);
+                if let Some(name) = &claimant {
+                    nudges.task_claimed(id, name);
+                }
+            });
+        }
+        Ok((reply, changed))
+    }
+
+    pub(crate) fn with_nudges<T>(&self, apply: impl FnOnce(&mut Nudges) -> T) -> T {
+        let mut nudges = self
+            .agent_nudges
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        apply(&mut nudges)
+    }
+
+    /// The online pane `name` holds in workspace `id` right now, and how it looks.
+    pub(crate) async fn agent_nudge_target(
+        &self,
+        id: WorkspaceId,
+        name: &str,
+    ) -> Result<Option<(PaneHandle, PaneView)>, ProtoError> {
+        let Reply::Board(board) = self.agent_bus(id, Request::Board).await? else {
+            return Err(ProtoError::Internal("Expected an agent board".into()));
+        };
+        let Some(member) = board
+            .participants
+            .iter()
+            .find(|member| member.name == name && member.online)
+        else {
+            return Ok(None);
+        };
+        let Some(handle) = self.panes.read().await.get(&member.pane).cloned() else {
+            return Ok(None);
+        };
+        if handle.workspace_id() != id || handle.role() != PaneRole::Agent {
+            return Ok(None);
+        }
+        let Ok(activity) = handle.activity().await else {
+            return Ok(None);
+        };
+        let view = PaneView {
+            pane: member.pane,
+            idle: is_idle(activity.agent_state),
+            last_input: activity.last_input,
+            last_output: activity.last_output,
+            nudges: member.nudges,
+        };
+        Ok(Some((handle, view)))
+    }
+
+    /// Puts "Brief not delivered" on the timeline, so the board can offer the text to copy.
+    pub(crate) async fn agent_brief_undelivered(
+        &self,
+        id: WorkspaceId,
+        name: String,
+        brief: String,
+    ) -> Result<(), ProtoError> {
+        let lifecycle = self.lock_workspace_lifecycle(id).await?;
+        if !self.workspaces.read().await.contains_key(&id) {
+            return Err(ProtoError::WorkspaceNotFound(id));
+        }
+        self.agent_bus
+            .note_brief_undelivered(id, name, brief, lifecycle)
+            .await
     }
 
     async fn agent_pane_availability(
@@ -123,4 +229,8 @@ impl Registry {
             tracing::warn!(workspace = %id, pane = %pane.id(), %error, "Could not save stopped agent pane");
         }
     }
+}
+
+fn note(nudges: &mut Nudges, id: WorkspaceId, feed: &Feed) {
+    nudges.note(id, &feed.events, &feed.board, feed.lead.as_deref());
 }

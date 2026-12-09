@@ -3,7 +3,7 @@ mod state;
 
 use crate::persistence::write_json_atomic;
 use daedalus_proto::actions::ActionOrigin;
-use daedalus_proto::agent_bus::{ApprovalMode, Reply, Request};
+use daedalus_proto::agent_bus::{ApprovalMode, Board, Event, Reply, Request};
 use daedalus_proto::agent_plan::{self, Command};
 use daedalus_proto::{PaneId, ProtoError, WorkspaceId};
 use state::State;
@@ -24,6 +24,13 @@ pub(crate) struct PaneAvailability {
     pub presets: HashMap<PaneId, String>,
     /// When each pane last produced output, in Unix milliseconds.
     pub last_output: HashMap<PaneId, u64>,
+}
+
+/// What one write recorded, for the nudger: the new events, and the board and lead after it.
+pub(crate) struct Feed {
+    pub events: Vec<Event>,
+    pub board: Board,
+    pub lead: Option<String>,
 }
 
 #[derive(Clone)]
@@ -47,12 +54,12 @@ impl Store {
         expected_mode: Option<ApprovalMode>,
         panes: PaneAvailability,
         lifecycle: OwnedMutexGuard<()>,
-    ) -> Result<(Reply, bool), ProtoError> {
+    ) -> Result<(Reply, bool, Option<Feed>), ProtoError> {
         let store = self.clone();
         tokio::task::spawn_blocking(move || {
             // The RPC can be cancelled while its blocking transaction is still running.
             let _lifecycle = lifecycle;
-            store.apply_tracked(id, request, expected_mode, &panes)
+            store.apply_feeding(id, request, expected_mode, &panes)
         })
         .await
         .map_err(|error| ProtoError::Internal(error.to_string()))?
@@ -109,6 +116,7 @@ impl Store {
             .map(|(reply, _)| reply)
     }
 
+    #[cfg(test)]
     fn apply_tracked(
         &self,
         id: WorkspaceId,
@@ -116,6 +124,17 @@ impl Store {
         expected_mode: Option<ApprovalMode>,
         panes: &PaneAvailability,
     ) -> Result<(Reply, bool), ProtoError> {
+        self.apply_feeding(id, request, expected_mode, panes)
+            .map(|(reply, committed, _)| (reply, committed))
+    }
+
+    fn apply_feeding(
+        &self,
+        id: WorkspaceId,
+        request: Request,
+        expected_mode: Option<ApprovalMode>,
+        panes: &PaneAvailability,
+    ) -> Result<(Reply, bool, Option<Feed>), ProtoError> {
         self.transact(id, |state| {
             if let Some(mode) = expected_mode {
                 state.require_approval_mode(mode)?;
@@ -123,7 +142,7 @@ impl Store {
             if !request.is_write() {
                 return state
                     .read(&request, panes)
-                    .map(|reply| ((reply, false), None));
+                    .map(|reply| ((reply, false, None), None));
             }
             let set_nudges = matches!(request, Request::SetNudges { .. });
             let mut next = state.clone();
@@ -133,7 +152,8 @@ impl Store {
             // saved, but only a changed nudge switch counts as a committed action.
             let saved = recorded || next.unrecorded_changes(state);
             let committed = recorded || (set_nudges && saved);
-            Ok(((reply, committed), saved.then_some(next)))
+            let feed = saved.then(|| next.feed(state.sequence, panes));
+            Ok(((reply, committed, feed), saved.then_some(next)))
         })
         .map(|(result, _)| result)
     }
@@ -161,7 +181,7 @@ impl Store {
         command: Option<(Command, ActionOrigin)>,
         panes: PaneAvailability,
         lifecycle: OwnedMutexGuard<()>,
-    ) -> Result<(agent_plan::Reply, bool), ProtoError> {
+    ) -> Result<(agent_plan::Reply, bool, Option<Feed>), ProtoError> {
         let store = self.clone();
         tokio::task::spawn_blocking(move || {
             let _lifecycle = lifecycle;
@@ -214,7 +234,7 @@ impl Store {
         online: &HashSet<PaneId>,
         exited: &HashSet<PaneId>,
     ) -> Result<(agent_plan::Reply, bool), ProtoError> {
-        self.transact_plan(
+        let (reply, changed, _) = self.transact_plan(
             id,
             command,
             &PaneAvailability {
@@ -223,7 +243,8 @@ impl Store {
                 present: online.union(exited).copied().collect(),
                 ..Default::default()
             },
-        )
+        )?;
+        Ok((reply, changed))
     }
 
     fn transact_plan(
@@ -231,15 +252,40 @@ impl Store {
         id: WorkspaceId,
         command: Option<(Command, ActionOrigin)>,
         panes: &PaneAvailability,
-    ) -> Result<(agent_plan::Reply, bool), ProtoError> {
+    ) -> Result<(agent_plan::Reply, bool, Option<Feed>), ProtoError> {
         self.transact(id, |state| {
             let Some((command, origin)) = command else {
-                return Ok((state.plan_read(panes), None));
+                return Ok(((state.plan_read(panes), None), None));
             };
             let mut next = state.clone();
             let (reply, changed) = next.plan_write(command, origin, panes)?;
-            Ok((reply, changed.then_some(next)))
+            let feed = changed.then(|| next.feed(state.sequence, panes));
+            Ok(((reply, feed), changed.then_some(next)))
         })
+        .map(|((reply, feed), changed)| (reply, changed, feed))
+    }
+
+    /// Records that `name`'s brief could not be typed in time, while `name` is still on the board.
+    pub(crate) async fn note_brief_undelivered(
+        &self,
+        id: WorkspaceId,
+        name: String,
+        brief: String,
+        lifecycle: OwnedMutexGuard<()>,
+    ) -> Result<(), ProtoError> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let _lifecycle = lifecycle;
+            store
+                .transact(id, |state| {
+                    let mut next = state.clone();
+                    let recorded = next.brief_undelivered(name, brief)?;
+                    Ok(((), recorded.then_some(next)))
+                })
+                .map(|_| ())
+        })
+        .await
+        .map_err(|error| ProtoError::Internal(error.to_string()))?
     }
 
     fn transact<T>(
@@ -279,12 +325,17 @@ fn load_state(path: Option<&Path>) -> Result<State, ProtoError> {
         return Ok(State::default());
     };
     match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
-            ProtoError::IoError(format!(
-                "Invalid agent bus data in {}: {error}",
-                path.display()
-            ))
-        }),
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(|mut state: State| {
+                state.seed_read_cursors();
+                state
+            })
+            .map_err(|error| {
+                ProtoError::IoError(format!(
+                    "Invalid agent bus data in {}: {error}",
+                    path.display()
+                ))
+            }),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(State::default()),
         Err(error) => Err(io_error(error)),
     }
@@ -382,6 +433,55 @@ mod tests {
             .map(|member| member.name.as_str())
             .collect();
         assert_eq!(names, ["lead", "worker"]);
+    }
+
+    #[test]
+    fn participants_saved_before_read_cursors_start_with_nothing_unread() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::new(Some(directory.path().to_owned()));
+        let workspace = WorkspaceId::new();
+        let (lead, builder) = (PaneId::new(), PaneId::new());
+        let online: HashSet<_> = [lead, builder].into();
+        for (name, pane) in [("lead", lead), ("builder", builder)] {
+            store
+                .apply(
+                    workspace,
+                    Request::Join {
+                        name: name.into(),
+                        pane,
+                        model: None,
+                        client: None,
+                        deliver_brief: false,
+                    },
+                    &online,
+                )
+                .unwrap();
+        }
+        let send = || Request::Send {
+            from: "lead".into(),
+            to: "builder".into(),
+            text: "old news".into(),
+        };
+        store.apply(workspace, send(), &online).unwrap();
+        // The state file as a daemon from before read cursors wrote it.
+        let snapshot = directory.path().join(format!("{workspace}.json"));
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&snapshot).unwrap()).unwrap();
+        saved
+            .as_object_mut()
+            .unwrap()
+            .remove("read_cursors")
+            .unwrap();
+        std::fs::write(&snapshot, serde_json::to_vec(&saved).unwrap()).unwrap();
+
+        let mut state = load_state(Some(&snapshot)).unwrap();
+        assert!(state.unread("builder").is_empty());
+        let panes = PaneAvailability {
+            online,
+            ..Default::default()
+        };
+        state.write(send(), &panes).unwrap();
+        assert_eq!(state.unread("builder").len(), 1);
     }
 
     #[test]

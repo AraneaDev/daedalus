@@ -437,7 +437,6 @@ impl PaneHandle {
     }
 
     /// Pastes and submits like `paste_and_submit`, without counting as input from a client.
-    #[allow(dead_code)] // The nudger (agent bus) is the first caller.
     pub(crate) async fn paste_unattended(&self, data: Vec<u8>) -> Result<(), ProtoError> {
         self.paste_input(data, true, false).await
     }

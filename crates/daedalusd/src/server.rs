@@ -328,6 +328,10 @@ impl DaemonServer {
             Arc::clone(&self.registry),
             shutdown_rx.clone(),
         ));
+        let mut nudger = Some(crate::agent_nudge::runner::spawn(
+            Arc::clone(&self.registry),
+            shutdown_rx.clone(),
+        ));
         let mut hook_handle = self.external_hook.map(|hook| {
             let mut hook_shutdown = shutdown_rx.clone();
             tokio::spawn(async move {
@@ -370,6 +374,9 @@ impl DaemonServer {
                 result = join_worker(&mut widgets) => {
                     report_task_exit("widget_scheduler", TaskKind::Worker, Phase::Running, result);
                 }
+                result = join_worker(&mut nudger) => {
+                    report_task_exit("agent_nudger", TaskKind::Worker, Phase::Running, result);
+                }
                 result = join_worker(&mut hook_handle) => {
                     report_task_exit("external_status_hook", TaskKind::Worker, Phase::Running, result);
                 }
@@ -407,6 +414,7 @@ impl DaemonServer {
         for (name, handle) in [
             ("runtime_monitor", monitor_handle),
             ("widget_scheduler", widgets),
+            ("agent_nudger", nudger),
             ("external_status_hook", hook_handle),
             ("web_workbench", web_handle),
         ] {
