@@ -36,6 +36,14 @@ impl AvailabilityFixture {
     }
 
     async fn pane(&self, exited: bool) -> (PaneId, Arc<PaneProbe>) {
+        self.pane_launched_as(exited, None).await
+    }
+
+    async fn pane_launched_as(
+        &self,
+        exited: bool,
+        launch_preset: Option<&str>,
+    ) -> (PaneId, Arc<PaneProbe>) {
         let pane = PaneId::new();
         let probe = Arc::new(PaneProbe {
             exited: AtomicBool::new(exited),
@@ -56,7 +64,7 @@ impl AvailabilityFixture {
                 has_failure_trace: false,
                 agent_state: None,
                 tab_activity: None,
-                launch_preset: None,
+                launch_preset: launch_preset.map(str::to_owned),
                 session_name: None,
                 default_shell_fallback: None,
             },
@@ -182,6 +190,36 @@ async fn inbox_and_timeline_do_not_query_pane_summaries() {
         BusReply::Timeline { .. }
     ));
     assert_eq!(probe.summaries.load(Relaxed), 0);
+}
+
+#[tokio::test]
+async fn joins_take_the_client_from_the_pane_launch_preset() {
+    let fixture = AvailabilityFixture::new().await;
+    let (claude, _) = fixture.pane_launched_as(false, Some("Claude")).await;
+    let (shell, _) = fixture.pane_launched_as(false, Some("shell")).await;
+    for pane in [claude, shell] {
+        fixture
+            .bus(Request::Join {
+                name: String::new(),
+                pane,
+                model: None,
+                client: None,
+                deliver_brief: false,
+            })
+            .await
+            .unwrap();
+    }
+    let BusReply::Members { participants, .. } = fixture.bus(Request::List).await.unwrap() else {
+        panic!("expected members");
+    };
+    let joined: Vec<_> = participants
+        .iter()
+        .map(|member| (member.name.as_str(), member.pane, member.client.as_deref()))
+        .collect();
+    assert_eq!(
+        joined,
+        [("agent", shell, None), ("claude", claude, Some("claude"))]
+    );
 }
 
 #[tokio::test]

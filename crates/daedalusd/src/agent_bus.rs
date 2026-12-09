@@ -1,3 +1,4 @@
+mod brief;
 mod state;
 
 use crate::persistence::write_json_atomic;
@@ -19,6 +20,10 @@ pub(crate) struct PaneAvailability {
     pub online: HashSet<PaneId>,
     pub stopped: HashSet<PaneId>,
     pub present: HashSet<PaneId>,
+    /// The detected agent client (`claude`, `codex`, `agy`) of each pane launched as one.
+    pub presets: HashMap<PaneId, String>,
+    /// When each pane last produced output, in Unix milliseconds.
+    pub last_output: HashMap<PaneId, u64>,
 }
 
 #[derive(Clone)]
@@ -40,14 +45,14 @@ impl Store {
         id: WorkspaceId,
         request: Request,
         expected_mode: Option<ApprovalMode>,
-        online: HashSet<PaneId>,
+        panes: PaneAvailability,
         lifecycle: OwnedMutexGuard<()>,
     ) -> Result<(Reply, bool), ProtoError> {
         let store = self.clone();
         tokio::task::spawn_blocking(move || {
             // The RPC can be cancelled while its blocking transaction is still running.
             let _lifecycle = lifecycle;
-            store.apply_tracked(id, request, expected_mode, &online)
+            store.apply_tracked(id, request, expected_mode, &panes)
         })
         .await
         .map_err(|error| ProtoError::Internal(error.to_string()))?
@@ -86,7 +91,21 @@ impl Store {
         request: Request,
         online: &HashSet<PaneId>,
     ) -> Result<Reply, ProtoError> {
-        self.apply_tracked(id, request, None, online)
+        let panes = PaneAvailability {
+            online: online.clone(),
+            ..Default::default()
+        };
+        self.apply_with(id, request, &panes)
+    }
+
+    #[cfg(test)]
+    fn apply_with(
+        &self,
+        id: WorkspaceId,
+        request: Request,
+        panes: &PaneAvailability,
+    ) -> Result<Reply, ProtoError> {
+        self.apply_tracked(id, request, None, panes)
             .map(|(reply, _)| reply)
     }
 
@@ -95,20 +114,28 @@ impl Store {
         id: WorkspaceId,
         request: Request,
         expected_mode: Option<ApprovalMode>,
-        online: &HashSet<PaneId>,
+        panes: &PaneAvailability,
     ) -> Result<(Reply, bool), ProtoError> {
         self.transact(id, |state| {
             if let Some(mode) = expected_mode {
                 state.require_approval_mode(mode)?;
             }
             if !request.is_write() {
-                return state.read(&request, online).map(|reply| (reply, None));
+                return state
+                    .read(&request, panes)
+                    .map(|reply| ((reply, false), None));
             }
+            let set_nudges = matches!(request, Request::SetNudges { .. });
             let mut next = state.clone();
-            let reply = next.write(request, online)?;
-            let changed = next.sequence != state.sequence;
-            Ok((reply, changed.then_some(next)))
+            let reply = next.write(request, panes)?;
+            let recorded = next.sequence != state.sequence;
+            // Profiles and read cursors change without a timeline event. They are
+            // saved, but only a changed nudge switch counts as a committed action.
+            let saved = recorded || next.unrecorded_changes(state);
+            let committed = recorded || (set_nudges && saved);
+            Ok(((reply, committed), saved.then_some(next)))
         })
+        .map(|(result, _)| result)
     }
 
     pub(crate) async fn tracked_writer_panes(
@@ -194,6 +221,7 @@ impl Store {
                 online: online.clone(),
                 stopped: exited.clone(),
                 present: online.union(exited).copied().collect(),
+                ..Default::default()
             },
         )
     }
@@ -586,6 +614,289 @@ mod tests {
                 participants: vec![]
             }
         );
+    }
+    fn agent_panes(online: &[PaneId], presets: &[(PaneId, &str)]) -> PaneAvailability {
+        PaneAvailability {
+            online: online.iter().copied().collect(),
+            presets: presets
+                .iter()
+                .map(|(pane, client)| (*pane, (*client).to_owned()))
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    fn join(name: &str, pane: PaneId, model: Option<&str>, client: Option<&str>) -> Request {
+        Request::Join {
+            name: name.into(),
+            pane,
+            model: model.map(str::to_owned),
+            client: client.map(str::to_owned),
+            deliver_brief: false,
+        }
+    }
+
+    fn board_participant(
+        store: &Store,
+        workspace: WorkspaceId,
+        panes: &PaneAvailability,
+        name: &str,
+    ) -> daedalus_proto::agent_bus::Participant {
+        let Reply::Board(board) = store.apply_with(workspace, Request::Board, panes).unwrap()
+        else {
+            panic!("expected a board");
+        };
+        board
+            .participants
+            .into_iter()
+            .find(|participant| participant.name == name)
+            .unwrap_or_else(|| panic!("{name} is not on the board"))
+    }
+
+    fn read_inbox(
+        store: &Store,
+        workspace: WorkspaceId,
+        panes: &PaneAvailability,
+        name: &str,
+    ) -> usize {
+        let Reply::Inbox { messages, .. } = store
+            .apply_with(workspace, Request::ReadInbox { name: name.into() }, panes)
+            .unwrap()
+        else {
+            panic!("expected an inbox");
+        };
+        messages.events.len()
+    }
+
+    #[test]
+    fn join_records_detected_client_and_reported_model() {
+        let store = Store::new(None);
+        let workspace = WorkspaceId::new();
+        let pane = PaneId::new();
+        let panes = agent_panes(&[pane], &[(pane, "claude")]);
+        store
+            .apply_with(
+                workspace,
+                join("lead", pane, Some(" Opus 5.5 "), None),
+                &panes,
+            )
+            .unwrap();
+        let lead = board_participant(&store, workspace, &panes, "lead");
+        assert_eq!(lead.client.as_deref(), Some("claude"));
+        assert_eq!(lead.model.as_deref(), Some("Opus 5.5"));
+        assert!(lead.nudges);
+    }
+
+    #[test]
+    fn an_empty_name_joins_under_the_client_name_made_unique() {
+        let store = Store::new(None);
+        let workspace = WorkspaceId::new();
+        let [first, second, shell] = [PaneId::new(), PaneId::new(), PaneId::new()];
+        let panes = agent_panes(
+            &[first, second, shell],
+            &[(first, "claude"), (second, "claude")],
+        );
+        for (pane, expected) in [(first, "claude"), (second, "claude-2"), (shell, "agent")] {
+            let reply = store
+                .apply_with(workspace, join("", pane, None, None), &panes)
+                .unwrap();
+            assert!(
+                matches!(&reply, Reply::Updated { joined_as: Some(name), .. } if name == expected),
+                "{reply:?}"
+            );
+            assert_eq!(
+                board_participant(&store, workspace, &panes, expected).pane,
+                pane
+            );
+        }
+    }
+
+    #[test]
+    fn rejoining_from_the_same_pane_updates_the_model_without_an_event_or_brief() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::new(Some(directory.path().to_owned()));
+        let workspace = WorkspaceId::new();
+        let pane = PaneId::new();
+        let panes = agent_panes(&[pane], &[(pane, "claude")]);
+        let Reply::Updated { sequence, .. } = store
+            .apply_with(workspace, join("lead", pane, Some("Opus 5"), None), &panes)
+            .unwrap()
+        else {
+            panic!("expected a join");
+        };
+        let rejoined = store
+            .apply_with(
+                workspace,
+                join("lead", pane, Some("Opus 5.5"), Some("codex")),
+                &panes,
+            )
+            .unwrap();
+        assert_eq!(
+            rejoined,
+            Reply::Updated {
+                sequence,
+                joined_as: Some("lead".into()),
+                brief: None,
+            }
+        );
+        // `dae join --model` without a name reaches the same participant.
+        store
+            .apply_with(workspace, join("", pane, Some("Opus 5.6"), None), &panes)
+            .unwrap();
+        let reopened = Store::new(Some(directory.path().to_owned()));
+        let lead = board_participant(&reopened, workspace, &panes, "lead");
+        assert_eq!(lead.model.as_deref(), Some("Opus 5.6"));
+        assert_eq!(lead.client.as_deref(), Some("claude"));
+
+        // A shell pane takes the client it reports.
+        let shell = PaneId::new();
+        let panes = agent_panes(&[pane, shell], &[(pane, "claude")]);
+        store
+            .apply_with(
+                workspace,
+                join("helper", shell, None, Some("Codex")),
+                &panes,
+            )
+            .unwrap();
+        let helper = board_participant(&store, workspace, &panes, "helper");
+        assert_eq!(helper.client.as_deref(), Some("codex"));
+    }
+
+    #[test]
+    fn joining_returns_the_brief_naming_the_lead_and_team() {
+        let store = Store::new(None);
+        let workspace = WorkspaceId::new();
+        let [lead, codex, builder] = [PaneId::new(), PaneId::new(), PaneId::new()];
+        let panes = agent_panes(
+            &[lead, codex, builder],
+            &[(lead, "claude"), (codex, "codex")],
+        );
+        let request = |request| store.apply_with(workspace, request, &panes).unwrap();
+        request(join("lead", lead, Some("Opus 5.5"), None));
+        request(Request::SelectOrchestrator {
+            name: "lead".into(),
+        });
+        request(join("builder-2", codex, None, None));
+        let Reply::Updated {
+            brief: Some(brief), ..
+        } = request(join("builder-1", builder, None, None))
+        else {
+            panic!("expected a brief");
+        };
+        assert!(brief.contains("You are builder-1"), "{brief}");
+        assert!(brief.contains("Lead: lead (Claude · Opus 5.5)"), "{brief}");
+        assert!(brief.contains("Team: builder-2 (Codex)."), "{brief}");
+        assert!(brief.contains("dae next"), "{brief}");
+    }
+
+    #[test]
+    fn a_model_longer_than_64_characters_is_refused() {
+        let store = Store::new(None);
+        let workspace = WorkspaceId::new();
+        let pane = PaneId::new();
+        let panes = agent_panes(&[pane], &[]);
+        let long = "m".repeat(65);
+        assert!(matches!(
+            store.apply_with(workspace, join("lead", pane, Some(&long), None), &panes),
+            Err(ProtoError::InvalidRequest(_))
+        ));
+        let longest = "é".repeat(64);
+        store
+            .apply_with(workspace, join("lead", pane, Some(&longest), None), &panes)
+            .unwrap();
+        let lead = board_participant(&store, workspace, &panes, "lead");
+        assert_eq!(lead.model, Some(longest));
+    }
+
+    #[test]
+    fn read_inbox_returns_only_unread_messages_and_advances_the_cursor() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::new(Some(directory.path().to_owned()));
+        let workspace = WorkspaceId::new();
+        let [lead, worker] = [PaneId::new(), PaneId::new()];
+        let panes = agent_panes(&[lead, worker], &[]);
+        let request =
+            |store: &Store, request| store.apply_with(workspace, request, &panes).unwrap();
+        request(&store, join("lead", lead, None, None));
+        request(&store, join("worker", worker, None, None));
+        let send = |store: &Store, text: &str| {
+            request(
+                store,
+                Request::Send {
+                    from: "lead".into(),
+                    to: "worker".into(),
+                    text: text.into(),
+                },
+            )
+        };
+        send(&store, "first");
+        send(&store, "second");
+        assert_eq!(read_inbox(&store, workspace, &panes, "worker"), 2);
+        assert_eq!(read_inbox(&store, workspace, &panes, "worker"), 0);
+        send(&store, "third");
+        let reopened = Store::new(Some(directory.path().to_owned()));
+        assert_eq!(read_inbox(&reopened, workspace, &panes, "worker"), 1);
+        // Inbox is a plain read and leaves the cursor alone.
+        send(&reopened, "fourth");
+        request(
+            &reopened,
+            Request::Inbox {
+                name: "worker".into(),
+                after: 0,
+            },
+        );
+        assert_eq!(read_inbox(&reopened, workspace, &panes, "worker"), 1);
+    }
+
+    #[test]
+    fn set_nudges_and_leave_keep_profiles_consistent() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::new(Some(directory.path().to_owned()));
+        let workspace = WorkspaceId::new();
+        let [lead, worker] = [PaneId::new(), PaneId::new()];
+        let panes = agent_panes(&[lead, worker], &[]);
+        let request = |request| store.apply_with(workspace, request, &panes).unwrap();
+        request(join("lead", lead, None, None));
+        request(join("worker", worker, Some("GPT"), None));
+        let (_, committed) = store
+            .apply_tracked(
+                workspace,
+                Request::SetNudges {
+                    name: "worker".into(),
+                    enabled: false,
+                },
+                None,
+                &panes,
+            )
+            .unwrap();
+        assert!(committed, "a changed switch is recorded as an action");
+        let reopened = Store::new(Some(directory.path().to_owned()));
+        assert!(!board_participant(&reopened, workspace, &panes, "worker").nudges);
+
+        request(Request::Send {
+            from: "lead".into(),
+            to: "worker".into(),
+            text: "before leaving".into(),
+        });
+        request(Request::Leave {
+            name: "worker".into(),
+        });
+        request(join("worker", worker, None, None));
+        let rejoined = board_participant(&store, workspace, &panes, "worker");
+        assert!(rejoined.nudges);
+        assert_eq!(rejoined.model, None);
+        assert_eq!(read_inbox(&store, workspace, &panes, "worker"), 0);
+        assert!(matches!(
+            store.apply_with(
+                workspace,
+                Request::SetNudges {
+                    name: "nobody".into(),
+                    enabled: true,
+                },
+                &panes
+            ),
+            Err(ProtoError::InvalidRequest(_))
+        ));
     }
 }
 

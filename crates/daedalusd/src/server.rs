@@ -750,6 +750,64 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_agent_token_may_set_nudges_and_read_its_inbox_but_still_not_approve() {
+        use daedalus_proto::actions_v2::{ActionCall, ActionRequest};
+        use daedalus_proto::agent_bus::Request as Bus;
+
+        let own = daedalus_proto::WorkspaceId::new();
+        let other = daedalus_proto::WorkspaceId::new();
+        let bus = |workspace_id, request| ClientMessage::AgentBus {
+            workspace_id,
+            request,
+        };
+        let action = |request| {
+            ClientMessage::ExecuteActionV2(Box::new(ActionCall {
+                request_id: None,
+                session_id: None,
+                request,
+            }))
+        };
+        let set_nudges = || Bus::SetNudges {
+            name: "worker".into(),
+            enabled: false,
+        };
+        let read_inbox = || Bus::ReadInbox {
+            name: "worker".into(),
+        };
+        for allowed in [
+            bus(own, set_nudges()),
+            bus(own, read_inbox()),
+            action(ActionRequest::AgentSetNudges {
+                workspace_id: own,
+                name: "worker".into(),
+                enabled: true,
+            }),
+            action(ActionRequest::AgentReadInbox {
+                workspace_id: own,
+                name: "worker".into(),
+            }),
+        ] {
+            assert!(agent_scope_allows(&allowed, own), "{allowed:?}");
+        }
+        for denied in [
+            bus(other, set_nudges()),
+            bus(other, read_inbox()),
+            action(ActionRequest::AgentReadInbox {
+                workspace_id: other,
+                name: "worker".into(),
+            }),
+            bus(
+                own,
+                Bus::Approve {
+                    task: uuid::Uuid::new_v4(),
+                },
+            ),
+        ] {
+            assert!(!agent_scope_allows(&denied, own), "{denied:?}");
+        }
+    }
+
     #[tokio::test]
     async fn required_handshake_expires_when_its_deadline_passes() {
         let (_client, mut server) = tokio::io::duplex(64);

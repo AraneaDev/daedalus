@@ -50,6 +50,11 @@ impl Plans {
         })
     }
 
+    /// The lead of the open plan, if there is one.
+    pub(super) fn lead(&self) -> Option<&str> {
+        self.active.as_ref().map(|plan| plan.lead.as_str())
+    }
+
     pub(super) fn uses_participant(&self, name: &str) -> bool {
         self.active.as_ref().is_some_and(|plan| on_team(plan, name))
     }
@@ -253,7 +258,7 @@ impl State {
             claim,
             board: Board {
                 lead: self.orchestrator.clone(),
-                participants: self.participants(&panes.online),
+                participants: self.participants(panes),
                 active,
                 history: self.plans.history.iter().cloned().collect(),
                 write_holds: holds

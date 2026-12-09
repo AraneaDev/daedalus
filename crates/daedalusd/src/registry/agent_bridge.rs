@@ -1,9 +1,10 @@
 use super::{PaneHandle, PaneRole, PaneStatus, ProtoError, Registry, WorkspaceId};
 use crate::agent_bus::PaneAvailability;
 use daedalus_proto::actions::ActionOrigin;
+use daedalus_proto::actions::DefaultAgent;
 use daedalus_proto::agent_bus::{ApprovalMode, Reply, Request};
 use daedalus_proto::agent_plan::{self, Command};
-use std::collections::HashSet;
+use daedalus_proto::canonical_agent_preset;
 
 impl Registry {
     pub(crate) async fn agent_bus(
@@ -31,17 +32,17 @@ impl Registry {
         expected_mode: Option<ApprovalMode>,
     ) -> Result<(Reply, bool), ProtoError> {
         let lifecycle = self.lock_workspace_lifecycle(id).await?;
-        let online = if matches!(request, Request::Inbox { .. } | Request::Timeline { .. }) {
+        let panes = if matches!(request, Request::Inbox { .. } | Request::Timeline { .. }) {
             // A close may have removed the workspace while this request waited for the guard.
             if !self.workspaces.read().await.contains_key(&id) {
                 return Err(ProtoError::WorkspaceNotFound(id));
             }
-            HashSet::new()
+            PaneAvailability::default()
         } else {
-            self.agent_pane_availability(id).await?.0.online
+            self.agent_pane_availability(id).await?.0
         };
         self.agent_bus
-            .request(id, request, expected_mode, online, lifecycle)
+            .request(id, request, expected_mode, panes, lifecycle)
             .await
     }
 
@@ -87,6 +88,14 @@ impl Registry {
         for handle in handles {
             panes.present.insert(handle.id());
             if let Ok(pane) = handle.summary().await {
+                if let Some(client) = pane
+                    .launch_preset
+                    .as_deref()
+                    .and_then(canonical_agent_preset)
+                    .filter(|preset| *preset != DefaultAgent::Shell.id())
+                {
+                    panes.presets.insert(pane.id, client.to_owned());
+                }
                 match pane.status {
                     PaneStatus::Exited { .. } => {
                         exited.push(handle);
