@@ -50,6 +50,10 @@ pub(super) struct PointerState {
     drag_anchor: Option<(SelectionSurface, CellPos)>,
     last_click: Option<(Instant, SelectionSurface, u16, u16)>,
     terminal_press: Option<TerminalPress>,
+    /// A terminal press that may become a selection claims the terminal size only
+    /// on release, and only when it selected nothing: a claim resizes the terminal,
+    /// and a resize clears the selection the press was making.
+    size_claim_on_release: Option<PaneId>,
     terminal_hover: Option<(PaneId, u16, u16)>,
     painted_widget_footer: Option<PaintedWidgetFooter>,
     painted_terminal_tabs: Option<PaintedTerminalTabs>,
@@ -314,6 +318,16 @@ impl DaedalusApp {
         }
         let selected = self.pointer.drag_anchor.is_some();
         self.pointer.end_drag();
+        if let Some(pane_id) = self.pointer.size_claim_on_release.take()
+            && self.state.focused_pane_id() == Some(pane_id)
+            && self
+                .state
+                .panes
+                .get(&pane_id)
+                .is_some_and(|pane| pane.selection.is_none())
+        {
+            self.claim_focused_terminal_size();
+        }
         if resized {
             self.save_workbench_layout();
         }

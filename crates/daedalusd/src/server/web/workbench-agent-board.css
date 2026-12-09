@@ -52,9 +52,12 @@
 #agent-board button {
   --button-fill: var(--header);
 }
-#agent-board button:is(:hover:not(:disabled), .primary, [aria-current="true"], [data-activity-kind][aria-pressed="true"]) {
+#agent-board button:is(:hover:not(:disabled), .primary, [data-activity-kind][aria-pressed="true"]) {
   --button-fill: var(--board-active); color: var(--accent);
 }
+/* A chosen tab keeps the plain surface and marks the choice with its outline and text, so
+   it does not read as an action to press. */
+#agent-board button[aria-current="true"]:not(:hover) { --button-fill: var(--header); color: var(--accent); }
 #agent-board button:is(.primary, [aria-current="true"], [data-activity-kind][aria-pressed="true"]) { --button-stroke: var(--accent); }
 #agent-board button[data-board-policy][aria-pressed="true"]:not([aria-current]) {
   --button-stroke: var(--secondary);
@@ -104,7 +107,7 @@
     inset-inline: 3px;
   }
 }
-#agent-board:has(#board-draft-controls:not([hidden])[aria-expanded="false"]) :is(#board-context, #board-guidance, #board-sections) {
+#agent-board:has(#board-draft-controls:not([hidden])[aria-expanded="false"]) :is(#board-context, #board-guidance, #board-sections, #board-task-actions) {
   display: none;
 }
 
@@ -116,9 +119,18 @@
 #board-context > :is(#board-lead, #board-approval):empty { display: none; }
 #board-lead { font-size: 14px; }
 #board-approval, .board-meta { color: var(--muted); }
-#board-header-actions { gap: var(--space-1); margin-inline-start: auto; }
-#board-task-actions { display: contents; }
-#board-header-actions .primary {
+#board-header-actions { gap: var(--space-1); }
+/* Tabs and the Propose task / New goal actions share one row; the actions wrap above the
+   tabs' row end when the board is narrow. */
+#board-nav-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+/* The board content below reserves a scrollbar gutter; the row reserves the same one so the
+   actions end on the content's right edge. Focus rings are inset, so the clip hides nothing. */
+@media (min-width: 781px) {
+  #board-nav-row { overflow: hidden; scrollbar-gutter: stable; }
+}
+#board-task-actions { display: flex; gap: var(--space-1); margin-inline-start: auto; }
+#board-task-actions:not(:has(> :not([hidden]))) { display: none; }
+#board-task-actions > button {
   inline-size: 130px; min-inline-size: 0; padding-inline: var(--space-1);
   justify-content: center; white-space: nowrap;
 }
@@ -173,7 +185,7 @@
 #board-sections [data-board-section="participants"] { --board-icon: url("/workbench-icons/participants.svg"); }
 #board-sections [data-board-section="inbox"] { --board-icon: url("/workbench-icons/inbox.svg"); }
 #board-sections [data-board-section="activity"] { --board-icon: url("/workbench-icons/activity.svg"); }
-#agent-board[data-switching-workspace] :is(#reload-board, #board-draft-controls, #board-context, #board-guidance, #board-sections, #board-content) {
+#agent-board[data-switching-workspace] :is(#reload-board, #board-draft-controls, #board-context, #board-guidance, #board-sections, #board-task-actions, #board-content) {
   display: none;
 }
 #board-status:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -229,8 +241,8 @@
 #board-attention-list article > button { grid-column: 2; grid-row: 1 / span 2; }
 #board-attention-list article > p { font-size: 12px; }
 #agent-board .plan-overview { padding: 8px; background: var(--board-panel); }
-.board-task-overview:has(.plan-overview[data-expanded]) ~ :is(#board-standalone-heading, #board-approval-summary, .board-task-filter, #board-claim-controls, #board-task-list) { display: none; }
-.board-task-overview:has(> #board-plan[data-overview]) ~ :is(#board-standalone-heading, #board-approval-summary, .board-task-filter, #board-claim-controls, #board-task-list),
+.board-task-overview:has(.plan-overview[data-expanded]) ~ :is(#board-standalone-bar, .board-task-filter, #board-claim-controls, #board-task-list) { display: none; }
+.board-task-overview:has(> #board-plan[data-overview]) ~ :is(#board-standalone-bar, .board-task-filter, #board-claim-controls, #board-task-list),
 .board-task-overview:has(> #board-plan[data-overview]) > #board-attention { display: none; }
 #board-plan[data-overview] > :is(h2, p) { padding-inline: 9px; }
 #board-plan-overview { justify-content: center; }
@@ -288,7 +300,14 @@
 }
 #agent-board .plan-team :is(li, button) { width: 100%; }
 #board-standalone-heading { margin: 0; }
-#board-approval-summary { justify-self: start; align-self: start; }
+/* Pending approvals are a jump to the decisions above, so they sit on the Standalone tasks
+   heading, at its end. */
+.board-section-heading:not(:has(> :not([hidden]))) { display: none; }
+#board-standalone-bar > #board-approval-summary { margin-inline-start: auto; }
+.plan-entry-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-2);
+}
+.plan-entry-bar > h3 { margin: 0; }
 #board-task-list { display: grid; gap: var(--space-2); }
 .board-task-group {
   display: grid; align-content: start; gap: var(--space-2);
@@ -559,9 +578,21 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 .board-participant .controls {
   display: flex; flex-wrap: wrap; align-items: stretch; gap: var(--space-1);
 }
+/* Actions take the width of their label; the admin group keeps to the row's end. */
 .board-participant .controls button {
-  flex: 0 1 148px; min-inline-size: 0; justify-content: center; padding-inline: var(--space-1);
+  flex: none; min-inline-size: 0; justify-content: center; padding-inline: var(--space-3);
 }
+.participant-admin-group { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-inline-start: auto; }
+.participant-admin-group:empty { display: none; }
+.participant-confirm { display: grid; gap: var(--space-1); }
+.participant-confirm > p { margin: 0; padding-inline: 9px; }
+#agent-board button.danger { --button-stroke: var(--danger); color: var(--danger); }
+#agent-board button.danger:hover:not(:disabled) { --button-fill: color-mix(in srgb, var(--danger) 16%, var(--well)); }
+.board-section-heading {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-2);
+  min-block-size: var(--button-height);
+}
+.board-section-heading > h3 { margin: 0; }
 #agent-board .board-participant .participant-admin {
   color: var(--muted);
 }
@@ -642,7 +673,7 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   #board-content:not([data-panel]) #board-tasks {
     display: flex; flex-direction: column; min-block-size: 100%;
   }
-  #board-content:not([data-panel]) #board-task-list:has(> section) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #board-content:not([data-panel]) #board-task-list:has(> section + section) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #board-content:not([data-panel]) #board-task-list:not(:empty) { flex: 1 0 auto; }
   #board-content:not([data-panel]) .board-task-group { min-block-size: 120px; }
   #board-content:not([data-panel]) .board-task-overview:has(#board-attention:not([hidden]) + #board-plan:not(:empty)) {
@@ -671,7 +702,9 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 }
 @media (max-width: 460px) {
   .board-heading-row:has(#board-draft-controls:not([hidden])) { gap: 4px; }
-  #board-header-actions .primary { flex: 1 1 0; inline-size: auto; }
+  #board-header-actions:has(> #board-task-actions) { flex: 1 1 100%; }
+  #board-task-actions { flex: 1 1 0; margin-inline-start: 0; }
+  #board-task-actions > button { flex: 1 1 0; inline-size: auto; }
   #board-detail-content > .controls > button { padding-inline: var(--space-1); }
   #agent-board:has(> #board-content[data-panel="inspector"]) #board-header-actions button {
     padding-inline: var(--space-1);
@@ -681,8 +714,6 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   #board-sections button[data-board-section]::before { flex-basis: 10px; height: 10px; }
 }
 @media (320px <= width <= 400px) {
-  .board-participant .controls button {
-    flex-basis: min(148px, calc((100% - var(--space-1)) / 2));
-    column-gap: 3px; font-size: 12px;
-  }
+  .board-participant .controls button { flex: 1 1 auto; column-gap: 3px; font-size: 12px; }
+  .participant-admin-group { flex: 1 1 100%; }
 }

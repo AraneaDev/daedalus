@@ -74,13 +74,15 @@ pub(in crate::agent_board) fn task_rows(panel: &AgentBoard, board: &Board, wide:
     {
         return rows;
     }
-    rows.push(vec![label("Standalone tasks", Appearance::Section)]);
+    // Pending approvals are a jump to the decisions above, so they sit on the heading.
+    let mut heading = vec![label("Standalone tasks", Appearance::Section)];
     if !board.proposals.is_empty() {
-        rows.push(vec![button(
+        heading.push(button(
             format!("Needs approval · {}", board.proposals.len()),
             Action::FocusApprovals,
-        )]);
+        ));
     }
+    rows.push(heading);
     if !board.participants.is_empty() {
         let current = panel.filter.as_deref().unwrap_or("All participants");
         rows.push(vec![control(
@@ -154,10 +156,21 @@ pub(in crate::agent_board) fn task_rows(panel: &AgentBoard, board: &Board, wide:
             ),
             Appearance::Muted,
         )]);
-    } else if wide {
+        // Empty states name the next step.
+        rows.push(vec![label(
+            if panel.filter.is_some() {
+                "Choose All participants to see every task, or use Propose task to assign one."
+            } else {
+                "Use Propose task to assign work to a participant."
+            },
+            Appearance::Explanation,
+        )]);
+    } else if wide && groups.iter().all(|group| group.len() > 1) {
         rows.extend(columns(&[&groups[0], &groups[1]]));
     } else {
-        rows.extend(groups.into_iter().flatten());
+        // A stage with no tasks would only add an empty heading, or an empty column on wide
+        // boards, so the stage that has tasks takes the full width.
+        rows.extend(groups.into_iter().filter(|group| group.len() > 1).flatten());
     }
     rows
 }

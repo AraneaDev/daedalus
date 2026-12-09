@@ -59,6 +59,18 @@ impl DaedalusApp {
 
     pub(crate) fn poll_agent_board(&mut self, now: Instant) {
         self.sync_agent_board_workspace();
+        let panel = &mut self.state.agent_board;
+        if panel.notice_expires.is_some_and(|at| at <= now) {
+            panel.notice_expires = None;
+            if panel
+                .notice
+                .as_ref()
+                .is_some_and(|(text, failed)| !failed && text == "Board refreshed.")
+            {
+                panel.notice = None;
+                self.request_redraw();
+            }
+        }
         if self.state.connection == ConnectionState::Connected
             && self.state.agent_board.supported
             && self.state.agent_board.pending.is_none()

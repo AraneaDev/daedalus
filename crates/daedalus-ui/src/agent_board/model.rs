@@ -69,8 +69,16 @@ pub enum Action {
     TaskDetails(Uuid),
     ResultDetails(u64),
     CloseDetails,
-    ConfirmCancel { task: Uuid, redispatch: bool },
-    CancelTask { task: Uuid, redispatch: bool },
+    ConfirmCancel {
+        task: Uuid,
+        redispatch: bool,
+    },
+    /// Asks before removing a participant; `None` keeps it.
+    ConfirmLeave(Option<String>),
+    CancelTask {
+        task: Uuid,
+        redispatch: bool,
+    },
     FollowUp(u64),
     Plan(PlanAction),
     Attention(AttentionTarget),
@@ -145,12 +153,16 @@ pub struct AgentBoard {
     pub snapshot: Option<Board>,
     pub participant_roster: Option<ParticipantRoster>,
     pub participant_notice: Option<(String, bool)>,
+    /// The participant whose removal waits for a second click.
+    pub confirm_leave: Option<String>,
     pub approval_draft: Option<ApprovalDraft>,
     pub pending: Option<Uuid>,
     pub deferred: Option<Request>,
     pub refresh_at: Option<Instant>,
     pub error: Option<String>,
     pub notice: Option<(String, bool)>,
+    /// When a routine confirmation such as "Board refreshed." stops taking a row.
+    pub notice_expires: Option<Instant>,
     pub editor: Option<Editor>,
     pub suspended_goal: Option<Editor>,
     pub inbox_picker_open: bool,

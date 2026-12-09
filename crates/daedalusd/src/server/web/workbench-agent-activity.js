@@ -108,6 +108,14 @@ function renderInbox(view) {
             events.length + (events.length === 1 ? " message" : " messages");
   status.toggleAttribute("data-error", Boolean(error));
   if (status.textContent !== message) status.textContent = message;
+  // Empty states name the next step, matching the native board.
+  showNextStep("inbox-next", !view.inboxSelection
+    ? "Start an Agent terminal and register it in Participants to give it an inbox." : "");
+}
+function showNextStep(id, text) {
+  const next = byId(id);
+  next.hidden = !text;
+  if (next.textContent !== text) next.textContent = text;
 }
 async function readInbox(view) {
   const name = view.inboxSelection;
@@ -288,6 +296,10 @@ function renderTimeline(view) {
   const notice = byId("timeline-status");
   notice.toggleAttribute("data-error", Boolean(!view.timelineRead && view.timelineError));
   if (notice.textContent !== status) notice.textContent = status;
+  const settled = !view.timelineRead && !view.timelineError;
+  showNextStep("timeline-next", !settled ? "" :
+    !events.length && view.timelineLoaded ? "Events appear here as participants register, propose tasks and report results." :
+      !visible.length && events.length ? "Choose All and Everyone to see every event." : "");
 }
 
 function readTimeline(view) {

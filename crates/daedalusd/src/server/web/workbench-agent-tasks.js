@@ -43,9 +43,15 @@ function renderTasks(view, actions) {
   stableList(byId("board-task-list"), JSON.stringify([groups, view.details, heading.hidden]), () => {
     if (heading.hidden) return [];
     if (groups.every(([, , items]) => !items.length)) {
-      return [element("p", view.filter ? "No standalone tasks for " + view.filter + "." : "No standalone tasks yet.")];
+      const next = element("p", view.filter
+        ? "Choose All participants to see every task, or use Propose task to assign one."
+        : "Use Propose task to assign work to a participant.");
+      next.className = "board-meta";
+      return [element("p", view.filter ? "No standalone tasks for " + view.filter + "." : "No standalone tasks yet."), next];
     }
-    return groups.map(([label, empty, items]) => {
+    // A stage with no tasks would only add an empty heading or an empty column, so the
+    // stage that has tasks takes the full width.
+    return groups.filter(([, , items]) => items.length).map(([label, , items]) => {
       const group = element("section");
       group.className = "board-task-group";
       group.setAttribute("aria-label", label);
@@ -54,11 +60,6 @@ function renderTasks(view, actions) {
       count.className = "board-count";
       heading.append(count);
       group.append(heading);
-      if (!items.length) {
-        const notice = element("p", empty);
-        notice.className = "board-task-empty";
-        group.append(notice);
-      }
       for (const task of items) {
         const card = element("article");
         card.className = "board-task-card";
@@ -162,8 +163,19 @@ function updateBoardPanel() {
 }
 
 const wideBoardHeader = matchMedia("(min-width: 631px)");
+// On a wide board Propose task and New goal end the tabs' row. On a phone that row is full,
+// so they join Refresh in the context row rather than adding a row of their own.
+function placeBoardTaskActions() {
+  const taskActions = byId("board-task-actions");
+  const focused = taskActions.contains(document.activeElement) ? document.activeElement : null;
+  const target = wideBoardHeader.matches ? byId("board-nav-row") : byId("board-header-actions");
+  if (taskActions.parentElement === target) return;
+  target.append(taskActions);
+  focused?.focus({ preventScroll: true });
+}
 wideBoardHeader.addEventListener("change", placeBoardRefresh);
 function placeBoardRefresh() {
+  placeBoardTaskActions();
   const refresh = byId("reload-board");
   const heading = byId("board-heading");
   const actions = byId("board-header-actions");

@@ -240,7 +240,7 @@ test("Agent Board Escape returns a revision review to the control that opened it
   const attentionReview = board.getByRole("button", { name: "Review revision", exact: true });
   const directReview = plan.getByRole("button", { name: "Review revision 4", exact: true });
   for (const opener of [attentionReview, directReview]) {
-    if (opener === directReview) await board.getByRole("button", { name: "Goals", exact: true }).press("Enter");
+    if (opener === directReview) await board.getByRole("button", { name: "View goals", exact: true }).press("Enter");
     await opener.press("Enter");
     await detail.getByRole("button", { name: "Approve revision 4", exact: true }).focus();
     await page.keyboard.press("Escape");
@@ -327,8 +327,8 @@ test("Agent Board restores approval focus only when the inspector still owns it"
     await poll(() => calls.some(({ request }) => request.action === "agent.approve"));
     const activity = board.getByRole("button", { name: "Activity", exact: true });
     if (moveFocus) {
-      await page.keyboard.press("Shift+Tab");
-      await page.keyboard.press("Shift+Tab");
+      // The header actions now follow the tabs in focus order, so move focus straight to a tab.
+      await activity.focus();
       assert(await focused(activity));
     } else {
       assert(await focused(approve));
@@ -922,7 +922,7 @@ test("Agent Board Goals updates setup when an unbound Agent terminal exits", asy
   const { page, state } = await start(t);
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  await board.getByRole("button", { name: "Goals", exact: true }).click();
+  await board.getByRole("button", { name: "View goals", exact: true }).click();
   const plans = board.getByRole("region", { name: "Goal plan", exact: true });
   const newGoal = plans.getByRole("button", { name: "New goal", exact: true });
   await newGoal.waitFor();
@@ -1023,7 +1023,7 @@ test("Agent Board creates goals and refreshes a stale proposal before approval",
   const planDetails = board.getByRole("button", { name: "Hide plan details", exact: true });
   assert(await planDetails.evaluate((button) => button === document.activeElement));
   await planDetails.click();
-  await board.getByRole("button", { name: "Goals", exact: true }).click();
+  await board.getByRole("button", { name: "View goals", exact: true }).click();
   await board.getByRole("button", { name: "Review revision 1", exact: true }).click();
   const buildDetails = board.getByRole("button", { name: "Task details · Build patch", exact: true });
   const reviewDetails = board.getByRole("button", { name: "Task details · Review patch", exact: true });

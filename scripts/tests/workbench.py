@@ -1015,8 +1015,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.wait_control("New goal")
     ui.key("Tab")
     ui.wait_focus("Refresh board")
-    ui.key("Tab")
-    ui.wait_focus("New goal")
+    # New goal sits on the tabs' row now, after the tabs, so setup guidance comes first.
     ui.key("Tab")
     ui.wait_focus("Register a terminal")
     ui.key("Return")
@@ -1263,6 +1262,10 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.click_control("Refresh participants")
     ui.wait_control("Participants refreshed.")
     ui.click_control("Leave participant", index=participants.index(worker))
+    # Removal asks first: focus rests on Keep and nothing leaves until it is confirmed.
+    ui.wait_focus("Keep participant")
+    assert len(agent("board")["participants"]) == 2
+    ui.click_control("Remove participant")
     until(
         "participant left the board", lambda: len(agent("board")["participants"]) == 1
     )
@@ -1302,7 +1305,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.wait_control("Open lead terminal")
     ui.wait_control("Copy lead brief")
     ui.key("Escape")
-    ui.wait_control("Goals")
+    ui.wait_focus("Back to tasks")
     ui.key("Escape")
     ui.wait_control("Tasks")
 
@@ -1363,7 +1366,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.key("Escape")
     ui.wait_control("Open goal")
     ui.key("Escape")
-    ui.wait_focus("Goals")
+    ui.wait_focus("View goals")
     ui.click_control("Inbox")
     ui.click_control("Inbox recipient")
     ui.click_control("reviewer", description="reviewer")

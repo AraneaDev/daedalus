@@ -11,8 +11,10 @@ mod task_exit;
 mod web;
 mod workbench;
 
+use crate::agent_token::AgentKey;
 use action_auth::Credentials;
-use connection::{constant_time_eq, handle_client};
+pub(crate) use connection::constant_time_eq;
+use connection::handle_client;
 use dispatch::dispatch_request;
 use task_exit::{Phase, TaskKind, join_worker, report_task_exit};
 
@@ -218,6 +220,8 @@ impl DaemonServer {
             state_store.as_ref().map(StateStore::path),
         )?;
         let (event_tx, _) = broadcast::channel(1024);
+        let supervisor =
+            supervisor.with_agent_key(AgentKey::from_daemon_token(auth_token.as_deref()));
         let registry = Arc::new(Registry::new_with_state_store(
             supervisor,
             shell_integration,
@@ -427,6 +431,8 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use crate::supervisor::IsolationMode;
+    use action_auth::Grant;
+    use connection::agent_scope_allows;
     #[cfg(unix)]
     use daedalus_proto::PaneId;
     use daedalus_proto::actions::ActionOrigin;
@@ -487,7 +493,7 @@ mod tests {
             authenticate_connection(&mut server, &credentials, &mut shutdown_rx, deadline)
                 .await
                 .unwrap(),
-            Some(ActionOrigin::DaemonRpc)
+            Some(Grant::full(ActionOrigin::DaemonRpc))
         );
         assert!(matches!(
             read_frame(&mut client).await.unwrap(),
@@ -536,7 +542,7 @@ mod tests {
             )
             .await
             .unwrap(),
-            Some(ActionOrigin::DaemonRpc)
+            Some(Grant::full(ActionOrigin::DaemonRpc))
         );
 
         let credentials = Credentials::shared(Some("ordinary fixture token".into()));
@@ -563,7 +569,7 @@ mod tests {
             ),
             response,
         );
-        assert_eq!(origin.unwrap(), Some(ActionOrigin::DaemonRpc));
+        assert_eq!(origin.unwrap(), Some(Grant::full(ActionOrigin::DaemonRpc)));
         assert_eq!(
             reply,
             Some(ServerMessage::Response {
@@ -607,7 +613,10 @@ mod tests {
         })
         .await
         .expect("configured token handshake should finish");
-        assert_eq!(origin.unwrap(), Some(ActionOrigin::HumanAuthenticated));
+        assert_eq!(
+            origin.unwrap(),
+            Some(Grant::full(ActionOrigin::HumanAuthenticated))
+        );
         assert_eq!(
             reply,
             Some(ServerMessage::Response {
@@ -615,6 +624,130 @@ mod tests {
                 result: Ok(ResponsePayload::Ok)
             })
         );
+    }
+
+    #[tokio::test]
+    async fn an_agent_pane_token_authenticates_as_automation_scoped_to_its_workspace() {
+        let (mut client, mut server) = tokio::io::duplex(8192);
+        let (_shutdown, mut shutdown_rx) = watch::channel(false);
+        let credentials = Credentials::shared(Some("ordinary fixture token".into()));
+        let workspace = daedalus_proto::WorkspaceId::new();
+        let token = AgentKey::from_daemon_token(Some("ordinary fixture token"))
+            .unwrap()
+            .token(workspace);
+        let response = async {
+            write_frame(
+                &mut client,
+                &Request {
+                    id: 3,
+                    payload: ClientMessage::Authenticate { token },
+                },
+            )
+            .await
+            .unwrap();
+            read_frame::<_, ServerMessage>(&mut client).await.unwrap()
+        };
+        let (grant, reply) = tokio::join!(
+            authenticate_connection(
+                &mut server,
+                &credentials,
+                &mut shutdown_rx,
+                Instant::now() + Duration::from_secs(1)
+            ),
+            response,
+        );
+        assert_eq!(
+            grant.unwrap(),
+            Some(Grant {
+                origin: ActionOrigin::AutomationAuthenticated,
+                workspace: Some(workspace),
+            })
+        );
+        assert!(matches!(
+            reply,
+            Some(ServerMessage::Response { result: Ok(_), .. })
+        ));
+
+        let elsewhere = AgentKey::from_daemon_token(Some("another daemon"))
+            .unwrap()
+            .token(workspace);
+        assert!(matches!(
+            credentials.grant_ipc(&elsewhere),
+            Err(ProtoError::Unauthorized(_))
+        ));
+        assert_eq!(
+            credentials.grant_ipc("ordinary fixture token").unwrap(),
+            Grant::full(ActionOrigin::DaemonRpc),
+            "the daemon token keeps full access"
+        );
+    }
+
+    #[test]
+    fn an_agent_scope_reaches_only_agent_and_plan_actions_in_its_workspace() {
+        use daedalus_proto::actions_v2::{ActionCall, ActionRequest};
+        use daedalus_proto::agent_bus::{ApprovalMode, Request as Bus};
+
+        let own = daedalus_proto::WorkspaceId::new();
+        let other = daedalus_proto::WorkspaceId::new();
+        let bus = |workspace_id, request| ClientMessage::AgentBus {
+            workspace_id,
+            request,
+        };
+        let action = |request| {
+            ClientMessage::ExecuteActionV2(Box::new(ActionCall {
+                request_id: None,
+                session_id: None,
+                request,
+            }))
+        };
+        for allowed in [
+            ClientMessage::Ping,
+            bus(own, Bus::Board),
+            bus(own, Bus::Claim { name: "a".into() }),
+            action(ActionRequest::AgentPlanGet { workspace_id: own }),
+            action(ActionRequest::AgentTimeline {
+                workspace_id: own,
+                after: 0,
+            }),
+        ] {
+            assert!(agent_scope_allows(&allowed, own), "{allowed:?}");
+        }
+        for denied in [
+            bus(other, Bus::Board),
+            bus(
+                own,
+                Bus::Approve {
+                    task: uuid::Uuid::new_v4(),
+                },
+            ),
+            bus(
+                own,
+                Bus::Reject {
+                    task: uuid::Uuid::new_v4(),
+                },
+            ),
+            bus(
+                own,
+                Bus::SetApprovalMode {
+                    mode: ApprovalMode::AutoStart,
+                },
+            ),
+            action(ActionRequest::AgentPlanGet {
+                workspace_id: other,
+            }),
+            action(ActionRequest::AgentApprove {
+                workspace_id: own,
+                task: uuid::Uuid::new_v4(),
+            }),
+            action(ActionRequest::AgentSetApprovalMode {
+                workspace_id: own,
+                mode: ApprovalMode::AutoStart,
+            }),
+            action(ActionRequest::StopWorkspace { workspace_id: own }),
+            ClientMessage::ListWorkspaces,
+        ] {
+            assert!(!agent_scope_allows(&denied, own), "{denied:?}");
+        }
     }
 
     #[tokio::test]

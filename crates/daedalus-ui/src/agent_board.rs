@@ -31,8 +31,8 @@ pub use plans::{PlanAction, PlanView};
 pub use requests::{BeginOutcome, Dispatch, RequestFollowup};
 use rows::{
     activity_rows, append_wrapped, details_header, details_rows, editor_rows, event_participants,
-    inbox_compose, inbox_header, inbox_openers, inbox_rows, participant_heading,
-    participant_refresh_rows, participants_rows, task_rows,
+    inbox_compose, inbox_header, inbox_openers, inbox_rows, participant_action_width,
+    participant_heading, participant_refresh_rows, participants_rows, task_rows,
 };
 
 impl ActivityType {
@@ -174,13 +174,28 @@ impl AgentBoard {
         if self.tab != Tab::Participants || self.editor.is_some() || self.plans.view.is_some() {
             return;
         }
-        if let Some(Action::Request(Request::Leave { name })) = &self.focused
-            && (self.participant_removal_blocker(name).is_some()
+        // The open question belongs to one participant; a blocker or departure closes it.
+        let asking = match &self.focused {
+            Some(Action::Request(Request::Leave { name }) | Action::ConfirmLeave(Some(name))) => {
+                Some(name.clone())
+            }
+            Some(Action::ConfirmLeave(None)) => self.confirm_leave.clone(),
+            _ => None,
+        }
+        .or_else(|| self.confirm_leave.clone());
+        if let Some(name) = asking
+            && (self.participant_removal_blocker(&name).is_some()
                 || self.snapshot.as_ref().is_some_and(|board| {
-                    !board.participants.iter().any(|member| member.name == *name)
+                    !board.participants.iter().any(|member| member.name == name)
                 }))
         {
-            self.focused = Some(Action::Tab(Tab::Participants));
+            if matches!(
+                self.focused,
+                Some(Action::Request(Request::Leave { .. }) | Action::ConfirmLeave(_))
+            ) {
+                self.focused = Some(Action::Tab(Tab::Participants));
+            }
+            self.confirm_leave = None;
         }
     }
 
@@ -311,12 +326,19 @@ pub enum Appearance {
     Muted,
     EditorFeedback,
     Section,
-    ParticipantHeading { name_len: usize, separated: bool },
+    ParticipantHeading {
+        name_len: usize,
+        separated: bool,
+    },
     Context,
     ContextPolicy,
     Explanation,
-    SectionStatus { failed: bool },
-    BoardFeedback { failed: bool },
+    SectionStatus {
+        failed: bool,
+    },
+    BoardFeedback {
+        failed: bool,
+    },
     DisabledRemove(ParticipantRemovalBlocker),
     BoardMeta,
     BriefLine,
@@ -328,14 +350,43 @@ pub enum Appearance {
     AttentionReason,
     DisabledAttention,
     DisabledPicker,
-    Task { selected: bool },
+    Task {
+        selected: bool,
+    },
     Button,
     Selected,
     PendingChoice,
     Primary,
+    /// A control that removes something; drawn in the error colour.
+    Danger,
     Approval,
-    Checkbox { checked: bool },
+    Checkbox {
+        checked: bool,
+    },
     Input,
+}
+
+impl Appearance {
+    /// Text painted straight on the board, with no control or card behind it. It starts at
+    /// the column edge so headings line up with the buttons and cards around them.
+    pub(crate) fn is_bare_text(self) -> bool {
+        matches!(
+            self,
+            Self::Title
+                | Self::EditorTitle
+                | Self::Muted
+                | Self::EditorFeedback
+                | Self::Section
+                | Self::ParticipantHeading { .. }
+                | Self::Context
+                | Self::Explanation
+                | Self::SectionStatus { .. }
+                | Self::BoardMeta
+                | Self::BriefLine
+                | Self::ResultBody
+                | Self::MessageBody
+        )
+    }
 }
 
 pub fn agent_panes(state: &AppState) -> impl Iterator<Item = PaneId> + '_ {
@@ -470,8 +521,6 @@ pub fn pane_name(state: &AppState, pane: PaneId) -> String {
         .unwrap_or_else(|| pane.to_string())
 }
 
-const PARTICIPANT_ACTION_SPAN: f32 = 152.;
-
 fn navigation_row(tab: Tab) -> Vec<Cell> {
     [
         (Tab::Tasks, "Tasks"),
@@ -495,6 +544,16 @@ fn navigation_row(tab: Tab) -> Vec<Cell> {
 }
 
 pub(crate) const BOARD_TEXT_INSET: f32 = 9.;
+/// How long "Board refreshed." stays before it gives its row back.
+pub const ROUTINE_NOTICE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+/// Extra space above a section heading in the board body, so sections read as groups.
+const BOARD_SECTION_SPACE: f32 = 10.;
+/// Outer margin of the board on desktop-width layouts, in logical pixels.
+pub(crate) const BOARD_WIDE_MARGIN: f32 = 24.;
+/// Widest the board grows before it centres, in logical pixels.
+pub(crate) const BOARD_MAX_WIDTH: f32 = 1680.;
+/// Room for a list scrollbar, which sits in the margin when there is one.
+pub(crate) const BOARD_SCROLLBAR_GUTTER: f32 = 10.;
 pub(crate) const ACTIVITY_REFRESH_LABEL: &str = "Check for new events";
 pub(crate) const BOARD_CONTEXT_FONT_SIZE: f32 = 14.;
 pub(crate) const BOARD_CONTEXT_LINE_HEIGHT: f32 = 19.6;

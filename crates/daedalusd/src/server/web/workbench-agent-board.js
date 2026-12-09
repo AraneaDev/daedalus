@@ -1,5 +1,5 @@
 import {
-  boardParticipants, dispatchLabel, emptyEventPage, member, onlineMembers, orchestrator, participantOptions, policyLabel,
+  boardParticipants, dispatchLabel, emptyEventPage, member, onlineMembers, orchestrator, participantOptions, policyStatus,
   proposalById, requireBoard, taskById,
 } from "./workbench-agent-model.js";
 import { fillSelect } from "./workbench-agent-picker.js";
@@ -49,6 +49,15 @@ function boardStatus(message, failed = false, source = "") {
   notice.toggleAttribute("data-error", failed);
   notice.setAttribute("aria-live", failed ? "assertive" : "polite");
   if (notice.textContent !== message) notice.textContent = message;
+}
+// A routine confirmation clears itself after a few seconds; errors and warnings stay until replaced.
+const ROUTINE_NOTICE_MS = 5000;
+let routineNoticeTimer = 0;
+function fadeRoutineNotice(message) {
+  clearTimeout(routineNoticeTimer);
+  routineNoticeTimer = setTimeout(() => {
+    if (byId("board-status").textContent === message) boardStatus("");
+  }, ROUTINE_NOTICE_MS);
 }
 function clearBoardStatus(source) {
   if (byId("board-status").dataset.source === source) boardStatus("");
@@ -368,6 +377,7 @@ async function refreshBoard(view, { explicit = false, fromButton = false } = {})
         view.requireCheck = false;
       } else if (!checking && !view.requireCheck) {
         boardStatus(fromButton ? "Board refreshed." : "");
+        if (fromButton) fadeRoutineNotice("Board refreshed.");
       }
     }
     if (view.section === "participants" && explicit) void readAgentList(view);
@@ -636,7 +646,7 @@ function renderBoard(view, actions) {
   byId("board-lead").textContent = state.orchestrator
     ? "Orchestrator · " + state.orchestrator + " · " + (lead?.online ? "Online" : "Offline")
     : "No orchestrator selected";
-  byId("board-approval").textContent = policyLabel(state.mode);
+  byId("board-approval").textContent = policyStatus(state.mode);
   renderBoardSetup(view);
 
   const filter = byId("board-task-filter");

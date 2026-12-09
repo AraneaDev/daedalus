@@ -50,6 +50,8 @@ impl IsolationMode {
 #[derive(Debug, Clone)]
 pub struct Supervisor {
     mode: IsolationMode,
+    /// Signs the workspace-scoped token each agent pane receives.
+    agent_key: Option<crate::agent_token::AgentKey>,
 }
 
 pub struct ProcessHandle {
@@ -97,13 +99,28 @@ pub fn detect_isolation_mode() -> IsolationMode {
 
 impl Supervisor {
     pub fn detect() -> Self {
-        Self {
-            mode: detect_isolation_mode(),
-        }
+        Self::with_mode(detect_isolation_mode())
     }
 
     pub fn with_mode(mode: IsolationMode) -> Self {
-        Self { mode }
+        Self {
+            mode,
+            agent_key: None,
+        }
+    }
+
+    /// The token an agent pane in `workspace_id` receives; other roles get none.
+    fn agent_token(&self, workspace_id: WorkspaceId, role: PaneRole) -> Option<String> {
+        self.agent_key
+            .as_ref()
+            .filter(|_| role == PaneRole::Agent)
+            .map(|key| key.token(workspace_id))
+    }
+
+    /// Gives agent panes a token scoped to agent and plan actions in their own workspace.
+    pub fn with_agent_key(mut self, agent_key: Option<crate::agent_token::AgentKey>) -> Self {
+        self.agent_key = agent_key;
+        self
     }
 
     pub fn isolation_mode(&self) -> IsolationMode {
@@ -132,8 +149,19 @@ impl Supervisor {
             })
             .map_err(|e| format!("openpty failed: {e}"))?;
 
-        let (cmd, systemd_unit) =
-            build_command(self.mode, workspace_id, pane_id, role, cwd, launch, env)?;
+        let agent_token = self.agent_token(workspace_id, role);
+        let (cmd, systemd_unit) = build_command(
+            self.mode,
+            CommandIdentity {
+                workspace_id,
+                pane_id,
+                role,
+                agent_token: agent_token.as_deref(),
+            },
+            cwd,
+            launch,
+            env,
+        )?;
 
         let child = pair
             .slave
@@ -169,17 +197,31 @@ impl Supervisor {
     }
 }
 
+/// Who a pane is, as its environment tells it.
+#[derive(Clone, Copy)]
+struct CommandIdentity<'a> {
+    workspace_id: WorkspaceId,
+    pane_id: PaneId,
+    role: PaneRole,
+    /// The workspace-scoped token of an agent pane.
+    agent_token: Option<&'a str>,
+}
+
 /// Builds the pane command for the isolation mode, with the pane identity and caller
 /// environment layered under the launch spec's own variables. Also returns the systemd unit.
 fn build_command(
     mode: IsolationMode,
-    workspace_id: WorkspaceId,
-    pane_id: PaneId,
-    role: PaneRole,
+    identity: CommandIdentity<'_>,
     cwd: &Path,
     launch: &ShellLaunchSpec,
     env: &HashMap<String, String>,
 ) -> Result<(CommandBuilder, Option<String>), String> {
+    let CommandIdentity {
+        workspace_id,
+        pane_id,
+        role,
+        ..
+    } = identity;
     let (mut cmd, systemd_unit) = match mode {
         IsolationMode::SystemdScope => {
             let unit = format!("daedalus-{}-{}", workspace_id.short(), pane_id.short());
@@ -223,6 +265,11 @@ fn build_command(
     cmd.env("DAEDALUS_WORKSPACE_ID", workspace_id.to_string());
     cmd.env("DAEDALUS_PANE_ID", pane_id.to_string());
     cmd.env("DAEDALUS_PANE_ROLE", role.to_string());
+    // The daemon's own token never reaches a pane; an agent pane gets one that only reaches
+    // agent and plan actions in this workspace.
+    if let Some(token) = identity.agent_token {
+        cmd.env("DAEDALUS_AUTH_TOKEN", token);
+    }
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -489,6 +536,53 @@ mod tests {
     use std::io::BufRead;
     #[cfg(unix)]
     use tempfile::TempDir;
+
+    #[test]
+    fn only_agent_panes_receive_a_token_for_their_own_workspace() {
+        use crate::agent_token::AgentKey;
+
+        let key = AgentKey::from_daemon_token(Some("daemon secret")).unwrap();
+        let supervisor =
+            Supervisor::with_mode(IsolationMode::PgidFallback).with_agent_key(Some(key.clone()));
+        let workspace_id = WorkspaceId::new();
+        let launch = ShellLaunchSpec {
+            direct: true,
+            program: "claude".into(),
+            args: Vec::new(),
+            extra_env: HashMap::new(),
+        };
+        let env_for = |role| {
+            let token = supervisor.agent_token(workspace_id, role);
+            let (command, _) = build_command(
+                IsolationMode::PgidFallback,
+                CommandIdentity {
+                    workspace_id,
+                    pane_id: PaneId::new(),
+                    role,
+                    agent_token: token.as_deref(),
+                },
+                Path::new("."),
+                &launch,
+                &HashMap::new(),
+            )
+            .unwrap();
+            command
+                .get_env("DAEDALUS_AUTH_TOKEN")
+                .map(|value| value.to_string_lossy().into_owned())
+        };
+        let token = env_for(PaneRole::Agent).expect("an agent pane gets a token");
+        assert_eq!(key.verify(&token), Some(workspace_id));
+        assert!(!token.contains("daemon secret"));
+        for role in [PaneRole::Service, PaneRole::Runner] {
+            assert_eq!(env_for(role), None, "{role:?}");
+        }
+        assert_eq!(
+            Supervisor::with_mode(IsolationMode::PgidFallback)
+                .agent_token(workspace_id, PaneRole::Agent),
+            None,
+            "a daemon without a token has nothing to scope"
+        );
+    }
 
     #[test]
     fn launch_preset_names_agents_shells_and_direct_cargo_runners() {

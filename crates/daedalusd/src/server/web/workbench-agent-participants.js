@@ -46,7 +46,7 @@ function renderRegistrationEntries(view, workspace, actions) {
 function renderParticipantCards(view, { participants, orchestrator }, actions) {
   const active = view.plans?.active;
   stableList(byId("board-agent-list"), JSON.stringify([
-    participants, orchestrator, view.state?.tasks, view.state?.proposals, active?.lead, active?.team,
+    participants, orchestrator, view.state?.tasks, view.state?.proposals, active?.lead, active?.team, view.confirmLeave,
   ]), () =>
     participants.map((entry) => {
       const { name, pane, online } = entry;
@@ -80,6 +80,9 @@ function renderParticipantCards(view, { participants, orchestrator }, actions) {
       tasks.setAttribute("aria-label", tasks.textContent + " for " + name);
       tasks.dataset.focusKey = "participant-tasks";
       controls.append(tasks, activityActions.inboxOpener(view, name, actions, { fromParticipants: true }));
+      // Orchestrator and removal changes are board administration: a quieter group at the row's end.
+      const admin = element("div");
+      admin.className = "participant-admin-group";
       if (online && orchestrator !== name) {
         const lead = button("Set orchestrator", () =>
           void actions.writeBoard(view, "agent.select_orchestrator", () => {
@@ -88,19 +91,25 @@ function renderParticipantCards(view, { participants, orchestrator }, actions) {
           }, () => "Orchestrator selected."), "agent.select_orchestrator", "check");
         lead.classList.add("participant-admin");
         lead.setAttribute("aria-label", lead.textContent + " · " + name);
-        controls.append(lead);
+        admin.append(lead);
       }
-      const leave = button("Remove", () => void actions.writeBoard(view, "agent.leave", () => {
-        requireBoard(member(view, name), "This participant is no longer registered.");
-        const blocker = participantRemovalBlocker(view, name);
-        requireBoard(!blocker, blocker);
-        return { name };
-      }, () => "Participant removed."), "agent.leave", "close");
+      // Removal takes two steps: the first press only asks, so a stray click cannot drop a participant.
+      const leave = button("Remove", () => {
+        view.confirmLeave = name;
+        renderParticipantCards(view, view.state, actions);
+        byId("board-agent-list").querySelector('[data-focus-key="keep-participant"]')?.focus();
+      }, "agent.leave", "close");
       leave.classList.add("participant-admin");
+      leave.dataset.focusKey = "remove-participant";
       leave.setAttribute("aria-label", "Remove participant " + name);
       const blocker = participantRemovalBlocker(view, name);
       leave.disabled = Boolean(blocker);
-      controls.append(leave);
+      admin.append(leave);
+      controls.append(admin);
+      if (view.confirmLeave === name && !blocker) {
+        card.append(removalConfirmation(view, name, actions));
+        return card;
+      }
       card.append(controls);
       if (blocker) {
         const reason = element("p", blocker);
@@ -111,6 +120,37 @@ function renderParticipantCards(view, { participants, orchestrator }, actions) {
       }
       return card;
     }), "button", boardDestination(view));
+}
+function removalConfirmation(view, name, actions) {
+  const confirm = element("div");
+  confirm.className = "participant-confirm";
+  confirm.setAttribute("role", "group");
+  confirm.setAttribute("aria-label", "Remove " + name);
+  const question = element("p", "Remove " + name + " from the board? It stops receiving tasks until it registers again.");
+  const choices = element("div");
+  choices.className = "controls";
+  const keepFocusOn = (key) => byId("board-agent-list").querySelector(
+    `[data-focus-group="${CSS.escape(name)}"] [data-focus-key="${key}"]`)?.focus();
+  const remove = button("Remove participant", () => {
+    view.confirmLeave = null;
+    void actions.writeBoard(view, "agent.leave", () => {
+      requireBoard(member(view, name), "This participant is no longer registered.");
+      const blocker = participantRemovalBlocker(view, name);
+      requireBoard(!blocker, blocker);
+      return { name };
+    }, () => "Participant removed.");
+  }, "agent.leave", "close");
+  remove.classList.add("danger");
+  remove.setAttribute("aria-label", "Confirm removing " + name);
+  const keep = button("Keep participant", () => {
+    view.confirmLeave = null;
+    renderParticipantCards(view, view.state, actions);
+    keepFocusOn("remove-participant");
+  }, null, "chevron-left");
+  keep.dataset.focusKey = "keep-participant";
+  choices.append(remove, keep);
+  confirm.append(question, choices);
+  return confirm;
 }
 function renderMembers(view, actions) {
   const { participants } = view.state;

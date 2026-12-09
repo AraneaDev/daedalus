@@ -536,11 +536,12 @@ fn participant_actions_wrap_without_stretching_or_squeezing_buttons() {
         Action::ParticipantTasks("builder".into()),
         Action::Inbox("builder".into()),
         Action::Lead("builder".into()),
-        Action::Request(Request::Leave {
-            name: "builder".into(),
-        }),
+        // Remove asks before it sends Leave.
+        Action::ConfirmLeave(Some("builder".into())),
     ];
-    for (width, columns) in [(320., 2), (1120., 5)] {
+    // Buttons are sized to their labels (gap included) and pack into as few rows as fit.
+    let widths = [152., 112., 136., 168., 112.];
+    for (width, rows) in [(320., vec![2, 1, 2]), (1120., vec![5])] {
         let board = layout(&w.app.state, Rect::new(0., 0., width, 760.), 1.);
         let button = |action| {
             board
@@ -565,20 +566,33 @@ fn participant_actions_wrap_without_stretching_or_squeezing_buttons() {
             })
             .collect::<Vec<_>>();
         assert_eq!(controls.len(), actions.len());
-        for (index, (item, action)) in controls.iter().zip(&actions).enumerate() {
-            assert_eq!(item.action.as_ref(), Some(action));
-            assert!(
-                (140. ..=152.).contains(&item.rect.width),
-                "{} width: {}",
-                item.label,
-                item.rect.width
-            );
-            let row = index / columns;
-            assert_eq!(item.rect.y, controls[row * columns].rect.y);
-            assert_eq!(item.rect.x, controls[index % columns].rect.x);
-            if row > 0 {
-                assert!(item.rect.y > controls[(row - 1) * columns].rect.y);
+        let left = policy.rect.x;
+        let right = refresh.rect.right();
+        let mut index = 0;
+        let mut previous_y = f32::MIN;
+        for count in rows {
+            let line = &controls[index..index + count];
+            assert!(line.iter().all(|item| item.rect.y == line[0].rect.y));
+            assert!(line[0].rect.y > previous_y);
+            assert_eq!(line[0].rect.x, left, "each row starts at the column edge");
+            previous_y = line[0].rect.y;
+            for (offset, item) in line.iter().enumerate() {
+                assert_eq!(item.action.as_ref(), Some(&actions[index + offset]));
+                assert!(
+                    (widths[index + offset] - 8. ..widths[index + offset])
+                        .contains(&item.rect.width),
+                    "{} width: {}",
+                    item.label,
+                    item.rect.width
+                );
             }
+            if count == actions.len() {
+                // Set orchestrator and Remove sit apart at the far end, routine actions left.
+                assert_eq!(line[4].rect.right(), right, "Remove ends the row");
+                assert_eq!(line[3].rect.right() + 4., line[4].rect.x);
+                assert!(line[2].rect.right() + 4. < line[3].rect.x);
+            }
+            index += count;
         }
     }
 }
@@ -724,11 +738,114 @@ fn active_goal_blocks_participant_removal_even_without_standalone_assignments() 
         Some(Action::Tab(Tab::Participants))
     );
     w.app.state.agent_board.plans.board.as_mut().unwrap().active = None;
+    let ask = Action::ConfirmLeave(Some("builder".into()));
     assert!(
         rendered_board(&w)
             .items
             .iter()
-            .any(|item| item.action.as_ref() == Some(&leave))
+            .any(|item| item.action.as_ref() == Some(&ask))
+    );
+}
+
+#[test]
+fn removing_a_participant_asks_first_and_keeping_restores_focus() {
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::agent_board::{Appearance, Tab};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Confirm removal");
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            participants: vec![Participant {
+                name: "builder".into(),
+                pane,
+                online: true,
+            }],
+            ..Board::default()
+        },
+    );
+    w.app.state.agent_board.tab = Tab::Participants;
+    let ask = Action::ConfirmLeave(Some("builder".into()));
+    let keep = Action::ConfirmLeave(None);
+    let leave = Action::Request(Request::Leave {
+        name: "builder".into(),
+    });
+    let find = |w: &Workbench, action: &Action| {
+        rendered_board(w)
+            .items
+            .into_iter()
+            .find(|item| item.action.as_ref() == Some(action))
+    };
+    assert_eq!(find(&w, &ask).unwrap().appearance, Appearance::Danger);
+    assert!(find(&w, &leave).is_none());
+
+    w.app.activate_agent_board(ask.clone());
+    assert!(w.idle(), "the first click only asks");
+    assert!(rendered_board(&w).items.iter().any(|item| item.label
+        == "Remove builder from the board? It stops receiving tasks until it registers again."));
+    assert_eq!(find(&w, &leave).unwrap().appearance, Appearance::Danger);
+    assert!(find(&w, &ask).is_none());
+    assert_eq!(w.app.state.agent_board.focused, Some(keep.clone()));
+
+    w.app.activate_agent_board(keep);
+    assert!(w.idle());
+    assert!(find(&w, &leave).is_none());
+    assert_eq!(w.app.state.agent_board.focused, Some(ask.clone()));
+
+    w.app.activate_agent_board(ask.clone());
+    w.app.activate_agent_board(Action::Tab(Tab::Tasks));
+    w.app.activate_agent_board(Action::Tab(Tab::Participants));
+    assert!(
+        find(&w, &leave).is_none(),
+        "leaving the tab drops the question"
+    );
+
+    w.app.activate_agent_board(ask);
+    w.app.activate_agent_board(leave);
+    let ticket = board_request(
+        &w,
+        id,
+        Request::Leave {
+            name: "builder".into(),
+        },
+    );
+    board_reply(&mut w, id, ticket, Ok(Board::default()));
+    // The removal is confirmed in the board's feedback row.
+    assert_eq!(
+        w.app.state.agent_board.notice,
+        Some(("builder removed from the board.".into(), false))
+    );
+}
+
+#[test]
+fn board_refreshed_gives_its_row_back_but_other_notices_stay() {
+    use daedalus_ui::agent_board::ROUTINE_NOTICE_TTL;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Fading notice");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(&mut w, id, Board::default());
+    let now = Instant::now();
+    w.app.state.agent_board.notice = Some(("Board refreshed.".into(), false));
+    w.app.state.agent_board.notice_expires = Some(now + ROUTINE_NOTICE_TTL);
+    w.app.poll_agent_board(now);
+    assert!(w.app.state.agent_board.notice.is_some(), "still fresh");
+    w.app.poll_agent_board(now + ROUTINE_NOTICE_TTL);
+    assert_eq!(w.app.state.agent_board.notice, None);
+
+    w.app.state.agent_board.notice = Some(("Task approved.".into(), false));
+    w.app.state.agent_board.notice_expires = Some(now);
+    w.app.poll_agent_board(now + ROUTINE_NOTICE_TTL);
+    assert_eq!(
+        w.app.state.agent_board.notice,
+        Some(("Task approved.".into(), false)),
+        "a newer notice outlives the old expiry"
     );
 }
 
@@ -757,9 +874,7 @@ fn participant_removal_returns_focus_to_the_tab_after_live_updates() {
         };
         show_board(&mut w, id, roster.clone());
         w.app.state.agent_board.tab = Tab::Participants;
-        let remove = Action::Request(Request::Leave {
-            name: "builder".into(),
-        });
+        let remove = Action::ConfirmLeave(Some("builder".into()));
         w.app.focus_agent_board(remove.clone());
         assert!(
             rendered_board(&w)
@@ -1041,7 +1156,7 @@ fn compact_agent_board_keeps_the_orchestrator_and_policy_readable() {
     let approval = board
         .items
         .iter()
-        .find(|item| item.label == "Require approval")
+        .find(|item| item.label == "Approval required")
         .unwrap();
     let refresh = board
         .items
@@ -1061,4 +1176,70 @@ fn compact_agent_board_keeps_the_orchestrator_and_policy_readable() {
     assert!(approval.rect.right() <= board.bounds.right());
     assert!(context.rect.bottom() <= refresh.rect.y);
     assert!(refresh.rect.bottom() <= tabs.rect.y);
+}
+
+#[test]
+fn the_desktop_header_puts_actions_beside_the_tabs_on_every_tab() {
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::{
+        agent_board::{EditorKind, PlanAction, Tab, layout},
+        layout::Rect,
+    };
+
+    let mut w = Workbench::new();
+    let ws = workspace("Desktop header");
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            participants: vec![Participant {
+                name: "lead".into(),
+                pane,
+                online: true,
+            }],
+            orchestrator: Some("lead".into()),
+            ..Default::default()
+        },
+    );
+    w.app.state.agent_board.plans_supported = true;
+    w.app.state.agent_board.plans.board = Some(daedalus_proto::agent_plan::Board {
+        participants: vec![Participant {
+            name: "lead".into(),
+            pane,
+            online: true,
+        }],
+        ..Default::default()
+    });
+    for tab in [Tab::Tasks, Tab::Participants, Tab::Activity] {
+        w.app.state.agent_board.tab = tab;
+        let board = layout(&w.app.state, Rect::new(0., 0., 1400., 900.), 1.);
+        let rect = |action: Action| {
+            board
+                .items
+                .iter()
+                .find(|item| item.action.as_ref() == Some(&action))
+                .unwrap_or_else(|| panic!("{action:?} missing on {tab:?}"))
+                .rect
+        };
+        let tasks = rect(Action::Tab(Tab::Tasks));
+        let propose = rect(Action::Edit(EditorKind::Dispatch));
+        assert_eq!(propose.y, tasks.y, "actions share the tab row on {tab:?}");
+        assert!(tasks.right() < propose.x);
+        assert_eq!(rect(Action::Plan(PlanAction::NewGoal)).y, tasks.y);
+        let policy = board
+            .items
+            .iter()
+            .find(|item| item.label == "Approval required")
+            .unwrap();
+        let lead = board
+            .items
+            .iter()
+            .find(|item| item.label == "Orchestrator · lead · Online")
+            .unwrap();
+        assert_eq!(policy.rect.y, lead.rect.y);
+        assert!(policy.rect.y < tasks.y);
+    }
 }

@@ -6,10 +6,13 @@ const member = (view, name) => boardParticipants(view).find((entry) => entry.nam
 const orchestrator = (view) => member(view, view.state?.orchestrator);
 // Keyed by approval mode; an unknown mode reads as `require_approval`, the daemon's default.
 const policyLabels = { require_approval: "Require approval", auto_start: "Direct dispatch" };
+// The header states the policy in effect rather than naming the choice.
+const policyStatusLabels = { require_approval: "Approval required", auto_start: "Direct dispatch" };
 const submitLabels = { require_approval: "Propose task", auto_start: "Dispatch task" };
 const modeLabel = (labels, mode) => Object.hasOwn(labels, mode) ? labels[mode] : labels.require_approval;
 const dispatchLabel = (mode) => modeLabel(submitLabels, mode);
 const policyLabel = (mode) => modeLabel(policyLabels, mode);
+const policyStatus = (mode) => modeLabel(policyStatusLabels, mode);
 const policyDescription = (mode) => mode === "auto_start"
   ? "Direct dispatch queues work for the recipient to claim."
   : "Proposals need approval before the recipient can claim them.";
@@ -21,5 +24,5 @@ const emptyEventPage = () => ({ cursor: 0, events: [], gap: false });
 
 export {
   activeTask, boardParticipants, dispatchLabel, emptyEventPage, member, onlineMembers, orchestrator, participantOptions,
-  policyDescription, policyLabel, proposalById, requireBoard, taskById,
+  policyDescription, policyLabel, policyStatus, proposalById, requireBoard, taskById,
 };

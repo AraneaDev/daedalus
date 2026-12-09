@@ -6,10 +6,10 @@ use crate::state::AppState;
 use daedalus_proto::agent_bus::{ApprovalMode, Board, Participant, Request};
 
 pub(in crate::agent_board) fn participant_refresh_rows(panel: &AgentBoard) -> Rows {
-    let mut rows = vec![vec![button(
-        "Refresh participants",
-        Action::Request(Request::List),
-    )]];
+    let mut rows = vec![vec![
+        label("Participants", Appearance::Section),
+        button("Refresh participants", Action::Request(Request::List)),
+    ]];
     let feedback = if panel.participant_refresh_pending() {
         Some(("Refreshing participants…", false))
     } else {
@@ -50,10 +50,47 @@ pub(in crate::agent_board) fn participant_heading(
     )]
 }
 
+/// Width, in logical pixels and including the gap after it, of a participant action button
+/// sized to its icon and label.
+pub(in crate::agent_board) fn participant_action_width(cell: &Cell) -> Option<f32> {
+    if matches!(cell.1, Appearance::DisabledRemove(_)) {
+        return Some(112.);
+    }
+    Some(match cell.2.as_ref()? {
+        Action::Focus(_) => 152.,
+        Action::Edit(EditorKind::Reconnect(_)) => 204.,
+        Action::ParticipantTasks(_) => 112.,
+        Action::Inbox(_) => 136.,
+        Action::Lead(_) => 168.,
+        Action::ConfirmLeave(Some(_)) => 112.,
+        Action::ConfirmLeave(None) => 168.,
+        Action::Request(Request::Leave { .. }) => 184.,
+        _ => return None,
+    })
+}
+
+/// Splits participant actions into as few rows as fit `span` logical pixels.
+fn pack_actions(rows: &mut Rows, actions: Vec<Cell>, span: f32) {
+    let mut line: Vec<Cell> = Vec::new();
+    let mut used = 0.;
+    for cell in actions {
+        let width = participant_action_width(&cell).unwrap_or(152.);
+        if !line.is_empty() && used + width > span {
+            rows.push(std::mem::take(&mut line));
+            used = 0.;
+        }
+        used += width;
+        line.push(cell);
+    }
+    if !line.is_empty() {
+        rows.push(line);
+    }
+}
+
 pub(in crate::agent_board) fn participants_rows(
     state: &AppState,
     board: &Board,
-    columns: usize,
+    span: f32,
 ) -> Rows {
     let draft = state.agent_board.approval_draft;
     let mut rows = vec![
@@ -134,17 +171,18 @@ pub(in crate::agent_board) fn participants_rows(
             index > 0,
             Some(&workload),
         ));
+        // Each participant row repeats these, so none of them is the screen's primary.
         let primary = if member.online {
             control(
                 "Open terminal",
                 Action::Focus(member.pane),
-                Appearance::Primary,
+                Appearance::Button,
             )
         } else {
             control(
                 "Reconnect participant",
                 Action::Edit(EditorKind::Reconnect(member.name.clone())),
-                Appearance::Primary,
+                Appearance::Button,
             )
         };
         let mut actions = vec![
@@ -162,22 +200,44 @@ pub(in crate::agent_board) fn participants_rows(
             ));
         }
         let removal_blocker = state.agent_board.participant_removal_blocker(&member.name);
+        if removal_blocker.is_none()
+            && state.agent_board.confirm_leave.as_ref() == Some(&member.name)
+        {
+            // Removing is the one participant action that cannot be undone from the board,
+            // so it asks first, in place, with the choice to keep the participant focused
+            // second.
+            rows.push(vec![label(
+                format!(
+                    "Remove {} from the board? It stops receiving tasks until it registers again.",
+                    member.name
+                ),
+                Appearance::Explanation,
+            )]);
+            rows.push(vec![
+                control(
+                    "Remove participant",
+                    Action::Request(Request::Leave {
+                        name: member.name.clone(),
+                    }),
+                    Appearance::Danger,
+                ),
+                button("Keep participant", Action::ConfirmLeave(None)),
+            ]);
+            continue;
+        }
         actions.push(if let Some(blocker) = removal_blocker {
             label(
                 format!("Remove participant {}", member.name),
                 Appearance::DisabledRemove(blocker),
             )
         } else {
-            button(
+            control(
                 "Leave participant",
-                Action::Request(Request::Leave {
-                    name: member.name.clone(),
-                }),
+                Action::ConfirmLeave(Some(member.name.clone())),
+                Appearance::Danger,
             )
         });
-        while !actions.is_empty() {
-            rows.push(actions.drain(..actions.len().min(columns)).collect());
-        }
+        pack_actions(&mut rows, actions, span);
         if let Some(blocker) = removal_blocker {
             rows.push(vec![label(blocker.message(), Appearance::Explanation)]);
         }

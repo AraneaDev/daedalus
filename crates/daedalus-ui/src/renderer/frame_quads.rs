@@ -405,7 +405,7 @@ fn paint_board_item(
     use crate::agent_board::Appearance;
     if let Some(style) = approval_style(item, state, s) {
         if style.focused {
-            push_focus_underline(quads, style.rect, s, theme.text_muted);
+            push_board_focus_ring(quads, style.rect, theme, s);
         }
         return;
     }
@@ -443,7 +443,7 @@ fn paint_board_item(
         item.action.is_some() && state.agent_board.focused.as_ref() == item.action.as_ref();
     if let Appearance::Checkbox { checked } = item.appearance {
         if focused {
-            push_focus_underline(quads, item.rect, s, theme.text_muted);
+            push_board_focus_ring(quads, item.rect, theme, s);
         }
         push_control(
             quads,
@@ -474,14 +474,18 @@ fn paint_board_item(
             },
             theme.text_muted.with_alpha(0.0),
         ),
-        Appearance::Primary | Appearance::Selected => (
+        Appearance::Primary => (
             theme.border_focused.with_alpha(0.10),
             theme.border_focused.with_alpha(0.45),
         ),
+        // A chosen tab or option keeps the plain surface and marks the choice with its
+        // outline and text, so it does not read as an action to press.
+        Appearance::Selected => (theme.bg_header, theme.border_focused.with_alpha(0.8)),
         Appearance::PendingChoice => (
             theme.bg_header,
             theme.branch_accent.unwrap_or(theme.text_muted),
         ),
+        Appearance::Danger => (theme.bg_header, theme.status_err.with_alpha(0.55)),
         Appearance::DisabledRemove(_)
         | Appearance::DisabledAttention
         | Appearance::DisabledPicker => (
@@ -493,8 +497,14 @@ fn paint_board_item(
     };
     push_control(quads, item.rect, fill, stroke, border_w, 6. * s);
     if focused {
-        push_focus_underline(quads, item.rect, s, theme.text_muted);
+        push_board_focus_ring(quads, item.rect, theme, s);
     }
+}
+
+/// Keyboard focus on an Agent Board control: a 2 px ring in the primary text colour, which
+/// stands out from every control fill and border in all themes.
+fn push_board_focus_ring(quads: &mut Vec<QuadInstance>, rect: Rect, theme: &Theme, s: f32) {
+    quads.push(QuadInstance::new(rect, theme.text_primary).rounded(6. * s, 2. * s, 0.0));
 }
 
 fn paint_top_overlays(

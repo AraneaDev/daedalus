@@ -54,25 +54,43 @@ pub(super) fn compact_rows(panel: &AgentBoard, width: usize) -> Rows {
     let plans = &panel.plans;
     let active = plans.board.as_ref().and_then(|board| board.active.as_ref());
     let mut rows = Vec::new();
+    // The goals entry is a section heading with its own button, so it does not read as a bar
+    // dividing the task list.
+    let view_goals = button(
+        "View goals",
+        Action::Plan(PlanAction::Open(PlanView::Overview)),
+    );
     if let Some(plan) = active {
-        rows.push(vec![label(goal_summary(plan), Appearance::Section)]);
+        rows.push(vec![
+            label(goal_summary(plan), Appearance::Section),
+            view_goals.clone(),
+        ]);
         if let Some(next) = next_goal_action(plan) {
             append_wrapped(&mut rows, &format!("Next · {next}"), width);
         }
     } else if plans.board.is_none() {
-        let status = plans.error.as_deref().unwrap_or("Loading workspace plans…");
-        append_wrapped(&mut rows, status, width);
+        // A section status wraps to its own height and is announced; a failure in the error
+        // colour as an alert.
+        rows.push(vec![match &plans.error {
+            Some(error) => label(error, Appearance::SectionStatus { failed: true }),
+            None => label(
+                "Loading workspace plans…",
+                Appearance::SectionStatus { failed: false },
+            ),
+        }]);
     }
     if plans.board.is_some()
         && !plans.write_error
         && let Some(error) = &plans.error
     {
-        append_wrapped(&mut rows, &format!("Goal plans · {error}"), width);
+        rows.push(vec![label(
+            format!("Goal plans · {error}"),
+            Appearance::SectionStatus { failed: true },
+        )]);
     }
-    rows.push(vec![button(
-        "Goals",
-        Action::Plan(PlanAction::Open(PlanView::Overview)),
-    )]);
+    if active.is_none() {
+        rows.insert(0, vec![label("Goals", Appearance::Section), view_goals]);
+    }
     rows
 }
 
@@ -145,10 +163,13 @@ pub(super) fn view_rows(
     let mut list = List::new(width);
     let back = back_visible.then(|| back_action(panel));
     if let Some(error) = &panel.plans.error {
-        list.text(error, Appearance::Muted);
+        list.text(error, Appearance::SectionStatus { failed: true });
     }
     let Some(board) = panel.plans.board.as_ref() else {
-        list.text("Loading workspace plans…", Appearance::Muted);
+        list.text(
+            "Loading workspace plans…",
+            Appearance::SectionStatus { failed: false },
+        );
         return list.finish("Goals", back);
     };
     let title = match view {
@@ -569,12 +590,15 @@ pub(super) fn plan_editor_rows(
         );
     }
     if panel.plans.busy() {
-        list.text("Saving plan changes…", Appearance::Muted);
+        list.text(
+            "Saving plan changes…",
+            Appearance::SectionStatus { failed: false },
+        );
         return list.finish(editor.kind.title(), Some(Action::CancelEdit));
     }
     let board = panel.plans.board.as_ref();
     if let Some(error) = editor.error.as_ref().or(panel.plans.error.as_ref()) {
-        list.text(error, Appearance::Muted);
+        list.text(error, Appearance::SectionStatus { failed: true });
     }
     for field in editor.fields() {
         let value = editor.value(*field);
@@ -850,7 +874,13 @@ impl List {
         };
         let mut header = vec![label(title, appearance)];
         if let Some(action) = back {
-            header.push(button("Back", action));
+            // Closing the goals view returns to the task list, so say where Back goes.
+            let label = if action == Action::Plan(PlanAction::Close) {
+                "Back to tasks"
+            } else {
+                "Back"
+            };
+            header.push(button(label, action));
         }
         (header, self.rows)
     }

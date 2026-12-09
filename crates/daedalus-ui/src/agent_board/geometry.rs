@@ -1,14 +1,14 @@
 use super::{
     Action, AgentBoard, Appearance, BOARD_CONTEXT_LINE_HEIGHT, BOARD_CONTEXT_POLICY_LINE_HEIGHT,
-    BOARD_EXPLANATION_LINE_HEIGHT, BOARD_ITEM_GAP, BOARD_META_LINE_HEIGHT,
-    BOARD_RESULT_LINE_HEIGHT, BOARD_TEXT_INSET, Board, COMPACT_CONTEXT_WIDTH,
-    COMPACT_TAB_STRIP_WIDTH, Cell, Details, Editor, EditorKind, INBOX_MESSAGE_LINE_HEIGHT,
-    PARTICIPANT_ACTION_SPAN, PlanAction, PlanView, Rows, Tab, activity_rows, attention, button,
-    control, details_header, details_rows, editor_rows, feedback, inbox_compose, inbox_header,
-    inbox_openers, inbox_rows, label,
+    BOARD_EXPLANATION_LINE_HEIGHT, BOARD_ITEM_GAP, BOARD_MAX_WIDTH, BOARD_META_LINE_HEIGHT,
+    BOARD_RESULT_LINE_HEIGHT, BOARD_SCROLLBAR_GUTTER, BOARD_SECTION_SPACE, BOARD_TEXT_INSET,
+    BOARD_WIDE_MARGIN, Board, COMPACT_CONTEXT_WIDTH, COMPACT_TAB_STRIP_WIDTH, Cell, Details,
+    Editor, EditorKind, INBOX_MESSAGE_LINE_HEIGHT, PlanAction, PlanView, Rows, Tab, activity_rows,
+    attention, button, control, details_header, details_rows, editor_rows, feedback, inbox_compose,
+    inbox_header, inbox_openers, inbox_rows, label,
     label_layout::{finish_layout, measure_board_label, wrapped_label_lines},
-    navigation_row, participant_heading, participant_refresh_rows, participants_rows, plans,
-    setup_step, task_rows,
+    navigation_row, participant_action_width, participant_heading, participant_refresh_rows,
+    participants_rows, plans, setup_step, task_rows,
 };
 use crate::{
     geometry::Rect,
@@ -121,6 +121,14 @@ fn setup_guidance_rows(text: &str, action_label: &str, width: f32, scale: f32) -
     }
 }
 
+/// How the header states the approval policy. The policy buttons keep the mode's own label.
+fn policy_status(mode: daedalus_proto::agent_bus::ApprovalMode) -> &'static str {
+    match mode {
+        daedalus_proto::agent_bus::ApprovalMode::RequireApproval => "Approval required",
+        daedalus_proto::agent_bus::ApprovalMode::AutoStart => "Direct dispatch",
+    }
+}
+
 fn context_row_geometry(
     lead: &str,
     policy: &str,
@@ -130,7 +138,9 @@ fn context_row_geometry(
 ) -> (f32, f32, f32) {
     let half = width / 2.;
     let gap = BOARD_ITEM_GAP * scale;
-    let (policy_width, policy_height) = if compact {
+    // The policy takes only the room its words need, so it reads with the orchestrator line
+    // instead of floating halfway across the board.
+    let (policy_width, policy_height) = {
         let (_, natural_width) =
             measure_board_label(policy, f32::INFINITY, scale, Appearance::ContextPolicy);
         let fitted = natural_width.ceil().min(half);
@@ -139,11 +149,16 @@ fn context_row_geometry(
         } else {
             wrapped_label_lines(policy, fitted, scale, Appearance::ContextPolicy)
         };
-        (fitted, lines as f32 * BOARD_CONTEXT_POLICY_LINE_HEIGHT)
-    } else {
-        (half, 0.)
+        let height = if compact {
+            lines as f32 * BOARD_CONTEXT_POLICY_LINE_HEIGHT
+        } else {
+            0.
+        };
+        (fitted, height)
     };
-    let lead_width = width - policy_width;
+    // Desktop rows end one gap short of the column like every other row; the compact header
+    // runs the policy to the edge.
+    let lead_width = width - policy_width - if compact { 0. } else { gap };
     let inset = if compact {
         BOARD_TEXT_INSET
     } else {
@@ -154,12 +169,7 @@ fn context_row_geometry(
     let padding = if compact { BOARD_ITEM_GAP } else { 8. };
     let height = ((lines as f32 * BOARD_CONTEXT_LINE_HEIGHT).max(policy_height) + padding) * scale;
     // The row painter removes one gap from each column. Keep only the interior gap.
-    let policy_span = if compact {
-        policy_width + gap
-    } else {
-        policy_width
-    };
-    (lead_width, policy_span, height)
+    (lead_width, policy_width + gap, height)
 }
 
 fn board_body_row_height(line: &[Cell], standard: f32, scale: f32, width: f32) -> f32 {
@@ -218,6 +228,7 @@ fn board_body_row_height(line: &[Cell], standard: f32, scale: f32, width: f32) -
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn layout_inspector(
     panel: &AgentBoard,
     header: Vec<Cell>,
@@ -225,8 +236,10 @@ fn layout_inspector(
     bounds: Rect,
     header_height: f32,
     scale: f32,
+    gutter_outside: bool,
     push: &mut impl FnMut(Vec<Cell>, f32, f32, f32, f32, Option<Rect>),
 ) -> BoardScroll {
+    let gutter = BOARD_SCROLLBAR_GUTTER * scale;
     push(
         header,
         bounds.y,
@@ -239,7 +252,7 @@ fn layout_inspector(
     let viewport = Rect::new(
         bounds.x,
         bounds.y + header_height + inset,
-        bounds.width,
+        bounds.width + if gutter_outside { gutter } else { 0. },
         (bounds.height - header_height - 2. * inset).max(0.),
     );
     let actions = rows
@@ -249,7 +262,11 @@ fn layout_inspector(
     if viewport.height <= 0. {
         return board_scroll(viewport, scale, 0., 0., actions, None);
     }
-    let span = (viewport.width - 10. * scale).max(0.);
+    let span = if gutter_outside {
+        bounds.width
+    } else {
+        (viewport.width - gutter).max(0.)
+    };
     let mut offsets = Vec::with_capacity(rows.len() + 1);
     offsets.push(0.);
     for line in &rows {
@@ -352,8 +369,15 @@ impl<'a> BoardFlags<'a> {
             .as_ref()
             .filter(|_| !workspace_picker && goal_editor.is_none());
 
-        let pad = 8. * scale;
-        let w = (bounds.width - 2. * pad).clamp(0., 1120. * scale);
+        // Desktop layouts get a real margin; phone-width layouts keep every pixel.
+        let pad = if wide {
+            BOARD_WIDE_MARGIN
+        } else if bounds.width >= 480. * scale {
+            16.
+        } else {
+            8.
+        } * scale;
+        let w = (bounds.width - 2. * pad).clamp(0., BOARD_MAX_WIDTH * scale);
         let x = bounds.x + (bounds.width - w) / 2.;
         let width = text_columns(w, scale);
         let gap = 24. * scale;
@@ -365,7 +389,13 @@ impl<'a> BoardFlags<'a> {
             && panel.editor.is_none()
             && panel.inbox_member.is_some()
             && panel.snapshot.is_some();
-        let list_span = (w - gap) * if split_inbox { 0.30 } else { 0.53 };
+        // The list keeps a readable measure on wide screens; the inspector takes the rest.
+        let list_span = if split_inbox {
+            (w - gap) * 0.30
+        } else {
+            let room = (w - gap).max(0.);
+            (room * 0.45).clamp((360. * scale).min(room), 640. * scale)
+        };
         let inspector_span = w - gap - list_span;
         let minimum_rows = if panel
             .editor
@@ -503,7 +533,7 @@ struct LayoutBuilder {
     top: usize,
     context_extra: f32,
     inspector: Option<(Vec<Cell>, Rows, f32)>,
-    goal_submit: Option<Vec<Cell>>,
+    inspector_footer: Option<Vec<Cell>>,
     editor_actions: Option<Vec<Cell>>,
 }
 
@@ -522,7 +552,7 @@ impl LayoutBuilder {
             top: 0,
             context_extra: 0.,
             inspector: None,
-            goal_submit: None,
+            inspector_footer: None,
             editor_actions: None,
         }
     }
@@ -672,10 +702,41 @@ impl LayoutBuilder {
                         | Action::AttentionBack,
                     ),
                 ),
-            ] => Some(88. * scale),
+            ] => Some(
+                if matches!(
+                    line.as_slice(),
+                    [_, (_, _, Some(Action::Plan(PlanAction::Close)))]
+                ) {
+                    128.
+                } else {
+                    88.
+                } * scale,
+            ),
             [_, (_, _, Some(Action::CancelEdit))] if self.goal_editor => Some(88. * scale),
             [_, (_, _, Some(Action::RefreshInbox(_)))] => Some(132. * scale),
             [_, (_, _, Some(Action::Inbox(_)))] if self.tab == Tab::Inbox => Some(148. * scale),
+            // A section heading with one control keeps the control at the end of the row,
+            // sized to the control rather than stretched across the board.
+            [
+                (_, Appearance::Section, None),
+                (
+                    _,
+                    _,
+                    Some(
+                        Action::CheckBoard
+                        | Action::Request(Request::List)
+                        | Action::RefreshActivity,
+                    ),
+                ),
+            ] => Some(refresh_span),
+            [
+                (_, Appearance::Section, None),
+                (_, _, Some(Action::FocusApprovals)),
+            ] => Some(176. * scale),
+            [
+                (_, Appearance::Section, None),
+                (_, _, Some(Action::Plan(PlanAction::Open(_)))),
+            ] => Some(136. * scale),
             _ => None,
         }
         .map(|width| width.min(span / 2.))
@@ -694,20 +755,50 @@ impl LayoutBuilder {
             _ => 0.,
         };
         let standalone_setup = matches!(line.as_slice(), [(_, _, Some(Action::SetupNext))]);
-        let setup_inset = if standalone_setup {
-            BOARD_TEXT_INSET * scale
-        } else {
-            0.
-        };
         let other_columns = line.len().saturating_sub(usize::from(refresh_column > 0.));
         let cell_width = match line.as_slice() {
             [(_, _, Some(Action::Edit(EditorKind::Message)))] => span.min(156. * scale),
-            _ if standalone_setup => (span - setup_inset).min(SETUP_BUTTON_SPAN * scale),
+            _ if standalone_setup => span.min(SETUP_BUTTON_SPAN * scale),
             _ => (span - refresh_column - tab_gaps).max(0.) / (other_columns.max(1) as f32 + extra),
         };
-        let mut offset = 0.;
+        // Participant actions are sized to their labels; when the row has room, Remove sits
+        // apart at its far end.
+        let participant_widths = (self.tab == Tab::Participants)
+            .then(|| {
+                line.iter()
+                    .map(participant_action_width)
+                    .collect::<Option<Vec<_>>>()
+            })
+            .flatten()
+            .map(|widths: Vec<f32>| {
+                let total: f32 = widths.iter().sum::<f32>() * scale;
+                let fit = if total > span { span / total } else { 1. };
+                widths
+                    .into_iter()
+                    .map(|width| width * scale * fit)
+                    .collect::<Vec<_>>()
+            });
+        // Admin actions (Set orchestrator, Remove) gather at the far end of the row, away
+        // from the routine ones.
+        let is_admin = |cell: &Cell| {
+            matches!(
+                cell,
+                (_, Appearance::DisabledRemove(_), _)
+                    | (_, _, Some(Action::ConfirmLeave(Some(_)) | Action::Lead(_)))
+            )
+        };
+        let admin_from = participant_widths
+            .as_ref()
+            .and_then(|_| line.iter().position(is_admin))
+            .filter(|&first| first > 0 && line[first..].iter().all(is_admin));
+        let mut offset: f32 = 0.;
         for (index, (label, appearance, action)) in line.into_iter().enumerate() {
-            let width = if let Some(widths) = inbox_header_widths {
+            let width = if let Some(widths) = &participant_widths {
+                if admin_from == Some(index) {
+                    offset = offset.max(span - widths[index..].iter().sum::<f32>());
+                }
+                widths[index]
+            } else if let Some(widths) = inbox_header_widths {
                 widths[index]
             } else {
                 match trailing_width {
@@ -721,7 +812,7 @@ impl LayoutBuilder {
                 }
             };
             let mut rect = Rect::new(
-                left + offset + setup_inset,
+                left + offset,
                 y,
                 if navigation {
                     width
@@ -1026,7 +1117,7 @@ fn layout_board_context(
     );
     let mut status = vec![
         label(lead, Appearance::Section),
-        label(snapshot.mode.label(), Appearance::Muted),
+        label(policy_status(snapshot.mode), Appearance::Muted),
     ];
     if flags.context_refresh {
         status.push(button("Refresh board", Action::CheckBoard));
@@ -1038,11 +1129,17 @@ fn layout_board_context(
             Appearance::Primary,
         ));
     }
-    if panel.tab == Tab::Tasks && flags.goal_editor.is_none() && plans::can_create(state) {
+    // Keep the action bar the same on every tab so it does not shift as tabs change. With
+    // Propose task beside it, New goal is the second choice rather than a second primary.
+    if flags.goal_editor.is_none() && plans::can_create(state) {
         status.push(control(
             "New goal",
             Action::Plan(PlanAction::NewGoal),
-            Appearance::Primary,
+            if lead_online {
+                Appearance::Button
+            } else {
+                Appearance::Primary
+            },
         ));
     }
     let navigation = navigation_row(panel.tab);
@@ -1069,7 +1166,14 @@ fn layout_board_context(
     let context_fits = flags.roomy_context
         && (!compact_details || capacity.saturating_sub(b.top) >= 4 + usize::from(stacked_actions));
     if flags.board_editor.is_none() && context_fits {
-        let status_span = if stacked_actions { w } else { w - actions_span };
+        // Desktop widths put the actions at the end of the tab row, which saves a row and
+        // keeps the orchestrator line free to read.
+        let inline_actions = flags.wide && !actions.is_empty() && !stacked_actions;
+        let status_span = if stacked_actions || inline_actions {
+            w
+        } else {
+            w - actions_span
+        };
         let mut policy = status.pop().unwrap();
         if narrow_context {
             policy.1 = Appearance::ContextPolicy;
@@ -1098,16 +1202,16 @@ fn layout_board_context(
         if stacked_actions {
             b.top += 1;
             b.push(
-                actions,
+                actions.clone(),
                 b.row_y(b.top) + b.context_extra,
                 row_height,
                 x,
                 actions_span.min(w),
                 None,
             );
-        } else {
+        } else if !inline_actions {
             b.push(
-                actions,
+                actions.clone(),
                 b.row_y(b.top),
                 row_height,
                 x + status_span,
@@ -1132,14 +1236,28 @@ fn layout_board_context(
                 b.context_extra += total - needed as f32 * row_height;
             }
         }
-        b.push(
-            navigation,
-            b.row_y(b.top) + b.context_extra,
-            row_height,
-            x,
-            w,
-            None,
-        );
+        let navigation_y = b.row_y(b.top) + b.context_extra;
+        if inline_actions {
+            let gap = BOARD_ITEM_GAP * scale;
+            b.push(
+                navigation,
+                navigation_y,
+                row_height,
+                x,
+                (w - actions_span - gap).max(0.),
+                None,
+            );
+            b.push(
+                actions,
+                navigation_y,
+                row_height,
+                x + w - actions_span,
+                actions_span,
+                None,
+            );
+        } else {
+            b.push(navigation, navigation_y, row_height, x, w, None);
+        }
         b.top += 1;
     } else if flags.board_editor.is_none() && (panel.details.is_none() || compact_details) {
         if compact_details && capacity.saturating_sub(b.top) >= 3 {
@@ -1187,8 +1305,15 @@ fn layout_board_lists(
                 tasks
             }
             Tab::Participants => {
-                let columns = (w / (PARTICIPANT_ACTION_SPAN * scale)).floor().max(1.);
-                participants_rows(state, snapshot, columns as usize)
+                // Pack against the width rows actually get, which loses the scrollbar gutter
+                // when the margin is too narrow to hold it.
+                let gutter = BOARD_SCROLLBAR_GUTTER * scale;
+                let span = if flags.pad >= gutter {
+                    w
+                } else {
+                    (w - gutter).max(0.)
+                };
+                participants_rows(state, snapshot, span / scale)
             }
             Tab::Inbox if flags.split_inbox => {
                 let mut header = inbox_header(panel);
@@ -1250,7 +1375,7 @@ fn layout_board_lists(
         let header_y = b.row_y(b.top) + b.context_extra;
         b.top += 1;
         let span = if wide { inspector_span } else { w };
-        let detail_rows = details_rows(
+        let mut detail_rows = details_rows(
             state,
             panel,
             snapshot,
@@ -1263,12 +1388,24 @@ fn layout_board_lists(
             (span - 10. * scale).max(0.),
             scale,
         );
+        // Approve and Reject stay pinned below a long brief, like a goal revision's decision.
+        if let Some(index) = detail_rows.iter().position(|line| {
+            matches!(
+                line.as_slice(),
+                [
+                    (_, _, Some(Action::Approve(_))),
+                    (_, _, Some(Action::Reject(_)))
+                ]
+            )
+        }) {
+            b.inspector_footer = Some(detail_rows.remove(index));
+        }
         if wide {
-            b.inspector = Some((details_header(selection), detail_rows, header_y));
+            b.inspector = Some((details_header(selection, snapshot), detail_rows, header_y));
         } else {
             b.rows.extend(detail_rows);
             b.inspector = Some((
-                details_header(selection),
+                details_header(selection, snapshot),
                 std::mem::take(&mut b.rows),
                 header_y,
             ));
@@ -1332,7 +1469,7 @@ fn layout_goal_editor(flags: &BoardFlags, b: &mut LayoutBuilder, state: &AppStat
         draft.last().map(Vec::as_slice),
         Some([(_, _, Some(Action::Submit))])
     ) {
-        b.goal_submit = draft.pop();
+        b.inspector_footer = draft.pop();
     }
     let header_y = b.row_y(b.top) + b.context_extra;
     b.top += 1;
@@ -1361,48 +1498,55 @@ fn layout_body_rows(
         if matches!(line, [(_, _, Some(Action::SaveMode))]) {
             return span.min((160. + BOARD_ITEM_GAP) * scale);
         }
-        if matches!(line, [(_, _, Some(Action::TaskFilter | Action::Filter(_)))]) {
+        if matches!(
+            line,
+            [(
+                _,
+                _,
+                Some(Action::TaskFilter | Action::Filter(_) | Action::ActivityParticipantPicker)
+            )]
+        ) {
             return span.min(320. * scale);
         }
-        if panel.tab == Tab::Participants
-            && panel.editor.is_none()
-            && panel.plans.view.is_none()
-            && matches!(
-                line.first(),
-                Some((_, Appearance::DisabledRemove(_), _))
-                    | Some((
-                        _,
-                        _,
-                        Some(
-                            Action::Request(Request::List | Request::Leave { .. })
-                                | Action::Inbox(_)
-                                | Action::ParticipantTasks(_)
-                                | Action::Lead(_)
-                                | Action::Focus(_)
-                                | Action::Edit(EditorKind::Reconnect(_))
-                        )
-                    ))
-            )
-        {
-            span.min(line.len() as f32 * PARTICIPANT_ACTION_SPAN * scale)
-        } else {
-            span
-        }
+        span
     };
     let (list_x, body_width) = if flags.workspace_picker {
         (flags.picker_left, flags.picker_width)
     } else {
         (flags.x, if split { flags.list_span } else { flags.w })
     };
-    let list_view = Rect::new(list_x, list_y, body_width, (list_bottom - list_y).max(0.));
+    // With a desktop margin the scrollbar sits in it, so rows keep the column's full width
+    // and line up with the header above.
+    let gutter = BOARD_SCROLLBAR_GUTTER * scale;
+    let outside = flags.pad >= gutter;
+    let list_view = Rect::new(
+        list_x,
+        list_y,
+        body_width + if outside { gutter } else { 0. },
+        (list_bottom - list_y).max(0.),
+    );
     if rows.is_empty() || list_view.height <= 0. {
         return None;
     }
-    let span = (body_width - 10. * scale).max(0.);
+    let span = if outside {
+        body_width
+    } else {
+        (body_width - gutter).max(0.)
+    };
     let variable = flags.board_editor.is_none() && panel.plans.view.is_none();
     let mut offsets = Vec::with_capacity(rows.len() + 1);
     offsets.push(0.);
-    for line in &rows {
+    // Space above each section heading after the first, so sections read as groups.
+    let mut leads = Vec::with_capacity(rows.len());
+    for (index, line) in rows.iter().enumerate() {
+        let lead = if variable
+            && index > 0
+            && matches!(line.first(), Some((_, Appearance::Section, None)))
+        {
+            BOARD_SECTION_SPACE * scale
+        } else {
+            0.
+        };
         let height = if variable
             || matches!(
                 line.as_slice(),
@@ -1412,7 +1556,8 @@ fn layout_body_rows(
         } else {
             row_height
         };
-        offsets.push(offsets.last().unwrap() + height.min(list_view.height));
+        leads.push(lead);
+        offsets.push(offsets.last().unwrap() + (lead + height).min(list_view.height));
     }
     let actions = rows
         .iter()
@@ -1455,11 +1600,12 @@ fn layout_body_rows(
         .skip(visible.start)
         .take(visible.len())
     {
-        let height = offsets[index + 1] - offsets[index];
+        let lead = leads[index];
+        let height = offsets[index + 1] - offsets[index] - lead;
         let line_span = body_span(&line, span);
         b.push(
             line,
-            list_y + offsets[index] - offset,
+            list_y + offsets[index] + lead - offset,
             height,
             list_x,
             line_span,
@@ -1485,14 +1631,15 @@ fn layout_inspector_pane(
 ) -> (Option<BoardScroll>, Option<Rect>) {
     let panel = &state.agent_board;
     let (row_height, scale) = (b.row_height, b.scale);
-    let goal_submit = b.goal_submit.take();
+    let gutter_outside = b.pad >= BOARD_SCROLLBAR_GUTTER * scale;
+    let inspector_footer = b.inspector_footer.take();
     let mut goal_footer = None;
     let inspector_scroll =
         b.inspector
             .take()
             .zip(inspector_bounds)
             .map(|((header, mut rows, _), bounds)| {
-                let (content, footer) = if let Some(submit) = goal_submit {
+                let (content, footer) = if let Some(submit) = inspector_footer {
                     if bounds.height >= 2. * row_height + 8. * scale {
                         let height = bounds.height - row_height;
                         let content = Rect::new(bounds.x, bounds.y, bounds.width, height);
@@ -1513,20 +1660,27 @@ fn layout_inspector_pane(
                     content,
                     row_height,
                     scale,
+                    gutter_outside,
                     &mut |line, y, height, left, span, viewport| {
                         b.push(line, y, height, left, span, viewport)
                     },
                 );
                 if let Some((submit, footer)) = footer {
-                    let span = ((112. + BOARD_ITEM_GAP) * scale).min(footer.width);
-                    b.push(
-                        submit,
-                        footer.y,
-                        row_height,
-                        footer.right() - span,
-                        span,
-                        None,
-                    );
+                    // A task decision starts under the brief it decides on; a goal's submit
+                    // ends the form on the right.
+                    let decision = submit.len() > 1;
+                    let span = (if decision {
+                        280.
+                    } else {
+                        112. + BOARD_ITEM_GAP
+                    } * scale)
+                        .min(footer.width);
+                    let left = if decision {
+                        footer.x
+                    } else {
+                        footer.right() - span
+                    };
+                    b.push(submit, footer.y, row_height, left, span, None);
                     goal_footer = Some(footer);
                 }
                 scroll

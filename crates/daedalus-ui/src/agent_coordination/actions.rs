@@ -145,6 +145,17 @@ impl DaedalusApp {
                 self.cancel_reviewed_task(task, redispatch);
             }
             Action::FollowUp(sequence) => self.open_task_follow_up(sequence),
+            // Asking focuses "Keep participant", so a second Enter does not remove anyone;
+            // keeping returns focus to the participant's Remove button.
+            Action::ConfirmLeave(Some(name)) => {
+                panel.confirm_leave = Some(name);
+                panel.focused = Some(Action::ConfirmLeave(None));
+            }
+            Action::ConfirmLeave(None) => {
+                if let Some(kept) = panel.confirm_leave.take() {
+                    panel.focused = Some(Action::ConfirmLeave(Some(kept)));
+                }
+            }
             Action::Mode(mode) => {
                 if !draft_mode(panel, visible, mode) {
                     return;
@@ -765,6 +776,12 @@ fn blocked_while_submitting(panel: &AgentBoard, action: &Action) -> bool {
 }
 
 fn close_transient_pickers(panel: &mut AgentBoard, action: &Action) {
+    if !matches!(
+        action,
+        Action::ConfirmLeave(_) | Action::Request(Request::Leave { .. })
+    ) {
+        panel.confirm_leave = None;
+    }
     if !matches!(action, Action::TaskFilter | Action::Filter(_)) {
         panel.task_filter_open = false;
     }

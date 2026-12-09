@@ -113,6 +113,7 @@ fn label_style(
             (13., theme.border_focused, false)
         }
         Appearance::PendingChoice => (13., theme.branch_accent.unwrap_or(theme.text_muted), false),
+        Appearance::Danger => (13., theme.status_err, false),
         Appearance::Approval if approval_hovered => (13., theme.border_focused, false),
         _ => (13., theme.text_primary, false),
     };
@@ -177,10 +178,11 @@ fn label_padding(
                         | Action::Lead(_)
                         | Action::Focus(_)
                         | Action::Edit(EditorKind::Reconnect(_))
+                        | Action::ConfirmLeave(_)
                         | Action::Request(Request::Leave { .. })
                 )
             ));
-    (if context_policy {
+    (if context_policy || item.appearance.is_bare_text() {
         0.
     } else if compact_navigation {
         1.
@@ -206,7 +208,7 @@ fn label_padding(
 fn action_icon(item: &Item, state: &AppState) -> Option<(WorkbenchIcon, bool)> {
     let icon = match item.action {
         Some(Action::Lead(_)) => (WorkbenchIcon::Check, true),
-        Some(Action::Plan(PlanAction::Open(PlanView::Overview))) if item.label == "Goals" => {
+        Some(Action::Plan(PlanAction::Open(PlanView::Overview))) if item.label == "View goals" => {
             (WorkbenchIcon::Board, true)
         }
         Some(Action::Approve(_)) => (WorkbenchIcon::Check, false),
@@ -306,6 +308,17 @@ impl TextRenderer {
             compact_navigation,
             approval.is_some_and(|style| style.hovered),
         );
+        // An editor's failure reads in the error colour; its progress stays muted.
+        let fg = if item.appearance == Appearance::EditorFeedback
+            && state
+                .agent_board
+                .editor_feedback()
+                .is_some_and(|(_, failed)| failed)
+        {
+            theme.status_err
+        } else {
+            fg
+        };
         let padding = label_padding(
             item,
             state,
@@ -430,6 +443,7 @@ impl TextRenderer {
             }
             Some(
                 Action::TaskFilter
+                | Action::ActivityParticipantPicker
                 | Action::ParticipantPicker(..)
                 | Action::Plan(PlanAction::GoalLeadPicker(_)),
             ) => {
@@ -513,6 +527,10 @@ impl TextRenderer {
                     .editor
                     .as_ref()
                     .is_some_and(|editor| editor.plan_lead_open),
+            ),
+            Some(Action::ActivityParticipantPicker) => (
+                "Activity participant",
+                state.agent_board.activity_participant_open,
             ),
             _ => ("Standalone tasks for", state.agent_board.task_filter_open),
         };
@@ -643,17 +661,17 @@ impl TextRenderer {
                 return true;
             }
         }
-        if matches!(item.action, Some(Action::Request(Request::Leave { .. })))
-            || matches!(item.appearance, Appearance::DisabledRemove(_))
+        if matches!(
+            item.action,
+            Some(Action::ConfirmLeave(Some(_)) | Action::Request(Request::Leave { .. }))
+        ) || matches!(item.appearance, Appearance::DisabledRemove(_))
         {
-            self.board_editor_label(
-                ChromeLineSpec {
-                    text: "Remove",
-                    ..spec
-                },
-                WorkbenchIcon::Close,
-                true,
-            );
+            let text = if matches!(item.action, Some(Action::Request(Request::Leave { .. }))) {
+                "Remove participant"
+            } else {
+                "Remove"
+            };
+            self.board_editor_label(ChromeLineSpec { text, ..spec }, WorkbenchIcon::Close, true);
             return true;
         }
         false
@@ -1477,18 +1495,18 @@ mod tests {
             None,
         );
         for (scale, mode, policy, orchestrator) in [
-            (1., ApprovalMode::RequireApproval, "Require approval", None),
+            (1., ApprovalMode::RequireApproval, "Approval required", None),
             (1.25, ApprovalMode::AutoStart, "Direct dispatch", None),
             (
                 1.,
                 ApprovalMode::RequireApproval,
-                "Require approval",
+                "Approval required",
                 Some("an orchestrator with a long display name"),
             ),
             (
                 1.5,
                 ApprovalMode::RequireApproval,
-                "Require approval",
+                "Approval required",
                 Some("release-coordination-lead"),
             ),
         ] {
@@ -1579,7 +1597,8 @@ mod tests {
         );
         assert_eq!(button.rect.height, crate::layout::BUTTON_HEIGHT);
         assert!(guidance.rect.bottom() <= button.rect.y);
-        assert_eq!(guidance.rect.x + BOARD_TEXT_INSET, button.rect.x);
+        // Bare guidance text starts at the column edge, so the button lines up under it.
+        assert_eq!(guidance.rect.x, button.rect.x);
 
         state.agent_board.tab = Tab::Participants;
         let empty = crate::agent_board::layout(&state, Rect::new(0., 0., 320., 640.), 1.);

@@ -100,8 +100,9 @@ impl DaedalusApp {
         rendered_rows: u16,
     ) {
         self.state.focus_clicked_pane(role);
-        self.claim_focused_terminal_size();
+        self.pointer.size_claim_on_release = None;
         if is_link_click_modifier(self.modifiers) {
+            self.claim_focused_terminal_size();
             self.open_clicked_link(role, col, row);
             self.request_redraw();
             return;
@@ -117,6 +118,7 @@ impl DaedalusApp {
             {
                 self.pointer.last_click = None;
                 self.pointer.terminal_hover = None;
+                self.claim_focused_terminal_size();
                 if self.send_command(UiCommand::SendInput { pane_id, data }) {
                     self.pointer.terminal_press = Some(TerminalPress {
                         pane_id,
@@ -127,6 +129,7 @@ impl DaedalusApp {
             } else {
                 self.pointer
                     .select_at(pane, col, row, rendered_rows, Instant::now());
+                self.pointer.size_claim_on_release = Some(pane_id);
             }
         }
         self.request_redraw();

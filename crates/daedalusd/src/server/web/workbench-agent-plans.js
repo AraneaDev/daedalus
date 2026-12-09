@@ -552,7 +552,7 @@ function renderPlanBoard(view, actions) {
   stableList(panel, JSON.stringify([plans, planError, planOverview, expandedPlan, expandedTask, showPlanHistory, view.goalHandoff,
     Boolean(view.state), session.activeWorkspace?.panes.map(({ id }) => id), goalSetup]), () => {
     if (!plans) return [element("p", planError ? "Goal plans unavailable · " + planError : "Loading goal plan…")];
-    const overview = button(planOverview ? "Back" : "Goals",
+    const overview = button(planOverview ? "Back to tasks" : "View goals",
       () => actions.setPlanOverview(view, !planOverview), null, planOverview ? "chevron-left" : "board");
     overview.id = "board-plan-overview";
     overview.dataset.focusKey = "plan-overview";
@@ -563,7 +563,13 @@ function renderPlanBoard(view, actions) {
       overview.setAttribute("aria-label", "Back to tasks");
       header.append(element("h2", "Goals"), overview);
       nodes.push(header);
-    } else nodes.push(overview);
+    } else {
+      // A heading with its own button, so the goals entry does not read as a bar across the board.
+      const header = element("header");
+      header.className = "plan-entry-bar";
+      header.append(element("h3", "Goals"), overview);
+      nodes.push(header);
+    }
     if (planError) nodes.push(element("p", "Could not refresh goal plans · " + planError));
     if (plans.active) nodes.push(renderPlan(view, plans.active, true, actions));
     for (const hold of plans.write_holds) {
