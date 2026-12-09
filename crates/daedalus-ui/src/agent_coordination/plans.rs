@@ -115,6 +115,8 @@ impl DaedalusApp {
             Ok(board) => {
                 if checked && !panel.supported {
                     panel.notice = Some(("Board refreshed.".into(), false));
+                    panel.notice_expires =
+                        Some(Instant::now() + daedalus_ui::agent_board::ROUTINE_NOTICE_TTL);
                 }
                 if pending.write {
                     panel.plans.refresh_at = Some(Instant::now());

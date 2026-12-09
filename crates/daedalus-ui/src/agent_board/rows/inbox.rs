@@ -60,10 +60,13 @@ pub(in crate::agent_board) fn inbox_rows(
     scale: f32,
 ) -> Rows {
     if board.participants.is_empty() {
-        return vec![vec![label(
-            "No participants are registered.",
-            Appearance::Muted,
-        )]];
+        return vec![
+            vec![label("No participants are registered.", Appearance::Muted)],
+            vec![label(
+                "Start an Agent terminal and register it in Participants to give it an inbox.",
+                Appearance::Explanation,
+            )],
+        ];
     }
     let mut rows = Vec::new();
     if let Some(name) = &panel.inbox_member {

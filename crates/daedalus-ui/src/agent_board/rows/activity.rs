@@ -193,6 +193,17 @@ pub(in crate::agent_board) fn activity_rows(
     };
     if let Some((text, failed)) = status {
         rows.push(vec![label(text, Appearance::SectionStatus { failed })]);
+        // Empty states name the next step.
+        let next = if panel.timeline_loaded && events.is_empty() {
+            Some("Events appear here as participants register, propose tasks and report results.")
+        } else if visible.is_empty() && !events.is_empty() {
+            Some("Choose All and Everyone to see every event.")
+        } else {
+            None
+        };
+        if let Some(next) = next.filter(|_| !failed) {
+            rows.push(vec![label(next, Appearance::Explanation)]);
+        }
     }
     let width = board_label_width(span, scale);
     with_board_label_layout(|layout| {

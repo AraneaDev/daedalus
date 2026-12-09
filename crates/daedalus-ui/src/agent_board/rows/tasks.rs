@@ -156,6 +156,15 @@ pub(in crate::agent_board) fn task_rows(panel: &AgentBoard, board: &Board, wide:
             ),
             Appearance::Muted,
         )]);
+        // Empty states name the next step.
+        rows.push(vec![label(
+            if panel.filter.is_some() {
+                "Choose All participants to see every task, or use Propose task to assign one."
+            } else {
+                "Use Propose task to assign work to a participant."
+            },
+            Appearance::Explanation,
+        )]);
     } else if wide && groups.iter().all(|group| group.len() > 1) {
         rows.extend(columns(&[&groups[0], &groups[1]]));
     } else {

@@ -161,6 +161,8 @@ pub struct AgentBoard {
     pub refresh_at: Option<Instant>,
     pub error: Option<String>,
     pub notice: Option<(String, bool)>,
+    /// When a routine confirmation such as "Board refreshed." stops taking a row.
+    pub notice_expires: Option<Instant>,
     pub editor: Option<Editor>,
     pub suspended_goal: Option<Editor>,
     pub inbox_picker_open: bool,

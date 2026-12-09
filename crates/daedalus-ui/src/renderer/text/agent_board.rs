@@ -308,6 +308,17 @@ impl TextRenderer {
             compact_navigation,
             approval.is_some_and(|style| style.hovered),
         );
+        // An editor's failure reads in the error colour; its progress stays muted.
+        let fg = if item.appearance == Appearance::EditorFeedback
+            && state
+                .agent_board
+                .editor_feedback()
+                .is_some_and(|(_, failed)| failed)
+        {
+            theme.status_err
+        } else {
+            fg
+        };
         let padding = label_padding(
             item,
             state,

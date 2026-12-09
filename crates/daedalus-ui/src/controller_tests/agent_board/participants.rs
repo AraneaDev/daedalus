@@ -807,10 +807,46 @@ fn removing_a_participant_asks_first_and_keeping_restores_focus() {
 
     w.app.activate_agent_board(ask);
     w.app.activate_agent_board(leave);
-    assert!(matches!(
-        w.command(),
-        UiCommand::AgentBoard { request: Request::Leave { name }, .. } if name == "builder"
-    ));
+    let ticket = board_request(
+        &w,
+        id,
+        Request::Leave {
+            name: "builder".into(),
+        },
+    );
+    board_reply(&mut w, id, ticket, Ok(Board::default()));
+    // The removal is confirmed in the board's feedback row.
+    assert_eq!(
+        w.app.state.agent_board.notice,
+        Some(("builder removed from the board.".into(), false))
+    );
+}
+
+#[test]
+fn board_refreshed_gives_its_row_back_but_other_notices_stay() {
+    use daedalus_ui::agent_board::ROUTINE_NOTICE_TTL;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Fading notice");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(&mut w, id, Board::default());
+    let now = Instant::now();
+    w.app.state.agent_board.notice = Some(("Board refreshed.".into(), false));
+    w.app.state.agent_board.notice_expires = Some(now + ROUTINE_NOTICE_TTL);
+    w.app.poll_agent_board(now);
+    assert!(w.app.state.agent_board.notice.is_some(), "still fresh");
+    w.app.poll_agent_board(now + ROUTINE_NOTICE_TTL);
+    assert_eq!(w.app.state.agent_board.notice, None);
+
+    w.app.state.agent_board.notice = Some(("Task approved.".into(), false));
+    w.app.state.agent_board.notice_expires = Some(now);
+    w.app.poll_agent_board(now + ROUTINE_NOTICE_TTL);
+    assert_eq!(
+        w.app.state.agent_board.notice,
+        Some(("Task approved.".into(), false)),
+        "a newer notice outlives the old expiry"
+    );
 }
 
 #[test]

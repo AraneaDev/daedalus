@@ -277,14 +277,12 @@ fn agent_board_approves_the_visible_proposal_and_ignores_retired_replies() {
         .iter()
         .filter(|quad| approve.contains(quad.rect[0], quad.rect[1]) && !idle.contains(quad))
         .collect::<Vec<_>>();
-    assert_eq!(added.len(), 1, "focus adds one underline");
+    // Focus adds one 2 px ring in the primary text colour around the approval control.
+    assert_eq!(added.len(), 1, "focus adds one ring");
     let [x, y, width, height] = added[0].rect;
-    assert_eq!(added[0].color, theme.text_muted.to_array());
-    assert_eq!(height, 1.);
-    assert!(x > approve.x && y > approve.y);
-    // Approve is sized to its label in the pinned footer, so the underline only has to stay
-    // inside it.
-    assert!(y + height <= approve.bottom() && x + width < approve.right());
+    assert_eq!(added[0].color, theme.text_primary.to_array());
+    assert!(x >= approve.x && y >= approve.y);
+    assert!(y + height <= approve.bottom() && x + width <= approve.right());
 
     workbench.app.pointer.painted_agent_board = Some((id, board));
     workbench.app.click_at(metrics);

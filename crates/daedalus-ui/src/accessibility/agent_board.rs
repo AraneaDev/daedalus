@@ -282,6 +282,8 @@ fn item_role(item: &Item, is_outcome: bool, is_lead_option: bool) -> Role {
         )
     {
         Role::Button
+    } else if matches!(item.appearance, Appearance::SectionStatus { failed: true }) {
+        Role::Alert
     } else if matches!(item.appearance, Appearance::SectionStatus { .. }) {
         Role::Status
     } else if matches!(
@@ -448,8 +450,11 @@ pub(super) fn append(
                 item.label.clone(),
             );
             child.set_bounds(bounds(item.visible_rect()));
-            if matches!(item.appearance, Appearance::SectionStatus { .. }) {
-                child.set_live(Live::Polite);
+            // A failure interrupts; progress waits its turn.
+            match item.appearance {
+                Appearance::SectionStatus { failed: true } => child.set_live(Live::Assertive),
+                Appearance::SectionStatus { failed: false } => child.set_live(Live::Polite),
+                _ => {}
             }
             if let Appearance::DisabledRemove(blocker) = item.appearance {
                 child.set_disabled();

@@ -544,6 +544,8 @@ fn navigation_row(tab: Tab) -> Vec<Cell> {
 }
 
 pub(crate) const BOARD_TEXT_INSET: f32 = 9.;
+/// How long "Board refreshed." stays before it gives its row back.
+pub const ROUTINE_NOTICE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
 /// Extra space above a section heading in the board body, so sections read as groups.
 const BOARD_SECTION_SPACE: f32 = 10.;
 /// Outer margin of the board on desktop-width layouts, in logical pixels.
