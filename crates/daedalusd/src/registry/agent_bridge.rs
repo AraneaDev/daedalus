@@ -54,7 +54,9 @@ impl Registry {
             Request::ReadInbox { name } => Some(name.clone()),
             _ => None,
         };
-        let (reply, committed, feed) = self
+        // The guard stays held until the nudger has noted this write, so a later write on the
+        // same workspace (a claim after a dispatch, a read after a message) is noted after it.
+        let (reply, committed, feed, lifecycle) = self
             .agent_bus
             .request(id, request, expected_mode, panes, lifecycle)
             .await?;
@@ -77,6 +79,7 @@ impl Registry {
                 nudges.queue_brief(id, name, pane, brief.clone());
             }
         });
+        drop(lifecycle);
         Ok((reply, committed))
     }
 
@@ -100,7 +103,8 @@ impl Registry {
             Some((Command::Claim { assignee, .. }, _)) => Some(assignee.clone()),
             _ => None,
         };
-        let (reply, changed, feed) = self.agent_bus.plan(id, command, panes, lifecycle).await?;
+        let (reply, changed, feed, lifecycle) =
+            self.agent_bus.plan(id, command, panes, lifecycle).await?;
         if let Some(feed) = &feed {
             self.with_nudges(|nudges| {
                 note(nudges, id, feed);
@@ -109,6 +113,7 @@ impl Registry {
                 }
             });
         }
+        drop(lifecycle);
         Ok((reply, changed))
     }
 

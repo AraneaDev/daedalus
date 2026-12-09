@@ -54,12 +54,15 @@ impl Store {
         expected_mode: Option<ApprovalMode>,
         panes: PaneAvailability,
         lifecycle: OwnedMutexGuard<()>,
-    ) -> Result<(Reply, bool, Option<Feed>), ProtoError> {
+    ) -> Result<(Reply, bool, Option<Feed>, OwnedMutexGuard<()>), ProtoError> {
         let store = self.clone();
         tokio::task::spawn_blocking(move || {
-            // The RPC can be cancelled while its blocking transaction is still running.
-            let _lifecycle = lifecycle;
-            store.apply_feeding(id, request, expected_mode, &panes)
+            // The guard moves into the task, so a cancelled RPC still holds it until the
+            // transaction ends. It comes back out so the caller can hand the feed to the
+            // nudger before the next write on this workspace starts.
+            let (reply, committed, feed) =
+                store.apply_feeding(id, request, expected_mode, &panes)?;
+            Ok((reply, committed, feed, lifecycle))
         })
         .await
         .map_err(|error| ProtoError::Internal(error.to_string()))?
@@ -181,11 +184,12 @@ impl Store {
         command: Option<(Command, ActionOrigin)>,
         panes: PaneAvailability,
         lifecycle: OwnedMutexGuard<()>,
-    ) -> Result<(agent_plan::Reply, bool, Option<Feed>), ProtoError> {
+    ) -> Result<(agent_plan::Reply, bool, Option<Feed>, OwnedMutexGuard<()>), ProtoError> {
         let store = self.clone();
         tokio::task::spawn_blocking(move || {
-            let _lifecycle = lifecycle;
-            store.transact_plan(id, command, &panes)
+            // Returned with the result, like `request`, so the feed is noted under the guard.
+            let (reply, changed, feed) = store.transact_plan(id, command, &panes)?;
+            Ok((reply, changed, feed, lifecycle))
         })
         .await
         .map_err(|error| ProtoError::Internal(error.to_string()))?
