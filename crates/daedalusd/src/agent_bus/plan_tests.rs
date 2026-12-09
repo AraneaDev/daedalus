@@ -1,6 +1,6 @@
 use super::*;
 use daedalus_proto::actions::ActionOrigin;
-use daedalus_proto::agent_bus::{ApprovalMode, Outcome};
+use daedalus_proto::agent_bus::{ApprovalMode, EventKind, Outcome};
 use daedalus_proto::agent_plan::{
     Artifact, ArtifactKind, Claim, Command, PlanStatus, Reply as PlanReply, TaskAccess, TaskResult,
     TaskSpec, TaskStatus,
@@ -704,4 +704,121 @@ fn invalid_task_fields_cannot_displace_an_accepted_proposal() {
     f.plan(f.approve(1)).unwrap();
     assert!(f.plan(f.proposal(1, vec![valid])).is_err());
     assert_eq!(f.board().board.active.unwrap().status, PlanStatus::Running);
+}
+
+fn plan_events(f: &Fixture) -> Vec<EventKind> {
+    let Reply::Timeline { page } = f.bus(Request::Timeline { after: 0 }) else {
+        panic!("expected a timeline");
+    };
+    page.events
+        .into_iter()
+        .map(|event| event.kind)
+        .filter(|kind| {
+            matches!(
+                kind,
+                EventKind::PlanTaskReady { .. }
+                    | EventKind::PlanSentBack { .. }
+                    | EventKind::PlanTaskReported { .. }
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn approving_a_plan_records_ready_tasks_for_their_assignees() {
+    let f = Fixture::new(None);
+    f.start(vec![
+        task("a", "builder", TaskAccess::Write, &[]),
+        task("b", "reviewer", TaskAccess::Read, &["a"]),
+    ]);
+    assert_eq!(
+        plan_events(&f),
+        vec![EventKind::PlanTaskReady {
+            plan: f.id,
+            task_id: "a".into(),
+            assignee: "builder".into(),
+        }]
+    );
+}
+
+#[test]
+fn reporting_a_task_records_the_report_for_the_lead_and_readies_dependants() {
+    let f = Fixture::new(None);
+    f.start(vec![
+        task("a", "builder", TaskAccess::Write, &[]),
+        task("b", "reviewer", TaskAccess::Read, &["a"]),
+    ]);
+    let claim = f.claim("builder").unwrap();
+    f.plan(f.report(&claim, Outcome::Completed)).unwrap();
+    assert_eq!(
+        plan_events(&f)[1..],
+        [
+            EventKind::PlanTaskReported {
+                plan: f.id,
+                task_id: "a".into(),
+                assignee: "builder".into(),
+                lead: "lead".into(),
+                outcome: Outcome::Completed,
+            },
+            EventKind::PlanTaskReady {
+                plan: f.id,
+                task_id: "b".into(),
+                assignee: "reviewer".into(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_recovered_task_is_ready_again_and_the_last_report_still_names_the_lead() {
+    let f = Fixture::new(None);
+    f.start(vec![task("a", "builder", TaskAccess::Read, &[])]);
+    let claim = f.claim("builder").unwrap();
+    f.plan(f.report(&claim, Outcome::Blocked)).unwrap();
+    f.plan(Command::Recover {
+        plan_id: f.id,
+        task_id: "a".into(),
+        attempt_id: claim.attempt_id,
+        assignee: None,
+        confirm_stopped: false,
+    })
+    .unwrap();
+    let events = plan_events(&f);
+    assert_eq!(events.len(), 3);
+    assert!(matches!(
+        events[1],
+        EventKind::PlanTaskReported {
+            outcome: Outcome::Blocked,
+            ..
+        }
+    ));
+    assert!(matches!(&events[2], EventKind::PlanTaskReady { task_id, .. } if task_id == "a"));
+    // Finishing the only task closes the plan; the report still names its lead.
+    let claim = f.claim("builder").unwrap();
+    f.plan(f.report(&claim, Outcome::Completed)).unwrap();
+    assert!(matches!(
+        plan_events(&f).last(),
+        Some(EventKind::PlanTaskReported { lead, .. }) if lead == "lead"
+    ));
+}
+
+#[test]
+fn sending_a_revision_back_records_it_for_the_lead() {
+    let f = Fixture::new(None);
+    f.plan(f.create()).unwrap();
+    f.plan(f.proposal(0, vec![task("a", "builder", TaskAccess::Write, &[])]))
+        .unwrap();
+    f.plan(Command::SendBack {
+        plan_id: f.id,
+        revision: 1,
+        note: "Include review".into(),
+    })
+    .unwrap();
+    assert_eq!(
+        plan_events(&f),
+        vec![EventKind::PlanSentBack {
+            plan: f.id,
+            lead: "lead".into(),
+        }]
+    );
 }
