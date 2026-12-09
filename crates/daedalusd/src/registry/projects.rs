@@ -206,6 +206,7 @@ impl Registry {
         let mut recent = std::mem::take(&mut state.recent_projects);
         deduplicate_projects(&mut recent);
         *self.recent_projects.write().await = recent;
+        *self.project_order.write().await = std::mem::take(&mut state.project_order);
         self.project_setups.write().await.restore(state);
     }
 }

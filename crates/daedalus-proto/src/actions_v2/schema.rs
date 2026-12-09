@@ -289,6 +289,7 @@ fn description(kind: ActionKind) -> &'static str {
         ProvisionWorkspace => "Provision missing default terminals",
         RecentProjects => "List recent daemon-host projects",
         CloseWorkspace => "Close a workspace with explicit teardown options",
+        SetProjectOrder => "Set the order of project repositories in workspace lists",
         DiscoverWorktrees => "Discover worktrees on the daemon host",
         CreateWorktree => "Open a workspace in a new or existing branch",
         InspectSetup => "Inspect suggested commands and available executables",
@@ -550,10 +551,9 @@ fn output(kind: ActionKind) -> Value {
         | AgentFinish
         | AgentCancel
         | AgentSend => agent_bus(ReplyShape::Updated),
-        CloseWorkspace | RunWorkspaceAction | ClosePane | TerminalInput | TerminalBytes
-        | TerminalPaste | TerminalResize | PublishStatus | ClearStatus | SetAgentStatus => {
-            result("rpc", json!({"const": "Ok"}))
-        }
+        CloseWorkspace | SetProjectOrder | RunWorkspaceAction | ClosePane | TerminalInput
+        | TerminalBytes | TerminalPaste | TerminalResize | PublishStatus | ClearStatus
+        | SetAgentStatus => result("rpc", json!({"const": "Ok"})),
     }
 }
 

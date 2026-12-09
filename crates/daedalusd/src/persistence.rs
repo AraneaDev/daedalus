@@ -91,6 +91,9 @@ pub struct PersistedState {
     pub workspace_setups: Vec<PersistedWorkspaceSetup>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub retired_compose_projects: BTreeSet<String>,
+    /// Repository paths in the order clients list their project groups.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub project_order: Vec<PathBuf>,
 }
 
 impl Default for PersistedState {
@@ -102,6 +105,7 @@ impl Default for PersistedState {
             project_setups: Vec::new(),
             workspace_setups: Vec::new(),
             retired_compose_projects: BTreeSet::new(),
+            project_order: Vec::new(),
         }
     }
 }
@@ -625,6 +629,7 @@ mod tests {
             }],
             workspace_setups: Vec::new(),
             retired_compose_projects: BTreeSet::from(["shared-legacy".to_string()]),
+            project_order: Vec::new(),
         }
     }
 

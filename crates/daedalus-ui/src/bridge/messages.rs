@@ -165,6 +165,10 @@ pub enum UiCommand {
         pane_id: PaneId,
         session: u64,
     },
+    /// Store the sidebar order of project repositories on the daemon.
+    SetProjectOrder {
+        repositories: Vec<std::path::PathBuf>,
+    },
     CloseWorkspace {
         id: WorkspaceId,
         compose_down: bool,

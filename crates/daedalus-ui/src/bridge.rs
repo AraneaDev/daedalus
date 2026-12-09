@@ -575,6 +575,9 @@ async fn handle_command(
                 Err(error) => return Err(error),
             }
         }
+        UiCommand::SetProjectOrder { repositories } => {
+            workspace::set_project_order(conn, sink, repositories).await?;
+        }
         UiCommand::CloseWorkspace {
             id,
             compose_down,

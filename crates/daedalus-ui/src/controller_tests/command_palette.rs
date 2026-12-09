@@ -679,3 +679,63 @@ fn close_uses_authoritative_compose_availability_on_open_and_submit() {
         matches!(w.command(), UiCommand::CloseWorkspace { id: target, compose_down: false, .. } if target == id)
     );
 }
+
+#[test]
+fn moving_a_project_sends_the_full_repository_order_and_stops_at_the_edges() {
+    let mut w = Workbench::new();
+    w.app.state.connection = ConnectionState::Connected;
+    let mut first = workspace("First");
+    first.project.repository = Some("/src/first".into());
+    let mut second = workspace("Second");
+    second.project.repository = Some("/src/second".into());
+    let loose = workspace("Loose");
+    w.app.handle_daemon_event(UiEvent::WorkspacesLoaded(vec![
+        first.clone(),
+        second.clone(),
+        loose.clone(),
+    ]));
+    w.app.handle_ui_action(UiAction::SelectWorkspace(second.id));
+    while !w.idle() {}
+
+    w.app.handle_ui_action(UiAction::ToggleCommandPalette);
+    let labels: Vec<_> = w
+        .app
+        .state
+        .action_palette
+        .commands
+        .iter()
+        .map(|command| command.label())
+        .collect();
+    assert!(labels.contains(&"Move project up"), "{labels:?}");
+    assert!(!labels.contains(&"Move project down"), "{labels:?}");
+    use daedalus_ui::state::GlobalCommand;
+    let up = GlobalCommand::MoveProjectUp;
+    assert_eq!(up.shortcut(false, false), Some("Ctrl+Shift+PageUp"));
+    assert_eq!(
+        GlobalCommand::MoveProjectDown.shortcut(true, false),
+        Some("Ctrl+Shift+PageDown")
+    );
+    w.app
+        .handle_ui_action(UiAction::CommandPaletteSetQuery("move project up".into()));
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(
+        matches!(w.command(), UiCommand::SetProjectOrder { repositories }
+        if repositories == [std::path::PathBuf::from("/src/second"), "/src/first".into()])
+    );
+
+    // The bottom repository and a folder outside any repository stay put.
+    w.app.handle_ui_action(UiAction::MoveProject { up: false });
+    assert!(w.idle());
+    w.app.handle_ui_action(UiAction::SelectWorkspace(loose.id));
+    while !w.idle() {}
+    w.app.handle_ui_action(UiAction::MoveProject { up: true });
+    assert!(w.idle());
+
+    w.app.handle_ui_action(UiAction::SelectWorkspace(first.id));
+    while !w.idle() {}
+    w.app.handle_ui_action(UiAction::MoveProject { up: false });
+    assert!(
+        matches!(w.command(), UiCommand::SetProjectOrder { repositories }
+        if repositories == [std::path::PathBuf::from("/src/second"), "/src/first".into()])
+    );
+}

@@ -1,8 +1,9 @@
 import { imageTabId } from "./workbench-image-preview.js";
 import { button, byId, element, on } from "./workbench-ui.js";
+import { movedProjectOrder } from "./workbench-workspace-rail-model.js";
 
 export function createCommandPalette({
-  activeWorkspace, paneId, features, capture, closeSelectedTerminal, currentSavedRunners, dialogs, focusTerminalCapture, imagePreview, openPaneForm, openProjectActions, openWorkspaceSessions, paneSummary, refreshAll, runSavedTests, selectTerminalTab, showDiagnostics, showDialog, showFailure, showTerminalMenu, toggleSearch, toggleTheme, workspaceMenuScope,
+  activeWorkspace, announce, execute, sidebarWorkspaces, paneId, features, capture, closeSelectedTerminal, currentSavedRunners, dialogs, focusTerminalCapture, imagePreview, openPaneForm, openProjectActions, openWorkspaceSessions, paneSummary, refreshAll, runSavedTests, selectTerminalTab, showDiagnostics, showDialog, showFailure, showTerminalMenu, toggleSearch, toggleTheme, workspaceMenuScope,
 }) {
   const commands = byId("commands");
   const commandQuery = byId("command-query");
@@ -32,6 +33,22 @@ export function createCommandPalette({
 
   const command = (label, run, available, action, extra = {}) => ({ label, run, available, action, ...extra });
 
+  // The daemon keeps the order and every window reads it back from the workspace list.
+  function moveProject(up) {
+    const connected = byId("empty-state").dataset.kind !== "unavailable";
+    const repositories = connected && movedProjectOrder([...sidebarWorkspaces().values()], activeWorkspace()?.id, up);
+    const run = async () => {
+      try {
+        await execute("workspace.set_project_order", { repositories });
+        await refreshAll();
+      } catch (error) {
+        announce(error.message, true);
+      }
+    };
+    return command(up ? "Move project up" : "Move project down", run, Boolean(repositories), "workspace.set_project_order",
+      { icon: up ? "chevron-up" : "chevron-down" });
+  }
+
   function commandGroups({ terminalView, hasWorkspace, hasTerminal }) {
     return {
       Workspace: [
@@ -45,6 +62,8 @@ export function createCommandPalette({
         command("Workspace actions", () => byId("workspace-actions").click(), hasWorkspace, null, { icon: "launch" }),
         command("Launch or stop sessions", () => openWorkspaceSessions(workspaceMenuScope()), hasWorkspace, null, { icon: "split" }),
         command("Run saved tests", runSavedTests, currentSavedRunners().length > 0, "setup.launch_runner", { keywords: "run tests saved runners" }),
+        moveProject(true),
+        moveProject(false),
         command("Project actions", () => openProjectActions(workspaceMenuScope()), Boolean(activeWorkspace()?.manifest?.actions?.length), null, { icon: "launch" }),
       ],
       Terminal: [

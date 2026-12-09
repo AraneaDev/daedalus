@@ -3538,3 +3538,141 @@ async fn held_live_snapshot_recovery_does_not_delay_primary_input() {
         .expect("a held live snapshot blocked primary input");
     }
 }
+
+#[tokio::test]
+async fn project_order_uses_the_typed_action_or_asks_to_upgrade_the_daemon() {
+    use daedalus_proto::actions_v2::{ActionReply, ActionRequest, EventCursor};
+    use tokio::net::{TcpListener, TcpStream};
+    use uuid::Uuid;
+
+    async fn respond(peer: &mut TcpStream, id: u64, payload: ResponsePayload) {
+        write_frame(
+            peer,
+            &ServerMessage::Response {
+                id,
+                result: Ok(payload),
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    for typed in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let bridge = DaemonBridge::start(
+            BridgeConfig {
+                bootstrap_explicit_dir: false,
+                socket_path: format!("tcp://{}", listener.local_addr().unwrap()).into(),
+                initial_dir: ".".into(),
+                default_agent: AgentPreset::Shell,
+                auto_spawn_daemon: false,
+                auth_token: Some("fixture-token".into()),
+            },
+            Arc::new(ChannelSink { tx }),
+        );
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let (mut session, _) = listener.accept().await.unwrap();
+            let action_v2_ids = if typed {
+                vec!["workspace.set_project_order".into()]
+            } else {
+                Vec::new()
+            };
+            for (expected, response) in [
+                (
+                    ClientMessage::Authenticate {
+                        token: "fixture-token".into(),
+                    },
+                    ResponsePayload::Ok,
+                ),
+                (
+                    ClientMessage::Ping,
+                    ResponsePayload::Pong(daedalus_proto::PongInfo {
+                        version: "test".into(),
+                        action_v2_ids,
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    ClientMessage::Subscribe {
+                        pane_ids: None,
+                        project_setup_events: false,
+                    },
+                    ResponsePayload::Ok,
+                ),
+                (
+                    ClientMessage::ListWorkspaces,
+                    ResponsePayload::Workspaces(vec![]),
+                ),
+            ] {
+                let request: Request = read_frame(&mut session).await.unwrap().unwrap();
+                assert_eq!(request.payload, expected);
+                respond(&mut session, request.id, response).await;
+            }
+            while !matches!(events.recv().await.unwrap(), UiEvent::Connected) {}
+
+            let repositories = vec!["/src/second".into(), "/src/first".into()];
+            assert!(bridge.send(UiCommand::SetProjectOrder {
+                repositories: repositories.clone(),
+            }));
+            if typed {
+                let request: Request = read_frame(&mut session).await.unwrap().unwrap();
+                let ClientMessage::ExecuteActionV2(call) = request.payload else {
+                    panic!("expected the typed project order action")
+                };
+                assert_eq!(
+                    call.request,
+                    ActionRequest::SetProjectOrder {
+                        repositories: repositories.clone(),
+                    }
+                );
+                assert!(call.request_id.is_some(), "a write carries a request id");
+                respond(
+                    &mut session,
+                    request.id,
+                    ResponsePayload::ActionV2(Box::new(ActionReply {
+                        result: ResponsePayload::Ok.into(),
+                        cursor: EventCursor {
+                            epoch: Uuid::new_v4(),
+                            sequence: 1,
+                        },
+                    })),
+                )
+                .await;
+            }
+            // The next frame on the session belongs to this later command, so an older
+            // daemon was never sent the project order.
+            assert!(bridge.send(UiCommand::ReconcileWorkspaceMembership));
+            let request: Request = read_frame(&mut session).await.unwrap().unwrap();
+            assert_eq!(request.payload, ClientMessage::ListWorkspaces);
+            respond(
+                &mut session,
+                request.id,
+                ResponsePayload::Workspaces(vec![]),
+            )
+            .await;
+            let mut toasts = Vec::new();
+            loop {
+                match events.recv().await.unwrap() {
+                    UiEvent::Toast { message, is_error } => toasts.push((message, is_error)),
+                    UiEvent::WorkspaceMembershipLoaded(_) => break,
+                    _ => {}
+                }
+            }
+            if typed {
+                assert!(toasts.is_empty(), "{toasts:?}");
+            } else {
+                assert_eq!(
+                    toasts,
+                    [("Upgrade the daemon to reorder projects.".to_string(), true)]
+                );
+            }
+            tokio::task::spawn_blocking(move || bridge.shutdown())
+                .await
+                .unwrap();
+            drop(session);
+        })
+        .await
+        .expect("project order bridge test stalled");
+    }
+}
