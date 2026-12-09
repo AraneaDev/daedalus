@@ -94,3 +94,117 @@ pub(super) async fn claimed(
     };
     Ok(claimed_in(&bus.tasks, board.active.as_ref(), name))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use daedalus_proto::agent_bus::Outcome;
+    use daedalus_proto::agent_plan::{Attempt, PlanStatus, Task as PlanTask, TaskAccess, TaskSpec};
+
+    const PLAN: Uuid = Uuid::from_u128(10);
+    const OPEN: Uuid = Uuid::from_u128(11);
+
+    fn attempt(assignee: &str, outcome: Option<Outcome>) -> Attempt {
+        Attempt {
+            id: if outcome.is_none() {
+                OPEN
+            } else {
+                Uuid::from_u128(12)
+            },
+            assignee: assignee.into(),
+            pane: PaneId(Uuid::from_u128(1)),
+            outcome,
+            result: None,
+        }
+    }
+
+    fn plan(status: TaskStatus, attempts: Vec<Attempt>) -> Plan {
+        Plan {
+            id: PLAN,
+            goal: "Ship".into(),
+            lead: "lead".into(),
+            team: vec!["builder".into()],
+            revision: 1,
+            status: PlanStatus::Running,
+            approval: None,
+            feedback: None,
+            cancellation_reason: None,
+            tasks: vec![PlanTask {
+                spec: TaskSpec {
+                    id: "build".into(),
+                    assignee: "builder".into(),
+                    goal: "Build it".into(),
+                    done_when: "It builds".into(),
+                    dependencies: vec![],
+                    access: TaskAccess::Write,
+                    expected_outputs: vec![],
+                },
+                status,
+                attempts,
+                recoveries: vec![],
+            }],
+        }
+    }
+
+    fn direct(claimed: bool) -> Task {
+        Task {
+            id: Uuid::from_u128(20),
+            from: "lead".into(),
+            to: "builder".into(),
+            goal: "Direct".into(),
+            done_when: "done".into(),
+            artifacts: vec![],
+            claimed,
+        }
+    }
+
+    fn plan_claim() -> Option<Claimed> {
+        Some(Claimed::Plan {
+            plan_id: PLAN,
+            task_id: "build".into(),
+            attempt_id: OPEN,
+        })
+    }
+
+    #[test]
+    fn a_running_plan_task_with_the_callers_open_attempt_is_claimed() {
+        let plan = plan(
+            TaskStatus::Running,
+            vec![
+                attempt("builder", Some(Outcome::Blocked)),
+                attempt("builder", None),
+            ],
+        );
+        assert_eq!(claimed_in(&[], Some(&plan), "builder"), plan_claim());
+    }
+
+    #[test]
+    fn a_plan_attempt_wins_over_a_claimed_direct_task() {
+        let plan = plan(TaskStatus::Running, vec![attempt("builder", None)]);
+        assert_eq!(
+            claimed_in(&[direct(true)], Some(&plan), "builder"),
+            plan_claim()
+        );
+    }
+
+    #[test]
+    fn someone_elses_or_a_closed_attempt_falls_back_to_the_direct_task() {
+        let direct_claim = Some(Claimed::Direct {
+            task: Uuid::from_u128(20),
+        });
+        let others = plan(TaskStatus::Running, vec![attempt("reviewer", None)]);
+        let closed = plan(
+            TaskStatus::Running,
+            vec![attempt("builder", Some(Outcome::Completed))],
+        );
+        let ready = plan(TaskStatus::Ready, vec![attempt("builder", None)]);
+        for plan in [&others, &closed, &ready] {
+            assert_eq!(
+                claimed_in(&[direct(true)], Some(plan), "builder"),
+                direct_claim
+            );
+            assert_eq!(claimed_in(&[], Some(plan), "builder"), None);
+        }
+        assert_eq!(claimed_in(&[direct(false)], None, "builder"), None);
+    }
+}
