@@ -185,3 +185,41 @@ fn stop_confirmation_retires_when_stopping_no_longer_applies() {
             .any(|command| matches!(command, UiCommand::StopWorkspace { .. }))
     );
 }
+
+#[test]
+fn a_workspace_with_running_containers_but_no_terminals_can_still_stop() {
+    let container = |name: &str, state: &str| daedalus_proto::types::ContainerHealth {
+        name: name.into(),
+        service: None,
+        state: state.into(),
+        health: None,
+        ports: Vec::new(),
+    };
+    let mut hotel = workspace("Hotel");
+    hotel.panes.clear();
+    hotel.default_panes_pending = Some(false);
+    hotel.compose_project_name = Some("application-hotel".into());
+    hotel.containers = vec![container("db", "running"), container("app", "exited")];
+    let (mut w, ids) = running(&[hotel]);
+
+    open_from_palette(&mut w);
+    assert_eq!(w.app.state.stop_workspace_modal.target, Some(ids[0]));
+    assert_eq!(
+        w.app.state.stopping_workspace_notice().as_deref(),
+        Some(
+            "This runs docker compose stop for 1 running container. \
+             Containers and volumes are kept. Start workspace brings them back."
+        )
+    );
+    w.app
+        .handle_ui_action(UiAction::WorkspaceStop(StopWorkspaceAction::Confirm));
+    assert!(matches!(
+        w.command(),
+        UiCommand::StopWorkspace { workspace_id, .. } if workspace_id == ids[0]
+    ));
+
+    // Once every container is down there is nothing left for Stop to do.
+    w.app.state.workspaces[0].containers = vec![container("db", "exited")];
+    w.app.state.refresh_stop_workspace_modal();
+    assert!(w.app.state.active_stoppable_workspace().is_none());
+}
