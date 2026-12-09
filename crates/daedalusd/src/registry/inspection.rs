@@ -17,7 +17,9 @@ impl Registry {
                 .collect()
         };
 
-        snapshot.sort_by_key(|(info, _)| info.slot_index);
+        let order = self.project_order.read().await;
+        snapshot.sort_by_cached_key(|(info, _)| super::project_order::list_position(info, &order));
+        drop(order);
 
         let mut out = Vec::with_capacity(snapshot.len());
         for (info, handles) in snapshot {

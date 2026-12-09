@@ -728,6 +728,9 @@ on("empty-create-workspace", "click", () => void features.setup.askWorkspace());
 
 const { commandIcons } = createCommandPalette({
   activeWorkspace: () => session.activeWorkspace,
+  announce,
+  execute,
+  sidebarWorkspaces,
   paneId: () => session.paneId,
   features: () => features,
   capture,

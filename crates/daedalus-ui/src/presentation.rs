@@ -74,9 +74,10 @@ pub(crate) fn workspace_branch_badge(ws: &WorkspaceView) -> Option<(String, bool
 pub(crate) fn format_docker_health(containers: &[ContainerHealth]) -> Option<(String, bool)> {
     let (healthy, total) = docker_health_counts(containers)?;
     if healthy == total {
-        Some((format!("{healthy}/{total} up"), true))
+        Some((format!("docker {healthy}/{total}"), true))
     } else {
-        Some((format!("{healthy}/{total} up !"), false))
+        // The `!` keeps "something is down" readable without the colour.
+        Some((format!("docker {healthy}/{total} !"), false))
     }
 }
 
@@ -195,5 +196,38 @@ mod tests {
             "↑3"
         );
         assert_eq!(format_git_status_suffix(&GitWorkspaceStatus::default()), "");
+    }
+
+    fn container(state: &str, health: Option<&str>) -> ContainerHealth {
+        ContainerHealth {
+            name: "app".into(),
+            service: None,
+            state: state.into(),
+            health: health.map(Into::into),
+            ports: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn docker_health_label_names_docker_and_flags_containers_that_are_down() {
+        assert_eq!(format_docker_health(&[]), None);
+        assert_eq!(
+            format_docker_health(&[
+                container("running", None),
+                container("running", Some("healthy"))
+            ]),
+            Some(("docker 2/2".to_string(), true))
+        );
+        assert_eq!(
+            format_docker_health(&[
+                container("exited", None),
+                container("running", Some("healthy"))
+            ]),
+            Some(("docker 1/2 !".to_string(), false))
+        );
+        assert_eq!(
+            format_docker_health(&[container("running", Some("unhealthy"))]),
+            Some(("docker 0/1 !".to_string(), false))
+        );
     }
 }
