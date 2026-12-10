@@ -73,11 +73,11 @@
   }
 }
 @media (pointer: coarse) {
-  :is(#agent-board, #settings, #widget-editor, #create-workspace, #setup-review, .dialog-actions) button:where(:not(.board-task-card > button, .approve-action, [data-agent-action="agent.approve"], dialog > header > button, .workspace-composer-field > .file-field)) {
+  :is(#agent-board, #settings, #widget-editor, #create-workspace, #setup-review, .dialog-actions) button:where(:not(.board-work-card > button, .board-card-body, .approve-action, [data-agent-action="agent.approve"], dialog > header > button, .workspace-composer-field > .file-field)) {
     position: relative; isolation: isolate;
     background: transparent; border-color: transparent; box-shadow: none;
   }
-  :is(#agent-board, #settings, #widget-editor, #create-workspace, #setup-review, .dialog-actions) button:where(:not(.board-task-card > button, .approve-action, [data-agent-action="agent.approve"], dialog > header > button, .workspace-composer-field > .file-field))::after {
+  :is(#agent-board, #settings, #widget-editor, #create-workspace, #setup-review, .dialog-actions) button:where(:not(.board-work-card > button, .board-card-body, .approve-action, [data-agent-action="agent.approve"], dialog > header > button, .workspace-composer-field > .file-field))::after {
     content: ""; z-index: -1; position: absolute; pointer-events: none;
     inset: calc((var(--control-touch-height) - var(--button-height) - 2px) / 2) 0;
     border: 1px solid var(--button-stroke); border-radius: inherit;
@@ -87,7 +87,7 @@
 }
 @media (pointer: coarse) and (forced-colors: active) {
   :is(#agent-board, #settings, #widget-editor, #create-workspace, #setup-review, .dialog-actions) button:is([aria-current="true"], [aria-pressed="true"])::after { border-inline-start-color: Highlight; }
-  #agent-board .board-task-card > button[aria-current="true"] { border-inline-start: 3px solid Highlight; }
+  #agent-board .board-work-card > button[aria-current="true"] { border-inline-start: 3px solid Highlight; }
   #agent-board button:is([aria-current="true"], [aria-pressed="true"], .plan-task-row > [aria-expanded="true"])::after {
     border-inline-start: 3px solid Highlight;
   }
@@ -108,7 +108,7 @@
     inset-inline: 3px;
   }
 }
-#agent-board:has(#board-draft-controls:not([hidden])[aria-expanded="false"]) :is(#board-context, #board-guidance) {
+#agent-board:has(#board-draft-controls:not([hidden])[aria-expanded="false"]) #board-context {
   display: none;
 }
 
@@ -138,7 +138,6 @@
   justify-content: center; justify-self: start; color: var(--muted);
 }
 #agent-board .board-refresh:hover:not([aria-disabled="true"]) { color: var(--accent); }
-#refresh-participants[aria-disabled="true"] { opacity: .7; cursor: default; }
 .board-refresh-tooltip { display: none; }
 .board-refresh:focus-visible { z-index: 1; }
 .board-refresh:focus-visible > .board-refresh-tooltip {
@@ -155,10 +154,8 @@
 @media (max-width: 630px), (pointer: coarse) {
   #agent-board .board-refresh { inline-size: 44px; }
 }
-#participants-status { padding-inline: 9px; }
-#participants-status:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-#board-guidance { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1) var(--space-2); color: var(--muted); }
-#agent-board[data-switching-workspace] :is(#reload-board, #board-draft-controls, #board-context, #board-guidance, #board-content) {
+#board-team-status:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+#agent-board[data-switching-workspace] :is(#reload-board, #board-draft-controls, #board-context, #board-content) {
   display: none;
 }
 #board-status:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -174,7 +171,7 @@
   color: var(--danger); border-inline-start-color: var(--danger);
 }
 #board-operation-submit[aria-disabled="true"] { opacity: .7; cursor: default; }
-:is(#inbox-status, #timeline-status, #participants-status)[data-error] { color: var(--danger); }
+:is(#inbox-status, #timeline-status, #board-team-status)[data-error] { color: var(--danger); }
 /* Mission control: Needs you, Team, Work and Conversation on one screen. The breakpoints and
    widths are the native board's (`agent_board::mission`), measured on the board's width. */
 #board-content {
@@ -194,23 +191,6 @@
 #board-content:not([data-goal-front]) > #board-drawer > #board-plan,
 #board-content[data-goal-front] > #board-drawer > #board-operation { display: none; }
 #board-drawer > #board-plan { padding: var(--space-2); }
-#board-start-agent { justify-self: start; }
-.board-task-filter { position: relative; width: min(316px, 100%); }
-.board-task-filter label {
-  position: absolute; inset: 0 auto 0 9px; display: flex; align-items: center;
-  color: var(--muted); font-size: 12px; pointer-events: none;
-}
-#agent-board #board-task-filter {
-  width: 100%; padding-inline-start: 50%; border-radius: 6px; background-color: var(--header);
-}
-@media (forced-colors: none) {
-  #agent-board #board-task-filter { background-image: none; }
-  .board-task-filter::after {
-    content: ""; position: absolute; inset-block: 0; inset-inline-end: 9px;
-    width: 14px; height: 14px; margin-block: auto; pointer-events: none;
-    background: var(--muted); mask: url("/workbench-icons/chevron-down.svg") center / contain no-repeat;
-  }
-}
 #board-work > :is(#board-new-goal-status, #board-claim-controls):empty { display: none; }
 #board-attention {
   padding: var(--space-2); border: 1px solid var(--line); border-radius: var(--radius); background: var(--board-panel);
@@ -218,14 +198,22 @@
 #board-attention-heading { padding-inline: var(--space-1); margin: 0; }
 #board-attention-list { gap: 4px; margin-block: 4px; }
 #board-attention-list article {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
-  gap: 0 8px; padding: 4px 6px 4px 9px; background: var(--board-panel);
+  display: flex; flex-wrap: wrap; align-items: center;
+  gap: 4px 8px; padding: 4px 6px 4px 9px; background: var(--board-panel);
 }
-#board-attention-list article > :is(h3, p) { grid-column: 1; }
-#board-attention-list article > button { grid-column: 2; grid-row: 1 / span 2; }
-#board-attention-list article > p { font-size: 12px; }
+/* A row's title and detail take the room; its decisions sit beside them, or under them when
+   the row is too narrow for both. */
+.board-attention-text { flex: 1 1 10rem; min-inline-size: 0; }
+.board-attention-text > :is(h3, p) { margin: 0; overflow-wrap: break-word; }
+.board-attention-text > p { font-size: 12px; }
+#board-attention-list article > .controls { flex: none; flex-wrap: nowrap; gap: var(--space-1); margin-inline-start: auto; }
+/* The setup step reads as guidance: its detail, then the action under it. */
+#board-attention-list article[data-attention-kind="setup"] > .board-attention-text { flex-basis: 100%; }
+#board-attention-list article[data-attention-kind="setup"] > .controls { margin-inline-start: 0; }
+#board-attention-empty { margin: 4px 0 0; padding-inline: var(--space-1); }
+#board-attention-more { justify-self: start; margin-inline-start: var(--space-1); }
 #agent-board .plan-overview { padding: 8px; background: var(--board-panel); }
-#board-plan:has(.plan-overview[data-expanded]) ~ :is(#board-standalone-bar, .board-task-filter, #board-claim-controls, #board-task-list) { display: none; }
+#board-plan:has(.plan-overview[data-expanded]) ~ :is(#board-work-filter, #board-claim-controls, #board-columns) { display: none; }
 #board-plan[data-overview] > :is(h2, p) { padding-inline: 9px; }
 #board-plan-overview { justify-content: center; }
 #agent-board[data-plan-overview] #board-plan[data-overview] > .plan-detail-bar h2 { font-size: 16px; }
@@ -269,40 +257,81 @@
   background: var(--board-panel);
 }
 #agent-board .plan-team :is(li, button) { width: 100%; }
-#board-standalone-heading { margin: 0; }
-/* Pending approvals are a jump to the decisions above, so they sit on the Standalone tasks
-   heading, at its end. */
-.board-section-heading:not(:has(> :not([hidden]))) { display: none; }
-#board-standalone-bar > #board-approval-summary { margin-inline-start: auto; }
-#board-task-list { display: grid; gap: var(--space-2); }
-.board-task-group {
-  display: grid; align-content: start; gap: var(--space-2);
-  padding: var(--space-2); background: var(--board-panel);
-  border: 1px solid var(--line); border-radius: var(--radius);
+/* Work: the filter chip, the claim rows and three columns by stage. The columns sit side by side
+   while Work is at least 400 px wide and stack below that. */
+#board-work { container: board-work / inline-size; }
+#board-work-filter { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1) var(--space-2); margin: 0; }
+#board-work-filter[hidden] { display: none; }
+#board-work-filter-text { padding: 2px 10px; border-radius: 999px; background: var(--board-active); color: var(--accent); }
+#board-claim-controls { display: grid; gap: var(--space-1); }
+.board-claim { display: flex; align-items: center; gap: var(--space-2); margin: 0; padding-inline: 9px; }
+.board-claim > span { flex: 1 1 auto; min-inline-size: 0; overflow-wrap: anywhere; }
+#board-columns { display: grid; gap: var(--space-2); grid-template-columns: minmax(0, 1fr); }
+@container board-work (min-width: 400px) {
+  #board-columns { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
-#agent-board .board-task-group > h3 {
-  display: flex; align-items: center; min-height: 28px; margin: 0; font-weight: 600;
+.board-column {
+  display: grid; align-content: start; gap: var(--space-1); min-inline-size: 0; min-block-size: 120px;
+  padding: var(--space-2); background: var(--board-panel); border: 1px solid var(--line); border-radius: var(--radius);
 }
-.board-count { margin-inline-start: .25em; color: var(--muted); font-weight: 400; }
-.board-task-empty { padding-block: var(--space-2); color: var(--muted); }
-.board-task-card { min-width: 0; }
-#agent-board .board-task-card > button {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto; justify-items: start; gap: var(--space-1);
-  width: 100%; text-align: start; padding: var(--space-2);
-  background: var(--header); border: 1px solid var(--button-stroke); border-radius: var(--radius);
+#agent-board .board-column > h4 { display: flex; align-items: center; min-block-size: 28px; margin: 0; font-weight: 600; }
+.board-column-cards { display: grid; gap: var(--space-1); min-inline-size: 0; }
+.board-column-empty { margin: 0; padding-block: var(--space-1); }
+.board-work-card {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--space-1); min-inline-size: 0;
+  padding: var(--space-1); background: var(--header); border: 1px solid var(--line); border-radius: var(--radius);
 }
-#agent-board .board-task-card > button::before {
-  grid-column: 2; grid-row: 1 / span 2; align-self: center; margin-inline-end: 0;
+#agent-board .board-work-card > .board-work-title {
+  flex: 1 1 100%; justify-content: flex-start; min-inline-size: 0; text-align: start; font-weight: 500;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
-.board-task-card :is(.board-task-goal, .board-task-recipient) { grid-column: 1; }
-.board-task-goal { min-width: 0; font-weight: 500; }
-.board-task-recipient {
-  max-width: 100%; color: var(--muted); font-size: 12px;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+#agent-board .board-work-card > .board-work-title[aria-current="true"] { color: var(--accent); }
+.board-work-card > p { margin: 0; padding-inline: var(--space-1); font-size: 12px; overflow-wrap: anywhere; }
+.board-work-card > .board-meta:first-of-type { flex: 1 1 auto; }
+.board-last-line { color: var(--muted); font: 12px/16px var(--mono); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.board-pill {
+  display: inline-flex; align-items: center; padding: 0 7px; min-block-size: 18px;
+  border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 11px; white-space: nowrap;
 }
-#agent-board .board-task-card > button:is(:hover, [aria-current="true"]) {
-  background: var(--board-active); color: var(--accent);
+.board-state-pill[data-tone="working"] { color: var(--success); border-color: currentColor; }
+.board-state-pill[data-tone="waiting"] { color: var(--warning); border-color: currentColor; }
+.board-state-pill[data-tone="bad"] { color: var(--danger); border-color: currentColor; }
+.board-state-pill[data-tone="offline"] { color: var(--muted); border-style: dashed; }
+.board-column-more { justify-self: start; }
+/* Team: one card per agent. The body filters the work; the routine actions share one row with
+   Remove apart at its end. */
+#agent-board {
+  --client-claude: #d97757; --client-codex: #9aa4ff; --client-agy: #4fa3f7; --client-unknown: #8a8f98;
 }
+#board-agent-cards { display: grid; gap: var(--space-2); }
+.board-agent-card {
+  display: grid; gap: var(--space-1); min-inline-size: 0; padding: var(--space-1);
+  background: var(--board-panel); border: 1px solid var(--line); border-radius: var(--radius);
+}
+#agent-board .board-card-body {
+  display: grid; justify-items: start; gap: 2px; inline-size: 100%; min-inline-size: 0; padding: var(--space-1);
+  text-align: start; background: transparent; border-color: transparent;
+}
+#agent-board .board-card-body[aria-pressed="true"] { background: var(--board-active); border-color: var(--accent); }
+.board-card-body > span { max-inline-size: 100%; min-inline-size: 0; overflow-wrap: anywhere; }
+.board-card-title { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); font-weight: 600; }
+.board-card-body > span:not(.board-card-title) { color: var(--muted); font-size: 12px; }
+.board-card-live { font-family: var(--mono); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.board-client-mark {
+  display: inline-grid; place-items: center; inline-size: 18px; block-size: 18px; border-radius: 4px;
+  background: var(--client-unknown); color: #111; font-size: 11px; font-weight: 700;
+}
+.board-client-mark[data-client="claude"] { background: var(--client-claude); }
+.board-client-mark[data-client="codex"] { background: var(--client-codex); }
+.board-client-mark[data-client="agy"] { background: var(--client-agy); }
+@media (forced-colors: active) {
+  .board-client-mark { border: 1px solid CanvasText; }
+}
+.board-agent-card > .controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
+.board-agent-card > .board-card-actions { flex-wrap: nowrap; }
+.board-agent-card .controls button { flex: none; min-inline-size: 0; justify-content: center; padding-inline: var(--space-3); }
+#board-team-empty, #board-team-next { margin: 0; padding-inline: 9px; color: var(--muted); }
+#board-add-terminal { justify-self: start; }
 .board-panel {
   min-width: 0; padding: 0 var(--space-2) var(--space-2); background: var(--board-panel);
   border: 1px solid var(--line); border-radius: var(--radius);
@@ -500,7 +529,7 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   #board-operation[data-registration] #board-operation-fields > :is(input, select) { min-width: 0; }
   #board-operation[data-registration] .board-operation-footer { margin-block-start: auto; }
 }
-.board-policy, #board-agent-list, .board-participant, #inbox-chooser, #board-registration {
+.board-policy, #inbox-chooser {
   display: grid; gap: var(--space-1);
 }
 .board-policy {
@@ -520,38 +549,25 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 @media (pointer: coarse) {
   #agent-board #inbox-recipient { min-block-size: 44px; }
 }
-.board-policy h4, .board-participant header, .board-thread-heading h4 { padding-inline: 9px; }
+.board-policy h4, .board-thread-heading h4 { padding-inline: 9px; }
 #board-policy-draft { margin: 0; padding-inline: 9px; color: var(--muted); font-size: 12px; }
-.board-policy-choices, #inbox-chooser li, #board-registration li, .board-thread-heading {
+.board-policy-choices, #inbox-chooser li, .board-thread-heading {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: var(--space-1);
 }
 /* Label-sized choices; in a narrow Team column they stack. */
 .board-policy-choices { grid-template-columns: repeat(auto-fit, 136px); max-inline-size: 100%; }
 #agent-board :is(.board-policy-choices button, #save-approval-mode) { white-space: nowrap; padding-inline: var(--space-1); }
 #inbox-chooser li { grid-template-columns: minmax(0, 1fr) min(144px, 50%); }
-#inbox-chooser, #board-registration { row-gap: 3px; }
-#board-registration li { grid-template-columns: minmax(0, 1fr) min(168px, 65%); }
-#board-registration button { justify-content: center; }
+#inbox-chooser { row-gap: 3px; }
 .board-thread-heading { grid-template-columns: minmax(0, 1fr) min(128px, 50%); }
 .board-thread-heading h4 { overflow-wrap: anywhere; }
 #send-agent-message { inline-size: min(152px, 100%); }
 #board-inbox button { justify-content: center; }
 #save-approval-mode { justify-self: start; justify-content: center; inline-size: min(160px, 100%); }
-.board-participant { padding-block: 4px; }
-.board-participant + .board-participant { border-block-start: 1px solid var(--line); }
-.board-participant header :is(h3, p) { display: inline; margin: 0; }
-.board-participant header p { color: var(--muted); }
-.board-participant header p::before { content: " · "; }
-.participant-removal-reason { padding-inline: 9px; }
-.board-participant .controls {
-  display: flex; flex-wrap: wrap; align-items: stretch; gap: var(--space-1);
-}
-/* Actions take the width of their label; the admin group keeps to the row's end. */
-.board-participant .controls button {
-  flex: none; min-inline-size: 0; justify-content: center; padding-inline: var(--space-3);
-}
-.participant-admin-group { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-inline-start: auto; }
+.participant-removal-reason { margin: 0; padding-inline: 9px; }
 .participant-admin-group:empty { display: none; }
+/* Remove stands apart at the end of the admin row. */
+#agent-board .board-card-remove { margin-inline-start: auto; }
 .participant-confirm { display: grid; gap: var(--space-1); }
 .participant-confirm > p { margin: 0; padding-inline: 9px; }
 #agent-board button.danger { --button-stroke: var(--danger); color: var(--danger); }
@@ -561,11 +577,9 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   min-block-size: var(--button-height);
 }
 .board-section-heading > h3 { margin: 0; }
-#agent-board .board-participant .participant-admin {
-  color: var(--muted);
-}
-#board-registration, #inbox-chooser, #inbox-list, #inbox-tasks { margin: 0; padding: 0; list-style: none; }
-#board-registration li > span, #inbox-chooser li > span, #inbox-list li, #inbox-tasks li, #inbox-status {
+#agent-board .board-agent-card .participant-admin { color: var(--muted); }
+#inbox-chooser, #inbox-list, #inbox-tasks { margin: 0; padding: 0; list-style: none; }
+#inbox-chooser li > span, #inbox-list li, #inbox-tasks li, #inbox-status {
   padding-inline: 9px; overflow-wrap: anywhere;
 }
 #inbox-list li { padding-block-start: var(--space-1); }
@@ -636,8 +650,6 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   #board-content { flex: 1 1 0; min-block-size: 0; }
 }
 #board-attention-list { overflow: auto; overscroll-behavior: contain; }
-#board-task-list:has(> section + section) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.board-task-group { min-block-size: 120px; }
 /* Compact (a board under 860 px): one column that scrolls as one, and a drawer takes the board. */
 @media (min-width: 781px) {
   #board-content { overflow-y: auto; overscroll-behavior: contain; }
@@ -708,6 +720,6 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   }
 }
 @media (320px <= width <= 400px) {
-  .board-participant .controls button { flex: 1 1 auto; column-gap: 3px; font-size: 12px; }
+  .board-agent-card .controls button { flex: 1 1 auto; column-gap: 3px; font-size: 12px; }
   .participant-admin-group { flex: 1 1 100%; }
 }

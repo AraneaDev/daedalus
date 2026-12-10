@@ -405,7 +405,10 @@ pub fn apply_success_follow_ups(
 
 pub fn apply_board_error(panel: &mut AgentBoard, error: String, context: &ReplyContext) {
     if context.listing {
-        panel.participant_notice = Some((format!("Could not refresh participants. {error}"), true));
+        panel.participant_notice = Some((
+            daedalus_proto::board_copy::team_refresh_failed(&error),
+            true,
+        ));
     } else if context.timeline_missing {
         panel.timeline_error = Some(error);
     } else if let Some(name) = context.active_inbox() {

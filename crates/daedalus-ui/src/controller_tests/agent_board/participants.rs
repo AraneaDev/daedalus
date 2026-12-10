@@ -489,10 +489,7 @@ fn desktop_roster_refresh_works_without_a_board_snapshot() {
             .iter()
             .any(|item| item.label == label)
     };
-    assert!(shown(
-        &w,
-        "Could not refresh participants. Roster unavailable"
-    ));
+    assert!(shown(&w, "Could not refresh the team. Roster unavailable"));
     w.app.activate_agent_board(refresh.clone());
     let read = board_request(&w, id, Request::Board);
     board_reply(&mut w, id, read, Err("Board unavailable".into()));
@@ -523,7 +520,7 @@ fn desktop_roster_refresh_works_without_a_board_snapshot() {
     assert!(board.pending.is_none());
     assert!(board.snapshot.is_none());
     assert_eq!(board.focused, Some(refresh));
-    assert!(shown(&w, "Participants refreshed."));
+    assert!(shown(&w, daedalus_proto::board_copy::TEAM_REFRESHED));
     // The board read that Refresh board retried failed again; its error stays.
     assert!(shown(&w, "Could not refresh board. Board unavailable"));
     // The roster's orchestrator leads, as Lead.

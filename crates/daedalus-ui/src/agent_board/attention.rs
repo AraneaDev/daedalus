@@ -261,9 +261,9 @@ fn items(panel: &AgentBoard, board: &Board) -> Vec<Item> {
     let mut covered_holds = HashSet::new();
     if let Some(plan) = active.filter(|plan| plan.status == PlanStatus::Running) {
         for task in &plan.tasks {
-            let reason = match task.status {
-                TaskStatus::Blocked => "Blocked",
-                TaskStatus::Interrupted => "Interrupted",
+            let interrupted = match task.status {
+                TaskStatus::Blocked => false,
+                TaskStatus::Interrupted => true,
                 _ => continue,
             };
             let Some(attempt) = task.attempts.last() else {
@@ -276,17 +276,14 @@ fn items(panel: &AgentBoard, board: &Board) -> Vec<Item> {
                         .iter()
                         .any(|hold| hold.pane == attempt.pane)
                 });
-            let writer_reason = if hold {
+            if hold {
                 covered_holds.insert(attempt.pane);
-                " · Previous write terminal must stop before recovery"
-            } else {
-                ""
-            };
+            }
             add(
                 Target::Recovery(plan.id, task.spec.id.clone(), attempt.id),
                 task.spec.goal.clone(),
-                format!("{reason} · {}{writer_reason}", plan.goal),
-                "Review recovery",
+                board_copy::recovery_detail(interrupted, &plan.goal, hold),
+                board_copy::REVIEW_RECOVERY,
                 Action::Plan(PlanAction::Open(PlanView::Task(
                     plan.id,
                     task.spec.id.clone(),
@@ -304,11 +301,10 @@ fn items(panel: &AgentBoard, board: &Board) -> Vec<Item> {
         let Some(count) = assignments.get(member.name.as_str()) else {
             continue;
         };
-        let suffix = if *count == 1 { "" } else { "s" };
         add(
             Target::Reconnect(member.name.clone()),
             member.name.clone(),
-            format!("Offline · {count} active assignment{suffix}"),
+            board_copy::reconnect_detail(*count),
             board_copy::RECONNECT_PARTICIPANT,
             Action::Edit(EditorKind::Reconnect(member.name.clone())),
             Vec::new(),
@@ -329,7 +325,7 @@ fn items(panel: &AgentBoard, board: &Board) -> Vec<Item> {
                 );
             let (review, action) = if hold.can_confirm {
                 (
-                    "Confirm terminal stopped",
+                    board_copy::CONFIRM_TERMINAL_STOPPED,
                     Action::Edit(EditorKind::ConfirmPlanStopped(hold.pane)),
                 )
             } else {

@@ -28,19 +28,15 @@ const agentClientLabel = (client) => Object.hasOwn(clientLabels, client) ? clien
 // "active 12s ago", "active 4m ago", "active 2h ago" or "active 3d ago"; null when the pane has not
 // produced output since the daemon started. Output stamped after `nowMs` counts as now.
 const lastActivityLabel = (lastOutputAt, nowMs) => activeAgo(nowMs, lastOutputAt);
-// The participant line under a name: identity (when the client is known), role, presence, nudges, activity.
-function participantDetail(entry, role, nowMs) {
-  const parts = [];
-  if (entry.client) parts.push(agentClientLabel(entry.client), entry.model || "model unknown");
-  parts.push(role, entry.online ? "Online" : "Offline");
-  if (entry.nudges === false) parts.push("Nudges off");
-  const active = lastActivityLabel(entry.last_output_at, nowMs);
-  if (active) parts.push(active);
-  return parts.join(" · ");
-}
 const emptyEventPage = () => ({ cursor: 0, events: [], gap: false });
+// The board's events oldest first: the timeline read so far and the board's recent events.
+function boardEvents(view) {
+  const unique = new Map(view.timeline.events.map((event) => [event.sequence, event]));
+  for (const event of view.state?.recent ?? []) unique.set(event.sequence, event);
+  return [...unique.values()].sort((a, b) => a.sequence - b.sequence);
+}
 
 export {
-  activeTask, agentClientLabel, boardParticipants, lastActivityLabel, participantDetail, dispatchLabel, emptyEventPage, member, onlineMembers, orchestrator, participantOptions,
+  activeTask, agentClientLabel, boardEvents, boardParticipants, lastActivityLabel, dispatchLabel, emptyEventPage, member, onlineMembers, orchestrator, participantOptions,
   policyDescription, policyLabel, policyStatus, proposalById, requireBoard, taskById,
 };

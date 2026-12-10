@@ -35,7 +35,7 @@ test("Agent Board control boundaries meet contrast in both themes", async (t) =>
   }];
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  const filter = board.getByLabel("Standalone tasks for");
+  const inbox = board.getByRole("button", { name: "Open inbox · lead", exact: true });
   const task = board.getByRole("button", { name: "Review output", exact: true });
   const policyChip = board.getByRole("button", { name: "Approval required", exact: true });
   const assertContrast = async (control) => {
@@ -53,11 +53,11 @@ test("Agent Board control boundaries meet contrast in both themes", async (t) =>
     });
     assert(ratio >= 3, `control boundary contrast is ${ratio.toFixed(2)}:1`);
   };
-  await filter.waitFor();
+  await inbox.waitFor();
   for (const colorScheme of ["dark", "light"]) {
     await page.emulateMedia({ colorScheme });
     await page.waitForFunction((theme) => document.documentElement.dataset.theme === theme, colorScheme);
-    for (const control of [filter, task, policyChip]) await assertContrast(control);
+    for (const control of [inbox, task, policyChip]) await assertContrast(control);
   }
   await task.click();
   await board.getByRole("button", { name: "Report result", exact: true }).click();
@@ -145,10 +145,9 @@ test("Agent Board buttons look compact with mouse and touch", async (t) => {
 
   await direct.press("Enter");
   const controls = [required, direct, policy.getByRole("button", { name: "Save approval mode" }),
-    board.getByRole("button", { name: "Register participant · Agent 2", exact: true }),
+    board.getByRole("button", { name: "Add an open terminal", exact: true }),
     board.getByRole("button", { name: "Open inbox · lead", exact: true }),
-    board.getByRole("button", { name: "Tasks · 0 for lead", exact: true }),
-    board.getByRole("button", { name: "Reconnect participant · away", exact: true }),
+    board.getByRole("button", { name: "Reconnect · away", exact: true }),
     board.getByRole("button", { name: "Remove participant lead", exact: true }),
     orchestrator, board.getByRole("button", { name: "Open terminal · lead", exact: true })];
   const [requiredBox, directBox] = await Promise.all([required.boundingBox(), direct.boundingBox()]);
@@ -156,7 +155,7 @@ test("Agent Board buttons look compact with mouse and touch", async (t) => {
   assert.deepEqual(await Promise.all(controls.map(async (button) => (await button.boundingBox()).height)),
     controls.map(() => 29));
   const expectedIcons = [[required, "check"], [direct, "forward"], [controls[3], "add"],
-    [controls[4], "chevron-right"], [controls[5], "tasks"], [controls[6], "refresh"]];
+    [controls[4], "chevron-right"], [controls[5], "refresh"]];
   for (const [control, icon] of expectedIcons) {
     assert(await control.evaluate((button, glyph) =>
       getComputedStyle(button, "::before").maskImage.includes(`/workbench-icons/${glyph}.svg`), icon));
@@ -167,14 +166,14 @@ test("Agent Board buttons look compact with mouse and touch", async (t) => {
     await page.screenshot({ path: join(capture, "browser-agent-board-compact-actions.png") });
   }
   await controls[3].press("Enter");
-  const editor = board.getByRole("region", { name: "Register participant", exact: true });
-  const register = editor.getByRole("button", { name: "Register participant", exact: true });
+  const editor = board.getByRole("region", { name: "Add an open terminal", exact: true });
+  const register = editor.getByRole("button", { name: "Add to board", exact: true });
   const cancel = editor.getByRole("button", { name: "Cancel", exact: true });
   const boardControls = board.getByRole("button", { name: "Board controls", exact: true });
   for (const control of [register, cancel, boardControls]) assert.equal((await control.boundingBox()).height, 29);
   assert.equal((await boardControls.boundingBox()).width, 36);
   if (capture) {
-    await editor.getByLabel("Participant name").fill("review-worker");
+    await editor.getByLabel("Name", { exact: true }).fill("review-worker");
     await page.screenshot({ path: join(capture, "browser-agent-board-compact-editor-actions.png") });
   }
   await cancel.press("Enter");
@@ -219,23 +218,24 @@ test("Agent Board keeps a long participant name and presence readable at phone w
   await page.emulateMedia({ colorScheme: "dark" });
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  const lead = await board.getByRole("heading", { name: "lead", exact: true }).boundingBox();
-  const heading = board.getByRole("heading", { name, exact: true });
-  assert(await heading.evaluate((node, leadHeight) => {
-    const header = node.parentElement;
-    const card = header.closest(".board-participant");
+  const nameOf = (agent) => board.locator(`[data-agent-card][data-focus-group="${agent}"] .board-card-name`);
+  await nameOf(name).waitFor();
+  const lead = await nameOf("lead").boundingBox();
+  assert(await nameOf(name).evaluate((node, leadHeight) => {
+    const card = node.closest("[data-agent-card]");
     const box = card.getBoundingClientRect();
-    const status = header.querySelector("p");
+    const status = card.querySelector("[data-state-pill]");
+    const identity = card.querySelector(".board-card-line");
     const range = document.createRange();
     range.selectNodeContents(node);
     const lines = [...range.getClientRects()];
     return node.getBoundingClientRect().height > leadHeight &&
       lines.every(({ left, right }) => left >= box.left && right <= box.right) &&
-      status.textContent === "Participant · Offline · No assigned tasks" &&
+      status.textContent === "Offline" &&
       status.getBoundingClientRect().top >= box.top &&
-      status.getBoundingClientRect().bottom <= card.querySelector(".controls").getBoundingClientRect().top &&
+      identity.getBoundingClientRect().bottom <= card.querySelector(".controls").getBoundingClientRect().top &&
       getComputedStyle(card).borderTopWidth === "1px" &&
-      getComputedStyle(node).color !== getComputedStyle(status).color;
+      getComputedStyle(node).color !== getComputedStyle(identity).color;
   }, lead.height));
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-roster-headings.png") });
@@ -268,7 +268,7 @@ test("Agent Board recognizes an approval policy already saved by another client"
     const viewport = page.viewportSize();
     await page.emulateMedia({ colorScheme: "dark" });
     await page.setViewportSize({ width: 816, height: 493 });
-    await board.getByRole("heading", { name: "reviewer", exact: true }).waitFor();
+    await board.locator('[data-agent-card][data-focus-group="reviewer"]').waitFor();
     await page.screenshot({ path: join(capture, "browser-agent-board-approval-mode.png") });
     await page.setViewportSize({ width: 320, height: 640 });
     await draft.scrollIntoViewIfNeeded();
@@ -328,13 +328,13 @@ test("Agent Board permits custom registration and reads persisted inbox and time
   const { page, calls, state } = await start(t, workspace);
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  const register = board.getByRole("region", { name: "Register participant", exact: true });
+  const register = board.getByRole("region", { name: "Add an open terminal", exact: true });
   for (const [pane, name] of [[fixture.pane, "custom-lead"], [secondPane, "reviewer"]]) {
-    await board.locator(`#board-registration button[data-focus-key="${pane}"]`).click();
-    assert.equal(await register.getByLabel("Agent terminal").inputValue(), pane);
-    await register.getByLabel("Participant name").fill(name);
-    await register.getByRole("button", { name: "Register participant", exact: true }).click();
-    await board.getByRole("heading", { name, exact: true }).waitFor();
+    await board.getByRole("button", { name: "Add an open terminal", exact: true }).click();
+    await register.getByLabel("Agent terminal").selectOption(pane);
+    await register.getByLabel("Name", { exact: true }).fill(name);
+    await register.getByRole("button", { name: "Add to board", exact: true }).click();
+    await board.locator(`[data-agent-card][data-focus-group="${name}"]`).waitFor();
   }
   await board.getByRole("button", { name: "Set orchestrator · custom-lead" }).click();
   await board.getByText("Orchestrator selected.").waitFor();
@@ -407,11 +407,11 @@ test("Agent Board permits custom registration and reads persisted inbox and time
   await page.locator("#workspace-views").getByRole("button", { name: "Terminals", exact: true }).click();
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   await board.getByText("Orchestrator selected · custom-lead").waitFor();
-  await board.getByRole("heading", { name: "reviewer", exact: true }).waitFor();
+  await board.locator('[data-agent-card][data-focus-group="reviewer"]').waitFor();
   await page.locator("#workspace-views").getByRole("button", { name: "Terminals", exact: true }).click();
   assert.equal(await page.evaluate(() => document.activeElement.id), "terminal-capture");
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
-  await board.getByRole("heading", { name: "reviewer", exact: true }).waitFor();
+  await board.locator('[data-agent-card][data-focus-group="reviewer"]').waitFor();
 });
 
 for (const outcome of ["success", "failure"]) {

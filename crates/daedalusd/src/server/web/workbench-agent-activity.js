@@ -1,7 +1,8 @@
 import {
   agentRead, boardRegionFocus, boardStatus, clearBoardStatus, currentBoardView, isCurrentBoard, openDrawer,
+  renderBoardRegions,
 } from "./workbench-agent-board.js";
-import { agentClientLabel, boardParticipants, emptyEventPage, member, policyLabel } from "./workbench-agent-model.js";
+import { agentClientLabel, boardEvents, boardParticipants, emptyEventPage, member, policyLabel } from "./workbench-agent-model.js";
 import { openDispatch } from "./workbench-agent-operations.js";
 import { fillSelect } from "./workbench-agent-picker.js";
 import { boardBrief, updateBoardPanel } from "./workbench-agent-tasks.js";
@@ -177,6 +178,8 @@ function resultLabel(event) {
 
 function openResultDetails(view, sequence) {
   if (!isCurrentBoard(view) || view.operation || !view.timelineResults.has(sequence)) return;
+  // Closing returns to the Done card when that is where the result was opened.
+  view.resultFromWork = byId("board-columns").contains(document.activeElement);
   openDrawer(view, "result");
   view.resultDetail = sequence;
   renderResultDetails(view);
@@ -190,10 +193,22 @@ function closeResultDetails(view, focus = true) {
   view.resultDetail = null;
   renderResultDetails(view);
   if (focus) {
+    const card = view.resultFromWork &&
+      byId("board-columns").querySelector(`[data-focus-group="result-${sequence}"] button`);
     const result = [...byId("board-timeline-list").querySelectorAll("[data-result-sequence]")]
       .find((button) => button.dataset.resultSequence === String(sequence));
-    (result ?? boardRegionFocus())?.focus();
+    (card || result || boardRegionFocus())?.focus();
   }
+}
+
+// "Show all in Conversation" under Done: the conversation's results, for one agent or everyone.
+function showResults(view, name) {
+  if (!isCurrentBoard(view)) return;
+  view.activityType = "results";
+  view.activityParticipant = name;
+  closeResultDetails(view, false);
+  renderTimeline(view);
+  byId("board-activity-filters").querySelector('[data-activity-type="results"]').focus();
 }
 on("board-result-back", "click", () => closeResultDetails(currentBoardView()));
 
@@ -286,9 +301,7 @@ function undeliveredBrief(event) {
   return item;
 }
 function renderTimeline(view) {
-  const unique = new Map(view.timeline.events.map((event) => [event.sequence, event]));
-  for (const event of view.state?.recent ?? []) unique.set(event.sequence, event);
-  const events = [...unique.values()].sort((a, b) => a.sequence - b.sequence);
+  const events = boardEvents(view);
   const briefs = new Map();
   for (const event of events) {
     if (event.kind === "task_proposed" || event.kind === "task_dispatched") briefs.set(event.task.id, event.task);
@@ -323,6 +336,8 @@ function renderTimeline(view) {
     return item;
   }), "button");
   renderResultDetails(view);
+  // The cards' state, the Needs you rows and Done follow the events.
+  renderBoardRegions(view);
   // A background read keeps the settled status; only a first or asked-for read announces loading.
   const status = view.timelineRead && view.timelineAnnounce ? "Loading activity…" : view.timelineError ||
     (view.timeline.gap ? "Earlier events have expired. Showing retained activity." :
@@ -391,5 +406,6 @@ on("board-activity-participant", "change", (event) => {
 on("refresh-timeline", "click", () => void readTimeline(currentBoardView(), { explicit: true }));
 
 export {
-  closeResultDetails, describeAgentEvent, inboxOpener, openInbox, readInbox, readTimeline, renderInboxChooser, renderResultDetails,
+  closeResultDetails, describeAgentEvent, inboxOpener, openInbox, openResultDetails, readInbox, readTimeline,
+  renderInboxChooser, renderResultDetails, showResults,
 };

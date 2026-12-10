@@ -1,21 +1,26 @@
 import {
-  REGION_CONVERSATION, REGION_DRAWER, REGION_NEEDS_YOU, REGION_TEAM, REGION_WORK, SETUP_STEPS, goalLine,
+  REGION_CONVERSATION, REGION_DRAWER, REGION_NEEDS_YOU, REGION_TEAM, REGION_WORK, SETUP_STEPS, TEAM_REFRESHED,
+  TEAM_REFRESHING, goalLine, teamRefreshFailed,
 } from "./workbench-agent-board-copy.js";
 import {
-  boardParticipants, dispatchLabel, emptyEventPage, member, onlineMembers, orchestrator, participantOptions, policyStatus,
-  proposalById, requireBoard, taskById,
+  boardParticipants, dispatchLabel, emptyEventPage, member, onlineMembers, orchestrator, policyStatus, proposalById,
+  requireBoard, taskById,
 } from "./workbench-agent-model.js";
-import { fillSelect } from "./workbench-agent-picker.js";
 import { readBrowserPreference } from "./workbench-browser-preferences.js";
 import { syncWidgetActionProgress } from "./workbench-settings.js";
 import { currentSplitValues, drawSplitValues, stopSplitDrag } from "./workbench-split-layout.js";
-import { byId, on, scrollViewportWithKey, valueOf } from "./workbench-ui.js";
+import { byId, on, scrollViewportWithKey } from "./workbench-ui.js";
 import {
   actionRpc, captureConnection, dialogs, execute, focusTerminalCapture, invalidateTerminalNavigation, paneSummary,
   request, rpc, session, setPane,
 } from "./workbench.js";
 
-// The region headings and the drawer's name come from the board copy, like the native board's.
+// The region names and the drawer's name come from the board copy, like the native board's. Needs
+// you and Team head their regions with a count ("Needs you · 2", "Agents · 3"), so those two
+// regions carry their names themselves.
+for (const [id, label] of [["board-needs", REGION_NEEDS_YOU], ["board-team", REGION_TEAM]]) {
+  byId(id).setAttribute("aria-label", label);
+}
 for (const [id, label] of [
   ["board-attention-heading", REGION_NEEDS_YOU], ["board-team-heading", REGION_TEAM],
   ["board-work-heading", REGION_WORK], ["board-conversation-heading", REGION_CONVERSATION],
@@ -28,14 +33,20 @@ let activityActions;
 let participantActions;
 let taskActions;
 let attentionActions;
+let teamActions;
+let workActions;
+let addTerminalActions;
 
-function startAgentBoard(plans, operations, activity, participants, tasks, attention) {
+function startAgentBoard(plans, operations, activity, participants, tasks, attention, team, work, addTerminal) {
   planActions = plans;
   operationActions = operations;
   activityActions = activity;
   participantActions = participants;
   taskActions = tasks;
   attentionActions = attention;
+  teamActions = team;
+  workActions = work;
+  addTerminalActions = addTerminal;
 }
 
 function currentBoardView() {
@@ -122,8 +133,8 @@ function restoreTerminalBoardVisit(view) {
     return;
   }
   if (visit.task) {
-    const filter = byId("board-task-filter");
-    (filter.parentElement.hidden ? boardRegionFocus(view) : filter).focus({ preventScroll: true });
+    const card = byId("board-agent-cards").querySelector(`[data-focus-group="${CSS.escape(view.filter)}"] .board-card-body`);
+    (view.filter && card ? card : boardRegionFocus()).focus({ preventScroll: true });
   }
 }
 
@@ -178,31 +189,28 @@ function showAgentBoard(focus = true) {
   syncWidgetActionProgress();
   byId("board-lead").textContent = "";
   byId("board-policy-chip").textContent = "";
-  byId("board-guidance").hidden = true;
-  byId("board-standalone-heading").hidden = true;
   byId("inbox-recipient-control").hidden = true;
-  byId("board-approval-summary").hidden = true;
   renderDispatchEntry(view);
   for (const id of ["send-agent-message", "refresh-inbox"]) byId(id).disabled = true;
   byId("send-agent-message").hidden = true;
-  byId("board-registration").hidden = true;
-  byId("board-registration-empty").hidden = true;
-  byId("board-start-agent").hidden = true;
+  for (const id of ["board-team-empty", "board-team-next", "board-add-terminal", "board-work-filter"]) byId(id).hidden = true;
+  byId("board-team-heading").textContent = REGION_TEAM;
   byId("reload-board").removeAttribute("aria-disabled");
-  byId("refresh-participants").removeAttribute("aria-disabled");
-  participantsStatus("");
-  for (const id of ["board-task-list", "board-registration", "board-agent-list", "board-claim-controls", "inbox-chooser", "inbox-tasks", "inbox-list", "board-timeline-list", "board-detail-content", "board-result-content"]) {
-    const list = byId(id);
+  teamStatus("");
+  const lists = [
+    "board-attention-list", "board-agent-cards", "board-claim-controls", "inbox-chooser", "inbox-tasks", "inbox-list",
+    "board-timeline-list", "board-detail-content", "board-result-content",
+  ].map(byId);
+  for (const list of [...lists, ...byId("board-columns").querySelectorAll(".board-column-cards")]) {
     list.replaceChildren();
     delete list.dataset.signature;
   }
+  for (const heading of byId("board-columns").querySelectorAll("h4")) heading.textContent = "";
   participantActions.renderApprovalPolicy(view);
   byId("inbox-thread").hidden = true;
   byId("inbox-status").textContent = "";
   byId("board-activity-filters").hidden = true;
   byId("timeline-status").textContent = "";
-  byId("board-task-filter").parentElement.hidden = true;
-  fillSelect(byId("board-task-filter"), [["", "All participants"]], "");
   byId("board-detail").hidden = true;
   byId("board-result-detail").hidden = true;
   byId("board-operation").hidden = true;
@@ -213,7 +221,7 @@ function showAgentBoard(focus = true) {
   boardStatus("Loading Agent Board…");
   byId("board-policy-chip").hidden = true;
   renderGoalLine(view);
-  renderBoardSetup(view);
+  attentionActions.renderAttention(view, boardActions);
   planActions.renderGoalEntry(view);
   if (focus) byId("board-heading").focus();
   void refreshBoard(view, { explicit: true });
@@ -323,12 +331,6 @@ on("agent-board", "keydown", (event) => {
   event.preventDefault();
   scrollViewportWithKey(viewport, key);
 });
-on("board-setup", "click", (event) => {
-  const view = boardView;
-  if (!view?.state || orchestrator(view)?.online) return;
-  openBoardSetup(view, event.currentTarget);
-});
-
 function openBoardSetup(view, opener, goal = false) {
   if (!isCurrentBoard(view)) return;
   const step = boardSetupStep(view, goal);
@@ -337,31 +339,44 @@ function openBoardSetup(view, opener, goal = false) {
     return;
   }
   if (step.kind === "register") {
-    participantActions.openRegistration(view, step.pane);
+    addTerminalActions.openAddTerminal(view, step.pane);
   } else {
-    const target = byId("board-agent-list").querySelector(step.kind === "choose"
+    const target = byId("board-agent-cards").querySelector(step.kind === "choose"
       ? 'button[data-agent-action="agent.select_orchestrator"]'
       : 'button[data-agent-action="agent.join"]');
     (target ?? boardRegionFocus()).focus();
   }
 }
 
-function showParticipantTasks(view, name) {
-  if (!isCurrentBoard(view) || !member(view, name)) return;
+// Shows one agent's work, or everyone's with an empty name. Focus stays on that agent's card.
+function filterWork(view, name) {
+  if (!isCurrentBoard(view) || (name && !member(view, name))) return;
+  const previous = view.filter;
   planActions.collapsePlanSelection(view);
-  const filter = byId("board-task-filter");
-  filter.value = view.filter = name;
-  taskActions.renderTasks(view, boardActions);
-  filter.focus();
+  view.filter = name;
+  if (view.details && !view.operation) taskActions.closeTaskDetails(view, false);
+  renderBoardRegions(view);
+  const card = byId("board-agent-cards").querySelector(`[data-focus-group="${CSS.escape(name || previous)}"] .board-card-body`);
+  (card ?? boardRegionFocus()).focus({ preventScroll: true });
+}
+
+// The regions that read the board's events: the cards' state, the Needs you rows and the work.
+function renderBoardRegions(view) {
+  if (!isCurrentBoard(view) || !view.state) return;
+  attentionActions.renderAttention(view, boardActions);
+  teamActions.renderTeamColumn(view, boardActions);
+  workActions.renderWork(view, boardActions);
 }
 
 // What the board views may do. Views call these; they never name the controller directly.
 const boardActions = {
-  leaveAgentBoard, showParticipantTasks, writeBoard,
+  boardRegionFocus, filterWork, leaveAgentBoard, writeBoard,
   closeTaskDetails: (view, focus) => taskActions.closeTaskDetails(view, focus),
   openAttention: (view, key, origin) => attentionActions.openAttention(view, key, origin),
   openInbox: (view, name, options) => activityActions.openInbox(view, name, options),
-  openRegistration: (view, pane) => participantActions.openRegistration(view, pane),
+  openPlanTask: (view, plan, task, opener) => planActions.openPlanTask(view, plan, task, opener),
+  openResultDetails: (view, sequence) => activityActions.openResultDetails(view, sequence),
+  showConversationResults: (view, name) => activityActions.showResults(view, name),
   showTaskDetails: (view, id, attentionOrigin) => taskActions.showTaskDetails(view, id, attentionOrigin),
 };
 
@@ -424,6 +439,8 @@ async function refreshBoard(view, { explicit = false, fromButton = false } = {})
   } catch (error) {
     if (isCurrentBoard(view) && !view.writing && (fromButton || !view.requireCheck)) {
       boardStatus(fromButton ? "Could not refresh board. " + error.message : error.message, true, "board-read");
+      // Without a board the Team column still fills from the roster, like the native board's.
+      if (fromButton && !view.state) await readTeam(view);
     }
   }
 }
@@ -444,8 +461,8 @@ on("reload-board", "click", async () => {
   }
 });
 
-function participantsStatus(message, failed = false) {
-  const notice = byId("participants-status");
+function teamStatus(message, failed = false) {
+  const notice = byId("board-team-status");
   notice.toggleAttribute("data-error", failed);
   notice.setAttribute("aria-live", failed ? "assertive" : "polite");
   if (notice.textContent !== message) notice.textContent = message;
@@ -462,35 +479,30 @@ function readAgentList(view, explicit = false) {
       view.state = { ...previous, participants: roster.participants, orchestrator: roster.orchestrator };
       renderBoard(view, boardActions);
     } else {
-      participantActions.renderParticipantCards(view, roster, boardActions);
+      teamActions.renderTeamColumn(view, boardActions, roster);
     }
     clearBoardStatus("participants-read");
     return true;
   }).catch((error) => {
     if (current()) {
-      if (view.refreshingParticipants) participantsStatus("Could not refresh participants. " + error.message, true);
+      if (view.refreshingTeam) teamStatus(teamRefreshFailed(error.message), true);
       else boardStatus(error.message, true, "participants-read");
     }
     return false;
   }).finally(() => { view.rosterRead = null; });
   return view.rosterRead;
 }
-on("refresh-participants", "click", async () => {
-  const view = boardView;
-  if (!view || !isCurrentBoard(view) || view.writing || view.refreshingParticipants) return;
-  const control = byId("refresh-participants");
-  view.refreshingParticipants = true;
-  control.setAttribute("aria-disabled", "true");
-  participantsStatus("Refreshing participants…");
+// Reads the roster on its own, with its progress and outcome in the Team column.
+async function readTeam(view) {
+  if (view.refreshingTeam) return;
+  view.refreshingTeam = true;
+  teamStatus(TEAM_REFRESHING);
   const updated = await readAgentList(view, true);
-  view.refreshingParticipants = false;
-  if (isCurrentBoard(view)) {
-    control.removeAttribute("aria-disabled");
-    if (byId("participants-status").textContent === "Refreshing participants…") {
-      participantsStatus(updated ? "Participants refreshed." : "");
-    }
+  view.refreshingTeam = false;
+  if (isCurrentBoard(view) && byId("board-team-status").textContent === TEAM_REFRESHING) {
+    teamStatus(updated ? TEAM_REFRESHED : "");
   }
-});
+}
 
 function boardWriteStatus(view, operation) {
   const operationStatus = byId("board-operation-status");
@@ -646,19 +658,6 @@ function boardSetupStep(view, goal = false) {
   return { kind: "open", ...SETUP_STEPS.open };
 }
 
-function renderBoardSetup(view) {
-  const guidance = byId("board-guidance");
-  const hadFocus = guidance.contains(document.activeElement);
-  guidance.hidden = !view.state || Boolean(orchestrator(view)?.online);
-  if (guidance.hidden) {
-    if (hadFocus) boardRegionFocus().focus({ preventScroll: true });
-    return;
-  }
-  const step = boardSetupStep(view);
-  byId("board-guidance-text").textContent = step.detail;
-  byId("board-setup").textContent = step.label;
-}
-
 function renderDispatchEntry(view) {
   const entry = byId("dispatch-task");
   const hadFocus = document.activeElement === entry;
@@ -680,21 +679,12 @@ function renderBoard(view, actions) {
   const chip = byId("board-policy-chip");
   chip.textContent = policyStatus(state.mode);
   chip.hidden = false;
-  renderBoardSetup(view);
-
-  const filter = byId("board-task-filter");
-  fillSelect(filter, [["", "All participants"], ...participantOptions(state.participants)], view.filter);
-  view.filter = filter.value;
+  // A filter on an agent that left the board shows everyone's work again.
+  if (view.filter && !member(view, view.filter)) view.filter = "";
   planActions.updatePlanBoard(view);
-  taskActions.renderTasks(view, actions);
   participantActions.renderMembers(view, actions);
   taskActions.renderTaskDetails(view, actions);
 }
-on("board-task-filter", "change", () => {
-  boardView.filter = valueOf("board-task-filter");
-  if (boardView.details && !boardView.operation) taskActions.closeTaskDetails(boardView, false);
-  else taskActions.renderTasks(boardView, boardActions);
-});
 
 document.addEventListener("keydown", (event) => {
   const view = boardView;
@@ -721,7 +711,6 @@ document.addEventListener("workbench:workspace", () => {
   if (!session.activeWorkspace) return leaveAgentBoard(null, false);
   if (!isCurrentBoard(view)) return showAgentBoard(false);
   if (view.state) {
-    renderBoardSetup(view);
     participantActions.renderMembers(view, boardActions);
     planActions.updatePlanBoard(view);
   }
@@ -731,5 +720,6 @@ document.addEventListener("workbench:workspace", () => {
 export {
   agentRead, boardActions, boardListAnchor, boardRegionFocus, boardSetupStep, boardStatus, captureBoardVisit,
   clearBoardStatus, closeDrawer, currentBoardView, isCurrentBoard, leaveAgentBoard, openBoardSetup, openDrawer,
-  renderDispatchEntry, renderGoalLine, restoreBoardListAnchor, showAgentBoard, startAgentBoard, writeBoard,
+  renderBoardRegions, renderDispatchEntry, renderGoalLine, restoreBoardListAnchor, showAgentBoard, startAgentBoard,
+  writeBoard,
 };

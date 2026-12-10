@@ -177,7 +177,7 @@
             <h2 id="board-heading" tabindex="-1">Agent Board</h2>
             <button id="board-draft-controls" class="dialog-icon dialog-icon-only" type="button" data-icon="chevron-down"
               title="Board controls" aria-label="Board controls" aria-expanded="false"
-              aria-controls="board-context board-guidance" hidden></button>
+              aria-controls="board-context" hidden></button>
           </div>
           <p id="board-status" role="status" aria-live="polite"></p>
           <div id="board-context" class="board-context-row">
@@ -195,26 +195,18 @@
               </button>
             </div>
           </div>
-          <p id="board-guidance" hidden>
-            <span id="board-guidance-text"></span>
-            <button id="board-setup" class="dialog-icon" data-icon="participants" type="button">Go to Participants</button>
-          </p>
         </header>
         <div id="board-content">
-          <section id="board-needs" class="board-region" aria-labelledby="board-attention-heading">
+          <section id="board-needs" class="board-region">
             <div id="board-attention" hidden>
               <h3 id="board-attention-heading" class="board-region-heading"></h3>
               <div id="board-attention-list" class="product-list"></div>
+              <p id="board-attention-empty" class="board-meta" hidden></p>
+              <button id="board-attention-more" class="board-attention-more" type="button" hidden></button>
             </div>
           </section>
-          <section id="board-team" class="board-region" aria-labelledby="board-team-heading">
-            <header class="board-section-heading">
-              <h3 id="board-team-heading" class="board-region-heading"></h3>
-              <button id="refresh-participants" class="dialog-icon board-refresh" data-icon="refresh"
-                type="button" aria-label="Refresh participants" title="Refresh participants" data-agent-action="agent.list">
-                <span class="board-refresh-tooltip" aria-hidden="true">Refresh participants</span>
-              </button>
-            </header>
+          <section id="board-team" class="board-region">
+            <h3 id="board-team-heading" class="board-region-heading"></h3>
             <div id="board-policy" class="board-policy" role="group" aria-labelledby="board-policy-heading" hidden>
               <h4 id="board-policy-heading">Approval policy</h4>
               <div class="board-policy-choices">
@@ -224,27 +216,37 @@
               <p id="board-policy-draft" hidden></p>
               <button id="save-approval-mode" class="dialog-icon" data-icon="save" type="button" data-agent-action="agent.set_approval_mode" hidden>Save approval mode</button>
             </div>
-            <p id="participants-status" class="board-meta" role="status" aria-live="polite"></p>
-            <ul id="board-registration" aria-label="Unregistered Agent terminals" hidden></ul>
-            <p id="board-registration-empty" class="board-meta" hidden></p>
-            <button id="board-start-agent" class="dialog-icon" data-icon="add" type="button" data-agent-action="terminal.spawn" hidden>Start Agent terminal</button>
-            <div id="board-agent-list"></div>
+            <p id="board-team-status" class="board-meta" role="status" aria-live="polite"></p>
+            <div id="board-agent-cards"></div>
+            <p id="board-team-empty" class="board-meta" hidden></p>
+            <p id="board-team-next" class="board-meta" hidden></p>
+            <div id="board-worktrees" hidden></div>
+            <button id="board-add-terminal" class="dialog-icon" data-icon="add" type="button" data-agent-action="agent.join" hidden></button>
           </section>
           <div id="board-flow">
             <section id="board-work" class="board-region" aria-labelledby="board-work-heading">
               <h3 id="board-work-heading" class="board-region-heading"></h3>
               <p id="board-new-goal-status" class="plan-meta"></p>
               <section id="board-plan" class="plan-board" aria-label="Goal plan" data-agent-action="agent.plan.get"></section>
-              <header id="board-standalone-bar" class="board-section-heading">
-                <h3 id="board-standalone-heading" hidden>Standalone tasks</h3>
-                <button id="board-approval-summary" type="button" aria-controls="board-attention" hidden></button>
-              </header>
-              <div class="board-task-filter" hidden>
-                <label for="board-task-filter">Standalone tasks for</label>
-                <select id="board-task-filter"><option value="">All participants</option></select>
-              </div>
+              <p id="board-work-filter" hidden>
+                <span id="board-work-filter-text"></span>
+                <button id="board-work-show-all" type="button"></button>
+              </p>
               <div id="board-claim-controls" class="controls"></div>
-              <div id="board-task-list" role="region" aria-labelledby="board-standalone-heading"></div>
+              <div id="board-columns">
+                <section id="board-queued" class="board-column" data-work-column="queued" aria-labelledby="board-queued-heading">
+                  <h4 id="board-queued-heading"></h4>
+                  <div class="board-column-cards"></div>
+                </section>
+                <section id="board-in-progress" class="board-column" data-work-column="in_progress" aria-labelledby="board-in-progress-heading">
+                  <h4 id="board-in-progress-heading"></h4>
+                  <div class="board-column-cards"></div>
+                </section>
+                <section id="board-done" class="board-column" data-work-column="done" aria-labelledby="board-done-heading">
+                  <h4 id="board-done-heading"></h4>
+                  <div class="board-column-cards"></div>
+                </section>
+              </div>
             </section>
             <section id="board-conversation" class="board-region" aria-labelledby="board-conversation-heading">
               <h3 id="board-conversation-heading" class="board-region-heading"></h3>

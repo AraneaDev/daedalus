@@ -288,7 +288,7 @@ impl TextRenderer {
             Some(Action::Edit(EditorKind::Reconnect(_))) => {
                 self.board_editor_label(
                     ChromeLineSpec {
-                        text: "Reconnect",
+                        text: daedalus_proto::board_copy::RECONNECT,
                         ..spec
                     },
                     WorkbenchIcon::Refresh,

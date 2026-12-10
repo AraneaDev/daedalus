@@ -67,7 +67,8 @@ function identity(participant) {
   return label + " · " + model;
 }
 
-function blocked(name, board, timeline) {
+// Whether the agent's last result was blocked and it has not claimed work since.
+function isBlocked(name, board, timeline) {
   if (board.tasks.some((task) => task.claimed && task.to === name)) return false;
   let result = false;
   for (const event of timeline) {
@@ -84,7 +85,7 @@ function cardState(participant, board, timeline) {
   if (!participant.online) return { label: "Offline", tone: "muted" };
   if (state === "waiting_for_approval") return { label: "Needs approval", tone: "waiting" };
   if (state === "error") return { label: "Error", tone: "bad" };
-  if (blocked(participant.name, board, timeline)) return { label: "Blocked", tone: "bad" };
+  if (isBlocked(participant.name, board, timeline)) return { label: "Blocked", tone: "bad" };
   if (state === "thinking") return { label: "Thinking", tone: "working" };
   return { label: "Idle", tone: "muted" };
 }
@@ -257,9 +258,124 @@ const SETUP_STEPS = {
   open: { label: "Open an Agent", detail: "Open an Agent terminal, then add it to the board from Team." },
 };
 
+// The Team, Work and Needs you labels, keyed as in the fixture's `team_and_work_labels`.
+const ADD_AN_OPEN_TERMINAL = "Add an open terminal";
+const ADD_TO_BOARD = "Add to board";
+const NO_AGENTS = "No agents are on the board yet.";
+const START_AN_AGENT_TERMINAL = "Start an Agent terminal to add it to the board.";
+const SHOW_ALL = "Show all";
+const SHOW_ALL_IN_CONVERSATION = "Show all in Conversation";
+const GOAL_PILL = "Goal";
+const WAITS_FOR_WRITER = "waits for a writer";
+const DISMISS = "Dismiss";
+const REPLY = "Reply";
+const REVIEW = "Review";
+const REVIEW_TASK = "Review task";
+const APPROVE_TASK = "Approve task";
+const FOLLOW_UP_TASK = "Follow-up task";
+// The Needs you row for an offline agent with assignments keeps its copy; its card says Reconnect.
+const RECONNECT_PARTICIPANT = "Reconnect participant";
+const OPEN_TERMINAL = "Open terminal";
+const RECONNECT = "Reconnect";
+const BLOCKED_PILL = "Blocked";
+const INTERRUPTED_PILL = "Interrupted";
+const REVIEW_RECOVERY = "Review recovery";
+const CONFIRM_TERMINAL_STOPPED = "Confirm terminal stopped";
+const CLAIM_NEXT = "Claim next";
+const TEAM_REFRESHING = "Refreshing the team…";
+const TEAM_REFRESHED = "Team refreshed.";
+const teamAndWorkLabels = {
+  add_an_open_terminal: ADD_AN_OPEN_TERMINAL, add_to_board: ADD_TO_BOARD, no_agents: NO_AGENTS,
+  start_an_agent_terminal: START_AN_AGENT_TERMINAL, show_all: SHOW_ALL, show_all_in_conversation: SHOW_ALL_IN_CONVERSATION,
+  goal_pill: GOAL_PILL, waits_for_writer: WAITS_FOR_WRITER, dismiss: DISMISS, reply: REPLY, review: REVIEW,
+  review_task: REVIEW_TASK, approve_task: APPROVE_TASK, follow_up_task: FOLLOW_UP_TASK,
+  reconnect_participant: RECONNECT_PARTICIPANT, open_terminal: OPEN_TERMINAL, reconnect: RECONNECT,
+  blocked_pill: BLOCKED_PILL, interrupted_pill: INTERRUPTED_PILL, review_recovery: REVIEW_RECOVERY,
+  confirm_terminal_stopped: CONFIRM_TERMINAL_STOPPED, claim_next: CLAIM_NEXT, team_refreshing: TEAM_REFRESHING,
+  team_refreshed: TEAM_REFRESHED,
+};
+
+// The Needs you button that approves a plan revision: "Approve revision 2".
+const approveRevision = (revision) => "Approve revision " + revision;
+// The accessible label of a card's body, which filters the work to that agent.
+const showTasksFor = (name) => "Show tasks for " + name;
+// The chip over the work columns while they show one agent's tasks.
+const showingTasksFor = (name) => "Showing tasks for " + name;
+// "Show all 5", under the first Needs you rows.
+const showAllNeeds = (count) => "Show all " + count;
+// What assistive tech calls an agent card: "builder, Thinking, Claude · Opus 5.5".
+const cardLabel = (name, state, identityText) => name + ", " + state + ", " + identityText;
+// A plan task waiting on an earlier one: "after task 2".
+const afterTask = (number) => "after task " + number;
+
+// The agent and age on a queued or running card: "builder · 14m".
+function workMeta(agent, atMs, nowMs) {
+  const since = age(nowMs, atMs);
+  return since === null ? party(agent) : party(agent) + " · " + since;
+}
+
+// The agent and age on a done card: "builder · 3m ago".
+function doneMeta(agent, atMs, nowMs) {
+  const since = age(nowMs, atMs);
+  return since === null ? party(agent) : party(agent) + " · " + since + " ago";
+}
+
+const firstLine = (text) => text.split("\n").map((line) => line.trim()).find(Boolean) ?? "";
+
+// The detail of a blocked agent: "31m · Waiting for the API key".
+function blockedDetail(atMs, nowMs, result) {
+  const parts = [];
+  const since = age(nowMs, atMs);
+  if (since !== null) parts.push(since);
+  const line = firstLine(result);
+  if (line) parts.push(line);
+  return parts.join(" · ");
+}
+
+// The detail of a question to the person: "Ship it tonight? · 2m ago".
+function asksDetail(text, atMs, nowMs) {
+  const line = firstLine(text);
+  const since = age(nowMs, atMs);
+  if (since === null) return line;
+  return line ? line + " · " + since + " ago" : since + " ago";
+}
+
+// A terminal's last row as text, or null for a blank row or one drawn only in box-drawing and
+// block characters (a TUI's frame or footer border). The waiting row's detail uses it bare.
+function screenLine(lastLine) {
+  const line = lastLine?.trim();
+  if (!line || /^[\s\u2500-\u259F]*$/u.test(line)) return null;
+  return line;
+}
+
+// A card's live line: the pane's last line after "›", or null.
+function liveLine(lastLine) {
+  const line = screenLine(lastLine);
+  return line === null ? null : "› " + line;
+}
+
+// The Team column when reading the agents failed.
+const teamRefreshFailed = (error) => "Could not refresh the team. " + error;
+
+// The detail of a plan task that needs recovery: "Blocked · Ship 0.0.49", with a note when the
+// previous writer still holds the write slot.
+function recoveryDetail(interrupted, goal, writerHold) {
+  return (interrupted ? INTERRUPTED_PILL : BLOCKED_PILL) + " · " + goal +
+    (writerHold ? " · Previous write terminal must stop before recovery" : "");
+}
+
+// The detail of an offline agent that still holds work: "Offline · 2 active assignments".
+const reconnectDetail = (assignments) => "Offline · " + plural(assignments, "active assignment", "active assignments");
+
 export {
-  NOTHING_NEEDS_YOU, SETUP_STEPS, REGION_CONVERSATION, REGION_DRAWER, REGION_NEEDS_YOU, REGION_TEAM, REGION_WORK,
-  activeAgo, age, asksTitle, blockedTitle, cardState, clientLabels, clientMark, clock, columnEmpty, columnHeading,
-  foldLine, goalLine, identity, isRoutine, messageHeader, needsHeading, party, pills, proposalDetail, requestReason,
-  revisionChanges, revisionTitle, roleLine, taskMeta, teamHeading, waitingTitle,
+  ADD_AN_OPEN_TERMINAL, ADD_TO_BOARD, APPROVE_TASK, BLOCKED_PILL, CLAIM_NEXT, CONFIRM_TERMINAL_STOPPED, DISMISS,
+  FOLLOW_UP_TASK, GOAL_PILL, INTERRUPTED_PILL, NO_AGENTS, NOTHING_NEEDS_YOU, OPEN_TERMINAL, PERSON, RECONNECT,
+  RECONNECT_PARTICIPANT, REGION_CONVERSATION, REGION_DRAWER, REGION_NEEDS_YOU, REGION_TEAM, REGION_WORK, REPLY, REVIEW,
+  REVIEW_RECOVERY, REVIEW_TASK, SETUP_STEPS, SHOW_ALL, SHOW_ALL_IN_CONVERSATION, START_AN_AGENT_TERMINAL, TEAM_REFRESHED,
+  TEAM_REFRESHING, WAITS_FOR_WRITER,
+  activeAgo, afterTask, age, approveRevision, asksDetail, asksTitle, blockedDetail, blockedTitle, cardLabel, cardState,
+  clientLabels, clientMark, clock, columnEmpty, columnHeading, doneMeta, foldLine, goalLine, identity, isBlocked,
+  isRoutine, liveLine, messageHeader, needsHeading, party, pills, proposalDetail, reconnectDetail, recoveryDetail,
+  requestReason, revisionChanges, revisionTitle, roleLine, screenLine, showAllNeeds, showTasksFor, showingTasksFor,
+  taskMeta, teamAndWorkLabels, teamHeading, teamRefreshFailed, waitingTitle, workMeta,
 };

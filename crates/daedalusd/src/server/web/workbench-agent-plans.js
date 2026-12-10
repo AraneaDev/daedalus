@@ -1,7 +1,10 @@
 import { closeResultDetails } from "./workbench-agent-activity.js";
 import {
+  CONFIRM_TERMINAL_STOPPED, OPEN_TERMINAL, REVIEW, REVIEW_RECOVERY, approveRevision, recoveryDetail, revisionTitle,
+} from "./workbench-agent-board-copy.js";
+import {
   boardActions, boardSetupStep, boardStatus, clearBoardStatus, closeDrawer, isCurrentBoard, leaveAgentBoard, openBoardSetup,
-  renderGoalLine, writeBoard,
+  openDrawer, renderGoalLine, writeBoard,
 } from "./workbench-agent-board.js";
 import { requiredSelect, requiredText } from "./workbench-agent-forms.js";
 import { focusAttention, renderAttention } from "./workbench-agent-attention.js";
@@ -205,12 +208,17 @@ function focusPlanControl(key, focusKey) {
   card?.querySelector('[data-focus-key="' + focusKey + '"]')?.focus();
 }
 
-function planAttentionItems(plans, item) {
+function planAttentionItems(view, item) {
+  const plans = view.plans;
   const active = plans?.active;
+  const revisions = [];
   const reviews = [];
   if (active?.status === "awaiting_approval") {
-    reviews.push(item("revision", [active.id, active.revision], active.goal, "Revision " + active.revision + " awaits approval.",
-      "Review revision", { planId: active.id }));
+    revisions.push(item("revision", [active.id, active.revision],
+      revisionTitle(active.revision, active.tasks.length, active.lead), active.goal, REVIEW, {
+        planId: active.id,
+        more: [[approveRevision(active.revision), () => approvePlanRevision(view, active), "agent.plan.apply"]],
+      }));
   }
 
   const holds = plans?.write_holds ?? [];
@@ -223,10 +231,9 @@ function planAttentionItems(plans, item) {
       const hold = spec.access === "write" && holds.find(({ pane }) => pane === attempt.pane);
       if (hold && (recovering || status === "running")) currentWriterPanes.add(hold.pane);
       if (!recovering) continue;
-      const reason = planTaskStatus[status] + " · " + active.goal +
-        (hold ? " · Previous write terminal must stop before recovery" : "");
-      reviews.push(item("recovery", [active.id, spec.id, attempt.id], spec.goal, reason,
-        "Review recovery", { planId: active.id, taskId: spec.id }));
+      reviews.push(item("recovery", [active.id, spec.id, attempt.id], spec.goal,
+        recoveryDetail(status === "interrupted", active.goal, Boolean(hold)), REVIEW_RECOVERY,
+        { planId: active.id, taskId: spec.id }));
     }
   }
 
@@ -239,9 +246,25 @@ function planAttentionItems(plans, item) {
     const disabled = !can_confirm && !terminal;
     const reason = "Previous write terminal holds new write work.";
     writerHolds.push(item("writer", [pane], label, disabled ? "Terminal unavailable · " + reason : reason,
-      can_confirm ? "Confirm terminal stopped" : "Open terminal", { pane, canConfirm: can_confirm, disabled }));
+      can_confirm ? CONFIRM_TERMINAL_STOPPED : OPEN_TERMINAL, { pane, canConfirm: can_confirm, disabled }));
   }
-  return { reviews, writerHolds };
+  return { revisions, recoveries: reviews, writerHolds };
+}
+
+function approvePlanRevision(view, plan) {
+  const update = { plan_id: plan.id, revision: plan.revision };
+  void writeBoard(view, "agent.plan.apply", () => planCommand(view, { kind: "approve", ...update }),
+    () => "Revision " + plan.revision + " approved.");
+}
+
+// Opens the goal drawer on one of its tasks, from a Work card.
+function openPlanTask(view, planId, taskId, opener) {
+  if (!isCurrentBoard(view)) return;
+  const key = planId + "/" + taskId;
+  view.planSelection.expandedPlan = planId;
+  view.planSelection.expandedTask = key;
+  openDrawer(view, "goal", opener);
+  focusPlanControl(key, "task-details");
 }
 
 function openAttentionPlan(view, target, origin) {
@@ -452,10 +475,7 @@ function revisionDecisionActions(view, plan) {
   actions.className = "controls plan-review-actions";
   actions.setAttribute("aria-label", "Revision decision");
   const update = { plan_id: plan.id, revision: plan.revision };
-  const approve = button("Approve revision " + plan.revision, () => {
-    void writeBoard(view, "agent.plan.apply", () => planCommand(view, { kind: "approve", ...update }),
-      () => "Revision " + plan.revision + " approved.");
-  }, "agent.plan.apply");
+  const approve = button(approveRevision(plan.revision), () => approvePlanRevision(view, plan), "agent.plan.apply");
   approve.className = "approve-action";
   actions.append(approve, button("Send back", () => {
     const draft = view.planFeedback?.planId === plan.id ? view.planFeedback : { planId: plan.id, note: "" };
@@ -696,5 +716,5 @@ function openTaskRecovery(view, plan, task, attempt, alternatives, hold) {
 
 export {
   applyPlanWriteReply, closeAttentionPlan, closePlanDetail, collapsePlanSelection, openAttentionPlan, openStopConfirmation,
-  planAttentionItems, planSelection, readPlanBoard, renderGoalEntry, setPlanOverview, updatePlanBoard,
+  openPlanTask, planAttentionItems, planSelection, readPlanBoard, renderGoalEntry, setPlanOverview, updatePlanBoard,
 };

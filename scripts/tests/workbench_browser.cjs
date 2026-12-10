@@ -410,13 +410,13 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   const control = (name, parent = board) => parent.getByRole("button", { name, exact: true });
   const readBoard = async () => (await read("agent.board", { workspace_id: workspace })).AgentBus;
-  const registration = board.getByRole("region", { name: "Register participant", exact: true });
+  const registration = board.getByRole("region", { name: "Add an open terminal", exact: true });
   for (const [name, pane] of [["browser-lead", lead], ["browser-worker", worker]]) {
-    await board.locator(`#board-registration button[data-focus-key="${pane}"]`).click();
-    assert.equal(await registration.getByLabel("Agent terminal").inputValue(), pane);
-    await registration.getByLabel("Participant name").fill(name);
-    await control("Register participant", registration).click();
-    await board.getByRole("heading", { name, exact: true }).waitFor();
+    await control("Add an open terminal").click();
+    await registration.getByLabel("Agent terminal").selectOption(pane);
+    await registration.getByLabel("Name", { exact: true }).fill(name);
+    await control("Add to board", registration).click();
+    await board.locator(`[data-agent-card][data-focus-group="${name}"]`).waitFor();
   }
   await control("Set orchestrator · browser-lead").click();
   await board.getByText("Orchestrator selected.").waitFor();
@@ -441,14 +441,14 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
   assert.equal(proposed.mode, "require_approval");
   assert.equal(proposed.proposals.length, 2);
   assert.equal(proposed.tasks.length, 0);
-  const participantTasks = control("Tasks · 0 for browser-worker");
+  const participantTasks = control("Show tasks for browser-worker");
   const participantsImage = screenshotPath("browser-agent-board-participants.png");
   if (participantsImage) {
     await participantTasks.waitFor();
     await captureScreenshot(page, board, { path: participantsImage });
   }
   await participantTasks.click();
-  assert.equal(await board.getByLabel("Standalone tasks for").inputValue(), "browser-worker");
+  await board.getByText("Showing tasks for browser-worker", { exact: true }).waitFor();
   const review = taskReview("Check terminal output");
   await review.click();
   await details.getByText("Check terminal output", { exact: true }).waitFor();
@@ -574,14 +574,14 @@ async function exerciseGoalPlan(page, browser, launchUrl, workspace, shell, page
   assert.equal(proposed.board.active.status, "awaiting_approval");
   assert.equal(plan(["claim", pending.id, "browser-worker"]).claim, null);
   const attention = (panel) => panel.getByRole("region", { name: "Needs you", exact: true });
-  await attention(board).getByRole("button", { name: "Review revision", exact: true }).click();
+  await attention(board).getByRole("button", { name: "Review", exact: true }).click();
   const reviewToggle = board.getByRole("button", { name: "Hide plan details", exact: true });
   assert(await reviewToggle.evaluate((button) => button === document.activeElement));
   await board.getByRole("button", { name: "Task details · Build patch", exact: true }).click();
   await board.getByText("Commit and test summary", { exact: true }).waitFor();
   await board.getByRole("button", { name: "Approve revision 1" }).click();
   await board.getByText("Revision 1 approved.").waitFor();
-  await attention(board).waitFor({ state: "hidden" });
+  await attention(board).locator('[data-attention-kind="revision"]').waitFor({ state: "detached" });
   assert.equal(plan(["status"]).board.active.approval.origin, "http");
   assert.equal(plan(["claim", pending.id, "browser-reviewer"]).claim, null);
 
@@ -633,7 +633,7 @@ async function exerciseGoalPlan(page, browser, launchUrl, workspace, shell, page
     await waitForGoalHandoff(second, nextGoal);
     const interrupted = plan(["status"]).board.active;
     plan(["propose", interrupted.id, "0", "browser-lead"], tasks);
-    await attention(second).getByRole("button", { name: "Review revision", exact: true }).click();
+    await attention(second).getByRole("button", { name: "Review", exact: true }).click();
     await second.getByRole("button", { name: "Approve revision 1" }).click();
     await second.getByText("Revision 1 approved.").waitFor();
     const old = plan(["claim", interrupted.id, "browser-worker"]).claim;

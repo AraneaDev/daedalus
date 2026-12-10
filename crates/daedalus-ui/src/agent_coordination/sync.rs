@@ -288,7 +288,8 @@ impl DaedalusApp {
             Err(error) => apply_board_error(panel, error, &context),
         }
         if context.listing_succeeded {
-            panel.participant_notice = Some(("Participants refreshed.".into(), false));
+            panel.participant_notice =
+                Some((daedalus_proto::board_copy::TEAM_REFRESHED.into(), false));
         }
         if context.succeeded {
             apply_success_follow_ups(panel, &context, workspace);

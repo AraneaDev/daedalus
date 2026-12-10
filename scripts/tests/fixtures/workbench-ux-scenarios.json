@@ -21,8 +21,6 @@
     },
     "expected": {
       "decisionSection": "Needs you",
-      "standaloneSection": "Standalone tasks",
-      "recipientLabel": "Standalone tasks for",
       "workColumns": ["Queued", "In progress", "Done"]
     }
   },

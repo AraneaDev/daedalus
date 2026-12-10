@@ -4,7 +4,7 @@ use daedalus_proto::agent_bus::{ApprovalMode, Board};
 /// The Team column's refresh status: progress while the roster is read, then the outcome.
 pub(in crate::agent_board) fn team_feedback_rows(panel: &AgentBoard) -> Rows {
     let feedback = if panel.participant_refresh_pending() {
-        Some(("Refreshing participants…", false))
+        Some((daedalus_proto::board_copy::TEAM_REFRESHING, false))
     } else {
         panel
             .participant_notice

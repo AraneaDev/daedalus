@@ -26,12 +26,12 @@ test("Agent Board lists participants and removes them after rejection or cancell
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   const goalPlan = board.getByRole("region", { name: "Goal plan", exact: true });
-  await board.getByRole("button", { name: "Review revision", exact: true }).click();
+  await board.getByRole("button", { name: "Review", exact: true }).click();
   await goalPlan.getByRole("button", { name: "Hide plan details", exact: true }).waitFor();
   const remove = board.getByRole("button", { name: "Remove participant worker" });
   await remove.waitFor();
   assert(await remove.isDisabled());
-  const workerActions = board.locator('[data-focus-group="worker"] .controls button');
+  const workerActions = board.locator('[data-agent-card][data-focus-group="worker"] .controls button');
   for (const width of [320, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     for (const policy of await board.locator(".board-policy-choices button").all()) {
@@ -47,76 +47,53 @@ test("Agent Board lists participants and removes them after rejection or cancell
       return { x, y, width, height, right, rowRight: row.right, labelFits: label.getBoundingClientRect().right <= right };
     }));
     const icons = await workerActions.evaluateAll((nodes) => nodes.map((node) => node.dataset.icon));
-    assert.equal(buttons.length, 6);
-    assert.deepEqual(icons, ["launch", "tasks", "chevron-right", "check", undefined, "close"]);
-    // Routine actions lead the row; Set orchestrator and Remove form an admin group at its end.
-    const [routine, admin] = [buttons.slice(0, 3), buttons.slice(3)];
+    assert.equal(buttons.length, 5);
+    assert.deepEqual(icons, ["launch", "chevron-right", "check", undefined, "close"]);
+    // Routine actions share the first row; Set orchestrator, nudges and Remove form an admin group under it.
+    const [routine, admin] = [buttons.slice(0, 2), buttons.slice(2)];
     for (const button of buttons) {
       assert.equal(button.height, 29);
       assert(button.labelFits, `label fits at ${width}`);
     }
+    assert(routine.every(({ y }) => y === routine[0].y), `routine actions share a row at ${width}`);
     // Three admin actions may wrap among themselves on a phone, but stay inside the row.
     assert(admin.every(({ right, rowRight }) => right <= rowRight + 1), `admin actions stay in the row at ${width}`);
-    // The Team column is narrow on a phone and beside the work alike, so the admin group wraps below.
-    assert(admin[0].y > Math.max(...routine.map(({ y }) => y)), `the admin group wraps below at ${width}`);
+    assert(admin[0].y > Math.max(...routine.map(({ y }) => y)), `the admin group sits below at ${width}`);
     assert(new Set(routine.map(({ width }) => Math.round(width))).size > 1, "actions take their label's width");
     const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
     if (capture && width === 320) await board.screenshot({ path: join(capture, "browser-agent-participant-actions-phone.png") });
   }
   await page.setViewportSize({ width: 375, height: 800 });
-  const workerTasks = board.getByRole("button", { name: "Tasks · 1 for worker" });
-  assert.equal(await workerTasks.textContent(), "Tasks · 1");
-  await workerTasks.press("Enter");
-  const filter = board.getByLabel("Standalone tasks for");
-  assert(await filter.isVisible());
-  const [filterRect, captionRect] = await Promise.all([
-    filter.boundingBox(), board.locator(".board-task-filter label").boundingBox(),
-  ]);
-  assert(filterRect.width <= 316 && filterRect.width >= 250);
-  assert.equal(filterRect.height, 34);
-  assert(captionRect.x > filterRect.x && captionRect.x + captionRect.width < filterRect.x + filterRect.width / 2);
-  const indicator = () => filter.evaluate((node) => {
-    const icon = getComputedStyle(node.parentElement, "::after");
-    return [icon.height, icon.maskImage.includes("/workbench-icons/chevron-down.svg"), icon.pointerEvents];
-  });
-  assert.deepEqual(await indicator(), ["14px", true, "none"]);
-  await page.emulateMedia({ forcedColors: "active" });
-  assert.equal(await filter.evaluate((node) => getComputedStyle(node).appearance), "auto");
-  assert(!(await indicator())[1]);
-  await page.emulateMedia({ forcedColors: "none" });
-  assert.equal(await filter.inputValue(), "worker");
-  assert(await filter.evaluate((node) => node === document.activeElement));
+  // The card shows that agent's work; focus stays on the card.
+  const workerCard = board.getByRole("button", { name: "Show tasks for worker", exact: true });
+  await workerCard.press("Enter");
+  const chip = board.locator("#board-work-filter");
+  await chip.getByText("Showing tasks for worker", { exact: true }).waitFor();
+  assert.equal(await workerCard.getAttribute("aria-pressed"), "true");
+  assert(await workerCard.evaluate((node) => node === document.activeElement));
   const leadTask = board.getByRole("button", { name: "Lead review", exact: true });
   assert.equal(await leadTask.count(), 0);
-  await filter.selectOption("");
+  await chip.getByRole("button", { name: "Show all", exact: true }).click();
   await leadTask.waitFor();
+  assert.equal(await workerCard.getAttribute("aria-pressed"), "false");
   await page.setViewportSize({ width: 1440, height: 900 });
   await leadTask.click();
   const details = board.getByRole("region", { name: "Task details", exact: true });
   await details.getByRole("heading", { name: "Lead review", exact: true }).waitFor();
-  // The drawer covers the work, so its filter leaves the tab order until the drawer closes.
-  assert(await filter.evaluate((node) => Boolean(node.closest("[inert]"))));
+  // The drawer covers the work, so its cards leave the tab order until the drawer closes.
+  assert(await board.locator("#board-columns").evaluate((node) => Boolean(node.closest("[inert]"))));
   await page.keyboard.press("Escape");
   await details.waitFor({ state: "hidden" });
-  await filter.focus();
-  await filter.selectOption("worker");
-  assert(await filter.evaluate((node) => node === document.activeElement));
-  assert.equal(await leadTask.count(), 0);
+  await workerCard.click();
+  assert(await workerCard.evaluate((node) => node === document.activeElement));
+  await leadTask.waitFor({ state: "detached" });
   const screenshot = screenshotPath("browser-agent-board-task-filter.png");
   if (screenshot) {
     await page.emulateMedia({ colorScheme: "dark" });
     await captureScreenshot(page, page, { path: screenshot });
     await page.emulateMedia({ colorScheme: null });
   }
-  await page.setViewportSize({ width: 320, height: 800 });
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
-  assert.equal((await filter.boundingBox()).height, 44);
-  assert.deepEqual(await indicator(), ["14px", true, "none"]);
-  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
-  await cdp.detach();
   await page.setViewportSize({ width: 375, height: 800 });
-  await filter.selectOption("worker");
   await reviewTask(page, board, "Review notes").click();
   await board.getByRole("button", { name: "Reject task", exact: true }).click();
   await board.getByText("Task rejected.").waitFor();
@@ -126,7 +103,7 @@ test("Agent Board lists participants and removes them after rejection or cancell
   await board.getByRole("button", { name: "Cancel task", exact: true }).click();
   const cancel = board.getByRole("region", { name: "Cancel task", exact: true });
   await cancel.getByText(/terminal process can continue/i).waitFor();
-  assert(await board.locator("#board-task-list").isVisible());
+  assert(await board.locator("#board-columns").isVisible());
   await cancel.getByRole("button", { name: "Confirm cancellation", exact: true }).click();
   await board.getByText("Task canceled.").waitFor();
   await board.getByRole("button", { name: "Collect notes", exact: true }).waitFor({ state: "hidden" });
@@ -171,11 +148,10 @@ test("Agent Board lists participants and removes them after rejection or cancell
   await remove.click();
   await board.getByRole("button", { name: "Confirm removing worker", exact: true }).click();
   await board.getByText("Participant removed.").waitFor();
-  await board.getByRole("heading", { name: "worker" }).waitFor({ state: "hidden" });
+  await board.locator('[data-agent-card][data-focus-group="worker"]').waitFor({ state: "detached" });
 
-  const refresh = board.getByRole("button", { name: "Refresh participants", exact: true });
-  await refresh.press("Enter");
-  await board.getByText("Participants refreshed.", { exact: true }).waitFor();
+  await board.getByRole("button", { name: "Refresh board", exact: true }).press("Enter");
+  await board.getByText("Board refreshed.", { exact: true }).waitFor();
   const lists = calls.filter(({ request }) => request.action === "agent.list");
   assert(lists.length >= 2);
   const rosterRequest = { action: "agent.list", workspace_id: fixture.workspace };
@@ -330,13 +306,12 @@ test("Agent Board uses the shared workspace and fills its task area", async (t) 
   const [workbench, surface] = await Promise.all([page.locator("#workbench").boundingBox(), board.boundingBox()]);
   assert(surface.width > workbench.width - 32);
   assert(surface.y + surface.height >= workbench.y + workbench.height - 16);
-  const lanes = board.locator(".board-task-group");
-  await lanes.last().waitFor();
+  const lanes = board.locator("[data-work-column]");
+  await lanes.first().getByRole("button", { name: "Queue an assignment", exact: true }).waitFor();
   const bounds = await lanes.evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().toJSON()));
-  assert(bounds.every(({ height, y }) => height >= 120 && y === bounds[0].y));
-  // An empty stage is dropped, so the one stage with work takes the whole task area.
-  assert.equal(bounds.length, 1);
-  assert((await lanes.first().textContent()).includes("Queue an assignment"));
+  // Queued, In progress and Done sit side by side, each with room for its cards.
+  assert.equal(bounds.length, 3);
+  assert(bounds.every(({ height, y }) => height >= 120 && y === bounds[0].y), JSON.stringify(bounds));
   await page.setViewportSize({ width: 375, height: 640 });
   const rail = page.getByRole("button", { name: "Workspaces", exact: true });
   await page.waitForFunction(() => document.getElementById("toggle-workspaces").getAttribute("aria-expanded") === "false");
@@ -435,17 +410,16 @@ test("Agent Board opens the goal drawer and returns to the work", async (t) => {
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   const plans = goalLineButton(board);
-  const filter = board.getByLabel("Standalone tasks for");
+  const columns = board.locator("#board-columns");
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   const goal = board.getByRole("button", { name: "New goal", exact: true });
   await goal.waitFor();
   const assertPlanGap = async () => {
-    // With no goals yet, the Standalone tasks bar follows the Work heading at the region's gap.
-    const standalone = board.locator("#board-standalone-bar");
+    // With no goals yet, the work columns follow the Work heading at the region's gap.
     const work = board.getByRole("heading", { name: "Work", exact: true });
-    await Promise.all([work.waitFor(), standalone.waitFor()]);
-    const [plansBox, sectionBox] = await Promise.all([work.boundingBox(), standalone.boundingBox()]);
-    assert(plansBox && sectionBox, "Work and Standalone tasks must have visible bounds");
+    await Promise.all([work.waitFor(), columns.waitFor()]);
+    const [plansBox, sectionBox] = await Promise.all([work.boundingBox(), columns.boundingBox()]);
+    assert(plansBox && sectionBox, "Work and its columns must have visible bounds");
     assert.equal(sectionBox.y - plansBox.y - plansBox.height, 8);
   };
   await assertPlanGap();
@@ -489,7 +463,7 @@ test("Agent Board opens the goal drawer and returns to the work", async (t) => {
   const back = drawer.getByRole("button", { name: "Close", exact: true });
   assert.equal(await back.evaluate((node) => node === document.activeElement), true);
   // On a phone the drawer takes the whole board.
-  assert.equal(await filter.isVisible(), false);
+  assert.equal(await columns.isVisible(), false);
   const planRefresh = board.getByRole("button", { name: "Refresh board", exact: true });
   await planRefresh.press("Tab");
   await page.keyboard.press("Shift+Tab");
@@ -538,7 +512,7 @@ test("Agent Board opens the goal drawer and returns to the work", async (t) => {
   await page.keyboard.press("Escape");
   assert.equal(await back.count(), 0);
   assert.equal(await plans.evaluate((node) => node === document.activeElement), true);
-  assert(await filter.isVisible());
+  assert(await columns.isVisible());
   assert(await board.getByRole("button", { name: "Plan history", exact: true }).isVisible());
 
   state.board.tasks = [{
@@ -739,8 +713,9 @@ test("Agent Board scrolls the work independently of its drawer", async (t) => {
   await page.setViewportSize({ width: 375, height: 480 });
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  // Needs you shows three decisions; the rest scroll inside the band.
+  // Needs you shows three decisions, then Show all; shown in full, the rest scroll inside the band.
   const list = board.locator("#board-attention-list");
+  await board.getByRole("button", { name: /^Show all \d+$/ }).click();
   const last = reviewTask(page, board, "Review change 18");
   await last.scrollIntoViewIfNeeded();
   assert(await list.evaluate((node) => node.scrollTop > 0));
@@ -913,7 +888,7 @@ test("Agent Board keeps Back visible while reading a long task brief", async (t)
   }
 });
 
-test("Agent Board task rows identify recipients when goals match", async (t) => {
+test("Agent Board work cards identify agents when goals match", async (t) => {
   const { page, state } = await start(t);
   await page.emulateMedia({ colorScheme: "dark" });
   const goal = "Review deployment notes";
@@ -929,23 +904,20 @@ test("Agent Board task rows identify recipients when goals match", async (t) => 
   await page.setViewportSize({ width: 320, height: 900 });
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  const taskList = board.locator("#board-task-list");
-  const cards = taskList.locator(".board-task-card");
+  const cards = board.locator('[data-work-column="queued"] .board-work-card');
   await cards.last().waitFor();
   assert.equal(await cards.count(), participants.length);
   for (const [i, name] of participants.entries()) {
     const card = cards.nth(i);
     const row = card.getByRole("button", { name: goal, exact: true });
-    const recipient = card.getByText("To " + name, { exact: true });
-    const [bounds, title, metadata] = await Promise.all([
-      row.boundingBox(), row.getByText(goal, { exact: true }).boundingBox(), recipient.boundingBox(),
-    ]);
+    const agent = card.getByText(name, { exact: true });
+    const [bounds, title, metadata] = await Promise.all([card.boundingBox(), row.boundingBox(), agent.boundingBox()]);
     assert(bounds && title && metadata && metadata.width > 10);
-    assert(title.y + title.height < metadata.y);
-    assert(metadata.x > bounds.x && metadata.x + metadata.width <= Math.min(320, bounds.x + bounds.width));
+    assert(title.y + title.height <= metadata.y);
+    assert(metadata.x >= bounds.x && metadata.x + metadata.width <= Math.min(320, bounds.x + bounds.width));
     assert(metadata.y >= bounds.y && metadata.y + metadata.height <= bounds.y + bounds.height);
     assert.equal(await row.evaluate((node) =>
-      document.getElementById(node.getAttribute("aria-describedby"))?.textContent), "To " + name);
+      document.getElementById(node.getAttribute("aria-describedby"))?.textContent), name);
   }
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   if (capture) {
@@ -1109,9 +1081,10 @@ test("Agent Board rechecks registration when the daemon changes during terminal 
   const { page, state, calls } = await start(t, userWorkspace, suppressBackgroundWorkspacePoll);
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  await board.locator(`#board-registration button[data-focus-key="${fixture.pane}"]`).click();
-  const editor = board.getByRole("region", { name: "Register participant", exact: true });
-  const name = editor.getByLabel("Participant name", { exact: true });
+  await board.getByRole("button", { name: "Add an open terminal", exact: true }).click();
+  const editor = board.getByRole("region", { name: "Add an open terminal", exact: true });
+  await editor.getByLabel("Agent terminal").selectOption(fixture.pane);
+  const name = editor.getByLabel("Name", { exact: true });
   await name.fill("reviewer");
   let release;
   const held = new Promise((resolve) => { release = resolve; });
@@ -1122,7 +1095,7 @@ test("Agent Board rechecks registration when the daemon changes during terminal 
     awaiting = true;
     return held;
   };
-  const submit = editor.getByRole("button", { name: "Register participant", exact: true });
+  const submit = editor.getByRole("button", { name: "Add to board", exact: true });
   await submit.click();
   await poll(() => awaiting);
   const nextEpoch = "77777777-7777-4777-8777-777777777777";
@@ -1136,11 +1109,11 @@ test("Agent Board rechecks registration when the daemon changes during terminal 
   assert.equal(await name.inputValue(), "reviewer");
   assert(!calls.some(({ request }) => request.action === "agent.join"));
   await submit.click();
-  await board.getByText("Participant registered.", { exact: true }).waitFor();
+  await board.getByText("reviewer registered.", { exact: true }).waitFor();
   assert.equal(calls.filter(({ request }) => request.action === "agent.join").length, 1);
 });
 
-test("Agent Board refreshes Participants independently when the board read fails", async (t) => {
+test("Agent Board refreshes the Team from the header when the board read fails", async (t) => {
   const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
   const { page, state, calls } = await start(t, workspace, undefined, { deviceScaleFactor: 1.5 });
   let release;
@@ -1157,46 +1130,36 @@ test("Agent Board refreshes Participants independently when the board read fails
   ];
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  const boardFailure = board.getByText("Fixture board unavailable", { exact: true });
+  const boardFailure = board.getByText(/Fixture board unavailable/);
   await boardFailure.waitFor();
-  const participants = board.getByRole("region", { name: "Team", exact: true });
-  const refresh = participants.getByRole("button", { name: "Refresh participants", exact: true });
-  await refresh.waitFor({ timeout: 3000 });
-  assert(await refresh.evaluate((node) =>
-    getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/refresh.svg")));
-  assert.equal((await refresh.boundingBox()).width, 44);
-  await page.setViewportSize({ width: 816, height: 493 });
-  assert.equal((await refresh.boundingBox()).width, 36);
+  const team = board.getByRole("region", { name: "Team", exact: true });
+  // The Team has no refresh of its own: the header's Refresh board also reads the roster.
+  assert.equal(await team.getByRole("button", { name: /refresh/i }).count(), 0);
+  const refresh = board.getByRole("button", { name: "Refresh board", exact: true });
   const actions = (action) => calls.filter(({ request }) => request.action === action).map(({ request }) => request);
-  const boardReads = actions("agent.board").length;
-  const status = participants.getByRole("status");
+  const status = team.getByRole("status");
   await refresh.press("Enter");
-  await status.getByText("Refreshing participants…", { exact: true }).waitFor();
-  assert.equal(await refresh.getAttribute("aria-disabled"), "true");
-  await refresh.evaluate((button) => button.click());
+  await status.getByText("Refreshing the team…", { exact: true }).waitFor();
   await poll(() => actions("agent.list").length === 1);
   release("Fixture roster unavailable");
-  await status.getByText(/Fixture roster unavailable/).waitFor();
-  assert.equal(await refresh.getAttribute("aria-disabled"), null);
+  await status.getByText("Could not refresh the team. Fixture roster unavailable", { exact: true }).waitFor();
   assert(await refresh.evaluate((button) => button === document.activeElement));
 
   state.agentBeforeRequest = ({ action }) => action === "agent.board" ? "Fixture board unavailable" : undefined;
   await refresh.press("Enter");
-  await status.getByText("Participants refreshed.", { exact: true }).waitFor();
-  await participants.getByRole("heading", { name: "lead", exact: true }).waitFor();
-  await participants.getByRole("heading", { name: "reviewer", exact: true }).waitFor();
-  await participants.getByText("Orchestrator · Online", { exact: true }).waitFor();
+  await status.getByText("Team refreshed.", { exact: true }).waitFor();
+  const cards = team.locator("[data-agent-card]");
+  assert.deepEqual(await cards.evaluateAll((nodes) => nodes.map((node) => node.dataset.focusGroup)), ["lead", "reviewer"]);
   assert(await boardFailure.isVisible());
-  assert.equal(await participants.getByRole("group", { name: "Approval policy", exact: true }).count(), 0);
-  assert.equal(await participants.getByRole("button", { name: /^Register participant/ }).count(), 0);
+  // Without a board the cards carry their text alone.
+  assert.equal(await cards.locator(".controls").count(), 0);
+  assert.equal(await team.getByRole("group", { name: "Approval policy", exact: true }).count(), 0);
+  assert.equal(await team.getByRole("button", { name: "Add an open terminal", exact: true }).count(), 0);
   assert(await refresh.evaluate((button) => button === document.activeElement));
   assert.deepEqual(actions("agent.list"), [
     { action: "agent.list", workspace_id: fixture.workspace },
     { action: "agent.list", workspace_id: fixture.workspace },
   ]);
-  assert.equal(actions("agent.board").length, boardReads);
-  const tooltip = await refresh.locator(".board-refresh-tooltip").boundingBox();
-  assert(tooltip.y + tooltip.height <= (await status.boundingBox()).y);
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   if (capture) {
     await page.emulateMedia({ colorScheme: "dark" });
@@ -1204,10 +1167,10 @@ test("Agent Board refreshes Participants independently when the board read fails
     await page.screenshot({ path: join(capture, "browser-agent-board-participants-refresh.png") });
   }
   state.agentBeforeRequest = undefined;
-  await board.getByRole("button", { name: "Refresh board", exact: true }).click();
-  await participants.getByRole("group", { name: "Approval policy", exact: true }).waitFor();
+  await refresh.click();
+  await team.getByRole("group", { name: "Approval policy", exact: true }).waitFor();
   await boardFailure.waitFor({ state: "hidden" });
-  assert.equal(await participants.getByRole("button", { name: /^Register participant/ }).count(), 0);
+  await team.getByRole("button", { name: "Open inbox · lead", exact: true }).waitFor();
 });
 
 test("Agent Board Tasks refresh reports whether its goal plans were refreshed", async (t) => {
@@ -1562,7 +1525,7 @@ test("Agent Board keeps the conversation beside a long team at wide widths", asy
   assert(await team.evaluate((node) => node.scrollHeight > node.clientHeight));
   const [teamBox, conversationBox] = await Promise.all([team.boundingBox(), conversation.boundingBox()]);
   assert(conversationBox.x > teamBox.x + teamBox.width);
-  await team.getByRole("heading", { name: "reviewer", exact: true }).scrollIntoViewIfNeeded();
+  await team.locator('[data-agent-card][data-focus-group="reviewer"]').scrollIntoViewIfNeeded();
   assert(await team.evaluate((node) => node.scrollTop > 0));
   assert.deepEqual(await conversation.boundingBox(), conversationBox);
   const picker = inbox.getByRole("combobox", { name: "Inbox recipient" });
@@ -1725,13 +1688,13 @@ test(inboxScenario.id + " keeps the compact thread reachable and ignores a retir
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   for (const [name, action, workload] of [
-    [onlineAssignee, expected.primaryOnline, "1 in progress"],
+    [onlineAssignee, expected.primaryOnline, seed.runningGoal],
     [offlineAssignee, expected.primaryOffline, "1 queued"],
   ]) {
-    const row = board.locator(".board-participant").filter({ has: page.getByRole("heading", { name, exact: true }) });
+    const row = board.locator(`[data-agent-card][data-focus-group="${name}"]`);
     await row.waitFor();
-    assert.match(await row.getByRole("button").first().innerText(), new RegExp(action));
-    assert(await row.getByText(workload, { exact: false }).isVisible());
+    assert.match(await row.locator(".board-card-actions > button").first().innerText(), new RegExp(action));
+    assert(await row.locator(".board-card-body").getByText(workload, { exact: false }).isVisible());
   }
 
   const inbox = board.getByRole("region", { name: "Inbox", exact: true });
@@ -1897,8 +1860,8 @@ test("Agent Board offers a direct action for each setup stage", async (t) => {
     return row.height <= parseFloat(getComputedStyle(lead).lineHeight) + 1 && policy.width > 0 &&
       (row.right <= policy.left || row.bottom <= policy.top);
   }), "the phone-width context fits the unassigned status and the approval mode");
-  const filter = board.getByLabel("Standalone tasks for", { exact: true });
-  assert.equal(await filter.isVisible(), false);
+  // The setup step leads Needs you: its detail, then its action under it.
+  assert.equal(await board.locator('#board-attention-list > [data-attention-kind="setup"]').count(), 1);
   const setup = board.getByRole("button", { name: "Register a terminal", exact: true });
   const copy = await guidance.boundingBox();
   const button = await setup.boundingBox();
@@ -1908,22 +1871,22 @@ test("Agent Board offers a direct action for each setup stage", async (t) => {
   const captures = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   if (captures) await page.screenshot({ path: join(captures, "browser-board-setup.png") });
   await setup.press("Enter");
-  const registration = board.getByRole("region", { name: "Register participant", exact: true });
+  const registration = board.getByRole("region", { name: "Add an open terminal", exact: true });
   await registration.waitFor();
   await registration.getByLabel("Agent terminal").waitFor();
   assert.equal(await registration.getByLabel("Agent terminal").inputValue(), fixture.pane);
   await page.keyboard.press("Escape");
   // Every region shows at once, so the setup action stays until a participant registers.
   assert(await setup.isVisible());
-  const register = board.getByRole("button", { name: /^Register participant · / });
-  await register.waitFor();
-  await board.locator("#board-registration-empty").getByText("No participants are registered.", { exact: true }).waitFor();
-  assert.equal(await board.getByText("Start an Agent terminal to register a participant.").isVisible(), false);
+  const team = board.getByRole("region", { name: "Team", exact: true });
+  await team.getByRole("button", { name: "Add an open terminal", exact: true }).waitFor();
+  await team.getByText("No agents are on the board yet.", { exact: true }).waitFor();
+  assert.equal(await team.getByText("Start an Agent terminal to add it to the board.").isVisible(), false);
   if (captures) await page.screenshot({ path: join(captures, "browser-board-start-registration.png") });
 
   state.board.participants = [{ name: "builder", pane: fixture.pane, online: true }];
   await board.getByRole("button", { name: "Refresh board", exact: true }).click();
-  await board.getByRole("heading", { name: "builder", exact: true }).waitFor();
+  await board.locator('[data-agent-card][data-focus-group="builder"]').waitFor();
   await board.getByText("Select an online orchestrator in Team.", { exact: true }).waitFor();
   const choose = board.getByRole("button", { name: "Choose an orchestrator", exact: true });
   await choose.press("Enter");
@@ -1944,7 +1907,7 @@ test("Agent Board offers a direct action for each setup stage", async (t) => {
   await page.evaluate(() => refreshWorkspace(true));
   await page.evaluate(() => refreshBoard(boardView, { explicit: true }));
   await board.getByRole("button", { name: "Reconnect an agent", exact: true }).press("Enter");
-  const reconnect = board.getByRole("button", { name: "Reconnect participant · builder", exact: true });
+  const reconnect = board.getByRole("button", { name: "Reconnect · builder", exact: true });
   assert(await reconnect.evaluate((node) => node === document.activeElement));
 
   state.board = emptyAgentBoard();
@@ -2075,8 +2038,10 @@ test(boardTerminalVisit.id + " restores a checked task and its recipient after v
   const openBoard = page.getByRole("button", { name: "Agent Board", exact: true });
   await openBoard.click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  const filter = board.getByLabel("Standalone tasks for");
-  await filter.selectOption(seed.participant);
+  const filter = board.getByRole("button", { name: "Show tasks for " + seed.participant, exact: true });
+  await filter.click();
+  const chip = board.getByText("Showing tasks for " + seed.participant, { exact: true });
+  await chip.waitFor();
   const queueEntry = board.getByRole("button", { name: seed.goal, exact: true });
   await queueEntry.scrollIntoViewIfNeeded();
   const relativeTop = () => queueEntry.evaluate((node) =>
@@ -2107,7 +2072,7 @@ test(boardTerminalVisit.id + " restores a checked task and its recipient after v
   await inspector.getByRole("heading", { name: seed.goal, exact: true }).waitFor();
   assert(reads() > before);
   await inspector.getByRole("button", { name: "Close", exact: true }).press("Enter");
-  assert.equal(await filter.inputValue(), seed.participant);
+  assert.equal(await filter.getAttribute("aria-pressed"), "true");
   assert(await queueEntry.evaluate((node) => node === document.activeElement));
   assert(Math.abs(await relativeTop() - anchor) < 3, "the selected card keeps its viewport position after a preceding insertion");
 
@@ -2120,8 +2085,9 @@ test(boardTerminalVisit.id + " restores a checked task and its recipient after v
   snapshot.tasks = [];
   await openBoard.click();
   await inspector.waitFor({ state: "hidden" });
-  await board.getByText("No standalone tasks for " + seed.participant + ".", { exact: true }).waitFor();
-  assert.equal(await filter.inputValue(), seed.participant);
+  await board.locator('[data-work-column="queued"] .board-column-empty').waitFor();
+  assert(await chip.isVisible());
+  assert.equal(await filter.getAttribute("aria-pressed"), "true");
 
   if (await workspaces.getAttribute("aria-expanded") === "false") await workspaces.click();
   await page.evaluate(() => localStorage.setItem("daedalus.browser.show-workspaces", "true"));
@@ -2445,12 +2411,9 @@ test("Agent Board participants show client, model and activity and switch nudges
   state.agentList = state.board.participants;
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  const card = (name) => board.locator(`[data-focus-group="${name}"]`);
-  const detail = (name) => card(name).locator("header p");
-  await detail("lead").waitFor();
-  assert.match(await detail("lead").textContent(), /^Claude · opus-5 · Orchestrator · Online · active 12s ago/);
-  assert.match(await detail("worker").textContent(), /^Codex · model unknown · Participant · Online · Nudges off · active 4m ago/);
-  assert.match(await detail("plain").textContent(), /^Participant · Offline/);
+  // The cards' client, model, state and activity are checked in agent-board-mission.cjs.
+  const card = (name) => board.locator(`[data-agent-card][data-focus-group="${name}"]`);
+  const pills = (name) => card(name).locator("[data-pill]").allTextContents();
 
   const pause = card("lead").getByRole("button", { name: /^Pause nudges/ });
   const resume = card("worker").getByRole("button", { name: /^Resume nudges/ });
@@ -2464,10 +2427,10 @@ test("Agent Board participants show client, model and activity and switch nudges
   assert.notEqual(await pause.evaluate((node) => getComputedStyle(node).boxShadow), "none", "visible keyboard focus");
   await pause.click();
   await card("lead").getByRole("button", { name: /^Resume nudges/ }).waitFor();
-  assert.match(await detail("lead").textContent(), /Nudges off/);
+  assert((await pills("lead")).includes("Nudges off"));
   await resume.click();
   await card("worker").getByRole("button", { name: /^Pause nudges/ }).waitFor();
-  assert.doesNotMatch(await detail("worker").textContent(), /Nudges off/);
+  assert(!(await pills("worker")).includes("Nudges off"));
   assert.deepEqual(calls.filter(({ request }) => request.action === "agent.set_nudges").map(({ request }) => request), [
     { action: "agent.set_nudges", workspace_id: fixture.workspace, name: "lead", enabled: false },
     { action: "agent.set_nudges", workspace_id: fixture.workspace, name: "worker", enabled: true },
@@ -2486,17 +2449,4 @@ test("Agent Board Activity offers Copy brief for an undelivered brief", async (t
   await list.getByRole("button", { name: "Copy brief", exact: true }).click();
   await board.getByText("Brief copied.", { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), brief);
-});
-
-test("Agent Board registration asks the daemon to deliver the brief", async (t) => {
-  const { page, calls } = await start(t, userWorkspace, suppressBackgroundWorkspacePoll);
-  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
-  const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  await board.locator(`#board-registration button[data-focus-key="${fixture.pane}"]`).click();
-  const editor = board.getByRole("region", { name: "Register participant", exact: true });
-  await editor.getByLabel("Participant name", { exact: true }).fill("reviewer");
-  await editor.getByRole("button", { name: "Register participant", exact: true }).click();
-  await board.getByText("Participant registered.", { exact: true }).waitFor();
-  const [join] = calls.filter(({ request }) => request.action === "agent.join").map(({ request }) => request);
-  assert.equal(join.deliver_brief, true);
 });

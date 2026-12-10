@@ -347,7 +347,7 @@ pub(in crate::agent_board) fn work_rows(
         rows.push(vec![
             label(&member.name, Appearance::Muted),
             button(
-                "Claim next",
+                board_copy::CLAIM_NEXT,
                 Action::Request(Request::Claim {
                     name: member.name.clone(),
                 }),

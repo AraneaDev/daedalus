@@ -1948,7 +1948,12 @@
   "open_terminal": "Open terminal",
   "reconnect": "Reconnect",
   "blocked_pill": "Blocked",
-  "interrupted_pill": "Interrupted"
+  "interrupted_pill": "Interrupted",
+  "review_recovery": "Review recovery",
+  "confirm_terminal_stopped": "Confirm terminal stopped",
+  "claim_next": "Claim next",
+  "team_refreshing": "Refreshing the team…",
+  "team_refreshed": "Team refreshed."
  },
  "show_tasks_for": [
   {
@@ -2093,6 +2098,36 @@
   {
    "revision": 12,
    "text": "Approve revision 12"
+  }
+ ],
+ "team_refresh_failed": [
+  {
+   "error": "Roster unavailable",
+   "text": "Could not refresh the team. Roster unavailable"
+  }
+ ],
+ "recovery_detail": [
+  {
+   "interrupted": false,
+   "goal": "Ship 0.0.49",
+   "writer_hold": false,
+   "text": "Blocked · Ship 0.0.49"
+  },
+  {
+   "interrupted": true,
+   "goal": "Ship 0.0.49",
+   "writer_hold": true,
+   "text": "Interrupted · Ship 0.0.49 · Previous write terminal must stop before recovery"
+  }
+ ],
+ "reconnect_detail": [
+  {
+   "assignments": 1,
+   "text": "Offline · 1 active assignment"
+  },
+  {
+   "assignments": 3,
+   "text": "Offline · 3 active assignments"
   }
  ]
 }

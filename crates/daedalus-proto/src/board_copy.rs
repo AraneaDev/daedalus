@@ -547,6 +547,45 @@ pub const RECONNECT: &str = "Reconnect";
 pub const BLOCKED_PILL: &str = "Blocked";
 /// The pill on a plan task whose terminal went away mid-attempt.
 pub const INTERRUPTED_PILL: &str = "Interrupted";
+/// The Needs you button that opens a blocked or interrupted plan task.
+pub const REVIEW_RECOVERY: &str = "Review recovery";
+/// The Needs you button that releases a cancelled writer's hold.
+pub const CONFIRM_TERMINAL_STOPPED: &str = "Confirm terminal stopped";
+/// The Work button that takes an agent's next queued task.
+pub const CLAIM_NEXT: &str = "Claim next";
+/// The Team column while the agents are read.
+pub const TEAM_REFRESHING: &str = "Refreshing the team…";
+/// The Team column once the agents were read.
+pub const TEAM_REFRESHED: &str = "Team refreshed.";
+
+/// The Team column when reading the agents failed.
+pub fn team_refresh_failed(error: &str) -> String {
+    format!("Could not refresh the team. {error}")
+}
+
+/// The detail of a plan task that needs recovery: "Blocked · Ship 0.0.49", with a note when
+/// the previous writer still holds the write slot.
+pub fn recovery_detail(interrupted: bool, goal: &str, writer_hold: bool) -> String {
+    let status = if interrupted {
+        INTERRUPTED_PILL
+    } else {
+        BLOCKED_PILL
+    };
+    let hold = if writer_hold {
+        " · Previous write terminal must stop before recovery"
+    } else {
+        ""
+    };
+    format!("{status} · {goal}{hold}")
+}
+
+/// The detail of an offline agent that still holds work: "Offline · 2 active assignments".
+pub fn reconnect_detail(assignments: usize) -> String {
+    format!(
+        "Offline · {}",
+        plural(assignments, "active assignment", "active assignments")
+    )
+}
 
 /// The Needs you button that approves a plan revision: "Approve revision 2".
 pub fn approve_revision(revision: u64) -> String {
@@ -945,6 +984,11 @@ mod tests {
             ("reconnect", RECONNECT),
             ("blocked_pill", BLOCKED_PILL),
             ("interrupted_pill", INTERRUPTED_PILL),
+            ("review_recovery", REVIEW_RECOVERY),
+            ("confirm_terminal_stopped", CONFIRM_TERMINAL_STOPPED),
+            ("claim_next", CLAIM_NEXT),
+            ("team_refreshing", TEAM_REFRESHING),
+            ("team_refreshed", TEAM_REFRESHED),
         ] {
             assert_eq!(labels[key].as_str(), Some(value), "{key}");
         }
@@ -1003,6 +1047,22 @@ mod tests {
                 approve_revision(case["revision"].as_u64().unwrap()),
                 text(&case)
             );
+        }
+        for case in cases("team_refresh_failed") {
+            let error = case["error"].as_str().unwrap();
+            assert_eq!(team_refresh_failed(error), text(&case));
+        }
+        for case in cases("recovery_detail") {
+            let detail = recovery_detail(
+                case["interrupted"].as_bool().unwrap(),
+                case["goal"].as_str().unwrap(),
+                case["writer_hold"].as_bool().unwrap(),
+            );
+            assert_eq!(detail, text(&case));
+        }
+        for case in cases("reconnect_detail") {
+            let count = case["assignments"].as_u64().unwrap() as usize;
+            assert_eq!(reconnect_detail(count), text(&case));
         }
     }
 
