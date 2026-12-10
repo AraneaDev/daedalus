@@ -156,6 +156,16 @@ impl Fixture {
         git(&self.checkout, &["branch", "--list", "team/*"])
     }
 
+    /// Makes the next team op `matches` accepts fail.
+    fn fail_team_op(&self, matches: fn(&TeamOp) -> bool) {
+        *self.registry.team_op_fault.lock().unwrap() = Some(matches);
+    }
+
+    /// Whether the op set up with [`Self::fail_team_op`] was tried and failed.
+    fn team_op_failed(&self) -> bool {
+        self.registry.team_op_fault.lock().unwrap().is_none()
+    }
+
     async fn close(self) {
         self.registry.close_all().await;
     }
@@ -875,6 +885,29 @@ async fn removing_a_worktree_of_an_agent_on_the_board_needs_close_agent() {
     assert!(path.exists());
     assert_eq!(fixture.agent_panes().await.len(), 2);
 
+    // Every check runs before the terminal closes: an unconfirmed change leaves it open.
+    std::fs::write(path.join("late.txt"), "late").unwrap();
+    let unconfirmed = Removal {
+        close_agent: true,
+        ..PLAIN
+    };
+    assert_eq!(
+        remove(&fixture, &path, unconfirmed).await,
+        refused(
+            "The worktree for builder has uncommitted changes: late.txt. Confirm to remove them."
+        )
+    );
+    assert_eq!(fixture.agent_panes().await.len(), 2);
+    assert!(
+        fixture
+            .board()
+            .await
+            .participants
+            .iter()
+            .any(|p| p.name == "builder" && p.online)
+    );
+    std::fs::remove_file(path.join("late.txt")).unwrap();
+
     let close = Removal {
         close_agent: true,
         ..PLAIN
@@ -965,6 +998,7 @@ async fn remove_all_clean_skips_dirty_worktrees_and_agents_on_the_board() {
             agent("one", AgentClient::Claude, Place::Worktree),
             agent("two", AgentClient::Claude, Place::Worktree),
             agent("three", AgentClient::Claude, Place::Worktree),
+            agent("five", AgentClient::Claude, Place::Worktree),
         ],
     )
     .await;
@@ -979,41 +1013,53 @@ async fn remove_all_clean_skips_dirty_worktrees_and_agents_on_the_board() {
         .await
         .unwrap();
     assert_eq!(errors(started(&reply).1), [None]);
-    let [one, two, three, four] = ["one", "two", "three", "four"].map(|a| worktree_of(&fixture, a));
+    let [one, two, three, four, five] =
+        ["one", "two", "three", "four", "five"].map(|a| worktree_of(&fixture, a));
     std::fs::write(two.join("draft.txt"), "draft").unwrap();
-    // Commits are on the branch, which is kept, so they do not stop a removal.
+    // A commit ahead of the base is not clean, on the branch or on a detached HEAD, where
+    // removing the worktree would lose it.
     git(&three, &["commit", "-q", "--allow-empty", "-m", "work"]);
+    git(&five, &["checkout", "-q", "--detach"]);
+    git(
+        &five,
+        &["commit", "-q", "--allow-empty", "-m", "detached work"],
+    );
 
     let reply = fixture
         .registry
         .team_worktree_remove_clean(fixture.workspace)
         .await
         .unwrap();
+    let kept = |path: &PathBuf, reason: &str| agent_team::KeptWorktree {
+        path: path.clone(),
+        reason: reason.into(),
+    };
     assert_eq!(
         reply,
         Reply::Removed {
-            removed: vec![one.clone(), three.clone()],
+            removed: vec![one.clone()],
             kept: vec![
-                agent_team::KeptWorktree {
-                    path: two.clone(),
-                    reason: "The worktree for two has uncommitted changes.".into(),
-                },
-                agent_team::KeptWorktree {
-                    path: four.clone(),
-                    reason: "four is still on the board.".into(),
-                },
+                kept(&two, "The worktree for two has uncommitted changes."),
+                kept(
+                    &three,
+                    "The worktree for three has commits that are not in main."
+                ),
+                kept(
+                    &five,
+                    "The worktree for five has commits that are not in main."
+                ),
+                kept(&four, "four is still on the board."),
             ],
         }
     );
-    assert!(!one.exists() && !three.exists());
-    assert!(two.join("draft.txt").exists() && four.exists());
-    assert!(fixture.team_branches().contains("team/three"));
+    assert!(!one.exists());
+    assert!(two.join("draft.txt").exists() && three.exists() && four.exists() && five.exists());
     let left: Vec<_> = listed(&fixture)
         .await
         .into_iter()
         .map(|s| s.agent)
         .collect();
-    assert_eq!(left, ["two", "four"]);
+    assert_eq!(left, ["two", "three", "five", "four"]);
     fixture.close().await;
 }
 
@@ -1113,11 +1159,16 @@ async fn closing_a_workspace_stops_its_team_and_removes_clean_worktrees_when_ask
     let clean = worktree_of(&fixture, "clean");
     let dirty = worktree_of(&fixture, "dirty");
     std::fs::write(dirty.join("draft.txt"), "draft").unwrap();
+    // The board goes with the workspace, so the stop shows in the ops it sends: every member
+    // leaves, then the team record ends. That last op is made to fail, which the close
+    // reports in its log and otherwise goes on from.
+    fixture.fail_team_op(|op| matches!(op, TeamOp::End));
     let (result, _) = fixture
         .registry
         .close_workspace_with_team(fixture.workspace, false, WorktreeRemoval::Keep, true)
         .await;
     assert_eq!(result, Ok(()));
+    assert!(fixture.team_op_failed(), "the team was stopped to its end");
     assert!(fixture.registry.panes.read().await.is_empty());
     assert!(!clean.exists());
     assert!(dirty.join("draft.txt").exists());
@@ -1129,5 +1180,153 @@ async fn closing_a_workspace_stops_its_team_and_removes_clean_worktrees_when_ask
         .map(|record| record.agent)
         .collect();
     assert_eq!(left, ["dirty"]);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn a_close_that_would_be_refused_leaves_the_team_running() {
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    // A workspace on a linked worktree with local changes: removing it needs force.
+    let parent = TempDir::new().unwrap();
+    let linked = parent.path().join("linked");
+    git(
+        &fixture.checkout,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "linked",
+            linked.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(linked.join("local.txt"), "local").unwrap();
+    let path = format!("{}:/usr/bin:/bin", fixture.bin.display());
+    let workspace = fixture
+        .registry
+        .create_workspace(
+            "linked".into(),
+            linked.clone(),
+            HashMap::from([("PATH".to_owned(), path)]),
+        )
+        .await
+        .unwrap()
+        .id;
+    let reply = fixture
+        .registry
+        .team_start(workspace, "Crew".into(), vec![lead()], None, 0, SIZE)
+        .await
+        .unwrap();
+    assert_eq!(errors(started(&reply).1), [None]);
+
+    let (result, committed) = fixture
+        .registry
+        .close_workspace_with_team(workspace, false, WorktreeRemoval::Remove, false)
+        .await;
+    assert!(
+        matches!(&result, Err(ProtoError::InvalidRequest(_))),
+        "{result:?}"
+    );
+    assert!(!committed);
+    let BusReply::Board(board) = fixture
+        .registry
+        .agent_bus(workspace, Request::Board)
+        .await
+        .unwrap()
+    else {
+        panic!("expected a board");
+    };
+    assert_eq!(board.team.unwrap().members, ["lead"]);
+    assert!(board.participants.iter().all(|member| member.online));
+    assert!(linked.join("local.txt").exists());
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn a_request_whose_start_cannot_be_recorded_gives_its_agent_back() {
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    crew(&fixture, vec![lead()]).await;
+    let asked = request(&fixture, "Docs", "claude").await;
+    fixture.fail_team_op(|op| matches!(op, TeamOp::RequestStarted { .. }));
+    let reply = fixture
+        .registry
+        .agent_request_start(
+            fixture.workspace,
+            asked,
+            Some(agent("docs", AgentClient::Claude, Place::Worktree)),
+            SIZE,
+        )
+        .await
+        .unwrap();
+    assert!(fixture.team_op_failed());
+    let (team, outcomes, _) = started(&reply);
+    let error = outcomes[0].error.as_deref().expect("the start was undone");
+    assert!(
+        error.starts_with("docs was not kept because the request could not be marked as started: "),
+        "{error}"
+    );
+    assert_eq!(team.unwrap().members, ["lead"]);
+    // No agent, terminal, worktree or branch is left, and the request still waits with its
+    // slot unused.
+    assert_eq!(fixture.agent_panes().await.len(), 1);
+    let board = fixture.board().await;
+    let names: Vec<_> = board.participants.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["lead"]);
+    assert_eq!(
+        board
+            .agent_requests
+            .iter()
+            .map(|r| r.id)
+            .collect::<Vec<_>>(),
+        [asked]
+    );
+    assert_eq!(board.team.unwrap().extra_used, 0);
+    assert!(!fixture.team_branches().contains("team/docs"));
+    assert!(
+        fixture
+            .registry
+            .team_store
+            .worktrees(&fixture.checkout)
+            .is_empty()
+    );
+
+    // Started again, it counts once.
+    let reply = fixture
+        .registry
+        .agent_request_start(fixture.workspace, asked, None, SIZE)
+        .await
+        .unwrap();
+    assert_eq!(errors(started(&reply).1), [None]);
+    let team = fixture.board().await.team.unwrap();
+    assert_eq!((team.members.len(), team.extra_used), (2, 1));
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn a_team_whose_record_cannot_be_written_still_reports_its_agents() {
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    fixture.fail_team_op(|op| matches!(op, TeamOp::Begin(_)));
+    let reply = fixture
+        .registry
+        .team_start(
+            fixture.workspace,
+            "Crew".into(),
+            vec![lead(), agent("builder", AgentClient::Claude, Place::Shared)],
+            Some("Ship it".into()),
+            0,
+            SIZE,
+        )
+        .await
+        .unwrap();
+    assert!(fixture.team_op_failed());
+    let (team, outcomes, goal_error) = started(&reply);
+    assert_eq!(team, None);
+    assert_eq!(errors(outcomes), [None, None]);
+    let goal_error = goal_error.expect("the failure is reported");
+    assert!(
+        goal_error.starts_with("The agents started, but the team was not recorded: "),
+        "{goal_error}"
+    );
+    assert_eq!(fixture.agent_panes().await.len(), 2);
     fixture.close().await;
 }

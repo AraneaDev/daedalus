@@ -340,6 +340,14 @@ async fn typed_team_worktrees_are_listed_and_removed() {
         }
     );
     assert!(!builder.exists());
+    let branches = std::process::Command::new("git")
+        .args(["branch", "--list", "team/*"])
+        .current_dir(&daemon.project)
+        .output()
+        .unwrap();
+    let branches = String::from_utf8(branches.stdout).unwrap();
+    assert!(!branches.contains("team/builder"), "{branches}");
+    assert!(branches.contains("team/scout"), "{branches}");
     assert_eq!(daemon.state(workspace_id).await.panes.len(), 2);
 
     let TeamReply::Stopped { .. } = team(&mut daemon, Action::TeamStop { workspace_id }).await

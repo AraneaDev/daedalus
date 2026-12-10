@@ -130,8 +130,8 @@ impl Registry {
         })
     }
 
-    /// Remove all clean: every worktree with no uncommitted changes whose agent is off the
-    /// board. Nothing is forced and branches are kept, so commits stay where they are.
+    /// Remove all clean: every worktree with no uncommitted changes and no commits beyond its
+    /// base whose agent is off the board. Nothing is forced and branches are kept.
     pub(crate) async fn team_worktree_remove_clean(
         &self,
         id: WorkspaceId,
@@ -170,6 +170,10 @@ impl Registry {
     ) -> (Result<(), ProtoError>, bool) {
         // Taken before the close takes the lifecycle lock, and held so no team starts meanwhile.
         let _team = self.team_lock(id).await;
+        // A close that would be refused must not stop the team first.
+        if let Err(error) = self.validate_close(id, compose_down, worktree).await {
+            return (Err(error), false);
+        }
         let running = self
             .agent_board(id)
             .await
@@ -228,6 +232,12 @@ impl Registry {
                 Some(format!("{agent} is still on the board."))
             } else if status.uncommitted > 0 {
                 Some(format!("The worktree for {agent} has uncommitted changes."))
+            } else if status.ahead > 0 {
+                // Commits made on a detached HEAD live only in the worktree.
+                Some(format!(
+                    "The worktree for {agent} has commits that are not in {}.",
+                    status.base_branch
+                ))
             } else {
                 let target = record.path.clone();
                 tokio::task::spawn_blocking(move || remove_worktree(&target, false))

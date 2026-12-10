@@ -149,6 +149,18 @@ impl Registry {
         Ok(())
     }
 
+    /// Refuses a close that would be refused, without changing anything.
+    pub(super) async fn validate_close(
+        &self,
+        workspace_id: WorkspaceId,
+        compose_down: bool,
+        worktree: WorktreeRemoval,
+    ) -> Result<(), ProtoError> {
+        self.snapshot_close_target(workspace_id, compose_down, worktree)
+            .await
+            .map(drop)
+    }
+
     /// Reads what the close must tear down and validates the checkout it will touch.
     async fn snapshot_close_target(
         &self,

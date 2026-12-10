@@ -123,6 +123,17 @@ impl Registry {
         id: WorkspaceId,
         op: TeamOp,
     ) -> Result<TeamOpReply, ProtoError> {
+        #[cfg(test)]
+        {
+            let mut fault = self
+                .team_op_fault
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if fault.is_some_and(|matches| matches(&op)) {
+                *fault = None;
+                return Err(ProtoError::IoError("Injected team op failure".into()));
+            }
+        }
         let lifecycle = self.lock_workspace_lifecycle(id).await?;
         let (panes, _) = self.agent_pane_availability(id).await?;
         let (reply, feed, lifecycle) = self.agent_bus.team(id, op, panes, lifecycle).await?;
