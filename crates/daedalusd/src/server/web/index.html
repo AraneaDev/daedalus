@@ -205,6 +205,20 @@
                 <button id="dispatch-task" class="primary dialog-icon" data-icon="forward" type="button" data-agent-action="agent.dispatch" hidden disabled>Propose task</button>
                 <button id="board-new-goal" class="primary dialog-icon" data-icon="add" type="button" data-agent-action="agent.plan.apply" hidden disabled>New goal</button>
               </div>
+              <button id="board-start-team" class="dialog-icon" data-icon="add" type="button" data-agent-action="team.start" hidden></button>
+              <button id="board-add-agent" class="dialog-icon" data-icon="add" type="button" data-agent-action="agent.start" hidden></button>
+              <span id="board-stop-anchor">
+                <button id="board-stop-team" class="dialog-icon" data-icon="interrupt" type="button" data-agent-action="team.stop"
+                  aria-haspopup="dialog" aria-expanded="false" aria-controls="board-stop-popover" hidden></button>
+                <div id="board-stop-popover" role="dialog" aria-labelledby="board-stop-title" aria-describedby="board-stop-text" hidden>
+                  <h3 id="board-stop-title"></h3>
+                  <p id="board-stop-text"></p>
+                  <div class="controls">
+                    <button id="board-stop-cancel" type="button"></button>
+                    <button id="board-stop-confirm" class="danger" type="button" data-agent-action="team.stop"></button>
+                  </div>
+                </div>
+              </span>
               <button id="reload-board" class="dialog-icon board-refresh" data-icon="refresh" type="button"
                 aria-label="Refresh board" title="Refresh board" data-agent-action="agent.board">
                 <span class="board-refresh-tooltip" aria-hidden="true">Refresh board</span>
@@ -220,6 +234,7 @@
           </div>
         </header>
         <div id="board-content">
+          <section id="board-first-run" aria-labelledby="board-first-run-title" hidden></section>
           <section id="board-needs" class="board-region">
             <div id="board-attention" hidden>
               <h3 id="board-attention-heading" class="board-region-heading"></h3>
@@ -316,6 +331,17 @@
                       </div>
                     </footer>
                   </form>
+                </section>
+                <section id="board-start-dialog" aria-labelledby="board-start-title" class="board-panel" hidden>
+                  <header id="board-start-header">
+                    <h2 id="board-start-title" tabindex="-1"></h2>
+                    <button id="board-start-close" class="dialog-icon" data-icon="close" type="button"></button>
+                  </header>
+                  <div id="board-start-fields"></div>
+                  <footer id="board-start-footer">
+                    <p id="board-start-summary"></p>
+                    <button id="board-start-submit" class="primary dialog-icon" data-icon="launch" type="button"></button>
+                  </footer>
                 </section>
               </div>
               <footer id="board-drawer-footer" hidden></footer>

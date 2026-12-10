@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { fixture, secondPane } = require("./fixture.cjs");
 const { board_mission_regions: mission } = require("../fixtures/workbench-ux-scenarios.json");
+const teamCopy = require("../fixtures/agent-team-copy.json");
 
 async function assertResponsiveBoardFields(page, form, names, fullRows = []) {
   const settleLayout = () => page.evaluate(() => new Promise((resolve) =>
@@ -93,4 +94,81 @@ function goalLineButton(board, goal) {
     : { name: new RegExp("^Goal · " + escape(goal) + " · \\d+ of \\d+ tasks? done$") });
 }
 
-module.exports = { assertResponsiveBoardFields, goalLineButton, refreshAttentionFixture, reviewTask, setupAttentionFixture };
+// The daemon's agent team actions over `state.board`: shapes, starts, added agents and stop.
+// `state.teamFailures` maps an agent name to the reason its terminal did not open, once;
+// `state.teamShapes` holds the saved shapes.
+function agentTeamReply(state, request) {
+  const board = state.board;
+  state.teamShapes ??= [];
+  const shapes = () => ({ kind: "shapes", builtin: teamCopy.builtin_shapes, saved: state.teamShapes });
+  const open = (spec, index) => {
+    const error = state.teamFailures?.get(spec.name) ?? null;
+    state.teamFailures?.delete(spec.name);
+    if (!error) {
+      board.participants.push({
+        name: spec.name, pane: "77777777-7777-4777-8777-" + String(board.participants.length + index).padStart(12, "0"),
+        online: false, client: spec.client, model: spec.model ?? null, role: spec.role,
+        auto_approve: spec.permissions === "auto_approve",
+      });
+    }
+    return { spec, error };
+  };
+  const started = (outcomes) => outcomes.filter(({ error }) => !error).map(({ spec }) => spec.name);
+  switch (request.action) {
+    case "team.shapes":
+      return shapes();
+    case "team.shape.save":
+      state.teamShapes = [...state.teamShapes.filter(({ name }) => name !== request.shape.name), request.shape];
+      return shapes();
+    case "team.shape.delete":
+      state.teamShapes = state.teamShapes.filter(({ name }) => name !== request.name);
+      return shapes();
+    case "team.start": {
+      if (board.team) throw new Error("A team is already running here. Use Add agents to the team.");
+      const outcomes = request.agents.map(open);
+      board.team = {
+        id: "77777777-0000-4000-8000-000000000001", name: request.name, members: started(outcomes),
+        extra_agents: request.extra_agents, extra_used: 0, started_at_ms: 1,
+      };
+      return { kind: "started", team: board.team, outcomes, goal_error: state.teamGoalError ?? null, team_error: null };
+    }
+    case "agent.start": {
+      const outcomes = request.agents.map(open);
+      if (board.team) board.team.members.push(...started(outcomes));
+      return { kind: "started", team: board.team ?? null, outcomes, goal_error: null, team_error: null };
+    }
+    case "agent.request.start": {
+      const outcomes = [open(request.agent, 0)];
+      if (board.team) board.team.members.push(...started(outcomes));
+      if (!outcomes[0].error) board.agent_requests = (board.agent_requests ?? []).filter(({ id }) => id !== request.request);
+      return { kind: "started", team: board.team ?? null, outcomes, goal_error: null, team_error: null };
+    }
+    case "team.stop": {
+      const members = board.team?.members ?? [];
+      board.participants = board.participants.filter(({ name }) => !members.includes(name));
+      board.team = null;
+      return { kind: "stopped", outcomes: members.map((name) => ({ name, kept_on_board: null })) };
+    }
+    default:
+      throw new Error(request.action + " is unsupported in this fixture");
+  }
+}
+
+// Answers the team actions from `agentTeamReply`; every call is still in `calls`.
+function useTeamFixture(state) {
+  state.board.team ??= null;
+  state.board.agent_requests ??= [];
+  state.teamReply = (request) => agentTeamReply(state, request);
+}
+
+// An empty board shows the first-run panel in place of its regions. A test about the regions
+// seats one offline agent so the board shows them.
+function seatStandby(board) {
+  board.participants.push({ name: "standby", pane: "00000000-0000-4000-8000-0000000000fe", online: false });
+  return board;
+}
+
+module.exports = {
+  agentTeamReply, assertResponsiveBoardFields, goalLineButton, refreshAttentionFixture, reviewTask, seatStandby,
+  setupAttentionFixture, useTeamFixture,
+};

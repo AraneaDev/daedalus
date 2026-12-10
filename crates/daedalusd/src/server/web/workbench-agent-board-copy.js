@@ -7,6 +7,8 @@
 // `EventKind::describe` directly; passing it in keeps this module free of DOM code, so node
 // tests can import it. The fixture test passes the real describer.
 
+import { START_A_TEAM } from "./workbench-agent-team-model.js";
+
 const PERSON = "the person";
 const TEAM = "the team";
 
@@ -263,6 +265,19 @@ const ADD_AN_OPEN_TERMINAL = "Add an open terminal";
 const ADD_TO_BOARD = "Add to board";
 const NO_AGENTS = "No agents are on the board yet.";
 const START_AN_AGENT_TERMINAL = "Start an Agent terminal to add it to the board.";
+// The first-run panel, which fills the board while it has no agents, no team and no live work.
+const FIRST_RUN_TITLE = "Set up a team for this workspace";
+const FIRST_RUN_BODY = "A lead plans the work and hands tasks to agents. You approve the plan; they do the rest.";
+// The first-run steps: what to do, then what it does.
+const FIRST_RUN_STEPS = [
+  [START_A_TEAM, "Opens agent terminals and makes one of them the lead"],
+  ["Give it a goal", "The lead proposes a plan and the agents it needs"],
+  ["Approve the plan", "Tasks start; you see them here"],
+];
+// Above "Add an open terminal" on the first-run panel.
+const FIRST_RUN_ALREADY = "Already have agents running?";
+// First-run step `number`, counted from 1: "1 · Start a team · Opens agent terminals…".
+const firstRunStep = (number) => number + " · " + FIRST_RUN_STEPS[number - 1].join(" · ");
 const SHOW_ALL = "Show all";
 const SHOW_ALL_IN_CONVERSATION = "Show all in Conversation";
 const GOAL_PILL = "Goal";
@@ -588,6 +603,7 @@ export {
   ADD_AN_OPEN_TERMINAL, ADD_TO_BOARD, AGENT_PICKER, APPROVE_TASK, BLOCKED_PILL, CHECK_FOR_NEW_EVENTS, CLAIM_NEXT,
   COMPOSE_LABEL, COMPOSE_PLACEHOLDER, CONFIRM_TERMINAL_STOPPED, CONVERSATION_EMPTY, CONVERSATION_GAP,
   CONVERSATION_LOADING, CONVERSATION_NO_MATCH, CONVERSATION_SHOW_EVERYTHING, COPY_BRIEF, DETAILS, DISMISS, EVERYONE, FILTER_ALL,
+  FIRST_RUN_ALREADY, FIRST_RUN_BODY, FIRST_RUN_STEPS, FIRST_RUN_TITLE, firstRunStep,
   FILTER_MESSAGES, FILTER_RESULTS, FOLLOW_UP_TASK, GOAL_PILL, INTERRUPTED_PILL, NO_AGENTS, NOTHING_NEEDS_YOU,
   OPEN_TERMINAL, PERSON, RECONNECT, RECONNECT_PARTICIPANT, REGION_CONVERSATION, REGION_DRAWER, REGION_NEEDS_YOU,
   REGION_TEAM, REGION_WORK, REPLY, REVIEW, REVIEW_RECOVERY, REVIEW_TASK, SEND_MESSAGE, SETUP_STEPS, SHOW_ALL,

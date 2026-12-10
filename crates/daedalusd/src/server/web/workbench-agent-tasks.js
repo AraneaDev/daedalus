@@ -65,6 +65,8 @@ on("board-draft-controls", "click", (event) => {
 // and the goals both open, the one opened last is in front.
 function frontDrawer(view) {
   if (!view) return "";
+  // The Start dialog's team modes; its New goal mode is the goal draft, an operation.
+  if (view.startDialog && view.startDialog.mode !== "new_goal") return "start";
   const goalInFront = Boolean(view.planOverview) && (view.drawerFront === "goal" || !view.operation);
   if (view.operation && !goalInFront) return "operation";
   if (view.details) return "task";
@@ -81,7 +83,7 @@ function updateBoardPanel() {
   if (drawer === "operation") {
     const action = boardView.operation.action;
     content.dataset.panel = ["agent.dispatch", "agent.finish", "agent.join"].includes(action) ? "editor" : "inspector";
-  } else if (drawer === "task" || drawer === "result") {
+  } else if (drawer === "task" || drawer === "result" || drawer === "start") {
     content.dataset.panel = "inspector";
   } else {
     delete content.dataset.panel;
@@ -92,6 +94,7 @@ function updateBoardPanel() {
   content.toggleAttribute("data-goal-front", goalInFront);
   content.dataset.goalView = goalInFront ? boardView.goalView?.kind ?? "history" : "";
   byId("board-operation").hidden = !boardView?.operation || drawer !== "operation";
+  byId("board-start-dialog").hidden = drawer !== "start";
   byId("board-drawer").hidden = !drawer;
   // The drawer covers Needs you, the work and the conversation, as on the native board; what it
   // covers leaves the tab order so focus never lands behind it. Team stays beside it.

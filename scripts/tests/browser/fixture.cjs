@@ -154,6 +154,28 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
     calls.push(call);
     const data = call.request;
     let result;
+    // Agent team actions, answered by `state.teamReply` (board-fixture.cjs `useTeamFixture`).
+    const teamAction = data.action.startsWith("team.") || ["agent.start", "agent.request.start"].includes(data.action);
+    if (teamAction && state.teamReply) {
+      const fail = (message) => send({ error: { code: "invalid_request", message } }, 400);
+      const failure = await state.teamBeforeRequest?.(data);
+      if (failure) {
+        fail(failure);
+        return;
+      }
+      try {
+        result = rpc("AgentTeam", structuredClone(state.teamReply(data)));
+      } catch (error) {
+        fail(error.message);
+        return;
+      }
+      if (await state.teamAfterRequest?.(data, result) === false) {
+        response.destroy();
+        return;
+      }
+      send({ result, cursor: state.daemonCursor ?? fixture.cursor });
+      return;
+    }
     if (data.action.startsWith("agent.") && !data.action.startsWith("agent.plan.")) {
       const cursor = state.daemonCursor ?? fixture.cursor;
       const fail = (message) => send({ error: { code: "invalid_request", message } }, 400);

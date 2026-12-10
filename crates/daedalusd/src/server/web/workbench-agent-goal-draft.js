@@ -1,4 +1,4 @@
-import { boardRegionFocus, boardStatus, currentBoardView, isCurrentBoard } from "./workbench-agent-board.js";
+import { boardRegionFocus, boardStatus, isCurrentBoard } from "./workbench-agent-board.js";
 import { readNonEmpty, requiredSelect, requiredText, updateRequiredOptions } from "./workbench-agent-forms.js";
 import { requireBoard } from "./workbench-agent-model.js";
 import { closeBoardOperation, openBoardOperation } from "./workbench-agent-operations.js";
@@ -6,7 +6,7 @@ import { ADD_AN_OPEN_TERMINAL, ADD_TO_BOARD } from "./workbench-agent-board-copy
 import { availableAgentPanes, registrationFields } from "./workbench-agent-drawer.js";
 import { closeTaskDetails } from "./workbench-agent-tasks.js";
 import { fillSelect, paneOptions } from "./workbench-agent-picker.js";
-import { button, byId, element, labeledInput, on, stableList, textInput, valueOf } from "./workbench-ui.js";
+import { button, byId, element, labeledInput, stableList, textInput, valueOf } from "./workbench-ui.js";
 
 // The goal draft: the New goal entry, the draft form, adding an open terminal to it and the create reconciliation.
 // The plan board passes in what it owns; this module never imports the plan board back.
@@ -160,10 +160,10 @@ function openGoalRegistration(view, draft, reopenDraft) {
   });
 }
 
-on("board-new-goal", "click", (event) => {
-  const view = currentBoardView();
-  if (view && !event.currentTarget.disabled) beginGoalDraft(view, event.currentTarget);
-});
+// The Start dialog's New goal mode reopens a draft it kept aside while a team mode showed.
+function resumeGoalDraft(view, draft) {
+  if (isCurrentBoard(view) && canCreateGoal(view) && !view.operation?.goalDraft) openGoalDraft(view, draft);
+}
 
 function beginGoalDraft(view, opener) {
   if (!isCurrentBoard(view) || !canCreateGoal(view) || view.operation?.goalDraft) return;
@@ -175,4 +175,4 @@ function beginGoalDraft(view, opener) {
   openGoalDraft(view, { planId: crypto.randomUUID(), goal: "", lead, team, origin: opener });
 }
 
-export { beginGoalDraft, canCreateGoal, reconcileGoalCreate, renderGoalEntry, startGoalDraft };
+export { beginGoalDraft, canCreateGoal, reconcileGoalCreate, renderGoalEntry, resumeGoalDraft, startGoalDraft };

@@ -3,6 +3,7 @@ const { test } = require("node:test");
 const { captureScreenshot, screenshotPath } = require("../docs-screenshot.cjs");
 const { fixture, poll, secondPane, clickRefresh, start, userWorkspace } = require("./fixture.cjs");
 const copyFixture = require("../fixtures/agent-board-copy.json");
+const { dialog_labels: teamLabels } = require("../fixtures/agent-team-copy.json");
 const { board_mission_regions: mission } = require("../fixtures/workbench-ux-scenarios.json");
 
 // The native frame's widths (`daedalus-ui` agent_board::mission): Team and Conversation for a
@@ -137,6 +138,11 @@ test("Agent Board copy matches the shared board copy fixture", async (t) => {
     each("terminal_tail", (entry, name) => check(name, copy.terminalTail(entry.rows), entry.tail));
     each("policy_chip", (entry, name) => check(name, copy.policyChip(entry.mode), entry.text));
     each("policy_description", (entry, name) => check(name, copy.policyDescription(entry.mode), entry.text));
+    check("first_run", {
+      title: copy.FIRST_RUN_TITLE, body: copy.FIRST_RUN_BODY,
+      steps: copy.FIRST_RUN_STEPS.map((_, index) => copy.firstRunStep(index + 1)), start: copy.FIRST_RUN_STEPS[0][0],
+      already: copy.FIRST_RUN_ALREADY, add_terminal: copy.ADD_AN_OPEN_TERMINAL,
+    }, cases.first_run);
     // `clock` reads the browser's offset now when none is given, whatever the season of `at`.
     const at = 1765053060000;
     check("clock offset", copy.clock(at), copy.clock(at, -new Date().getTimezoneOffset()));
@@ -290,7 +296,9 @@ test("Agent Board Needs you shows exactly three decisions and keeps that size ac
 
 test("Agent Board regions are named landmarks in keyboard order", async (t) => {
   const { page, board } = await openMissionBoard(t, mission.viewport.wide);
-  const names = await page.evaluate(() => [...document.querySelectorAll("#board-content > section, #board-flow > section")]
+  // The first-run panel stands in for these regions only on an empty board.
+  const names = await page.evaluate(() => [...document.querySelectorAll(
+    "#board-content > section:not(#board-first-run), #board-flow > section")]
     .map((node) => node.getAttribute("aria-label") ??
       document.getElementById(node.getAttribute("aria-labelledby"))?.textContent));
   assert.deepEqual(names, mission.regions);
@@ -1511,7 +1519,9 @@ test("Agent Board header keeps its first two actions and moves the rest into Mor
   // Wide: every action in the header, no menu.
   await page.setViewportSize({ width: 1600, height: 900 });
   await actions.getByRole("button", { name: "New goal", exact: true }).waitFor();
-  assert.deepEqual(await shown(), ["Propose task", "New goal", drawerLabels.refresh_board]);
+  // In the native order: Propose task, New goal, the team actions, Refresh board.
+  const team = [teamLabels.start_a_team, teamLabels.add_an_agent];
+  assert.deepEqual(await shown(), ["Propose task", "New goal", ...team, drawerLabels.refresh_board]);
   // Under 1200 px of board: the first two stay, the rest move into More actions.
   await page.setViewportSize({ width: 1240, height: 900 });
   const more = actions.getByRole("button", { name: drawerLabels.more_actions, exact: true });
@@ -1520,15 +1530,18 @@ test("Agent Board header keeps its first two actions and moves the rest into Mor
   await more.click();
   const menu = actions.getByRole("menu");
   // The browser's way back to the terminals is the Terminals view switch above the board.
-  assert.deepEqual(await menu.getByRole("menuitem").allTextContents(), [drawerLabels.refresh_board]);
+  assert.deepEqual(await menu.getByRole("menuitem").allTextContents(), [...team, drawerLabels.refresh_board]);
   assert(await focused(menu.getByRole("menuitem").first()));
   await page.keyboard.press("Escape");
   await menu.waitFor({ state: "hidden" });
   assert(await focused(more));
-  // With nothing to move there is no menu at all.
+  // Without Propose task, the next shown action takes its place beside New goal.
   state.board.orchestrator = null;
   await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
   await actions.getByRole("button", { name: "Propose task", exact: true }).waitFor({ state: "hidden" });
+  assert.deepEqual(await shown(), ["New goal", team[0], drawerLabels.more_actions]);
+  // With nothing to move there is no menu at all.
+  await page.setViewportSize({ width: 1600, height: 900 });
   await more.waitFor({ state: "hidden" });
-  assert.deepEqual(await shown(), ["New goal", drawerLabels.refresh_board]);
+  assert.deepEqual(await shown(), ["New goal", ...team, drawerLabels.refresh_board]);
 });

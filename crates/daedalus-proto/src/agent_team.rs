@@ -800,6 +800,54 @@ mod tests {
         }
     }
 
+    /// The values the browser's team dialog mirrors: Stop team's confirmation, the
+    /// reserved names, the clients and their model suggestions, the limits and the shapes.
+    #[test]
+    fn the_team_dialog_values_fixture_matches() {
+        let fixture = fixture();
+        for case in fixture["stop_confirmation"].as_array().unwrap() {
+            let team: Team = serde_json::from_value(case["team"].clone()).unwrap();
+            let plan_active = case["plan_active"].as_bool().unwrap();
+            assert_eq!(
+                stop_confirmation(&team, plan_active),
+                case["text"].as_str().unwrap()
+            );
+        }
+        assert_eq!(
+            fixture["reserved_names"],
+            json!(crate::agent_bus::RESERVED_NAMES)
+        );
+        for case in fixture["reserved_name_error"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            assert!(crate::agent_bus::is_reserved_name(name), "{name}");
+            assert_eq!(
+                crate::agent_bus::reserved_name_error(name),
+                case["text"].as_str().unwrap()
+            );
+        }
+        for client in AgentClient::ALL {
+            assert_eq!(
+                fixture["client_labels"][client.id()].as_str(),
+                Some(client.label())
+            );
+            assert_eq!(
+                fixture["model_suggestions"][client.id()],
+                json!(client.model_suggestions())
+            );
+        }
+        assert_eq!(
+            fixture["max_extra_agents"].as_u64(),
+            Some(u64::from(MAX_EXTRA_AGENTS))
+        );
+        assert_eq!(
+            fixture["default_extra_agents"].as_u64(),
+            Some(u64::from(DEFAULT_EXTRA_AGENTS))
+        );
+        let shapes: Vec<TeamShape> =
+            serde_json::from_value(fixture["builtin_shapes"].clone()).unwrap();
+        assert_eq!(shapes, builtin_shapes());
+    }
+
     #[test]
     fn the_request_and_worktree_copy_fixture_matches() {
         let fixture = fixture();

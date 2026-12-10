@@ -622,7 +622,10 @@ on("board-policy-popover", "keydown", (event) => {
 // Under a 1200 px board, the header keeps its first two shown actions and the rest move into
 // "More actions"; when nothing would move there is no menu.
 const HEADER_MENU_WIDTH = 1200;
-const headerActions = ["dispatch-task", "board-new-goal", "reload-board"].map(byId);
+// In the native order: Propose task, New goal, the team actions, Refresh board.
+const headerActions = [
+  "dispatch-task", "board-new-goal", "board-start-team", "board-add-agent", "board-stop-team", "reload-board",
+].map(byId);
 const moreButton = byId("board-more-actions-button");
 const moreMenu = byId("board-more-actions");
 // An icon like Refresh board's, named by its label and tooltip.

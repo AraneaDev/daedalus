@@ -1,5 +1,5 @@
 import {
-  boardActions, boardRegionFocus, currentBoardView, renderDispatchEntry, writeBoard,
+  boardActions, boardRegionFocus, currentBoardView, openerFocus, renderDispatchEntry, writeBoard,
 } from "./workbench-agent-board.js";
 import { readNonEmpty, requiredSelect, requiredText, updateRequiredOptions } from "./workbench-agent-forms.js";
 import { focusAttention } from "./workbench-agent-attention.js";
@@ -42,6 +42,8 @@ function openBoardOperation(view, title, label, action, build, submit, success, 
   build(fields);
   view.operation = { action, submit, success, refreshOptions, origin: document.activeElement, ...behavior };
   view.drawerFront = "operation";
+  // The Start dialog follows: its New goal mode is this draft, and another editor takes its place.
+  document.dispatchEvent(new Event("workbench:board-operation"));
   const operation = byId("board-operation");
   const isGoalDraft = action === "agent.plan.apply" && Boolean(behavior.goalDraft);
   operation.toggleAttribute("data-goal-draft", isGoalDraft);
@@ -78,6 +80,7 @@ function closeBoardOperation(view, focus = true) {
   if (!operation) return;
   view.operation = null;
   byId("board-operation").hidden = true;
+  document.dispatchEvent(new Event("workbench:board-operation"));
   renderDispatchEntry(view);
   planActions.renderGoalEntry(view);
   if (view.state) renderTaskDetails(view, boardActions);
@@ -92,7 +95,7 @@ function closeBoardOperation(view, focus = true) {
     }
     const fallback = view.planOverview || view.resultDetail !== null || view.details || view.agentDrawer
       ? byId("board-drawer-close") ?? byId("board-plan-overview") : boardRegionFocus();
-    (origin?.isConnected && origin.getClientRects().length && !origin.disabled ? origin : fallback)?.focus();
+    (openerFocus(origin) ?? fallback)?.focus();
   }
 }
 function updateBoardOperationOptions(view) {

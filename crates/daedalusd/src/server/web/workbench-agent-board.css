@@ -447,6 +447,71 @@ ul.board-drawer-brief { padding-inline-start: var(--space-4); }
 #board-policy-popover > .controls { justify-content: flex-end; gap: 4px; }
 #board-more-actions { position: absolute; inset-block-start: calc(100% + 4px); inset-inline-end: 0; z-index: 5;
   min-inline-size: 12rem; }
+/* Stop team asks under its own header action, its danger choice last. */
+#board-stop-anchor { position: relative; display: inline-flex; flex: none; }
+#board-stop-anchor:not(:has(> :not([hidden]))) { display: none; }
+#board-stop-popover {
+  position: absolute; inset-block-start: calc(100% + 4px); inset-inline-end: 0; z-index: 5;
+  display: grid; gap: var(--space-1); inline-size: min(360px, 90vw); padding: var(--space-2);
+  background: var(--board-panel); border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: 0 6px 18px rgb(0 0 0 / .25);
+}
+#board-stop-popover[hidden] { display: none; }
+#board-stop-popover > :is(h3, p) { margin: 0; }
+#board-stop-popover > .controls { justify-content: flex-end; gap: 4px; }
+/* The Start dialog's team modes: a header with Close, the mode switch, fields that scroll and a
+   footer that says what Start does. */
+#board-start-dialog:not([hidden]) { display: flex; flex-direction: column; min-block-size: 0; }
+#board-start-header { display: flex; align-items: center; gap: var(--space-1); padding-block: var(--space-1); }
+#agent-board #board-start-title { margin: 0; font-size: 16px; }
+#board-start-close { margin-inline-start: auto; }
+#board-start-modes { display: flex; flex-wrap: wrap; gap: 0; margin-block: 4px var(--space-2); }
+#board-start-modes > label {
+  position: relative; display: inline-flex; align-items: center; min-block-size: var(--button-height); padding-inline: var(--space-2);
+  border: 1px solid var(--line); background: var(--well); cursor: pointer;
+}
+#board-start-modes > label + label { margin-inline-start: -1px; }
+#board-start-modes > label:first-child { border-start-start-radius: var(--radius); border-end-start-radius: var(--radius); }
+#board-start-modes > label:last-child { border-start-end-radius: var(--radius); border-end-end-radius: var(--radius); }
+#board-start-modes > label:has(> :checked) { border-color: var(--accent); color: var(--text); font-weight: 600; }
+#board-start-modes > label:has(> :focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; z-index: 1; }
+#board-start-modes input { position: absolute; inset: 0; z-index: 1; margin: 0; opacity: 0; cursor: pointer; }
+#board-start-fields { display: grid; align-content: start; gap: var(--space-2); }
+#board-start-fields > p, .board-start-row > p { margin: 0; }
+.board-start-row {
+  display: grid; gap: var(--space-1); padding-block: var(--space-2); border-block-start: 1px solid var(--line);
+}
+.board-start-line { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-1) var(--space-2); }
+.board-start-field { display: grid; gap: 2px; min-inline-size: 0; }
+.board-start-field > label { color: var(--muted); font-size: 12px; }
+.board-start-line > .board-start-field:has(> input[type="text"]) { flex: 1 1 10rem; }
+.board-start-line > button, #board-start-fields > button, .board-start-choices > button { justify-self: start; }
+.board-start-choices { display: flex; flex-wrap: wrap; gap: 4px; }
+.board-start-confirm { justify-content: flex-start; gap: 4px; }
+.board-start-error[data-error], #board-start-outcomes > li[data-error] { color: var(--danger); }
+.board-start-error[hidden] { display: none; }
+#board-start-outcomes { margin: 0; padding-inline-start: var(--space-4); color: var(--muted); }
+#board-start-footer {
+  position: sticky; inset-block-end: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center;
+  justify-content: flex-end; gap: var(--space-1) var(--space-2); margin-block-start: var(--space-3); padding-block: 4px;
+  background: var(--board-panel); border-block-start: 1px solid var(--line);
+}
+#board-start-footer[hidden] { display: none; }
+#board-start-summary { margin: 0 auto 0 0; color: var(--muted); }
+#board-start-submit[aria-disabled="true"] { opacity: .7; cursor: default; }
+/* The first-run panel stands in for the regions; beside an open drawer it keeps to the rest. */
+#board-first-run {
+  grid-column: 1 / -1; grid-row: 1 / -1; display: grid; align-content: start; gap: var(--space-2);
+  max-inline-size: 720px;
+}
+#board-first-run[hidden], #board-content[data-first-run] > :is(#board-needs, #board-team, #board-flow) { display: none; }
+#board-first-run > :is(h3, p), #board-first-run li > p { margin: 0; }
+#board-first-run > ol { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+#board-first-run li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
+#board-first-run li:not(:first-child) > p, .board-first-run-body { color: var(--muted); }
+.board-first-run-already { font-weight: 600; margin-block-start: var(--space-2) !important; }
+#board-first-run > button { justify-self: start; }
+#board-content[data-first-run]:has(> #board-drawer:not([hidden])) > #board-first-run { max-inline-size: calc(42% - 16px); }
 #board-header-actions [data-overflow] { display: none; }
 #board-more-actions-button[hidden] { display: none; }
 #agent-board #board-operation-heading { font-size: 16px; }

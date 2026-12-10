@@ -35,8 +35,10 @@ let attentionActions;
 let teamActions;
 let workActions;
 let addTerminalActions;
+let teamDialogActions;
+let firstRunActions;
 
-function startAgentBoard(plans, operations, conversation, drawer, tasks, attention, team, work, addTerminal) {
+function startAgentBoard(plans, operations, conversation, drawer, tasks, attention, team, work, addTerminal, teams, firstRun) {
   planActions = plans;
   operationActions = operations;
   conversationActions = conversation;
@@ -46,6 +48,8 @@ function startAgentBoard(plans, operations, conversation, drawer, tasks, attenti
   teamActions = team;
   workActions = work;
   addTerminalActions = addTerminal;
+  teamDialogActions = teams;
+  firstRunActions = firstRun;
 }
 
 function currentBoardView() {
@@ -187,7 +191,9 @@ function showAgentBoard(focus = true) {
   syncWidgetActionProgress();
   byId("board-lead").textContent = "";
   byId("board-policy-chip").textContent = "";
-  for (const id of ["board-policy-popover", "board-more-actions"]) byId(id).hidden = true;
+  for (const id of ["board-policy-popover", "board-more-actions", "board-first-run", "board-start-dialog"]) byId(id).hidden = true;
+  byId("board-content").removeAttribute("data-first-run");
+  teamDialogActions.resetTeamHeader();
   renderDispatchEntry(view);
   for (const id of ["board-team-empty", "board-team-next", "board-add-terminal", "board-work-filter"]) byId(id).hidden = true;
   byId("board-team-heading").textContent = REGION_TEAM;
@@ -246,11 +252,23 @@ function leaveAgentBoard(pane, restoreFocus = true) {
   else (session.activeWorkspace ? byId("back-to-terminals") : byId("new-workspace")).focus();
 }
 
+// Where focus returns to when a dialog or confirmation closes: its opener when it is laid out,
+// or "More actions" when the opener waits in that closed menu. Null when neither shows.
+function openerFocus(opener) {
+  const shown = (node) => node?.isConnected && node.getClientRects().length > 0 && !node.disabled;
+  const more = byId("board-more-actions-button");
+  if (opener?.hasAttribute?.("data-overflow") && byId("board-header-actions").contains(opener) && shown(more)) return more;
+  return shown(opener) ? opener : null;
+}
+
 // Where focus goes when what held it goes away: the goal line when the board has goals,
 // otherwise Refresh board, like the native board's `region_focus`.
 function boardRegionFocus() {
   const goal = byId("board-goal-line");
-  return goal.hidden ? byId("reload-board") : goal;
+  if (!goal.hidden) return goal;
+  // Refresh board, or More actions where a narrow board moved it there.
+  const reload = byId("reload-board");
+  return reload.hasAttribute("data-overflow") ? byId("board-more-actions-button") : reload;
 }
 
 function renderGoalLine(view) {
@@ -267,6 +285,8 @@ function renderGoalLine(view) {
 // The goal drawer opens on the active plan, or on the goals when there is none.
 function openDrawer(view, drawer, opener = null, goalView = null) {
   if (!isCurrentBoard(view)) return;
+  // The goals come to the front of a New goal draft and keep it; other drawers replace the team dialog.
+  if (drawer !== "start" && view.startDialog?.mode !== "new_goal") teamDialogActions.closeStartDialog(view, false);
   if (drawer !== "task") taskActions.closeTaskDetails(view, false);
   if (drawer !== "result") conversationActions.closeResultDetails(view, false);
   if (drawer !== "agent") drawerActions.closeAgentDrawer(view, false);
@@ -289,7 +309,8 @@ on("board-goal-line", "click", (event) => {
 
 // Closes what the drawer shows in front and returns focus to what opened it.
 function closeDrawer(view) {
-  if (view.planOverview && (view.drawerFront === "goal" || !view.operation)) {
+  if (view.startDialog && !view.operation) teamDialogActions.closeStartDialog(view);
+  else if (view.planOverview && (view.drawerFront === "goal" || !view.operation)) {
     const opener = view.drawerOpener;
     const attention = view.drawerAttention;
     view.drawerOpener = null;
@@ -695,6 +716,8 @@ function renderBoard(view, actions) {
   }
   planActions.updatePlanBoard(view);
   drawerActions.renderMembers(view, actions);
+  teamDialogActions.renderTeamHeader(view);
+  firstRunActions.renderFirstRun(view);
 }
 
 document.addEventListener("keydown", (event) => {
@@ -703,8 +726,10 @@ document.addEventListener("keydown", (event) => {
       !view || !event.target.closest?.("#agent-board") || dialogs.some((dialog) => dialog.open)) return;
   event.preventDefault();
   if (!isCurrentBoard(view)) leaveAgentBoard();
-  else if (drawerActions.dismissOverlay(view)) return;
-  else if (view.operation || view.resultDetail !== null || view.details || view.agentDrawer) closeDrawer(view);
+  else if (teamDialogActions.dismissTeamOverlay(view) || drawerActions.dismissOverlay(view)) return;
+  else if (view.startDialog || view.operation || view.resultDetail !== null || view.details || view.agentDrawer) {
+    closeDrawer(view);
+  }
   else if (view.planSelection.expandedPlan) planActions.closePlanDetail(view);
   else if (view.planOverview) closeDrawer(view);
   else leaveAgentBoard();
@@ -712,7 +737,7 @@ document.addEventListener("keydown", (event) => {
 document.addEventListener("workbench:events", ({ detail }) => {
   const view = boardView;
   if (!view || !isCurrentBoard(view)) return;
-  if (detail.gap || detail.events.some(({ workspace_id: workspace, action }) => workspace === view.workspace && action.startsWith("agent."))) {
+  if (detail.gap || detail.events.some(({ workspace_id: workspace, action }) => workspace === view.workspace && /^(agent|team)\./.test(action))) {
     void refreshBoard(view);
   }
 });
@@ -731,6 +756,6 @@ document.addEventListener("workbench:workspace", () => {
 export {
   agentRead, boardActions, boardListAnchor, boardRegionFocus, boardSetupStep, boardStatus, captureBoardVisit,
   clearBoardStatus, closeDrawer, currentBoardView, isCurrentBoard, leaveAgentBoard, openBoardSetup, openDrawer,
-  renderBoardRegions, renderDispatchEntry, renderGoalLine, restoreBoardListAnchor, showAgentBoard, startAgentBoard,
-  writeBoard,
+  openerFocus, refreshBoard, renderBoardRegions, renderDispatchEntry, renderGoalLine, restoreBoardListAnchor,
+  showAgentBoard, startAgentBoard, writeBoard,
 };

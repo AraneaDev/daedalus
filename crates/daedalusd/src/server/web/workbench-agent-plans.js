@@ -1,3 +1,4 @@
+import { renderFirstRun } from "./workbench-agent-first-run.js";
 import { closeResultDetails } from "./workbench-agent-conversation.js";
 import {
   BACK_TO_PLAN, CONFIRM_TERMINAL_STOPPED, GOAL_TABLE, HISTORY, OPEN_TERMINAL, REVIEW, REVIEW_RECOVERY, SEND_BACK,
@@ -551,6 +552,8 @@ function renderPlanBoard(view, actions) {
   const { expandedPlan, expandedTask, showPlanHistory } = view.planSelection;
   renderGoalEntry(view);
   renderGoalLine(view);
+  // An active goal, its holds and its participants are live work: they keep the regions.
+  renderFirstRun(view);
   updateBoardOperationOptions(view);
   const panel = byId("board-plan");
   panel.toggleAttribute("data-overview", planOverview);

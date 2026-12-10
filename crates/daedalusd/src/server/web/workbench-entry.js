@@ -18,6 +18,8 @@ import * as plans from "./workbench-agent-plans.js";
 import * as team from "./workbench-agent-team-column.js";
 import * as work from "./workbench-agent-work.js";
 import * as addTerminal from "./workbench-agent-add-terminal.js";
+import * as teams from "./workbench-agent-team.js";
+import * as firstRun from "./workbench-agent-first-run.js";
 import { startBrowserPreferences } from "./workbench-browser-preferences.js";
 import * as clipboard from "./workbench-client-local.js";
 import * as settings from "./workbench-settings.js";
@@ -42,11 +44,11 @@ settings.startSettings({
   resetStatusEditor,
   showAgentBoard,
 }, workspaceSurfaces, templateLibrary);
-startAgentBoard(plans, operations, conversation, drawer, tasks, attention, team, work, addTerminal);
+startAgentBoard(plans, operations, conversation, drawer, tasks, attention, team, work, addTerminal, teams, firstRun);
 tasks.startAgentTasks(operations, { paneSummary });
 attention.startAgentAttention(plans, operations, conversation);
 team.startTeamColumn(operations, drawer, addTerminal);
 operations.startAgentOperations(plans, conversation);
 clipboard.startLocalClient();
-startWorkbench({ board: { captureBoardVisit, leaveAgentBoard }, clipboard, coordination, settings,
+startWorkbench({ board: { captureBoardVisit, leaveAgentBoard, teamCommands: teams.teamCommands }, clipboard, coordination, settings,
   setup: { ...setup, askWorkspace } });

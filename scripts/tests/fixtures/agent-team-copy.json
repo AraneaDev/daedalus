@@ -565,5 +565,198 @@
       "path": "/w/evil\u202eexe.txt",
       "text": "/w/evilexe.txt"
     }
+  ],
+  "stop_confirmation": [
+    {
+      "team": {
+        "id": "00000000-0000-0000-0000-000000000099",
+        "name": "Lead + 2 builders",
+        "members": [],
+        "extra_agents": 2,
+        "extra_used": 0,
+        "started_at_ms": 1
+      },
+      "plan_active": false,
+      "text": "Closes the terminals of no one and removes them from the board. Worktrees are kept."
+    },
+    {
+      "team": {
+        "id": "00000000-0000-0000-0000-000000000099",
+        "name": "Lead + 2 builders",
+        "members": [],
+        "extra_agents": 2,
+        "extra_used": 0,
+        "started_at_ms": 1
+      },
+      "plan_active": true,
+      "text": "Closes the terminals of no one and removes them from the board. Worktrees are kept. Agents on the active goal plan stay on the board, offline, until you cancel the plan."
+    },
+    {
+      "team": {
+        "id": "00000000-0000-0000-0000-000000000099",
+        "name": "Lead + 2 builders",
+        "members": [
+          "lead"
+        ],
+        "extra_agents": 2,
+        "extra_used": 0,
+        "started_at_ms": 1
+      },
+      "plan_active": false,
+      "text": "Closes the terminals of lead and removes them from the board. Worktrees are kept."
+    },
+    {
+      "team": {
+        "id": "00000000-0000-0000-0000-000000000099",
+        "name": "Lead + 2 builders",
+        "members": [
+          "lead"
+        ],
+        "extra_agents": 2,
+        "extra_used": 0,
+        "started_at_ms": 1
+      },
+      "plan_active": true,
+      "text": "Closes the terminals of lead and removes them from the board. Worktrees are kept. Agents on the active goal plan stay on the board, offline, until you cancel the plan."
+    },
+    {
+      "team": {
+        "id": "00000000-0000-0000-0000-000000000099",
+        "name": "Lead + 2 builders",
+        "members": [
+          "lead",
+          "builder-1",
+          "builder-2"
+        ],
+        "extra_agents": 2,
+        "extra_used": 0,
+        "started_at_ms": 1
+      },
+      "plan_active": false,
+      "text": "Closes the terminals of lead, builder-1 and builder-2 and removes them from the board. Worktrees are kept."
+    },
+    {
+      "team": {
+        "id": "00000000-0000-0000-0000-000000000099",
+        "name": "Lead + 2 builders",
+        "members": [
+          "lead",
+          "builder-1",
+          "builder-2"
+        ],
+        "extra_agents": 2,
+        "extra_used": 0,
+        "started_at_ms": 1
+      },
+      "plan_active": true,
+      "text": "Closes the terminals of lead, builder-1 and builder-2 and removes them from the board. Worktrees are kept. Agents on the active goal plan stay on the board, offline, until you cancel the plan."
+    }
+  ],
+  "reserved_names": [
+    "person",
+    "team"
+  ],
+  "reserved_name_error": [
+    {
+      "name": "person",
+      "text": "person is reserved. Choose another name."
+    },
+    {
+      "name": "Team",
+      "text": "Team is reserved. Choose another name."
+    }
+  ],
+  "client_labels": {
+    "claude": "Claude",
+    "codex": "Codex",
+    "agy": "Agy"
+  },
+  "model_suggestions": {
+    "claude": [
+      "opus",
+      "sonnet",
+      "haiku",
+      "fable"
+    ],
+    "codex": [
+      "gpt-6.2-sol"
+    ],
+    "agy": [
+      "gemini-4-neon-high",
+      "gemini-4-neon-medium"
+    ]
+  },
+  "max_extra_agents": 4,
+  "default_extra_agents": 2,
+  "builtin_shapes": [
+    {
+      "name": "Solo",
+      "rows": [
+        {
+          "role": "Lead",
+          "client": "claude",
+          "model": null,
+          "count": 1,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": true
+        }
+      ]
+    },
+    {
+      "name": "Lead + 2 builders",
+      "rows": [
+        {
+          "role": "Lead",
+          "client": "claude",
+          "model": null,
+          "count": 1,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": true
+        },
+        {
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "count": 2,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ]
+    },
+    {
+      "name": "Build + review",
+      "rows": [
+        {
+          "role": "Lead",
+          "client": "claude",
+          "model": null,
+          "count": 1,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": true
+        },
+        {
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "count": 1,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        },
+        {
+          "role": "Reviewer",
+          "client": "codex",
+          "model": null,
+          "count": 1,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ]
+    }
   ]
 }

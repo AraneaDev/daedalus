@@ -4,7 +4,15 @@ const { test } = require("node:test");
 const { captureScreenshot, screenshotPath } = require("../docs-screenshot.cjs");
 const { afterBrowserReply, emptyAgentBoard, fixture, installerPane, poll, replacementPane, secondPane, spawnedPane, clickRefresh, start, userWorkspace } = require("./fixture.cjs");
 const { suppressBackgroundWorkspacePoll } = require("./interactions.cjs");
-const { assertResponsiveBoardFields, goalLineButton, refreshAttentionFixture, reviewTask, setupAttentionFixture } = require("./board-fixture.cjs");
+const boardCopy = require("../fixtures/agent-board-copy.json");
+// Live work with nobody on the board: it keeps the regions in place of the first-run panel.
+const waitingProposal = {
+  id: "99999999-0000-4000-8000-000000000001", from: "the person", to: "builder", goal: "Check the release notes",
+  done_when: "The notes match the tag.", artifacts: [], claimed: false,
+};
+const {
+  assertResponsiveBoardFields, goalLineButton, refreshAttentionFixture, reviewTask, seatStandby, setupAttentionFixture,
+} = require("./board-fixture.cjs");
 
 // The conversation column's parts: the feed, a filter button, the Agent picker and the status.
 function conversationParts(board) {
@@ -538,7 +546,7 @@ test("Agent Board opens the goal drawer and returns to the work", async (t) => {
   assert.equal(await board.getByRole("region", { name: "Task details", exact: true }).isVisible(), false);
 });
 
-test("New goal scrolls its long fields from the fixed Back action", async (t) => {
+test("New goal keeps Create goal under its fields while long fields scroll", async (t) => {
   const { page } = await start(t, userWorkspace, (_, state) => {
     state.board.orchestrator = "lead";
     state.board.participants = [
@@ -566,6 +574,11 @@ test("New goal scrolls its long fields from the fixed Back action", async (t) =>
   await back.press("Home");
   assert.equal(await offset(), 0);
   assert(await back.evaluate((node) => node === document.activeElement));
+  // Create goal sits directly under the scrolling fields and stays in view.
+  const create = draft.getByRole("button", { name: "Create goal", exact: true });
+  const [list, button] = [await fields.boundingBox(), await create.boundingBox()];
+  assert(button.y >= list.y + list.height - 1, "Create goal follows the fields");
+  assert(button.y + button.height <= 480, "Create goal stays in view");
   const goal = draft.locator("#plan-goal");
   await goal.fill("Review the release");
   await goal.press("Home");
@@ -1022,6 +1035,8 @@ test("Agent Board task drawer marks a task cancelled while it is open", async (t
 
 test("Agent Board manual refresh preserves focus and coalesces repeated activation", async (t) => {
   const { page, state, calls } = await start(t);
+  // Wide enough that Refresh board stays in the header beside the team actions.
+  await page.setViewportSize({ width: 1600, height: 720 });
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   const refresh = board.getByRole("button", { name: "Refresh board", exact: true });
@@ -1194,6 +1209,8 @@ test("Agent Board refreshes the Team from the header when the board read fails",
 
 test("Agent Board Tasks refresh reports whether its goal plans were refreshed", async (t) => {
   const { page, state } = await start(t);
+  // Wide enough that Refresh board stays in the header beside the team actions.
+  await page.setViewportSize({ width: 1600, height: 720 });
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   const plans = goalLineButton(board);
@@ -1294,6 +1311,7 @@ test("Agent Board conversation uses the shared event labels", async (t) => {
   const { page, state } = await start(t, userWorkspace,
     (page) => page.emulateMedia({ colorScheme: "dark" }));
   state.board.recent = cases.map(({ event }) => event);
+  seatStandby(state.board);
   await page.setViewportSize({ width: 940, height: 720 });
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
@@ -1341,6 +1359,7 @@ test("board_activity_filters keeps retained results and resolves captured task t
     name: "observer", result: "Older blocked result",
   };
   state.board.recent = [...cases.map(({ event }) => event), expired];
+  seatStandby(state.board);
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   const { feed, kind, chooseAgent, status } = conversationParts(board);
@@ -1373,6 +1392,7 @@ test("Agent Board filters the paged conversation without losing the result brief
   const proposal = cases.find(({ event }) => event.kind === "task_proposed").event;
   const completion = cases.find(({ event }) => event.kind === "task_finished").event;
   const { page, state, calls } = await start(t, userWorkspace, suppressBackgroundWorkspacePoll);
+  seatStandby(state.board);
   state.board.recent = [
     { ...proposal, sequence: 1 },
     ...Array.from({ length: 64 }, (_, index) => ({
@@ -1407,6 +1427,7 @@ test("Agent Board filters the paged conversation without losing the result brief
 
 test("Agent Board conversation distinguishes loading, failure, and an empty result", async (t) => {
   const { page, state } = await start(t);
+  seatStandby(state.board);
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   const refresh = board.getByRole("button", { name: "Refresh board", exact: true });
@@ -1436,7 +1457,8 @@ test("Agent Board conversation distinguishes loading, failure, and an empty resu
   await refreshActivity.press("ArrowRight");
   await refreshActivity.locator(".board-refresh-tooltip").waitFor();
   assert(await refreshActivity.evaluate((node) => node === document.activeElement));
-  await page.setViewportSize({ width: 1120, height: 720 });
+  // Wide enough that Refresh board stays in the header beside the team actions.
+  await page.setViewportSize({ width: 1600, height: 720 });
   // A background read keeps the settled status; the asked-for refresh announces loading.
   assert.equal(await status.textContent(), empty);
   await refresh.press("Enter");
@@ -1556,7 +1578,7 @@ test(inboxScenario.id + " keeps the compact conversation reachable and narrows i
   const { page, state, calls } = await start(t, workspace);
   const nextWorkspace = { ...userWorkspace, id: "88888888-9999-4444-8111-888888888888", name: seed.secondWorkspace, panes: [] };
   state.workspaces = [workspace, nextWorkspace];
-  state.agentBoards.set(nextWorkspace.id, emptyAgentBoard());
+  state.agentBoards.set(nextWorkspace.id, seatStandby(emptyAgentBoard()));
   state.board.orchestrator = orchestrator;
   state.board.participants = members;
   state.board.tasks = [
@@ -1683,6 +1705,12 @@ test("Agent Board offers a direct action for each setup stage", async (t) => {
   await page.setViewportSize({ width: 320, height: 640 });
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  // An empty board shows the first-run panel; live work brings the regions and their setup steps.
+  const firstRun = board.getByRole("region", { name: boardCopy.first_run.title, exact: true });
+  await firstRun.getByRole("button", { name: boardCopy.first_run.add_terminal, exact: true }).waitFor();
+  state.board.proposals = [waitingProposal];
+  await clickRefresh(board);
+  await firstRun.waitFor({ state: "hidden" });
   const guidance = board.getByText("Add an open Agent terminal to the board from Team.", { exact: true });
   await guidance.waitFor();
   const context = board.locator("#board-context");
@@ -1719,7 +1747,9 @@ test("Agent Board offers a direct action for each setup stage", async (t) => {
   assert.equal(await team.getByText("Start an Agent terminal to add it to the board.").isVisible(), false);
   if (captures) await page.screenshot({ path: join(captures, "browser-board-start-registration.png") });
 
+  // An agent on the board keeps the regions without the proposal.
   state.board.participants = [{ name: "builder", pane: fixture.pane, online: true }];
+  state.board.proposals = [];
   await clickRefresh(board);
   await board.locator('[data-agent-card][data-focus-group="builder"]').waitFor();
   await board.getByText("Select an online orchestrator in Team.", { exact: true }).waitFor();
@@ -1728,10 +1758,13 @@ test("Agent Board offers a direct action for each setup stage", async (t) => {
   await choose.press("Enter");
   await poll(() => calls.some(({ request }) => request.action === "agent.select_orchestrator" && request.name === "builder"));
   await choose.waitFor({ state: "hidden" });
-  // The removed setup action gives focus to the board's region focus.
+  // The removed setup action gives focus to the board's region focus: the goal line, else Refresh
+  // board, or More actions where the narrow board moved Refresh board into it.
   assert(await page.evaluate(() => {
     const goalLine = document.getElementById("board-goal-line");
-    return document.activeElement === (goalLine.hidden ? document.getElementById("reload-board") : goalLine);
+    const reload = document.getElementById("reload-board");
+    const refresh = reload.hasAttribute("data-overflow") ? document.getElementById("board-more-actions-button") : reload;
+    return document.activeElement === (goalLine.hidden ? refresh : goalLine);
   }));
 
   state.workspace = { ...userWorkspace, panes: userWorkspace.panes.filter(({ role }) => role !== "agent") };
@@ -1743,6 +1776,10 @@ test("Agent Board offers a direct action for each setup stage", async (t) => {
   assert(await reconnect.evaluate((node) => node === document.activeElement));
 
   state.board = emptyAgentBoard();
+  await page.evaluate(() => refreshBoard(boardView, { explicit: true }));
+  // With no open Agent terminal, the first-run panel says to start one.
+  await firstRun.getByText(boardCopy.team_and_work_labels.start_an_agent_terminal, { exact: true }).waitFor();
+  state.board.proposals = [waitingProposal];
   await page.evaluate(() => refreshBoard(boardView, { explicit: true }));
   await board.getByText("Open an Agent terminal, then add it to the board from Team.", { exact: true }).waitFor();
   const startAgent = board.getByRole("button", { name: "Open an Agent", exact: true });
@@ -1976,7 +2013,9 @@ test("Agent Board can switch again while a workspace is still loading", async (t
   assert(await nextRow.evaluate((node) => node === document.activeElement));
   await poll(() => calls.some(({ request }) => request.action === "agent.board" && request.workspace_id === next.id));
   await page.waitForFunction(() => document.getElementById("board-status").textContent === "");
-  await board.getByText("Add an open Agent terminal to the board from Team.", { exact: true }).waitFor();
+  // The new workspace has nobody on its board: the first-run panel offers its open Agent terminal.
+  await board.getByRole("region", { name: boardCopy.first_run.title, exact: true })
+    .getByRole("button", { name: boardCopy.first_run.add_terminal, exact: true }).waitFor();
   const proposal = board.getByRole("button", { name: "Propose task", exact: true });
   assert.equal(await proposal.isVisible(), false);
   const captures = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
@@ -1984,7 +2023,8 @@ test("Agent Board can switch again while a workspace is still loading", async (t
   state.agentBoards.set(next.id, {
     ...emptyAgentBoard(), orchestrator: "lead", participants: [{ name: "lead", pane: installerPane, online: true }],
   });
-  await board.getByRole("button", { name: "Refresh board", exact: true }).evaluate((button) => button.click());
+  // The narrow board keeps Refresh board in More actions; the button itself still refreshes.
+  await board.locator("#reload-board").evaluate((button) => button.click());
   await board.getByText("Board refreshed.", { exact: true }).waitFor();
   await board.getByText("Orchestrator · lead · Online", { exact: true }).waitFor();
   await proposal.waitFor();
@@ -2098,6 +2138,7 @@ test("Agent Board conversation retains a blocked result after the original brief
   const id = "88888888-8888-4888-8888-888888888888";
   const result = "Awaiting access\nApproval is required for the next step.";
   state.board.recent = [{ sequence: 513, kind: "task_finished", name: "worker", task: id, outcome: "blocked", result }];
+  seatStandby(state.board);
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   await board.getByText(/Earlier events have expired/).waitFor();
@@ -2283,6 +2324,7 @@ test("Agent Board conversation offers Copy brief for an undelivered brief", asyn
   const { page, state } = await start(t, userWorkspace);
   const brief = "You are worker.\nRun: dae next";
   state.board.recent = [{ sequence: 1, kind: "brief_undelivered", name: "worker", brief }];
+  seatStandby(state.board);
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
