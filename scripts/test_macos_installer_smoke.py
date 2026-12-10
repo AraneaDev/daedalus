@@ -109,6 +109,14 @@ class MacosInstallerSmokeTests(unittest.TestCase):
             for program in programs:
                 program.write_text(FIXTURE)
                 program.chmod(0o755)
+            # dae is the short agent command; the smoke test only reads its help.
+            dae = directory / "dae"
+            dae.write_text(
+                "#!/bin/sh\n"
+                "echo 'Usage: dae agent [OPTIONS] <COMMAND>'\n"
+                "echo '  inbox  Read your messages'\n"
+            )
+            dae.chmod(0o755)
             runtime_marker = directory / "runtime"
             result = subprocess.run(
                 ["bash", SMOKE, *programs],

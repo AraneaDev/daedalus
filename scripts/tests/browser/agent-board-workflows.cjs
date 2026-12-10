@@ -48,17 +48,19 @@ test("Agent Board lists participants and removes them after rejection or cancell
       return { x, y, width, height, right, rowRight: row.right, labelFits: label.getBoundingClientRect().right <= right };
     }));
     const icons = await workerActions.evaluateAll((nodes) => nodes.map((node) => node.dataset.icon));
-    assert.equal(buttons.length, 5);
-    assert.deepEqual(icons, ["launch", "tasks", "chevron-right", "check", "close"]);
+    assert.equal(buttons.length, 6);
+    assert.deepEqual(icons, ["launch", "tasks", "chevron-right", "check", undefined, "close"]);
     // Routine actions lead the row; Set orchestrator and Remove form an admin group at its end.
     const [routine, admin] = [buttons.slice(0, 3), buttons.slice(3)];
     for (const button of buttons) {
       assert.equal(button.height, 29);
       assert(button.labelFits, `label fits at ${width}`);
     }
-    assert.equal(admin[0].y, admin[1].y);
-    assert(Math.abs(admin[1].right - admin[1].rowRight) < 1, `admin group ends the row at ${width}`);
+    // Three admin actions may wrap among themselves on a phone, but stay inside the row.
+    assert(admin.every(({ right, rowRight }) => right <= rowRight + 1), `admin actions stay in the row at ${width}`);
     if (width === 1440) {
+      assert(admin.every(({ y }) => y === admin[0].y), "admin actions share a row");
+      assert(Math.abs(admin.at(-1).right - admin.at(-1).rowRight) < 1, "admin group ends the row");
       assert(buttons.every(({ y }) => y === buttons[0].y), "one row on desktop");
       assert(new Set(routine.map(({ width }) => Math.round(width))).size > 1, "actions take their label's width");
       assert(admin[0].x - routine[2].right > 24, "a gap separates routine and admin actions");
@@ -2427,4 +2429,95 @@ test("Agent Board Activity retains a blocked result after the original brief exp
   assert(!(await controls.isVisible()));
   assert(await followupAction.evaluate((node) => node === document.activeElement));
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+});
+
+test("Agent Board activity labels read seconds, minutes and hours from a fixed clock", async () => {
+  const { pathToFileURL } = require("node:url");
+  const { lastActivityLabel, agentClientLabel } = await import(pathToFileURL(
+    join(__dirname, "../../../crates/daedalusd/src/server/web/workbench-agent-model.js")).href);
+  const now = 1_000_000_000;
+  assert.equal(lastActivityLabel(null, now), null);
+  assert.equal(lastActivityLabel(undefined, now), null);
+  assert.equal(lastActivityLabel(now - 12_000, now), "active 12s ago");
+  assert.equal(lastActivityLabel(now - 59_999, now), "active 59s ago");
+  assert.equal(lastActivityLabel(now - 60_000, now), "active 1m ago");
+  assert.equal(lastActivityLabel(now - 4 * 60_000, now), "active 4m ago");
+  assert.equal(lastActivityLabel(now - 3_599_000, now), "active 59m ago");
+  assert.equal(lastActivityLabel(now - 3_600_000, now), "active 1h ago");
+  assert.equal(lastActivityLabel(now - 2 * 3_600_000, now), "active 2h ago");
+  assert.equal(lastActivityLabel(now + 5_000, now), "active 0s ago");
+  assert.deepEqual(["claude", "codex", "agy", "other"].map(agentClientLabel), ["Claude", "Codex", "Agy", "Agent"]);
+});
+
+test("Agent Board participants show client, model and activity and switch nudges", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, calls, state } = await start(t, workspace);
+  const now = 1_800_000_000_000;
+  await page.clock.setFixedTime(now);
+  state.board.orchestrator = "lead";
+  state.board.participants = [
+    { name: "lead", pane: fixture.pane, online: true, client: "claude", model: "opus-5", nudges: true, last_output_at: now - 12_000 },
+    { name: "worker", pane: secondPane, online: true, client: "codex", model: null, nudges: false, last_output_at: now - 4 * 60_000 },
+    { name: "plain", pane: replacementPane, online: false },
+  ];
+  state.agentList = state.board.participants;
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Participants", exact: true }).click();
+  const card = (name) => board.locator(`[data-focus-group="${name}"]`);
+  const detail = (name) => card(name).locator("header p");
+  await detail("lead").waitFor();
+  assert.match(await detail("lead").textContent(), /^Claude · opus-5 · Orchestrator · Online · active 12s ago/);
+  assert.match(await detail("worker").textContent(), /^Codex · model unknown · Participant · Online · Nudges off · active 4m ago/);
+  assert.match(await detail("plain").textContent(), /^Participant · Offline/);
+
+  const pause = card("lead").getByRole("button", { name: /^Pause nudges/ });
+  const resume = card("worker").getByRole("button", { name: /^Resume nudges/ });
+  await resume.waitFor();
+  const { height, width } = await pause.boundingBox();
+  assert.equal(height, 29);
+  assert(width < 200, `label-sized, got ${width}`);
+  await pause.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  assert.notEqual(await pause.evaluate((node) => getComputedStyle(node).boxShadow), "none", "visible keyboard focus");
+  await pause.click();
+  await card("lead").getByRole("button", { name: /^Resume nudges/ }).waitFor();
+  assert.match(await detail("lead").textContent(), /Nudges off/);
+  await resume.click();
+  await card("worker").getByRole("button", { name: /^Pause nudges/ }).waitFor();
+  assert.doesNotMatch(await detail("worker").textContent(), /Nudges off/);
+  assert.deepEqual(calls.filter(({ request }) => request.action === "agent.set_nudges").map(({ request }) => request), [
+    { action: "agent.set_nudges", workspace_id: fixture.workspace, name: "lead", enabled: false },
+    { action: "agent.set_nudges", workspace_id: fixture.workspace, name: "worker", enabled: true },
+  ]);
+});
+
+test("Agent Board Activity offers Copy brief for an undelivered brief", async (t) => {
+  const { page, state } = await start(t, userWorkspace);
+  const brief = "You are worker.\nRun: dae next";
+  state.board.recent = [{ sequence: 1, kind: "brief_undelivered", name: "worker", brief }];
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Activity", exact: true }).click();
+  const list = board.locator("#board-timeline-list");
+  await list.getByText("Brief not delivered · worker", { exact: true }).waitFor();
+  await list.getByRole("button", { name: "Copy brief", exact: true }).click();
+  await board.getByText("Brief copied.", { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), brief);
+});
+
+test("Agent Board registration asks the daemon to deliver the brief", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, suppressBackgroundWorkspacePoll);
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Participants", exact: true }).click();
+  await board.locator(`#board-registration button[data-focus-key="${fixture.pane}"]`).click();
+  const editor = board.getByRole("region", { name: "Register participant", exact: true });
+  await editor.getByLabel("Participant name", { exact: true }).fill("reviewer");
+  await editor.getByRole("button", { name: "Register participant", exact: true }).click();
+  await board.getByText("Participant registered.", { exact: true }).waitFor();
+  const [join] = calls.filter(({ request }) => request.action === "agent.join").map(({ request }) => request);
+  assert.equal(join.deliver_brief, true);
 });

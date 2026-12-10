@@ -1,7 +1,10 @@
 mod plans;
 
+use super::brief::brief;
+use super::{Feed, PaneAvailability};
 use daedalus_proto::agent_bus::{
     ApprovalMode, Board, Event, EventKind, EventPage, Participant, Reply, Request, Task,
+    agent_client_label,
 };
 use daedalus_proto::{PaneId, ProtoError};
 use serde::{Deserialize, Serialize};
@@ -12,6 +15,7 @@ const MAX_PARTICIPANTS: usize = 32;
 const MAX_TASKS: usize = 64;
 const RETAINED_EVENTS: usize = 512;
 const PAGE_SIZE: usize = 64;
+const PROFILE_TEXT_LIMIT: usize = 64;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct State {
@@ -26,6 +30,21 @@ pub(super) struct State {
     events: VecDeque<Event>,
     #[serde(default)]
     plans: plans::Plans,
+    #[serde(default)]
+    profiles: BTreeMap<String, Profile>,
+    #[serde(default)]
+    read_cursors: BTreeMap<String, u64>,
+}
+
+/// What a participant told the bus about itself, kept with its name.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(super) struct Profile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nudges_off: bool,
 }
 
 impl State {
@@ -41,16 +60,16 @@ impl State {
     pub(super) fn read(
         &self,
         request: &Request,
-        online: &HashSet<PaneId>,
+        panes: &PaneAvailability,
     ) -> Result<Reply, ProtoError> {
         match request {
             Request::List => Ok(Reply::Members {
                 orchestrator: self.orchestrator.clone(),
-                participants: self.participants(online),
+                participants: self.participants(panes),
             }),
             Request::Board => Ok(Reply::Board(Board {
                 orchestrator: self.orchestrator.clone(),
-                participants: self.participants(online),
+                participants: self.participants(panes),
                 mode: self.approval_mode,
                 proposals: self.proposals.iter().cloned().collect(),
                 tasks: self.tasks.iter().cloned().collect(),
@@ -79,6 +98,7 @@ impl State {
                         *after,
                         |kind| matches!(kind, EventKind::Message { to, .. } if to == name),
                     )?,
+                    unread: None,
                 })
             }),
             Request::Timeline { after } => self
@@ -90,24 +110,110 @@ impl State {
         }
     }
 
-    fn participants(&self, online: &HashSet<PaneId>) -> Vec<Participant> {
+    fn participants(&self, panes: &PaneAvailability) -> Vec<Participant> {
         self.participants
             .iter()
             .map(|(name, &pane)| Participant {
                 name: name.clone(),
                 pane,
-                online: online.contains(&pane),
+                online: panes.online.contains(&pane),
+                client: self
+                    .profile(name)
+                    .and_then(|profile| profile.client.clone()),
+                model: self.profile(name).and_then(|profile| profile.model.clone()),
+                nudges: !self.profile(name).is_some_and(|profile| profile.nudges_off),
+                last_output_at: panes.last_output.get(&pane).copied(),
             })
             .collect()
+    }
+
+    pub(super) fn profile(&self, name: &str) -> Option<&Profile> {
+        self.profiles.get(name)
+    }
+
+    /// Names of everyone who has joined, in name order.
+    pub(super) fn names(&self) -> impl Iterator<Item = &str> {
+        self.participants.keys().map(String::as_str)
+    }
+
+    /// The active plan's lead while a plan is open, otherwise the orchestrator.
+    pub(super) fn lead(&self) -> Option<String> {
+        self.plans
+            .lead()
+            .or(self.orchestrator.as_deref())
+            .map(str::to_owned)
+    }
+
+    /// Messages to `name` that arrived after its read cursor.
+    pub(super) fn unread(&self, name: &str) -> Vec<&Event> {
+        let cursor = self.read_cursors.get(name).copied().unwrap_or(0);
+        self.events
+            .iter()
+            .filter(|event| {
+                event.sequence > cursor
+                    && matches!(&event.kind, EventKind::Message { to, .. } if to == name)
+            })
+            .collect()
+    }
+
+    /// Participants saved before read cursors existed have read everything so far.
+    pub(super) fn seed_read_cursors(&mut self) {
+        let sequence = self.sequence;
+        for name in self.participants.keys() {
+            self.read_cursors.entry(name.clone()).or_insert(sequence);
+        }
+    }
+
+    /// Events recorded after `after`, with the board and lead as they stand now.
+    pub(super) fn feed(&self, after: u64, panes: &PaneAvailability) -> Feed {
+        let board = match self.read(&Request::Board, panes) {
+            Ok(Reply::Board(board)) => board,
+            _ => Board::default(),
+        };
+        Feed {
+            events: self
+                .events
+                .iter()
+                .filter(|event| event.sequence > after)
+                .cloned()
+                .collect(),
+            board,
+            lead: self.lead(),
+        }
+    }
+
+    /// Records a brief the daemon gave up typing, unless `name` left meanwhile.
+    pub(super) fn brief_undelivered(
+        &mut self,
+        name: String,
+        brief: String,
+    ) -> Result<bool, ProtoError> {
+        if !self.participants.contains_key(&name) {
+            return Ok(false);
+        }
+        self.record(EventKind::BriefUndelivered { name, brief })?;
+        Ok(true)
+    }
+
+    /// Whether profiles or read cursors differ from `before`. Neither records an event.
+    pub(super) fn unrecorded_changes(&self, before: &State) -> bool {
+        self.profiles != before.profiles || self.read_cursors != before.read_cursors
     }
 
     pub(super) fn write(
         &mut self,
         request: Request,
-        online: &HashSet<PaneId>,
+        panes: &PaneAvailability,
     ) -> Result<Reply, ProtoError> {
+        let online = &panes.online;
         match request {
-            Request::Join { name, pane } => self.join(name, pane, online),
+            Request::Join {
+                name,
+                pane,
+                model,
+                client,
+                ..
+            } => self.join(name, pane, model, client, panes),
             Request::Leave { name } => self.leave(name),
             Request::SelectOrchestrator { name } => {
                 self.require_online(&name, online)?;
@@ -181,6 +287,12 @@ impl State {
                 self.record(EventKind::Message { from, to, text })?;
                 Ok(self.updated())
             }
+            Request::SetNudges { name, enabled } => {
+                self.participant(&name)?;
+                self.profiles.entry(name).or_default().nudges_off = !enabled;
+                Ok(self.updated())
+            }
+            Request::ReadInbox { name } => self.read_inbox(name),
             Request::List | Request::Board | Request::Inbox { .. } | Request::Timeline { .. } => {
                 Err(ProtoError::Internal(
                     "Agent bus query cannot change state".into(),
@@ -193,25 +305,67 @@ impl State {
         &mut self,
         name: String,
         pane: PaneId,
-        online: &HashSet<PaneId>,
+        model: Option<String>,
+        client: Option<String>,
+        panes: &PaneAvailability,
     ) -> Result<Reply, ProtoError> {
-        if name.is_empty()
-            || name.len() > 64
-            || !name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
-        {
+        let model = profile_text("Model", model)?;
+        let reported = profile_text("Client", client)?.map(|client| client.to_ascii_lowercase());
+        if reported.as_deref().is_some_and(|client| !is_name(client)) {
+            return Err(invalid(
+                "Client names must use letters, digits, dots, underscores, or hyphens",
+            ));
+        }
+        // A detected client always wins; a reported one only fills an empty detection.
+        let client = panes.presets.get(&pane).cloned().or(reported);
+        let name = if name.is_empty() {
+            self.default_name(pane, client.as_deref())
+        } else {
+            name
+        };
+        if !is_name(&name) {
             return Err(invalid(
                 "Participant names must use 1–64 letters, digits, dots, underscores, or hyphens",
             ));
         }
-        if !online.contains(&pane) {
+        if !panes.online.contains(&pane) {
             return Err(invalid("Choose an open agent pane in this workspace"));
         }
-        if let Some(previous) = self.participants.get(&name) {
-            if *previous == pane {
-                return Ok(self.updated());
-            }
+        let rejoin = self.participants.get(&name) == Some(&pane);
+        if !rejoin {
+            self.connect(&name, pane, &panes.online)?;
+        }
+        let profile = self.profiles.entry(name.clone()).or_default();
+        profile.client = client.or(profile.client.take());
+        profile.model = model.or(profile.model.take());
+        Ok(Reply::Updated {
+            sequence: self.sequence,
+            brief: (!rejoin).then(|| brief(self, &name)),
+            joined_as: Some(name),
+        })
+    }
+
+    /// The name an unnamed join takes: the pane's current name, else its client's, made unique.
+    fn default_name(&self, pane: PaneId, client: Option<&str>) -> String {
+        if let Some((name, _)) = self.participants.iter().find(|(_, other)| **other == pane) {
+            return name.clone();
+        }
+        let base = client
+            .filter(|client| agent_client_label(client) != "Agent")
+            .unwrap_or("agent");
+        std::iter::once(base.to_owned())
+            .chain((2..).map(|suffix| format!("{base}-{suffix}")))
+            .find(|candidate| !self.participants.contains_key(candidate))
+            .expect("an unused suffix exists")
+    }
+
+    fn connect(
+        &mut self,
+        name: &str,
+        pane: PaneId,
+        online: &HashSet<PaneId>,
+    ) -> Result<(), ProtoError> {
+        if let Some(previous) = self.participants.get(name) {
             if online.contains(previous) {
                 return Err(invalid(
                     "This participant is already connected to an open pane",
@@ -225,9 +379,35 @@ impl State {
         if self.participants.values().any(|&existing| existing == pane) {
             return Err(invalid("This pane has already joined under another name"));
         }
-        self.participants.insert(name.clone(), pane);
-        self.record(EventKind::Joined { name, pane })?;
-        Ok(self.updated())
+        if self.participants.insert(name.to_owned(), pane).is_none() {
+            // Messages to an earlier participant of the same name are not news to this one.
+            self.read_cursors.insert(name.to_owned(), self.sequence);
+        }
+        self.record(EventKind::Joined {
+            name: name.to_owned(),
+            pane,
+        })
+    }
+
+    fn read_inbox(&mut self, name: String) -> Result<Reply, ProtoError> {
+        self.participant(&name)?;
+        let after = self.read_cursors.get(&name).copied().unwrap_or(0);
+        let messages = self.page(
+            after,
+            |kind| matches!(kind, EventKind::Message { to, .. } if *to == name),
+        )?;
+        self.read_cursors.insert(name.clone(), messages.cursor);
+        Ok(Reply::Inbox {
+            tasks: self
+                .tasks
+                .iter()
+                .filter(|task| task.to == name)
+                .cloned()
+                .collect(),
+            // Messages past one page stay unread for the next call.
+            unread: Some(self.unread(&name).len() as u64),
+            messages,
+        })
     }
 
     fn leave(&mut self, name: String) -> Result<Reply, ProtoError> {
@@ -248,6 +428,8 @@ impl State {
             ));
         }
         self.participants.remove(&name);
+        self.profiles.remove(&name);
+        self.read_cursors.remove(&name);
         if self.orchestrator.as_deref() == Some(&name) {
             self.orchestrator = None;
         }
@@ -261,6 +443,8 @@ impl State {
         ) {
             return Ok(Reply::Updated {
                 sequence: previous.sequence,
+                joined_as: None,
+                brief: None,
             });
         }
         let proposal = self.take_proposal(task)?;
@@ -350,6 +534,8 @@ impl State {
         if let Some(previous) = self.events.iter().find(|previous| previous.kind == event) {
             return Ok(Reply::Updated {
                 sequence: previous.sequence,
+                joined_as: None,
+                brief: None,
             });
         }
         let index = self
@@ -393,6 +579,8 @@ impl State {
     fn updated(&self) -> Reply {
         Reply::Updated {
             sequence: self.sequence,
+            joined_as: None,
+            brief: None,
         }
     }
 
@@ -444,6 +632,27 @@ impl State {
 fn take_task(tasks: &mut VecDeque<Task>, id: Uuid) -> Option<Task> {
     let index = tasks.iter().position(|task| task.id == id)?;
     tasks.remove(index)
+}
+
+fn is_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+}
+
+/// Trims a self-reported profile value; an empty value reports nothing.
+fn profile_text(label: &str, text: Option<String>) -> Result<Option<String>, ProtoError> {
+    let Some(text) = text.map(|text| text.trim().to_owned()) else {
+        return Ok(None);
+    };
+    if text.chars().count() > PROFILE_TEXT_LIMIT || text.chars().any(char::is_control) {
+        return Err(invalid(format!(
+            "{label} must be at most {PROFILE_TEXT_LIMIT} characters, without control characters"
+        )));
+    }
+    Ok(Some(text).filter(|text| !text.is_empty()))
 }
 
 fn require_text(label: &str, text: &str, limit: usize) -> Result<(), ProtoError> {

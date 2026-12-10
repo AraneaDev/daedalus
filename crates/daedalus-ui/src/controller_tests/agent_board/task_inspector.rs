@@ -24,11 +24,19 @@ fn a_confirmed_offline_cancellation_keeps_the_redispatch_draft_after_a_failed_re
                 name: "lead".into(),
                 pane: ws.panes[0].id,
                 online: true,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             },
             Participant {
                 name: "builder".into(),
                 pane: PaneId::new(),
                 online: false,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             },
         ],
         orchestrator: Some("lead".into()),
@@ -62,7 +70,16 @@ fn a_confirmed_offline_cancellation_keeps_the_redispatch_draft_after_a_failed_re
         }
     );
     assert_eq!(check.cancel_stage, Some(Stage::Claimed));
-    board_detail(&mut w, id, ticket, Reply::Updated { sequence: 5 });
+    board_detail(
+        &mut w,
+        id,
+        ticket,
+        Reply::Updated {
+            sequence: 5,
+            joined_as: None,
+            brief: None,
+        },
+    );
     board_reply(&mut w, id, ticket, Err("Refresh failed".into()));
     let panel = &w.app.state.agent_board;
     assert!(
@@ -183,6 +200,10 @@ fn compact_task_inspector_keeps_board_controls_and_can_switch_sections() {
                 name: "lead".into(),
                 pane: lead,
                 online: true,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             }],
             proposals: vec![task.clone()],
             ..Default::default()
@@ -658,6 +679,10 @@ fn task_filter_keeps_the_roster_collapsed_and_supports_keyboard_selection() {
             name: name.clone(),
             pane: PaneId::new(),
             online: index == 0,
+            client: None,
+            model: None,
+            nudges: true,
+            last_output_at: None,
         })
         .collect();
     let board = Board {
@@ -887,11 +912,19 @@ fn cancellation_keeps_the_activity_tab_at_the_same_pointer_target() {
                 name: "lead".into(),
                 pane: ws.panes[0].id,
                 online: true,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             },
             Participant {
                 name: "builder".into(),
                 pane: PaneId::new(),
                 online: true,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             },
         ],
         orchestrator: Some("lead".into()),
@@ -941,7 +974,16 @@ fn cancellation_keeps_the_activity_tab_at_the_same_pointer_target() {
         Some(("Canceling task…", false))
     );
 
-    board_detail(&mut w, id, job, Reply::Updated { sequence: 5 });
+    board_detail(
+        &mut w,
+        id,
+        job,
+        Reply::Updated {
+            sequence: 5,
+            joined_as: None,
+            brief: None,
+        },
+    );
     board.tasks.clear();
     board.recent.push(Event {
         sequence: 5,
@@ -1065,11 +1107,19 @@ fn offline_task_inspector_explains_reconnect_and_retires_stale_redispatch() {
                 name: "lead".into(),
                 pane: ws.panes[0].id,
                 online: true,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             },
             Participant {
                 name: "builder".into(),
                 pane: PaneId::new(),
                 online: false,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             },
         ],
         tasks: vec![task.clone()],
@@ -1289,6 +1339,10 @@ fn the_board_spaces_sections_and_drops_empty_task_stages() {
                 name: "lead".into(),
                 pane,
                 online: true,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             }],
             orchestrator: Some("lead".into()),
             tasks: vec![queued.clone()],

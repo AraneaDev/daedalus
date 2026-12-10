@@ -1,6 +1,6 @@
 import { boardDestination, boardStatus, currentBoardView, isCurrentBoard, writeBoard } from "./workbench-agent-board.js";
 import { requiredSelect } from "./workbench-agent-forms.js";
-import { member, onlineMembers, policyLabel, requireBoard } from "./workbench-agent-model.js";
+import { member, onlineMembers, participantDetail, policyLabel, requireBoard } from "./workbench-agent-model.js";
 import { eligibleAgentPanes, paneOptions, updateAgentPicker } from "./workbench-agent-picker.js";
 import { readBrowserPreference, writeBrowserPreference } from "./workbench-browser-preferences.js";
 import { button, byId, element, labeledInput, on, stableList, textInput, valueOf } from "./workbench-ui.js";
@@ -63,7 +63,7 @@ function renderParticipantCards(view, { participants, orchestrator }, actions) {
         active && active + " in progress",
         proposed && proposed + " awaiting approval",
       ].filter(Boolean).join(" · ") || "No assigned tasks";
-      const summary = [orchestrator === name ? "Orchestrator" : "Participant", online ? "Online" : "Offline"];
+      const summary = [participantDetail(entry, orchestrator === name ? "Orchestrator" : "Participant", Date.now())];
       if (view.state) summary.push(workload);
       heading.append(element("h3", name), element("p", summary.join(" · ")));
       card.append(heading);
@@ -93,6 +93,17 @@ function renderParticipantCards(view, { participants, orchestrator }, actions) {
         lead.setAttribute("aria-label", lead.textContent + " · " + name);
         admin.append(lead);
       }
+      // The switch's label names what a click does.
+      const nudgesOn = entry.nudges !== false;
+      const nudges = button(nudgesOn ? "Pause nudges" : "Resume nudges", () =>
+        void actions.writeBoard(view, "agent.set_nudges", () => {
+          requireBoard(member(view, name), "This participant is no longer registered.");
+          return { name, enabled: !nudgesOn };
+        }, () => nudgesOn ? "Nudges paused." : "Nudges resumed."), "agent.set_nudges");
+      nudges.classList.add("participant-admin");
+      nudges.dataset.focusKey = "nudges";
+      nudges.setAttribute("aria-label", nudges.textContent + " · " + name);
+      admin.append(nudges);
       // Removal takes two steps: the first press only asks, so a stray click cannot drop a participant.
       const leave = button("Remove", () => {
         view.confirmLeave = name;
@@ -254,7 +265,7 @@ async function registrationFields(view, name, pane, updatePicker) {
   requireBoard(/^[A-Za-z0-9._-]{1,64}$/.test(name), "Use 1–64 letters, digits, dots, underscores, or hyphens.");
   requireBoard(!member(view, name), "This name is registered. Use Reconnect participant if it is offline.");
   await requireAvailablePane(view, pane, updatePicker);
-  return { name, pane };
+  return { name, pane, deliver_brief: true };
 }
 function openRegistration(view, pane) {
   if (!isCurrentBoard(view) || view.operation || !view.state || view.section !== "participants") return;

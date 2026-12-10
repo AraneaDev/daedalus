@@ -6,6 +6,7 @@ binaries=${2:-target/release}
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 cp "$binaries"/{daedalus-ui,daedalus-ctl,daedalusd} LICENSE packaging/daedalus.desktop packaging/daedalus.png "$stage/"
+cp "$binaries/daedalus-ctl" "$stage/dae"
 sed "s/@VERSION@/$version/" packaging/arch/PKGBUILD.in > "$stage/PKGBUILD"
 mkdir -p dist
 docker run --rm --platform linux/amd64 -v "$stage:/input:ro" -v "$PWD/dist:/output" archlinux:base bash -euc '
@@ -22,6 +23,7 @@ docker run --rm --platform linux/amd64 -v "$stage:/input:ro" -v "$PWD/dist:/outp
     grep -qx "Icon=daedalus" /usr/share/applications/daedalus.desktop
     cmp /input/daedalus.png /usr/share/icons/hicolor/256x256/apps/daedalus.png
     for program in daedalus-ui daedalus-ctl daedalusd; do "/usr/bin/$program" --help >/dev/null; done
+    /usr/bin/dae --help | grep -q "Usage: dae agent"
     pacman -Qk daedalus
     pacman -R --noconfirm daedalus
     install -m644 "$pkg" /output/

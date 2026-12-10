@@ -5,12 +5,17 @@ use std::ops::ControlFlow;
 
 // Each pair carries the same fields. Keep their names and both conversion
 // directions in one table so a request change cannot update just one side.
+// Join is spelled out inside the macro: its typed `deliver_brief` is optional so
+// older callers that send only a name and a pane keep working.
 macro_rules! agent_bus_actions {
     ($($request:ident $({ $($field:ident),+ })? => $action:ident),+ $(,)?) => {
         impl ActionRequest {
             /// Upgrade a standalone AgentBus request to its typed equivalent.
             pub fn from_agent_bus(workspace_id: WorkspaceId, request: Request) -> Self {
                 match request {
+                    Request::Join { name, pane, model, client, deliver_brief } => Self::AgentJoin {
+                        workspace_id, name, pane, model, client, deliver_brief: Some(deliver_brief),
+                    },
                     $(Request::$request $({ $($field),+ })? => Self::$action {
                         workspace_id, $($($field),+)?
                     },)+
@@ -20,6 +25,11 @@ macro_rules! agent_bus_actions {
             /// Recover a standalone AgentBus request, or return the original typed action.
             pub fn into_agent_bus(self) -> ControlFlow<Self, (WorkspaceId, Request)> {
                 match self {
+                    Self::AgentJoin { workspace_id, name, pane, model, client, deliver_brief } => {
+                        ControlFlow::Continue((workspace_id, Request::Join {
+                            name, pane, model, client, deliver_brief: deliver_brief.unwrap_or(false),
+                        }))
+                    },
                     $(Self::$action { workspace_id, $($($field),+)? } => {
                         ControlFlow::Continue((workspace_id, Request::$request $({ $($field),+ })?))
                     },)+
@@ -31,7 +41,6 @@ macro_rules! agent_bus_actions {
 }
 
 agent_bus_actions! {
-    Join { name, pane } => AgentJoin,
     Leave { name } => AgentLeave,
     SelectOrchestrator { name } => AgentSelectOrchestrator,
     List => AgentList,
@@ -46,4 +55,6 @@ agent_bus_actions! {
     Send { from, to, text } => AgentSend,
     Inbox { name, after } => AgentInbox,
     Timeline { after } => AgentTimeline,
+    SetNudges { name, enabled } => AgentSetNudges,
+    ReadInbox { name } => AgentReadInbox,
 }

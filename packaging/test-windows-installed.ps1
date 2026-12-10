@@ -25,6 +25,7 @@ foreach ($key in @('DAEDALUS_SOCKET', 'DAEDALUS_AUTH_TOKEN', 'DAEDALUS_RUNTIME_D
 $daemonExe = Join-Path $InstallDirectory 'daedalusd.exe'
 $uiExe = Join-Path $InstallDirectory 'daedalus-ui.exe'
 $cliExe = Join-Path $InstallDirectory 'daedalus-ctl.exe'
+$daeExe = Join-Path $InstallDirectory 'dae.exe'
 
 function Invoke-SmokeCli {
     param([string[]]$Arguments)
@@ -99,6 +100,12 @@ try {
         $text = Get-Content -LiteralPath $daemonLog -Raw -ErrorAction SilentlyContinue
         $endpoint = [regex]::Match(($text -join "`n"), 'daedalusd listening[^\r\n]*(tcp://127\.0\.0\.1:[1-9][0-9]*)')
         if ($endpoint.Success) { $endpoint.Groups[1].Value }
+    }
+
+    # dae is the short agent command: --help under that name is the agent help.
+    $daeHelp = (& $daeExe --help) -join "`n"
+    if ($LASTEXITCODE -ne 0 -or $daeHelp -notmatch 'Usage: dae(\.exe)? agent' -or $daeHelp -notmatch 'inbox') {
+        throw "dae.exe --help is not the agent help: $daeHelp"
     }
 
     $env:DAEDALUS_AUTH_TOKEN = 'invalid-smoke-token'

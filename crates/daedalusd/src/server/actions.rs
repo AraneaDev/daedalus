@@ -349,6 +349,9 @@ mod tests {
                 Request::Join {
                     name: "lead".into(),
                     pane: lead,
+                    model: None,
+                    client: None,
+                    deliver_brief: false,
                 },
             )
             .await

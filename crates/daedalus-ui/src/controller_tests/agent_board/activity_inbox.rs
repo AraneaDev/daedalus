@@ -141,6 +141,10 @@ fn inbox_restores_a_saved_selection_and_loads_a_fallback_after_removal() {
                 name: name.into(),
                 pane: PaneId::new(),
                 online,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             })
             .collect(),
         ..Default::default()
@@ -161,6 +165,7 @@ fn inbox_restores_a_saved_selection_and_loads_a_fallback_after_removal() {
                     cursor: 0,
                     gap: false,
                 },
+                unread: None,
             },
         );
     };
@@ -207,6 +212,10 @@ fn inbox_restores_a_saved_selection_and_loads_a_fallback_after_removal() {
                 name: "builder".into(),
                 pane: PaneId::new(),
                 online: false,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             }],
             ..Default::default()
         }),
@@ -256,6 +265,10 @@ fn compact_inbox_keeps_the_thread_and_recipient_picker_reachable() {
                     name: format!("member-{index}"),
                     pane,
                     online: true,
+                    client: None,
+                    model: None,
+                    nudges: true,
+                    last_output_at: None,
                 })
                 .collect(),
             ..Board::default()
@@ -315,6 +328,10 @@ fn failed_inbox_stops_loading_and_can_be_retried() {
                 name: name.into(),
                 pane,
                 online: true,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             })
             .collect(),
         ..Board::default()
@@ -362,6 +379,7 @@ fn failed_inbox_stops_loading_and_can_be_retried() {
             cursor: sequence,
             gap: false,
         },
+        unread: None,
     };
     w.app
         .receive_agent_detail(id, ticket, inbox_reply(1, "The build is ready."));
@@ -463,11 +481,19 @@ fn board_participants_and_inbox_rejects_delayed_messages_across_threads_and_work
             name: lead.into(),
             pane: ws.panes[0].id,
             online: true,
+            client: None,
+            model: None,
+            nudges: true,
+            last_output_at: None,
         },
         daedalus_proto::agent_bus::Participant {
             name: builder.into(),
             pane: reviewer.id,
             online: true,
+            client: None,
+            model: None,
+            nudges: true,
+            last_output_at: None,
         },
     ];
     for index in 1..=seed["rosterSize"].as_u64().unwrap() - 3 {
@@ -477,6 +503,10 @@ fn board_participants_and_inbox_rejects_delayed_messages_across_threads_and_work
             name: format!("member-{index}"),
             pane: pane.id,
             online: true,
+            client: None,
+            model: None,
+            nudges: true,
+            last_output_at: None,
         });
         ws.panes.push(pane);
     }
@@ -484,6 +514,10 @@ fn board_participants_and_inbox_rejects_delayed_messages_across_threads_and_work
         name: reviewer_name.into(),
         pane: PaneId::new(),
         online: false,
+        client: None,
+        model: None,
+        nudges: true,
+        last_output_at: None,
     });
     ws.panes.push(reviewer);
     w.app.state.set_workspaces(vec![ws, other]);
@@ -606,6 +640,7 @@ fn board_participants_and_inbox_rejects_delayed_messages_across_threads_and_work
             cursor,
             gap,
         },
+        unread: None,
     };
     w.app
         .activate_agent_board(Action::Inbox(reviewer_name.into()));
@@ -807,4 +842,63 @@ fn activity_polling_resumes_from_its_cursor_and_replaces_truncated_history() {
     assert!(w.app.agent_board_deadline().is_none());
     w.app.poll_agent_board(due + Duration::from_secs(10));
     assert!(w.idle());
+}
+
+#[test]
+fn an_undelivered_brief_offers_copy_brief_in_activity() {
+    use daedalus_proto::agent_bus::{Event, EventKind, EventPage, Reply};
+    use daedalus_ui::agent_board::Tab;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Undelivered brief");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(&mut w, id, Board::default());
+    w.app.activate_agent_board(Action::Tab(Tab::Activity));
+    let timeline = board_request(&w, id, Request::Timeline { after: 0 });
+    board_detail(
+        &mut w,
+        id,
+        timeline,
+        Reply::Timeline {
+            page: EventPage {
+                cursor: 1,
+                gap: false,
+                events: vec![Event {
+                    sequence: 1,
+                    kind: EventKind::BriefUndelivered {
+                        name: "builder".into(),
+                        brief: "[daedalus] You are builder.".into(),
+                    },
+                }],
+            },
+        },
+    );
+    let items = rendered_board(&w).items;
+    assert!(
+        items
+            .iter()
+            .any(|item| item.label == "Brief not delivered · builder")
+    );
+    let copy = Action::CopyBrief("[daedalus] You are builder.".into());
+    let button = items
+        .iter()
+        .find(|item| item.label == "Copy brief")
+        .unwrap();
+    assert_eq!(button.action.as_ref(), Some(&copy));
+    w.app.activate_agent_board(copy);
+    assert!(w.idle(), "copying sends nothing to the daemon");
+    // The same feedback the board's other copy actions give; a machine without a
+    // clipboard reports the failure there instead.
+    match w.app.state.agent_board.notice.clone() {
+        Some((text, false)) => {
+            assert_eq!(text, "Brief copied.");
+            assert_eq!(
+                w.app.clipboard_text().as_deref(),
+                Some("[daedalus] You are builder.")
+            );
+        }
+        Some((text, true)) => assert!(text.contains("clipboard"), "{text}"),
+        None => panic!("copying gave no feedback"),
+    }
 }

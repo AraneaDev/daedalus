@@ -328,6 +328,10 @@ impl DaemonServer {
             Arc::clone(&self.registry),
             shutdown_rx.clone(),
         ));
+        let mut nudger = Some(crate::agent_nudge::runner::spawn(
+            Arc::clone(&self.registry),
+            shutdown_rx.clone(),
+        ));
         let mut hook_handle = self.external_hook.map(|hook| {
             let mut hook_shutdown = shutdown_rx.clone();
             tokio::spawn(async move {
@@ -370,6 +374,9 @@ impl DaemonServer {
                 result = join_worker(&mut widgets) => {
                     report_task_exit("widget_scheduler", TaskKind::Worker, Phase::Running, result);
                 }
+                result = join_worker(&mut nudger) => {
+                    report_task_exit("agent_nudger", TaskKind::Worker, Phase::Running, result);
+                }
                 result = join_worker(&mut hook_handle) => {
                     report_task_exit("external_status_hook", TaskKind::Worker, Phase::Running, result);
                 }
@@ -407,6 +414,7 @@ impl DaemonServer {
         for (name, handle) in [
             ("runtime_monitor", monitor_handle),
             ("widget_scheduler", widgets),
+            ("agent_nudger", nudger),
             ("external_status_hook", hook_handle),
             ("web_workbench", web_handle),
         ] {
@@ -745,6 +753,64 @@ mod tests {
             }),
             action(ActionRequest::StopWorkspace { workspace_id: own }),
             ClientMessage::ListWorkspaces,
+        ] {
+            assert!(!agent_scope_allows(&denied, own), "{denied:?}");
+        }
+    }
+
+    #[test]
+    fn an_agent_token_may_set_nudges_and_read_its_inbox_but_still_not_approve() {
+        use daedalus_proto::actions_v2::{ActionCall, ActionRequest};
+        use daedalus_proto::agent_bus::Request as Bus;
+
+        let own = daedalus_proto::WorkspaceId::new();
+        let other = daedalus_proto::WorkspaceId::new();
+        let bus = |workspace_id, request| ClientMessage::AgentBus {
+            workspace_id,
+            request,
+        };
+        let action = |request| {
+            ClientMessage::ExecuteActionV2(Box::new(ActionCall {
+                request_id: None,
+                session_id: None,
+                request,
+            }))
+        };
+        let set_nudges = || Bus::SetNudges {
+            name: "worker".into(),
+            enabled: false,
+        };
+        let read_inbox = || Bus::ReadInbox {
+            name: "worker".into(),
+        };
+        for allowed in [
+            bus(own, set_nudges()),
+            bus(own, read_inbox()),
+            action(ActionRequest::AgentSetNudges {
+                workspace_id: own,
+                name: "worker".into(),
+                enabled: true,
+            }),
+            action(ActionRequest::AgentReadInbox {
+                workspace_id: own,
+                name: "worker".into(),
+            }),
+        ] {
+            assert!(agent_scope_allows(&allowed, own), "{allowed:?}");
+        }
+        for denied in [
+            bus(other, set_nudges()),
+            bus(other, read_inbox()),
+            action(ActionRequest::AgentReadInbox {
+                workspace_id: other,
+                name: "worker".into(),
+            }),
+            bus(
+                own,
+                Bus::Approve {
+                    task: uuid::Uuid::new_v4(),
+                },
+            ),
         ] {
             assert!(!agent_scope_allows(&denied, own), "{denied:?}");
         }

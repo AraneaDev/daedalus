@@ -83,6 +83,10 @@ fn participant(name: &str, pane: PaneId, online: bool) -> Participant {
         name: name.into(),
         pane,
         online,
+        client: None,
+        model: None,
+        nudges: true,
+        last_output_at: None,
     }
 }
 
@@ -1578,6 +1582,9 @@ fn register_existing_terminal_preserves_the_goal_editor() {
     let join = Request::Join {
         name: "reviewer".into(),
         pane: reviewer.id,
+        model: None,
+        client: None,
+        deliver_brief: true,
     };
     let failed = board_request(&w, id, join.clone());
     board_reply(&mut w, id, failed, Err("Terminal is busy".into()));
@@ -1619,6 +1626,9 @@ fn register_existing_terminal_preserves_the_goal_editor() {
         Request::Join {
             name: "observer".into(),
             pane: observer.id,
+            model: None,
+            client: None,
+            deliver_brief: true,
         },
     );
     click_label(&mut w, "Back");
@@ -1661,6 +1671,9 @@ fn goal_draft_survives_a_competing_plan_and_offline_roster() {
         Request::Join {
             name: "builder".into(),
             pane,
+            model: None,
+            client: None,
+            deliver_brief: true,
         },
     );
     board.participants = vec![participant("builder", pane, true)];
@@ -1762,6 +1775,9 @@ fn goal_draft_survives_a_competing_plan_and_offline_roster() {
         Request::Join {
             name: "retired".into(),
             pane: other_pane,
+            model: None,
+            client: None,
+            deliver_brief: true,
         },
     );
 
@@ -2026,6 +2042,10 @@ fn goal_errors_read_as_failures_and_empty_tasks_name_the_next_step() {
                 name: "lead".into(),
                 pane,
                 online: true,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             }],
             orchestrator: Some("lead".into()),
             ..Board::default()

@@ -53,6 +53,9 @@ pub(in crate::agent_board) fn append_activity_event(
             event => event.describe(),
         };
         cache.append(rows, &text, width, scale, Appearance::BoardMeta);
+        if let EventKind::BriefUndelivered { brief, .. } = &event.kind {
+            rows.push(vec![button("Copy brief", Action::CopyBrief(brief.clone()))]);
+        }
     }
 }
 
@@ -69,7 +72,11 @@ pub(in crate::agent_board) fn event_participants(event: &EventKind) -> [Option<&
         | EventKind::OrchestratorSelected { name }
         | EventKind::TaskClaimed { name, .. }
         | EventKind::TaskFinished { name, .. } => [Some(name), None],
-        EventKind::ApprovalModeChanged { .. } => [None, None],
+        EventKind::PlanTaskReady { assignee, .. } => [Some(assignee), None],
+        EventKind::PlanSentBack { lead, .. } => [Some(lead), None],
+        EventKind::PlanTaskReported { assignee, lead, .. } => [Some(assignee), Some(lead)],
+        EventKind::BriefUndelivered { name, .. } => [Some(name), None],
+        EventKind::ApprovalModeChanged { .. } | EventKind::Unknown => [None, None],
     }
 }
 
@@ -125,6 +132,7 @@ pub(in crate::agent_board) fn activity_rows(
         .timeline
         .iter()
         .chain(&board.recent)
+        .filter(|event| event.kind != EventKind::Unknown)
         .map(|event| (event.sequence, event))
         .collect();
     let briefs: HashMap<_, _> = events

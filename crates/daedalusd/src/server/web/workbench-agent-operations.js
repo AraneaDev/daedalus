@@ -224,7 +224,7 @@ function openReconnect(view, entry) {
     requireBoard(current?.pane === oldPane && !current.online, "This participant changed. Review the Participants list.");
     const pane = valueOf("reconnect-terminal");
     await requireAvailablePane(view, pane);
-    return { name, pane };
+    return { name, pane, deliver_brief: true };
   }, () => "Participant reconnected.", () =>
     updateRequiredOptions("reconnect-terminal", paneOptions(availableAgentPanes(view)), "Choose a replacement terminal"));
 }

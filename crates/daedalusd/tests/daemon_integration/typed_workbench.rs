@@ -256,13 +256,18 @@ async fn typed_agent_board_coordinates_approval_claim_and_handoff() {
                 .agent(Action::AgentJoin {
                     workspace_id,
                     name: name.into(),
-                    pane
+                    pane,
+                    model: None,
+                    client: None,
+                    deliver_brief: None,
                 })
                 .await,
             AgentReply::Updated { .. }
         ));
     }
-    let AgentReply::Updated { sequence: selected } = daemon
+    let AgentReply::Updated {
+        sequence: selected, ..
+    } = daemon
         .agent(Action::AgentSelectOrchestrator {
             workspace_id,
             name: "lead".into(),
@@ -307,6 +312,7 @@ async fn typed_agent_board_coordinates_approval_claim_and_handoff() {
     assert!(board.tasks.is_empty());
     let AgentReply::Updated {
         sequence: rejection,
+        ..
     } = daemon
         .agent(Action::AgentReject {
             workspace_id,
@@ -318,6 +324,7 @@ async fn typed_agent_board_coordinates_approval_claim_and_handoff() {
     };
     let AgentReply::Updated {
         sequence: mode_change,
+        ..
     } = daemon
         .agent(Action::AgentSetApprovalMode {
             workspace_id,
@@ -348,7 +355,7 @@ async fn typed_agent_board_coordinates_approval_claim_and_handoff() {
     };
     assert_eq!(claimed.id, task.id);
     assert!(claimed.claimed);
-    let AgentReply::Updated { sequence: sent } = daemon
+    let AgentReply::Updated { sequence: sent, .. } = daemon
         .agent(Action::AgentSend {
             workspace_id,
             from: "lead".into(),
@@ -359,7 +366,9 @@ async fn typed_agent_board_coordinates_approval_claim_and_handoff() {
     else {
         panic!("expected message receipt");
     };
-    let AgentReply::Inbox { tasks, messages } = daemon
+    let AgentReply::Inbox {
+        tasks, messages, ..
+    } = daemon
         .agent(Action::AgentInbox {
             workspace_id,
             name: "worker".into(),
@@ -382,7 +391,9 @@ async fn typed_agent_board_coordinates_approval_claim_and_handoff() {
             text: "Read the revised attachment".into(),
         }
     );
-    let AgentReply::Updated { sequence: finished } = daemon
+    let AgentReply::Updated {
+        sequence: finished, ..
+    } = daemon
         .agent(Action::AgentFinish {
             workspace_id,
             name: "worker".into(),
@@ -401,6 +412,7 @@ async fn typed_agent_board_coordinates_approval_claim_and_handoff() {
     };
     let AgentReply::Updated {
         sequence: cancelled,
+        ..
     } = daemon
         .agent(Action::AgentCancel {
             workspace_id,
@@ -411,7 +423,7 @@ async fn typed_agent_board_coordinates_approval_claim_and_handoff() {
     else {
         panic!("expected cancellation receipt");
     };
-    let AgentReply::Updated { sequence: left } = daemon
+    let AgentReply::Updated { sequence: left, .. } = daemon
         .agent(Action::AgentLeave {
             workspace_id,
             name: "worker".into(),

@@ -292,6 +292,7 @@ pub const ACTION_LABELS: &[(&str, &str)] = &[
     ("agent.finish", "Finished task"),
     ("agent.cancel", "Canceled task"),
     ("agent.send", "Sent agent message"),
+    ("agent.set_nudges", "Changed agent nudges"),
     ("agent.plan.apply", "Updated goal plan"),
     ("status.publish", "Published external status"),
     ("status.clear", "Cleared external status"),

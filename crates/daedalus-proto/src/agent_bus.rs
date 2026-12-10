@@ -5,9 +5,16 @@ use uuid::Uuid;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
+    /// An empty `name` asks the daemon to name the participant after its client.
     Join {
         name: String,
         pane: PaneId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        deliver_brief: bool,
     },
     Leave {
         name: String,
@@ -58,6 +65,36 @@ pub enum Request {
     Timeline {
         after: u64,
     },
+    SetNudges {
+        name: String,
+        enabled: bool,
+    },
+    /// Returns the unread messages and advances the cursor, so it is a write.
+    ReadInbox {
+        name: String,
+    },
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+/// The display name of an agent client, for clients the bus knows about.
+pub fn agent_client_label(client: &str) -> &'static str {
+    match client {
+        "claude" => "Claude",
+        "codex" => "Codex",
+        "agy" => "Agy",
+        _ => "Agent",
+    }
 }
 
 impl Request {
@@ -123,6 +160,18 @@ pub struct Participant {
     pub name: String,
     pub pane: PaneId,
     pub online: bool,
+    /// The agent client running in the pane, when it said so on joining.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
+    /// Free-text model name, at most 64 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Whether the daemon may nudge this participant when it sits idle with work.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub nudges: bool,
+    /// Unix milliseconds of the pane's last output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_output_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -249,6 +298,29 @@ pub enum EventKind {
         to: String,
         text: String,
     },
+    PlanTaskReady {
+        plan: Uuid,
+        task_id: String,
+        assignee: String,
+    },
+    PlanSentBack {
+        plan: Uuid,
+        lead: String,
+    },
+    PlanTaskReported {
+        plan: Uuid,
+        task_id: String,
+        assignee: String,
+        lead: String,
+        outcome: Outcome,
+    },
+    BriefUndelivered {
+        name: String,
+        brief: String,
+    },
+    /// An event kind from a newer version, so an older client can still read the page.
+    #[serde(other)]
+    Unknown,
 }
 
 impl EventKind {
@@ -273,6 +345,18 @@ impl EventKind {
                 result,
                 ..
             } => format!("{} · {name} · {result}", outcome.label()),
+            Self::PlanTaskReady {
+                task_id, assignee, ..
+            } => format!("Plan task ready · {task_id} → {assignee}"),
+            Self::PlanSentBack { lead, .. } => format!("Plan sent back · {lead}"),
+            Self::PlanTaskReported {
+                task_id,
+                assignee,
+                outcome,
+                ..
+            } => format!("Plan task {} · {assignee} · {task_id}", outcome.label()),
+            Self::BriefUndelivered { name, .. } => format!("Brief not delivered · {name}"),
+            Self::Unknown => "Unknown event".to_string(),
         }
     }
 }
@@ -289,6 +373,12 @@ pub struct EventPage {
 pub enum Reply {
     Updated {
         sequence: u64,
+        /// The name the participant got, when the join asked the daemon to pick one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        joined_as: Option<String>,
+        /// The orientation text to paste into the pane, when the join asked for it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        brief: Option<String>,
     },
     Members {
         orchestrator: Option<String>,
@@ -307,6 +397,8 @@ pub enum Reply {
     Inbox {
         tasks: Vec<Task>,
         messages: EventPage,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unread: Option<u64>,
     },
     Timeline {
         page: EventPage,
@@ -316,6 +408,83 @@ pub enum Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    const PANE: &str = "00000000-0000-0000-0000-000000000001";
+
+    #[test]
+    fn old_participant_and_join_payloads_still_parse() {
+        let participant: Participant =
+            serde_json::from_value(json!({"name":"lead","pane":PANE,"online":true})).unwrap();
+        assert_eq!(
+            (
+                participant.client.clone(),
+                participant.model.clone(),
+                participant.nudges,
+                participant.last_output_at
+            ),
+            (None, None, true, None)
+        );
+        let join: Request =
+            serde_json::from_value(json!({"kind":"join","name":"lead","pane":PANE})).unwrap();
+        assert!(matches!(
+            join,
+            Request::Join {
+                model: None,
+                client: None,
+                deliver_brief: false,
+                ..
+            }
+        ));
+        // A participant with defaults serialises exactly as before.
+        assert_eq!(
+            serde_json::to_value(&participant).unwrap(),
+            json!({"name":"lead","pane":PANE,"online":true})
+        );
+    }
+
+    #[test]
+    fn a_page_with_unknown_event_kinds_still_parses() {
+        let page: EventPage = serde_json::from_value(json!({"cursor":3,"gap":false,"events":[
+            {"sequence":2,"kind":"from_the_future","x":1},
+            {"sequence":3,"kind":"participant_left","name":"docs"}]}))
+        .unwrap();
+        assert_eq!(page.events[0].kind, EventKind::Unknown);
+        assert_eq!(
+            page.events[1].kind,
+            EventKind::ParticipantLeft {
+                name: "docs".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_board_with_every_new_participant_field_survives_msgpack() {
+        let reply = Reply::Board(Board {
+            participants: vec![Participant {
+                name: "lead".into(),
+                pane: serde_json::from_value(json!(PANE)).unwrap(),
+                online: true,
+                client: Some("claude".into()),
+                model: Some("opus".into()),
+                nudges: false,
+                last_output_at: Some(1_700_000_000_000),
+            }],
+            ..Board::default()
+        });
+        let encoded = rmp_serde::to_vec_named(&reply).unwrap();
+        assert_eq!(rmp_serde::from_slice::<Reply>(&encoded).unwrap(), reply);
+        let json = serde_json::to_value(&reply).unwrap();
+        assert_eq!(serde_json::from_value::<Reply>(json).unwrap(), reply);
+    }
+
+    #[test]
+    fn client_labels_fall_back_to_agent() {
+        assert_eq!(agent_client_label("claude"), "Claude");
+        assert_eq!(agent_client_label("codex"), "Codex");
+        assert_eq!(agent_client_label("agy"), "Agy");
+        assert_eq!(agent_client_label("other"), "Agent");
+    }
 
     #[test]
     fn old_agent_board_payload_defaults_to_no_managed_occupancy() {

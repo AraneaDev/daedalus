@@ -176,6 +176,7 @@ fn label_padding(
                     Action::Inbox(_)
                         | Action::ParticipantTasks(_)
                         | Action::Lead(_)
+                        | Action::SetNudges { .. }
                         | Action::Focus(_)
                         | Action::Edit(EditorKind::Reconnect(_))
                         | Action::ConfirmLeave(_)

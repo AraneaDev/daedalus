@@ -16,6 +16,7 @@
           </File>
         </Component>
         <Component Id="Daemon" Guid="*"><File Source="target/release/daedalusd.exe" /></Component>
+        <Component Id="Dae" Guid="*"><File Id="Dae" Source="target/release/dae.exe" /></Component>
         <Component Id="Control" Guid="*">
           <File Source="target/release/daedalus-ctl.exe" KeyPath="yes" />
           <Environment Id="AddPath" Name="PATH" Value="[INSTALLFOLDER]" Action="set" Part="last" System="yes" />
@@ -24,7 +25,7 @@
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder" />
     <Feature Id="Complete" Title="Daedalus" Level="1">
-      <ComponentRef Id="Workbench" /><ComponentRef Id="Daemon" /><ComponentRef Id="Control" />
+      <ComponentRef Id="Workbench" /><ComponentRef Id="Daemon" /><ComponentRef Id="Control" /><ComponentRef Id="Dae" />
     </Feature>
   </Package>
 </Wix>

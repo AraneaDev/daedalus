@@ -65,6 +65,9 @@ jobs:
           /usr/bin/daedalus-ui --help >/dev/null
           /usr/bin/daedalus-ctl --help >/dev/null
           /usr/bin/daedalusd --help >/dev/null
+          /usr/bin/dae --help | grep -q "Usage: dae agent"
+          /usr/bin/dae --help | grep -q inbox
+          cmp /usr/bin/dae /usr/bin/daedalus-ctl
           if [[ ! -d /run/sshd ]]; then sudo install -d -m 0755 /run/sshd; fi
           sudo python3 packaging/test-linux-installed-ssh.py "$VERSION"
           sudo dpkg -r daedalus
@@ -82,6 +85,8 @@ jobs:
           /Applications/Daedalus.app/Contents/MacOS/daedalus-ui --help >/dev/null
           /usr/local/bin/daedalus-ctl --help >/dev/null
           /usr/local/bin/daedalusd --help >/dev/null
+          /usr/local/bin/dae --help | grep -q "Usage: dae agent"
+          /usr/local/bin/dae --help | grep -q inbox
           bash packaging/test-macos-installed.sh \
             /Applications/Daedalus.app/Contents/MacOS/daedalus-ui \
             /usr/local/bin/daedalusd /usr/local/bin/daedalus-ctl
@@ -95,6 +100,8 @@ jobs:
           New-Item -ItemType Directory -Force dist
           $msi = Join-Path (Resolve-Path dist).Path "daedalus-$env:VERSION-x64.msi"
           $wix = "$env:RUNNER_TEMP/wix/wix.exe"
+          # dae is the short agent command: a copy of daedalus-ctl, picked by its file name.
+          Copy-Item target/release/daedalus-ctl.exe target/release/dae.exe
           & $wix extension add WixToolset.UI.wixext/5.0.2
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $rtf = Join-Path $env:RUNNER_TEMP 'daedalus-license.rtf'

@@ -44,11 +44,19 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
                 name: "builder".into(),
                 pane,
                 online: true,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             },
             Participant {
                 name: "lead".into(),
                 pane: PaneId::new(),
                 online: false,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             },
         ],
         tasks: [
@@ -157,6 +165,7 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
                 cursor: 12,
                 gap: true,
             },
+            unread: None,
         },
     );
     w.app.receive_agent_board(id, ticket, Ok(board));
@@ -470,6 +479,10 @@ fn desktop_roster_refresh_works_without_a_board_snapshot() {
                 name: "lead".into(),
                 pane,
                 online: true,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             }],
         },
     );
@@ -509,6 +522,10 @@ fn participant_actions_wrap_without_stretching_or_squeezing_buttons() {
                 name: "builder".into(),
                 pane,
                 online: true,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             }],
             ..Default::default()
         },
@@ -536,12 +553,16 @@ fn participant_actions_wrap_without_stretching_or_squeezing_buttons() {
         Action::ParticipantTasks("builder".into()),
         Action::Inbox("builder".into()),
         Action::Lead("builder".into()),
+        Action::SetNudges {
+            name: "builder".into(),
+            enabled: false,
+        },
         // Remove asks before it sends Leave.
         Action::ConfirmLeave(Some("builder".into())),
     ];
     // Buttons are sized to their labels (gap included) and pack into as few rows as fit.
-    let widths = [152., 112., 136., 168., 112.];
-    for (width, rows) in [(320., vec![2, 1, 2]), (1120., vec![5])] {
+    let widths = [152., 112., 136., 168., 160., 112.];
+    for (width, rows) in [(320., vec![2, 1, 1, 2]), (1120., vec![6])] {
         let board = layout(&w.app.state, Rect::new(0., 0., width, 760.), 1.);
         let button = |action| {
             board
@@ -588,7 +609,8 @@ fn participant_actions_wrap_without_stretching_or_squeezing_buttons() {
             }
             if count == actions.len() {
                 // Set orchestrator and Remove sit apart at the far end, routine actions left.
-                assert_eq!(line[4].rect.right(), right, "Remove ends the row");
+                assert_eq!(line[5].rect.right(), right, "Remove ends the row");
+                assert_eq!(line[4].rect.right() + 4., line[5].rect.x);
                 assert_eq!(line[3].rect.right() + 4., line[4].rect.x);
                 assert!(line[2].rect.right() + 4. < line[3].rect.x);
             }
@@ -617,11 +639,19 @@ fn narrow_participant_roster_leaves_room_for_the_name_and_presence() {
                     name: "lead".into(),
                     pane,
                     online: true,
+                    client: None,
+                    model: None,
+                    nudges: true,
+                    last_output_at: None,
                 },
                 Participant {
                     name: name.into(),
                     pane: daedalus_proto::PaneId::new(),
                     online: false,
+                    client: None,
+                    model: None,
+                    nudges: true,
+                    last_output_at: None,
                 },
             ],
             orchestrator: Some("lead".into()),
@@ -672,6 +702,10 @@ fn active_goal_blocks_participant_removal_even_without_standalone_assignments() 
                 name: "builder".into(),
                 pane,
                 online: true,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             }],
             ..Board::default()
         },
@@ -765,6 +799,10 @@ fn removing_a_participant_asks_first_and_keeping_restores_focus() {
                 name: "builder".into(),
                 pane,
                 online: true,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             }],
             ..Board::default()
         },
@@ -869,6 +907,10 @@ fn participant_removal_returns_focus_to_the_tab_after_live_updates() {
                 name: "builder".into(),
                 pane,
                 online: true,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             }],
             ..Default::default()
         };
@@ -963,6 +1005,10 @@ fn message_pickers_offer_online_senders_and_registered_recipients() {
                 name: name.into(),
                 pane: PaneId::new(),
                 online,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             })
             .collect(),
             ..Default::default()
@@ -1142,6 +1188,10 @@ fn compact_agent_board_keeps_the_orchestrator_and_policy_readable() {
                 name: name.into(),
                 pane,
                 online: true,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             }],
             orchestrator: Some(name.into()),
             ..Default::default()
@@ -1199,6 +1249,10 @@ fn the_desktop_header_puts_actions_beside_the_tabs_on_every_tab() {
                 name: "lead".into(),
                 pane,
                 online: true,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             }],
             orchestrator: Some("lead".into()),
             ..Default::default()
@@ -1210,6 +1264,10 @@ fn the_desktop_header_puts_actions_beside_the_tabs_on_every_tab() {
             name: "lead".into(),
             pane,
             online: true,
+            client: None,
+            model: None,
+            nudges: true,
+            last_output_at: None,
         }],
         ..Default::default()
     });
@@ -1242,4 +1300,152 @@ fn the_desktop_header_puts_actions_beside_the_tabs_on_every_tab() {
         assert_eq!(policy.rect.y, lead.rect.y);
         assert!(policy.rect.y < tasks.y);
     }
+}
+
+fn heading_at(w: &Workbench, name: &str) -> String {
+    rendered_board(w)
+        .items
+        .into_iter()
+        .map(|item| item.label)
+        .find(|label| label.starts_with(&format!("{name} · ")))
+        .unwrap_or_else(|| panic!("no heading for {name}"))
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+#[test]
+fn participant_rows_show_client_model_and_last_activity() {
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::agent_board::Tab;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Identity");
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    let member = |name: &str, client: Option<&str>, model: Option<&str>| Participant {
+        name: name.into(),
+        pane,
+        online: true,
+        client: client.map(Into::into),
+        model: model.map(Into::into),
+        nudges: true,
+        last_output_at: Some(now_ms() - 4 * 60 * 1000 - 5_000),
+    };
+    show_board(
+        &mut w,
+        id,
+        Board {
+            participants: vec![
+                member("lead", Some("claude"), Some("Opus 5.5")),
+                member("helper", Some("codex"), None),
+                member("plain", None, None),
+            ],
+            orchestrator: Some("lead".into()),
+            ..Board::default()
+        },
+    );
+    w.app.state.agent_board.tab = Tab::Participants;
+    assert!(
+        heading_at(&w, "lead")
+            .contains("Claude · Opus 5.5 · Orchestrator · Online · active 4m ago")
+    );
+    assert!(heading_at(&w, "helper").contains("Codex · model unknown · Participant · Online"));
+    let plain = heading_at(&w, "plain");
+    assert!(plain.starts_with("plain · Participant · Online"));
+    assert!(!plain.contains("model unknown"));
+}
+
+#[test]
+fn the_nudge_switch_sends_set_nudges_and_shows_nudges_off() {
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::agent_board::Tab;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Nudge switch");
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    let board = |nudges| Board {
+        participants: vec![Participant {
+            name: "builder".into(),
+            pane,
+            online: true,
+            client: None,
+            model: None,
+            nudges,
+            last_output_at: None,
+        }],
+        ..Board::default()
+    };
+    show_board(&mut w, id, board(true));
+    w.app.state.agent_board.tab = Tab::Participants;
+    let find = |w: &Workbench, label: &str| {
+        rendered_board(w)
+            .items
+            .into_iter()
+            .find(|item| item.label == label)
+    };
+    assert!(!heading_at(&w, "builder").contains("Nudges off"));
+    assert!(find(&w, "Resume nudges").is_none());
+    let pause = find(&w, "Pause nudges").unwrap().action.unwrap();
+    assert_eq!(
+        pause,
+        Action::SetNudges {
+            name: "builder".into(),
+            enabled: false
+        }
+    );
+    w.app.activate_agent_board(pause);
+    let ticket = board_request(
+        &w,
+        id,
+        Request::SetNudges {
+            name: "builder".into(),
+            enabled: false,
+        },
+    );
+    board_reply(&mut w, id, ticket, Ok(board(false)));
+    assert!(heading_at(&w, "builder").contains("Online · Nudges off"));
+    assert!(find(&w, "Pause nudges").is_none());
+    let resume = find(&w, "Resume nudges").unwrap().action.unwrap();
+    assert_eq!(
+        resume,
+        Action::SetNudges {
+            name: "builder".into(),
+            enabled: true
+        }
+    );
+}
+
+#[test]
+fn joining_from_the_board_asks_the_daemon_to_deliver_the_brief() {
+    use daedalus_ui::agent_board::EditorKind;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Join brief");
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(&mut w, id, Board::default());
+    w.app
+        .activate_agent_board(Action::Edit(EditorKind::Join(pane)));
+    w.app.commit_text("reviewer".into());
+    w.app.activate_agent_board(Action::Submit);
+    board_request(
+        &w,
+        id,
+        Request::Join {
+            name: "reviewer".into(),
+            pane,
+            model: None,
+            client: None,
+            deliver_brief: true,
+        },
+    );
 }
