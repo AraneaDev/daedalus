@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.50](https://github.com/AraneaDev/daedalus/compare/v0.0.49...v0.0.50) (2026-12-10)
+
+
+### Features
+
+* make the agent bus easy for agents ([#151](https://github.com/AraneaDev/daedalus/issues/151)) ([c83787d](https://github.com/AraneaDev/daedalus/commit/c83787d465f6826abb17e3be608fbe2692407c01))
+
 ## [0.0.49](https://github.com/AraneaDev/daedalus/compare/v0.0.48...v0.0.49) (2026-12-09)
 
 
