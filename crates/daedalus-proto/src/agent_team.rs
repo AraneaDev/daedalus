@@ -47,9 +47,9 @@ impl AgentClient {
     /// Model names worth offering in a free-text field.
     pub const fn model_suggestions(self) -> &'static [&'static str] {
         match self {
-            Self::Claude => &["opus", "sonnet", "haiku"],
-            Self::Codex => &["gpt-5-codex", "gpt-5"],
-            Self::Agy => &[],
+            Self::Claude => &["opus", "sonnet", "haiku", "fable"],
+            Self::Codex => &["gpt-6.2-sol"],
+            Self::Agy => &["gemini-4-neon-high", "gemini-4-neon-medium"],
         }
     }
 }
@@ -643,6 +643,15 @@ mod tests {
         known.sort_unstable();
         assert_eq!(team, known);
         assert_eq!(AgentClient::Codex.label(), "Codex");
+        assert_eq!(
+            AgentClient::Claude.model_suggestions(),
+            ["opus", "sonnet", "haiku", "fable"]
+        );
+        assert_eq!(AgentClient::Codex.model_suggestions(), ["gpt-6.2-sol"]);
+        assert_eq!(
+            AgentClient::Agy.model_suggestions(),
+            ["gemini-4-neon-high", "gemini-4-neon-medium"]
+        );
     }
 
     #[test]
