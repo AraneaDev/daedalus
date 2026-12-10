@@ -336,6 +336,17 @@ mod label_cache_tests {
     #[test]
     fn layout_releases_measurements_for_rejected_proposal_titles() {
         let mut state = state();
+        // A running team keeps the regions; with no agents and no team the board would show
+        // its first-run panel instead.
+        state.agent_board.snapshot.as_mut().unwrap().team =
+            Some(daedalus_proto::agent_team::Team {
+                id: Uuid::new_v4(),
+                name: "Team".into(),
+                members: Vec::new(),
+                extra_agents: 0,
+                extra_used: 0,
+                started_at_ms: 0,
+            });
         let goals = ["Review the logs", "Inspect the trace", "Verify the build"];
         for goal in goals {
             let proposals = &mut state.agent_board.snapshot.as_mut().unwrap().proposals;

@@ -272,6 +272,7 @@
       "text": "team/builder-3 \u00b7 builder-3 \u00b7 git rev-list failed: fatal: bad revision 'master..HEAD'"
     }
   ],
+  "max_row_count": 8,
   "dialog_labels": {
     "start_a_team": "Start a team",
     "add_agents_to_the_team": "Add agents to the team",
@@ -304,7 +305,12 @@
     "retry_failed": "Retry failed",
     "close": "Close",
     "cancel": "Cancel",
-    "not_sent": "The team action could not be sent."
+    "not_sent": "The team action could not be sent.",
+    "unexpected_reply": "Unexpected agent team reply.",
+    "timed_out": "The team action timed out. Refresh the board to see what changed.",
+    "failed": "The team action failed unexpectedly.",
+    "default_role": "Builder",
+    "delete_shape_confirm": "Delete Review pair"
   },
   "outcome_line": [
     {

@@ -7,6 +7,7 @@ use daedalus_proto::agent_bus::{self, Board};
 use daedalus_proto::agent_team::{
     self, AgentClient, AgentOutcome, AgentSpec, Permissions, Place, RoleRow, TeamShape,
 };
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 /// What the Start dialog does. `NewGoal` is today's goal draft; the others start agents.
@@ -92,7 +93,12 @@ pub enum TeamAction {
     SetGoal(String),
     SetExtra(u8),
     SaveShape(String),
+    /// The first step of Delete shape: asks to confirm.
     DeleteShape(String),
+    /// The second step: deletes the saved shape.
+    ConfirmDeleteShape(String),
+    /// Steps back from Delete shape without deleting.
+    KeepShape,
     Submit,
     RetryFailed,
     Close,
@@ -139,6 +145,14 @@ impl TeamShapes {
 /// The shape the dialog opens on the first time.
 pub const FIRST_SHAPE: &str = "Lead + 2 builders";
 
+/// What a start reported: the team it made, one outcome per agent, and its notes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StartResult {
+    pub team: Option<agent_team::Team>,
+    pub outcomes: Vec<AgentOutcome>,
+    pub notes: Vec<String>,
+}
+
 #[derive(Debug)]
 pub struct TeamDraft {
     pub mode: DraftMode,
@@ -154,8 +168,11 @@ pub struct TeamDraft {
     pub outcomes: Vec<AgentOutcome>,
     /// The agent request this draft answers, when it was opened from one.
     pub request: Option<Uuid>,
-    /// The start or retry on its way, by ticket.
-    pub pending: Option<Uuid>,
+    /// The names the person typed, by row and by agent within the row. Only the others
+    /// are derived again when the rows change.
+    typed: BTreeMap<(usize, usize), String>,
+    /// The saved shape whose Delete waits for its second step.
+    pub confirm_delete: Option<String>,
     /// The members of the team the last start reported.
     pub members: Vec<String>,
     /// Lines the last start added: a goal that was not sent, a team that was not recorded.
@@ -197,7 +214,8 @@ impl TeamDraft {
             extra_agents: agent_team::DEFAULT_EXTRA_AGENTS,
             outcomes: Vec::new(),
             request: None,
-            pending: None,
+            typed: BTreeMap::new(),
+            confirm_delete: None,
             members: Vec::new(),
             notes: Vec::new(),
             error: None,
@@ -214,21 +232,72 @@ impl TeamDraft {
     /// Puts back the rows the mode starts with.
     pub fn reset_rows(&mut self, shape: &TeamShape, taken: &dyn Fn(&str) -> bool) {
         self.rows_mode = self.mode;
+        // New rows are a new start: the last one's outcomes and typed names go.
+        self.typed.clear();
+        self.outcomes.clear();
+        self.members.clear();
+        self.notes.clear();
+        self.error = None;
+        self.confirm_delete = None;
         self.rows = if self.mode.starts_team() {
             self.shape = shape.name.clone();
             shape.rows.clone()
         } else {
-            vec![row("Builder")]
+            vec![row(agent_team::DEFAULT_ROLE)]
         };
         self.picker = None;
         self.refresh_names(taken);
     }
 
-    /// Derives the names from the rows again, skipping the ones `taken`.
+    /// Derives the names from the rows again, skipping the ones `taken` and the ones the
+    /// person typed, which stay as typed.
     pub fn refresh_names(&mut self, taken: &dyn Fn(&str) -> bool) {
-        self.names = agent_team::derive_names(&self.rows, taken)
+        let rows = &self.rows;
+        self.typed.retain(|(row, agent), _| {
+            rows.get(*row)
+                .is_some_and(|r| *agent < usize::from(r.count))
+        });
+        let typed: Vec<String> = self
+            .typed
+            .values()
+            .map(|name| name.trim().to_string())
+            .collect();
+        let derived = agent_team::derive_names(&self.rows, &|name| {
+            taken(name) || typed.iter().any(|typed| typed == name)
+        });
+        self.names = self
+            .slots()
+            .zip(derived)
+            .map(|(slot, agent)| self.typed.get(&slot).cloned().unwrap_or(agent.name))
+            .collect();
+    }
+
+    /// Each agent's place: its row, and which of that row's agents it is.
+    fn slots(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.rows
+            .iter()
+            .enumerate()
+            .flat_map(|(row, r)| (0..usize::from(r.count)).map(move |agent| (row, agent)))
+    }
+
+    /// Keeps the name in field `index` as the person typed it.
+    pub fn name_typed(&mut self, index: usize) {
+        let slot = self.slots().nth(index);
+        if let (Some(slot), Some(name)) = (slot, self.names.get(index).cloned()) {
+            self.typed.insert(slot, name);
+        }
+    }
+
+    /// Removes a row; the names typed in later rows move up with them.
+    pub fn remove_row(&mut self, index: usize) {
+        if index >= self.rows.len() || self.rows.len() < 2 {
+            return;
+        }
+        self.rows.remove(index);
+        self.typed = std::mem::take(&mut self.typed)
             .into_iter()
-            .map(|agent| agent.name)
+            .filter(|((row, _), _)| *row != index)
+            .map(|((row, agent), name)| ((if row > index { row - 1 } else { row }, agent), name))
             .collect();
     }
 
@@ -282,14 +351,14 @@ impl TeamDraft {
     }
 
     /// Takes in a start's outcomes: a retry replaces the outcomes of the agents it retried.
-    pub fn record_start(
-        &mut self,
-        team: Option<&agent_team::Team>,
-        outcomes: Vec<AgentOutcome>,
-        notes: Vec<String>,
-    ) {
+    pub fn record_start(&mut self, result: StartResult) {
+        let StartResult {
+            team,
+            outcomes,
+            notes,
+        } = result;
         if let Some(team) = team {
-            self.members = team.members.clone();
+            self.members = team.members;
         }
         for outcome in outcomes {
             match self
@@ -328,7 +397,7 @@ impl TeamDraft {
                 row.client = client;
             }
             RowField::Count => match value.parse::<u8>() {
-                Ok(count @ 1..=8) => row.count = count,
+                Ok(count) if (1..=agent_team::MAX_ROW_COUNT).contains(&count) => row.count = count,
                 _ => return false,
             },
             RowField::Where => {

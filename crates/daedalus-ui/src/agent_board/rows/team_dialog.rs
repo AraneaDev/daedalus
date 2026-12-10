@@ -8,6 +8,7 @@ use crate::agent_board::{
 use daedalus_proto::agent_team::{
     self, AgentClient, MAX_EXTRA_AGENTS, Permissions, Place, RoleRow,
 };
+use daedalus_proto::board_copy;
 
 /// The dialog's drawer: its header, its rows and its footer.
 pub(in crate::agent_board) struct TeamDialog {
@@ -56,7 +57,11 @@ fn field(field: TeamField, value: &str) -> Cell {
 
 fn picker(caption: &str, value: &str, which: TeamPicker) -> Cell {
     control(
-        format!("{caption} · {value}"),
+        if value.is_empty() {
+            caption.to_string()
+        } else {
+            format!("{caption} · {value}")
+        },
         Action::Team(TeamAction::Picker(which)),
         Appearance::Input,
     )
@@ -87,7 +92,7 @@ fn row_choices(row: &RoleRow, field: RowField) -> Vec<(String, String)> {
             .iter()
             .map(|model| (model.to_string(), model.to_string()))
             .collect(),
-        RowField::Count => (1..=8)
+        RowField::Count => (1..=agent_team::MAX_ROW_COUNT)
             .map(|count| (count.to_string(), count.to_string()))
             .collect(),
         RowField::Where => Place::ALL
@@ -284,7 +289,11 @@ pub(in crate::agent_board) fn team_dialog(panel: &AgentBoard, draft: &TeamDraft)
                 Action::Team(TeamAction::SaveShape(draft.shape_name.clone())),
             ),
         ];
-        if shapes.is_saved(&draft.shape) {
+        let confirming = draft
+            .confirm_delete
+            .as_ref()
+            .filter(|name| **name == draft.shape && shapes.is_saved(name));
+        if confirming.is_none() && shapes.is_saved(&draft.shape) {
             save.push(control(
                 agent_team::DELETE_SHAPE,
                 Action::Team(TeamAction::DeleteShape(draft.shape.clone())),
@@ -292,6 +301,18 @@ pub(in crate::agent_board) fn team_dialog(panel: &AgentBoard, draft: &TeamDraft)
             ));
         }
         rows.push(save);
+        // Deleting a shape takes a second step: Keep, or Delete with its name.
+        if let Some(name) = confirming {
+            rows.push(vec![
+                label("", Appearance::LabelSized),
+                button(board_copy::KEEP, Action::Team(TeamAction::KeepShape)),
+                control(
+                    agent_team::delete_shape_confirm(name),
+                    Action::Team(TeamAction::ConfirmDeleteShape(name.clone())),
+                    Appearance::Danger,
+                ),
+            ]);
+        }
     }
     let board = panel.snapshot.as_ref();
     for outcome in &draft.outcomes {

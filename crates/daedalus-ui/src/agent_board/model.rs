@@ -3,7 +3,7 @@
 //! board's rendering and input code.
 
 use super::editor::{Editor, EditorKind, Field};
-use super::team_draft::{TeamAction, TeamDraft, TeamShapes};
+use super::team_draft::{StartResult, TeamAction, TeamDraft, TeamShapes};
 use crate::state::line_cursor::LineCursor;
 use crate::ui_commands::WorkspaceScope;
 use daedalus_proto::agent_bus::TaskStage as Stage;
@@ -225,6 +225,11 @@ pub struct AgentBoard {
     pub team_shapes_pending: Option<Uuid>,
     /// The team stop on its way, by ticket.
     pub team_stop: Option<Uuid>,
+    /// The start or retry on its way, by ticket. It outlives the dialog, so closing and
+    /// reopening cannot send a second start.
+    pub team_start: Option<Uuid>,
+    /// A start that answered while the dialog was closed, shown when it opens again.
+    pub team_result: Option<StartResult>,
     pub timeline: Vec<Event>,
     pub timeline_cursor: u64,
     pub timeline_gap: bool,

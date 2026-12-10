@@ -98,7 +98,7 @@ impl LaneFailure {
             } => UiEvent::AgentTeam {
                 workspace_id,
                 ticket,
-                result: Box::new(Err("The team action failed unexpectedly.".into())),
+                result: Box::new(Err(daedalus_proto::agent_team::TEAM_ACTION_FAILED.into())),
             },
             Self::ActionFeed { token } => UiEvent::ActionFeedPage {
                 token,

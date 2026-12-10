@@ -12,22 +12,13 @@ use daedalus_proto::board_copy::{
     START_AN_AGENT_TERMINAL, first_run_step,
 };
 
-/// Whether the board shows the first-run panel: it has been read, nobody is on it, no team
-/// runs, and nothing waits on it. Tasks, requests, a goal or a conversation left from
-/// agents that have gone keep the regions, so nothing that needs the person is hidden.
+/// Whether the board shows the first-run panel: it has been read, nobody is on it and no
+/// team runs. It goes as soon as an agent is on the board.
 pub(super) fn shows_first_run(panel: &AgentBoard) -> bool {
-    let goal = panel.plans.board.as_ref().is_some_and(|plans| {
-        plans.active.is_some() || !plans.write_holds.is_empty() || !plans.participants.is_empty()
-    });
-    panel.snapshot.as_ref().is_some_and(|board| {
-        board.participants.is_empty()
-            && board.team.is_none()
-            && board.proposals.is_empty()
-            && board.tasks.is_empty()
-            && board.agent_requests.is_empty()
-            && board.recent.is_empty()
-            && panel.timeline.is_empty()
-    }) && !goal
+    panel
+        .snapshot
+        .as_ref()
+        .is_some_and(|board| board.participants.is_empty() && board.team.is_none())
 }
 
 /// The panel's rows. Step 1, Start a team, is the next step and the highlighted action.

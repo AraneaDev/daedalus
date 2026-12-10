@@ -1,7 +1,9 @@
 use super::{BoardScrollRegion, DaedalusApp, close_goal_lead_picker_unless};
 use daedalus_proto::agent_bus::Outcome;
 use daedalus_ui::agent_board::plans::back_action;
-use daedalus_ui::agent_board::{self, Action, BoardLayout, ComposeBox, PlanAction, TeamAction};
+use daedalus_ui::agent_board::{
+    self, Action, BoardLayout, ComposeBox, PlanAction, TeamAction, TeamField,
+};
 use daedalus_ui::input::SearchMove;
 use winit::keyboard::{Key, NamedKey};
 
@@ -213,7 +215,16 @@ impl DaedalusApp {
             Key::Named(NamedKey::Enter) => self.activate_agent_board(match which {
                 ComposeBox::Conversation => Action::SendConversation,
                 ComposeBox::Thread => Action::SendThread,
-                ComposeBox::Team(_) => Action::Team(TeamAction::Submit),
+                // Enter in Shape name saves the shape. Elsewhere in the Start dialog it does
+                // nothing: only the Start button opens agent terminals.
+                ComposeBox::Team(TeamField::ShapeName) => Action::Team(TeamAction::SaveShape(
+                    self.state
+                        .agent_board
+                        .team_draft
+                        .as_ref()
+                        .map_or_else(String::new, |draft| draft.shape_name.clone()),
+                )),
+                ComposeBox::Team(_) => return,
             }),
             Key::Named(NamedKey::Tab | NamedKey::ArrowUp | NamedKey::ArrowDown) => {
                 self.move_agent_board_focus(
@@ -577,15 +588,17 @@ impl DaedalusApp {
         }
     }
 
-    /// Moves focus from the header's Refresh board or Back to terminals to "More actions"
-    /// when the window is too narrow to show them, so the person and assistive tech find
+    /// Moves focus from a header action, such as Refresh board or Stop team, to "More
+    /// actions" when the window is too narrow to show it, so the person and assistive tech find
     /// it on screen.
     pub(crate) fn retarget_header_focus(&mut self) {
         if !agent_board::is_visible(&self.state)
-            || !matches!(
-                self.state.agent_board.focused,
-                Some(Action::Toggle | Action::CheckBoard)
-            )
+            || !self
+                .state
+                .agent_board
+                .focused
+                .as_ref()
+                .is_some_and(agent_board::is_header_action)
         {
             return;
         }

@@ -5,9 +5,10 @@ use super::DaedalusApp;
 use daedalus_proto::WorkspaceId;
 use daedalus_proto::actions_v2::ActionRequest;
 use daedalus_proto::agent_team::{self, Reply, TeamShape};
+use daedalus_proto::board_copy;
 use daedalus_ui::agent_board::{
-    self, Action, ComposeBox, DraftMode, EditorKind, PlanAction, Popover, RowField, TeamAction,
-    TeamDraft, TeamPicker, TeamShapes, team_draft::FIRST_SHAPE,
+    self, Action, ComposeBox, DraftMode, EditorKind, PlanAction, Popover, RowField, StartResult,
+    TeamAction, TeamDraft, TeamPicker, TeamShapes, team_draft::FIRST_SHAPE,
 };
 use daedalus_ui::bridge::UiCommand;
 use std::time::Instant;
@@ -93,7 +94,7 @@ impl DaedalusApp {
                     && draft.rows.len() > 1
                     && index < draft.rows.len()
                 {
-                    draft.rows.remove(index);
+                    draft.remove_row(index);
                     draft.picker = None;
                     draft.cursor_field = None;
                     panel.refresh_team_names();
@@ -108,6 +109,9 @@ impl DaedalusApp {
                     .and_then(|draft| draft.names.get_mut(index))
                 {
                     *slot = name;
+                    if let Some(draft) = panel.team_draft.as_mut() {
+                        draft.name_typed(index);
+                    }
                 }
             }
             TeamAction::SetGoal(goal) => {
@@ -129,9 +133,35 @@ impl DaedalusApp {
             }
             TeamAction::SaveShape(name) => self.save_team_shape(&name),
             TeamAction::DeleteShape(name) => {
-                if self.state.agent_board.team_shapes_pending.is_none() {
+                let panel = &mut self.state.agent_board;
+                if let Some(draft) = panel.team_draft.as_mut() {
+                    draft.confirm_delete = Some(name.clone());
+                    panel.focused = Some(Action::Team(TeamAction::KeepShape));
+                }
+            }
+            TeamAction::KeepShape => {
+                let panel = &mut self.state.agent_board;
+                if let Some(draft) = panel.team_draft.as_mut()
+                    && let Some(name) = draft.confirm_delete.take()
+                {
+                    panel.focused = Some(Action::Team(TeamAction::DeleteShape(name)));
+                }
+            }
+            TeamAction::ConfirmDeleteShape(name) => {
+                let asked = self
+                    .state
+                    .agent_board
+                    .team_draft
+                    .as_ref()
+                    .is_some_and(|draft| draft.confirm_delete.as_ref() == Some(&name));
+                if asked && self.state.agent_board.team_shapes_pending.is_none() {
                     let ticket = self.send_team(ActionRequest::TeamShapeDelete { name });
                     self.state.agent_board.team_shapes_pending = ticket;
+                    if let Some(draft) = self.state.agent_board.team_draft.as_mut() {
+                        draft.confirm_delete = None;
+                    }
+                    self.state.agent_board.focused =
+                        Some(Action::Team(TeamAction::Picker(TeamPicker::Shape)));
                 }
             }
             TeamAction::Submit => self.submit_team(),
@@ -144,7 +174,9 @@ impl DaedalusApp {
                     panel.focused = Some(Action::Team(TeamAction::ConfirmStop(false)));
                 } else if !ask {
                     panel.popover = None;
+                    // On a narrow board Stop team waits in "More actions": focus goes there.
                     panel.focused = Some(Action::Team(TeamAction::ConfirmStop(true)));
+                    self.retarget_header_focus();
                 }
             }
             TeamAction::Stop => self.stop_team(),
@@ -228,9 +260,12 @@ impl DaedalusApp {
         let shape = self.team_shape(last.as_deref().unwrap_or(FIRST_SHAPE));
         let panel = &mut self.state.agent_board;
         let board = panel.snapshot.clone();
-        panel.team_draft = Some(TeamDraft::new(mode, &shape, &|name| {
-            on_board(board.as_ref(), name)
-        }));
+        let mut draft = TeamDraft::new(mode, &shape, &|name| on_board(board.as_ref(), name));
+        // A start that answered while the dialog was closed shows what it did.
+        if let Some(result) = panel.team_result.take() {
+            draft.record_start(result);
+        }
+        panel.team_draft = Some(draft);
         panel.focused = Some(Action::Team(TeamAction::Mode(mode)));
         self.read_team_shapes();
         self.request_redraw();
@@ -275,6 +310,18 @@ impl DaedalusApp {
                     .as_mut()
                     .and_then(|draft| draft.goal_editor.take())
             });
+            // The mode to fall back to when no goal can start here.
+            let team_mode = if panel.running_team().is_some() {
+                DraftMode::AddToTeam
+            } else {
+                DraftMode::Team
+            };
+            let was = panel
+                .team_draft
+                .as_ref()
+                .map(|draft| draft.mode)
+                .filter(|mode| *mode != DraftMode::NewGoal)
+                .unwrap_or(team_mode);
             if let Some(draft) = panel.team_draft.as_mut() {
                 draft.mode = DraftMode::NewGoal;
                 draft.picker = None;
@@ -288,7 +335,8 @@ impl DaedalusApp {
                     if panel.editor.is_none() {
                         // No goal can start here now: the dialog stays where it was.
                         if let Some(draft) = panel.team_draft.as_mut() {
-                            draft.mode = DraftMode::Team;
+                            draft.mode = was;
+                            panel.focused = Some(Action::Team(TeamAction::Mode(was)));
                         }
                     }
                 }
@@ -375,7 +423,7 @@ impl DaedalusApp {
         let Some(draft) = panel.team_dialog() else {
             return;
         };
-        if draft.pending.is_some() || !draft.outcomes.is_empty() {
+        if panel.team_start.is_some() || !draft.outcomes.is_empty() {
             return;
         }
         let agents = draft.agents();
@@ -400,7 +448,10 @@ impl DaedalusApp {
             },
             (DraftMode::Team, None) => ActionRequest::TeamStart {
                 workspace_id,
-                name: draft.shape.clone(),
+                // A shape deleted from under the dialog leaves its rows unnamed.
+                name: Some(draft.shape.clone())
+                    .filter(|shape| !shape.is_empty())
+                    .unwrap_or_else(|| board_copy::REGION_TEAM.to_string()),
                 agents,
                 goal,
                 extra_agents: draft.extra_agents,
@@ -421,9 +472,10 @@ impl DaedalusApp {
             return;
         }
         let ticket = self.send_team(request);
-        if let Some(draft) = self.state.agent_board.team_draft.as_mut() {
+        let panel = &mut self.state.agent_board;
+        panel.team_start = ticket;
+        if let Some(draft) = panel.team_draft.as_mut() {
             draft.error = None;
-            draft.pending = ticket;
         }
     }
 
@@ -433,22 +485,31 @@ impl DaedalusApp {
         let (Some(workspace_id), Some(draft)) = (panel.workspace, panel.team_dialog()) else {
             return;
         };
-        if draft.pending.is_some() {
+        if panel.team_start.is_some() {
             return;
         }
         let agents = draft.failed(panel.snapshot.as_ref());
         if agents.is_empty() {
             return;
         }
-        let ticket = self.send_team(ActionRequest::AgentStart {
-            workspace_id,
-            agents,
-            cols: TERMINAL_COLS,
-            rows: TERMINAL_ROWS,
-        });
-        if let Some(draft) = self.state.agent_board.team_draft.as_mut() {
-            draft.pending = ticket;
-        }
+        // A draft that answers a lead's request retries through that request.
+        let request = match draft.request {
+            Some(request) => ActionRequest::AgentRequestStart {
+                workspace_id,
+                request,
+                agent: agents.first().cloned(),
+                cols: TERMINAL_COLS,
+                rows: TERMINAL_ROWS,
+            },
+            None => ActionRequest::AgentStart {
+                workspace_id,
+                agents,
+                cols: TERMINAL_COLS,
+                rows: TERMINAL_ROWS,
+            },
+        };
+        let ticket = self.send_team(request);
+        self.state.agent_board.team_start = ticket;
     }
 
     fn close_team_dialog(&mut self) {
@@ -466,6 +527,8 @@ impl DaedalusApp {
                 .take()
                 .unwrap_or_else(|| panel.region_focus()),
         );
+        // An opener that waits in a closed "More actions" hands focus to that menu.
+        self.retarget_header_focus();
         self.request_redraw();
     }
 
@@ -531,6 +594,10 @@ impl DaedalusApp {
                             draft.shape = saved;
                             draft.shape_name.clear();
                         }
+                        // A shape just deleted no longer names the rows.
+                        if shapes.find(&draft.shape).is_none() {
+                            draft.shape.clear();
+                        }
                     }
                     panel.team_shapes = Some(shapes);
                 }
@@ -547,13 +614,9 @@ impl DaedalusApp {
                 Ok(_) => self.refresh_after_team_change(),
                 Err(error) => panel.notice = Some((error, true)),
             }
-        } else if let Some(draft) = panel
-            .team_draft
-            .as_mut()
-            .filter(|draft| draft.pending == Some(ticket))
-        {
-            draft.pending = None;
-            let started = match result {
+        } else if panel.team_start == Some(ticket) {
+            panel.team_start = None;
+            match result {
                 Ok(Reply::Started {
                     team,
                     outcomes,
@@ -566,22 +629,37 @@ impl DaedalusApp {
                         .into_iter()
                         .chain(team_error)
                         .collect();
-                    draft.record_start(team.as_ref(), outcomes, notes);
-                    Some(draft.mode.starts_team().then(|| draft.shape.clone()))
+                    let started = StartResult {
+                        team,
+                        outcomes,
+                        notes,
+                    };
+                    // The dialog's shape when it shows; otherwise the team's own.
+                    let shape = match panel.team_draft.as_ref() {
+                        Some(draft) => draft.mode.starts_team().then(|| draft.shape.clone()),
+                        None => started.team.as_ref().map(|team| team.name.clone()),
+                    };
+                    match panel.team_draft.as_mut() {
+                        Some(draft) => draft.record_start(started),
+                        // Closed meanwhile: the outcomes wait for the dialog to open again.
+                        None => panel.team_result = Some(started),
+                    }
+                    if let Some(shape) = shape.filter(|shape| !shape.is_empty())
+                        && let Err(error) = self.preferences.save_last_team_shape(&shape)
+                    {
+                        tracing::warn!(%error, "could not keep the last team shape");
+                    }
+                    self.refresh_after_team_change();
                 }
-                Ok(_) => None,
+                Ok(_) => {}
                 Err(error) => {
-                    draft.error = Some(error);
-                    None
+                    match panel.team_draft.as_mut() {
+                        Some(draft) => draft.error = Some(error),
+                        None => panel.notice = Some((error, true)),
+                    }
+                    // A start that timed out may still have opened terminals.
+                    self.refresh_after_team_change();
                 }
-            };
-            if let Some(shape) = started {
-                if let Some(shape) = shape
-                    && let Err(error) = self.preferences.save_last_team_shape(&shape)
-                {
-                    tracing::warn!(%error, "could not keep the last team shape");
-                }
-                self.refresh_after_team_change();
             }
         }
         self.request_redraw();

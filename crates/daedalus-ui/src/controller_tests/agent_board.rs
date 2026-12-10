@@ -232,3 +232,24 @@ fn managed_plan(
 }
 
 mod plans;
+
+/// A running team with nobody on the board yet. The board keeps its regions rather than
+/// the first-run panel, which shows only with no agents and no team.
+fn idle_team() -> daedalus_proto::agent_team::Team {
+    daedalus_proto::agent_team::Team {
+        id: uuid::Uuid::new_v4(),
+        name: "Team".into(),
+        members: Vec::new(),
+        extra_agents: 0,
+        extra_used: 0,
+        started_at_ms: 0,
+    }
+}
+
+/// An empty board under a running team: its regions show, with nothing in them.
+fn idle_board() -> Board {
+    Board {
+        team: Some(idle_team()),
+        ..Board::default()
+    }
+}

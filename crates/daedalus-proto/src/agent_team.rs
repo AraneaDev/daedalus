@@ -18,7 +18,8 @@ const MAX_MODEL_CHARS: usize = 64;
 /// The refusal for a model name outside the plain token rule.
 pub const MODEL_RULE: &str = "A model name may only use letters, digits and . _ - : / @ + [ ], and cannot start with a dash.";
 const MAX_NAME_CHARS: usize = 64;
-const MAX_ROW_COUNT: u8 = 8;
+/// The most agents one role row starts.
+pub const MAX_ROW_COUNT: u8 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -496,6 +497,20 @@ pub const CLOSE: &str = "Close";
 pub const CANCEL: &str = "Cancel";
 /// Shown when a team action never left the app, for example while disconnected.
 pub const TEAM_ACTION_NOT_SENT: &str = "The team action could not be sent.";
+/// The daemon answered a team action with something else.
+pub const TEAM_ACTION_UNEXPECTED_REPLY: &str = "Unexpected agent team reply.";
+/// A team action took longer than its budget; it may still have run.
+pub const TEAM_ACTION_TIMED_OUT: &str =
+    "The team action timed out. Refresh the board to see what changed.";
+/// The app's own task for a team action ended without an answer.
+pub const TEAM_ACTION_FAILED: &str = "The team action failed unexpectedly.";
+/// The role a new row starts with when adding agents.
+pub const DEFAULT_ROLE: &str = "Builder";
+
+/// The second step of Delete shape: "Delete Review pair".
+pub fn delete_shape_confirm(name: &str) -> String {
+    format!("Delete {name}")
+}
 
 impl Place {
     pub const ALL: [Self; 2] = [Self::Shared, Self::Worktree];
@@ -652,9 +667,21 @@ mod tests {
             ("close", CLOSE),
             ("cancel", CANCEL),
             ("not_sent", TEAM_ACTION_NOT_SENT),
+            ("unexpected_reply", TEAM_ACTION_UNEXPECTED_REPLY),
+            ("timed_out", TEAM_ACTION_TIMED_OUT),
+            ("failed", TEAM_ACTION_FAILED),
+            ("default_role", DEFAULT_ROLE),
         ] {
             assert_eq!(labels[key].as_str(), Some(value), "{key}");
         }
+        assert_eq!(
+            fixture["max_row_count"].as_u64(),
+            Some(u64::from(MAX_ROW_COUNT))
+        );
+        assert_eq!(
+            labels["delete_shape_confirm"].as_str(),
+            Some(delete_shape_confirm("Review pair").as_str())
+        );
         for case in fixture["outcome_line"].as_array().unwrap() {
             let outcome: AgentOutcome = serde_json::from_value(case["outcome"].clone()).unwrap();
             let started = case["started"].as_bool().unwrap();

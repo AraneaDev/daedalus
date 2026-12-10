@@ -106,8 +106,7 @@ impl BoardLayout {
     /// layout keeps them in "More actions": on the menu's button. `None` while the focused
     /// control is on screen.
     pub fn header_focus(&self, focused: Option<&Action>) -> Option<Action> {
-        let action =
-            focused.filter(|action| matches!(action, Action::Toggle | Action::CheckBoard))?;
+        let action = focused.filter(|action| is_header_action(action))?;
         if self
             .items
             .iter()
@@ -1609,6 +1608,18 @@ pub fn header_menu(state: &AppState, narrow: bool) -> Option<HeaderMenu> {
         kept: primaries.min(2),
         refresh: refreshable && primaries >= 2,
     })
+}
+
+/// Whether `action` is one the header holds, and so one "More actions" may hold instead.
+pub fn is_header_action(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Toggle
+            | Action::CheckBoard
+            | Action::Edit(EditorKind::Dispatch)
+            | Action::Plan(PlanAction::NewGoal)
+            | Action::Team(TeamAction::Open(_) | TeamAction::ConfirmStop(true))
+    )
 }
 
 /// The actions "More actions" holds on a narrow board, in order.

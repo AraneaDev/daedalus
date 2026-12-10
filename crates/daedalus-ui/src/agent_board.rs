@@ -28,8 +28,8 @@ mod tests;
 pub use attention::AttentionTarget;
 pub use editor::{Editor, EditorKind, Field};
 pub use geometry::{
-    BoardLayout, BoardScroll, HeaderMenu, Item, header_menu, header_menu_actions, layout,
-    needs_you_first_hidden, needs_you_neighbour,
+    BoardLayout, BoardScroll, HeaderMenu, Item, header_menu, header_menu_actions, is_header_action,
+    layout, needs_you_first_hidden, needs_you_neighbour,
 };
 pub use mission::{FrameMode, Region, Regions, regions};
 pub use model::{
@@ -43,7 +43,7 @@ use rows::{
     team_heading_row, team_rows, wall_clock_ms, work_rows,
 };
 pub use team_draft::{
-    DraftMode, RowField, TeamAction, TeamDraft, TeamField, TeamPicker, TeamShapes,
+    DraftMode, RowField, StartResult, TeamAction, TeamDraft, TeamField, TeamPicker, TeamShapes,
 };
 
 impl ActivityType {
@@ -280,10 +280,16 @@ impl AgentBoard {
         }
     }
 
-    /// A role edit names the agents again; a name or model edit stands as typed.
+    /// A role edit names the untouched agents again; a name edit stands as typed.
     fn team_text_changed(&mut self, which: ComposeBox) {
-        if let ComposeBox::Team(TeamField::Role(_)) = which {
-            self.refresh_team_names();
+        match which {
+            ComposeBox::Team(TeamField::Role(_)) => self.refresh_team_names(),
+            ComposeBox::Team(TeamField::Name(index)) => {
+                if let Some(draft) = self.team_draft.as_mut() {
+                    draft.name_typed(index);
+                }
+            }
+            _ => {}
         }
     }
 

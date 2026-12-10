@@ -8,10 +8,12 @@ use daedalus_proto::agent_team::{
     self, AgentClient, AgentOutcome, AgentSpec, Permissions, Place, Reply, Team,
 };
 use daedalus_proto::board_copy;
+use daedalus_ui::agent_board::Popover;
 use daedalus_ui::agent_board::{
     DraftMode, EditorKind, Field, PlanAction, RowField, TeamAction, TeamField,
 };
 use daedalus_ui::state::GlobalCommand;
+use winit::keyboard::{Key, NamedKey};
 
 fn member(name: &str, pane: daedalus_proto::PaneId, online: bool) -> Participant {
     Participant {
@@ -754,5 +756,367 @@ fn new_goal_keeps_create_goal_directly_under_its_fields() {
         create.rect.y - last_field < 12.,
         "Create goal sits under the fields ({} vs {last_field})",
         create.rect.y
+    );
+}
+
+// Fix round 1.
+
+/// A finished start: every agent but `failed` started.
+fn started_reply(failed: Option<&str>) -> Reply {
+    let members: Vec<&str> = ["lead", "builder-1", "builder-2"]
+        .into_iter()
+        .filter(|name| Some(*name) != failed)
+        .collect();
+    Reply::Started {
+        team: Some(running_team(&members)),
+        outcomes: ["lead", "builder-1", "builder-2"]
+            .into_iter()
+            .map(|name| AgentOutcome {
+                spec: spec(name, "Builder", name == "lead"),
+                error: (Some(name) == failed).then(|| "the terminal did not open".into()),
+            })
+            .collect(),
+        goal_error: None,
+        team_error: None,
+    }
+}
+
+fn narrow(w: &Workbench) -> daedalus_ui::agent_board::BoardLayout {
+    daedalus_ui::agent_board::layout(
+        &w.app.state,
+        daedalus_ui::layout::Rect::new(0., 0., 1100., 700.),
+        1.,
+    )
+}
+
+#[test]
+fn the_first_run_panel_returns_after_stop_team_leaves_no_agents() {
+    let mut w = Workbench::new();
+    let ws = workspace("Stop to empty");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    let board = team_board(&w, &["lead", "builder-1"]);
+    show_board(&mut w, id, board);
+    assert!(!shown(&w, board_copy::FIRST_RUN_TITLE));
+    w.app.activate_agent_board(stop_action(&w));
+    w.app.activate_agent_board(Action::Team(TeamAction::Stop));
+    let (ticket, _) = team_command(&w);
+    team_reply(
+        &mut w,
+        id,
+        ticket,
+        Reply::Stopped {
+            outcomes: Vec::new(),
+        },
+    );
+    // Work left behind does not keep the regions: no agents and no team is first run.
+    let left = Board {
+        tasks: vec![daedalus_proto::agent_bus::Task {
+            id: uuid::Uuid::new_v4(),
+            from: "lead".into(),
+            to: "builder-1".into(),
+            goal: "Left behind".into(),
+            done_when: String::new(),
+            artifacts: Vec::new(),
+            claimed: false,
+            claimed_at_ms: None,
+            created_at_ms: 0,
+        }],
+        ..Board::default()
+    };
+    answer_poll(&mut w, id, left);
+    assert!(shown(&w, board_copy::FIRST_RUN_TITLE));
+}
+
+#[test]
+fn closing_stop_team_or_the_start_dialog_from_more_actions_returns_focus_to_the_menu() {
+    let mut w = Workbench::new();
+    let ws = workspace("Narrow focus");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    // Propose task, then the team actions: under 1200 px Stop team waits in the menu.
+    w.app.state.agent_board.plans_supported = false;
+    let board = team_board(&w, &["lead", "builder-1"]);
+    show_board(&mut w, id, board);
+    let menu = Action::Popover(Some(Popover::MoreActions));
+    let stop = Action::Team(TeamAction::ConfirmStop(true));
+    assert!(
+        narrow(&w)
+            .items
+            .iter()
+            .all(|item| item.action.as_ref() != Some(&stop))
+    );
+    w.app.activate_agent_board(menu.clone());
+    w.app.activate_agent_board(stop.clone());
+    w.app
+        .activate_agent_board(Action::Team(TeamAction::ConfirmStop(false)));
+    let focused = w.app.state.agent_board.focused.clone();
+    assert_eq!(
+        narrow(&w).header_focus(focused.as_ref()),
+        Some(menu.clone()),
+        "Cancel lands on More actions, which holds Stop team"
+    );
+
+    // Add an agent sits in the menu beside Propose task and Start a team.
+    let lone = Board {
+        orchestrator: Some("lead".into()),
+        participants: vec![member("lead", w.app.state.workspaces[0].panes[0], true)],
+        ..Board::default()
+    };
+    w.app.state.agent_board.snapshot = Some(lone);
+    w.app.state.agent_board.focused = Some(menu.clone());
+    w.app.activate_agent_board(menu.clone());
+    w.app
+        .activate_agent_board(Action::Team(TeamAction::Open(DraftMode::AddAgent)));
+    let (ticket, _) = team_command(&w);
+    team_reply(
+        &mut w,
+        id,
+        ticket,
+        Reply::Shapes {
+            builtin: agent_team::builtin_shapes(),
+            saved: Vec::new(),
+        },
+    );
+    w.app.activate_agent_board(Action::Team(TeamAction::Close));
+    let focused = w.app.state.agent_board.focused.clone();
+    assert_eq!(narrow(&w).header_focus(focused.as_ref()), Some(menu));
+}
+
+#[test]
+fn a_start_in_flight_survives_closing_the_dialog() {
+    let (mut w, id) = empty_board("In flight");
+    open_dialog(&mut w, id, DraftMode::Team);
+    w.app.activate_agent_board(Action::Team(TeamAction::Submit));
+    let (ticket, request) = team_command(&w);
+    assert!(matches!(request, ActionRequest::TeamStart { .. }));
+    w.app.activate_agent_board(Action::Team(TeamAction::Close));
+    // Reopened while the start runs, Start sends nothing more.
+    w.app
+        .activate_agent_board(Action::Team(TeamAction::Open(DraftMode::Team)));
+    let (_, read) = team_command(&w);
+    assert_eq!(read, ActionRequest::TeamShapes {});
+    w.app.activate_agent_board(Action::Team(TeamAction::Submit));
+    no_team_command(&w);
+    w.app.activate_agent_board(Action::Team(TeamAction::Close));
+    // The reply after Close still reads the board, and its outcomes show on reopening.
+    team_reply(&mut w, id, ticket, started_reply(Some("builder-2")));
+    assert!(w.commands.try_iter().any(|command| matches!(
+        command,
+        UiCommand::AgentBoard {
+            request: Request::Board | Request::Timeline { .. },
+            ..
+        }
+    )));
+    w.app
+        .activate_agent_board(Action::Team(TeamAction::Open(DraftMode::Team)));
+    assert!(shown(&w, "builder-2 · Failed · the terminal did not open"));
+    assert!(shown(&w, agent_team::RETRY_FAILED));
+}
+
+#[test]
+fn enter_in_shape_name_saves_the_shape_and_never_starts_agents() {
+    let (mut w, id) = empty_board("Enter");
+    open_dialog(&mut w, id, DraftMode::Team);
+    let enter = |w: &mut Workbench| {
+        w.app
+            .agent_board_key(&Key::Named(NamedKey::Enter), None, false);
+    };
+    w.app
+        .activate_agent_board(Action::Team(TeamAction::Field(TeamField::ShapeName)));
+    w.app.commit_text("Pair".into());
+    enter(&mut w);
+    let (_, request) = team_command(&w);
+    assert!(
+        matches!(&request, ActionRequest::TeamShapeSave { shape } if shape.name == "Pair"),
+        "{request:?}"
+    );
+    for field in [
+        TeamField::Name(0),
+        TeamField::Role(0),
+        TeamField::Model(0),
+        TeamField::Goal,
+    ] {
+        w.app
+            .activate_agent_board(Action::Team(TeamAction::Field(field)));
+        enter(&mut w);
+        no_team_command(&w);
+    }
+}
+
+#[test]
+fn delete_shape_asks_first_then_clears_the_shape() {
+    let (mut w, id) = empty_board("Delete shape");
+    open_dialog(&mut w, id, DraftMode::Team);
+    let saved = agent_team::TeamShape {
+        name: "Pair".into(),
+        rows: agent_team::builtin_shapes()[0].rows.clone(),
+    };
+    w.app.state.agent_board.team_shapes = Some(daedalus_ui::agent_board::TeamShapes {
+        builtin: agent_team::builtin_shapes(),
+        saved: vec![saved],
+    });
+    w.app
+        .activate_agent_board(Action::Team(TeamAction::Shape("Pair".into())));
+    w.app
+        .activate_agent_board(item(&w, agent_team::DELETE_SHAPE).action.unwrap());
+    no_team_command(&w);
+    let confirm = agent_team::delete_shape_confirm("Pair");
+    assert!(shown(&w, &confirm));
+    assert!(shown(&w, board_copy::KEEP));
+    // Keep steps back without deleting.
+    w.app
+        .activate_agent_board(item(&w, board_copy::KEEP).action.unwrap());
+    no_team_command(&w);
+    assert!(!shown(&w, &confirm));
+    w.app
+        .activate_agent_board(item(&w, agent_team::DELETE_SHAPE).action.unwrap());
+    w.app
+        .activate_agent_board(item(&w, &confirm).action.unwrap());
+    let (ticket, request) = team_command(&w);
+    assert_eq!(
+        request,
+        ActionRequest::TeamShapeDelete {
+            name: "Pair".into()
+        }
+    );
+    team_reply(
+        &mut w,
+        id,
+        ticket,
+        Reply::Shapes {
+            builtin: agent_team::builtin_shapes(),
+            saved: Vec::new(),
+        },
+    );
+    assert_eq!(
+        w.app.state.agent_board.team_draft.as_ref().unwrap().shape,
+        ""
+    );
+}
+
+#[test]
+fn names_the_person_typed_survive_role_and_count_changes() {
+    let (mut w, id) = empty_board("Typed names");
+    open_dialog(&mut w, id, DraftMode::Team);
+    assert_eq!(draft_names(&w), ["lead", "builder-1", "builder-2"]);
+    w.app
+        .activate_agent_board(Action::Team(TeamAction::SetName(1, "ada".into())));
+    w.app.activate_agent_board(Action::Team(TeamAction::SetRow(
+        1,
+        RowField::Count,
+        "3".into(),
+    )));
+    let names = draft_names(&w);
+    assert_eq!(names.len(), 4);
+    assert_eq!(names[1], "ada");
+    assert!(names[2].starts_with("builder"), "{names:?}");
+    w.app.activate_agent_board(Action::Team(TeamAction::SetRow(
+        1,
+        RowField::Role,
+        "Tester".into(),
+    )));
+    let names = draft_names(&w);
+    assert_eq!(names[1], "ada");
+    assert!(names[2].starts_with("tester"), "{names:?}");
+    // A name typed in the field counts as typed too.
+    w.app.activate_agent_board(Action::Team(TeamAction::SetText(
+        TeamField::Name(0),
+        "boss".into(),
+    )));
+    w.app.activate_agent_board(Action::Team(TeamAction::SetRow(
+        0,
+        RowField::Role,
+        "Chief".into(),
+    )));
+    assert_eq!(draft_names(&w)[0], "boss");
+}
+
+#[test]
+fn switching_mode_after_a_start_offers_start_again() {
+    let (mut w, id) = empty_board("Mode after start");
+    open_dialog(&mut w, id, DraftMode::Team);
+    w.app.activate_agent_board(Action::Team(TeamAction::Submit));
+    let (ticket, _) = team_command(&w);
+    team_reply(&mut w, id, ticket, started_reply(None));
+    assert!(!shown(&w, agent_team::START));
+    w.app
+        .activate_agent_board(Action::Team(TeamAction::Mode(DraftMode::AddAgent)));
+    assert!(shown(&w, agent_team::START));
+}
+
+#[test]
+fn retry_from_an_agent_request_answers_the_request() {
+    let mut w = Workbench::new();
+    let ws = workspace("Request retry");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    let request = uuid::Uuid::new_v4();
+    let mut board = team_board(&w, &["lead"]);
+    board.agent_requests = vec![agent_team::AgentRequest {
+        id: request,
+        from: "lead".into(),
+        role: "Reviewer".into(),
+        client: AgentClient::Claude,
+        model: None,
+        reason: "a second pair of eyes".into(),
+        requested_at_ms: 0,
+    }];
+    show_board(&mut w, id, board);
+    w.app
+        .activate_agent_board(Action::Team(TeamAction::OpenFromRequest(request)));
+    let (ticket, _) = team_command(&w);
+    team_reply(
+        &mut w,
+        id,
+        ticket,
+        Reply::Shapes {
+            builtin: agent_team::builtin_shapes(),
+            saved: Vec::new(),
+        },
+    );
+    w.app.activate_agent_board(Action::Team(TeamAction::Submit));
+    let (ticket, sent) = team_command(&w);
+    assert!(
+        matches!(sent, ActionRequest::AgentRequestStart { .. }),
+        "{sent:?}"
+    );
+    team_reply(
+        &mut w,
+        id,
+        ticket,
+        Reply::Started {
+            team: None,
+            outcomes: vec![AgentOutcome {
+                spec: spec("reviewer", "Reviewer", false),
+                error: Some("the terminal did not open".into()),
+            }],
+            goal_error: None,
+            team_error: None,
+        },
+    );
+    w.app
+        .activate_agent_board(Action::Team(TeamAction::RetryFailed));
+    let (_, retry) = team_command(&w);
+    assert!(
+        matches!(&retry, ActionRequest::AgentRequestStart { request: asked, .. } if *asked == request),
+        "{retry:?}"
+    );
+}
+
+#[test]
+fn new_goal_that_cannot_open_keeps_add_agents_to_the_team() {
+    let mut w = Workbench::new();
+    let ws = workspace("No goals here");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    let board = team_board(&w, &["lead", "builder-1"]);
+    show_board(&mut w, id, board);
+    open_dialog(&mut w, id, DraftMode::AddToTeam);
+    w.app
+        .activate_agent_board(Action::Team(TeamAction::Mode(DraftMode::NewGoal)));
+    assert_eq!(
+        w.app.state.agent_board.team_draft.as_ref().unwrap().mode,
+        DraftMode::AddToTeam
     );
 }

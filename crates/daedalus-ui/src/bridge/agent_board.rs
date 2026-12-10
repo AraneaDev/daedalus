@@ -1,6 +1,6 @@
 use daedalus_proto::actions_v2::ActionRequest;
 use daedalus_proto::agent_bus::{ApprovalMode, Board, PERSON, Reply, Request, TEAM, TaskStage};
-use daedalus_proto::{ClientMessage, ResponsePayload, WorkspaceId};
+use daedalus_proto::{ClientMessage, ResponsePayload, WorkspaceId, agent_team};
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -103,7 +103,6 @@ impl Transport<'_> {
         TeamOperation {
             workspace_id,
             ticket,
-            supported: self.connection.supports(request.id()),
             mutates: request.mutates(),
             request: self
                 .connection
@@ -120,7 +119,6 @@ impl Transport<'_> {
 pub(super) struct TeamOperation {
     workspace_id: WorkspaceId,
     ticket: Uuid,
-    supported: bool,
     mutates: bool,
     request: ClientMessage,
     endpoint: PathBuf,
@@ -139,9 +137,6 @@ impl TeamOperation {
     pub(super) async fn run(self) -> Option<UiEvent> {
         let budget = Duration::from_secs(if self.mutates { 60 } else { 10 });
         let operation = async {
-            if !self.supported {
-                return Err("Update the daemon to start agent teams.".into());
-            }
             match background_rpc::request_if(
                 &self.endpoint,
                 self.token.as_deref(),
@@ -152,14 +147,12 @@ impl TeamOperation {
             .await?
             {
                 ResponsePayload::AgentTeam(reply) => Ok(reply),
-                _ => Err("Unexpected agent team reply.".into()),
+                _ => Err(agent_team::TEAM_ACTION_UNEXPECTED_REPLY.into()),
             }
         };
         let result = tokio::time::timeout(budget, operation)
             .await
-            .unwrap_or_else(|_| {
-                Err("The team action timed out. Refresh the board to see what changed.".into())
-            });
+            .unwrap_or_else(|_| Err(agent_team::TEAM_ACTION_TIMED_OUT.into()));
         Some(UiEvent::AgentTeam {
             workspace_id: self.workspace_id,
             ticket: self.ticket,
