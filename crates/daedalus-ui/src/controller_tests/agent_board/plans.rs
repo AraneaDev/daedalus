@@ -1183,7 +1183,7 @@ fn managed_attention_retains_last_snapshot_and_focus_when_refresh_fails() {
     );
     w.app.state.agent_board.supported = true;
     w.app.state.agent_board.refresh_at = Some(Instant::now() + std::time::Duration::from_secs(60));
-    w.app.state.agent_board.snapshot = Some(idle_board());
+    w.app.state.agent_board.snapshot = Some(Board::default());
     let revision = attention_action(&mut w, "Review");
     click(&mut w, revision.clone());
     let detail_focus = w.app.state.agent_board.focused.clone();
@@ -1237,7 +1237,7 @@ fn attention_focus_returns_to_the_available_tasks_control() {
     let id = start_managed_board(&mut w, workspace("Attention keyboard focus"), board.clone());
     w.app.state.agent_board.supported = true;
     w.app.state.agent_board.refresh_at = Some(Instant::now() + std::time::Duration::from_secs(60));
-    w.app.state.agent_board.snapshot = Some(idle_board());
+    w.app.state.agent_board.snapshot = Some(Board::default());
     let control = attention_action(&mut w, "Review");
     let access_tree = |w: &Workbench| {
         let layout = w.app.layout_for(ViewportMetrics {
@@ -1382,7 +1382,7 @@ fn attention_marks_a_missing_writer_terminal_unavailable() {
     let id = start_managed_board(&mut w, ws, board.clone());
     w.app.state.agent_board.supported = true;
     w.app.state.agent_board.refresh_at = Some(Instant::now() + std::time::Duration::from_secs(60));
-    w.app.state.agent_board.snapshot = Some(idle_board());
+    w.app.state.agent_board.snapshot = Some(Board::default());
     let control = attention_action(&mut w, "Open terminal");
     w.app.focus_agent_board(control.clone());
     w.app

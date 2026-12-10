@@ -809,23 +809,69 @@ fn the_first_run_panel_returns_after_stop_team_leaves_no_agents() {
             outcomes: Vec::new(),
         },
     );
-    // Work left behind does not keep the regions: no agents and no team is first run.
+    // History does not keep the regions: with no agents, no team and no live work the
+    // panel is back, though the board remembers who left.
     let left = Board {
-        tasks: vec![daedalus_proto::agent_bus::Task {
-            id: uuid::Uuid::new_v4(),
-            from: "lead".into(),
-            to: "builder-1".into(),
-            goal: "Left behind".into(),
-            done_when: String::new(),
-            artifacts: Vec::new(),
-            claimed: false,
-            claimed_at_ms: None,
-            created_at_ms: 0,
+        recent: vec![daedalus_proto::agent_bus::Event {
+            sequence: 1,
+            at_ms: 0,
+            kind: daedalus_proto::agent_bus::EventKind::ParticipantLeft {
+                name: "builder-1".into(),
+            },
         }],
         ..Board::default()
     };
+    w.app
+        .state
+        .agent_board
+        .timeline
+        .extend(left.recent.iter().cloned());
     answer_poll(&mut w, id, left);
+    assert!(
+        !w.app
+            .state
+            .agent_board
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .recent
+            .is_empty()
+    );
+    assert!(!w.app.state.agent_board.timeline.is_empty());
     assert!(shown(&w, board_copy::FIRST_RUN_TITLE));
+}
+
+#[test]
+fn live_work_without_agents_keeps_the_regions() {
+    let task = |goal: &str| daedalus_proto::agent_bus::Task {
+        id: uuid::Uuid::new_v4(),
+        from: "lead".into(),
+        to: "builder-1".into(),
+        goal: goal.into(),
+        done_when: String::new(),
+        artifacts: Vec::new(),
+        claimed: false,
+        claimed_at_ms: None,
+        created_at_ms: 0,
+    };
+    for board in [
+        Board {
+            proposals: vec![task("Waiting for approval")],
+            ..Board::default()
+        },
+        Board {
+            tasks: vec![task("Left behind")],
+            ..Board::default()
+        },
+    ] {
+        let mut w = Workbench::new();
+        let ws = workspace("Live work");
+        let id = ws.id;
+        w.app.state.set_workspaces(vec![ws]);
+        show_board(&mut w, id, board);
+        assert!(!shown(&w, board_copy::FIRST_RUN_TITLE));
+        assert!(rendered_board(&w).work_scroll.is_some());
+    }
 }
 
 #[test]

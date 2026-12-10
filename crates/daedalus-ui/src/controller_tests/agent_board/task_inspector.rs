@@ -134,7 +134,6 @@ fn agent_board_keeps_the_selected_task_beside_its_drawer_on_wide_windows() {
         &mut w,
         id,
         Board {
-            team: Some(idle_team()),
             proposals: vec![proposal.clone()],
             ..Default::default()
         },
@@ -386,7 +385,6 @@ fn agent_board_accessibility_has_distinct_scrollbars_for_the_list_and_drawer() {
         &mut w,
         id,
         Board {
-            team: Some(idle_team()),
             proposals,
             ..Default::default()
         },
@@ -515,7 +513,6 @@ fn task_drawer_scrolls_long_briefs_and_keeps_close_visible() {
         &mut w,
         id,
         Board {
-            team: Some(idle_team()),
             proposals: vec![proposal.clone()],
             ..Default::default()
         },
@@ -677,7 +674,6 @@ fn task_rows_expose_descriptions_for_identical_goals() {
         &mut w,
         id,
         Board {
-            team: Some(idle_team()),
             tasks: proposals.to_vec(),
             ..Default::default()
         },
@@ -866,7 +862,6 @@ fn agent_board_list_moves_on_a_subrow_trackpad_delta() {
         &mut w,
         id,
         Board {
-            team: Some(idle_team()),
             proposals,
             ..Default::default()
         },
@@ -1096,7 +1091,6 @@ fn agent_board_keeps_a_scrolled_task_visible_through_inspection_and_cancel_revie
         &mut w,
         id,
         Board {
-            team: Some(idle_team()),
             tasks,
             orchestrator: Some("lead".into()),
             ..Default::default()
@@ -1272,7 +1266,6 @@ fn agent_board_list_scrolls_and_keyboard_focus_reveals_offscreen_tasks() {
         &mut w,
         id,
         Board {
-            team: Some(idle_team()),
             proposals,
             ..Default::default()
         },
@@ -1351,7 +1344,6 @@ fn the_wide_board_uses_the_screen_with_even_margins_and_shared_edges() {
         &mut w,
         id,
         Board {
-            team: Some(idle_team()),
             proposals: vec![proposal],
             ..Default::default()
         },

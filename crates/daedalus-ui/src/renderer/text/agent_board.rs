@@ -1478,17 +1478,20 @@ mod tests {
         let theme = Theme::dark();
         let mut state = AppState::new();
         state.agent_board.supported = true;
-        // A team runs but nobody is on the board yet, so the board keeps its regions and
-        // the setup guidance rather than the first-run panel.
+        // Nobody is on the board but a task is still open, so the board keeps its regions
+        // and the setup guidance rather than the first-run panel.
         state.agent_board.snapshot = Some(daedalus_proto::agent_bus::Board {
-            team: Some(daedalus_proto::agent_team::Team {
+            tasks: vec![daedalus_proto::agent_bus::Task {
                 id: uuid::Uuid::new_v4(),
-                name: "Team".into(),
-                members: Vec::new(),
-                extra_agents: 0,
-                extra_used: 0,
-                started_at_ms: 0,
-            }),
+                from: "lead".into(),
+                to: "builder".into(),
+                goal: "Left behind".into(),
+                done_when: String::new(),
+                artifacts: Vec::new(),
+                claimed: false,
+                claimed_at_ms: None,
+                created_at_ms: 0,
+            }],
             ..Default::default()
         });
         let mut renderer = TextRenderer::new(

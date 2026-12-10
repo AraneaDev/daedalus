@@ -96,7 +96,6 @@ fn task_drawer_returns_focus_and_announces_successful_approval() {
         &mut w,
         id,
         Board {
-            team: Some(idle_team()),
             proposals: proposals.clone(),
             ..Default::default()
         },
@@ -132,7 +131,6 @@ fn task_drawer_returns_focus_and_announces_successful_approval() {
         id,
         ticket,
         Ok(Board {
-            team: Some(idle_team()),
             proposals,
             tasks: vec![proposal.clone()],
             ..Default::default()
@@ -175,7 +173,7 @@ fn task_drawer_returns_focus_and_announces_successful_approval() {
     w.app.activate_agent_board(Action::TaskDetails(proposal.id));
     w.app.activate_agent_board(Action::CheckBoard);
     let refresh = board_request(&w, id, Request::Board);
-    board_reply(&mut w, id, refresh, Ok(idle_board()));
+    board_reply(&mut w, id, refresh, Ok(Board::default()));
     w.app.activate_agent_board(Action::CloseDetails);
     assert_eq!(w.app.state.agent_board.focused, Some(Action::CheckBoard));
 }
@@ -219,7 +217,6 @@ fn agent_board_approves_the_visible_proposal_and_ignores_retired_replies() {
         id,
         ticket,
         Ok(Board {
-            team: Some(idle_team()),
             orchestrator: Some("lead".into()),
             proposals: vec![task.clone()],
             ..Default::default()
@@ -337,7 +334,7 @@ fn agent_board_approves_the_visible_proposal_and_ignores_retired_replies() {
     assert!(workbench.idle());
     workbench
         .app
-        .receive_agent_board(id, ticket, Ok(idle_board()));
+        .receive_agent_board(id, ticket, Ok(Board::default()));
     assert_eq!(workbench.app.state.agent_board.pending, Some(mutation));
     assert_eq!(
         workbench
@@ -355,7 +352,6 @@ fn agent_board_approves_the_visible_proposal_and_ignores_retired_replies() {
         id,
         mutation,
         Ok(Board {
-            team: Some(idle_team()),
             tasks: vec![task],
             ..Default::default()
         }),
@@ -539,7 +535,6 @@ fn keyboard_focus_recovers_when_the_last_approval_disappears() {
         &mut w,
         id,
         Board {
-            team: Some(idle_team()),
             proposals: vec![Task {
                 id: uuid::Uuid::new_v4(),
                 from: "lead".into(),
@@ -563,7 +558,7 @@ fn keyboard_focus_recovers_when_the_last_approval_disappears() {
     w.app.focus_agent_board(review);
     w.app.activate_agent_board(Action::CheckBoard);
     let ticket = board_request(&w, id, Request::Board);
-    board_reply(&mut w, id, ticket, Ok(idle_board()));
+    board_reply(&mut w, id, ticket, Ok(Board::default()));
 
     assert_eq!(w.app.state.agent_board.focused, Some(Action::CheckBoard));
     w.app

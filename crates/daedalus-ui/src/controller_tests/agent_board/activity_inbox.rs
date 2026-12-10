@@ -264,9 +264,28 @@ fn activity_polling_resumes_from_its_cursor_and_replaces_truncated_history() {
     let mut w = Workbench::new();
     let ws = workspace("Activity replay");
     let id = ws.id;
+    let pane = ws.panes[0].id;
     w.app.state.set_workspaces(vec![ws]);
+    // An agent is on the board, so its regions show the conversation.
+    let board = Board {
+        participants: vec![daedalus_proto::agent_bus::Participant {
+            name: "builder".into(),
+            pane,
+            online: true,
+            client: None,
+            model: None,
+            nudges: true,
+            last_output_at: None,
+            role: None,
+            auto_approve: false,
+            branch: None,
+            agent_state: None,
+            last_line: None,
+        }],
+        ..Board::default()
+    };
     // The conversation loads with the board.
-    let request = open_board(&mut w, id, idle_board());
+    let request = open_board(&mut w, id, board.clone());
     let page = |sequences: std::ops::RangeInclusive<u64>, gap| {
         let cursor = *sequences.end();
         Reply::Timeline {
@@ -290,7 +309,7 @@ fn activity_polling_resumes_from_its_cursor_and_replaces_truncated_history() {
     board_detail(&mut w, id, uuid::Uuid::new_v4(), page(45..=48, true));
     assert!(w.app.state.agent_board.timeline.is_empty());
     board_detail(&mut w, id, request, page(1..=64, false));
-    board_reply(&mut w, id, request, Ok(idle_board()));
+    board_reply(&mut w, id, request, Ok(board.clone()));
 
     let due = w.app.agent_board_deadline().unwrap();
     w.app.poll_agent_board(due - Duration::from_millis(1));
@@ -305,7 +324,7 @@ fn activity_polling_resumes_from_its_cursor_and_replaces_truncated_history() {
     w.app.poll_agent_board(due + Duration::from_secs(10));
     assert!(w.idle());
     board_detail(&mut w, id, next, page(63..=122, false));
-    board_reply(&mut w, id, next, Ok(idle_board()));
+    board_reply(&mut w, id, next, Ok(board.clone()));
     let timeline = &w.app.state.agent_board.timeline;
     assert_eq!(
         timeline
@@ -319,7 +338,7 @@ fn activity_polling_resumes_from_its_cursor_and_replaces_truncated_history() {
         .poll_agent_board(w.app.agent_board_deadline().unwrap());
     let gap = board_request(&w, id, Request::Timeline { after: 122 });
     board_detail(&mut w, id, gap, page(200..=201, true));
-    board_reply(&mut w, id, gap, Ok(idle_board()));
+    board_reply(&mut w, id, gap, Ok(board.clone()));
     let panel = &w.app.state.agent_board;
     assert!(panel.timeline_gap);
     assert_eq!(panel.timeline_cursor, 201);
