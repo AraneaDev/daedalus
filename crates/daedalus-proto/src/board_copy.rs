@@ -135,7 +135,8 @@ pub fn identity(participant: &Participant) -> String {
     format!("{label} · {model}")
 }
 
-fn blocked(name: &str, board: &Board, timeline: &[crate::agent_bus::Event]) -> bool {
+/// Whether the agent's last result was blocked and it has not claimed work since.
+pub fn is_blocked(name: &str, board: &Board, timeline: &[crate::agent_bus::Event]) -> bool {
     let holds_task = board
         .tasks
         .iter()
@@ -171,7 +172,7 @@ pub fn card_state(
         ("Needs approval", Tone::Waiting)
     } else if participant.agent_state == Some(AgentState::Error) {
         ("Error", Tone::Bad)
-    } else if blocked(&participant.name, board, timeline) {
+    } else if is_blocked(&participant.name, board, timeline) {
         ("Blocked", Tone::Bad)
     } else if participant.agent_state == Some(AgentState::Thinking) {
         ("Thinking", Tone::Working)
@@ -528,6 +529,29 @@ pub const WAITS_FOR_WRITER: &str = "waits for a writer";
 pub const DISMISS: &str = "Dismiss";
 /// The Needs you button that answers a question.
 pub const REPLY: &str = "Reply";
+/// The Needs you button that opens a plan revision.
+pub const REVIEW: &str = "Review";
+/// The Needs you button that opens a proposal.
+pub const REVIEW_TASK: &str = "Review task";
+/// The Needs you button that approves a proposal.
+pub const APPROVE_TASK: &str = "Approve task";
+/// The Needs you button that follows up on a blocked result.
+pub const FOLLOW_UP_TASK: &str = "Follow-up task";
+/// The Needs you button for an offline agent with assignments. The row keeps its copy.
+pub const RECONNECT_PARTICIPANT: &str = "Reconnect participant";
+/// The first button on an online agent's card, and on a waiting or blocked row.
+pub const OPEN_TERMINAL: &str = "Open terminal";
+/// The first button on an offline agent's card.
+pub const RECONNECT: &str = "Reconnect";
+/// The pill on a plan task that stopped with a blocked report.
+pub const BLOCKED_PILL: &str = "Blocked";
+/// The pill on a plan task whose terminal went away mid-attempt.
+pub const INTERRUPTED_PILL: &str = "Interrupted";
+
+/// The Needs you button that approves a plan revision: "Approve revision 2".
+pub fn approve_revision(revision: u64) -> String {
+    format!("Approve revision {revision}")
+}
 
 /// The accessible label of a card's body, which filters the work to that agent.
 pub fn show_tasks_for(name: &str) -> String {
@@ -602,9 +626,16 @@ pub fn asks_detail(text: &str, at_ms: u64, now_ms: u64) -> String {
 /// A card's live line: the pane's last line after "›". `None` when there is no line, or
 /// when it is only a frame or rule drawn by a terminal app, which says nothing.
 pub fn live_line(last_line: Option<&str>) -> Option<String> {
+    screen_line(last_line).map(|line| format!("› {line}"))
+}
+
+/// A terminal's last row as text, or `None` for a blank row or one drawn only in
+/// box-drawing and block characters (a TUI's frame or footer border). The waiting row's
+/// detail uses it bare; a card's live line adds "› ".
+pub fn screen_line(last_line: Option<&str>) -> Option<String> {
     let line = last_line?.trim();
     let drawing = |c: char| c.is_whitespace() || ('\u{2500}'..='\u{259F}').contains(&c);
-    (!line.chars().all(drawing)).then(|| format!("› {line}"))
+    (!line.chars().all(drawing)).then(|| line.to_string())
 }
 
 #[cfg(test)]
@@ -905,6 +936,15 @@ mod tests {
             ("waits_for_writer", WAITS_FOR_WRITER),
             ("dismiss", DISMISS),
             ("reply", REPLY),
+            ("review", REVIEW),
+            ("review_task", REVIEW_TASK),
+            ("approve_task", APPROVE_TASK),
+            ("follow_up_task", FOLLOW_UP_TASK),
+            ("reconnect_participant", RECONNECT_PARTICIPANT),
+            ("open_terminal", OPEN_TERMINAL),
+            ("reconnect", RECONNECT),
+            ("blocked_pill", BLOCKED_PILL),
+            ("interrupted_pill", INTERRUPTED_PILL),
         ] {
             assert_eq!(labels[key].as_str(), Some(value), "{key}");
         }
@@ -949,6 +989,19 @@ mod tests {
                 live_line(case["last_line"].as_str()),
                 optional_text(&case, "text"),
                 "{case}"
+            );
+        }
+        for case in cases("screen_line") {
+            assert_eq!(
+                screen_line(case["last_line"].as_str()),
+                optional_text(&case, "text"),
+                "{case}"
+            );
+        }
+        for case in cases("approve_revision") {
+            assert_eq!(
+                approve_revision(case["revision"].as_u64().unwrap()),
+                text(&case)
             );
         }
     }

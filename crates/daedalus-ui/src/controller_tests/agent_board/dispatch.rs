@@ -1300,9 +1300,10 @@ fn agent_board_keyboard_edits_a_join_request_and_escape_returns_terminal_focus()
         }),
     );
     assert!(w.app.state.agent_board.editor.is_none());
+    // Focus lands on the new agent's card.
     assert_eq!(
         w.app.state.agent_board.focused,
-        Some(Action::Request(Request::List))
+        Some(Action::FilterWork(Some("reviewer".into())))
     );
     w.app.key_pressed(
         KeyCode::Escape.into(),

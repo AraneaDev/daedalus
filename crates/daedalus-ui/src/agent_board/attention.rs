@@ -2,7 +2,7 @@ pub use super::model::AttentionTarget;
 use super::model::Target;
 use super::{
     Action, AgentBoard, Appearance, EditorKind, PlanAction, PlanView, Rows, board_events, control,
-    is_visible, label, plan_queries, wall_clock_ms,
+    is_visible, label, plan_queries,
 };
 use crate::state::AppState;
 use daedalus_proto::AgentState;
@@ -168,7 +168,7 @@ fn items(panel: &AgentBoard, board: &Board) -> Vec<Item> {
     let Some(workspace) = panel.workspace else {
         return Vec::new();
     };
-    let now = wall_clock_ms();
+    let now = panel.now_ms();
     let mut items = Vec::new();
     let mut add = |kind, title, reason, label, action, more| {
         items.push(Item {
@@ -186,7 +186,7 @@ fn items(panel: &AgentBoard, board: &Board) -> Vec<Item> {
     if let Some(plan) = active.filter(|plan| plan.status == PlanStatus::AwaitingApproval) {
         let approve = (!panel.plans.busy()).then(|| {
             (
-                format!("Approve revision {}", plan.revision),
+                board_copy::approve_revision(plan.revision),
                 Action::Plan(PlanAction::Approve {
                     plan_id: plan.id,
                     revision: plan.revision,
@@ -197,7 +197,7 @@ fn items(panel: &AgentBoard, board: &Board) -> Vec<Item> {
             Target::Revision(plan.id, plan.revision),
             board_copy::revision_title(plan.revision, plan.tasks.len(), &plan.lead),
             plan.goal.clone(),
-            "Review",
+            board_copy::REVIEW,
             Action::Plan(PlanAction::Open(PlanView::Plan(plan.id))),
             approve.into_iter().collect(),
         );
@@ -208,9 +208,12 @@ fn items(panel: &AgentBoard, board: &Board) -> Vec<Item> {
             Target::Task(proposal.id),
             proposal.goal.clone(),
             board_copy::proposal_detail(proposal, now),
-            "Review task",
+            board_copy::REVIEW_TASK,
             Action::TaskDetails(proposal.id),
-            vec![("Approve task".into(), Action::Approve(proposal.id))],
+            vec![(
+                board_copy::APPROVE_TASK.into(),
+                Action::Approve(proposal.id),
+            )],
         );
     }
 
@@ -220,15 +223,18 @@ fn items(panel: &AgentBoard, board: &Board) -> Vec<Item> {
             add(
                 Target::Waiting(member.name.clone()),
                 board_copy::waiting_title(&member.name),
-                member.last_line.as_deref().unwrap_or("").trim().to_string(),
-                "Open terminal",
+                board_copy::screen_line(member.last_line.as_deref()).unwrap_or_default(),
+                board_copy::OPEN_TERMINAL,
                 Action::Focus(member.pane),
                 Vec::new(),
             );
         }
     }
     for member in board.participants.iter().filter(|member| member.online) {
-        if board_copy::card_state(member, board, events).label != "Blocked" {
+        // An agent waiting for approval has its own row above.
+        if member.agent_state == Some(AgentState::WaitingForApproval)
+            || !board_copy::is_blocked(&member.name, board, events)
+        {
             continue;
         }
         let Some(event) = events.iter().rev().find(|event| {
@@ -243,9 +249,12 @@ fn items(panel: &AgentBoard, board: &Board) -> Vec<Item> {
             Target::Blocked(event.sequence),
             board_copy::blocked_title(&member.name),
             board_copy::blocked_detail(event.at_ms, now, result),
-            "Open terminal",
+            board_copy::OPEN_TERMINAL,
             Action::Focus(member.pane),
-            vec![("Follow-up task".into(), Action::FollowUp(event.sequence))],
+            vec![(
+                board_copy::FOLLOW_UP_TASK.into(),
+                Action::FollowUp(event.sequence),
+            )],
         );
     }
 
@@ -300,7 +309,7 @@ fn items(panel: &AgentBoard, board: &Board) -> Vec<Item> {
             Target::Reconnect(member.name.clone()),
             member.name.clone(),
             format!("Offline · {count} active assignment{suffix}"),
-            "Reconnect",
+            board_copy::RECONNECT_PARTICIPANT,
             Action::Edit(EditorKind::Reconnect(member.name.clone())),
             Vec::new(),
         );
@@ -324,7 +333,7 @@ fn items(panel: &AgentBoard, board: &Board) -> Vec<Item> {
                     Action::Edit(EditorKind::ConfirmPlanStopped(hold.pane)),
                 )
             } else {
-                ("Open terminal", Action::Focus(hold.pane))
+                (board_copy::OPEN_TERMINAL, Action::Focus(hold.pane))
             };
             add(
                 Target::Writer(hold.pane),

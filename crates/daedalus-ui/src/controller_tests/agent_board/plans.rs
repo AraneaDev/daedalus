@@ -989,7 +989,7 @@ fn attention_items_route_and_deduplicate() {
     assert!(!shown(&w, "Review recovery"));
     let task = attention_action(&mut w, "Review task");
     let revision = attention_action(&mut w, "Review");
-    let reconnect = attention_action(&mut w, "Reconnect");
+    let reconnect = attention_action(&mut w, "Reconnect participant");
     assert!(shown(&w, "2 active assignments"));
     let actions: Vec<_> = rendered_board(&w)
         .items

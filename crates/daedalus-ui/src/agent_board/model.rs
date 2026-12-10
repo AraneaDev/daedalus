@@ -239,6 +239,9 @@ pub struct AgentBoard {
     pub needs_you_expanded: bool,
     /// Questions to the person hidden on this device, by event sequence.
     pub dismissed_asks: Vec<u64>,
+    /// A fixed now, in Unix milliseconds, for the board's ages. `None` reads the wall
+    /// clock; tests set it so ages do not drift.
+    pub clock: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

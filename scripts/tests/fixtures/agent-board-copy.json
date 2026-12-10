@@ -1939,7 +1939,16 @@
   "goal_pill": "Goal",
   "waits_for_writer": "waits for a writer",
   "dismiss": "Dismiss",
-  "reply": "Reply"
+  "reply": "Reply",
+  "review": "Review",
+  "review_task": "Review task",
+  "approve_task": "Approve task",
+  "follow_up_task": "Follow-up task",
+  "reconnect_participant": "Reconnect participant",
+  "open_terminal": "Open terminal",
+  "reconnect": "Reconnect",
+  "blocked_pill": "Blocked",
+  "interrupted_pill": "Interrupted"
  },
  "show_tasks_for": [
   {
@@ -2056,6 +2065,34 @@
   {
    "last_line": null,
    "text": null
+  }
+ ],
+ "screen_line": [
+  {
+   "last_line": "  Allow edits to src/main.rs?  ",
+   "text": "Allow edits to src/main.rs?"
+  },
+  {
+   "last_line": "╰──────────────────────╯",
+   "text": null
+  },
+  {
+   "last_line": "",
+   "text": null
+  },
+  {
+   "last_line": null,
+   "text": null
+  }
+ ],
+ "approve_revision": [
+  {
+   "revision": 1,
+   "text": "Approve revision 1"
+  },
+  {
+   "revision": 12,
+   "text": "Approve revision 12"
   }
  ]
 }

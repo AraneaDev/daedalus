@@ -89,7 +89,14 @@ impl DaedalusApp {
                 self.request_agent_board(Request::Timeline { after });
             }
             Action::CheckBoard => {
-                if !self.check_board(visible) {
+                // Without a board yet, Refresh board also lists the agents, so the Team
+                // column fills while the board read is failing.
+                let roster = visible && panel.supported && panel.snapshot.is_none();
+                let checked = self.check_board(visible);
+                if roster {
+                    self.request_agent_board(Request::List);
+                }
+                if !checked {
                     return;
                 }
             }
@@ -133,8 +140,11 @@ impl DaedalusApp {
                 }
             }
             Action::ExpandNeedsYou => {
+                // Focus lands on the first decision Show all revealed.
+                let first = agent_board::needs_you_first_hidden(&self.state);
+                let panel = &mut self.state.agent_board;
                 panel.needs_you_expanded = true;
-                panel.focused = None;
+                panel.focused = first.or_else(|| Some(panel.region_focus()));
             }
             Action::DismissAsk(sequence) => self.dismiss_ask(sequence),
             Action::ReplyTo(name) => self.reply_to(name),
@@ -363,6 +373,8 @@ impl DaedalusApp {
     /// Hides a question to the person on this device; the workspace remembers it.
     fn dismiss_ask(&mut self, sequence: u64) {
         use daedalus_ui::view_preferences::DISMISSED_ASKS_KEPT;
+        // Focus moves to the next row, or the one before, so the keyboard keeps its place.
+        let next = agent_board::needs_you_neighbour(&self.state, &Action::DismissAsk(sequence));
         let panel = &mut self.state.agent_board;
         if !panel.dismissed_asks.contains(&sequence) {
             panel.dismissed_asks.push(sequence);
@@ -372,7 +384,7 @@ impl DaedalusApp {
                 .saturating_sub(DISMISSED_ASKS_KEPT);
             panel.dismissed_asks.drain(..excess);
         }
-        panel.focused = None;
+        panel.focused = next.or_else(|| Some(panel.region_focus()));
         let dismissed = panel.dismissed_asks.clone();
         self.save_workspace_view(|view| view.dismissed_asks = dismissed);
     }

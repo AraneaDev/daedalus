@@ -47,6 +47,7 @@ impl DaedalusApp {
                 workspace: id,
                 inbox_member,
                 dismissed_asks: saved.dismissed_asks,
+                clock: panel.clock,
                 inbox_selections,
                 supported: panel.supported,
                 plans_supported: panel.plans_supported,

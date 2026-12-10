@@ -8,15 +8,29 @@ use daedalus_proto::{AgentState, PaneId};
 use daedalus_ui::agent_board::{Appearance, BoardLayout, Item, Region, layout};
 use daedalus_ui::layout::Rect;
 
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64
-}
+/// The board's clock in these tests, so ages never drift across a minute boundary.
+const NOW: u64 = 1_765_000_000_000;
 
 fn minutes_ago(minutes: u64) -> u64 {
-    now_ms() - minutes * 60_000 - 5_000
+    NOW - minutes * 60_000
+}
+
+/// A workbench whose board reads the fixed clock.
+fn board_workbench() -> Workbench {
+    let mut w = Workbench::new();
+    w.app.state.agent_board.clock = Some(NOW);
+    w
+}
+
+fn ux_expected(scenario: &str, key: &str) -> String {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../scripts/tests/fixtures/workbench-ux-scenarios.json"
+    ))
+    .unwrap();
+    fixture[scenario]["expected"][key]
+        .as_str()
+        .unwrap()
+        .to_string()
 }
 
 fn agent(name: &str, pane: PaneId, online: bool) -> Participant {
@@ -121,7 +135,7 @@ fn find<'a>(board: &'a BoardLayout, label: &str) -> Option<&'a Item> {
 
 #[test]
 fn cards_show_client_mark_identity_role_state_and_last_line() {
-    let mut w = Workbench::new();
+    let mut w = board_workbench();
     let ws = workspace("Cards");
     let id = ws.id;
     let pane = ws.panes[0].id;
@@ -218,8 +232,10 @@ fn cards_show_client_mark_identity_role_state_and_last_line() {
         ["Agy", "reviewer", "Offline", "Agy · model unknown"]
     );
     assert!(!reviewer.iter().any(|text| text.starts_with('›')));
-    assert!(reviewer.contains(&"Reconnect".into()));
-    assert!(builder.contains(&"Open terminal".into()));
+    // The card's first button comes from the shared scenario.
+    let primary = |key| ux_expected("board_participants_and_inbox", key);
+    assert!(reviewer.contains(&primary("primaryOffline")));
+    assert!(builder.contains(&primary("primaryOnline")));
 
     let mark = |letter| {
         board
@@ -257,7 +273,7 @@ fn cards_show_client_mark_identity_role_state_and_last_line() {
 fn the_team_heading_names_the_running_team_and_its_extra_allowance() {
     use daedalus_proto::agent_team::Team;
 
-    let mut w = Workbench::new();
+    let mut w = board_workbench();
     let ws = workspace("Team heading");
     let id = ws.id;
     let pane = ws.panes[0].id;
@@ -291,7 +307,7 @@ fn the_team_heading_names_the_running_team_and_its_extra_allowance() {
 
 #[test]
 fn clicking_a_card_filters_the_work_and_clicking_again_clears_it() {
-    let mut w = Workbench::new();
+    let mut w = board_workbench();
     let ws = workspace("Filter");
     let id = ws.id;
     let pane = ws.panes[0].id;
@@ -407,7 +423,7 @@ fn every_kind_of_decision(w: &mut Workbench) -> (WorkspaceId, Task) {
 #[test]
 fn needs_you_orders_requests_revisions_proposals_waiting_blocked_then_asks() {
     // Agent requests take the first place in Task 12; every other kind is here.
-    let mut w = Workbench::new();
+    let mut w = board_workbench();
     every_kind_of_decision(&mut w);
     w.app.activate_agent_board(Action::ExpandNeedsYou);
     let board = tall(&w);
@@ -435,7 +451,8 @@ fn needs_you_orders_requests_revisions_proposals_waiting_blocked_then_asks() {
         "Approve task",
         "Open terminal",
         "Follow-up task",
-        "Reconnect",
+        // The reconnect row keeps its copy; the offline card says Reconnect.
+        "Reconnect participant",
         "Dismiss",
         "Reply",
     ] {
@@ -459,7 +476,7 @@ fn needs_you_orders_requests_revisions_proposals_waiting_blocked_then_asks() {
 
 #[test]
 fn needs_you_shows_three_rows_then_show_all_and_an_empty_line_when_clear() {
-    let mut w = Workbench::new();
+    let mut w = board_workbench();
     let ws = workspace("Show all");
     let id = ws.id;
     let pane = ws.panes[0].id;
@@ -509,7 +526,7 @@ fn needs_you_shows_three_rows_then_show_all_and_an_empty_line_when_clear() {
 
 #[test]
 fn a_stale_proposal_on_a_needs_you_row_is_refused_like_a_stale_approval() {
-    let mut w = Workbench::new();
+    let mut w = board_workbench();
     let (id, proposal) = every_kind_of_decision(&mut w);
     let board = rendered_board(&w);
     let approve = in_region(&board, Region::NeedsYou)
@@ -571,7 +588,7 @@ fn work_columns_split_standalone_and_plan_tasks_by_stage_with_ages() {
     let columns: Vec<String> =
         serde_json::from_value(scenario["board_decision_queue"]["expected"]["workColumns"].clone())
             .unwrap();
-    let mut w = Workbench::new();
+    let mut w = board_workbench();
     let ws = workspace("Columns");
     let id = ws.id;
     let pane = ws.panes[0].id;
@@ -700,7 +717,7 @@ fn work_columns_split_standalone_and_plan_tasks_by_stage_with_ages() {
 
 #[test]
 fn done_shows_the_newest_twenty_results_with_outcomes() {
-    let mut w = Workbench::new();
+    let mut w = board_workbench();
     let ws = workspace("Done");
     let id = ws.id;
     let pane = ws.panes[0].id;
@@ -763,7 +780,7 @@ fn done_shows_the_newest_twenty_results_with_outcomes() {
 
 #[test]
 fn empty_columns_name_the_next_step() {
-    let mut w = Workbench::new();
+    let mut w = board_workbench();
     let ws = workspace("Empty");
     let id = ws.id;
     let pane = ws.panes[0].id;
@@ -791,7 +808,7 @@ fn empty_columns_name_the_next_step() {
 fn asks_clear_after_a_reply_and_dismiss_hides_them_on_this_device() {
     use daedalus_ui::agent_board::{EditorKind, Field};
 
-    let mut w = Workbench::new();
+    let mut w = board_workbench();
     let ws = workspace("Asks");
     let id = ws.id;
     let pane = ws.panes[0].id;
@@ -858,7 +875,7 @@ fn asks_clear_after_a_reply_and_dismiss_hides_them_on_this_device() {
 fn each_card_reads_as_a_group_named_for_its_agent() {
     use accesskit::Role;
 
-    let mut w = Workbench::new();
+    let mut w = board_workbench();
     let ws = workspace("Card groups");
     let id = ws.id;
     let pane = ws.panes[0].id;
@@ -913,13 +930,34 @@ fn each_card_reads_as_a_group_named_for_its_agent() {
         children.contains(&"Open terminal".to_string()),
         "{children:?}"
     );
+
+    // Filtering by the card reads as its selected state.
+    w.app
+        .activate_agent_board(Action::FilterWork(Some("lead".into())));
+    let layout = w.app.layout_for(metrics);
+    let tree = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        1440.,
+        900.,
+        1.,
+        &mut accessibility::TerminalControls::default(),
+        None,
+        Some(&layout),
+    );
+    let label = board_copy::show_tasks_for("lead");
+    let (_, body) = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some(label.as_str()))
+        .unwrap();
+    assert_eq!(body.is_selected(), Some(true));
 }
 
 #[test]
 fn an_open_drawer_keeps_covered_regions_out_of_the_tab_order() {
     use winit::keyboard::{Key, NamedKey};
 
-    let mut w = Workbench::new();
+    let mut w = board_workbench();
     let ws = workspace("Drawer focus");
     let id = ws.id;
     let pane = ws.panes[0].id;
@@ -989,7 +1027,7 @@ fn an_open_drawer_keeps_covered_regions_out_of_the_tab_order() {
 
 #[test]
 fn a_card_button_wins_over_the_card_under_it() {
-    let mut w = Workbench::new();
+    let mut w = board_workbench();
     let ws = workspace("Card buttons");
     let id = ws.id;
     let pane = ws.panes[0].id;
@@ -1015,4 +1053,196 @@ fn a_card_button_wins_over_the_card_under_it() {
         let (x, y) = (button.rect.x + 4., button.rect.y + 4.);
         assert_eq!(board.action_at(x, y).unwrap().action, Some(action));
     }
+}
+
+#[test]
+fn the_waiting_row_hides_a_frame_border_from_its_detail() {
+    let mut w = board_workbench();
+    let ws = workspace("Waiting frame");
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    let mut waiting = agent("builder", pane, true);
+    waiting.agent_state = Some(AgentState::WaitingForApproval);
+    // Claude Code's last row is usually its input box border.
+    waiting.last_line = Some("╰──────────────────────╯".into());
+    show_board(
+        &mut w,
+        id,
+        Board {
+            participants: vec![waiting],
+            ..Board::default()
+        },
+    );
+    let needs = labels(&in_region(&rendered_board(&w), Region::NeedsYou));
+    assert!(needs.contains(&"builder is waiting for approval in its terminal".into()));
+    assert!(!needs.iter().any(|label| label.contains('─')), "{needs:?}");
+}
+
+#[test]
+fn show_all_moves_focus_to_the_first_revealed_row() {
+    let mut w = board_workbench();
+    let ws = workspace("Show all focus");
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    let proposals: Vec<_> = (1..=5)
+        .map(|n| task(&format!("Proposal {n}"), "lead", false, minutes_ago(n)))
+        .collect();
+    show_board(
+        &mut w,
+        id,
+        Board {
+            participants: vec![agent("lead", pane, true)],
+            orchestrator: Some("lead".into()),
+            proposals: proposals.clone(),
+            ..Board::default()
+        },
+    );
+    w.app.focus_agent_board(Action::ExpandNeedsYou);
+    w.app.activate_agent_board(Action::ExpandNeedsYou);
+    let focused = w.app.state.agent_board.focused.clone().unwrap();
+    let board = rendered_board(&w);
+    let item = board
+        .items
+        .iter()
+        .find(|item| item.action.as_ref() == Some(&focused))
+        .expect("the focused row is on screen");
+    assert_eq!(item.label, board_copy::REVIEW_TASK);
+    assert!(
+        item.description
+            .as_deref()
+            .is_some_and(|text| text.starts_with(&format!("{}. ", proposals[3].goal))),
+        "{:?}",
+        item.description
+    );
+}
+
+#[test]
+fn dismissing_a_question_moves_focus_to_the_next_row_and_keeps_two_hundred() {
+    let mut w = board_workbench();
+    let ws = workspace("Dismiss focus");
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    let ask = |sequence, from: &str| {
+        event(
+            sequence,
+            minutes_ago(2),
+            EventKind::Message {
+                from: from.into(),
+                to: PERSON.into(),
+                text: format!("Question {sequence}?"),
+            },
+        )
+    };
+    show_board(
+        &mut w,
+        id,
+        Board {
+            participants: vec![
+                agent("lead", pane, true),
+                agent("docs", PaneId::new(), true),
+            ],
+            orchestrator: Some("lead".into()),
+            recent: vec![ask(5, "lead"), ask(6, "docs")],
+            ..Board::default()
+        },
+    );
+    w.app.focus_agent_board(Action::DismissAsk(5));
+    w.app.activate_agent_board(Action::DismissAsk(5));
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::DismissAsk(6)));
+    // The last row: nothing after it, so focus goes back to the board.
+    w.app.activate_agent_board(Action::DismissAsk(6));
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(w.app.state.agent_board.region_focus())
+    );
+
+    // The device keeps the newest 200 dismissals.
+    w.app.state.agent_board.dismissed_asks = (1000..1200).collect();
+    w.app.activate_agent_board(Action::DismissAsk(9999));
+    let kept = &w.app.state.agent_board.dismissed_asks;
+    assert_eq!(kept.len(), 200);
+    assert_eq!(kept.first(), Some(&1001));
+    assert_eq!(kept.last(), Some(&9999));
+    assert_eq!(w.app.preferences.workspace(id).dismissed_asks, *kept);
+}
+
+#[test]
+fn the_team_column_has_no_refresh_of_its_own() {
+    let mut w = board_workbench();
+    let ws = workspace("Team refresh");
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            participants: vec![agent("lead", pane, true)],
+            ..Board::default()
+        },
+    );
+    let board = rendered_board(&w);
+    let refreshes: Vec<_> = board
+        .items
+        .iter()
+        .filter(|item| item.label == "Refresh board")
+        .map(|item| (board.region_of(item), item.action.clone()))
+        .collect();
+    assert_eq!(refreshes, [(Region::Header, Some(Action::CheckBoard))]);
+}
+
+#[test]
+fn a_1440_window_lays_the_work_stages_side_by_side() {
+    let mut w = board_workbench();
+    let ws = workspace("Wide columns");
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            participants: vec![agent("lead", pane, true)],
+            tasks: vec![task("Collect evidence", "lead", false, minutes_ago(5))],
+            ..Board::default()
+        },
+    );
+    // rendered_board is a 1440 x 900 window: the board beside the sidebar is 1140 wide.
+    let board = rendered_board(&w);
+    assert_eq!(
+        board.regions.mode,
+        daedalus_ui::agent_board::FrameMode::Wide
+    );
+    let headings: Vec<_> = board
+        .items
+        .iter()
+        .filter(|item| item.appearance == Appearance::ColumnHeading)
+        .collect();
+    assert_eq!(headings.len(), 3);
+    assert!(
+        headings
+            .iter()
+            .all(|item| item.rect.y == headings[0].rect.y)
+    );
+    assert!(headings[0].rect.right() <= headings[1].rect.x);
+    assert!(headings[1].rect.right() <= headings[2].rect.x);
+    // The narrowest Wide board, 1100, keeps the columns too.
+    let narrow = layout(&w.app.state, Rect::new(0., 0., 1100., 900.), 1.);
+    assert_eq!(
+        narrow.regions.mode,
+        daedalus_ui::agent_board::FrameMode::Wide
+    );
+    let headings: Vec<_> = narrow
+        .items
+        .iter()
+        .filter(|item| item.appearance == Appearance::ColumnHeading)
+        .collect();
+    assert!(
+        headings
+            .iter()
+            .all(|item| item.rect.y == headings[0].rect.y)
+    );
 }

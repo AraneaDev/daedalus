@@ -10,13 +10,10 @@ use daedalus_proto::agent_bus::{Board, Event, Participant, Request};
 use daedalus_proto::agent_plan::Plan;
 use daedalus_proto::board_copy::{self, ADD_AN_OPEN_TERMINAL};
 
-/// The column's heading: the running team, or how many agents there are; then the roster
-/// refresh.
+/// The column's heading: the running team, or how many agents there are. The header's
+/// Refresh board refreshes the column too.
 pub(in crate::agent_board) fn team_heading_row(heading: String) -> Vec<Cell> {
-    vec![
-        label(heading, Appearance::Section),
-        button("Refresh board", Action::Request(Request::List)),
-    ]
+    vec![label(heading, Appearance::Section)]
 }
 
 /// The agents in card order: the orchestrator first, then board order.
@@ -145,10 +142,10 @@ fn agent_card(
     let name = &member.name;
     let mut card = card_text(state, member, board, events, plan, now_ms);
     card.push(if member.online {
-        button("Open terminal", Action::Focus(member.pane))
+        button(board_copy::OPEN_TERMINAL, Action::Focus(member.pane))
     } else {
         button(
-            "Reconnect",
+            board_copy::RECONNECT,
             Action::Edit(EditorKind::Reconnect(name.clone())),
         )
     });

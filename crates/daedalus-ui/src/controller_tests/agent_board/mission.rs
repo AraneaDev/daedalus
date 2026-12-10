@@ -120,7 +120,7 @@ fn a_wide_board_shows_team_work_and_conversation_side_by_side() {
     assert_eq!(frame.team.width, 260.);
     assert_eq!(conversation.width, 340.);
     assert_eq!(conversation.right(), bounds.right() - 24.);
-    // Work keeps room for a task card's title on one line, over its agent and age.
+    // Work lays its three stages side by side; the queued card fills the first column.
     assert!(frame.work.width >= 440., "{:?}", frame.work);
     let card = board
         .items
@@ -128,12 +128,14 @@ fn a_wide_board_shows_team_work_and_conversation_side_by_side() {
         .find(|item| item.label == "Collect release evidence")
         .unwrap();
     assert_eq!(card.rect.x, frame.work.x);
-    assert!(card.rect.width >= frame.work.width - 8., "{:?}", card.rect);
+    let column = (frame.work.width + 4.) / 3.;
     assert!(
-        card.rect.height <= 56.,
-        "the card's title is one line: {:?}",
+        card.rect.width >= column - 8. && card.rect.width <= column,
+        "{:?}",
         card.rect
     );
+    // A title of two lines at most, over its agent and age.
+    assert!(card.rect.height <= 80., "{:?}", card.rect);
     assert_eq!(frame.work.x, frame.team.right() + 16.);
     assert_eq!(conversation.x, frame.work.right() + 16.);
     assert_eq!(frame.team.y, frame.needs_you.y);

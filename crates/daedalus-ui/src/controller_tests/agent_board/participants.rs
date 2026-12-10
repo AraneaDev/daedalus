@@ -21,12 +21,7 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
         let target = board
             .items
             .iter()
-            // The header's Refresh board reads the board; Team's lists the agents.
-            .find(|item| {
-                item.label == label
-                    && item.action.is_some()
-                    && item.action != Some(Action::CheckBoard)
-            })
+            .find(|item| item.label == label && item.action.is_some())
             .unwrap_or_else(|| panic!("no control labelled {label}"))
             .rect;
         app.pointer.painted_agent_board = Some((id, board));
@@ -113,25 +108,21 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
         2
     );
 
+    // The header's Refresh board reads the board, team included.
     click(&mut w.app, "Refresh board");
     let UiCommand::AgentBoard {
         workspace_id,
         ticket,
-        request: Request::List,
+        request: Request::Board,
         ..
     } = w.command()
     else {
-        panic!("refreshing participants did not list the board");
+        panic!("refreshing did not read the board");
     };
     assert_eq!(workspace_id, id);
-    w.app.receive_agent_detail(
-        id,
-        ticket,
-        Reply::Members {
-            orchestrator: board.orchestrator.clone(),
-            participants: board.participants.clone(),
-        },
-    );
+    w.app.receive_agent_board(id, ticket, Ok(board.clone()));
+    // A manual refresh reloads the conversation too.
+    load_timeline(&mut w, id, board.clone());
 
     click(&mut w.app, "Show tasks for builder");
     let panel = &w.app.state.agent_board;
@@ -476,7 +467,8 @@ fn desktop_roster_refresh_works_without_a_board_snapshot() {
             .iter()
             .any(|item| item.label == "Team")
     );
-    let refresh = Action::Request(Request::List);
+    // The header's Refresh board reads the board and, with none yet, lists the agents.
+    let refresh = Action::CheckBoard;
     assert!(
         rendered_board(&w)
             .items
@@ -485,6 +477,8 @@ fn desktop_roster_refresh_works_without_a_board_snapshot() {
     );
     w.app.focus_agent_board(refresh.clone());
     w.app.activate_agent_board(refresh.clone());
+    let read = board_request(&w, id, Request::Board);
+    board_reply(&mut w, id, read, Err("Board unavailable".into()));
     let roster = board_request(&w, id, Request::List);
     w.app.activate_agent_board(refresh.clone());
     assert!(w.idle());
@@ -500,6 +494,8 @@ fn desktop_roster_refresh_works_without_a_board_snapshot() {
         "Could not refresh participants. Roster unavailable"
     ));
     w.app.activate_agent_board(refresh.clone());
+    let read = board_request(&w, id, Request::Board);
+    board_reply(&mut w, id, read, Err("Board unavailable".into()));
     let retry = board_request(&w, id, Request::List);
     board_detail(
         &mut w,
@@ -528,7 +524,8 @@ fn desktop_roster_refresh_works_without_a_board_snapshot() {
     assert!(board.snapshot.is_none());
     assert_eq!(board.focused, Some(refresh));
     assert!(shown(&w, "Participants refreshed."));
-    assert!(shown(&w, "Board unavailable"));
+    // The board read that Refresh board retried failed again; its error stays.
+    assert!(shown(&w, "Could not refresh board. Board unavailable"));
     // The roster's orchestrator leads, as Lead.
     assert!(shown(&w, "lead"));
     assert!(shown(&w, "Lead"));
@@ -538,8 +535,19 @@ fn desktop_roster_refresh_works_without_a_board_snapshot() {
     w.app.activate_agent_board(Action::CheckBoard);
     let restored = board_request(&w, id, Request::Board);
     board_reply(&mut w, id, restored, Ok(Board::default()));
+    // The roster read queued behind it still runs.
+    let roster = board_request(&w, id, Request::List);
+    board_detail(
+        &mut w,
+        id,
+        roster,
+        Reply::Members {
+            orchestrator: None,
+            participants: Vec::new(),
+        },
+    );
     assert!(shown(&w, "Direct dispatch"));
-    assert!(!shown(&w, "Board unavailable"));
+    assert!(!shown(&w, "Could not refresh board. Board unavailable"));
 }
 
 #[test]
@@ -807,9 +815,10 @@ fn active_goal_blocks_participant_removal_even_without_standalone_assignments() 
         w.idle(),
         "a previously available removal must stay local when blocked"
     );
+    // Focus goes back to the agent's card.
     assert_eq!(
         w.app.state.agent_board.focused,
-        Some(Action::Request(Request::List))
+        Some(Action::FilterWork(Some("builder".into())))
     );
     w.app.state.agent_board.plans.board.as_mut().unwrap().active = None;
     let ask = Action::ConfirmLeave(Some("builder".into()));

@@ -366,7 +366,13 @@ pub fn apply_success_follow_ups(
             } else {
                 closed.map_or_else(
                     || panel.region_focus(),
-                    |editor| panel.editor_region_focus(&editor.kind),
+                    |editor| match editor.kind {
+                        // The new agent's card.
+                        EditorKind::Join(_) => {
+                            Action::FilterWork(Some(editor.value(Field::Name).trim().to_string()))
+                        }
+                        _ => panel.editor_region_focus(&editor.kind),
+                    },
                 )
             });
         }

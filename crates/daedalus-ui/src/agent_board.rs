@@ -23,7 +23,9 @@ mod rows;
 mod tests;
 pub use attention::AttentionTarget;
 pub use editor::{Editor, EditorKind, Field};
-pub use geometry::{BoardLayout, BoardScroll, Item, layout};
+pub use geometry::{
+    BoardLayout, BoardScroll, Item, layout, needs_you_first_hidden, needs_you_neighbour,
+};
 pub use mission::{FrameMode, Region, Regions, regions};
 pub use model::{
     Action, ActivityType, AgentBoard, ApprovalDraft, ConversationFilter, Details, Drawer, GoalView,
@@ -81,6 +83,11 @@ pub fn cancellation_blocker(
 }
 
 impl AgentBoard {
+    /// Now, for the board's ages: the fixed clock when one is set, else the wall clock.
+    pub fn now_ms(&self) -> u64 {
+        self.clock.unwrap_or_else(wall_clock_ms)
+    }
+
     pub fn participant_refresh_pending(&self) -> bool {
         self.active_request == Some(Request::List) || self.deferred == Some(Request::List)
     }
@@ -280,9 +287,10 @@ impl AgentBoard {
     /// changed.
     pub fn editor_region_focus(&self, kind: &EditorKind) -> Action {
         match kind {
-            EditorKind::Join(_) | EditorKind::Reconnect(_) | EditorKind::Rebind { .. } => {
-                Action::Request(Request::List)
-            }
+            // The agent's card.
+            EditorKind::Reconnect(name) => Action::FilterWork(Some(name.clone())),
+            EditorKind::Rebind { name, .. } => Action::FilterWork(Some(name.clone())),
+            EditorKind::Join(_) => Action::CheckBoard,
             EditorKind::Message => Action::Edit(EditorKind::Message),
             _ => self.region_focus(),
         }

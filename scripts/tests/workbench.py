@@ -1196,7 +1196,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
     claim(second)
     assert cli("pane", "close", worker["pane"]).returncode == 0
     replacement = spawn_agent()
-    # The offline agent's card and its Needs you row both offer Reconnect.
+    # The offline agent's card offers Reconnect.
     ui.click_control("Reconnect")
     board = until(
         "Agent Board content",
@@ -1300,9 +1300,9 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.key("End")
     ui.wait_control(f"{lead} → {worker['name']}")
     ui.wait_control("check the release notes")
-    # The header's Refresh board reads the board; the Team heading's lists the agents.
-    ui.click_control("Refresh board", index=1)
-    ui.wait_control("Participants refreshed.")
+    # The header's Refresh board reads the board, team included.
+    ui.click_control("Refresh board")
+    ui.wait_control("Board refreshed.")
     # The orchestrator's card leads the Team column.
     ui.click_control("Leave participant", index=1)
     # Removal asks first: focus rests on Keep and nothing leaves until it is confirmed.

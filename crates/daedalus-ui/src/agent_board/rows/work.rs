@@ -187,11 +187,15 @@ fn columns(
                 board_copy::work_meta(&task.spec.assignee, since, now_ms),
             );
             match task.status {
-                TaskStatus::Blocked => {
-                    card.push(label("Blocked", Appearance::StatePill(Tone::Bad)))
-                }
+                TaskStatus::Blocked => card.push(label(
+                    board_copy::BLOCKED_PILL,
+                    Appearance::StatePill(Tone::Bad),
+                )),
                 TaskStatus::Interrupted => {
-                    card.push(label("Interrupted", Appearance::StatePill(Tone::Waiting)));
+                    card.push(label(
+                        board_copy::INTERRUPTED_PILL,
+                        Appearance::StatePill(Tone::Waiting),
+                    ));
                 }
                 _ => card.extend(live_line(board, &task.spec.assignee)),
             }

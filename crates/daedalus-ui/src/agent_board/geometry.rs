@@ -7,7 +7,7 @@ use super::{
     inbox_compose, inbox_header, inbox_openers, inbox_rows, label,
     label_layout::{finish_layout, measure_board_label, wrapped_label_lines},
     mission::{self, FrameMode, Region, Regions},
-    plans, roster_rows, setup_step, team_heading_row, team_rows, wall_clock_ms, work_rows,
+    plans, roster_rows, setup_step, team_heading_row, team_rows, work_rows,
 };
 use crate::{
     geometry::Rect,
@@ -634,15 +634,10 @@ fn drawer_content(state: &AppState, span: f32, scale: f32) -> Option<DrawerConte
 /// one line says so.
 fn needs_you_rows(state: &AppState, snapshot: &Board, span: f32, scale: f32) -> Rows {
     use daedalus_proto::board_copy;
-    let panel = &state.agent_board;
     let mut decisions = attention::attention_rows(state, snapshot);
-    let lead_online = snapshot
-        .orchestrator
-        .as_deref()
-        .is_some_and(|name| snapshot.participant_online(name));
     let mut rows = Vec::new();
     let mut count = decisions.len();
-    if !lead_online && panel.editor.is_none() && panel.details.is_none() {
+    if shows_setup_step(state, snapshot) {
         let step = setup_step(state, snapshot, false);
         rows.extend(setup_guidance_rows(
             step.detail(),
@@ -665,11 +660,7 @@ fn needs_you_rows(state: &AppState, snapshot: &Board, span: f32, scale: f32) -> 
         )]);
         return rows;
     }
-    let shown = if panel.needs_you_expanded {
-        decisions.len()
-    } else {
-        mission::NEEDS_YOU_VISIBLE.saturating_sub(count - decisions.len())
-    };
+    let shown = decisions_shown(state, snapshot, decisions.len());
     let hidden = decisions.len() > shown;
     decisions.truncate(shown);
     rows.extend(decisions);
@@ -680,6 +671,65 @@ fn needs_you_rows(state: &AppState, snapshot: &Board, span: f32, scale: f32) -> 
         )]);
     }
     rows
+}
+
+/// The narrowest Work region, in logical pixels, that lays Queued, In progress and Done
+/// side by side: a Wide board's 1100 px minimum leaves Work 420 px. Narrower, they stack.
+const WORK_COLUMNS_MIN: f32 = 400.;
+
+/// Whether Needs you leads with the setup step: no orchestrator is online and no drawer
+/// is open.
+fn shows_setup_step(state: &AppState, snapshot: &Board) -> bool {
+    let panel = &state.agent_board;
+    let lead_online = snapshot
+        .orchestrator
+        .as_deref()
+        .is_some_and(|name| snapshot.participant_online(name));
+    !lead_online && panel.editor.is_none() && panel.details.is_none()
+}
+
+/// How many of `decisions` the band shows: all once expanded, else what fits in its first
+/// few rows beside the setup step.
+fn decisions_shown(state: &AppState, snapshot: &Board, decisions: usize) -> usize {
+    if state.agent_board.needs_you_expanded {
+        decisions
+    } else {
+        let setup = usize::from(shows_setup_step(state, snapshot));
+        mission::NEEDS_YOU_VISIBLE
+            .saturating_sub(setup)
+            .min(decisions)
+    }
+}
+
+/// Each decision row's first control, in band order.
+pub(crate) fn needs_you_controls(state: &AppState) -> Vec<Action> {
+    let Some(snapshot) = state.agent_board.snapshot.as_ref() else {
+        return Vec::new();
+    };
+    attention::attention_rows(state, snapshot)
+        .into_iter()
+        .filter_map(|row| row.into_iter().find_map(|cell| cell.2))
+        .collect()
+}
+
+/// The first decision Show all reveals, for focus to land on.
+pub fn needs_you_first_hidden(state: &AppState) -> Option<Action> {
+    let snapshot = state.agent_board.snapshot.as_ref()?;
+    let controls = needs_you_controls(state);
+    let collapsed =
+        mission::NEEDS_YOU_VISIBLE.saturating_sub(usize::from(shows_setup_step(state, snapshot)));
+    controls.into_iter().nth(collapsed)
+}
+
+/// Where focus goes once the row led by `control` leaves the band: the next row, else the
+/// one before it.
+pub fn needs_you_neighbour(state: &AppState, control: &Action) -> Option<Action> {
+    let controls = needs_you_controls(state);
+    let index = controls.iter().position(|action| action == control)?;
+    controls
+        .get(index + 1)
+        .or_else(|| index.checked_sub(1).and_then(|before| controls.get(before)))
+        .cloned()
 }
 
 /// How tall the Needs you band's rows are under its heading.
@@ -1083,7 +1133,7 @@ fn team_heading(panel: &AgentBoard) -> Vec<Cell> {
 
 fn team_region_rows(state: &AppState) -> Rows {
     let panel = &state.agent_board;
-    let now = wall_clock_ms();
+    let now = panel.now_ms();
     if let Some(snapshot) = panel.snapshot.as_ref() {
         let events = board_events(panel, snapshot);
         return team_rows(state, snapshot, events, active_plan(panel), now);
@@ -1114,7 +1164,7 @@ fn work_region_rows(state: &AppState, span: f32, scale: f32, columns: bool) -> R
             snapshot,
             events,
             active_plan(panel),
-            wall_clock_ms(),
+            panel.now_ms(),
             columns,
         ));
     }
@@ -1564,7 +1614,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let mut feedback_row = feedback_row;
     if let Some(work) = covered(frame.work).filter(|_| shows_regions || panel.plans_supported) {
         let mut rows: Rows = feedback_row.take().into_iter().collect();
-        let columns = work.width >= 560. * scale;
+        let columns = work.width >= WORK_COLUMNS_MIN * scale;
         rows.extend(work_region_rows(state, work.width, scale, columns));
         let stacked = frame.conversation.is_none() && frame.drawer.is_none();
         let mut pinned = None;

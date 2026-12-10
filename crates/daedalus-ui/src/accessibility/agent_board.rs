@@ -383,7 +383,9 @@ fn apply_action_state(
     } else {
         child.set_selected(matches!(
             item.appearance,
-            Appearance::Selected | Appearance::Task { selected: true }
+            Appearance::Selected
+                | Appearance::Task { selected: true }
+                | Appearance::AgentCard { selected: true }
         ));
     }
     child.add_action(AccessAction::Focus);

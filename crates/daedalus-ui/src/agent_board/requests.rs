@@ -72,8 +72,9 @@ impl AgentBoard {
             && let Some(blocker) = panel.participant_removal_blocker(name)
         {
             panel.error = Some(blocker.message().into());
+            // Back to the agent's card, whose Remove was refused.
             if panel.editor.is_none() && panel.plans.view.is_none() {
-                panel.focused = Some(Action::Request(Request::List));
+                panel.focused = Some(Action::FilterWork(Some(name.clone())));
             }
             return BeginOutcome::Redraw;
         }
