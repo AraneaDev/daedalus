@@ -166,6 +166,13 @@ impl State {
         }])
         .map_err(invalid)?;
         require_text("Reason", &reason, REASON_LIMIT)?;
+        // The person reads the reason in `agent team requests` before starting the agent, so
+        // nothing in it may move the cursor or hide the rest of the line.
+        if reason.chars().any(char::is_control) {
+            return Err(invalid(
+                "A reason is one line of text, without control characters.",
+            ));
+        }
         let allowed = usize::from(team.extra_agents);
         let used = usize::from(team.extra_used) + self.agent_requests.len();
         if used >= allowed {

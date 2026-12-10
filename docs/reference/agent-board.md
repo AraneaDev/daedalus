@@ -203,7 +203,13 @@ The daemon accepts a request only under these rules:
 
 - A team is running and has a lead. Only the lead can request agents.
 - The client is `claude`, `codex` or `agy`. The role takes 1–32 letters, digits, spaces, dots,
-  dashes and underscores. The model is at most 64 characters and the reason at most 512.
+  dashes and underscores. The model takes 1–64 letters, digits and the characters
+  `. _ - : / @ + [ ]`, and cannot start with a dash, so no shell and no client option parser
+  reads it as anything but a model name. Otherwise the reply says `A model name may only use
+  letters, digits and . _ - : / @ + [ ], and cannot start with a dash.` The reason is one line of
+  at most 512 bytes without control characters.
+- The same model rule applies to every start: `agent team start`, `agent team add` and starting
+  a request, with or without a changed model.
 - The team allows extra agents, 0–4 (default 2), and the started extra agents plus the waiting
   requests are fewer than that. Otherwise the reply says `This team may request N extra agents
   and M are started or waiting. Ask the person instead.`, or `This team has no allowance for
@@ -264,10 +270,9 @@ keeps their branches. Every other worktree stays, with the reason.
 ### Stop team
 
 Stop team (`agent team stop`) closes the terminal of every member and takes it off the board,
-then clears the
-team record and its waiting requests. Worktrees are kept. A member the active goal plan or a
-task still needs stays on the board, offline, and its outcome says why (`NAME  kept on the
-board  REASON`). A member whose terminal would not close also stays, with the error. The
+then clears the team record and its waiting requests. Worktrees are kept. A member the active
+goal plan or a task still needs stays on the board, offline, and its outcome says why
+(`NAME  kept on the board  REASON`). A member whose terminal would not close also stays, with the error. The
 confirmation names the members and, with an active plan, says `Agents on the active goal plan
 stay on the board, offline, until you cancel the plan.`
 

@@ -79,6 +79,17 @@ impl Fixture {
         client: &str,
         model: Option<String>,
     ) -> Result<Reply, ProtoError> {
+        self.try_request_because(from, role, client, model, "Docs need their own agent.")
+    }
+
+    fn try_request_because(
+        &self,
+        from: &str,
+        role: &str,
+        client: &str,
+        model: Option<String>,
+        reason: &str,
+    ) -> Result<Reply, ProtoError> {
         self.store.apply_with(
             self.workspace,
             Request::RequestAgent {
@@ -86,7 +97,7 @@ impl Fixture {
                 role: role.into(),
                 client: client.into(),
                 model,
-                reason: "Docs need their own agent.".into(),
+                reason: reason.into(),
             },
             &self.panes,
         )
@@ -128,6 +139,32 @@ fn refusal(result: Result<Reply, ProtoError>) -> String {
         Err(ProtoError::InvalidRequest(message)) => message,
         other => panic!("expected a refusal, got {other:?}"),
     }
+}
+
+#[test]
+fn a_request_cannot_carry_a_shell_command_or_hidden_text() {
+    let fixture = Fixture::new(None);
+    fixture.begin(4);
+    for model in ["x&calc", "--approve-for-me", "gpt\nrm", "gpt\x1b[2K"] {
+        assert_eq!(
+            refusal(fixture.try_request("lead", "docs", "codex", Some(model.into()))),
+            daedalus_proto::agent_team::MODEL_RULE,
+            "{model:?}"
+        );
+    }
+    for reason in ["Docs\x1b[2Kfine", "Docs\rfine", "Docs\nfine"] {
+        assert_eq!(
+            refusal(fixture.try_request_because("lead", "docs", "claude", None, reason)),
+            "A reason is one line of text, without control characters.",
+            "{reason:?}"
+        );
+    }
+    assert!(
+        refusal(fixture.try_request("lead", "do\x1bcs", "claude", None)).starts_with("The role")
+    );
+    assert!(fixture.board().agent_requests.is_empty());
+    fixture.request_as("lead", "docs", "claude", Some("claude-opus-5-5[1m]".into()));
+    assert_eq!(fixture.board().agent_requests.len(), 1);
 }
 
 #[test]

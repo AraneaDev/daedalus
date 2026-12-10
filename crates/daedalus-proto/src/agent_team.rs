@@ -15,6 +15,8 @@ pub const DEFAULT_EXTRA_AGENTS: u8 = 2;
 
 const MAX_ROLE_CHARS: usize = 32;
 const MAX_MODEL_CHARS: usize = 64;
+/// The refusal for a model name outside the plain token rule.
+pub const MODEL_RULE: &str = "A model name may only use letters, digits and . _ - : / @ + [ ], and cannot start with a dash.";
 const MAX_NAME_CHARS: usize = 64;
 const MAX_ROW_COUNT: u8 = 8;
 
@@ -243,13 +245,25 @@ fn check_role(role: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A model travels as one argv element, and on Windows a `.cmd` shim hands the command line
+/// to `cmd.exe`, which reads it again. Only plain token characters pass, so no shell or client
+/// option parser can read the name as anything but a name.
 fn check_model(model: Option<&str>) -> Result<(), String> {
-    match model {
-        Some(model) if model.chars().count() > MAX_MODEL_CHARS => Err(format!(
+    let Some(model) = model else {
+        return Ok(());
+    };
+    if model.chars().count() > MAX_MODEL_CHARS {
+        return Err(format!(
             "A model name has at most {MAX_MODEL_CHARS} characters."
-        )),
-        _ => Ok(()),
+        ));
     }
+    let plain = model
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "._-:/@+[]".contains(c));
+    if !plain || model.starts_with('-') {
+        return Err(MODEL_RULE.into());
+    }
+    Ok(())
 }
 
 /// Checks the rows of a shape against the limits the daemon enforces.
@@ -600,6 +614,46 @@ mod tests {
         assert!(validate_agents(&[dotted.clone()], 0, None).is_ok());
         dotted.place = Place::Worktree;
         assert!(validate_agents(&[dotted], 0, None).is_err());
+    }
+
+    #[test]
+    fn a_model_name_is_a_plain_token_that_no_shell_reads_twice() {
+        let with_model = |model: &str| {
+            let mut row = row("Builder", 1, false);
+            row.model = Some(model.into());
+            let mut spec = agent("builder");
+            spec.model = Some(model.into());
+            (validate_rows(&[row]), validate_agents(&[spec], 0, None))
+        };
+        for good in [
+            "opus",
+            "gpt-6.2-sol",
+            "gemini-4-neon-high",
+            "claude-opus-5-5[1m]",
+            "org/model:tag",
+            "name@v1+fast",
+        ] {
+            let (rows, agents) = with_model(good);
+            assert!(rows.is_ok() && agents.is_ok(), "{good}");
+        }
+        for bad in [
+            "x&calc",
+            "--approve-for-me",
+            "-m",
+            "gpt\nrm -rf",
+            "gpt\x1b[2K",
+            "gpt\rsonnet",
+            "a\"b",
+            "%PATH%",
+            "a b",
+            "a|b",
+            "a^b",
+            "a<b",
+        ] {
+            let (rows, agents) = with_model(bad);
+            assert_eq!(rows.unwrap_err(), MODEL_RULE, "{bad:?}");
+            assert_eq!(agents.unwrap_err(), MODEL_RULE, "{bad:?}");
+        }
     }
 
     #[test]
