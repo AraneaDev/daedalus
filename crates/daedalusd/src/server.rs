@@ -816,6 +816,101 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_agent_token_may_request_agents_but_not_start_approve_decline_or_stop_them() {
+        use daedalus_proto::actions_v2::{ActionCall, ActionRequest};
+        use daedalus_proto::agent_bus::Request as Bus;
+        use daedalus_proto::agent_team::TeamShape;
+
+        let own = daedalus_proto::WorkspaceId::new();
+        let other = daedalus_proto::WorkspaceId::new();
+        let bus = |workspace_id, request| ClientMessage::AgentBus {
+            workspace_id,
+            request,
+        };
+        let action = |request| {
+            ClientMessage::ExecuteActionV2(Box::new(ActionCall {
+                request_id: None,
+                session_id: None,
+                request,
+            }))
+        };
+        let ask_bus = || Bus::RequestAgent {
+            from: "lead".into(),
+            role: "docs".into(),
+            client: "claude".into(),
+            model: None,
+            reason: "Docs".into(),
+        };
+        let ask = |workspace_id| ActionRequest::AgentRequest {
+            workspace_id,
+            from: "lead".into(),
+            role: "docs".into(),
+            client: "claude".into(),
+            model: None,
+            reason: "Docs".into(),
+        };
+        for allowed in [bus(own, ask_bus()), action(ask(own))] {
+            assert!(agent_scope_allows(&allowed, own), "{allowed:?}");
+        }
+        let request = uuid::Uuid::new_v4();
+        let (cols, rows) = (80, 24);
+        for denied in [
+            bus(other, ask_bus()),
+            action(ask(other)),
+            action(ActionRequest::TeamStart {
+                workspace_id: own,
+                name: "Crew".into(),
+                agents: Vec::new(),
+                goal: None,
+                extra_agents: 2,
+                cols,
+                rows,
+            }),
+            action(ActionRequest::AgentStart {
+                workspace_id: own,
+                agents: Vec::new(),
+                cols,
+                rows,
+            }),
+            action(ActionRequest::AgentRequestStart {
+                workspace_id: own,
+                request,
+                agent: None,
+                cols,
+                rows,
+            }),
+            action(ActionRequest::AgentRequestDecline {
+                workspace_id: own,
+                request,
+                reason: None,
+            }),
+            action(ActionRequest::TeamStop { workspace_id: own }),
+            action(ActionRequest::TeamWorktrees { workspace_id: own }),
+            action(ActionRequest::TeamWorktreeRemove {
+                workspace_id: own,
+                path: "/tmp/worktree".into(),
+                confirmed_changes: Vec::new(),
+                close_agent: false,
+                delete_branch: false,
+                confirm_unmerged: false,
+            }),
+            action(ActionRequest::TeamWorktreeRemoveClean { workspace_id: own }),
+            action(ActionRequest::TeamShapes {}),
+            action(ActionRequest::TeamShapeSave {
+                shape: TeamShape {
+                    name: "Crew".into(),
+                    rows: Vec::new(),
+                },
+            }),
+            action(ActionRequest::TeamShapeDelete {
+                name: "Crew".into(),
+            }),
+        ] {
+            assert!(!agent_scope_allows(&denied, own), "{denied:?}");
+        }
+    }
+
     #[tokio::test]
     async fn required_handshake_expires_when_its_deadline_passes() {
         let (_client, mut server) = tokio::io::duplex(64);

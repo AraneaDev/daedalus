@@ -1,5 +1,5 @@
 use super::{PaneHandle, PaneRole, PaneStatus, ProtoError, Registry, WorkspaceId};
-use crate::agent_bus::{Feed, PaneAvailability};
+use crate::agent_bus::{Feed, PaneAvailability, TeamOp, TeamOpReply};
 use crate::agent_nudge::{Nudges, PaneView, is_idle};
 use daedalus_proto::actions::ActionOrigin;
 use daedalus_proto::actions::DefaultAgent;
@@ -115,6 +115,26 @@ impl Registry {
         }
         drop(lifecycle);
         Ok((reply, changed))
+    }
+
+    #[allow(
+        dead_code,
+        reason = "team start, stop and requests use this in the next task"
+    )]
+    /// Changes the team record of workspace `id` and lets the nudger see what it recorded.
+    pub(crate) async fn agent_team_op(
+        &self,
+        id: WorkspaceId,
+        op: TeamOp,
+    ) -> Result<TeamOpReply, ProtoError> {
+        let lifecycle = self.lock_workspace_lifecycle(id).await?;
+        let (panes, _) = self.agent_pane_availability(id).await?;
+        let (reply, feed, lifecycle) = self.agent_bus.team(id, op, panes, lifecycle).await?;
+        if let Some(feed) = &feed {
+            self.with_nudges(|nudges| note(nudges, id, feed));
+        }
+        drop(lifecycle);
+        Ok(reply)
     }
 
     pub(crate) fn with_nudges<T>(&self, apply: impl FnOnce(&mut Nudges) -> T) -> T {

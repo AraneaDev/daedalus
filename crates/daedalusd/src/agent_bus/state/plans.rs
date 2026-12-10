@@ -81,6 +81,20 @@ impl Plans {
             .collect()
     }
 
+    #[allow(dead_code, reason = "team joins use this in the next task")]
+    /// Puts `name` on the team of the plan that is waiting, awaiting approval or running.
+    pub(super) fn add_to_team(&mut self, name: &str) {
+        if let Some(plan) = &mut self.active
+            && matches!(
+                plan.status,
+                PlanStatus::WaitingForPlan | PlanStatus::AwaitingApproval | PlanStatus::Running
+            )
+            && !on_team(plan, name)
+        {
+            plan.team.push(name.to_owned());
+        }
+    }
+
     pub(super) fn uses_participant(&self, name: &str) -> bool {
         self.active.as_ref().is_some_and(|plan| on_team(plan, name))
     }

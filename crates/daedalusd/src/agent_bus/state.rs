@@ -1,4 +1,11 @@
 mod plans;
+#[allow(
+    dead_code,
+    reason = "team start, stop and requests use this in the next task"
+)]
+mod team;
+
+pub(crate) use team::{TeamOp, TeamOpReply};
 
 use super::brief::brief;
 use super::{Feed, PaneAvailability};
@@ -6,6 +13,7 @@ use daedalus_proto::agent_bus::{
     ApprovalMode, Board, Event, EventKind, EventPage, Participant, Reply, Request, Task,
     agent_client_label,
 };
+use daedalus_proto::agent_team::{AgentRequest, Team};
 use daedalus_proto::{PaneId, ProtoError};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet, VecDeque};
@@ -34,6 +42,12 @@ pub(super) struct State {
     profiles: BTreeMap<String, Profile>,
     #[serde(default)]
     read_cursors: BTreeMap<String, u64>,
+    /// The team running in this workspace, if the person started one.
+    #[serde(default)]
+    team: Option<Team>,
+    /// Requests for more agents, waiting for the person.
+    #[serde(default)]
+    agent_requests: Vec<AgentRequest>,
 }
 
 /// What a participant told the bus about itself, kept with its name.
@@ -45,6 +59,12 @@ pub(super) struct Profile {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nudges_off: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_approve: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 
 impl State {
@@ -79,8 +99,8 @@ impl State {
                     .filter(|name| self.plans.occupies(name))
                     .cloned()
                     .collect(),
-                team: None,
-                agent_requests: Vec::new(),
+                team: self.team.clone(),
+                agent_requests: self.agent_requests.clone(),
                 recent: self
                     .events
                     .iter()
@@ -125,9 +145,13 @@ impl State {
                 model: self.profile(name).and_then(|profile| profile.model.clone()),
                 nudges: !self.profile(name).is_some_and(|profile| profile.nudges_off),
                 last_output_at: panes.last_output.get(&pane).copied(),
-                role: None,
-                auto_approve: false,
-                branch: None,
+                role: self.profile(name).and_then(|profile| profile.role.clone()),
+                auto_approve: self
+                    .profile(name)
+                    .is_some_and(|profile| profile.auto_approve),
+                branch: self
+                    .profile(name)
+                    .and_then(|profile| profile.branch.clone()),
             })
             .collect()
     }
@@ -303,8 +327,13 @@ impl State {
                 Ok(self.updated())
             }
             Request::ReadInbox { name } => self.read_inbox(name),
-            // Task 4 gives requests a queue; until then the daemon refuses them.
-            Request::RequestAgent { .. } => Err(invalid("Agent requests are not available yet.")),
+            Request::RequestAgent {
+                from,
+                role,
+                client,
+                model,
+                reason,
+            } => self.request_agent(from, role, client, model, reason),
             Request::List | Request::Board | Request::Inbox { .. } | Request::Timeline { .. } => {
                 Err(ProtoError::Internal(
                     "Agent bus query cannot change state".into(),
@@ -442,6 +471,7 @@ impl State {
         self.participants.remove(&name);
         self.profiles.remove(&name);
         self.read_cursors.remove(&name);
+        self.forget_team_member(&name);
         if self.orchestrator.as_deref() == Some(&name) {
             self.orchestrator = None;
         }

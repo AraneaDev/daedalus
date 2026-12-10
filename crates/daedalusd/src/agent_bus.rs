@@ -7,6 +7,7 @@ use daedalus_proto::agent_bus::{ApprovalMode, Board, Event, Reply, Request};
 use daedalus_proto::agent_plan::{self, Command};
 use daedalus_proto::{PaneId, ProtoError, WorkspaceId};
 use state::State;
+pub(crate) use state::{TeamOp, TeamOpReply};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -193,6 +194,57 @@ impl Store {
         })
         .await
         .map_err(|error| ProtoError::Internal(error.to_string()))?
+    }
+
+    #[allow(
+        dead_code,
+        reason = "team start, stop and requests use this in the next task"
+    )]
+    /// Changes the team record. Like `request`, the guard comes back with the feed so the
+    /// nudger notes it before the next write on the workspace.
+    pub(crate) async fn team(
+        &self,
+        id: WorkspaceId,
+        op: TeamOp,
+        panes: PaneAvailability,
+        lifecycle: OwnedMutexGuard<()>,
+    ) -> Result<(TeamOpReply, Option<Feed>, OwnedMutexGuard<()>), ProtoError> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let (reply, feed) = store.transact_team(id, op, &panes)?;
+            Ok((reply, feed, lifecycle))
+        })
+        .await
+        .map_err(|error| ProtoError::Internal(error.to_string()))?
+    }
+
+    #[allow(
+        dead_code,
+        reason = "team start, stop and requests use this in the next task"
+    )]
+    fn transact_team(
+        &self,
+        id: WorkspaceId,
+        op: TeamOp,
+        panes: &PaneAvailability,
+    ) -> Result<(TeamOpReply, Option<Feed>), ProtoError> {
+        self.transact(id, |state| {
+            let mut next = state.clone();
+            let (reply, changed) = next.team_write(op)?;
+            let feed = changed.then(|| next.feed(state.sequence, panes));
+            Ok(((reply, feed), changed.then_some(next)))
+        })
+        .map(|(result, _)| result)
+    }
+
+    #[cfg(test)]
+    fn apply_team(
+        &self,
+        id: WorkspaceId,
+        op: TeamOp,
+        panes: &PaneAvailability,
+    ) -> Result<TeamOpReply, ProtoError> {
+        self.transact_team(id, op, panes).map(|(reply, _)| reply)
     }
 
     pub(crate) async fn note_pane_stopped(
@@ -1006,3 +1058,6 @@ mod tests {
 
 #[cfg(test)]
 mod plan_tests;
+
+#[cfg(test)]
+mod team_tests;
