@@ -200,7 +200,7 @@ async fn typed_agent_requests_are_started_or_declined_by_the_person() {
             workspace_id,
             from: "lead".into(),
             role: role.into(),
-            client: "claude".into(),
+            client: AgentClient::Claude,
             model: None,
             reason: "More hands.".into(),
         })

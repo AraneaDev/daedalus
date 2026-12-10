@@ -14,7 +14,7 @@ use crate::{
     ActivityCursor, AgentState, StatusLevel,
     agent_bus::{ApprovalMode, Outcome},
     agent_plan,
-    agent_team::{AgentSpec, TeamShape},
+    agent_team::{AgentClient, AgentSpec, TeamShape},
     workbench::{
         ConflictChoice, WidgetDefinition, WidgetInstance, WidgetTemplate, WorkspaceCreationPreview,
         WorkspaceDocument, WorkspaceImportSource,
@@ -266,7 +266,7 @@ define_actions! {
     TeamStart { workspace_id: WorkspaceId, name: String, agents: Vec<AgentSpec>, goal: Option<String>, extra_agents: u8, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "team.start", true;
     TeamStop { workspace_id: WorkspaceId } => "team.stop", true;
     AgentStart { workspace_id: WorkspaceId, agents: Vec<AgentSpec>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "agent.start", true;
-    AgentRequest { workspace_id: WorkspaceId, from: String, role: String, client: String, model: Option<String>, reason: String } => "agent.request", true;
+    AgentRequest { workspace_id: WorkspaceId, from: String, role: String, client: AgentClient, model: Option<String>, reason: String } => "agent.request", true;
     AgentRequestStart { workspace_id: WorkspaceId, request: Uuid, agent: Option<AgentSpec>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "agent.request.start", true;
     AgentRequestDecline { workspace_id: WorkspaceId, request: Uuid, reason: Option<String> } => "agent.request.decline", true;
     TeamWorktrees { workspace_id: WorkspaceId } => "team.worktrees", false;

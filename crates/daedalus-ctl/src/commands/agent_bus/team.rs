@@ -150,7 +150,7 @@ fn request_agent(
         workspace_id,
         from,
         role,
-        client: client.id().to_owned(),
+        client,
         model,
         reason,
     }
@@ -713,8 +713,8 @@ mod tests {
             panic!("expected agent.request");
         };
         assert_eq!(
-            (from.as_str(), client.as_str(), sent_model.as_deref()),
-            ("lead", "codex", Some("gpt-6.2-sol"))
+            (from.as_str(), client, sent_model.as_deref()),
+            ("lead", AgentClient::Codex, Some("gpt-6.2-sol"))
         );
     }
 

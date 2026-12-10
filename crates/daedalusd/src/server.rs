@@ -838,7 +838,7 @@ mod tests {
         let ask_bus = || Bus::RequestAgent {
             from: "lead".into(),
             role: "docs".into(),
-            client: "claude".into(),
+            client: daedalus_proto::agent_team::AgentClient::Claude,
             model: None,
             reason: "Docs".into(),
         };
@@ -846,7 +846,7 @@ mod tests {
             workspace_id,
             from: "lead".into(),
             role: "docs".into(),
-            client: "claude".into(),
+            client: daedalus_proto::agent_team::AgentClient::Claude,
             model: None,
             reason: "Docs".into(),
         };

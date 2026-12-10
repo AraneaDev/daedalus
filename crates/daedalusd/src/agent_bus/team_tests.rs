@@ -95,7 +95,7 @@ impl Fixture {
             Request::RequestAgent {
                 from: from.into(),
                 role: role.into(),
-                client: client.into(),
+                client: client_named(client),
                 model,
                 reason: reason.into(),
             },
@@ -132,6 +132,13 @@ impl Fixture {
             .find(|participant| participant.name == name)
             .unwrap()
     }
+}
+
+fn client_named(id: &str) -> AgentClient {
+    AgentClient::ALL
+        .into_iter()
+        .find(|client| client.id() == id)
+        .unwrap()
 }
 
 fn refusal(result: Result<Reply, ProtoError>) -> String {
@@ -208,7 +215,8 @@ fn only_the_orchestrator_of_a_running_team_may_request_within_the_allowance() {
     // Anything but a known client, a plain role and a short model is refused.
     fixture.team(TeamOp::End).unwrap();
     fixture.begin(4);
-    assert!(fixture.try_request("lead", "docs", "shell", None).is_err());
+    // A client outside the three is refused on the wire, before it reaches the board.
+    assert!(serde_json::from_str::<AgentClient>("\"shell\"").is_err());
     assert!(
         fixture
             .try_request("lead", "do\ncs", "claude", None)

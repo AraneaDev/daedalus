@@ -1,5 +1,5 @@
 use crate::PaneId;
-use crate::agent_team::{AgentRequest, Team};
+use crate::agent_team::{AgentClient, AgentRequest, Team};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -78,7 +78,7 @@ pub enum Request {
     RequestAgent {
         from: String,
         role: String,
-        client: String,
+        client: AgentClient,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
         reason: String,

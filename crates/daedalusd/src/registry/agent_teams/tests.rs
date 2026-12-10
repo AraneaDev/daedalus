@@ -527,7 +527,7 @@ async fn retry_failed_and_add_agents_join_the_running_team() {
     fixture.close().await;
 }
 
-async fn request(fixture: &Fixture, role: &str, client: &str) -> Uuid {
+async fn request(fixture: &Fixture, role: &str, client: AgentClient) -> Uuid {
     fixture
         .registry
         .agent_bus(
@@ -535,7 +535,7 @@ async fn request(fixture: &Fixture, role: &str, client: &str) -> Uuid {
             Request::RequestAgent {
                 from: "lead".into(),
                 role: role.into(),
-                client: client.into(),
+                client,
                 model: None,
                 reason: "More hands.".into(),
             },
@@ -561,8 +561,8 @@ async fn a_failed_start_from_a_request_keeps_the_request_and_its_slot() {
         )
         .await
         .unwrap();
-    let first = request(&fixture, "Docs", "codex").await;
-    let second = request(&fixture, "Tests", "claude").await;
+    let first = request(&fixture, "Docs", AgentClient::Codex).await;
+    let second = request(&fixture, "Tests", AgentClient::Claude).await;
     let reply = fixture
         .registry
         .agent_request_start(fixture.workspace, first, None, SIZE)
@@ -1300,7 +1300,7 @@ async fn a_close_that_would_be_refused_leaves_the_team_running() {
 async fn a_request_whose_start_cannot_be_recorded_gives_its_agent_back() {
     let fixture = Fixture::new(&[AgentClient::Claude]).await;
     crew(&fixture, vec![lead()]).await;
-    let asked = request(&fixture, "Docs", "claude").await;
+    let asked = request(&fixture, "Docs", AgentClient::Claude).await;
     fixture.fail_team_op(|op| matches!(op, TeamOp::RequestStarted { .. }));
     let reply = fixture
         .registry

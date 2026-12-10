@@ -128,7 +128,7 @@ impl State {
         &mut self,
         from: String,
         role: String,
-        client: String,
+        client: AgentClient,
         model: Option<String>,
         reason: String,
     ) -> Result<Reply, ProtoError> {
@@ -146,12 +146,6 @@ impl State {
             }
             None => return Err(invalid("This team has no lead to request agents.")),
         }
-        let client = AgentClient::ALL
-            .into_iter()
-            .find(|candidate| candidate.id() == client)
-            .ok_or_else(|| {
-                invalid("An agent request needs one of the clients claude, codex or agy.")
-            })?;
         let model = model
             .map(|model| model.trim().to_owned())
             .filter(|model| !model.is_empty());
