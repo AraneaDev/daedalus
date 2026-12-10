@@ -1,4 +1,4 @@
-use daedalus_proto::agent_bus::{ApprovalMode, EventKind, Outcome, Reply, Task};
+use daedalus_proto::agent_bus::{ApprovalMode, EventKind, Outcome, PERSON, Reply, Task};
 use daedalusd::server::DaemonServer;
 use daedalusd::supervisor::{IsolationMode, Supervisor};
 use std::path::Path;
@@ -842,6 +842,112 @@ async fn dae_short_forms_resolve_the_workspace_and_participant_from_the_pane() {
         "{message}"
     );
     assert!(message.contains("daedalus-ctl agent"), "{message}");
+
+    shutdown.send(()).unwrap();
+    daemon.await.unwrap().unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn dae_ask_team_and_person_reach_the_team_and_the_person() {
+    let directory = tempfile::tempdir().unwrap();
+    let socket = directory.path().join("daemon.sock");
+    let server = DaemonServer::bind_with_options(
+        socket.clone(),
+        directory.path().join("runtime"),
+        None,
+        Some(directory.path().join("state.json")),
+        Supervisor::with_mode(IsolationMode::PgidFallback),
+    )
+    .await
+    .unwrap();
+    let (shutdown, done) = oneshot::channel();
+    let daemon = tokio::spawn(server.serve(async {
+        let _ = done.await;
+    }));
+    let workspace = stdout(
+        ctl(&socket)
+            .args(["workspace", "create", "Ask", "--dir"])
+            .arg(directory.path())
+            .output()
+            .await
+            .unwrap(),
+    );
+    let [lead, builder, docs] = [
+        spawn_agent(&socket, &workspace).await,
+        spawn_agent(&socket, &workspace).await,
+        spawn_agent(&socket, &workspace).await,
+    ];
+    let bin = directory.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let program = bin.join("dae");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_daedalus-ctl"), &program).unwrap();
+    let run = |pane: &str, args: &[&str]| {
+        let mut command = Command::new(&program);
+        command
+            .arg("--socket")
+            .arg(&socket)
+            .env_remove("DAEDALUS_AUTH_TOKEN")
+            .env("DAEDALUS_WORKSPACE_ID", &workspace)
+            .env("DAEDALUS_PANE_ID", pane)
+            .kill_on_drop(true)
+            .args(args);
+        command.output()
+    };
+    for (pane, name) in [(&lead, "lead"), (&builder, "builder"), (&docs, "docs")] {
+        stdout(run(pane, &["join", name]).await.unwrap());
+    }
+
+    assert_eq!(
+        stdout(
+            run(&lead, &["ask", "team", "Standup in five"])
+                .await
+                .unwrap()
+        ),
+        "Sent to the team."
+    );
+    for pane in [&builder, &docs] {
+        assert_eq!(
+            stdout(run(pane, &["inbox"]).await.unwrap()),
+            "lead → team: Standup in five"
+        );
+    }
+    assert_eq!(
+        stdout(run(&lead, &["inbox"]).await.unwrap()),
+        "No new messages."
+    );
+
+    assert_eq!(
+        stdout(
+            run(&docs, &["ask", "person", "Which docs folder?"])
+                .await
+                .unwrap()
+        ),
+        "Sent to the person."
+    );
+    let Reply::Timeline { page } = request(&socket, &workspace, &["timeline"]).await else {
+        panic!("expected a timeline");
+    };
+    assert!(
+        page.events.iter().any(|event| matches!(
+            &event.kind,
+            EventKind::Message { from, to, text }
+                if from == "docs" && to == PERSON && text == "Which docs folder?"
+        )),
+        "{page:?}"
+    );
+
+    // The person answers from outside the agent terminals.
+    request(
+        &socket,
+        &workspace,
+        &["send", "person", "docs", "Use docs/guide"],
+    )
+    .await;
+    assert_eq!(
+        stdout(run(&docs, &["inbox"]).await.unwrap()),
+        "the person: Use docs/guide"
+    );
 
     shutdown.send(()).unwrap();
     daemon.await.unwrap().unwrap();

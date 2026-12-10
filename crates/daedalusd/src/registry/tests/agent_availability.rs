@@ -13,6 +13,8 @@ struct PaneProbe {
     stop_checks: AtomicUsize,
     /// Unix ms of the pane's last output, 0 while it has written nothing.
     last_output_ms: AtomicU64,
+    agent_state: std::sync::Mutex<Option<daedalus_proto::AgentState>>,
+    last_line: std::sync::Mutex<Option<String>>,
 }
 
 struct AvailabilityFixture {
@@ -85,6 +87,8 @@ impl AvailabilityFixture {
             },
             move || crate::pane_actor::PaneActivity {
                 last_output_wall_ms: Some(output.last_output_ms.load(Relaxed)).filter(|ms| *ms > 0),
+                agent_state: *output.agent_state.lock().unwrap(),
+                last_line: output.last_line.lock().unwrap().clone(),
                 ..Default::default()
             },
         );
@@ -253,6 +257,38 @@ async fn participants_carry_the_wall_clock_time_of_their_panes_last_output() {
     assert_eq!(last_output(&fixture).await, None);
     probe.last_output_ms.store(1_700_000_000_000, Relaxed);
     assert_eq!(last_output(&fixture).await, Some(1_700_000_000_000));
+}
+
+#[tokio::test]
+async fn participants_carry_their_panes_agent_state_and_last_line() {
+    let fixture = AvailabilityFixture::new().await;
+    let (pane, probe) = fixture.pane(false).await;
+    fixture
+        .bus(Request::Join {
+            name: "lead".into(),
+            pane,
+            model: None,
+            client: None,
+            deliver_brief: false,
+        })
+        .await
+        .unwrap();
+    async fn lead(fixture: &AvailabilityFixture) -> daedalus_proto::agent_bus::Participant {
+        let BusReply::Board(board) = fixture.bus(Request::Board).await.unwrap() else {
+            panic!("expected a board");
+        };
+        board.participants.into_iter().next().unwrap()
+    }
+    let before = lead(&fixture).await;
+    assert_eq!((before.agent_state, before.last_line), (None, None));
+    *probe.agent_state.lock().unwrap() = Some(daedalus_proto::AgentState::Thinking);
+    *probe.last_line.lock().unwrap() = Some("Running tests".into());
+    let after = lead(&fixture).await;
+    assert_eq!(
+        after.agent_state,
+        Some(daedalus_proto::AgentState::Thinking)
+    );
+    assert_eq!(after.last_line.as_deref(), Some("Running tests"));
 }
 
 #[tokio::test]

@@ -6,7 +6,7 @@
 
 pub(crate) mod runner;
 
-use daedalus_proto::agent_bus::{Board, Event, EventKind, Outcome};
+use daedalus_proto::agent_bus::{Board, Event, EventKind, Outcome, PERSON, TEAM};
 use daedalus_proto::{AgentState, PaneId, WorkspaceId};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -261,6 +261,18 @@ impl Nudges {
                         from: lead.unwrap_or("lead").to_owned(),
                         title: task_id.clone(),
                     }),
+                // The person reads messages on the board; nobody is nudged for them.
+                EventKind::Message { to, .. } if to == PERSON => {}
+                EventKind::Message { from, to, .. } if to == TEAM => {
+                    for member in &board.participants {
+                        if &member.name != from {
+                            self.agent(workspace, &member.name)
+                                .pending
+                                .messages
+                                .push(from.clone());
+                        }
+                    }
+                }
                 EventKind::Message { from, to, .. } if from != to => {
                     self.agent(workspace, to)
                         .pending
@@ -671,6 +683,53 @@ mod tests {
             }]
         );
         assert!(bench.due(t0 + secs(600), quiet(bench.builder)).is_empty());
+    }
+
+    #[test]
+    fn a_team_message_nudges_every_idle_agent_but_the_sender() {
+        let mut bench = Bench::new();
+        let [lead, reviewer] = ["lead", "reviewer"].map(|name| {
+            bench
+                .board
+                .participants
+                .iter()
+                .find(|member| member.name == name)
+                .unwrap()
+                .pane
+        });
+        bench.note(vec![message("lead", TEAM)]);
+        let mut nudged: Vec<_> = bench
+            .nudges
+            .due(
+                Instant::now(),
+                &views(&[
+                    ("lead", quiet(lead)),
+                    ("builder", quiet(bench.builder)),
+                    ("reviewer", quiet(reviewer)),
+                ]),
+            )
+            .into_iter()
+            .map(|delivery| match delivery {
+                Delivery::Nudge { name, line, .. } => (name, line),
+                other => panic!("expected a nudge, got {other:?}"),
+            })
+            .collect();
+        nudged.sort();
+        assert_eq!(
+            nudged,
+            [
+                ("builder".to_owned(), ONE_MESSAGE.to_owned()),
+                ("reviewer".to_owned(), ONE_MESSAGE.to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_message_to_the_person_nudges_nobody() {
+        let mut bench = Bench::new();
+        bench.note(vec![message("builder", PERSON), message("lead", PERSON)]);
+        assert!(bench.nudges.waiting(Instant::now()).is_empty());
+        assert!(bench.due(Instant::now(), quiet(bench.builder)).is_empty());
     }
 
     #[test]

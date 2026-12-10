@@ -20,6 +20,15 @@ const MAX_DIRECT_TRACE_ROWS: u64 = 200;
 /// The wall-clock output time is refreshed at most this often, so busy panes do not churn it.
 const OUTPUT_WALL_THROTTLE_MS: u64 = 5_000;
 const RUNNER_EXIT_DEDUP: Duration = Duration::from_millis(250);
+/// A pane's last line is cut to this many characters.
+const LAST_LINE_CHARS: usize = 160;
+
+/// The wall clock in Unix milliseconds, 0 if it is set before 1970.
+pub(super) fn wall_clock_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
 
 pub(super) struct DirectRunner {
     pub(super) command: Option<String>,
@@ -47,6 +56,11 @@ pub(super) struct PaneOutput {
     last_runner_command: Option<Instant>,
     pub(super) last_output: Option<Instant>,
     pub(super) last_output_wall_ms: Option<u64>,
+    last_line: Option<String>,
+    /// When `last_line` was read from the screen, in Unix milliseconds.
+    last_line_at_ms: Option<u64>,
+    /// Output arrived since `last_line` was read.
+    last_line_stale: bool,
     events: EventPublisher,
 }
 
@@ -110,6 +124,9 @@ impl PaneOutput {
             last_runner_command: None,
             last_output: None,
             last_output_wall_ms: None,
+            last_line: None,
+            last_line_at_ms: None,
+            last_line_stale: false,
             events,
         }
     }
@@ -157,13 +174,49 @@ impl PaneOutput {
     }
 
     pub(super) fn feed(&mut self, bytes: &[u8], writer: &mpsc::Sender<WriteRequest>) {
+        self.feed_at(bytes, writer, Instant::now(), wall_clock_ms());
+    }
+
+    /// The last non-blank row of the visible screen, as of the last capture. Output that came
+    /// within the throttle window after a capture is caught up once the window has passed.
+    pub(super) fn last_line(&mut self, wall_ms: u64) -> Option<String> {
+        self.capture_last_line(wall_ms);
+        self.last_line.clone()
+    }
+
+    fn capture_last_line(&mut self, wall_ms: u64) {
+        if !self.last_line_stale
+            || self
+                .last_line_at_ms
+                .is_some_and(|last| wall_ms.saturating_sub(last) < OUTPUT_WALL_THROTTLE_MS)
+        {
+            return;
+        }
+        self.last_line_stale = false;
+        self.last_line_at_ms = Some(wall_ms);
+        let screen = self.tracker.engine().snapshot(self.pane_id, self.seq);
+        self.last_line = screen.rows_data.iter().rev().find_map(|row| {
+            let text: String = row.cells.iter().map(|cell| cell.text.as_str()).collect();
+            let text = text.trim_end();
+            (!text.trim().is_empty()).then(|| text.chars().take(LAST_LINE_CHARS).collect())
+        });
+    }
+
+    pub(super) fn feed_at(
+        &mut self,
+        bytes: &[u8],
+        writer: &mpsc::Sender<WriteRequest>,
+        now: Instant,
+        wall_ms: u64,
+    ) {
         if !bytes.is_empty() {
-            let wall_ms = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |elapsed| elapsed.as_millis() as u64);
-            self.note_output(Instant::now(), wall_ms);
+            self.note_output(now, wall_ms);
         }
         let outcome = self.tracker.feed(bytes);
+        if !bytes.is_empty() {
+            self.last_line_stale = true;
+            self.capture_last_line(wall_ms);
+        }
         if !outcome.terminal_replies.is_empty() {
             let (reply, _) = oneshot::channel();
             if let Err(error) = writer.try_send(WriteRequest {

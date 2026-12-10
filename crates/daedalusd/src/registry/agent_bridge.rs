@@ -228,10 +228,16 @@ impl Registry {
         let mut exited = Vec::new();
         for handle in handles {
             panes.present.insert(handle.id());
-            if let Ok(activity) = handle.activity().await
-                && let Some(wall_ms) = activity.last_output_wall_ms
-            {
-                panes.last_output.insert(handle.id(), wall_ms);
+            if let Ok(activity) = handle.activity().await {
+                if let Some(wall_ms) = activity.last_output_wall_ms {
+                    panes.last_output.insert(handle.id(), wall_ms);
+                }
+                if let Some(state) = activity.agent_state {
+                    panes.states.insert(handle.id(), state);
+                }
+                if let Some(line) = activity.last_line {
+                    panes.last_lines.insert(handle.id(), line);
+                }
             }
             if let Ok(pane) = handle.summary().await {
                 if let Some(client) = agent_client(pane.launch_preset.as_deref()) {

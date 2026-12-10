@@ -2,7 +2,7 @@ use super::workspace_target::Target;
 use crate::client::{ClientError, DaemonClient};
 use crate::unexpected_response;
 use clap::{Args, Subcommand, ValueEnum};
-use daedalus_proto::agent_bus::{ApprovalMode, Outcome, Reply, Request};
+use daedalus_proto::agent_bus::{ApprovalMode, Outcome, PERSON, Reply, Request, TEAM};
 use daedalus_proto::agent_plan::{Artifact, ArtifactKind, TaskResult};
 use daedalus_proto::agent_team::AgentClient;
 use daedalus_proto::{ClientMessage, PaneId, ResponsePayload, WorkspaceId};
@@ -156,6 +156,8 @@ enum Action {
         target: Target,
     },
     /// Message a participant: `[FROM] TO TEXT`. FROM defaults to this pane's participant.
+    /// TO `team` reaches every other participant and `person` reaches the person; only the
+    /// person sends with FROM `person`.
     #[command(visible_alias = "ask")]
     Send {
         #[arg(num_args = 2..=3, value_names = ["FROM", "TO", "TEXT"])]
@@ -261,6 +263,15 @@ impl From<DispatchMode> for ApprovalMode {
             DispatchMode::RequireApproval => Self::RequireApproval,
             DispatchMode::AutoStart => Self::AutoStart,
         }
+    }
+}
+
+/// `person` and `team` on the command line name the person and the team on the bus.
+fn party(name: String) -> String {
+    match name.as_str() {
+        "person" => PERSON.to_owned(),
+        "team" => TEAM.to_owned(),
+        _ => name,
     }
 }
 
@@ -412,10 +423,10 @@ impl Agent {
                 let from = if filled_in {
                     me(client, workspace).await?
                 } else {
-                    args.next().unwrap_or_default()
+                    party(args.next().unwrap_or_default())
                 };
                 let (to, text_) = (
-                    args.next().unwrap_or_default(),
+                    party(args.next().unwrap_or_default()),
                     args.next().unwrap_or_default(),
                 );
                 let reply = request_bus(

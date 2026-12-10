@@ -1,12 +1,13 @@
 //! Short human-readable output for the agent short forms.
 
 use daedalus_proto::agent_bus::{
-    Board, EventKind, EventPage, Participant, Task, agent_client_label,
+    Board, EventKind, EventPage, Participant, TEAM, Task, agent_client_label,
 };
 use daedalus_proto::agent_plan::{Claim, TaskAccess};
 use daedalus_proto::agent_team::{
     Reply, TeamShape, WorktreeStatus, request_title, worktree_detail,
 };
+use daedalus_proto::board_copy;
 use std::fmt::Write;
 
 pub(super) const FINISH_HINT: &str =
@@ -140,6 +141,9 @@ pub(super) fn inbox(tasks: &[Task], messages: &EventPage, unread: Option<u64>) -
         .events
         .iter()
         .filter_map(|event| match &event.kind {
+            EventKind::Message { from, to, text } if to == TEAM => {
+                Some(format!("{from} → {}: {text}", board_copy::party(to)))
+            }
             EventKind::Message { from, text, .. } => Some(format!("{from}: {text}")),
             _ => None,
         });

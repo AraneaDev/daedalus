@@ -1297,6 +1297,41 @@ async fn a_close_that_would_be_refused_leaves_the_team_running() {
 }
 
 #[tokio::test]
+async fn a_request_edited_to_a_bad_model_is_refused_when_started_unchanged() {
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    crew(&fixture, vec![lead()]).await;
+    let asked = request(&fixture, "Docs", AgentClient::Claude).await;
+    fixture
+        .registry
+        .agent_bus
+        .edit_saved(fixture.workspace, |saved| {
+            saved["agent_requests"][0]["model"] = "--dangerously-skip-permissions".into();
+        });
+    let refused = fixture
+        .registry
+        .agent_request_start(fixture.workspace, asked, None, SIZE)
+        .await;
+    assert_eq!(
+        refused,
+        Err(ProtoError::InvalidRequest(
+            daedalus_proto::agent_team::MODEL_RULE.into()
+        ))
+    );
+    // Nothing started and the request still waits.
+    assert_eq!(fixture.agent_panes().await.len(), 1);
+    let board = fixture.board().await;
+    assert_eq!(
+        board
+            .agent_requests
+            .iter()
+            .map(|r| r.id)
+            .collect::<Vec<_>>(),
+        [asked]
+    );
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn a_request_whose_start_cannot_be_recorded_gives_its_agent_back() {
     let fixture = Fixture::new(&[AgentClient::Claude]).await;
     crew(&fixture, vec![lead()]).await;

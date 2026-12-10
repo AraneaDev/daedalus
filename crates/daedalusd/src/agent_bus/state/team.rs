@@ -1,15 +1,11 @@
-use super::{State, invalid, require_text};
+use super::{State, invalid, now_ms, require_text};
 use daedalus_proto::ProtoError;
-use daedalus_proto::agent_bus::{EventKind, Reply};
+use daedalus_proto::agent_bus::{EventKind, PERSON, Reply};
 use daedalus_proto::agent_team::{
     AgentClient, AgentRequest, Permissions, Place, RoleRow, Team, validate_rows,
 };
-use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-/// The sender of the messages the daemon writes on the person's behalf. It contains a space,
-/// so it can never be the name of a participant.
-const PERSON: &str = "the person";
 const REASON_LIMIT: usize = 512;
 
 /// A change to the team record, made by the daemon on behalf of the person or a started agent.
@@ -231,10 +227,4 @@ impl State {
 
 fn missing_request() -> ProtoError {
     invalid("That request is no longer waiting.")
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }

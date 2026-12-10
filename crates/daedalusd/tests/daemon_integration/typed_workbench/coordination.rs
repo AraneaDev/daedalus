@@ -51,10 +51,13 @@ async fn board(daemon: &mut TypedFixture, workspace_id: WorkspaceId) -> Board {
 }
 
 /// The board without what the panes' own output changes while a test runs: the time of each
-/// pane's last output. Everything a refused action could change is kept.
+/// pane's last output, its detected state and its last line. Everything a refused action could
+/// change is kept.
 fn settled(mut board: Board) -> Board {
     for participant in &mut board.participants {
         participant.last_output_at = None;
+        participant.agent_state = None;
+        participant.last_line = None;
     }
     board
 }
@@ -134,12 +137,25 @@ async fn approved_tasks_claim_in_enqueue_order_and_survive_offline_reconnect() {
         workspace_id,
         name: "worker".into(),
     };
-    let mut claimed_second = proposed_second.clone();
-    claimed_second.claimed = true;
+    let AgentReply::Claimed {
+        task: Some(claimed_second),
+    } = daemon.agent(claim()).await
+    else {
+        panic!("expected a claim");
+    };
+    // The claim stamps its time and changes nothing else; claiming again resumes it unchanged.
+    assert!(claimed_second.claimed_at_ms.is_some());
+    assert_eq!(
+        Task {
+            claimed: false,
+            claimed_at_ms: None,
+            ..claimed_second.clone()
+        },
+        proposed_second
+    );
     let claimed_reply = AgentReply::Claimed {
         task: Some(claimed_second.clone()),
     };
-    assert_eq!(daemon.agent(claim()).await, claimed_reply);
     assert_eq!(daemon.agent(claim()).await, claimed_reply);
 
     assert_eq!(
@@ -198,13 +214,19 @@ async fn approved_tasks_claim_in_enqueue_order_and_survive_offline_reconnect() {
             "Need source data",
         ))
         .await;
+    let AgentReply::Claimed {
+        task: Some(claimed_first),
+    } = daemon.agent(claim()).await
+    else {
+        panic!("expected a claim");
+    };
+    assert!(claimed_first.claimed_at_ms.is_some());
     assert_eq!(
-        daemon.agent(claim()).await,
-        AgentReply::Claimed {
-            task: Some(Task {
-                claimed: true,
-                ..proposed_first.clone()
-            })
+        claimed_first,
+        Task {
+            claimed: true,
+            claimed_at_ms: claimed_first.claimed_at_ms,
+            ..proposed_first.clone()
         }
     );
     daemon

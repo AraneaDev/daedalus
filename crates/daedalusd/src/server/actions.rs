@@ -377,6 +377,10 @@ async fn execute_domain(
             let reply = registry.team_shape_delete(&name)?;
             Ok((ResponsePayload::AgentTeam(reply).into(), None, true))
         }
+        ActionRequest::AgentSend { ref from, .. } => {
+            require_person_to_send_as_person(from, origin)?;
+            registry.execute_settings_action(request).await
+        }
         request
             if matches!(
                 request.id().split_once('.').map(|(domain, _)| domain),
@@ -389,17 +393,37 @@ async fn execute_domain(
     }
 }
 
-/// Team actions are the person's: an agent or an automation never starts, stops or changes a
-/// team. The origins are the ones plan approval accepts.
-fn require_person(origin: ActionOrigin) -> Result<(), ProtoError> {
-    if matches!(
+/// Whether `origin` is the person. The origins are the ones plan approval accepts.
+fn is_person(origin: ActionOrigin) -> bool {
+    matches!(
         origin,
         ActionOrigin::DaemonRpc | ActionOrigin::Http | ActionOrigin::HumanAuthenticated
-    ) {
+    )
+}
+
+/// Team actions are the person's: an agent or an automation never starts, stops or changes a
+/// team.
+fn require_person(origin: ActionOrigin) -> Result<(), ProtoError> {
+    if is_person(origin) {
         Ok(())
     } else {
         Err(ProtoError::Unauthorized(
             "Only the person can start, stop or change agent teams.".into(),
+        ))
+    }
+}
+
+/// A message from the person comes from the person: an agent or an automation sends under its
+/// own name. Checked on the typed `agent.send` and on the agent bus request alike.
+pub(super) fn require_person_to_send_as_person(
+    from: &str,
+    origin: ActionOrigin,
+) -> Result<(), ProtoError> {
+    if from != daedalus_proto::agent_bus::PERSON || is_person(origin) {
+        Ok(())
+    } else {
+        Err(ProtoError::Unauthorized(
+            "Only the person can send as the person.".into(),
         ))
     }
 }
@@ -734,6 +758,104 @@ mod tests {
                 "{id} from the person"
             );
         }
+        registry.close_all().await;
+    }
+
+    #[tokio::test]
+    async fn only_the_person_sends_as_the_person() {
+        use daedalus_proto::ClientMessage;
+        use daedalus_proto::agent_bus::PERSON;
+        let directory = tempfile::tempdir().unwrap();
+        let (events, _) = tokio::sync::broadcast::channel(8);
+        let registry = Registry::new(
+            Supervisor::with_mode(IsolationMode::PgidFallback),
+            ShellIntegration::prepare(directory.path()).unwrap(),
+            events,
+        );
+        let workspace_id = registry
+            .create_workspace("Send".into(), directory.path().into(), Default::default())
+            .await
+            .unwrap()
+            .id;
+        let builder = registry
+            .spawn_pane(
+                workspace_id,
+                PaneRole::Agent,
+                None,
+                None,
+                80,
+                24,
+                Default::default(),
+            )
+            .await
+            .unwrap()
+            .id;
+        registry
+            .agent_bus(
+                workspace_id,
+                Request::Join {
+                    name: "builder".into(),
+                    pane: builder,
+                    model: None,
+                    client: None,
+                    deliver_brief: false,
+                },
+            )
+            .await
+            .unwrap();
+        let typed = || ActionCall {
+            request_id: Some(Uuid::new_v4()),
+            session_id: None,
+            request: ActionRequest::AgentSend {
+                workspace_id,
+                from: PERSON.into(),
+                to: "builder".into(),
+                text: "From the person".into(),
+            },
+        };
+        let legacy = || ClientMessage::AgentBus {
+            workspace_id,
+            request: Request::Send {
+                from: PERSON.into(),
+                to: "builder".into(),
+                text: "From the person".into(),
+            },
+        };
+        let filter = super::super::subscription::Subscription::default();
+        let refused: Result<(), ProtoError> = Err(ProtoError::Unauthorized(
+            "Only the person can send as the person.".into(),
+        ));
+        for origin in [
+            ActionOrigin::AutomationAuthenticated,
+            ActionOrigin::DesktopDeclared,
+            ActionOrigin::CliDeclared,
+            ActionOrigin::DaemonBackground,
+            ActionOrigin::LocalHook,
+        ] {
+            assert_eq!(
+                execute(&registry, typed(), origin).await.map(|_| ()),
+                refused,
+                "agent.send from {origin:?}"
+            );
+            assert_eq!(
+                super::super::dispatch::dispatch_request(&registry, &filter, legacy(), origin)
+                    .await
+                    .map(|_| ()),
+                refused,
+                "agent bus send from {origin:?}"
+            );
+        }
+        for origin in [
+            ActionOrigin::DaemonRpc,
+            ActionOrigin::Http,
+            ActionOrigin::HumanAuthenticated,
+        ] {
+            execute(&registry, typed(), origin).await.unwrap();
+            super::super::dispatch::dispatch_request(&registry, &filter, legacy(), origin)
+                .await
+                .unwrap();
+        }
+        registry.close_pane(builder).await.unwrap();
         registry.close_all().await;
     }
 }

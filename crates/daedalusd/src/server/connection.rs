@@ -342,7 +342,7 @@ async fn dispatch_connection_message(
 /// on a task: approving, rejecting and the approval mode stay with the person.
 pub(super) fn agent_scope_allows(payload: &ClientMessage, workspace: WorkspaceId) -> bool {
     use daedalus_proto::actions_v2::ActionRequest as Action;
-    use daedalus_proto::agent_bus::Request as Bus;
+    use daedalus_proto::agent_bus::{PERSON, Request as Bus};
     match payload {
         ClientMessage::Ping => true,
         ClientMessage::AgentBus {
@@ -354,8 +354,11 @@ pub(super) fn agent_scope_allows(payload: &ClientMessage, workspace: WorkspaceId
                     request,
                     Bus::Approve { .. } | Bus::Reject { .. } | Bus::SetApprovalMode { .. }
                 )
+                && !matches!(request, Bus::Send { from, .. } if from == PERSON)
         }
         ClientMessage::ExecuteActionV2(call) => match &call.request {
+            // An agent speaks under its own name, never as the person.
+            Action::AgentSend { from, .. } if from == PERSON => false,
             Action::AgentJoin { workspace_id, .. }
             | Action::AgentLeave { workspace_id, .. }
             | Action::AgentSelectOrchestrator { workspace_id, .. }
@@ -406,6 +409,45 @@ mod tests {
     use crate::shell_integration::ShellIntegration;
     use crate::supervisor::{IsolationMode, Supervisor};
     use daedalus_proto::agent_bus::Request as Bus;
+
+    #[test]
+    fn an_agent_token_cannot_send_as_the_person() {
+        use daedalus_proto::actions_v2::{ActionCall, ActionRequest};
+        use daedalus_proto::agent_bus::{PERSON, TEAM};
+        let own = WorkspaceId::new();
+        let bus = |from: &str, to: &str| ClientMessage::AgentBus {
+            workspace_id: own,
+            request: Bus::Send {
+                from: from.into(),
+                to: to.into(),
+                text: "hello".into(),
+            },
+        };
+        let action = |from: &str, to: &str| {
+            ClientMessage::ExecuteActionV2(Box::new(ActionCall {
+                session_id: None,
+                request_id: None,
+                request: ActionRequest::AgentSend {
+                    workspace_id: own,
+                    from: from.into(),
+                    to: to.into(),
+                    text: "hello".into(),
+                },
+            }))
+        };
+        for message in [bus(PERSON, "builder"), action(PERSON, "builder")] {
+            assert!(!agent_scope_allows(&message, own), "{message:?}");
+        }
+        // An agent still reaches the person and the team under its own name.
+        for message in [
+            bus("builder", PERSON),
+            bus("builder", TEAM),
+            action("builder", PERSON),
+            action("builder", TEAM),
+        ] {
+            assert!(agent_scope_allows(&message, own), "{message:?}");
+        }
+    }
 
     #[tokio::test]
     async fn an_agent_token_connection_is_refused_outside_its_scope_until_it_reauthenticates() {

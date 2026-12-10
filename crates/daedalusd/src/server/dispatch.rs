@@ -59,6 +59,9 @@ async fn dispatch(
             workspace_id,
             request,
         } => {
+            if let daedalus_proto::agent_bus::Request::Send { from, .. } = &request {
+                actions::require_person_to_send_as_person(from, origin)?;
+            }
             let action = legacy_actions::bus_mutation_kind(&request);
             let (reply, committed) = registry.agent_bus_tracked(workspace_id, request).await?;
             if committed && let Some(action) = action {

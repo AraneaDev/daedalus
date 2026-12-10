@@ -254,10 +254,17 @@ impl Registry {
                     permissions: Permissions::ClientDefault,
                     orchestrator: false,
                 };
-                derive_names(&[row], &taken)
+                let spec = derive_names(&[row], &taken)
                     .into_iter()
                     .next()
-                    .ok_or_else(|| ProtoError::Internal("No name for the requested agent".into()))?
+                    .ok_or_else(|| {
+                        ProtoError::Internal("No name for the requested agent".into())
+                    })?;
+                // The request was checked when it was made, but the saved copy may have been
+                // changed since: an unchanged start is checked again like a changed one.
+                let agents = trimmed_models(vec![spec]);
+                validate_agents(&agents, 0, None).map_err(ProtoError::InvalidRequest)?;
+                agents.into_iter().next().expect("one agent")
             }
         };
         let roster = self.current_roster(id, std::slice::from_ref(&spec)).await?;

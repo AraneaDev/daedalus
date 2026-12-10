@@ -86,7 +86,8 @@ pub(crate) fn brief_for(roster: &Roster, name: &str) -> String {
     };
     format!(
         "[daedalus] You are {name} on this workspace's Agent Board. {lead_line} {team_line}{goal_line} \
-         Message anyone with: dae ask NAME \"your message\". Everything is visible to the person. \
+         Message anyone with: dae ask NAME \"your message\". Use dae ask team to message \
+         everyone, and dae ask person to ask the person. Everything is visible to the person. \
          Tasks come from the lead or the person. Commands: dae next, dae done \"summary\", \
          dae blocked \"why\", dae inbox, dae team.{request_line}{report_model}\nStart with: dae next"
     )
@@ -150,7 +151,14 @@ mod tests {
             assert!(!text.contains('`') && !text.contains('$'), "{text}");
             assert!(!text.contains('\\') && !text.contains('!'), "{text}");
         }
-        assert!(brief(&state, "builder").contains("dae ask NAME"));
+        let builder = brief(&state, "builder");
+        assert!(
+            builder.contains(
+                "Message anyone with: dae ask NAME \"your message\". Use dae ask team to message \
+                 everyone, and dae ask person to ask the person. Everything is visible to the person."
+            ),
+            "{builder}"
+        );
         assert!(brief(&state, "builder").contains("lead (Claude · Opus id (whoami) 'x')"));
     }
 
