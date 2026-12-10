@@ -9,6 +9,7 @@ mod keyboard;
 mod plans;
 mod sync;
 mod task_details;
+mod team_answers;
 mod teams;
 
 /// A board region that scrolls on its own.

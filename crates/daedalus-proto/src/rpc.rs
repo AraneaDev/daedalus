@@ -120,6 +120,9 @@ pub enum ClientMessage {
         remove_worktree: bool,
         #[serde(default)]
         force_remove_worktree: bool,
+        /// Removes the clean worktrees a team made in this workspace once it is closed.
+        #[serde(default)]
+        remove_clean_team_worktrees: bool,
     },
     SetAgentState {
         pane_id: Option<PaneId>,

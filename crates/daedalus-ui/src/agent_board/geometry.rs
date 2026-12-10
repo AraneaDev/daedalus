@@ -3,9 +3,9 @@ use super::{
     Action, AgentBoard, Appearance, BOARD_EXPLANATION_LINE_HEIGHT, BOARD_ITEM_GAP,
     BOARD_META_LINE_HEIGHT, BOARD_RESULT_LINE_HEIGHT, BOARD_SCROLLBAR_GUTTER, BOARD_SECTION_SPACE,
     BOARD_TEXT_INSET, Board, Cell, Details, DraftMode, Drawer, EditorKind, GoalView,
-    MESSAGE_BODY_LINE_HEIGHT, PlanAction, Popover, Rows, TeamAction, active_plan, attention,
-    board_events, button, compose_rows, control, conversation_feed_rows, feedback, first_run,
-    label,
+    MESSAGE_BODY_LINE_HEIGHT, PlanAction, Popover, Rows, TeamAction, WorktreeAction, active_plan,
+    attention, board_events, button, compose_rows, control, conversation_feed_rows, feedback,
+    first_run, label,
     label_layout::{finish_layout, measure_board_label, wrapped_label_lines},
     mission::{self, FrameMode, Region, Regions},
     plans, roster_rows, setup_step, team_heading_row, team_rows, work_rows,
@@ -735,7 +735,7 @@ fn decisions_shown(state: &AppState, snapshot: &Board, decisions: usize) -> usiz
 }
 
 /// Each decision row's first control, in band order.
-pub(crate) fn needs_you_controls(state: &AppState) -> Vec<Action> {
+pub fn needs_you_controls(state: &AppState) -> Vec<Action> {
     let Some(snapshot) = state.agent_board.snapshot.as_ref() else {
         return Vec::new();
     };
@@ -1247,7 +1247,10 @@ fn team_region_rows(state: &AppState) -> Rows {
     let now = panel.now_ms();
     if let Some(snapshot) = panel.snapshot.as_ref() {
         let events = board_events(panel, snapshot);
-        return team_rows(state, snapshot, events, active_plan(panel), now);
+        let mut rows = team_rows(state, snapshot, events, active_plan(panel), now);
+        // The team's worktrees close the column.
+        rows.extend(super::rows::worktree_rows(panel));
+        return rows;
     }
     if !panel.supported {
         return Vec::new();
@@ -1661,6 +1664,9 @@ fn layout_popover(
     let popover = panel.popover?;
     let opener = match popover {
         Popover::StopTeam => Action::Team(TeamAction::ConfirmStop(true)),
+        Popover::RemoveWorktree => Action::Worktree(WorktreeAction::Remove(
+            panel.worktree_removal.as_ref()?.path.clone(),
+        )),
         _ => Action::Popover(Some(popover)),
     };
     // Stop team asked from "More actions" sits under that menu's button.
@@ -1737,6 +1743,7 @@ fn layout_popover(
                 ),
             ]);
         }
+        Popover::RemoveWorktree => rows = super::rows::removal_rows(panel)?,
         Popover::MoreActions => {
             let kept = menu.map_or(usize::MAX, |menu| menu.kept);
             for cell in board_actions(state).into_iter().skip(kept) {
@@ -1764,9 +1771,15 @@ fn layout_popover(
         .map(|line| board_body_row_height(line, row, scale, inner))
         .collect();
     let height = heights.iter().sum::<f32>() + 2. * pad;
-    // Under its opener, kept inside the board.
+    // Under its opener, or over it when the board ends first, kept inside the board.
     let x = anchor.x.min(board.right() - pad - width).max(board.x + pad);
-    let y = anchor.bottom() + 4. * scale;
+    let below = anchor.bottom() + 4. * scale;
+    let above = anchor.y - 4. * scale - height;
+    let y = if below + height > board.bottom() && above >= board.y {
+        above
+    } else {
+        below
+    };
     let rect = Rect::new(x, y, width, height.min((board.bottom() - y).max(0.)));
     b.items
         .retain(|item| item.visible_rect().intersection(rect).is_none());

@@ -19,6 +19,8 @@ const CLOSE_MODAL_COMPACT_MIN_HEIGHT: f32 = 206.0;
 const CLOSE_MODAL_PAD_LOGICAL: f32 = 16.0;
 const CLOSE_MODAL_ROW_LOGICAL_HEIGHT: f32 = 26.0;
 const CLOSE_MODAL_ROW_LOGICAL_GAP: f32 = 6.0;
+/// The option rows the dialog's base height holds.
+const CLOSE_MODAL_OPTION_ROWS: usize = 3;
 
 pub(crate) fn sanitize_scale(scale_factor: f32) -> f32 {
     if scale_factor.is_finite() && scale_factor > 0.0 {
@@ -103,15 +105,93 @@ pub(crate) fn search_case_box(case: Rect, scale: f32) -> Rect {
 
 /// Computes the centered physical-pixel rectangle of the "Close Workspace" confirmation modal.
 pub fn close_workspace_modal_rect(window_w: f32, window_h: f32, scale_factor: f32) -> Rect {
+    centered_close_modal(window_w, window_h, scale_factor, CLOSE_MODAL_LOGICAL_HEIGHT)
+}
+
+/// The close dialog for `close_state`: taller by the team rows that do not fit beside its
+/// options.
+pub fn close_dialog_rect(
+    window_w: f32,
+    window_h: f32,
+    scale_factor: f32,
+    close_state: &CloseWorkspaceModalState,
+) -> Rect {
+    let rows = close_modal_option_rows(close_state) + close_state.team_rows();
+    let extra = rows.saturating_sub(CLOSE_MODAL_OPTION_ROWS) as f32
+        * (CLOSE_MODAL_ROW_LOGICAL_HEIGHT + CLOSE_MODAL_ROW_LOGICAL_GAP);
+    centered_close_modal(
+        window_w,
+        window_h,
+        scale_factor,
+        CLOSE_MODAL_LOGICAL_HEIGHT + extra,
+    )
+}
+
+fn centered_close_modal(window_w: f32, window_h: f32, scale_factor: f32, height: f32) -> Rect {
     let s = sanitize_scale(scale_factor);
     // Yield the outer margin first when the available space is tight.
     let modal_w =
         (CLOSE_MODAL_LOGICAL_WIDTH * s).min(window_w - (12.0 * s).min(window_w * 0.04) * 2.0);
-    let modal_h =
-        (CLOSE_MODAL_LOGICAL_HEIGHT * s).min(window_h - (12.0 * s).min(window_h * 0.025) * 2.0);
+    let modal_h = (height * s).min(window_h - (12.0 * s).min(window_h * 0.025) * 2.0);
     let x = ((window_w - modal_w) * 0.5).max(0.0);
     let y = ((window_h - modal_h) * 0.5).max(0.0);
     Rect::new(x, y, modal_w, modal_h)
+}
+
+/// The option rows the dialog keeps room for: Compose, and for a worktree its removal and,
+/// when dirty, the forced removal. The team rows follow them.
+fn close_modal_option_rows(close_state: &CloseWorkspaceModalState) -> usize {
+    1 + usize::from(close_state.is_worktree)
+        + usize::from(close_state.is_worktree && close_state.is_dirty)
+}
+
+/// The rows the team part of the dialog takes, in order, each with its text: the team note,
+/// the clean-worktrees checkbox, then one line per kept worktree. The checkbox's entry has
+/// `true`.
+pub fn close_modal_team_rows(
+    modal: Rect,
+    close_state: &CloseWorkspaceModalState,
+    scale_factor: f32,
+) -> Vec<(Rect, String, bool)> {
+    let metrics = close_modal_metrics(modal, scale_factor);
+    let step = (metrics.row_height + metrics.row_gap) * metrics.scale;
+    let start = close_modal_checkbox_start_y(modal, close_state, metrics)
+        + close_modal_option_rows(close_state) as f32 * step;
+    let texts = close_state
+        .team_note()
+        .map(|note| (note.to_string(), false))
+        .into_iter()
+        .chain(
+            close_state
+                .team_worktrees_label()
+                .map(|label| (label, true)),
+        )
+        .chain(
+            close_state
+                .kept_team_worktrees()
+                .into_iter()
+                .map(|line| (line, false)),
+        );
+    texts
+        .enumerate()
+        .map(|(index, (text, checkbox))| {
+            let rect = close_modal_row_rect(modal, start + index as f32 * step, metrics);
+            (rect, text, checkbox)
+        })
+        .collect()
+}
+
+/// Rectangle for the "Remove {n} clean worktrees" checkbox, when there are clean team
+/// worktrees.
+pub fn close_modal_team_worktrees_rect(
+    modal: Rect,
+    close_state: &CloseWorkspaceModalState,
+    scale_factor: f32,
+) -> Option<Rect> {
+    close_modal_team_rows(modal, close_state, scale_factor)
+        .into_iter()
+        .find(|(_, _, checkbox)| *checkbox)
+        .map(|(rect, _, _)| rect)
 }
 
 #[derive(Clone, Copy)]
@@ -292,6 +372,9 @@ pub fn close_modal_control_rect(
         CloseWorkspaceControl::Compose => Some(close_modal_compose_rect(dialog, modal, scale)),
         CloseWorkspaceControl::Worktree => close_modal_worktree_rect(dialog, modal, scale),
         CloseWorkspaceControl::Force => close_modal_force_rect(dialog, modal, scale),
+        CloseWorkspaceControl::TeamWorktrees => {
+            close_modal_team_worktrees_rect(dialog, modal, scale)
+        }
         CloseWorkspaceControl::Cancel => Some(close_modal_cancel_rect(dialog, scale)),
         CloseWorkspaceControl::Confirm => Some(close_modal_confirm_rect(dialog, scale)),
     }

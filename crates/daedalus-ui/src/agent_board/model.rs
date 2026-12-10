@@ -9,7 +9,9 @@ use crate::ui_commands::WorkspaceScope;
 use daedalus_proto::agent_bus::TaskStage as Stage;
 use daedalus_proto::agent_bus::{ApprovalMode, Board, Event, Outcome, Participant, Request, Task};
 use daedalus_proto::agent_plan;
+use daedalus_proto::agent_team::WorktreeStatus;
 use daedalus_proto::{PaneId, WorkspaceId};
+use std::path::PathBuf;
 use std::{collections::HashSet, time::Instant};
 use uuid::Uuid;
 
@@ -54,6 +56,61 @@ pub enum Popover {
     MoreActions,
     /// "Stop team?", before the team stops.
     StopTeam,
+    /// "Remove the worktree for {agent}?", under the row's Remove.
+    RemoveWorktree,
+}
+
+/// Answers to a lead's request for another agent, on its Needs you row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequestAction {
+    /// Starts the agent the lead asked for.
+    Start(Uuid),
+    /// Opens the row's reason field before declining.
+    Decline(Uuid),
+    /// The reason field, for the request `AgentBoard::decline_draft` names.
+    ReasonField,
+    /// Replaces the reason, as assistive technology sets it.
+    SetReason(String),
+    /// Declines with the reason the field holds.
+    SendDecline,
+    CancelDecline,
+}
+
+/// The Worktrees section and its removal confirmation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorktreeAction {
+    /// Opens or closes the section.
+    Toggle,
+    /// Asks before removing the worktree at this path.
+    Remove(PathBuf),
+    /// Removes it, with what the confirmation showed: the changes it names and whether the
+    /// agent's terminal closes first. The daemon refuses a removal whose worktree changed
+    /// since.
+    ConfirmRemove {
+        path: PathBuf,
+        confirmed_changes: Vec<String>,
+        close_agent: bool,
+        delete_branch: bool,
+        confirm_unmerged: bool,
+    },
+    /// Ticks or clears "Also delete the branch".
+    DeleteBranch,
+    /// Ticks or clears deleting a branch that is not merged.
+    ConfirmUnmerged,
+    /// Closes the removal confirmation, or Remove all clean's second step.
+    Cancel,
+    /// Asks before removing every clean worktree whose agent left the board.
+    RemoveAllClean,
+    ConfirmRemoveAllClean,
+    CopyPath(PathBuf),
+}
+
+/// The worktree removal the confirmation shows, with its choices.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeRemoval {
+    pub path: PathBuf,
+    pub delete_branch: bool,
+    pub confirm_unmerged: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,6 +193,9 @@ pub enum Action {
     AttentionBack,
     /// The Start dialog's team modes, and stopping the team.
     Team(TeamAction),
+    /// A lead's request for another agent.
+    AgentRequest(RequestAction),
+    Worktree(WorktreeAction),
 }
 
 #[derive(Debug)]
@@ -230,6 +290,24 @@ pub struct AgentBoard {
     pub team_start: Option<Uuid>,
     /// A start that answered while the dialog was closed, shown when it opens again.
     pub team_result: Option<StartResult>,
+    /// The answer to a lead's request on its way: its ticket, then the request.
+    pub request_answer: Option<(Uuid, Uuid)>,
+    /// The request whose Decline asks for a reason, and the reason so far.
+    pub decline_draft: Option<(Uuid, String)>,
+    pub decline_cursor: ComposeCursor,
+    pub decline_error: Option<String>,
+    /// The team's worktrees as last read, or why they could not be read.
+    pub worktrees: Option<Result<Vec<WorktreeStatus>, String>>,
+    /// The Worktrees section is open. It opens by itself when a worktree has changes.
+    pub worktrees_open: bool,
+    /// The worktrees read on its way, by ticket.
+    pub worktrees_pending: Option<Uuid>,
+    /// The removal the confirmation asks about.
+    pub worktree_removal: Option<WorktreeRemoval>,
+    /// Remove all clean waits for its second click.
+    pub confirm_remove_clean: bool,
+    /// A removal, or Remove all clean, on its way, by ticket.
+    pub worktree_write: Option<Uuid>,
     pub timeline: Vec<Event>,
     pub timeline_cursor: u64,
     pub timeline_gap: bool,
@@ -367,4 +445,6 @@ pub(super) enum Target {
     Blocked(u64),
     /// A question to the person, by its event sequence.
     Asks(u64),
+    /// A lead's request for another agent.
+    AgentRequest(Uuid),
 }

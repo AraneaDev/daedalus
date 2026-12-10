@@ -366,6 +366,7 @@ async fn opted_in_client_reconciles_workspace_and_pane_membership() {
                 compose_down: false,
                 remove_worktree: false,
                 force_remove_worktree: false,
+                remove_clean_team_worktrees: false,
             }
         )
         .await,

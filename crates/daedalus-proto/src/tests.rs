@@ -223,6 +223,7 @@ async fn round_trips_phase3_types_rpcs_and_events() {
                 compose_down: true,
                 remove_worktree: false,
                 force_remove_worktree: false,
+                remove_clean_team_worktrees: false,
             },
         },
         Request {
@@ -388,6 +389,7 @@ fn serde_defaults_preserve_backward_compatibility_for_workspace_info_and_close_w
             compose_down: false,
             remove_worktree: false,
             force_remove_worktree: false,
+            remove_clean_team_worktrees: false,
         }
     );
 }
@@ -599,6 +601,7 @@ async fn round_trips_v0_0_3_types_rpcs_and_events() {
                 compose_down: true,
                 remove_worktree: true,
                 force_remove_worktree: true,
+                remove_clean_team_worktrees: true,
             },
         },
         Request {
@@ -867,6 +870,7 @@ fn serde_defaults_preserve_backward_compatibility_for_v0_0_3_fields() {
             compose_down: true,
             remove_worktree: false,
             force_remove_worktree: false,
+            remove_clean_team_worktrees: false,
         }
     );
 

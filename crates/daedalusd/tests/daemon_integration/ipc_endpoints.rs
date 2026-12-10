@@ -234,6 +234,7 @@ async fn tcp_wsl2_bridge_rpc_round_trip() {
             compose_down: false,
             remove_worktree: false,
             force_remove_worktree: false,
+            remove_clean_team_worktrees: false,
         },
     )
     .await;

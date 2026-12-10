@@ -1012,6 +1012,7 @@ mod tests {
                 compose_down,
                 remove_worktree,
                 force_remove_worktree: false,
+                remove_clean_team_worktrees: false,
             };
             let typed = ClientMessage::ExecuteActionV2(Box::new(ActionCall {
                 request_id: None,
@@ -1040,6 +1041,14 @@ mod tests {
             },
         }));
         assert!(must_finish_during_shutdown(&typed));
+        let legacy = ClientMessage::CloseWorkspace {
+            id,
+            compose_down: false,
+            remove_worktree: false,
+            force_remove_worktree: false,
+            remove_clean_team_worktrees: true,
+        };
+        assert!(must_finish_during_shutdown(&legacy));
     }
 
     #[cfg(unix)]

@@ -13,8 +13,8 @@ use daedalus_proto::board_copy::{
 };
 
 /// Whether the board shows the first-run panel: it has been read, nobody is on it, no team
-/// runs, and no live work waits: no proposals, tasks or agent requests, and no active goal,
-/// write holds or goal participants. History (recent events, the conversation) does not
+/// runs, and no live work waits: no proposals, tasks or agent requests, no active goal,
+/// write holds or goal participants, and no worktrees a team left. History (recent events, the conversation) does not
 /// count, so the panel comes back once a team stops and its work is done.
 pub(super) fn shows_first_run(panel: &AgentBoard) -> bool {
     let goal = panel.plans.board.as_ref().is_some_and(|plans| {
@@ -27,6 +27,8 @@ pub(super) fn shows_first_run(panel: &AgentBoard) -> bool {
             && board.tasks.is_empty()
             && board.agent_requests.is_empty()
     }) && !goal
+        // Worktrees a team left stay reachable for cleanup.
+        && super::rows::listed_worktrees(panel).is_empty()
 }
 
 /// The panel's rows. Step 1, Start a team, is the next step and the highlighted action.

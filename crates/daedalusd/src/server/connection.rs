@@ -99,8 +99,9 @@ pub(super) fn must_finish_during_shutdown(payload: &ClientMessage) -> bool {
         ClientMessage::CloseWorkspace {
             compose_down,
             remove_worktree,
+            remove_clean_team_worktrees,
             ..
-        } => *compose_down || *remove_worktree,
+        } => *compose_down || *remove_worktree || *remove_clean_team_worktrees,
         ClientMessage::ExecuteActionV2(call) => match &call.request {
             ActionRequest::CreateWorktree { .. } => true,
             ActionRequest::CloseWorkspace {

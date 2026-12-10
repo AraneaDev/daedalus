@@ -423,6 +423,17 @@ impl<'a> Lanes<'a> {
     }
 
     fn route_agent_team(&mut self, conn: &RpcConnection, cmd: UiCommand) -> Option<UiCommand> {
+        if let UiCommand::CloseWorkspaceTeam {
+            workspace_id,
+            ticket,
+        } = cmd
+        {
+            let operation = self.agent_transport(conn).close_team(workspace_id, ticket);
+            let failure = operation.failure();
+            let task = self.agent_board.spawn(operation.run());
+            self.pending_failures.insert(task.id(), failure);
+            return None;
+        }
         let UiCommand::AgentTeam {
             workspace_id,
             ticket,

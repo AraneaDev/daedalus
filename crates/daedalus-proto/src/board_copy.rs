@@ -384,6 +384,11 @@ fn hidden(c: char) -> bool {
     )
 }
 
+/// `text` with the bidirectional controls and zero-width characters taken out.
+pub(crate) fn visible(text: &str) -> String {
+    text.chars().filter(|c| !hidden(*c)).collect()
+}
+
 /// "Reason: {reason}", with the Unicode bidirectional controls and zero-width
 /// characters taken out so a request cannot disguise what it says. Empty when
 /// nothing is left to show.

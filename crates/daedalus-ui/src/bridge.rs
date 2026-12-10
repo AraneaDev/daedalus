@@ -512,6 +512,7 @@ async fn handle_command(
         UiCommand::AgentBoard { .. }
         | UiCommand::AgentPlan { .. }
         | UiCommand::AgentTeam { .. }
+        | UiCommand::CloseWorkspaceTeam { .. }
         | UiCommand::AgentTerminalTail { .. } => {}
         UiCommand::ReconcileWorkspaceMembership => reconcile_membership(conn, sink).await?,
         UiCommand::CreateWorkspaceOnly {
@@ -586,6 +587,7 @@ async fn handle_command(
             compose_down,
             remove_worktree,
             force_remove_worktree,
+            remove_clean_team_worktrees,
         } => {
             workspace::close_workspace(
                 conn,
@@ -594,6 +596,7 @@ async fn handle_command(
                 compose_down,
                 remove_worktree,
                 force_remove_worktree,
+                remove_clean_team_worktrees,
             )
             .await?;
         }

@@ -282,6 +282,7 @@ async fn old_literal_setup_keys_follow_the_project_across_folder_aliases() {
             compose_down: false,
             remove_worktree: false,
             force_remove_worktree: false,
+            remove_clean_team_worktrees: false,
         })
         .await
         .unwrap();
@@ -553,6 +554,7 @@ async fn saved_project_setup_survives_reopen_without_inheriting_a_workspace_impo
             compose_down: false,
             remove_worktree: false,
             force_remove_worktree: false,
+            remove_clean_team_worktrees: false,
         })
         .await
         .unwrap();

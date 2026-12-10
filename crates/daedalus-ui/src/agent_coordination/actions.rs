@@ -4,7 +4,7 @@ use daedalus_proto::{PaneId, WorkspaceId};
 use daedalus_ui::agent_board::plans::back_action;
 use daedalus_ui::agent_board::{
     self, Action, AgentBoard, ComposeBox, ConversationFilter, DraftMode, Drawer, Editor,
-    EditorKind, Field, GoalView, PlanAction, PlanView, Popover, TeamAction,
+    EditorKind, Field, GoalView, PlanAction, PlanView, Popover, TeamAction, WorktreeAction,
 };
 use daedalus_ui::layout::HitTarget;
 use daedalus_ui::state::ConnectionState;
@@ -98,6 +98,8 @@ impl DaedalusApp {
                 self.activate_team(action, visible);
                 return;
             }
+            Action::AgentRequest(action) => self.activate_request(action, visible),
+            Action::Worktree(action) => self.activate_worktree(action, visible),
             Action::Plan(action) => self.activate_plan(action),
             Action::Edit(kind) if kind.is_plan() => self.open_plan_editor(kind),
             Action::Conversation(filter) => select_conversation(panel, visible, filter),
@@ -791,7 +793,13 @@ fn toggle_popover(
     if panel.popover == Some(Popover::Policy) {
         panel.discard_approval_draft();
     }
-    let opener = panel.popover.take().map(|open| Action::Popover(Some(open)));
+    let opener = panel.popover.take().map(|open| match open {
+        Popover::RemoveWorktree => panel.worktree_removal.take().map_or_else(
+            || panel.region_focus(),
+            |removal| Action::Worktree(WorktreeAction::Remove(removal.path)),
+        ),
+        _ => Action::Popover(Some(open)),
+    });
     panel.popover = popover;
     panel.focused = match popover {
         Some(Popover::Policy) => {
@@ -804,8 +812,9 @@ fn toggle_popover(
             ))
         }
         Some(Popover::MoreActions) => Some(menu_first.unwrap_or(Action::Toggle)),
-        // Stop team asks from its own control; this path only closes it.
-        Some(Popover::StopTeam) => {
+        // Stop team and a worktree removal ask from their own controls; this path only
+        // closes them.
+        Some(Popover::StopTeam | Popover::RemoveWorktree) => {
             panel.popover = None;
             return false;
         }
@@ -982,12 +991,29 @@ fn close_transient_pickers(panel: &mut AgentBoard, action: &Action) {
     {
         panel.conversation_offset = f32::INFINITY;
     }
+    // The removal confirmation keeps its popover while the person ticks its choices.
+    let removal_choice =
+        matches!(action, Action::Worktree(_)) && panel.popover == Some(Popover::RemoveWorktree);
     if !matches!(
         action,
         Action::Popover(_) | Action::Mode(_) | Action::SaveMode
-    ) && panel.popover.take() == Some(Popover::Policy)
+    ) && !removal_choice
     {
-        panel.discard_approval_draft();
+        match panel.popover.take() {
+            Some(Popover::Policy) => panel.discard_approval_draft(),
+            Some(Popover::RemoveWorktree) => panel.worktree_removal = None,
+            _ => {}
+        }
+    }
+    if !matches!(
+        action,
+        Action::Worktree(
+            WorktreeAction::RemoveAllClean
+                | WorktreeAction::ConfirmRemoveAllClean
+                | WorktreeAction::Cancel
+        )
+    ) {
+        panel.confirm_remove_clean = false;
     }
     if !matches!(action, Action::AgentMenu(_)) {
         panel.more_actions_open = None;

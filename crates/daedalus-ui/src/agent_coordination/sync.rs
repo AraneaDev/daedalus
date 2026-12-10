@@ -330,6 +330,7 @@ impl DaedalusApp {
             return;
         }
         let context = take_reply_context(panel, &result);
+        let snapshot = matches!(result, Ok(Some(_)));
         match result {
             Ok(Some(board)) => apply_board_snapshot(panel, board, &context, ticket, visible),
             Ok(None) => {}
@@ -351,6 +352,10 @@ impl DaedalusApp {
             panel.refresh_at = None;
         }
         self.dispatch_follow_up(context, visible);
+        // The Worktrees section follows every board refresh.
+        if snapshot && visible {
+            self.read_team_worktrees();
+        }
         self.state.sync_agent_board_attention_focus();
         self.request_redraw();
     }

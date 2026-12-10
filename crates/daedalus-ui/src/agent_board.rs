@@ -29,15 +29,17 @@ pub use attention::AttentionTarget;
 pub use editor::{Editor, EditorKind, Field};
 pub use geometry::{
     BoardLayout, BoardScroll, HeaderMenu, Item, header_menu, header_menu_actions, is_header_action,
-    layout, needs_you_first_hidden, needs_you_neighbour,
+    layout, needs_you_controls, needs_you_first_hidden, needs_you_neighbour,
 };
 pub use mission::{FrameMode, Region, Regions, regions};
 pub use model::{
     Action, ActivityType, AgentBoard, ApprovalDraft, ComposeCursor, ConversationFilter, Details,
-    Drawer, GoalView, ParticipantRoster, Popover, TerminalVisit,
+    Drawer, GoalView, ParticipantRoster, Popover, RequestAction, TerminalVisit, WorktreeAction,
+    WorktreeRemoval,
 };
 pub use plans::{PlanAction, PlanView};
 pub use requests::{BeginOutcome, Dispatch, RequestFollowup};
+pub use rows::removable_worktrees;
 use rows::{
     active_plan, append_wrapped, board_events, compose_rows, conversation_feed_rows, roster_rows,
     team_heading_row, team_rows, wall_clock_ms, work_rows,
@@ -171,6 +173,10 @@ impl AgentBoard {
                 }?;
                 Some((text, cursor, error))
             }
+            ComposeBox::Decline => {
+                let (_, reason) = self.decline_draft.as_mut()?;
+                Some((reason, &mut self.decline_cursor, &mut self.decline_error))
+            }
         }
     }
 
@@ -188,6 +194,10 @@ impl AgentBoard {
                     };
                     (text, cursor)
                 }
+                None => ("", model::ComposeCursor::default()),
+            },
+            ComposeBox::Decline => match self.decline_draft.as_ref() {
+                Some((_, reason)) => (reason, self.decline_cursor),
                 None => ("", model::ComposeCursor::default()),
             },
         }
@@ -536,6 +546,8 @@ impl AgentBoard {
             Action::WorkspacePicker
         } else if self.popover == Some(Popover::StopTeam) {
             Action::Team(TeamAction::ConfirmStop(false))
+        } else if self.popover == Some(Popover::RemoveWorktree) {
+            Action::Worktree(WorktreeAction::Cancel)
         } else if self.popover.is_some() {
             Action::Popover(None)
         } else if let Some(draft) = self.team_dialog() {
@@ -581,6 +593,10 @@ impl AgentBoard {
             Action::CloseDetails
         } else if self.agent_drawer.is_some() {
             Action::CloseDrawer
+        } else if self.decline_draft.is_some() {
+            Action::AgentRequest(RequestAction::CancelDecline)
+        } else if self.confirm_remove_clean {
+            Action::Worktree(WorktreeAction::Cancel)
         } else {
             Action::Toggle
         }
@@ -626,6 +642,8 @@ pub enum ComposeBox {
     Conversation,
     Thread,
     Team(TeamField),
+    /// The reason a Decline on an agent request sends.
+    Decline,
 }
 
 impl ComposeBox {
@@ -635,6 +653,7 @@ impl ComposeBox {
             Action::ComposeField => Some(Self::Conversation),
             Action::ThreadField => Some(Self::Thread),
             Action::Team(TeamAction::Field(field)) => Some(Self::Team(*field)),
+            Action::AgentRequest(RequestAction::ReasonField) => Some(Self::Decline),
             _ => None,
         }
     }
@@ -645,6 +664,7 @@ impl ComposeBox {
             Self::Conversation => Action::ComposeField,
             Self::Thread => Action::ThreadField,
             Self::Team(field) => Action::Team(TeamAction::Field(field)),
+            Self::Decline => Action::AgentRequest(RequestAction::ReasonField),
         }
     }
 }

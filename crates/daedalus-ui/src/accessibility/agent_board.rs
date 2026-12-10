@@ -4,11 +4,11 @@ use accesskit::{
     Action as AccessAction, ActionData, ActionRequest, HasPopup, Live, Node, NodeId, Orientation,
     Role, TreeId,
 };
-use daedalus_proto::{WorkspaceId, agent_bus::Request, board_copy};
+use daedalus_proto::{WorkspaceId, agent_bus::Request, agent_team, board_copy};
 use daedalus_ui::{
     agent_board::{
         self, Action, Appearance, BoardLayout, BoardScroll, ComposeBox, EditorKind, Item,
-        PlanAction, Region, TeamAction,
+        PlanAction, Region, RequestAction, TeamAction, WorktreeAction,
     },
     layout::{Rect, WorkspaceControl, WorkspaceLayout},
     state::{AppState, ConnectionState},
@@ -283,9 +283,30 @@ fn describe_action(
                 state.agent_board.more_actions_open.as_ref() == Some(name),
             );
         }
+        Action::Worktree(WorktreeAction::Toggle) => {
+            set_disclosure(child, state.agent_board.worktrees_open);
+        }
+        // A worktree's buttons name the worktree they act on.
+        Action::Worktree(WorktreeAction::Remove(path) | WorktreeAction::CopyPath(path)) => {
+            child.set_description(agent_team::worktree_path(path));
+            if matches!(action, Action::Worktree(WorktreeAction::Remove(_))) {
+                child.set_has_popup(HasPopup::Dialog);
+                set_disclosure(
+                    child,
+                    state.agent_board.popover == Some(agent_board::Popover::RemoveWorktree)
+                        && state
+                            .agent_board
+                            .worktree_removal
+                            .as_ref()
+                            .is_some_and(|removal| removal.path == *path),
+                );
+            }
+        }
         Action::Popover(Some(popover)) => {
             child.set_has_popup(match popover {
-                agent_board::Popover::Policy | agent_board::Popover::StopTeam => HasPopup::Dialog,
+                agent_board::Popover::Policy
+                | agent_board::Popover::StopTeam
+                | agent_board::Popover::RemoveWorktree => HasPopup::Dialog,
                 agent_board::Popover::MoreActions => HasPopup::Menu,
             });
             set_disclosure(child, state.agent_board.popover == Some(*popover));
@@ -620,6 +641,11 @@ pub(super) fn append(
                     ComposeBox::Team(field) => {
                         (field.label(), panel.compose_value(which), field.label())
                     }
+                    ComposeBox::Decline => (
+                        agent_team::DECLINE_REASON,
+                        panel.compose_value(which),
+                        agent_team::DECLINE_REASON,
+                    ),
                 };
                 let mut child =
                     editable_field(name, value, run, panel.compose_selection(which), nodes);
@@ -874,6 +900,19 @@ pub(super) fn action(
             AccessAction::SetValue,
             Some(ActionData::Value(text)),
         ) => Some(Action::Team(TeamAction::SetText(*field, text.to_string()))),
+        (
+            Some(Action::AgentRequest(RequestAction::ReasonField)),
+            AccessAction::SetValue,
+            Some(ActionData::Value(text)),
+        ) => Some(Action::AgentRequest(RequestAction::SetReason(
+            text.to_string(),
+        ))),
+        (
+            Some(Action::Worktree(WorktreeAction::Toggle)),
+            desired @ (AccessAction::Expand | AccessAction::Collapse),
+            _,
+        ) => (state.agent_board.worktrees_open == (desired == AccessAction::Collapse))
+            .then_some(Action::Worktree(WorktreeAction::Toggle)),
         (
             Some(action @ Action::Team(TeamAction::Picker(which))),
             desired @ (AccessAction::Expand | AccessAction::Collapse),

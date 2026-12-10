@@ -7,6 +7,7 @@ mod participants;
 mod team;
 mod team_dialog;
 mod work;
+mod worktrees;
 
 pub(super) use conversation::{compose_rows, conversation_feed_rows};
 pub(super) use details::task_drawer;
@@ -15,6 +16,8 @@ pub(super) use participants::agent_drawer;
 pub(super) use team::{roster_rows, team_heading_row, team_rows};
 pub(super) use team_dialog::{mode_switch, team_dialog};
 pub(super) use work::work_rows;
+pub use worktrees::removable_worktrees;
+pub(super) use worktrees::{listed_worktrees, removal_rows, worktree_rows};
 
 use super::label_layout::{board_label_width, with_board_label_layout};
 use super::{AgentBoard, Appearance, Rows, label};

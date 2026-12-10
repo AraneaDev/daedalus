@@ -169,6 +169,7 @@ async fn v2_gateway_reconciles_retries_and_attributes_legacy_and_typed_writes_on
             compose_down: false,
             remove_worktree: false,
             force_remove_worktree: false,
+            remove_clean_team_worktrees: false,
         },
         ActionOrigin::AutomationAuthenticated,
     )

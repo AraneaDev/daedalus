@@ -549,7 +549,7 @@ impl DaedalusApp {
 
     /// Sends a team action for the board's workspace; `None` when it could not be sent,
     /// with the reason on the board.
-    fn send_team(&mut self, request: ActionRequest) -> Option<Uuid> {
+    pub(super) fn send_team(&mut self, request: ActionRequest) -> Option<Uuid> {
         let panel = &mut self.state.agent_board;
         let workspace_id = panel.workspace?;
         let ticket = Uuid::new_v4();
@@ -578,10 +578,12 @@ impl DaedalusApp {
         ticket: Uuid,
         result: Result<Reply, String>,
     ) {
-        let panel = &mut self.state.agent_board;
-        if panel.workspace != Some(workspace_id) {
+        if self.state.agent_board.workspace != Some(workspace_id)
+            || self.receive_team_answer(ticket, &result)
+        {
             return;
         }
+        let panel = &mut self.state.agent_board;
         if panel.team_shapes_pending == Some(ticket) {
             panel.team_shapes_pending = None;
             match result {
@@ -666,7 +668,7 @@ impl DaedalusApp {
     }
 
     /// Reads the board again, quietly, so the cards follow a start or a stop.
-    fn refresh_after_team_change(&mut self) {
+    pub(super) fn refresh_after_team_change(&mut self) {
         let now = Instant::now();
         self.state.agent_board.refresh_at = Some(now);
         self.poll_agent_board(now);

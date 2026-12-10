@@ -512,6 +512,107 @@ pub fn delete_shape_confirm(name: &str) -> String {
     format!("Delete {name}")
 }
 
+// A lead's request for another agent, answered on its Needs you row.
+/// Opens Add an agent with what the lead asked for; Start there answers the request.
+pub const CHANGE_REQUEST: &str = "Change…";
+pub const DECLINE: &str = "Decline";
+pub const START_IT: &str = "Start it";
+/// The optional reason Decline sends the lead.
+pub const DECLINE_REASON: &str = "Reason (optional)";
+
+// The Worktrees section at the bottom of the Team column, and the close dialog.
+pub const WORKTREES: &str = "Worktrees";
+pub const COPY_PATH: &str = "Copy path";
+pub const PATH_COPIED: &str = "Path copied.";
+pub const REMOVE: &str = "Remove";
+pub const REMOVE_ALL_CLEAN: &str = "Remove all clean";
+pub const ALSO_DELETE_BRANCH: &str = "Also delete the branch";
+/// The close dialog, while a team runs in the workspace.
+pub const CLOSE_STOPS_TEAM: &str = "Stops the team and closes its terminals first.";
+
+/// How many changed paths a removal names before it counts the rest.
+const NAMED_CHANGES: usize = 5;
+
+/// Clean: nothing uncommitted, no commits beyond the base, and git could read it. Whether
+/// the agent is on the board does not matter here; Remove all clean also skips those.
+pub fn is_clean(status: &WorktreeStatus) -> bool {
+    status.uncommitted == 0 && status.ahead == 0 && status.error.is_none()
+}
+
+/// The section's heading, which opens and closes it: "Worktrees · 3".
+pub fn worktrees_heading(count: usize) -> String {
+    format!("{WORKTREES} · {count}")
+}
+
+/// A worktree's folder as the section shows it, with hidden characters taken out.
+pub fn worktree_path(path: &std::path::Path) -> String {
+    crate::board_copy::visible(&path.display().to_string())
+}
+
+/// The removal confirmation's title.
+pub fn remove_worktree_title(agent: &str) -> String {
+    format!("Remove the worktree for {agent}?")
+}
+
+/// What a removal loses: the changed paths, the first few by name. Empty without changes.
+pub fn uncommitted_lost(changes: &[String]) -> String {
+    if changes.is_empty() {
+        return String::new();
+    }
+    let named: Vec<String> = changes
+        .iter()
+        .take(NAMED_CHANGES)
+        .map(|path| crate::board_copy::visible(path))
+        .collect();
+    let mut paths = named.join(", ");
+    if changes.len() > NAMED_CHANGES {
+        paths.push_str(&format!(" and {} more", changes.len() - NAMED_CHANGES));
+    }
+    format!(
+        "It has {}: {paths}. They will be lost.",
+        plural(changes.len(), "uncommitted change", "uncommitted changes")
+    )
+}
+
+/// A removal whose agent is still on the board closes that agent's terminal first.
+pub fn closes_agent_terminal(agent: &str) -> String {
+    format!("{agent} is still on the board. Its terminal will be closed first.")
+}
+
+/// Asked before an unmerged branch is deleted with its worktree.
+pub fn unmerged_branch(branch: &str, base: &str) -> String {
+    format!("{branch} is not merged into {base}. Delete it anyway?")
+}
+
+/// Removing a worktree deletes the files git ignores in it too.
+pub fn ignored_files_deleted(worktrees: usize) -> &'static str {
+    if worktrees == 1 {
+        "Ignored files in it are deleted too."
+    } else {
+        "Ignored files in them are deleted too."
+    }
+}
+
+/// The close dialog's checkbox, and the second step of Remove all clean.
+pub fn remove_clean_worktrees(count: usize) -> String {
+    format!(
+        "Remove {}",
+        plural(count, "clean worktree", "clean worktrees")
+    )
+}
+
+/// The close dialog, for a worktree it keeps because of its uncommitted changes.
+pub fn worktree_kept(agent: &str, uncommitted: u32) -> String {
+    format!(
+        "{agent}'s worktree has {} and is kept.",
+        plural(
+            uncommitted as usize,
+            "uncommitted change",
+            "uncommitted changes"
+        )
+    )
+}
+
 impl Place {
     pub const ALL: [Self; 2] = [Self::Shared, Self::Worktree];
 
@@ -695,6 +796,89 @@ mod tests {
                 goal_not_sent(case["error"].as_str().unwrap()),
                 case["text"].as_str().unwrap()
             );
+        }
+    }
+
+    #[test]
+    fn the_request_and_worktree_copy_fixture_matches() {
+        let fixture = fixture();
+        let text = |case: &Value| case["text"].as_str().unwrap().to_string();
+        let count = |case: &Value| case["count"].as_u64().unwrap() as usize;
+        let labels = &fixture["request_labels"];
+        for (key, value) in [
+            ("change", CHANGE_REQUEST),
+            ("decline", DECLINE),
+            ("start_it", START_IT),
+            ("decline_reason", DECLINE_REASON),
+        ] {
+            assert_eq!(labels[key].as_str(), Some(value), "{key}");
+        }
+        let labels = &fixture["worktree_labels"];
+        for (key, value) in [
+            ("worktrees", WORKTREES),
+            ("copy_path", COPY_PATH),
+            ("path_copied", PATH_COPIED),
+            ("remove", REMOVE),
+            ("remove_all_clean", REMOVE_ALL_CLEAN),
+            ("also_delete_branch", ALSO_DELETE_BRANCH),
+            ("close_stops_team", CLOSE_STOPS_TEAM),
+        ] {
+            assert_eq!(labels[key].as_str(), Some(value), "{key}");
+        }
+        for case in fixture["worktrees_heading"].as_array().unwrap() {
+            assert_eq!(worktrees_heading(count(case)), text(case));
+        }
+        for case in fixture["is_clean"].as_array().unwrap() {
+            let status: WorktreeStatus = serde_json::from_value(case["status"].clone()).unwrap();
+            assert_eq!(
+                is_clean(&status),
+                case["clean"].as_bool().unwrap(),
+                "{case}"
+            );
+        }
+        for case in fixture["remove_worktree_title"].as_array().unwrap() {
+            assert_eq!(
+                remove_worktree_title(case["agent"].as_str().unwrap()),
+                text(case)
+            );
+        }
+        for case in fixture["uncommitted_lost"].as_array().unwrap() {
+            let changes: Vec<String> = serde_json::from_value(case["changes"].clone()).unwrap();
+            assert_eq!(uncommitted_lost(&changes), text(case));
+        }
+        for case in fixture["closes_agent_terminal"].as_array().unwrap() {
+            assert_eq!(
+                closes_agent_terminal(case["agent"].as_str().unwrap()),
+                text(case)
+            );
+        }
+        for case in fixture["unmerged_branch"].as_array().unwrap() {
+            assert_eq!(
+                unmerged_branch(
+                    case["branch"].as_str().unwrap(),
+                    case["base"].as_str().unwrap()
+                ),
+                text(case)
+            );
+        }
+        for case in fixture["ignored_files_deleted"].as_array().unwrap() {
+            assert_eq!(ignored_files_deleted(count(case)), text(case));
+        }
+        for case in fixture["remove_clean_worktrees"].as_array().unwrap() {
+            assert_eq!(remove_clean_worktrees(count(case)), text(case));
+        }
+        for case in fixture["worktree_kept"].as_array().unwrap() {
+            assert_eq!(
+                worktree_kept(
+                    case["agent"].as_str().unwrap(),
+                    case["uncommitted"].as_u64().unwrap() as u32
+                ),
+                text(case)
+            );
+        }
+        for case in fixture["worktree_path"].as_array().unwrap() {
+            let path = std::path::Path::new(case["path"].as_str().unwrap());
+            assert_eq!(worktree_path(path), text(case));
         }
     }
 

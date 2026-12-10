@@ -2,7 +2,7 @@ use super::{BoardScrollRegion, DaedalusApp, close_goal_lead_picker_unless};
 use daedalus_proto::agent_bus::Outcome;
 use daedalus_ui::agent_board::plans::back_action;
 use daedalus_ui::agent_board::{
-    self, Action, BoardLayout, ComposeBox, PlanAction, TeamAction, TeamField,
+    self, Action, BoardLayout, ComposeBox, PlanAction, RequestAction, TeamAction, TeamField,
 };
 use daedalus_ui::input::SearchMove;
 use winit::keyboard::{Key, NamedKey};
@@ -225,6 +225,7 @@ impl DaedalusApp {
                         .map_or_else(String::new, |draft| draft.shape_name.clone()),
                 )),
                 ComposeBox::Team(_) => return,
+                ComposeBox::Decline => Action::AgentRequest(RequestAction::SendDecline),
             }),
             Key::Named(NamedKey::Tab | NamedKey::ArrowUp | NamedKey::ArrowDown) => {
                 self.move_agent_board_focus(

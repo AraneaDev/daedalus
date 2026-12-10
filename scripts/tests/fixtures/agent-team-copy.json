@@ -365,5 +365,205 @@
       "error": "the lead is offline",
       "text": "The goal was not sent \u00b7 the lead is offline"
     }
+  ],
+  "request_labels": {
+    "change": "Change\u2026",
+    "decline": "Decline",
+    "start_it": "Start it",
+    "decline_reason": "Reason (optional)"
+  },
+  "worktree_labels": {
+    "worktrees": "Worktrees",
+    "copy_path": "Copy path",
+    "path_copied": "Path copied.",
+    "remove": "Remove",
+    "remove_all_clean": "Remove all clean",
+    "also_delete_branch": "Also delete the branch",
+    "close_stops_team": "Stops the team and closes its terminals first."
+  },
+  "worktrees_heading": [
+    {
+      "count": 1,
+      "text": "Worktrees \u00b7 1"
+    },
+    {
+      "count": 3,
+      "text": "Worktrees \u00b7 3"
+    }
+  ],
+  "is_clean": [
+    {
+      "status": {
+        "path": "/w/builder-1",
+        "branch": "team/builder-1",
+        "base_branch": "master",
+        "agent": "builder-1",
+        "agent_on_board": false,
+        "uncommitted": 0,
+        "changes": [],
+        "ahead": 0,
+        "merged": true
+      },
+      "clean": true
+    },
+    {
+      "status": {
+        "path": "/w/builder-1",
+        "branch": "team/builder-1",
+        "base_branch": "master",
+        "agent": "builder-1",
+        "agent_on_board": true,
+        "uncommitted": 0,
+        "changes": [],
+        "ahead": 0,
+        "merged": true
+      },
+      "clean": true
+    },
+    {
+      "status": {
+        "path": "/w/builder-1",
+        "branch": "team/builder-1",
+        "base_branch": "master",
+        "agent": "builder-1",
+        "agent_on_board": false,
+        "uncommitted": 2,
+        "changes": [
+          "a.rs",
+          "b.rs"
+        ],
+        "ahead": 0,
+        "merged": true
+      },
+      "clean": false
+    },
+    {
+      "status": {
+        "path": "/w/builder-1",
+        "branch": "team/builder-1",
+        "base_branch": "master",
+        "agent": "builder-1",
+        "agent_on_board": false,
+        "uncommitted": 0,
+        "changes": [],
+        "ahead": 1,
+        "merged": false
+      },
+      "clean": false
+    },
+    {
+      "status": {
+        "path": "/w/builder-1",
+        "branch": "team/builder-1",
+        "base_branch": "master",
+        "agent": "builder-1",
+        "agent_on_board": false,
+        "uncommitted": 0,
+        "changes": [],
+        "ahead": 0,
+        "merged": true,
+        "error": "git status failed"
+      },
+      "clean": false
+    }
+  ],
+  "remove_worktree_title": [
+    {
+      "agent": "builder-1",
+      "text": "Remove the worktree for builder-1?"
+    }
+  ],
+  "uncommitted_lost": [
+    {
+      "changes": [
+        "src/a.rs"
+      ],
+      "text": "It has 1 uncommitted change: src/a.rs. They will be lost."
+    },
+    {
+      "changes": [
+        "src/a.rs",
+        "notes.md"
+      ],
+      "text": "It has 2 uncommitted changes: src/a.rs, notes.md. They will be lost."
+    },
+    {
+      "changes": [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e",
+        "f",
+        "g"
+      ],
+      "text": "It has 7 uncommitted changes: a, b, c, d, e and 2 more. They will be lost."
+    },
+    {
+      "changes": [
+        "safe\u202etxt.exe",
+        "zero\u200bwidth"
+      ],
+      "text": "It has 2 uncommitted changes: safetxt.exe, zerowidth. They will be lost."
+    },
+    {
+      "changes": [],
+      "text": ""
+    }
+  ],
+  "closes_agent_terminal": [
+    {
+      "agent": "builder-1",
+      "text": "builder-1 is still on the board. Its terminal will be closed first."
+    }
+  ],
+  "unmerged_branch": [
+    {
+      "branch": "team/builder-1",
+      "base": "master",
+      "text": "team/builder-1 is not merged into master. Delete it anyway?"
+    }
+  ],
+  "ignored_files_deleted": [
+    {
+      "count": 1,
+      "text": "Ignored files in it are deleted too."
+    },
+    {
+      "count": 2,
+      "text": "Ignored files in them are deleted too."
+    }
+  ],
+  "remove_clean_worktrees": [
+    {
+      "count": 1,
+      "text": "Remove 1 clean worktree"
+    },
+    {
+      "count": 2,
+      "text": "Remove 2 clean worktrees"
+    }
+  ],
+  "worktree_kept": [
+    {
+      "agent": "builder-1",
+      "uncommitted": 1,
+      "text": "builder-1's worktree has 1 uncommitted change and is kept."
+    },
+    {
+      "agent": "reviewer",
+      "uncommitted": 4,
+      "text": "reviewer's worktree has 4 uncommitted changes and is kept."
+    }
+  ],
+  "worktree_path": [
+    {
+      "path": "/w/builder-1",
+      "text": "/w/builder-1"
+    },
+    {
+      "path": "/w/evil\u202eexe.txt",
+      "text": "/w/evilexe.txt"
+    }
   ]
 }

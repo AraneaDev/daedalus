@@ -121,6 +121,12 @@ impl DaedalusApp {
                 ticket,
                 result,
             } => self.receive_agent_team(workspace_id, ticket, *result),
+            UiEvent::CloseWorkspaceTeam {
+                workspace_id,
+                ticket,
+                team_running,
+                worktrees,
+            } => self.receive_close_workspace_team(workspace_id, ticket, team_running, *worktrees),
             UiEvent::WorkbenchCapability(supported) => {
                 self.state.daemon_features.workbench = supported
             }

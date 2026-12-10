@@ -114,6 +114,77 @@ impl Transport<'_> {
     }
 }
 
+impl Transport<'_> {
+    /// The close dialog's read of the workspace being closed: its board, for whether a team
+    /// runs, and its team worktrees.
+    pub(super) fn close_team(&self, workspace_id: WorkspaceId, ticket: Uuid) -> CloseTeamOperation {
+        CloseTeamOperation {
+            workspace_id,
+            ticket,
+            board: self.connection.prepare_background(ClientMessage::AgentBus {
+                workspace_id,
+                request: Request::Board,
+            }),
+            worktrees: self.connection.action_message_with_id(
+                ActionRequest::TeamWorktrees { workspace_id },
+                Some(ticket),
+            ),
+            endpoint: self.endpoint.to_owned(),
+            token: self.token.map(str::to_owned),
+        }
+    }
+}
+
+pub(super) struct CloseTeamOperation {
+    workspace_id: WorkspaceId,
+    ticket: Uuid,
+    board: ClientMessage,
+    worktrees: ClientMessage,
+    endpoint: PathBuf,
+    token: Option<String>,
+}
+
+impl CloseTeamOperation {
+    pub(super) fn failure(&self) -> LaneFailure {
+        LaneFailure::CloseWorkspaceTeam {
+            workspace_id: self.workspace_id,
+            ticket: self.ticket,
+        }
+    }
+
+    pub(super) async fn run(self) -> Option<UiEvent> {
+        let token = self.token.as_deref();
+        let team_running = read_board(&self.endpoint, token, self.board)
+            .await
+            .is_ok_and(|board| board.team.is_some());
+        let read = async {
+            match background_rpc::request_if(
+                &self.endpoint,
+                token,
+                "agent teams",
+                self.worktrees,
+                || true,
+            )
+            .await?
+            {
+                ResponsePayload::AgentTeam(agent_team::Reply::Worktrees { worktrees }) => {
+                    Ok(worktrees)
+                }
+                _ => Err(agent_team::TEAM_ACTION_UNEXPECTED_REPLY.into()),
+            }
+        };
+        let worktrees = tokio::time::timeout(Duration::from_secs(10), read)
+            .await
+            .unwrap_or_else(|_| Err(agent_team::TEAM_ACTION_TIMED_OUT.into()));
+        Some(UiEvent::CloseWorkspaceTeam {
+            workspace_id: self.workspace_id,
+            ticket: self.ticket,
+            team_running,
+            worktrees: Box::new(worktrees),
+        })
+    }
+}
+
 /// A team action, modelled on `ManagedOperation`: one typed request whose reply is a team
 /// reply. Starting agents opens terminals and may create worktrees, so it gets longer.
 pub(super) struct TeamOperation {

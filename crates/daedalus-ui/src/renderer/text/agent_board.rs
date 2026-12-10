@@ -434,6 +434,9 @@ impl TextRenderer {
             Some(Action::Team(TeamAction::Field(field))) => {
                 self.board_compose_field(state, theme, spec, ComposeBox::Team(field))
             }
+            Some(Action::AgentRequest(crate::agent_board::RequestAction::ReasonField)) => {
+                self.board_compose_field(state, theme, spec, ComposeBox::Decline)
+            }
             Some(Action::TaskDetails(_)) => {
                 self.board_task_details_label(item, state, theme, spec, rect, padding);
             }

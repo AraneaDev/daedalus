@@ -23,6 +23,10 @@ pub(super) enum LaneFailure {
         workspace_id: WorkspaceId,
         ticket: Uuid,
     },
+    CloseWorkspaceTeam {
+        workspace_id: WorkspaceId,
+        ticket: Uuid,
+    },
     ActionFeed {
         token: u64,
     },
@@ -99,6 +103,15 @@ impl LaneFailure {
                 workspace_id,
                 ticket,
                 result: Box::new(Err(daedalus_proto::agent_team::TEAM_ACTION_FAILED.into())),
+            },
+            Self::CloseWorkspaceTeam {
+                workspace_id,
+                ticket,
+            } => UiEvent::CloseWorkspaceTeam {
+                workspace_id,
+                ticket,
+                team_running: false,
+                worktrees: Box::new(Err(daedalus_proto::agent_team::TEAM_ACTION_FAILED.into())),
             },
             Self::ActionFeed { token } => UiEvent::ActionFeedPage {
                 token,

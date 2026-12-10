@@ -1,13 +1,14 @@
 pub use super::model::AttentionTarget;
 use super::model::Target;
 use super::{
-    Action, AgentBoard, Appearance, EditorKind, PlanAction, PlanView, Rows, board_events, control,
-    is_visible, label, plan_queries,
+    Action, AgentBoard, Appearance, EditorKind, PlanAction, PlanView, RequestAction, Rows,
+    TeamAction, board_events, control, is_visible, label, plan_queries,
 };
 use crate::state::AppState;
 use daedalus_proto::AgentState;
 use daedalus_proto::agent_bus::{Board, EventKind, Outcome, PERSON};
 use daedalus_proto::agent_plan::{PlanStatus, TaskAccess, TaskStatus};
+use daedalus_proto::agent_team;
 use daedalus_proto::board_copy;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
@@ -80,6 +81,45 @@ impl AttentionTarget {
 }
 
 impl AgentBoard {
+    /// The control that leads a request's Needs you row: its reason field while Decline
+    /// asks for one, otherwise "Change…".
+    pub fn request_row_control(&self, request: uuid::Uuid) -> Option<Action> {
+        let workspace = self.workspace?;
+        Some(
+            if self
+                .decline_draft
+                .as_ref()
+                .is_some_and(|(asked, _)| *asked == request)
+            {
+                Action::AgentRequest(RequestAction::ReasonField)
+            } else {
+                Action::Attention(AttentionTarget {
+                    workspace,
+                    kind: Target::AgentRequest(request),
+                })
+            },
+        )
+    }
+
+    /// Whether `action` is one of the controls on a request's row.
+    pub fn on_request_row(&self, request: uuid::Uuid, action: &Action) -> bool {
+        match action {
+            Action::Attention(target) => target.kind == Target::AgentRequest(request),
+            Action::AgentRequest(RequestAction::Start(id) | RequestAction::Decline(id)) => {
+                *id == request
+            }
+            Action::AgentRequest(
+                RequestAction::ReasonField
+                | RequestAction::SendDecline
+                | RequestAction::CancelDecline,
+            ) => self
+                .decline_draft
+                .as_ref()
+                .is_some_and(|(asked, _)| *asked == request),
+            _ => false,
+        }
+    }
+
     pub fn first_task_approval(&self) -> Option<Action> {
         let board = self.snapshot.as_ref()?;
         let target = AttentionTarget {
@@ -138,6 +178,34 @@ pub(super) fn attention_rows(state: &AppState, board: &Board) -> Rows {
                 Some(reason) => format!("{reason} · {}", item.reason),
                 None => item.reason,
             };
+            // Declining a request asks for its reason on the row.
+            if let Target::AgentRequest(id) = item.target.kind
+                && state
+                    .agent_board
+                    .decline_draft
+                    .as_ref()
+                    .is_some_and(|(asked, _)| *asked == id)
+            {
+                return vec![
+                    label(item.title, Appearance::AttentionTitle),
+                    label(reason, Appearance::AttentionReason),
+                    control(
+                        agent_team::DECLINE_REASON,
+                        Action::AgentRequest(RequestAction::ReasonField),
+                        Appearance::Input,
+                    ),
+                    control(
+                        agent_team::DECLINE,
+                        Action::AgentRequest(RequestAction::SendDecline),
+                        Appearance::Danger,
+                    ),
+                    control(
+                        agent_team::CANCEL,
+                        Action::AgentRequest(RequestAction::CancelDecline),
+                        Appearance::Button,
+                    ),
+                ];
+            }
             let mut row = vec![
                 label(item.title, Appearance::AttentionTitle),
                 label(reason, Appearance::AttentionReason),
@@ -180,6 +248,29 @@ fn items(panel: &AgentBoard, board: &Board) -> Vec<Item> {
             more,
         });
     };
+
+    // A lead's requests for more agents, in the order they came.
+    if let Some(team) = board.team.as_ref() {
+        for (position, asked) in board.agent_requests.iter().enumerate() {
+            add(
+                Target::AgentRequest(asked.id),
+                agent_team::request_title(asked, team, position),
+                board_copy::request_reason(&asked.reason),
+                agent_team::CHANGE_REQUEST,
+                Action::Team(TeamAction::OpenFromRequest(asked.id)),
+                vec![
+                    (
+                        agent_team::DECLINE.into(),
+                        Action::AgentRequest(RequestAction::Decline(asked.id)),
+                    ),
+                    (
+                        agent_team::START_IT.into(),
+                        Action::AgentRequest(RequestAction::Start(asked.id)),
+                    ),
+                ],
+            );
+        }
+    }
 
     let plan_board = panel.plans.board.as_ref().filter(|_| panel.plans_supported);
     let active = plan_board.and_then(|board| board.active.as_ref());

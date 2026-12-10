@@ -3,9 +3,9 @@ use super::{
     CHROME_SUB_LINE_HEIGHT_LOGICAL, ChromeLineSpec, ChromeText, Rect, TextRenderer, Theme,
 };
 use crate::layout::overlays::{
-    close_modal_cancel_rect, close_modal_compose_rect, close_modal_confirm_rect,
+    close_dialog_rect, close_modal_cancel_rect, close_modal_compose_rect, close_modal_confirm_rect,
     close_modal_dirty_banner_rect, close_modal_force_rect, close_modal_impact_rect,
-    close_modal_metrics, close_modal_worktree_rect, close_workspace_modal_rect, modal_choice_box,
+    close_modal_metrics, close_modal_team_rows, close_modal_worktree_rect, modal_choice_box,
 };
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::theme;
@@ -20,7 +20,7 @@ impl TextRenderer {
     ) {
         let s = self.scale_factor;
         let cm = &state.close_modal;
-        let modal = close_workspace_modal_rect(screen_w, screen_h, s);
+        let modal = close_dialog_rect(screen_w, screen_h, s, cm);
 
         let metrics = close_modal_metrics(modal, s);
         let dpi = s;
@@ -187,6 +187,16 @@ impl TextRenderer {
                 } else {
                     theme.text_muted
                 },
+            );
+        }
+
+        // The team: that it stops first, its clean worktrees, and the ones kept.
+        for (rect, text, checkbox) in close_modal_team_rows(modal, cm, dpi) {
+            push_checkbox_text(
+                rect,
+                checkbox.then_some(cm.remove_clean_team_worktrees),
+                &text,
+                theme.text_muted,
             );
         }
 

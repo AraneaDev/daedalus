@@ -599,6 +599,7 @@ impl DaedalusApp {
             | UiAction::CloseModalToggleCompose
             | UiAction::CloseModalToggleWorktree
             | UiAction::CloseModalToggleForce
+            | UiAction::CloseModalToggleTeamWorktrees
             | UiAction::CloseModalConfirm
             | UiAction::CloseModalActivate
             | UiAction::CloseModalCycleFocus(_)

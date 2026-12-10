@@ -181,6 +181,8 @@ impl AgentBoard {
             self.error = Some("Reconnect to review agent tasks.".into());
         }
         self.refresh_at = None;
+        // Nor may a worktrees read the next board refresh sends again.
+        self.worktrees_pending = None;
         // A terminal read lost with the connection must not hold up the next one.
         if self.tail_pending.take().is_some() || self.agent_drawer.is_some() {
             self.tail_refresh_at = self.agent_drawer.as_ref().map(|_| Instant::now());

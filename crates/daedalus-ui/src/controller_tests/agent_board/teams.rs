@@ -15,6 +15,8 @@ use daedalus_ui::agent_board::{
 use daedalus_ui::state::GlobalCommand;
 use winit::keyboard::{Key, NamedKey};
 
+mod requests_and_worktrees;
+
 fn member(name: &str, pane: daedalus_proto::PaneId, online: bool) -> Participant {
     Participant {
         name: name.into(),
@@ -69,6 +71,10 @@ fn team_command(w: &Workbench) -> (uuid::Uuid, ActionRequest) {
     for command in w.commands.try_iter() {
         match command {
             UiCommand::AgentTeam {
+                request: ActionRequest::TeamWorktrees { .. },
+                ..
+            } => continue,
+            UiCommand::AgentTeam {
                 ticket, request, ..
             } => return (ticket, request),
             UiCommand::AgentBoard { .. }
@@ -84,7 +90,7 @@ fn team_command(w: &Workbench) -> (uuid::Uuid, ActionRequest) {
 fn no_team_command(w: &Workbench) {
     for command in w.commands.try_iter() {
         assert!(
-            !matches!(command, UiCommand::AgentTeam { .. }),
+            !matches!(command, UiCommand::AgentTeam { .. }) || background_read(&command),
             "unexpected {command:?}"
         );
     }
