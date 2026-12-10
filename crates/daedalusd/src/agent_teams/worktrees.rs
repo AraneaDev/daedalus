@@ -132,6 +132,16 @@ fn changed_paths(porcelain: &str) -> Vec<String> {
     paths
 }
 
+/// Whether the worktree at `path` has no branch checked out.
+pub(crate) fn detached(path: &Path) -> Result<bool, String> {
+    let out = git(path, &["symbolic-ref", "--quiet", "HEAD"])?;
+    match out.status.code() {
+        Some(0) => Ok(false),
+        Some(1) => Ok(true),
+        _ => Err(format!("git symbolic-ref failed: {}", out.stderr.trim())),
+    }
+}
+
 /// `git branch -d`, or `-D` when `force` is set.
 pub(crate) fn delete_branch(repo: &Path, branch: &str, force: bool) -> Result<(), String> {
     let flag = if force { "-D" } else { "-d" };

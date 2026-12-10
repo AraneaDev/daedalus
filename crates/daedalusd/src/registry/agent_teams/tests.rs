@@ -990,6 +990,52 @@ async fn an_unmerged_branch_is_deleted_only_after_confirmation() {
 }
 
 #[tokio::test]
+async fn commits_on_a_detached_head_are_removed_only_after_confirmation() {
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    crew(
+        &fixture,
+        vec![
+            agent("builder", AgentClient::Claude, Place::Worktree),
+            agent("scout", AgentClient::Claude, Place::Worktree),
+        ],
+    )
+    .await;
+    stop(&fixture).await;
+    let builder = worktree_of(&fixture, "builder");
+    git(&builder, &["checkout", "-q", "--detach"]);
+    git(
+        &builder,
+        &["commit", "-q", "--allow-empty", "-m", "detached work"],
+    );
+    assert_eq!(
+        remove(&fixture, &builder, PLAIN).await,
+        refused(
+            "The worktree for builder has 1 commit on no branch that is not in main. Confirm to remove the worktree anyway."
+        )
+    );
+    assert!(builder.exists());
+    let confirmed = Removal {
+        confirm_unmerged: true,
+        ..PLAIN
+    };
+    assert_eq!(
+        remove(&fixture, &builder, confirmed).await,
+        Ok(removed_only(&builder))
+    );
+    assert!(!builder.exists());
+
+    // Commits on the branch stay with the kept branch, so they need no confirmation.
+    let scout = worktree_of(&fixture, "scout");
+    git(&scout, &["commit", "-q", "--allow-empty", "-m", "work"]);
+    assert_eq!(
+        remove(&fixture, &scout, PLAIN).await,
+        Ok(removed_only(&scout))
+    );
+    assert!(fixture.team_branches().contains("team/scout"));
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn remove_all_clean_skips_dirty_worktrees_and_agents_on_the_board() {
     let fixture = Fixture::new(&[AgentClient::Claude]).await;
     crew(

@@ -3,7 +3,7 @@
 
 use super::message;
 use crate::agent_teams::store::TeamWorktree;
-use crate::agent_teams::worktrees::{delete_branch as delete_team_branch, status};
+use crate::agent_teams::worktrees::{delete_branch as delete_team_branch, detached, status};
 use crate::registry::{ProtoError, Registry, WorkspaceId, WorktreeRemoval};
 use crate::worktree::remove_worktree;
 use daedalus_proto::agent_bus::Request;
@@ -322,6 +322,29 @@ impl Registry {
         };
         if let Some(refusal) = unconfirmed_changes(agent, &status.changes, removal.confirmed) {
             return Err(invalid(refusal));
+        }
+        // Commits on a detached HEAD are on no branch, so removing the worktree loses them.
+        if status.ahead > 0 && !removal.confirm_unmerged {
+            let path = record.path.clone();
+            let detached = tokio::task::spawn_blocking(move || detached(&path))
+                .await
+                .map_err(|error| ProtoError::Internal(error.to_string()))?
+                .map_err(|error| {
+                    invalid(format!(
+                        "The worktree for {agent} could not be read: {error}"
+                    ))
+                })?;
+            if detached {
+                let commits = match status.ahead {
+                    1 => "1 commit".to_owned(),
+                    count => format!("{count} commits"),
+                };
+                return Err(invalid(format!(
+                    "The worktree for {agent} has {commits} on no branch that {} not in {}. Confirm to remove the worktree anyway.",
+                    if status.ahead == 1 { "is" } else { "are" },
+                    status.base_branch
+                )));
+            }
         }
         if removal.delete_branch && !status.merged && !removal.confirm_unmerged {
             return Err(invalid(format!(
