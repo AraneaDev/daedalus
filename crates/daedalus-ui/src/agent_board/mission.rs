@@ -3,13 +3,17 @@
 //! each region with its rows.
 
 use crate::geometry::Rect;
+use daedalus_proto::board_copy;
 
 /// Outer margin of the board on desktop widths, in logical pixels.
 pub(crate) const MARGIN: f32 = 24.;
 /// Space between two regions, in logical pixels.
 pub(crate) const GUTTER: f32 = 16.;
-/// The board is Wide from this width.
-pub(crate) const WIDE_FROM: f32 = 1200.;
+/// The board is Wide from this width, so a 1440 px window beside the 300 px workspace
+/// sidebar shows every region at once.
+pub(crate) const WIDE_FROM: f32 = 1100.;
+/// Below this width a Wide board narrows Team and Conversation, so Work keeps its room.
+pub(crate) const ROOMY_FROM: f32 = 1300.;
 /// The board is Medium from this width; below it, Compact.
 pub(crate) const MEDIUM_FROM: f32 = 860.;
 /// The conversation widens on boards this wide.
@@ -17,13 +21,12 @@ pub(crate) const LARGE_FROM: f32 = 2000.;
 pub(crate) const TEAM_WIDE: f32 = 300.;
 pub(crate) const TEAM_MEDIUM: f32 = 260.;
 pub(crate) const CONVERSATION_WIDE: f32 = 380.;
+pub(crate) const CONVERSATION_NARROW: f32 = 340.;
 pub(crate) const CONVERSATION_LARGE: f32 = 440.;
 /// Share of the board the drawer covers on Wide and Medium boards.
 pub(crate) const DRAWER_SHARE: f32 = 0.58;
 /// One header or heading row.
 pub(crate) const ROW: f32 = crate::geometry::BUTTON_HEIGHT + 3.;
-/// One Needs you item: a title, a reason and its button.
-pub(crate) const NEEDS_YOU_ROW: f32 = 60.;
 /// The band shows this many items before the rest scroll inside it.
 pub(crate) const NEEDS_YOU_VISIBLE: usize = 3;
 
@@ -43,11 +46,11 @@ impl Region {
     pub fn label(self) -> &'static str {
         match self {
             Self::Header => "Agent Board",
-            Self::NeedsYou => "Needs you",
-            Self::Team => "Team",
-            Self::Work => "Work",
-            Self::Conversation => "Conversation",
-            Self::Drawer => "Details",
+            Self::NeedsYou => board_copy::REGION_NEEDS_YOU,
+            Self::Team => board_copy::REGION_TEAM,
+            Self::Work => board_copy::REGION_WORK,
+            Self::Conversation => board_copy::REGION_CONVERSATION,
+            Self::Drawer => board_copy::REGION_DRAWER,
         }
     }
 }
@@ -126,7 +129,9 @@ pub fn frame_mode(width: f32, scale: f32) -> FrameMode {
 /// Lays the frame out in `bounds`. `needs_you_rows` sizes the Needs you band (nothing
 /// waiting gives it no height); an open drawer covers the work and the conversation, or the
 /// whole board below the header on a compact board.
-pub fn regions(bounds: Rect, scale: f32, needs_you_rows: usize, drawer_open: bool) -> Regions {
+/// `needs_you_height` is the height of the Needs you rows the band shows without
+/// scrolling, under its heading; 0 when nothing waits.
+pub fn regions(bounds: Rect, scale: f32, needs_you_height: f32, drawer_open: bool) -> Regions {
     let mode = frame_mode(bounds.width, scale);
     let margin = Regions::margin(mode, bounds.width, scale);
     let gutter = GUTTER * scale;
@@ -140,12 +145,11 @@ pub fn regions(bounds: Rect, scale: f32, needs_you_rows: usize, drawer_open: boo
     let bottom = (bounds.bottom() - margin).max(top);
     let body = Rect::new(x, top, width, bottom - top);
     let band = |width: f32| {
-        if needs_you_rows == 0 {
+        if needs_you_height <= 0. {
             return 0.;
         }
-        let rows = needs_you_rows.min(NEEDS_YOU_VISIBLE) as f32;
         // Never more than half the body, so the work under it stays usable.
-        (row + rows * NEEDS_YOU_ROW * scale)
+        (row + needs_you_height)
             .min(body.height / 2.)
             .min(if width > 0. { f32::INFINITY } else { 0. })
     };
@@ -179,12 +183,14 @@ pub fn regions(bounds: Rect, scale: f32, needs_you_rows: usize, drawer_open: boo
     };
     let (needs_you, team, work, conversation) = match mode {
         FrameMode::Wide => {
-            let conversation = if bounds.width >= LARGE_FROM * scale {
-                CONVERSATION_LARGE
+            let (team, conversation) = if bounds.width >= LARGE_FROM * scale {
+                (TEAM_WIDE, CONVERSATION_LARGE)
+            } else if bounds.width >= ROOMY_FROM * scale {
+                (TEAM_WIDE, CONVERSATION_WIDE)
             } else {
-                CONVERSATION_WIDE
+                (TEAM_MEDIUM, CONVERSATION_NARROW)
             };
-            side_by_side(TEAM_WIDE * scale, conversation * scale)
+            side_by_side(team * scale, conversation * scale)
         }
         FrameMode::Medium => side_by_side(TEAM_MEDIUM * scale, 0.),
         FrameMode::Compact => {
@@ -218,7 +224,7 @@ mod tests {
 
     #[test]
     fn wide_regions_sit_side_by_side_inside_the_margin() {
-        let frame = regions(Rect::new(0., 0., 1440., 900.), 1., 2, false);
+        let frame = regions(Rect::new(0., 0., 1440., 900.), 1., 120., false);
         assert_eq!(frame.mode, FrameMode::Wide);
         assert_eq!(frame.team.x, MARGIN);
         assert_eq!(frame.team.width, TEAM_WIDE);
@@ -233,20 +239,33 @@ mod tests {
     }
 
     #[test]
+    fn a_wide_board_beside_the_sidebar_narrows_team_and_conversation_for_the_work() {
+        // A 1440 px window less the 300 px workspace sidebar.
+        let frame = regions(Rect::new(0., 0., 1140., 900.), 1., 120., false);
+        assert_eq!(frame.mode, FrameMode::Wide);
+        assert_eq!(frame.team.width, TEAM_MEDIUM);
+        assert_eq!(frame.conversation.unwrap().width, CONVERSATION_NARROW);
+        assert_eq!(
+            frame.work.width,
+            1140. - 2. * MARGIN - 2. * GUTTER - 260. - 340.
+        );
+    }
+
+    #[test]
     fn nothing_waiting_gives_needs_you_no_height() {
-        let frame = regions(Rect::new(0., 0., 1440., 900.), 1., 0, false);
+        let frame = regions(Rect::new(0., 0., 1440., 900.), 1., 0., false);
         assert_eq!(frame.needs_you.height, 0.);
         assert_eq!(frame.work.y, frame.team.y);
     }
 
     #[test]
     fn the_drawer_covers_work_and_conversation() {
-        let frame = regions(Rect::new(0., 0., 1440., 900.), 1., 1, true);
+        let frame = regions(Rect::new(0., 0., 1440., 900.), 1., 60., true);
         let drawer = frame.drawer.unwrap();
         assert_eq!(drawer.right(), frame.conversation.unwrap().right());
         assert!(drawer.x < frame.work.right());
         assert!(drawer.x > frame.team.right());
-        let compact = regions(Rect::new(0., 0., 390., 780.), 1., 1, true);
+        let compact = regions(Rect::new(0., 0., 390., 780.), 1., 60., true);
         assert_eq!(compact.drawer.unwrap().x, compact.team.x);
         assert_eq!(compact.drawer.unwrap().y, compact.needs_you.y);
     }

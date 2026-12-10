@@ -70,12 +70,10 @@ fn empty_agent_board_opens_registration_for_the_available_terminal() {
     w.app.focus_agent_board(Action::SetupNext);
     w.app
         .poll_agent_board(w.app.agent_board_deadline().unwrap());
-    let ticket = board_request(&w, id, Request::Board);
-    board_reply(
+    answer_poll(
         &mut w,
         id,
-        ticket,
-        Ok(Board {
+        Board {
             orchestrator: Some("builder".into()),
             participants: vec![daedalus_proto::agent_bus::Participant {
                 name: "builder".into(),
@@ -92,7 +90,7 @@ fn empty_agent_board_opens_registration_for_the_available_terminal() {
                 last_line: None,
             }],
             ..Default::default()
-        }),
+        },
     );
     assert_eq!(w.app.state.agent_board.focused, Some(Action::CheckBoard));
 }
@@ -137,8 +135,7 @@ fn task_creation_returns_focus_to_the_board_when_the_orchestrator_goes_offline()
     snapshot.participants[0].online = false;
     w.app
         .poll_agent_board(w.app.agent_board_deadline().unwrap());
-    let ticket = board_request(&w, id, Request::Board);
-    board_reply(&mut w, id, ticket, Ok(snapshot));
+    answer_poll(&mut w, id, snapshot);
     assert!(
         rendered_board(&w)
             .items

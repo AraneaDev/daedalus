@@ -135,7 +135,10 @@ pub(super) fn attention_rows(state: &AppState, board: &Board) -> Rows {
     if items.is_empty() {
         return Vec::new();
     }
-    let mut rows = vec![vec![label("Needs you", Appearance::Section)]];
+    let mut rows = vec![vec![label(
+        daedalus_proto::board_copy::REGION_NEEDS_YOU,
+        Appearance::Section,
+    )]];
     rows.extend(items.into_iter().map(|item| {
         let unavailable = unavailable_reason(state, &item.action);
         let reason = match unavailable {

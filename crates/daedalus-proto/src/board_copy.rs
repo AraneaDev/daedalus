@@ -67,6 +67,15 @@ pub enum StageColumn {
 
 pub const NOTHING_NEEDS_YOU: &str = "Nothing needs you right now.";
 
+/// The board's region names, in reading order: the Needs you band, then the Team, Work
+/// and Conversation columns. Each heads its region and names its accessible group.
+pub const REGION_NEEDS_YOU: &str = "Needs you";
+pub const REGION_TEAM: &str = "Team";
+pub const REGION_WORK: &str = "Work";
+pub const REGION_CONVERSATION: &str = "Conversation";
+/// The drawer that opens over Work and Conversation.
+pub const REGION_DRAWER: &str = "Details";
+
 fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
@@ -538,6 +547,23 @@ mod tests {
             "claimed" => TaskStage::Claimed,
             other => panic!("unknown stage {other}"),
         }
+    }
+
+    #[test]
+    fn region_names_match_the_mission_fixture() {
+        let scenarios: Value = serde_json::from_str(include_str!(
+            "../../../scripts/tests/fixtures/workbench-ux-scenarios.json"
+        ))
+        .unwrap();
+        assert_eq!(
+            scenarios["board_mission_regions"]["regions"],
+            json!([
+                REGION_NEEDS_YOU,
+                REGION_TEAM,
+                REGION_WORK,
+                REGION_CONVERSATION
+            ])
+        );
     }
 
     #[test]

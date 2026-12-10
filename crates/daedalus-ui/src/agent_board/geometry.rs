@@ -649,6 +649,23 @@ fn needs_you_rows(state: &AppState, snapshot: &Board, span: f32, scale: f32) -> 
     rows
 }
 
+/// How tall the Needs you band's rows are under its heading: every guidance line and the
+/// first few decisions, measured as the band lays them out. Later decisions scroll.
+fn needs_you_height(rows: &Rows, row_height: f32, scale: f32, span: f32) -> f32 {
+    let mut decisions = 0;
+    let mut height = 0.;
+    for line in rows.iter().skip(1) {
+        if matches!(line.first(), Some((_, Appearance::AttentionTitle, None))) {
+            if decisions == mission::NEEDS_YOU_VISIBLE {
+                break;
+            }
+            decisions += 1;
+        }
+        height += board_body_row_height(line, row_height, scale, span);
+    }
+    height
+}
+
 /// A label-sized span for a header button, at most `limit`. Measured at the heading size,
 /// a little larger than the button's, so the label never clips.
 fn label_span(text: &str, scale: f32, limit: f32) -> f32 {
@@ -1333,7 +1350,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     };
     let gutter_outside = margin >= BOARD_SCROLLBAR_GUTTER * scale;
     // Size the band and the drawer from a first frame, then fill the real one.
-    let probe = mission::regions(bounds, scale, 0, true);
+    let probe = mission::regions(bounds, scale, 0., true);
     let shows_board = current && !workspace_picker;
     let drawer = shows_board
         .then(|| drawer_content(state, probe.drawer.map_or(0., |rect| rect.width), scale))
@@ -1342,10 +1359,15 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let needs_you = snapshot.map_or_else(Vec::new, |snapshot| {
         needs_you_rows(state, snapshot, probe.work.width.min(540. * scale), scale)
     });
+    let band_span = if probe.needs_you.width > 0. {
+        probe.needs_you.width
+    } else {
+        probe.work.width
+    };
     let frame = mission::regions(
         bounds,
         scale,
-        needs_you.len().saturating_sub(1),
+        needs_you_height(&needs_you, row_height, scale, band_span),
         drawer.is_some(),
     );
     layout_header(

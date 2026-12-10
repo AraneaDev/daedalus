@@ -90,6 +90,7 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
         ..Default::default()
     };
     w.app.receive_agent_board(id, ticket, Ok(board.clone()));
+    load_timeline(&mut w, id, board.clone());
 
     // A tall phone column, so both participants are on screen.
     let narrow = daedalus_ui::agent_board::layout(
@@ -328,13 +329,20 @@ fn manual_board_refresh_is_visible_and_joins_an_active_board_read() {
     assert!(refresh.rect.x >= title.rect.right() && refresh.rect.x - title.rect.x <= 150.);
     w.app
         .poll_agent_board(w.app.agent_board_deadline().unwrap());
-    let read = board_request(&w, id, Request::Board);
+    // The poll reads the conversation; a refresh waits for it, then reads the board once.
+    let read = poll_read(&mut w, id);
     w.app.focus_agent_board(Action::CheckBoard);
     w.app.activate_agent_board(Action::CheckBoard);
     w.app.activate_agent_board(Action::CheckBoard);
-    assert!(w.app.state.agent_board.checking);
+    assert!(w.app.state.agent_board.refresh_queued);
     assert!(w.idle());
     board_reply(&mut w, id, read, Ok(Board::default()));
+    let check = board_request(&w, id, Request::Board);
+    w.app.activate_agent_board(Action::CheckBoard);
+    assert!(w.app.state.agent_board.checking);
+    assert!(w.idle());
+    board_reply(&mut w, id, check, Ok(Board::default()));
+    answer_poll(&mut w, id, Board::default());
     assert!(!w.app.state.agent_board.checking);
     assert_eq!(w.app.state.agent_board.focused, Some(Action::CheckBoard));
     assert_eq!(
@@ -616,6 +624,17 @@ fn participant_actions_wrap_without_stretching_or_squeezing_buttons() {
                     item.label,
                     item.rect.width
                 );
+            }
+            // Remove sits apart from the routine actions: its row holds only admin ones.
+            if line
+                .iter()
+                .any(|item| matches!(item.action, Some(Action::ConfirmLeave(_))))
+            {
+                assert!(line.iter().all(|item| matches!(
+                    item.action,
+                    Some(Action::ConfirmLeave(_) | Action::Lead(_) | Action::SetNudges { .. })
+                )));
+                assert_eq!(index + count, actions.len(), "Remove is on the last row");
             }
             index += count;
         }
@@ -985,7 +1004,7 @@ fn participant_removal_returns_focus_to_the_team_region_after_live_updates() {
             }
             w.app.state.agent_board.refresh_at = Some(Instant::now());
             w.app.poll_agent_board(Instant::now());
-            let ticket = board_request(&w, id, Request::Board);
+            let ticket = poll_read(&mut w, id);
             board_reply(&mut w, id, ticket, Ok(roster));
         }
         assert_eq!(

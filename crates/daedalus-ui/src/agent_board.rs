@@ -209,22 +209,35 @@ impl AgentBoard {
             return;
         }
         self.attention_return = None;
-        self.focused = Some(if restore_entry {
-            match details {
-                Some(Details::Task(id) | Details::Cancel { task: id, .. })
-                    if self
-                        .snapshot
+        let workspace = self.workspace;
+        let board = self.snapshot.as_ref();
+        let work_row = |id: Uuid| {
+            board
+                .and_then(|board| board.tasks.iter().find(|task| task.id == id))
+                .is_some_and(|task| {
+                    self.work_filter
                         .as_ref()
-                        .and_then(|board| board.task(id))
-                        .is_some_and(|task| {
-                            self.work_filter
-                                .as_ref()
-                                .is_none_or(|name| task.to == *name)
-                        }) =>
-                {
+                        .is_none_or(|name| task.to == *name)
+                })
+        };
+        let proposal = |id: Uuid| {
+            board.is_some_and(|board| board.proposals.iter().any(|proposal| proposal.id == id))
+        };
+        self.focused = Some(if restore_entry {
+            match (details, workspace) {
+                (Some(Details::Task(id) | Details::Cancel { task: id, .. }), _) if work_row(id) => {
                     Action::TaskDetails(id)
                 }
-                Some(Details::Result(sequence)) if result_event(self, sequence).is_some() => {
+                // A proposal is not a Work row; its decision card in Needs you is.
+                (Some(Details::Task(id) | Details::Cancel { task: id, .. }), Some(workspace))
+                    if proposal(id) =>
+                {
+                    Action::Attention(AttentionTarget {
+                        workspace,
+                        kind: model::Target::Task(id),
+                    })
+                }
+                (Some(Details::Result(sequence)), _) if result_event(self, sequence).is_some() => {
                     Action::ResultDetails(sequence)
                 }
                 _ => opener.unwrap_or_else(|| self.region_focus()),

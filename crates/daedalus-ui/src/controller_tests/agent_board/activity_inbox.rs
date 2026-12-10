@@ -8,7 +8,8 @@ fn activity_distinguishes_loading_empty_and_failed_refreshes() {
     let ws = workspace("Activity states");
     let id = ws.id;
     w.app.state.set_workspaces(vec![ws]);
-    show_board(&mut w, id, Board::default());
+    // The conversation loads with the board.
+    let timeline = open_board(&mut w, id, Board::default());
     let has = |w: &Workbench, text: &str| {
         rendered_board(w)
             .items
@@ -17,7 +18,6 @@ fn activity_distinguishes_loading_empty_and_failed_refreshes() {
     };
     let loading = "Loading activity…";
     let empty = "The Agent Board has no recorded activity.";
-    w.app.activate_agent_board(Action::RefreshActivity);
     for (width, expected_width) in [(320., 44.), (1120., 36.)] {
         let board = daedalus_ui::agent_board::layout(
             &w.app.state,
@@ -36,7 +36,6 @@ fn activity_distinguishes_loading_empty_and_failed_refreshes() {
         );
         assert!(refresh.refresh_icon_only(1.));
     }
-    let timeline = board_request(&w, id, Request::Timeline { after: 0 });
     assert!(has(&w, loading));
     assert!(!has(&w, empty));
     w.app.activate_agent_board(Action::RefreshActivity);
@@ -193,13 +192,22 @@ fn inbox_restores_a_saved_selection_and_loads_a_fallback_after_removal() {
     assert_eq!(w.app.preferences.workspace(id).board_inbox, None);
     let builder = board_request(&w, id, inbox("builder"));
     empty_inbox(&mut w, builder);
-    board_reply(&mut w, id, builder, Ok(snapshot));
+    board_reply(&mut w, id, builder, Ok(snapshot.clone()));
+    // The conversation loads after the restored thread.
+    load_timeline(&mut w, id, snapshot);
     assert!(
         w.idle(),
         "an unchanged roster must not trigger another read"
     );
+    // Polling takes turns between the conversation and the open thread.
     w.app
         .poll_agent_board(w.app.agent_board_deadline().unwrap());
+    if w.app.state.agent_board.timeline_loading {
+        let board = w.app.state.agent_board.snapshot.clone().unwrap();
+        answer_poll(&mut w, id, board);
+        w.app
+            .poll_agent_board(w.app.agent_board_deadline().unwrap());
+    }
     let refresh = board_request(&w, id, inbox("builder"));
     w.app.activate_agent_board(Action::RefreshActivity);
     w.app.activate_agent_board(Action::Inbox("builder".into()));
@@ -733,6 +741,7 @@ fn board_participants_and_inbox_rejects_delayed_messages_across_threads_and_work
     assert!(w.app.state.agent_board.inboxes.is_empty());
     assert!(w.app.state.agent_board.error.is_none());
     board_reply(&mut w, other_id, second, Ok(Board::default()));
+    load_timeline(&mut w, other_id, Board::default());
 
     w.app.state.select_workspace(id);
     w.app.open_agent_board();
@@ -752,10 +761,8 @@ fn manual_board_refresh_waits_for_timeline_and_keeps_recovery_after_a_failed_rea
     let workspace = workspace("Board refresh recovery");
     let id = workspace.id;
     w.app.state.set_workspaces(vec![workspace]);
-    show_board(&mut w, id, Board::default());
+    let timeline = open_board(&mut w, id, Board::default());
     w.app.state.agent_board.needs_review = true;
-    w.app.activate_agent_board(Action::RefreshActivity);
-    let timeline = board_request(&w, id, Request::Timeline { after: 0 });
     w.app.activate_agent_board(Action::CheckBoard);
     assert!(w.app.state.agent_board.refresh_queued);
     assert!(!w.app.state.agent_board.checking);
@@ -805,9 +812,8 @@ fn activity_polling_resumes_from_its_cursor_and_replaces_truncated_history() {
     let ws = workspace("Activity replay");
     let id = ws.id;
     w.app.state.set_workspaces(vec![ws]);
-    show_board(&mut w, id, Board::default());
-    w.app.activate_agent_board(Action::RefreshActivity);
-    let request = board_request(&w, id, Request::Timeline { after: 0 });
+    // The conversation loads with the board.
+    let request = open_board(&mut w, id, Board::default());
     let page = |sequences: std::ops::RangeInclusive<u64>, gap| {
         let cursor = *sequences.end();
         Reply::Timeline {
@@ -893,9 +899,8 @@ fn an_undelivered_brief_offers_copy_brief_in_activity() {
     let ws = workspace("Undelivered brief");
     let id = ws.id;
     w.app.state.set_workspaces(vec![ws]);
-    show_board(&mut w, id, Board::default());
-    w.app.activate_agent_board(Action::RefreshActivity);
-    let timeline = board_request(&w, id, Request::Timeline { after: 0 });
+    // The conversation loads with the board.
+    let timeline = open_board(&mut w, id, Board::default());
     board_detail(
         &mut w,
         id,

@@ -7,8 +7,7 @@ use accesskit::{
 use daedalus_proto::{WorkspaceId, agent_bus::Request};
 use daedalus_ui::{
     agent_board::{
-        self, Action, Appearance, BoardLayout, BoardScroll, Details, EditorKind, Item, PlanAction,
-        Region,
+        self, Action, Appearance, BoardLayout, BoardScroll, EditorKind, Item, PlanAction, Region,
     },
     layout::{Rect, WorkspaceControl, WorkspaceLayout},
     state::{AppState, ConnectionState},
@@ -23,9 +22,10 @@ const GOAL_LEAD_OPTIONS: NodeId = NodeId(34);
 const BOARD_FEEDBACK: NodeId = NodeId(35);
 const WORKSPACE_TABS: NodeId = NodeId(36);
 const TERMINALS_TAB: NodeId = NodeId(37);
-/// The named groups the board's regions read as, in keyboard order.
+/// The named groups the board's regions read as, in keyboard order. 38 is the Stop
+/// workspace control, so the groups start after it.
 const REGION_GROUPS: [(Region, NodeId); 5] = [
-    (Region::NeedsYou, NodeId(38)),
+    (Region::NeedsYou, NodeId(43)),
     (Region::Team, NodeId(39)),
     (Region::Work, NodeId(40)),
     (Region::Conversation, NodeId(41)),
@@ -212,9 +212,6 @@ fn describe_action(
             child.set_label(format!("{} · Switch workspace", item.label));
             let expanded = state.agent_board.workspace_picker_return.is_some();
             set_disclosure(child, expanded);
-        }
-        Action::CloseDetails if matches!(state.agent_board.details, Some(Details::Result(_))) => {
-            child.set_label("Back to Activity");
         }
         Action::Edit(EditorKind::Dispatch) => {
             child.set_description("Send a standalone task to one participant.");

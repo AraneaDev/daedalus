@@ -28,6 +28,15 @@ fn approval_policy_save_retires_when_refresh_already_confirms_the_choice() {
             ..Board::default()
         }),
     );
+    // A refresh reads the conversation too; no policy write follows it.
+    answer_poll(
+        &mut w,
+        id,
+        Board {
+            mode,
+            ..Board::default()
+        },
+    );
     assert!(w.idle(), "the latest policy already matches the choice");
     assert!(w.app.state.agent_board.approval_draft.is_none());
     assert!(!rendered_board(&w).items.iter().any(|item| {
@@ -200,6 +209,8 @@ fn agent_board_approves_the_visible_proposal_and_ignores_retired_replies() {
             ..Default::default()
         }),
     );
+    let opened = workbench.app.state.agent_board.snapshot.clone().unwrap();
+    load_timeline(&mut workbench, id, opened);
 
     let metrics = ViewportMetrics {
         size: winit::dpi::PhysicalSize::new(1450, 840),

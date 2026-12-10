@@ -3,7 +3,7 @@
 
 use super::*;
 use daedalus_proto::agent_bus::Participant;
-use daedalus_ui::agent_board::{BoardLayout, Drawer, FrameMode, GoalView, Region, layout};
+use daedalus_ui::agent_board::{BoardLayout, Drawer, FrameMode, GoalView, Region};
 use daedalus_ui::layout::Rect;
 
 fn fixture() -> serde_json::Value {
@@ -76,8 +76,16 @@ fn mission_board() -> (Workbench, WorkspaceId, Task) {
     (w, id, queued)
 }
 
+/// The board in a window of this size; the workspace sidebar takes its share on desktops.
 fn board_at(w: &Workbench, (width, height): (f32, f32)) -> BoardLayout {
-    layout(&w.app.state, Rect::new(0., 0., width, height), 1.)
+    w.app
+        .layout_for(ViewportMetrics {
+            size: (width as u32, height as u32).into(),
+            scale_factor: 1.,
+            cell: (8., 18.),
+        })
+        .agent_board
+        .unwrap()
 }
 
 fn heading(board: &BoardLayout, name: &str) -> Rect {
@@ -92,14 +100,35 @@ fn heading(board: &BoardLayout, name: &str) -> Rect {
 #[test]
 fn a_wide_board_shows_team_work_and_conversation_side_by_side() {
     let (w, _, _) = mission_board();
+    let (window, _) = viewport("wide");
     let board = board_at(&w, viewport("wide"));
+    let bounds = board.bounds;
+    assert_eq!(
+        bounds.width,
+        window - 300.,
+        "the sidebar sits beside the board"
+    );
     let frame = board.regions;
     let conversation = frame.conversation.unwrap();
     assert_eq!(frame.mode, FrameMode::Wide);
-    assert_eq!(frame.team.x, 24.);
-    assert_eq!(frame.team.width, 300.);
-    assert_eq!(conversation.width, 380.);
-    assert_eq!(conversation.right(), 1440. - 24.);
+    assert_eq!(frame.team.x, bounds.x + 24.);
+    assert_eq!(frame.team.width, 260.);
+    assert_eq!(conversation.width, 340.);
+    assert_eq!(conversation.right(), bounds.right() - 24.);
+    // Work keeps room for a task card on one line.
+    assert!(frame.work.width >= 440., "{:?}", frame.work);
+    let card = board
+        .items
+        .iter()
+        .find(|item| item.label == "Collect release evidence")
+        .unwrap();
+    assert_eq!(card.rect.x, frame.work.x);
+    assert!(card.rect.width >= frame.work.width - 8., "{:?}", card.rect);
+    assert!(
+        card.rect.height <= 32.,
+        "the card is one line: {:?}",
+        card.rect
+    );
     assert_eq!(frame.work.x, frame.team.right() + 16.);
     assert_eq!(conversation.x, frame.work.right() + 16.);
     assert_eq!(frame.team.y, frame.needs_you.y);
@@ -124,14 +153,17 @@ fn a_2560_board_fills_the_window_and_widens_the_conversation() {
     let (w, _, _) = mission_board();
     let (width, height) = viewport("large");
     let board = board_at(&w, (width, height));
+    let bounds = board.bounds;
+    assert_eq!(bounds.width, width - 300.);
     let frame = board.regions;
     let conversation = frame.conversation.unwrap();
-    assert_eq!(frame.team.x, 24.);
+    assert_eq!(frame.team.x, bounds.x + 24.);
+    assert_eq!(frame.team.width, 300.);
     assert_eq!(conversation.width, 440.);
-    assert_eq!(conversation.right(), width - 24.);
-    assert_eq!(frame.header.width, width - 48.);
+    assert_eq!(conversation.right(), bounds.right() - 24.);
+    assert_eq!(frame.header.width, bounds.width - 48.);
     assert!(
-        frame.work.width > 1600.,
+        frame.work.width > 1400.,
         "the work column takes what is left"
     );
 }
@@ -139,12 +171,14 @@ fn a_2560_board_fills_the_window_and_widens_the_conversation() {
 #[test]
 fn a_medium_board_stacks_the_conversation_under_the_work() {
     let (w, _, queued) = mission_board();
-    let board = board_at(&w, (1000., 900.));
+    // A 1300 px window gives a 1000 px board beside the sidebar.
+    let board = board_at(&w, (1300., 900.));
+    let bounds = board.bounds;
     let frame = board.regions;
     assert_eq!(frame.mode, FrameMode::Medium);
     assert_eq!(frame.team.width, 260.);
     assert!(board.conversation_scroll.is_none(), "one scroll holds both");
-    assert_eq!(frame.work.right(), 1000. - 24.);
+    assert_eq!(frame.work.right(), bounds.right() - 24.);
     let task = board
         .items
         .iter()
@@ -165,7 +199,8 @@ fn a_medium_board_stacks_the_conversation_under_the_work() {
             item.action == Some(Action::Edit(daedalus_ui::agent_board::EditorKind::Message))
         })
         .unwrap();
-    assert!(compose.rect.y >= 900. - 24. - 32. && compose.rect.bottom() <= 900. - 24.);
+    let foot = bounds.bottom() - 24.;
+    assert!(compose.rect.y >= foot - 32. && compose.rect.bottom() <= foot);
 }
 
 #[test]
@@ -173,6 +208,8 @@ fn a_phone_width_board_stacks_every_region_in_one_column() {
     let (mut w, _, _) = mission_board();
     let size = viewport("compact");
     let board = board_at(&w, size);
+    let bounds = board.bounds;
+    assert_eq!(bounds.width, size.0, "a phone hides the sidebar");
     let frame = board.regions;
     assert_eq!(frame.mode, FrameMode::Compact);
     let conversation = frame.conversation.unwrap();
@@ -180,7 +217,7 @@ fn a_phone_width_board_stacks_every_region_in_one_column() {
     assert!(
         column
             .iter()
-            .all(|rect| rect.x == 8. && rect.width == 390. - 16.)
+            .all(|rect| rect.x == bounds.x + 8. && rect.width == bounds.width - 16.)
     );
     assert!(column.windows(2).all(|pair| pair[0].bottom() <= pair[1].y));
     // The column scrolls as one: Needs you and Team lead, the rest follow further down.
@@ -262,7 +299,7 @@ fn a_task_row_opens_the_task_drawer_over_work_and_conversation() {
     let conversation = before.conversation.unwrap();
     assert_eq!(drawer.right(), conversation.right());
     assert!(drawer.x < conversation.x && drawer.x > before.team.right());
-    assert!((drawer.width - 0.58 * (1440. - 48.)).abs() < 1.);
+    assert!((drawer.width - 0.58 * (board.bounds.width - 48.)).abs() < 1.);
     // The team stays in view beside the drawer.
     assert_eq!(board.regions.team, before.team);
     let close = board
@@ -276,9 +313,7 @@ fn a_task_row_opens_the_task_drawer_over_work_and_conversation() {
 #[test]
 fn regions_are_named_groups_for_assistive_tech() {
     let (w, _, _) = mission_board();
-    // The workspace sidebar sits beside the board, so the window is wider than the board.
-    let (board_width, height) = viewport("wide");
-    let width = board_width + 300.;
+    let (width, height) = viewport("wide");
     let layout = w.app.layout_for(ViewportMetrics {
         size: (width as u32, height as u32).into(),
         scale_factor: 1.,
@@ -400,4 +435,74 @@ fn an_old_preferences_file_with_a_board_tab_still_loads() {
             search_case: false,
         }
     );
+}
+
+#[test]
+fn opening_the_board_loads_the_conversation_without_a_refresh() {
+    let mut w = Workbench::new();
+    let ws = workspace("Mission control");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.state.agent_board.supported = true;
+    w.app.open_agent_board();
+    w.app.poll_agent_board(Instant::now());
+    let ticket = board_request(&w, id, Request::Board);
+    board_reply(&mut w, id, ticket, Ok(Board::default()));
+    // The conversation is on screen from the start, so its events load with the board.
+    board_request(&w, id, Request::Timeline { after: 0 });
+}
+
+#[test]
+fn the_needs_you_band_is_as_tall_as_its_items() {
+    // Setup guidance alone is one line, not a decision card.
+    let mut w = Workbench::new();
+    let ws = workspace("Guidance only");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(&mut w, id, Board::default());
+    let board = board_at(&w, viewport("wide"));
+    assert!(
+        heading(&board, "Needs you").y >= board.regions.needs_you.y,
+        "the band shows the guidance"
+    );
+    let band = board.regions.needs_you;
+    let last = board
+        .items
+        .iter()
+        .filter(|item| board.region_of(item) == Region::NeedsYou)
+        .map(|item| item.rect.bottom())
+        .fold(0., f32::max);
+    assert!(
+        board
+            .needs_you_scroll
+            .as_ref()
+            .is_none_or(|scroll| scroll.max_offset == 0.),
+        "the guidance shows whole"
+    );
+    assert!(
+        band.bottom() - last < 4.,
+        "no room for a card that is not there: {band:?}"
+    );
+
+    // Five decisions: the band shows three and the rest scroll inside it.
+    let (mut w, id, _) = mission_board();
+    let mut snapshot = w.app.state.agent_board.snapshot.clone().unwrap();
+    snapshot.proposals = (1..=5)
+        .map(|index| task(&format!("Proposal {index}")))
+        .collect();
+    w.app
+        .poll_agent_board(w.app.agent_board_deadline().unwrap());
+    answer_poll(&mut w, id, snapshot);
+    let board = board_at(&w, viewport("wide"));
+    let band = board.regions.needs_you;
+    let scroll = board.needs_you_scroll.as_ref().unwrap();
+    assert!(scroll.max_offset > 0.);
+    let shown = board
+        .items
+        .iter()
+        .filter(|item| {
+            item.label.starts_with("Proposal") && band.contains(item.rect.x, item.rect.y)
+        })
+        .count();
+    assert_eq!(shown, 3, "{band:?}");
 }

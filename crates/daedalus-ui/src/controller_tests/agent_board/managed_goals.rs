@@ -140,9 +140,8 @@ fn a_retained_outcome_without_its_brief_can_seed_an_editable_follow_up() {
         }],
         ..Default::default()
     };
-    show_board(&mut w, id, snapshot.clone());
-    w.app.activate_agent_board(Action::RefreshActivity);
-    let ticket = board_request(&w, id, Request::Timeline { after: 0 });
+    // The conversation loads with the board.
+    let ticket = open_board(&mut w, id, snapshot.clone());
     let page = daedalus_proto::agent_bus::EventPage {
         cursor: 600,
         gap: true,

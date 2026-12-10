@@ -1023,7 +1023,8 @@ def exercise_agent_board(ui, cli, desktop_captures):
     spare = spawn_agent()
     terminal = "Coding agent, Agent pane in orbit"
     ui.wait_focus(terminal)
-    # A desktop window, so Team, Work and Conversation sit side by side.
+    # The fixture's desktop window: beside the workspace sidebar, Team, Work and
+    # Conversation sit side by side with nothing to scroll.
     board_window = ui.window.get_geometry()
     wide = scenario["viewport"]["wide"]
     ui.window.configure(x=0, y=0, width=wide["width"], height=wide["height"])
@@ -1138,9 +1139,9 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.wait_control("Needs you")
     review_description = f"{second['goal']}. To {second['to']} · Awaiting approval"
     ui.click_control("Review task", description=review_description)
-    ui.wait_control("Back")
+    ui.wait_control("Close")
     ui.key("Escape")
-    ui.wait_absent("Back")
+    ui.wait_absent("Close")
     ui.wait_focus("Review task", description=review_description)
     ui.wait_control("Back to terminals")
     for task in (second, first):
@@ -1157,7 +1158,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
                 entry["id"] == task["id"] for entry in agent("board")["tasks"]
             ),
         )
-        ui.wait_absent("Back")
+        ui.wait_absent("Close")
 
     def claim(task):
         ui.click_control("Claim next")
@@ -1220,7 +1221,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.click_control(worker["name"])
     ui.wait_control("checks blocked")
     ui.click_control(f"Blocked · {worker['name']} · review workspace checks")
-    ui.wait_control("Back to Activity")
+    ui.wait_control("Close")
     if desktop_captures:
         capture_window(ui, desktop_captures, "desktop-agent-board-result-details.png")
     ui.click_control("Create follow-up")
@@ -1245,8 +1246,8 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.window.configure(height=original_height)
     ui.screen.sync()
     # Close the result drawer so Needs you is in view again.
-    ui.click_control("Back to Activity")
-    ui.wait_absent("Back to Activity")
+    ui.click_control("Close")
+    ui.wait_absent("Create follow-up")
 
     rejected = dispatch("Propose task", "review rejected work")
     ui.click_control(
@@ -1285,7 +1286,8 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.wait_control(f"Inbox for {worker['name']}")
     ui.click_control("Refresh inbox")
     ui.wait_absent("Loading inbox…")
-    # The thread ends the column under the work; End scrolls it into view.
+    # The conversation column sits beside Work; the thread ends it, under a long
+    # timeline, so End scrolls that column to it.
     ui.key("End")
     ui.wait_control(f"{lead} → {worker['name']}")
     ui.wait_control("check the release notes")

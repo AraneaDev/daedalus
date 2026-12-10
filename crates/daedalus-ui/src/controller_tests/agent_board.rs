@@ -61,11 +61,83 @@ fn rendered_board(w: &Workbench) -> daedalus_ui::agent_board::BoardLayout {
     daedalus_ui::agent_board::layout(&w.app.state, Rect::new(0., 0., 1440., 900.), 1.)
 }
 
+/// Opens the board on its first snapshot and returns the conversation read that follows it.
+fn open_board(w: &mut Workbench, id: WorkspaceId, snapshot: Board) -> uuid::Uuid {
+    w.app.state.agent_board.supported = true;
+    w.app.open_agent_board();
+    w.app.poll_agent_board(Instant::now());
+    let ticket = board_request(w, id, Request::Board);
+    board_reply(w, id, ticket, Ok(snapshot));
+    board_request(w, id, Request::Timeline { after: 0 })
+}
+
 fn show_board(w: &mut Workbench, id: WorkspaceId, snapshot: Board) {
     w.app.state.agent_board.supported = true;
     w.app.open_agent_board();
     w.app.poll_agent_board(Instant::now());
     let ticket = board_request(w, id, Request::Board);
+    board_reply(w, id, ticket, Ok(snapshot.clone()));
+    // A restored inbox thread loads first; its test answers the conversation after it.
+    if w.app.state.agent_board.timeline_loading {
+        load_timeline(w, id, snapshot);
+    }
+}
+
+/// Takes a poll and returns its ticket. Once the conversation has loaded, polling reads it
+/// and its reply carries the board; an empty page answers that part here.
+fn poll_read(w: &mut Workbench, id: WorkspaceId) -> uuid::Uuid {
+    use daedalus_proto::agent_bus::{EventPage, Reply};
+    let UiCommand::AgentBoard {
+        workspace_id,
+        ticket,
+        request,
+        ..
+    } = w.command()
+    else {
+        panic!("expected an Agent Board poll");
+    };
+    assert_eq!(workspace_id, id);
+    match request {
+        Request::Board => {}
+        Request::Timeline { after } => board_detail(
+            w,
+            id,
+            ticket,
+            Reply::Timeline {
+                page: EventPage {
+                    cursor: after,
+                    gap: false,
+                    events: Vec::new(),
+                },
+            },
+        ),
+        other => panic!("expected a board or timeline poll, got {other:?}"),
+    }
+    ticket
+}
+
+/// Answers a poll with the board.
+fn answer_poll(w: &mut Workbench, id: WorkspaceId, snapshot: Board) {
+    let ticket = poll_read(w, id);
+    board_reply(w, id, ticket, Ok(snapshot));
+}
+
+/// Answers the conversation's first read, which follows the first board, with no events.
+fn load_timeline(w: &mut Workbench, id: WorkspaceId, snapshot: Board) {
+    use daedalus_proto::agent_bus::{EventPage, Reply};
+    let ticket = board_request(w, id, Request::Timeline { after: 0 });
+    board_detail(
+        w,
+        id,
+        ticket,
+        Reply::Timeline {
+            page: EventPage {
+                cursor: 0,
+                gap: false,
+                events: Vec::new(),
+            },
+        },
+    );
     board_reply(w, id, ticket, Ok(snapshot));
 }
 

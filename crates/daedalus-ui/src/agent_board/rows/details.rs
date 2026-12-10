@@ -25,7 +25,7 @@ pub(in crate::agent_board) fn details_header(details: Details, board: &Board) ->
     };
     vec![
         label(title, Appearance::Section),
-        button("Back", Action::CloseDetails),
+        button("Close", Action::CloseDetails),
     ]
 }
 

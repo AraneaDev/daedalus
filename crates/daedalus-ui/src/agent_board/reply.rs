@@ -180,6 +180,10 @@ pub fn apply_board_snapshot(
     {
         panel.inbox_load_pending = true;
     }
+    // The conversation is on screen from the start, so its events follow the first board.
+    if first_snapshot && !panel.timeline_loaded && !panel.timeline_loading {
+        panel.activity_refresh_pending = true;
+    }
     if inbox_focus_removed {
         panel.focused = Some(match (&panel.focused, &panel.inbox_member) {
             (Some(Action::Inbox(_)), Some(name)) => Action::Inbox(name.clone()),
@@ -203,7 +207,7 @@ pub fn apply_board_snapshot(
         }
         // The conversation is on screen, so a refresh reads it too.
         panel.inbox_load_pending = panel.inbox_member.is_some();
-        panel.activity_refresh_pending = panel.timeline_loaded;
+        panel.activity_refresh_pending |= panel.timeline_loaded;
     }
     if visible && context.queued_policy && policy_matches {
         panel.notice = Some(("Approval mode is already current.".into(), false));

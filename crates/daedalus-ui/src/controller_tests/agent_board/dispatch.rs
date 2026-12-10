@@ -54,7 +54,7 @@ fn standalone_claim_control_explains_managed_work_until_it_is_released() {
     snapshot.managed_busy.clear();
     w.app
         .poll_agent_board(w.app.agent_board_deadline().unwrap());
-    let ticket = board_request(&w, id, Request::Board);
+    let ticket = poll_read(&mut w, id);
     board_reply(&mut w, id, ticket, Ok(snapshot.clone()));
     let layout = rendered_board(&w);
     assert!(layout.items.iter().all(|item| item.label != blocker));
@@ -221,7 +221,7 @@ fn failed_agent_write_keeps_the_editor_and_drops_the_waiting_action() {
 
     let due = w.app.agent_board_deadline().unwrap();
     w.app.poll_agent_board(due);
-    let refresh = board_request(&w, id, Request::Board);
+    let refresh = poll_read(&mut w, id);
     board_reply(&mut w, id, refresh, Ok(initial.clone()));
     assert!(w.app.state.agent_board.needs_review);
     assert!(w.app.state.agent_board.error.is_some());
@@ -229,7 +229,9 @@ fn failed_agent_write_keeps_the_editor_and_drops_the_waiting_action() {
     assert!(w.idle());
     w.app.activate_agent_board(Action::CheckBoard);
     let check = board_request(&w, id, Request::Board);
-    board_reply(&mut w, id, check, Ok(initial));
+    board_reply(&mut w, id, check, Ok(initial.clone()));
+    // A refresh reads the conversation too.
+    answer_poll(&mut w, id, initial);
     assert!(w.app.state.agent_board.error.is_none());
     assert_eq!(
         w.app.state.agent_board.editor.as_ref().unwrap().session,
@@ -303,7 +305,7 @@ fn stale_painted_agent_board_controls_cannot_apply_to_a_new_draft_or_removed_pro
     paint(&mut w, Action::Reject(proposal.id));
     w.app
         .poll_agent_board(w.app.agent_board_deadline().unwrap());
-    let refresh = board_request(&w, id, Request::Board);
+    let refresh = poll_read(&mut w, id);
     let replacement = Task {
         id: uuid::Uuid::new_v4(),
         goal: "Review the new proposal".into(),
@@ -366,6 +368,7 @@ fn unavailable_bridge_releases_the_board_and_disconnect_retires_pending_actions(
         .poll_agent_board(w.app.agent_board_deadline().unwrap());
     let bootstrap = board_request(&w, id, Request::Board);
     board_reply(&mut w, id, bootstrap, Ok(Board::default()));
+    load_timeline(&mut w, id, Board::default());
     let claim = Request::Claim {
         name: "builder".into(),
     };
@@ -400,7 +403,8 @@ fn unavailable_bridge_releases_the_board_and_disconnect_retires_pending_actions(
 
     w.app.handle_daemon_event(UiEvent::Connected);
     w.app.poll_agent_board(Instant::now());
-    let recovered = board_request(&w, id, Request::Board);
+    // The conversation stays loaded across the reconnect, so the poll reads it.
+    let recovered = poll_read(&mut w, id);
     assert_ne!(recovered, pending);
     board_reply(&mut w, id, recovered, Ok(Board::default()));
     assert!(w.app.state.agent_board.needs_review);
@@ -416,6 +420,7 @@ fn unavailable_bridge_releases_the_board_and_disconnect_retires_pending_actions(
     w.app.activate_agent_board(Action::CheckBoard);
     let check = board_request(&w, id, Request::Board);
     board_reply(&mut w, id, check, Ok(Board::default()));
+    answer_poll(&mut w, id, Board::default());
     assert!(w.app.state.agent_board.error.is_none());
     assert!(w.idle());
 }
@@ -733,6 +738,8 @@ fn dispatch_form_uses_shared_bounds_and_editable_accesskit_fields() {
             ..Default::default()
         }),
     );
+    let opened = w.app.state.agent_board.snapshot.clone().unwrap();
+    load_timeline(&mut w, id, opened);
     w.app
         .activate_agent_board(Action::Edit(EditorKind::Dispatch));
     let metrics = ViewportMetrics {
@@ -1057,7 +1064,9 @@ fn rejected_checked_dispatch_preserves_the_draft_until_the_operator_retries() {
         w.app.activate_agent_board(Action::CheckBoard);
         let refresh = board_request(&w, id, Request::Board);
         board.mode = after;
-        board_reply(&mut w, id, refresh, Ok(board));
+        board_reply(&mut w, id, refresh, Ok(board.clone()));
+        // A refresh reads the conversation too.
+        answer_poll(&mut w, id, board);
         let editor = w.app.state.agent_board.editor.as_ref().unwrap();
         assert_eq!(editor.session, session);
         assert_eq!(editor.mode, after);
@@ -1103,6 +1112,7 @@ fn agent_board_keyboard_edits_a_join_request_and_escape_returns_terminal_focus()
     w.app.poll_agent_board(Instant::now());
     let opened = board_request(&w, id, Request::Board);
     board_reply(&mut w, id, opened, Ok(Board::default()));
+    load_timeline(&mut w, id, Board::default());
 
     w.app
         .activate_agent_board(Action::Edit(EditorKind::Join(pane)));

@@ -329,8 +329,20 @@ fn compact_task_inspector_keeps_board_controls_and_can_switch_sections() {
     );
     w.app.activate_agent_board(Action::CloseDetails);
     assert!(w.app.state.agent_board.details.is_none());
+    // The task is a proposal, so closing the drawer returns focus to its decision card in
+    // Needs you, which is on screen.
     let board = layout(&w.app.state, Rect::new(0., 0., 376., 480.), 1.);
     assert!(board.drawer().is_none());
+    let card = board
+        .items
+        .iter()
+        .find(|item| item.action.is_some() && item.action == w.app.state.agent_board.focused)
+        .expect("the focused control is on screen");
+    assert!(matches!(card.action, Some(Action::Attention(_))));
+    assert_eq!(
+        board.region_of(card),
+        daedalus_ui::agent_board::Region::NeedsYou
+    );
     assert!(
         board
             .items
@@ -619,9 +631,18 @@ fn task_inspector_scrolls_long_briefs_and_keeps_back_visible() {
                 .any(|item| item.action == Some(Action::Approve(proposal.id)))
         );
         w.app.activate_agent_board(Action::CloseDetails);
+        // A proposal has no Work row, so focus returns to its decision card in Needs you.
+        let focused = w.app.state.agent_board.focused.clone();
+        assert!(matches!(focused, Some(Action::Attention(_))), "{focused:?}");
+        let closed = w.app.layout_for(metrics).agent_board.unwrap();
+        let card = closed
+            .items
+            .iter()
+            .find(|item| item.action == focused)
+            .expect("the decision card is on screen");
         assert_eq!(
-            w.app.state.agent_board.focused,
-            Some(Action::TaskDetails(proposal.id))
+            closed.region_of(card),
+            daedalus_ui::agent_board::Region::NeedsYou
         );
     }
 }
@@ -826,7 +847,7 @@ fn task_filter_keeps_the_roster_collapsed_and_supports_keyboard_selection() {
         .focus_agent_board(Action::TaskDetails(snapshot.tasks[0].id));
     w.app
         .poll_agent_board(Instant::now() + std::time::Duration::from_secs(5));
-    let ticket = board_request(&w, id, Request::Board);
+    let ticket = poll_read(&mut w, id);
     snapshot.tasks.clear();
     board_reply(&mut w, id, ticket, Ok(snapshot));
     assert_eq!(w.app.state.agent_board.focused, Some(Action::TaskFilter));
@@ -1221,7 +1242,9 @@ fn offline_task_inspector_explains_reconnect_and_retires_stale_redispatch() {
     w.app.activate_agent_board(Action::CheckBoard);
     let refresh = board_request(&w, id, Request::Board);
     snapshot.participants[1].online = true;
-    board_reply(&mut w, id, refresh, Ok(snapshot));
+    board_reply(&mut w, id, refresh, Ok(snapshot.clone()));
+    // A refresh reads the conversation too.
+    answer_poll(&mut w, id, snapshot);
     let inspector = render(&w);
     assert!(
         inspector

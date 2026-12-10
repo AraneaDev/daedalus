@@ -526,6 +526,14 @@ fn reconnect_discards_retired_reads_and_preserves_new_goal_choices() {
             ..Board::default()
         }),
     );
+    load_timeline(
+        &mut w,
+        id,
+        Board {
+            orchestrator: Some("reviewer".into()),
+            ..Board::default()
+        },
+    );
     // The header goal line is a button sized to its label, not a full-width bar.
     let items = rendered_board(&w).items;
     let goal_line = items
@@ -702,6 +710,7 @@ fn daemon_without_plan_support_closes_the_plan_editor_and_keeps_standalone_board
     w.app.poll_agent_board(Instant::now());
     let legacy = board_request(&w, id, Request::Board);
     board_reply(&mut w, id, legacy, Ok(Board::default()));
+    load_timeline(&mut w, id, Board::default());
     assert!(shown(&w, "Agent Board"));
     assert!(!shown(&w, "New goal"));
     assert!(w.idle());
@@ -1395,8 +1404,11 @@ fn click_label(w: &mut Workbench, text: &str) {
 fn show_standalone_snapshot(w: &mut Workbench, id: WorkspaceId, board: Board) {
     w.app.state.agent_board.supported = true;
     w.app.poll_agent_board(Instant::now());
-    let ticket = board_request(w, id, Request::Board);
-    board_reply(w, id, ticket, Ok(board));
+    let ticket = poll_read(w, id);
+    board_reply(w, id, ticket, Ok(board.clone()));
+    if w.app.state.agent_board.timeline_loading {
+        load_timeline(w, id, board);
+    }
 }
 
 fn refresh_goal_plan(w: &mut Workbench, id: WorkspaceId) -> uuid::Uuid {
@@ -1668,6 +1680,8 @@ fn register_existing_terminal_preserves_the_goal_editor() {
     let checked = board_request(&w, id, Request::Board);
     let plan_refresh = plan_read(&w, id);
     board_reply(&mut w, id, checked, Ok(board.clone()));
+    // A refresh reads the conversation too.
+    answer_poll(&mut w, id, board.clone());
     snapshot(&mut w, id, plan_refresh, plan_board.clone());
     click_label(&mut w, &add_reviewer);
     w.app.commit_text("reviewer".into());
@@ -1830,6 +1844,7 @@ fn goal_draft_survives_a_competing_plan_and_offline_roster() {
     let other_board = board_request(&w, other_id, Request::Board);
     let other_plan = plan_read(&w, other_id);
     board_reply(&mut w, other_id, other_board, Ok(Board::default()));
+    load_timeline(&mut w, other_id, Board::default());
     snapshot(&mut w, other_id, other_plan, agent_plan::Board::default());
     assert!(!shown(&w, "Copy lead brief"));
     click_label(&mut w, "New goal");
