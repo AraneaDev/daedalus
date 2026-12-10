@@ -1,7 +1,7 @@
 use super::{BoardScrollRegion, DaedalusApp, close_goal_lead_picker_unless};
 use daedalus_proto::agent_bus::Outcome;
 use daedalus_ui::agent_board::plans::back_action;
-use daedalus_ui::agent_board::{self, Action, BoardLayout, PlanAction};
+use daedalus_ui::agent_board::{self, Action, BoardLayout, ComposeBox, PlanAction};
 use daedalus_ui::input::SearchMove;
 use winit::keyboard::{Key, NamedKey};
 
@@ -78,8 +78,8 @@ impl DaedalusApp {
         board: Option<&BoardLayout>,
         current: &Action,
     ) -> bool {
-        if *current == Action::ComposeField {
-            self.compose_key(key, text, repeat, board);
+        if let Some(which) = ComposeBox::of(current) {
+            self.compose_key(which, key, text, repeat, board);
             return true;
         }
         if let Action::Field(field, session) = *current
@@ -158,9 +158,11 @@ impl DaedalusApp {
         false
     }
 
-    /// Keys typed while the conversation box has focus. Enter sends; the box holds one line.
+    /// Keys typed while a message box has focus: the conversation's or the agent drawer's.
+    /// Enter sends; the box holds one line.
     fn compose_key(
         &mut self,
+        which: ComposeBox,
         key: &Key,
         text: Option<&str>,
         repeat: bool,
@@ -171,7 +173,7 @@ impl DaedalusApp {
         let panel = &mut self.state.agent_board;
         match key {
             Key::Character(ch) if primary && ch.eq_ignore_ascii_case("a") => {
-                panel.compose_select_all()
+                panel.compose_select_all(which)
             }
             Key::Character(ch) if primary && ch.eq_ignore_ascii_case("v") => {
                 if let Some(text) = self.form_clipboard() {
@@ -181,18 +183,23 @@ impl DaedalusApp {
             Key::Character(ch)
                 if primary && (ch.eq_ignore_ascii_case("c") || ch.eq_ignore_ascii_case("x")) =>
             {
-                let selected = panel.compose_selected().to_owned();
+                let selected = panel.compose_selected(which).to_owned();
                 if !selected.is_empty() {
                     let cut = ch.eq_ignore_ascii_case("x");
                     match self.write_clipboard_text(selected) {
-                        Ok(()) if cut => self.state.agent_board.compose_delete(),
+                        Ok(()) if cut => self.state.agent_board.compose_delete(which),
                         Ok(()) => {}
-                        Err(error) => self.state.agent_board.conversation_error = Some(error),
+                        Err(error) => match which {
+                            ComposeBox::Conversation => {
+                                self.state.agent_board.conversation_error = Some(error)
+                            }
+                            ComposeBox::Thread => self.state.agent_board.thread_error = Some(error),
+                        },
                     }
                 }
             }
-            Key::Named(NamedKey::Backspace) if !primary => panel.compose_backspace(),
-            Key::Named(NamedKey::Delete) if !primary => panel.compose_delete(),
+            Key::Named(NamedKey::Backspace) if !primary => panel.compose_backspace(which),
+            Key::Named(NamedKey::Delete) if !primary => panel.compose_delete(which),
             Key::Named(
                 direction @ (NamedKey::ArrowLeft
                 | NamedKey::ArrowRight
@@ -205,14 +212,17 @@ impl DaedalusApp {
                     NamedKey::Home => SearchMove::Home,
                     _ => SearchMove::End,
                 };
-                panel.compose_move(movement, self.modifiers.shift_key());
+                panel.compose_move(which, movement, self.modifiers.shift_key());
             }
             Key::Named(NamedKey::Enter) if repeat => {}
-            Key::Named(NamedKey::Enter) => self.activate_agent_board(Action::SendConversation),
+            Key::Named(NamedKey::Enter) => self.activate_agent_board(match which {
+                ComposeBox::Conversation => Action::SendConversation,
+                ComposeBox::Thread => Action::SendThread,
+            }),
             Key::Named(NamedKey::Tab | NamedKey::ArrowUp | NamedKey::ArrowDown) => {
                 self.move_agent_board_focus(
                     board,
-                    Action::ComposeField,
+                    which.field(),
                     self.modifiers.shift_key() || *key == Key::Named(NamedKey::ArrowUp),
                 );
             }
@@ -412,6 +422,15 @@ impl DaedalusApp {
             choices.extend(scroll.actions.iter());
         }
         choices.retain(|action| !matches!(action, Action::Plan(PlanAction::SelectLead(..))));
+        // An open header popover keeps Tab inside it until it closes.
+        if let Some(popover) = board.popover {
+            choices.retain(|action| {
+                board.items.iter().any(|item| {
+                    item.action.as_ref() == Some(*action)
+                        && popover.contains(item.rect.x + 0.5, item.rect.y + 0.5)
+                })
+            });
+        }
         if choices.is_empty() {
             return;
         }
@@ -502,6 +521,7 @@ impl DaedalusApp {
         if offset == scroll.offset {
             return;
         }
+        let back = scroll.header_back.clone();
         let panel = &mut self.state.agent_board;
         region.keep(panel, offset, scroll.max_offset);
         let fallback = match region {
@@ -510,8 +530,10 @@ impl DaedalusApp {
                     Action::CancelEdit
                 } else if panel.plans.view.is_some() {
                     back_action(panel)
-                } else {
+                } else if panel.details.is_some() {
                     Action::CloseDetails
+                } else {
+                    Action::CloseDrawer
                 }
             }
             BoardScrollRegion::Work if panel.workspace_picker_return.is_some() => {
@@ -524,14 +546,14 @@ impl DaedalusApp {
                 if region == BoardScrollRegion::Work {
                     panel.reveal_inspected_entry = false;
                 }
-                Action::Toggle
+                back.clone()
             }
         };
         if panel.focused.as_ref().is_some_and(|action| {
             scroll.actions.contains(action) && !scroll.keeps_focus(action, offset)
         }) {
             panel.focused = Some(if scroll.actions.contains(&fallback) {
-                Action::Toggle
+                back
             } else {
                 fallback
             });
@@ -559,13 +581,34 @@ impl DaedalusApp {
         }
     }
 
+    /// Moves focus from the header's Refresh board or Back to terminals to "More actions"
+    /// when the window is too narrow to show them, so the person and assistive tech find
+    /// it on screen.
+    pub(crate) fn retarget_header_focus(&mut self) {
+        if !agent_board::is_visible(&self.state)
+            || !matches!(
+                self.state.agent_board.focused,
+                Some(Action::Toggle | Action::CheckBoard)
+            )
+        {
+            return;
+        }
+        if let Some(target) = self
+            .compute_current_layout()
+            .and_then(|layout| layout.agent_board)
+            .and_then(|board| board.header_focus(self.state.agent_board.focused.as_ref()))
+        {
+            self.state.agent_board.focused = Some(target);
+        }
+    }
+
     pub(crate) fn agent_board_text(&mut self, text: &str) -> bool {
         if !agent_board::is_visible(&self.state) {
             return false;
         }
         let panel = &mut self.state.agent_board;
-        if panel.focused == Some(Action::ComposeField) {
-            panel.compose_insert(text);
+        if let Some(which) = panel.focused.as_ref().and_then(ComposeBox::of) {
+            panel.compose_insert(which, text);
             self.request_redraw();
             return true;
         }

@@ -8,8 +8,9 @@ mod team;
 mod work;
 
 pub(super) use conversation::{compose_rows, conversation_feed_rows};
-pub(super) use details::{details_header, details_rows};
+pub(super) use details::task_drawer;
 pub(super) use editor::editor_rows;
+pub(super) use participants::agent_drawer;
 pub(super) use team::{roster_rows, team_heading_row, team_rows};
 pub(super) use work::work_rows;
 

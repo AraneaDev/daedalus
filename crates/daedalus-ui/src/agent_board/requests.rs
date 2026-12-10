@@ -60,9 +60,13 @@ impl AgentBoard {
             && let Some(blocker) = panel.participant_removal_blocker(name)
         {
             panel.error = Some(blocker.message().into());
-            // Back to the agent's card, whose Remove was refused.
+            // Back to the menu whose removal was refused, or to the agent's card.
             if panel.editor.is_none() && panel.plans.view.is_none() {
-                panel.focused = Some(Action::FilterWork(Some(name.clone())));
+                panel.focused = Some(if panel.agent_drawer.as_ref() == Some(name) {
+                    Action::AgentMenu(name.clone())
+                } else {
+                    Action::FilterWork(Some(name.clone()))
+                });
             }
             return BeginOutcome::Redraw;
         }

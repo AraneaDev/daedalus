@@ -8,8 +8,11 @@ use daedalus_ui::agent_board::reply::{
 use daedalus_ui::agent_board::{self, Action, BeginOutcome, Details, Dispatch, ParticipantRoster};
 use daedalus_ui::bridge::UiCommand;
 use daedalus_ui::state::ConnectionState;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+/// How often the open agent drawer reads its agent's terminal.
+const TAIL_REFRESH: Duration = Duration::from_secs(2);
 
 impl DaedalusApp {
     pub(super) fn sync_agent_board_workspace(&mut self) {
@@ -92,6 +95,75 @@ impl DaedalusApp {
             self.request_agent_board(request);
         }
         self.poll_agent_plan(now);
+        self.poll_agent_tail(now);
+    }
+
+    /// Reads the open agent drawer's terminal when its refresh is due: every two seconds
+    /// while the agent is online, one read at a time. A read changes nothing on the board.
+    pub(super) fn poll_agent_tail(&mut self, now: Instant) {
+        let panel = &self.state.agent_board;
+        if self.state.connection != ConnectionState::Connected
+            || !agent_board::is_visible(&self.state)
+            || panel.tail_pending.is_some()
+            || panel.tail_refresh_at.is_none_or(|at| at > now)
+        {
+            return;
+        }
+        let (Some(workspace_id), Some(name)) = (panel.workspace, panel.agent_drawer.as_ref())
+        else {
+            return;
+        };
+        let Some(pane_id) = panel.snapshot.as_ref().and_then(|board| {
+            board
+                .participants
+                .iter()
+                .find(|member| member.name == *name && member.online)
+                .map(|member| member.pane)
+        }) else {
+            self.state.agent_board.tail_refresh_at = None;
+            return;
+        };
+        let ticket = Uuid::new_v4();
+        let sent = self.send_command(UiCommand::AgentTerminalTail {
+            workspace_id,
+            ticket,
+            pane_id,
+        });
+        let panel = &mut self.state.agent_board;
+        panel.tail_refresh_at = None;
+        if sent {
+            panel.tail_pending = Some(ticket);
+        } else {
+            panel.tail_refresh_at = Some(now + TAIL_REFRESH);
+        }
+    }
+
+    /// The open agent drawer's terminal rows: kept as the drawer shows them, the last rows
+    /// with controls and hidden characters taken out. A failure keeps its reason.
+    pub(crate) fn receive_agent_tail(
+        &mut self,
+        workspace: WorkspaceId,
+        ticket: Uuid,
+        result: Result<Vec<String>, String>,
+    ) {
+        let panel = &mut self.state.agent_board;
+        if panel.tail_pending != Some(ticket) {
+            return;
+        }
+        panel.tail_pending = None;
+        let Some(name) = panel
+            .agent_drawer
+            .clone()
+            .filter(|_| panel.workspace == Some(workspace))
+        else {
+            return;
+        };
+        let tail = result.map(|lines| daedalus_proto::board_copy::terminal_tail(&lines));
+        if panel.tail.as_ref() != Some(&(name.clone(), tail.clone())) {
+            panel.tail = Some((name, tail));
+            self.request_redraw();
+        }
+        self.state.agent_board.tail_refresh_at = Some(Instant::now() + TAIL_REFRESH);
     }
 
     pub(super) fn start_board_check(&mut self) {
@@ -118,6 +190,11 @@ impl DaedalusApp {
                     .plans
                     .refresh_at
                     .filter(|_| panel.plans_supported && panel.plans.pending.is_none()),
+            )
+            .chain(
+                panel
+                    .tail_refresh_at
+                    .filter(|_| panel.tail_pending.is_none()),
             )
             .min()
     }
@@ -206,6 +283,14 @@ impl DaedalusApp {
                     panel.details = Some(Details::Task(task.id));
                     panel.drawer_offset = 0.;
                     panel.focused = Some(Action::CloseDetails);
+                }
+            }
+            Reply::Inbox { messages, .. } => {
+                // The agent drawer's thread: its inbox adds what the timeline page lacks.
+                if let Some(Request::Inbox { name, .. }) = &panel.active_request
+                    && panel.agent_drawer.as_ref() == Some(name)
+                {
+                    panel.agent_inbox = Some((name.clone(), messages.events));
                 }
             }
             Reply::Claimed { task: None } => {

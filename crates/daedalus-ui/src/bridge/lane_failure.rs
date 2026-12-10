@@ -22,6 +22,10 @@ pub(super) enum LaneFailure {
     ActionFeed {
         token: u64,
     },
+    AgentTerminalTail {
+        workspace_id: WorkspaceId,
+        ticket: Uuid,
+    },
     Worktrees {
         session: u64,
     },
@@ -87,6 +91,14 @@ impl LaneFailure {
             Self::ActionFeed { token } => UiEvent::ActionFeedPage {
                 token,
                 result: Err("Workbench activity task failed unexpectedly.".into()),
+            },
+            Self::AgentTerminalTail {
+                workspace_id,
+                ticket,
+            } => UiEvent::AgentTerminalTail {
+                workspace_id,
+                ticket,
+                result: Err("The terminal read failed unexpectedly.".into()),
             },
             Self::Worktrees { session } => UiEvent::WorktreesDiscovered {
                 session,

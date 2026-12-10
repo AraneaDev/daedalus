@@ -111,7 +111,7 @@ fn a_confirmed_offline_cancellation_keeps_the_redispatch_draft_after_a_failed_re
 }
 
 #[test]
-fn agent_board_keeps_the_selected_task_beside_its_inspector_on_wide_windows() {
+fn agent_board_keeps_the_selected_task_beside_its_drawer_on_wide_windows() {
     use daedalus_ui::agent_board::{Appearance, layout};
     use daedalus_ui::layout::Rect;
 
@@ -165,9 +165,16 @@ fn agent_board_keeps_the_selected_task_beside_its_inspector_on_wide_windows() {
     let title = board
         .items
         .iter()
-        .find(|item| item.label == proposal.goal && item.appearance == Appearance::Section)
-        .expect("the inspector is titled with the task's goal");
+        .find(|item| item.label == proposal.goal && item.appearance == Appearance::DrawerTitle)
+        .expect("the drawer is titled with the task's goal");
     assert_eq!(title.rect.y, by_action(Action::CloseDetails).y);
+    // Its status pill leads the header.
+    let pill = board
+        .items
+        .iter()
+        .find(|item| item.label == "Awaiting approval")
+        .expect("the drawer shows the task's stage");
+    assert!(pill.rect.right() <= title.rect.x);
     assert!(!board.items.iter().any(|item| item.label == "Task details"));
 
     let narrow = layout(&w.app.state, Rect::new(0., 0., 440., 760.), 1.);
@@ -186,7 +193,7 @@ fn agent_board_keeps_the_selected_task_beside_its_inspector_on_wide_windows() {
 }
 
 #[test]
-fn compact_task_inspector_keeps_board_controls_and_can_switch_sections() {
+fn compact_task_drawer_keeps_board_controls_and_can_switch_sections() {
     use daedalus_proto::agent_bus::Participant;
     use daedalus_ui::agent_board::{Appearance, EditorKind, layout};
     use daedalus_ui::layout::Rect;
@@ -238,21 +245,14 @@ fn compact_task_inspector_keeps_board_controls_and_can_switch_sections() {
         let scroll = board.drawer_scroll.as_ref().unwrap();
         assert!(scroll.viewport.height >= 32.);
         assert!(scroll.scrollbar.is_some());
-        let refresh = board
+        // A compact board keeps Refresh board and Back to terminals in "More actions".
+        let item = board
             .items
             .iter()
-            .find(|item| item.action == Some(Action::CheckBoard))
-            .expect("compact board keeps Refresh available");
-        assert!(refresh.rect.width <= 44., "the icon uses a compact button");
-        for header in [Action::CheckBoard, Action::Toggle] {
-            let item = board
-                .items
-                .iter()
-                .find(|item| item.action == Some(header.clone()))
-                .expect("the header stays reachable from task details");
-            assert!(item.visible_rect().bottom() <= inspector.y);
-            assert_ne!(item.appearance, Appearance::Selected);
-        }
+            .find(|item| item.action == Some(Action::Popover(Some(Popover::MoreActions))))
+            .expect("the header stays reachable from the task drawer");
+        assert!(item.visible_rect().bottom() <= inspector.y);
+        assert_ne!(item.appearance, Appearance::Selected);
         // The compact drawer covers the goal and action rows; closing it brings them back.
         let dispatch = Action::Edit(EditorKind::Dispatch);
         assert!(
@@ -275,8 +275,9 @@ fn compact_task_inspector_keeps_board_controls_and_can_switch_sections() {
         );
     }
 
+    // The refresh icon and its label, on a board wide enough to keep it in the header.
     let metrics = ViewportMetrics {
-        size: (376, 480).into(),
+        size: (1600, 480).into(),
         scale_factor: 1.,
         cell: (8., 18.),
     };
@@ -302,7 +303,7 @@ fn compact_task_inspector_keeps_board_controls_and_can_switch_sections() {
             &app.state,
             &app.layout_for(metrics),
             &daedalus_ui::theme::Theme::dark(),
-            376.,
+            1600.,
             480.,
             1.,
             metrics.cell,
@@ -349,16 +350,17 @@ fn compact_task_inspector_keeps_board_controls_and_can_switch_sections() {
             .iter()
             .any(|item| item.action == Some(Action::Edit(EditorKind::Dispatch)))
     );
+    // The policy chip comes back with the header's goal row.
     assert!(
         board
             .items
             .iter()
-            .any(|item| matches!(item.action, Some(Action::Mode(_))))
+            .any(|item| item.action == Some(Action::Popover(Some(Popover::Policy))))
     );
 }
 
 #[test]
-fn agent_board_accessibility_has_distinct_scrollbars_for_the_list_and_inspector() {
+fn agent_board_accessibility_has_distinct_scrollbars_for_the_list_and_drawer() {
     use accesskit::{Action as AccessAction, ActionData, ActionRequest, Role, TreeId};
 
     let mut w = Workbench::new();
@@ -489,7 +491,7 @@ fn agent_board_accessibility_has_distinct_scrollbars_for_the_list_and_inspector(
 }
 
 #[test]
-fn task_inspector_scrolls_long_briefs_and_keeps_back_visible() {
+fn task_drawer_scrolls_long_briefs_and_keeps_close_visible() {
     use daedalus_ui::agent_board::Appearance;
     use winit::event::MouseScrollDelta;
     let mut w = Workbench::new();
@@ -705,12 +707,10 @@ fn task_rows_expose_descriptions_for_identical_goals() {
 
     w.app
         .activate_agent_board(Action::TaskDetails(proposals[1].id));
-    assert!(
-        rendered_board(&w)
-            .items
-            .iter()
-            .any(|item| item.label == "Done when · Check lead notes")
-    );
+    let items = rendered_board(&w).items;
+    let position = |label: &str| items.iter().position(|item| item.label == label);
+    assert!(position("Done when") < position("Check lead notes"));
+    assert!(position("Done when").is_some());
     w.app.activate_agent_board(Action::CloseDetails);
     assert_eq!(
         w.app.state.agent_board.focused,
@@ -1007,8 +1007,9 @@ fn cancellation_keeps_the_activity_tab_at_the_same_pointer_target() {
         scale_factor: 1.,
         cell: (8., 18.),
     };
-    // The board's header control stays put while the cancellation settles.
-    let activity = Action::CheckBoard;
+    // The board's header control stays put while the cancellation settles. At this width
+    // it is the "More actions" button.
+    let activity = Action::Popover(Some(Popover::MoreActions));
     let bounds = |w: &Workbench| {
         w.app
             .layout_for(metrics)
@@ -1138,7 +1139,7 @@ fn agent_board_keeps_a_scrolled_task_visible_through_inspection_and_cancel_revie
 }
 
 #[test]
-fn offline_task_inspector_explains_reconnect_and_retires_stale_redispatch() {
+fn offline_task_drawer_explains_reconnect_and_retires_stale_redispatch() {
     use daedalus_proto::agent_bus::Participant;
     use daedalus_ui::agent_board::layout;
     use daedalus_ui::layout::Rect;
@@ -1315,7 +1316,7 @@ fn agent_board_list_scrolls_and_keyboard_focus_reveals_offscreen_tasks() {
                 .iter()
                 .any(|item| matches!(item.label.as_str(), "Previous" | "Next"))
         );
-        assert!(landed.items.iter().any(|item| item.action.is_some() && item.action == w.app.state.agent_board.focused));
+        assert!(landed.items.iter().any(|item| item.action.is_some() && item.action == w.app.state.agent_board.focused), "{:?}", w.app.state.agent_board.focused);
     }
 }
 

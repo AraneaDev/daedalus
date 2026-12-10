@@ -562,7 +562,16 @@ fn paint_board_item(
             theme.bg_header.with_alpha(0.64),
             theme.border_unfocused.with_alpha(0.64),
         ),
-        Appearance::Button | Appearance::Input => (theme.bg_header, theme.border_unfocused),
+        Appearance::Button | Appearance::Input | Appearance::Menu => {
+            (theme.bg_header, theme.border_unfocused)
+        }
+        // A header popover floats over the board on the picker surface.
+        Appearance::Popover => (theme.picker_bg.with_alpha(1.0), theme.border_unfocused),
+        // A plan table cell that opens its task only shows the focus ring.
+        Appearance::TableCell if focused => {
+            push_board_focus_ring(quads, item.rect, theme, s);
+            return;
+        }
         _ => return,
     };
     push_control(quads, item.rect, fill, stroke, border_w, 6. * s);

@@ -162,10 +162,14 @@ pub(super) fn chrome_tooltip(
     }
     use crate::agent_board::Action as BoardAction;
     let refresh = [
-        (BoardAction::CheckBoard, "Refresh board", false),
+        (
+            BoardAction::CheckBoard,
+            daedalus_proto::board_copy::REFRESH_BOARD,
+            false,
+        ),
         (
             BoardAction::Request(daedalus_proto::agent_bus::Request::List),
-            "Refresh participants",
+            daedalus_proto::board_copy::REFRESH_BOARD,
             true,
         ),
         (

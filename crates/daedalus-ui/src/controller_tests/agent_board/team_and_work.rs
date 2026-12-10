@@ -1041,7 +1041,10 @@ fn a_card_button_wins_over_the_card_under_it() {
         },
     );
     let board = rendered_board(&w);
-    for action in [Action::Focus(pane), Action::Lead("lead".into())] {
+    for action in [
+        Action::Focus(pane),
+        Action::OpenDrawer(daedalus_ui::agent_board::Drawer::Agent("lead".into())),
+    ] {
         let button = board
             .items
             .iter()

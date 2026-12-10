@@ -1,6 +1,6 @@
 //! Pure reducers that apply an agent board reply to the panel state.
 
-use crate::agent_board::{self, Action, AgentBoard, Editor, EditorKind, Field};
+use crate::agent_board::{self, Action, AgentBoard, ComposeBox, Editor, EditorKind, Field};
 use daedalus_proto::WorkspaceId;
 use daedalus_proto::agent_bus::{ApprovalMode, Board, Event, EventPage, PERSON, Request, Task};
 use std::time::{Duration, Instant};
@@ -97,7 +97,13 @@ pub fn apply_board_snapshot(
         .is_some_and(|draft| draft.mode == board.mode);
     if policy_matches {
         panel.approval_draft = None;
-        if panel.focused == Some(Action::SaveMode) {
+        // The saved policy closes its popover and returns focus to the chip.
+        if panel.popover == Some(agent_board::Popover::Policy) {
+            panel.popover = None;
+            if matches!(panel.focused, Some(Action::SaveMode | Action::Mode(_))) {
+                panel.focused = Some(Action::Popover(Some(agent_board::Popover::Policy)));
+            }
+        } else if panel.focused == Some(Action::SaveMode) {
             panel.focused = Some(Action::Mode(board.mode));
         }
     }
@@ -191,6 +197,14 @@ pub fn repair_focus_after_snapshot(panel: &mut AgentBoard, board: &Board) {
     {
         panel.focused = Some(panel.region_focus());
         panel.work_offset = 0.;
+    }
+    // The drawer of an agent that left the board closes, and focus returns to the board.
+    if let Some(name) = panel.agent_drawer.clone()
+        && !board.participants.iter().any(|member| member.name == name)
+    {
+        panel.close_agent_drawer();
+        panel.drawer_return = None;
+        panel.focused = Some(panel.region_focus());
     }
     if panel.details.is_none()
         && let Some(Action::TaskDetails(id)) = panel.focused
@@ -298,6 +312,15 @@ pub fn apply_success_follow_ups(
             panel.focused = Some(Action::ComposeField);
         }
     }
+    // The agent drawer's box the same way, and its thread shows the message on the next
+    // inbox read.
+    if let Some(sent @ Request::Send { from, .. }) = &context.active
+        && from == PERSON
+        && panel.thread_request().as_ref() == Some(sent)
+    {
+        panel.set_box(ComposeBox::Thread, String::new());
+        panel.thread_error = None;
+    }
     if matches!(context.active, Some(Request::Join { .. })) && panel.plans_supported {
         panel.plans.refresh_at = Some(Instant::now());
     }
@@ -371,5 +394,12 @@ pub fn apply_board_error(panel: &mut AgentBoard, error: String, context: &ReplyC
         });
         panel.needs_review |=
             context.confirmed || context.active.as_ref().is_some_and(Request::is_write);
+    }
+    // A message from the agent drawer that did not go keeps its text and says why there.
+    if let Some(sent @ Request::Send { from, .. }) = &context.active
+        && from == PERSON
+        && panel.thread_request().as_ref() == Some(sent)
+    {
+        panel.thread_error = panel.error.clone();
     }
 }

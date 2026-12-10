@@ -7,6 +7,7 @@ use std::time::Instant;
 use uuid::Uuid;
 
 mod attention;
+mod drawer;
 mod editor;
 mod geometry;
 mod label_layout;
@@ -35,9 +36,8 @@ pub use model::{
 pub use plans::{PlanAction, PlanView};
 pub use requests::{BeginOutcome, Dispatch, RequestFollowup};
 use rows::{
-    active_plan, append_wrapped, board_events, compose_rows, conversation_feed_rows,
-    details_header, details_rows, editor_rows, roster_rows, team_heading_row, team_rows,
-    wall_clock_ms, work_rows,
+    active_plan, append_wrapped, board_events, compose_rows, conversation_feed_rows, roster_rows,
+    team_heading_row, team_rows, wall_clock_ms, work_rows,
 };
 
 impl ActivityType {
@@ -119,71 +119,106 @@ impl AgentBoard {
             .unwrap_or_else(|| local_time::utc_offset_minutes(at_ms))
     }
 
-    /// Where the conversation box's selection runs, in bytes of the draft.
-    pub fn compose_selection(&self) -> std::ops::Range<usize> {
-        self.conversation_cursor
-            .0
-            .selection_endpoints(&self.conversation_draft)
+    /// The box `which` names: its draft, its caret and why it last refused to send.
+    fn compose_box(
+        &mut self,
+        which: ComposeBox,
+    ) -> (&mut String, &mut model::ComposeCursor, &mut Option<String>) {
+        match which {
+            ComposeBox::Conversation => (
+                &mut self.conversation_draft,
+                &mut self.conversation_cursor,
+                &mut self.conversation_error,
+            ),
+            ComposeBox::Thread => (
+                &mut self.thread_draft,
+                &mut self.thread_cursor,
+                &mut self.thread_error,
+            ),
+        }
     }
 
-    /// Replaces the draft, with the caret at its end.
+    fn compose_text(&self, which: ComposeBox) -> (&str, &model::ComposeCursor) {
+        match which {
+            ComposeBox::Conversation => (&self.conversation_draft, &self.conversation_cursor),
+            ComposeBox::Thread => (&self.thread_draft, &self.thread_cursor),
+        }
+    }
+
+    /// Where a box's selection runs, in bytes of its draft.
+    pub fn compose_selection(&self, which: ComposeBox) -> std::ops::Range<usize> {
+        let (draft, cursor) = self.compose_text(which);
+        cursor.0.selection_endpoints(draft)
+    }
+
+    /// Replaces the conversation draft, with the caret at its end.
     pub fn set_compose(&mut self, text: String) {
-        self.conversation_cursor =
-            model::ComposeCursor(crate::state::line_cursor::LineCursor::at_end(&text));
-        self.conversation_draft = text;
-        self.conversation_error = None;
+        self.set_box(ComposeBox::Conversation, text);
     }
 
-    /// Types into the conversation box, replacing its selection. The box holds one line.
-    pub fn compose_insert(&mut self, text: &str) {
+    /// Replaces a box's draft, with the caret at its end.
+    pub fn set_box(&mut self, which: ComposeBox, text: String) {
+        let (draft, cursor, error) = self.compose_box(which);
+        *cursor = model::ComposeCursor(crate::state::line_cursor::LineCursor::at_end(&text));
+        *draft = text;
+        *error = None;
+    }
+
+    /// Types into a box, replacing its selection. A box holds one line.
+    pub fn compose_insert(&mut self, which: ComposeBox, text: &str) {
         // Pasted lines join with a space rather than running together.
         let text = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
         if let Some(text) = crate::text_edit::filter_modal_text(&text, true) {
-            self.conversation_cursor
-                .0
-                .push_text(&mut self.conversation_draft, &text);
-            self.conversation_error = None;
+            let (draft, cursor, error) = self.compose_box(which);
+            cursor.0.push_text(draft, &text);
+            *error = None;
         }
     }
 
-    pub fn compose_backspace(&mut self) {
-        if self
-            .conversation_cursor
-            .0
-            .pop_char(&mut self.conversation_draft)
-        {
-            self.conversation_error = None;
+    pub fn compose_backspace(&mut self, which: ComposeBox) {
+        let (draft, cursor, error) = self.compose_box(which);
+        if cursor.0.pop_char(draft) {
+            *error = None;
         }
     }
 
-    pub fn compose_delete(&mut self) {
-        if self
-            .conversation_cursor
-            .0
-            .delete_char(&mut self.conversation_draft)
-        {
-            self.conversation_error = None;
+    pub fn compose_delete(&mut self, which: ComposeBox) {
+        let (draft, cursor, error) = self.compose_box(which);
+        if cursor.0.delete_char(draft) {
+            *error = None;
         }
     }
 
-    pub fn compose_move(&mut self, movement: crate::text_edit::SearchMove, select: bool) {
-        self.conversation_cursor
-            .0
-            .move_cursor(&self.conversation_draft, movement, select);
+    pub fn compose_move(
+        &mut self,
+        which: ComposeBox,
+        movement: crate::text_edit::SearchMove,
+        select: bool,
+    ) {
+        let (draft, cursor, _) = self.compose_box(which);
+        cursor.0.move_cursor(draft, movement, select);
     }
 
-    pub fn compose_select_all(&mut self) {
-        self.conversation_cursor
-            .0
-            .select_all(&self.conversation_draft);
+    pub fn compose_select_all(&mut self, which: ComposeBox) {
+        let (draft, cursor, _) = self.compose_box(which);
+        cursor.0.select_all(draft);
     }
 
-    /// The selected text of the conversation box.
-    pub fn compose_selected(&self) -> &str {
-        &self.conversation_draft[self
-            .conversation_cursor
-            .0
-            .selection(&self.conversation_draft)]
+    /// The selected text of a box.
+    pub fn compose_selected(&self, which: ComposeBox) -> &str {
+        let (draft, cursor) = self.compose_text(which);
+        &draft[cursor.0.selection(draft)]
+    }
+
+    /// The message the agent drawer's box would send: from the person, to that agent.
+    pub fn thread_request(&self) -> Option<Request> {
+        let to = self.agent_drawer.as_ref()?;
+        let text = self.thread_draft.trim();
+        (!text.is_empty()).then(|| Request::Send {
+            from: daedalus_proto::agent_bus::PERSON.into(),
+            to: to.clone(),
+            text: text.into(),
+        })
     }
 
     /// The message the box would send: from the person, to the agent a leading `@name`
@@ -250,7 +285,15 @@ impl AgentBoard {
                 self.focused,
                 Some(Action::Request(Request::Leave { .. }) | Action::ConfirmLeave(_))
             ) {
-                self.focused = Some(Action::Request(Request::List));
+                // Back to the drawer's menu while the agent is still there, else the board.
+                let present = self.snapshot.as_ref().is_some_and(|board| {
+                    board.participants.iter().any(|member| member.name == name)
+                });
+                self.focused = Some(if present && self.agent_drawer.as_ref() == Some(&name) {
+                    Action::AgentMenu(name.clone())
+                } else {
+                    self.region_focus()
+                });
             }
             self.confirm_leave = None;
         }
@@ -315,10 +358,25 @@ impl AgentBoard {
             }
             None => {}
         }
-        Some(match self.details? {
-            Details::Task(id) | Details::Cancel { task: id, .. } => Drawer::Task(id),
-            Details::Result(sequence) => Drawer::Result(sequence),
-        })
+        if let Some(details) = self.details {
+            return Some(match details {
+                Details::Task(id) | Details::Cancel { task: id, .. } => Drawer::Task(id),
+                Details::Result(sequence) => Drawer::Result(sequence),
+            });
+        }
+        self.agent_drawer.clone().map(Drawer::Agent)
+    }
+
+    /// Closes the agent drawer and forgets what it read.
+    pub fn close_agent_drawer(&mut self) {
+        self.agent_drawer = None;
+        self.more_actions_open = None;
+        self.confirm_leave = None;
+        self.tail = None;
+        self.tail_refresh_at = None;
+        self.tail_pending = None;
+        self.agent_inbox = None;
+        self.thread_error = None;
     }
 
     /// The header control focus falls back to when what held it goes away: the goal line
@@ -370,6 +428,17 @@ impl AgentBoard {
             Action::Popover(None)
         } else if self.agent_picker_open {
             Action::ConversationAgentPicker
+        } else if let Some(name) = self
+            .more_actions_open
+            .as_ref()
+            .filter(|_| self.editor.is_none())
+        {
+            Action::AgentMenu(name.clone())
+        } else if self.confirm_leave.is_some()
+            && self.agent_drawer.is_some()
+            && self.editor.is_none()
+        {
+            Action::ConfirmLeave(None)
         } else if let Some(editor) = self.editor.as_ref() {
             if editor.plan_lead_open {
                 Action::Plan(PlanAction::GoalLeadPicker(editor.session))
@@ -393,6 +462,8 @@ impl AgentBoard {
             plans::back_action(self)
         } else if self.details.is_some() {
             Action::CloseDetails
+        } else if self.agent_drawer.is_some() {
+            Action::CloseDrawer
         } else {
             Action::Toggle
         }
@@ -431,6 +502,32 @@ impl AgentBoard {
     }
 }
 
+/// The board's two message boxes: the conversation's, and the agent drawer's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComposeBox {
+    Conversation,
+    Thread,
+}
+
+impl ComposeBox {
+    /// The box a focused control is, if it is one.
+    pub fn of(action: &Action) -> Option<Self> {
+        match action {
+            Action::ComposeField => Some(Self::Conversation),
+            Action::ThreadField => Some(Self::Thread),
+            _ => None,
+        }
+    }
+
+    /// The control that focuses the box.
+    pub fn field(self) -> Action {
+        match self {
+            Self::Conversation => Action::ComposeField,
+            Self::Thread => Action::ThreadField,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParticipantRemovalBlocker {
     ActiveGoal,
@@ -440,10 +537,8 @@ pub enum ParticipantRemovalBlocker {
 impl ParticipantRemovalBlocker {
     pub fn message(self) -> &'static str {
         match self {
-            Self::ActiveGoal => "Close the active goal before removing this participant.",
-            Self::Assignments => {
-                "Finish or cancel this participant’s assignments before removing them."
-            }
+            Self::ActiveGoal => daedalus_proto::board_copy::REMOVE_BLOCKED_BY_GOAL,
+            Self::Assignments => daedalus_proto::board_copy::REMOVE_BLOCKED_BY_TASKS,
         }
     }
 }
@@ -513,6 +608,20 @@ pub enum Appearance {
     LastLine,
     /// Splits a row into equal columns; each column's cells follow it.
     ColumnBreak,
+    /// Leads a row whose controls keep their labels' width, side by side from the start.
+    LabelSized,
+    /// The drawer's title, beside its status pill.
+    DrawerTitle,
+    /// A row of an agent's terminal, in the terminal font.
+    Mono,
+    /// The surface of a header popover or menu.
+    Popover,
+    /// An item of a "More actions" menu.
+    Menu,
+    /// A heading of the goal drawer's plan table.
+    TableHeading,
+    /// A cell of the goal drawer's plan table.
+    TableCell,
 }
 
 impl Appearance {
@@ -537,6 +646,9 @@ impl Appearance {
                 | Self::FoldLine
                 | Self::ColumnHeading
                 | Self::LastLine
+                | Self::DrawerTitle
+                | Self::Mono
+                | Self::TableHeading
         )
     }
 }

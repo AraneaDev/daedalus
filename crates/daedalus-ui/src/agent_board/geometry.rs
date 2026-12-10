@@ -1,10 +1,10 @@
+use super::drawer::{DrawerContent, FooterStyle, drawer_content, is_drawer_header};
 use super::{
     Action, AgentBoard, Appearance, BOARD_EXPLANATION_LINE_HEIGHT, BOARD_ITEM_GAP,
     BOARD_META_LINE_HEIGHT, BOARD_RESULT_LINE_HEIGHT, BOARD_SCROLLBAR_GUTTER, BOARD_SECTION_SPACE,
     BOARD_TEXT_INSET, Board, Cell, Details, Drawer, EditorKind, GoalView, MESSAGE_BODY_LINE_HEIGHT,
-    PlanAction, PlanView, Popover, Rows, active_plan, attention, board_events, button,
-    compose_rows, control, conversation_feed_rows, details_header, details_rows, editor_rows,
-    feedback, label,
+    PlanAction, Popover, Rows, active_plan, attention, board_events, button, compose_rows, control,
+    conversation_feed_rows, feedback, label,
     label_layout::{finish_layout, measure_board_label, wrapped_label_lines},
     mission::{self, FrameMode, Region, Regions},
     plans, roster_rows, setup_step, team_heading_row, team_rows, work_rows,
@@ -14,9 +14,15 @@ use crate::{
     state::{AppState, WorkspaceView},
 };
 use daedalus_proto::agent_bus::Request;
+use daedalus_proto::board_copy;
 use uuid::Uuid;
 
 const SETUP_BUTTON_SPAN: f32 = 160.;
+/// From this board width the header shows every action; under it, the ones after the
+/// first two move into "More actions".
+pub(crate) const HEADER_MENU_FROM: f32 = 1200.;
+/// The width of a header popover.
+const POPOVER_WIDTH: f32 = 340.;
 
 mod cards;
 mod scroll;
@@ -87,11 +93,34 @@ pub struct BoardLayout {
     pub drawer_scroll: Option<BoardScroll>,
     /// The drawer's fixed footer, or the editor's, when one is placed.
     pub editor_footer: Option<Rect>,
+    /// The open header popover: the policy popover or the "More actions" menu. What it
+    /// covers is left out.
+    pub popover: Option<Rect>,
     pub editor_session: Option<Uuid>,
     pub items: Vec<Item>,
 }
 
 impl BoardLayout {
+    /// Where focus on the header's Refresh board or Back to terminals belongs when this
+    /// layout keeps them in "More actions": on the menu's button. `None` while the focused
+    /// control is on screen.
+    pub fn header_focus(&self, focused: Option<&Action>) -> Option<Action> {
+        let action =
+            focused.filter(|action| matches!(action, Action::Toggle | Action::CheckBoard))?;
+        if self
+            .items
+            .iter()
+            .any(|item| item.action.as_ref() == Some(action))
+        {
+            return None;
+        }
+        let menu = Action::Popover(Some(Popover::MoreActions));
+        self.items
+            .iter()
+            .any(|item| item.action.as_ref() == Some(&menu))
+            .then_some(menu)
+    }
+
     /// The drawer rect, when a drawer is open.
     pub fn drawer(&self) -> Option<Rect> {
         self.regions.drawer
@@ -167,13 +196,6 @@ fn setup_guidance_rows(text: &str, action_label: &str, width: f32, scale: f32) -
 }
 
 /// How the header states the approval policy. The policy buttons keep the mode's own label.
-fn policy_status(mode: daedalus_proto::agent_bus::ApprovalMode) -> &'static str {
-    match mode {
-        daedalus_proto::agent_bus::ApprovalMode::RequireApproval => "Approval required",
-        daedalus_proto::agent_bus::ApprovalMode::AutoStart => "Direct dispatch",
-    }
-}
-
 /// What assistive tech calls an agent card row: its name, state and identity.
 fn description_for(line: &[Cell]) -> Option<String> {
     if !cards::is_agent_card(line) {
@@ -331,6 +353,17 @@ impl LayoutBuilder {
             }
             return;
         }
+        if matches!(line.first(), Some((_, Appearance::LabelSized, _))) {
+            self.push_label_sized(line, y, height, left, span, viewport);
+            return;
+        }
+        if matches!(
+            line.first(),
+            Some((_, Appearance::TableHeading | Appearance::TableCell, _))
+        ) {
+            self.push_table_row(line, y, height, left, span, viewport);
+            return;
+        }
         let card_width = (span - BOARD_ITEM_GAP * scale).max(0.);
         let placement = if cards::is_agent_card(&line) {
             Some(cards::agent_card(&line, left, y, card_width, scale).0)
@@ -422,9 +455,10 @@ impl LayoutBuilder {
             ),
             [_, (_, _, Some(Action::CancelEdit))] if self.goal_editor => Some(88. * scale),
             // Send message keeps its label's width; the box takes the rest of the row.
-            [_, (text, _, Some(Action::SendConversation))] => {
-                Some(label_span(text, scale, f32::INFINITY) + 40. * scale)
-            }
+            [
+                _,
+                (text, _, Some(Action::SendConversation | Action::SendThread)),
+            ] => Some(label_span(text, scale, f32::INFINITY) + 40. * scale),
             // A section heading with one control keeps the control at the end of the row,
             // sized to the control rather than stretched across the board.
             [
@@ -518,112 +552,114 @@ impl LayoutBuilder {
             }
         }
     }
-}
 
-/// What the drawer shows: its pinned header, its rows and its fixed footer.
-struct DrawerContent {
-    header: Vec<Cell>,
-    rows: Rows,
-    footer: Option<(Vec<Cell>, FooterStyle)>,
-    /// Rows take the height their text needs, rather than one row each.
-    variable: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FooterStyle {
-    /// A task decision starts under the brief it decides on.
-    Decision,
-    /// A goal's submit ends the form on the right.
-    Submit,
-    /// A revision's Approve and Send back sit at the right.
-    Review,
-    /// An editor's Back and Submit.
-    Editor,
-}
-
-fn drawer_content(state: &AppState, span: f32, scale: f32) -> Option<DrawerContent> {
-    let panel = &state.agent_board;
-    let width = text_columns(span, scale);
-    if let Some(editor) = panel.editor.as_ref() {
-        if editor.kind.is_plan() {
-            if !panel.plans_supported {
-                return None;
-            }
-            let (header, mut rows) = plans::plan_editor_rows(state, editor, width);
-            let footer = matches!(
-                rows.last().map(Vec::as_slice),
-                Some([(_, _, Some(Action::Submit))])
-            )
-            .then(|| rows.pop())
-            .flatten()
-            .map(|submit| (submit, FooterStyle::Submit));
-            return Some(DrawerContent {
-                header,
-                rows,
-                footer,
-                variable: editor.kind == EditorKind::NewGoal,
+    /// Pushes one item at `rect`, kept when it shows in `viewport`.
+    fn push_item(&mut self, cell: Cell, rect: Rect, viewport: Option<Rect>) {
+        let (label, appearance, action) = cell;
+        let shows = rect.width > 0.
+            && rect.height > 0.
+            && viewport.map_or(rect.bottom() <= self.bounds.bottom(), |view| {
+                rect.intersection(view).is_some()
             });
+        if label.is_empty() || !shows {
+            return;
         }
-        let snapshot = panel.snapshot.as_ref()?;
-        let (mut body, actions) = editor_rows(editor, state, snapshot, width, span, scale);
-        let header = if body.is_empty() {
-            Vec::new()
-        } else {
-            body.remove(0)
-        };
-        return Some(DrawerContent {
-            header,
-            rows: body,
-            footer: Some((actions, FooterStyle::Editor)),
-            variable: false,
+        let clip = viewport.filter(|view| rect.y < view.y || rect.bottom() > view.bottom());
+        self.items.push(Item {
+            rect,
+            clip,
+            label,
+            description: None,
+            appearance,
+            action,
         });
     }
-    if panel.plans_supported {
-        let view = match &panel.plans.view {
-            Some(view) => Some((view.clone(), true)),
-            None if !panel.supported => Some((PlanView::Overview, false)),
-            None => None,
+
+    /// A row of controls that keep their labels' width, side by side from `left`.
+    fn push_label_sized(
+        &mut self,
+        line: Vec<Cell>,
+        y: f32,
+        height: f32,
+        left: f32,
+        span: f32,
+        viewport: Option<Rect>,
+    ) {
+        let scale = self.scale;
+        let gap = BOARD_ITEM_GAP * scale;
+        let height = if height < self.row_height {
+            height
+        } else {
+            height - 3. * scale
         };
-        if let Some((view, back_visible)) = view {
-            let (header, rows) = plans::view_rows(state, &view, width, back_visible);
-            return Some(DrawerContent {
-                header,
-                rows,
-                footer: plans::revision_decisions(panel).map(|cells| (cells, FooterStyle::Review)),
-                variable: false,
-            });
+        let mut x = left;
+        for cell in line.into_iter().skip(1) {
+            let room = (left + span - x).max(0.);
+            let width = label_span(&cell.0, scale, room);
+            self.push_item(
+                cell,
+                Rect::new(x, y, (width - gap).max(0.), height),
+                viewport,
+            );
+            x += width;
         }
     }
-    let details = panel.details?;
-    let snapshot = panel.snapshot.as_ref()?;
-    let mut rows = details_rows(
-        state,
-        panel,
-        snapshot,
-        details,
-        width,
-        (span - 10. * scale).max(0.),
-        scale,
-    );
-    // Approve and Reject stay pinned below a long brief, like a goal revision's decision.
-    let footer = rows
-        .iter()
-        .position(|line| {
-            matches!(
-                line.as_slice(),
-                [
-                    (_, _, Some(Action::Approve(_))),
-                    (_, _, Some(Action::Reject(_)))
-                ]
-            )
-        })
-        .map(|index| (rows.remove(index), FooterStyle::Decision));
-    Some(DrawerContent {
-        header: details_header(details, snapshot),
-        rows,
-        footer,
-        variable: true,
-    })
+
+    /// A row of the goal drawer's plan table: "#", "Task", "Agent", "Access" and "After"
+    /// share the row in fixed parts, and a mark sits at the end of the task's cell.
+    fn push_table_row(
+        &mut self,
+        line: Vec<Cell>,
+        y: f32,
+        height: f32,
+        left: f32,
+        span: f32,
+        viewport: Option<Rect>,
+    ) {
+        const PARTS: [f32; 5] = [0.07, 0.43, 0.2, 0.14, 0.16];
+        let scale = self.scale;
+        let gap = BOARD_ITEM_GAP * scale;
+        let height = if height < self.row_height {
+            height
+        } else {
+            height - 3. * scale
+        };
+        let (cells, marks): (Vec<Cell>, Vec<Cell>) = line
+            .into_iter()
+            .partition(|cell| matches!(cell.1, Appearance::TableHeading | Appearance::TableCell));
+        let mut x = left;
+        for (index, cell) in cells.into_iter().enumerate() {
+            let width = span * PARTS.get(index).copied().unwrap_or(0.);
+            let mut cell_width = width;
+            if index == 1 {
+                // The mark ends the task's cell.
+                let mut end = x + width - gap;
+                for mark in marks.iter().rev() {
+                    let mark_width = (label_span(&mark.0, scale, width / 2.) - 2. * gap).max(0.);
+                    end -= mark_width;
+                    let pill_height = (18. * scale).min(height);
+                    self.push_item(
+                        mark.clone(),
+                        Rect::new(
+                            end,
+                            y + (height - pill_height) / 2.,
+                            mark_width,
+                            pill_height,
+                        ),
+                        viewport,
+                    );
+                    end -= gap;
+                }
+                cell_width = end - x + gap;
+            }
+            self.push_item(
+                cell,
+                Rect::new(x, y, (cell_width - gap).max(0.), height),
+                viewport,
+            );
+            x += width;
+        }
+    }
 }
 
 /// The Needs you band: setup guidance and the decisions waiting on the person, under its
@@ -682,7 +718,7 @@ fn shows_setup_step(state: &AppState, snapshot: &Board) -> bool {
         .orchestrator
         .as_deref()
         .is_some_and(|name| snapshot.participant_online(name));
-    !lead_online && panel.editor.is_none() && panel.details.is_none()
+    !lead_online && panel.drawer().is_none()
 }
 
 /// How many of `decisions` the band shows: all once expanded, else what fits in its first
@@ -790,6 +826,7 @@ fn layout_header(
     workspace_picker: bool,
     goal_editor: bool,
     controls: bool,
+    menu: bool,
 ) {
     let panel = &state.agent_board;
     let (scale, row) = (b.scale, b.row_height);
@@ -812,7 +849,7 @@ fn layout_header(
     );
     if show_refresh {
         b.push(
-            vec![button("Refresh board", Action::CheckBoard)],
+            vec![button(board_copy::REFRESH_BOARD, Action::CheckBoard)],
             row_y(0),
             row,
             x + title,
@@ -843,8 +880,23 @@ fn layout_header(
             current_workspace.is_some(),
         );
     }
+    // A narrow board keeps Refresh board and Back to terminals in "More actions".
+    let back = if menu {
+        let open = panel.popover == Some(Popover::MoreActions);
+        control(
+            board_copy::MORE_ACTIONS,
+            Action::Popover(Some(Popover::MoreActions)),
+            if open {
+                Appearance::Selected
+            } else {
+                Appearance::Button
+            },
+        )
+    } else {
+        button(board_copy::BACK_TO_TERMINALS, Action::Toggle)
+    };
     b.push(
-        vec![button("Back to terminals", Action::Toggle)],
+        vec![back],
         row_y(0),
         row,
         x + w - back_span,
@@ -894,7 +946,7 @@ fn layout_header_controls(
     let Some(snapshot) = panel.snapshot.as_ref() else {
         return;
     };
-    let policy = policy_status(snapshot.mode);
+    let policy = daedalus_proto::board_copy::policy_chip(snapshot.mode);
     let span = label_span(policy, scale, (x + w - left).max(0.));
     b.push(
         vec![control(
@@ -1322,7 +1374,9 @@ fn layout_drawer(
         variable,
     } = content;
     let header_height = row.min(rect.height);
-    if !header.is_empty() {
+    if is_drawer_header(&header) {
+        push_drawer_header(b, header, rect, header_height);
+    } else if !header.is_empty() {
         b.push(header, rect.y, header_height, rect.x, rect.width, None);
     }
     let inset = 4. * scale;
@@ -1361,17 +1415,24 @@ fn layout_drawer(
         );
         let gap = BOARD_ITEM_GAP * scale;
         match style {
-            FooterStyle::Decision => {
-                let span = (280. * scale).min(rect.width);
-                b.push(cells, footer.y, row, rect.x, span, None);
+            FooterStyle::Decisions => {
+                // Label-sized, at the end of the row, the primary decision last.
+                let mut right = rect.right() - 4. * scale;
+                let widths: Vec<f32> = cells
+                    .iter()
+                    .map(|cell| label_span(&cell.0, scale, rect.width / 2.))
+                    .collect();
+                for (cell, width) in cells.into_iter().zip(widths).rev() {
+                    right -= width;
+                    b.push(vec![cell], footer.y, row, right, width, None);
+                }
             }
             FooterStyle::Submit => {
                 let span = ((112. * scale) + gap).min(rect.width);
                 b.push(cells, footer.y, row, rect.right() - span, span, None);
             }
-            FooterStyle::Review => {
-                let span = (322. * scale).min(rect.width);
-                b.push(cells, footer.y, row, rect.right() - span, span, None);
+            FooterStyle::Compose => {
+                b.push(cells, footer.y, row, rect.x, rect.width - 4. * scale, None);
             }
             FooterStyle::Editor => {
                 let back_width = 88.;
@@ -1395,6 +1456,138 @@ fn layout_drawer(
     (scroll, footer_rect)
 }
 
+/// The open header popover, under the control that opened it: the policy popover's title,
+/// choices and buttons, or the "More actions" menu. The items it covers go, so only the
+/// popover reads and takes input there.
+fn layout_popover(b: &mut LayoutBuilder, state: &AppState, refreshable: bool) -> Option<Rect> {
+    let panel = &state.agent_board;
+    let popover = panel.popover?;
+    let opener = Action::Popover(Some(popover));
+    let anchor = b
+        .items
+        .iter()
+        .find(|item| item.action.as_ref() == Some(&opener))?
+        .rect;
+    let (scale, row) = (b.scale, b.row_height);
+    let pad = 8. * scale;
+    let mut rows: Rows = Vec::new();
+    match popover {
+        Popover::Policy => {
+            let board = panel.snapshot.as_ref()?;
+            rows.push(vec![label(board_copy::POLICY_TITLE, Appearance::Section)]);
+            for mode in daedalus_proto::agent_bus::ApprovalMode::ALL {
+                rows.push(vec![control(
+                    mode.label(),
+                    Action::Mode(mode),
+                    if board.mode == mode {
+                        Appearance::Selected
+                    } else if panel.approval_draft.is_some_and(|draft| draft.mode == mode) {
+                        Appearance::PendingChoice
+                    } else {
+                        Appearance::Button
+                    },
+                )]);
+                rows.push(vec![label(
+                    board_copy::policy_description(mode),
+                    Appearance::Explanation,
+                )]);
+            }
+            rows.push(vec![
+                label("", Appearance::LabelSized),
+                button(board_copy::CANCEL, Action::Popover(None)),
+                control(
+                    board_copy::SAVE_APPROVAL_MODE,
+                    Action::SaveMode,
+                    Appearance::Primary,
+                ),
+            ]);
+        }
+        Popover::MoreActions => {
+            if refreshable {
+                rows.push(vec![control(
+                    board_copy::REFRESH_BOARD,
+                    Action::CheckBoard,
+                    Appearance::Menu,
+                )]);
+            }
+            rows.push(vec![control(
+                board_copy::BACK_TO_TERMINALS,
+                Action::Toggle,
+                Appearance::Menu,
+            )]);
+        }
+    }
+    let board = b.bounds;
+    let width = (POPOVER_WIDTH * scale).min(board.width - 2. * pad);
+    let inner = width - 2. * pad;
+    let heights: Vec<f32> = rows
+        .iter()
+        .map(|line| board_body_row_height(line, row, scale, inner))
+        .collect();
+    let height = heights.iter().sum::<f32>() + 2. * pad;
+    // Under its opener, kept inside the board.
+    let x = anchor.x.min(board.right() - pad - width).max(board.x + pad);
+    let y = anchor.bottom() + 4. * scale;
+    let rect = Rect::new(x, y, width, height.min((board.bottom() - y).max(0.)));
+    b.items
+        .retain(|item| item.visible_rect().intersection(rect).is_none());
+    b.items.push(Item {
+        rect,
+        clip: None,
+        label: String::new(),
+        description: None,
+        appearance: Appearance::Popover,
+        action: None,
+    });
+    let mut top = rect.y + pad;
+    for (line, height) in rows.into_iter().zip(heights) {
+        b.push(line, top, height, rect.x + pad, inner, None);
+        top += height;
+    }
+    Some(rect)
+}
+
+/// The drawer's header: its status pill, its title, and its buttons at the end of the row.
+fn push_drawer_header(b: &mut LayoutBuilder, header: Vec<Cell>, rect: Rect, height: f32) {
+    let scale = b.scale;
+    let gap = BOARD_ITEM_GAP * scale;
+    let (buttons, labels): (Vec<Cell>, Vec<Cell>) =
+        header.into_iter().partition(|cell| cell.2.is_some());
+    let mut right = rect.right() - 4. * scale;
+    for cell in buttons.into_iter().rev() {
+        let width = label_span(&cell.0, scale, rect.width / 3.);
+        right -= width;
+        b.push(vec![cell], rect.y, height, right, width, None);
+    }
+    let mut left = rect.x;
+    for cell in labels {
+        if matches!(cell.1, Appearance::StatePill(_)) {
+            let width = (label_span(&cell.0, scale, (right - left) / 2.) - 2. * gap).max(0.);
+            let pill_height = (20. * scale).min(height);
+            b.push_item(
+                cell,
+                Rect::new(
+                    left,
+                    rect.y + (height - pill_height) / 2.,
+                    width,
+                    pill_height,
+                ),
+                None,
+            );
+            left += width + 2. * gap;
+        } else {
+            b.push(
+                vec![cell],
+                rect.y,
+                height,
+                left,
+                (right - left).max(0.),
+                None,
+            );
+        }
+    }
+}
+
 /// The entry the open drawer came from, kept in view while the work beside it reflows.
 fn inspected_entry(panel: &AgentBoard) -> Option<Action> {
     if !panel.reveal_inspected_entry {
@@ -1413,12 +1606,36 @@ fn inspected_entry(panel: &AgentBoard) -> Option<Action> {
 }
 
 pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
+    let mut layout = layout_board(state, bounds, scale);
+    // A control scrolled out of view hands focus to the header's way out: Back to
+    // terminals, or the "More actions" menu that holds it on a narrow board.
+    if bounds.width < HEADER_MENU_FROM * scale {
+        for scroll in [
+            &mut layout.needs_you_scroll,
+            &mut layout.team_scroll,
+            &mut layout.work_scroll,
+            &mut layout.conversation_scroll,
+            &mut layout.drawer_scroll,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            scroll.header_back = Action::Popover(Some(Popover::MoreActions));
+        }
+    }
+    layout
+}
+
+fn layout_board(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let panel = &state.agent_board;
     let mode = mission::frame_mode(bounds.width, scale);
     let margin = Regions::margin(mode, bounds.width, scale);
     let current = panel.workspace == state.active_workspace_id;
     let workspace_picker = state.workspaces.len() > 1 && panel.workspace_picker_return.is_some();
-    let show_refresh = !workspace_picker && current && (panel.supported || panel.plans_supported);
+    let refreshable = !workspace_picker && current && (panel.supported || panel.plans_supported);
+    // Under this width the header's actions after the first two move into "More actions".
+    let menu = bounds.width < HEADER_MENU_FROM * scale;
+    let show_refresh = refreshable && !menu;
     let goal_editor = panel
         .editor
         .as_ref()
@@ -1445,7 +1662,10 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let probe = mission::regions(bounds, scale, 0., true);
     let shows_board = current && !workspace_picker;
     let drawer = shows_board
-        .then(|| drawer_content(state, probe.drawer.map_or(0., |rect| rect.width), scale))
+        .then(|| {
+            let span = probe.drawer.map_or(0., |rect| rect.width);
+            drawer_content(state, text_columns(span, scale), span, scale)
+        })
         .flatten();
     let snapshot = panel.snapshot.as_ref().filter(|_| shows_board);
     let needs_you = snapshot.map_or_else(Vec::new, |snapshot| {
@@ -1472,6 +1692,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         goal_editor,
         // A compact drawer covers the goal and action rows.
         !(mode == FrameMode::Compact && frame.drawer.is_some()),
+        menu,
     );
     let mut layout = BoardLayout {
         bounds,
@@ -1482,6 +1703,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         conversation_scroll: None,
         drawer_scroll: None,
         editor_footer: None,
+        popover: None,
         editor_session: panel.editor.as_ref().map(|editor| editor.session),
         items: Vec::new(),
     };
@@ -1562,6 +1784,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             feedback_row,
             gutter_outside,
         );
+        layout.popover = layout_popover(&mut b, state, refreshable);
         finish_layout();
         layout.items = b.items;
         return layout;
@@ -1725,6 +1948,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         layout.drawer_scroll = scroll;
         layout.editor_footer = footer;
     }
+    layout.popover = layout_popover(&mut b, state, refreshable);
     finish_layout();
     layout.items = b.items;
     layout

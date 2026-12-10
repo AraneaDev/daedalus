@@ -206,6 +206,7 @@ impl<'a> Lanes<'a> {
         let cmd = self.route_worktree_discovery(conn, cmd)?;
         let cmd = self.route_image_preview(conn, cmd)?;
         let cmd = self.route_action_feed(cmd)?;
+        let cmd = self.route_agent_tail(conn, cmd)?;
         let cmd = self.route_agent_plan(conn, cmd)?;
         let cmd = self.route_agent_board(conn, cmd)?;
         self.route_workbench(conn, cmd)
@@ -339,6 +340,56 @@ impl<'a> Lanes<'a> {
         });
         self.pending_failures
             .insert(task.id(), LaneFailure::ActionFeed { token });
+        None
+    }
+
+    /// Reads an agent terminal's screen for the agent drawer: the snapshot's rows as text,
+    /// each row's cells joined and its trailing blanks cut.
+    fn route_agent_tail(&mut self, conn: &RpcConnection, cmd: UiCommand) -> Option<UiCommand> {
+        let UiCommand::AgentTerminalTail {
+            workspace_id,
+            ticket,
+            pane_id,
+        } = cmd
+        else {
+            return Some(cmd);
+        };
+        let read = BackgroundRpc::new(self.endpoint, self.auth_token).read(
+            "agent terminal",
+            conn.prepare_background(ClientMessage::GetSnapshot { pane_id }),
+            Duration::from_secs(5),
+            |reply| match reply {
+                ResponsePayload::Snapshot(snapshot) => Some(
+                    snapshot
+                        .rows_data
+                        .into_iter()
+                        .map(|row| {
+                            let line: String =
+                                row.cells.into_iter().map(|cell| cell.text).collect();
+                            line.trim_end().to_owned()
+                        })
+                        .collect(),
+                ),
+                _ => None,
+            },
+            "Unexpected terminal reply.",
+            "The terminal read timed out.",
+        );
+        let task = self.action_feed.spawn(async move {
+            let result = read.await;
+            UiEvent::AgentTerminalTail {
+                workspace_id,
+                ticket,
+                result,
+            }
+        });
+        self.pending_failures.insert(
+            task.id(),
+            LaneFailure::AgentTerminalTail {
+                workspace_id,
+                ticket,
+            },
+        );
         None
     }
 

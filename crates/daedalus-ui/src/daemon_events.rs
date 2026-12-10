@@ -96,6 +96,11 @@ impl DaedalusApp {
             } => {
                 self.receive_agent_detail(workspace_id, ticket, *reply);
             }
+            UiEvent::AgentTerminalTail {
+                workspace_id,
+                ticket,
+                result,
+            } => self.receive_agent_tail(workspace_id, ticket, result),
             UiEvent::AgentBoard {
                 workspace_id,
                 ticket,

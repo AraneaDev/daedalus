@@ -3,8 +3,8 @@ use crate::agent_board::{
     Action, Appearance, BOARD_CONTEXT_FONT_SIZE, BOARD_CONTEXT_LINE_HEIGHT,
     BOARD_CONTEXT_POLICY_FONT_SIZE, BOARD_CONTEXT_POLICY_LINE_HEIGHT, BOARD_EXPLANATION_FONT_SIZE,
     BOARD_EXPLANATION_LINE_HEIGHT, BOARD_META_LINE_HEIGHT, BOARD_META_SIZE,
-    BOARD_RESULT_LINE_HEIGHT, BOARD_RESULT_SIZE, BOARD_TEXT_INSET, Editor, EditorKind, Field, Item,
-    MESSAGE_BODY_LINE_HEIGHT, MESSAGE_BODY_SIZE, PlanAction,
+    BOARD_RESULT_LINE_HEIGHT, BOARD_RESULT_SIZE, BOARD_TEXT_INSET, ComposeBox, Editor, EditorKind,
+    Field, Item, MESSAGE_BODY_LINE_HEIGHT, MESSAGE_BODY_SIZE, PlanAction,
 };
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::renderer::{BOARD_ACTION_ICON_GAP, BOARD_ACTION_ICON_SIZE, approval_style, tone_color};
@@ -44,6 +44,9 @@ fn label_style(item: &Item, theme: &Theme, s: f32, approval_hovered: bool) -> La
         Appearance::Context => (BOARD_CONTEXT_FONT_SIZE, theme.text_primary, false),
         Appearance::ColumnHeading => (13., theme.text_muted, true),
         Appearance::LastLine => (12., theme.text_muted, false),
+        Appearance::DrawerTitle => (16., theme.text_primary, false),
+        Appearance::Mono => (12., theme.text_primary, false),
+        Appearance::TableHeading => (12., theme.text_muted, true),
         Appearance::StatePill(tone) => (11., tone_color(theme, tone), false),
         Appearance::Pill => (11., theme.text_muted, false),
         Appearance::ClientMark(_) => (11., theme.bg_window, true),
@@ -94,7 +97,7 @@ fn label_style(item: &Item, theme: &Theme, s: f32, approval_hovered: bool) -> La
         | Appearance::MessageMeta
         | Appearance::FoldLine => BOARD_META_LINE_HEIGHT,
         Appearance::Context | Appearance::AttentionTitle => BOARD_CONTEXT_LINE_HEIGHT,
-        Appearance::LastLine => BOARD_META_LINE_HEIGHT,
+        Appearance::LastLine | Appearance::Mono => BOARD_META_LINE_HEIGHT,
         Appearance::ContextPolicy => BOARD_CONTEXT_POLICY_LINE_HEIGHT,
         Appearance::AttentionReason
         | Appearance::Explanation
@@ -178,15 +181,15 @@ fn action_icon(item: &Item) -> Option<(WorkbenchIcon, bool)> {
         Some(Action::Focus(_)) => (WorkbenchIcon::Launch, true),
         Some(Action::CheckBoard | Action::Request(Request::List)) => (WorkbenchIcon::Refresh, true),
         Some(
-            Action::FollowUp(_) | Action::Edit(EditorKind::Dispatch) | Action::SendConversation,
+            Action::FollowUp(_)
+            | Action::Edit(EditorKind::Dispatch)
+            | Action::SendConversation
+            | Action::SendThread,
         ) => (WorkbenchIcon::Forward, true),
         Some(Action::Edit(EditorKind::Join(_)) | Action::Plan(PlanAction::NewGoal)) => {
             (WorkbenchIcon::Add, true)
         }
-        Some(Action::Conversation(crate::agent_board::ConversationFilter {
-            agent: Some(_),
-            ..
-        })) if item.label == daedalus_proto::board_copy::DETAILS => {
+        Some(Action::OpenDrawer(crate::agent_board::Drawer::Agent(_))) => {
             (WorkbenchIcon::ChevronRight, true)
         }
         Some(Action::ResultDetails(_)) => (WorkbenchIcon::ChevronRight, false),
@@ -247,6 +250,8 @@ impl TextRenderer {
                 | Appearance::AgentCard { .. }
                 | Appearance::ResultCard { .. }
                 | Appearance::ColumnBreak
+                | Appearance::LabelSized
+                | Appearance::Popover
         ) {
             return;
         }
@@ -419,7 +424,12 @@ impl TextRenderer {
                     self.push_chrome_line(spec);
                 }
             }
-            Some(Action::ComposeField) => self.board_compose_field(state, theme, spec),
+            Some(Action::ComposeField) => {
+                self.board_compose_field(state, theme, spec, ComposeBox::Conversation)
+            }
+            Some(Action::ThreadField) => {
+                self.board_compose_field(state, theme, spec, ComposeBox::Thread)
+            }
             Some(Action::TaskDetails(_)) => {
                 self.board_task_details_label(item, state, theme, spec, rect, padding);
             }
@@ -481,10 +491,19 @@ impl TextRenderer {
 
     /// The conversation box: what the person wrote, with its caret while focused, or the
     /// placeholder while it is empty.
-    fn board_compose_field(&mut self, state: &AppState, theme: &Theme, spec: ChromeLineSpec<'_>) {
+    fn board_compose_field(
+        &mut self,
+        state: &AppState,
+        theme: &Theme,
+        spec: ChromeLineSpec<'_>,
+        which: ComposeBox,
+    ) {
         let panel = &state.agent_board;
-        let value = panel.conversation_draft.as_str();
-        let focused = panel.focused == Some(Action::ComposeField);
+        let value = match which {
+            ComposeBox::Conversation => panel.conversation_draft.as_str(),
+            ComposeBox::Thread => panel.thread_draft.as_str(),
+        };
+        let focused = panel.focused == Some(which.field());
         if value.is_empty() && !focused {
             self.push_chrome_line(ChromeLineSpec {
                 color: theme.text_muted,
@@ -492,7 +511,7 @@ impl TextRenderer {
             });
             return;
         }
-        let selection = focused.then(|| panel.compose_selection());
+        let selection = focused.then(|| panel.compose_selection(which));
         self.board_editable_line(spec, value, selection, 0..value.len(), theme);
     }
 
@@ -567,7 +586,7 @@ impl TextRenderer {
                 });
                 return true;
             }
-            Appearance::LastLine => {
+            Appearance::LastLine | Appearance::Mono => {
                 if let Some(item) = self.build_chrome_text_in_family(
                     spec,
                     ChromeText::START,
@@ -636,12 +655,7 @@ impl TextRenderer {
             Some(Action::ConfirmLeave(Some(_)) | Action::Request(Request::Leave { .. }))
         ) || matches!(item.appearance, Appearance::DisabledRemove(_))
         {
-            let text = if matches!(item.action, Some(Action::Request(Request::Leave { .. }))) {
-                "Remove participant"
-            } else {
-                "Remove"
-            };
-            self.board_editor_label(ChromeLineSpec { text, ..spec }, WorkbenchIcon::Close, true);
+            self.board_editor_label(spec, WorkbenchIcon::Close, true);
             return true;
         }
         false

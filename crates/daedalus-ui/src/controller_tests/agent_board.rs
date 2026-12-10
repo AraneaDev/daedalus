@@ -1,6 +1,6 @@
 use super::*;
 use daedalus_proto::agent_bus::{ApprovalMode, Board, Request, Task};
-use daedalus_ui::agent_board::Action;
+use daedalus_ui::agent_board::{Action, Appearance, Drawer, Popover};
 
 mod activity_inbox;
 
@@ -9,6 +9,7 @@ mod board_navigation;
 mod conversation;
 
 mod dispatch;
+mod drawers;
 mod managed_goals;
 mod mission;
 
@@ -55,6 +56,31 @@ fn board_detail(
         ticket,
         reply: Box::new(reply),
     });
+}
+
+/// Opens an agent's drawer and answers the inbox read it starts. The terminal read it
+/// starts for an online agent is taken and left unanswered.
+fn open_agent_drawer(w: &mut Workbench, id: WorkspaceId, name: &str, board: Board) {
+    w.app
+        .activate_agent_board(Action::OpenDrawer(Drawer::Agent(name.into())));
+    let inbox = board_request(
+        w,
+        id,
+        Request::Inbox {
+            name: name.into(),
+            after: 0,
+        },
+    );
+    board_reply(w, id, inbox, Ok(board));
+    for command in w.commands.try_iter() {
+        assert!(
+            matches!(
+                command,
+                UiCommand::AgentTerminalTail { .. } | UiCommand::RefreshRecentProjects { .. }
+            ),
+            "unexpected {command:?}"
+        );
+    }
 }
 
 /// The board at a desktop size, where every region sits side by side.

@@ -89,6 +89,24 @@ fn open(w: &mut Workbench, view: PlanView) {
     }
 }
 
+/// The goal drawer's plan table, row by row, with empty cells left out.
+fn table_rows(w: &Workbench) -> Vec<Vec<String>> {
+    let mut rows: Vec<(f32, Vec<String>)> = Vec::new();
+    for item in rendered_board(w).items {
+        if !matches!(
+            item.appearance,
+            Appearance::TableHeading | Appearance::TableCell
+        ) {
+            continue;
+        }
+        match rows.last_mut() {
+            Some((y, cells)) if *y == item.rect.y => cells.push(item.label),
+            _ => rows.push((item.rect.y, vec![item.label])),
+        }
+    }
+    rows.into_iter().map(|(_, cells)| cells).collect()
+}
+
 fn shown(w: &Workbench, expected: &str) -> bool {
     rendered_board(w)
         .items
@@ -165,14 +183,21 @@ fn board_revision_review_keeps_decisions_visible_below_task_details() {
     };
     start_managed_board(&mut w, ws, board);
     open(&mut w, PlanView::Plan(plan.id));
-    assert!(shown(&w, "Revision review"));
-    assert!(shown(&w, "Write · builder · Offline"));
-    assert!(shown(&w, "Depends on Write the patch"));
+    // The review shows its pill and the plan as a table: "#", "Task", "Agent", "Access",
+    // "After", where "After" names the rows a task waits for.
+    assert!(shown(&w, &daedalus_proto::board_copy::goal_pill(&plan)));
+    let cells = table_rows(&w);
+    assert_eq!(cells[0], ["#", "Task", "Agent", "Access", "After"]);
+    assert_eq!(cells[1], ["1", "Write the patch", "builder", "Write"]);
+    assert_eq!(
+        cells[2],
+        ["2", "Review the patch", "reviewer", "Read-only", "1"]
+    );
     open(&mut w, PlanView::Task(plan.id, "patch".into()));
     w.app.state.agent_board.work_offset = 1000.;
     let view = layout(&w.app.state, Rect::new(0., 0., 390., 360.), 1.);
     let footer = view.editor_footer.expect("visible revision actions");
-    for title in ["Approve revision 2", "Send back"] {
+    for title in ["Approve revision 2", "Send back…"] {
         let control = view
             .items
             .iter()
@@ -298,7 +323,7 @@ fn cancellation_preserves_history_and_stopped_writer_requires_explicit_confirmat
     let id = start_managed_board(&mut w, ws, board.clone());
     open(&mut w, PlanView::Plan(plan_id));
     assert!(shown(&w, "Revision 2 approved by Authenticated operator"));
-    assert!(shown(&w, "In progress · 1"));
+    assert!(shown(&w, "In progress"));
     click(
         &mut w,
         Action::Edit(EditorKind::CancelPlan {
@@ -328,7 +353,7 @@ fn cancellation_preserves_history_and_stopped_writer_requires_explicit_confirmat
     board.history = vec![plan];
     snapshot(&mut w, id, write, board.clone());
     assert!(shown(&w, "Cancellation reason · Pause checkout writes"));
-    assert!(shown(&w, "Cancelled · 1"));
+    assert!(shown(&w, "Cancelled"));
     assert!(!shown(&w, "Cancel goal"));
     open(&mut w, PlanView::Overview);
     assert!(shown(&w, "Recent goals"));
@@ -446,10 +471,15 @@ fn running_and_completed_plans_expose_state_groups_and_prerequisite_results() {
     };
     let id = start_managed_board(&mut w, ws, board.clone());
     open(&mut w, PlanView::Plan(plan_id));
-    assert!(shown(&w, "Done · 1"));
-    assert!(shown(&w, "Blocked · 1"));
-    assert!(shown(&w, "Waiting for writer · 1"));
-    assert!(shown(&w, "Read-only · reviewer · Review the exact commit"));
+    // Each row carries its state under it.
+    for status in ["Done", "Blocked", "Waiting for writer"] {
+        assert!(shown(&w, status), "{status}");
+    }
+    assert!(
+        table_rows(&w)
+            .iter()
+            .any(|row| row[1..4] == ["Review the exact commit", "reviewer", "Read-only"])
+    );
     open(&mut w, PlanView::Task(plan_id, "review".into()));
     assert!(shown(&w, "Record an approval verdict"));
     assert!(shown(&w, "Git commit · 123456789abc"));
@@ -477,14 +507,14 @@ fn running_and_completed_plans_expose_state_groups_and_prerequisite_results() {
     board.participants[0].online = false;
     board.active = Some(plan.clone());
     snapshot(&mut w, id, retry, board.clone());
-    assert!(shown(&w, "Waiting for assignee · 1"));
+    assert!(shown(&w, "Waiting for assignee"));
 
     let available = refresh(&mut w, id);
     plan.tasks[1].status = TaskStatus::Ready;
     board.participants[0].online = true;
     board.active = Some(plan.clone());
     snapshot(&mut w, id, available, board.clone());
-    assert!(shown(&w, "Ready · 1"));
+    assert!(shown(&w, "Ready"));
 
     let read = refresh(&mut w, id);
     plan.status = PlanStatus::Completed;
@@ -495,7 +525,7 @@ fn running_and_completed_plans_expose_state_groups_and_prerequisite_results() {
     board.history = vec![plan];
     snapshot(&mut w, id, read, board);
     assert!(shown(&w, "Completed · Revision 2"));
-    assert!(shown(&w, "Done · 3"));
+    assert!(shown(&w, "Done"));
 }
 
 #[test]
@@ -545,12 +575,10 @@ fn reconnect_discards_retired_reads_and_preserves_new_goal_choices() {
     open(&mut w, PlanView::Overview);
     assert!(shown(&w, "No goals yet."));
     assert!(rendered_board(&w).items.iter().any(|item| {
-        // "Back to tasks" names where it goes, and still fits its label.
-        item.action == Some(Action::Plan(PlanAction::Close))
-            && item.label == "Back to tasks"
-            && item.rect.width <= 128.
+        // The drawer's Close fits its label.
+        item.action == Some(Action::CloseDrawer) && item.label == "Close" && item.rect.width <= 128.
     }));
-    click(&mut w, Action::Plan(PlanAction::Close));
+    click(&mut w, Action::CloseDrawer);
     click(&mut w, Action::Plan(PlanAction::NewGoal));
     let draft = w.app.state.agent_board.editor.as_ref().unwrap();
     assert_eq!(draft.plan_lead, "reviewer");
@@ -628,7 +656,7 @@ fn reconnect_discards_retired_reads_and_preserves_new_goal_choices() {
     snapshot(&mut w, id, write, board);
     assert!(shown(&w, "Waiting for plan · Revision 0"));
     open(&mut w, PlanView::Overview);
-    click(&mut w, Action::Plan(PlanAction::Close));
+    click(&mut w, Action::CloseDrawer);
     assert!(w.app.state.agent_board.plans.view.is_none());
 }
 
@@ -661,7 +689,7 @@ fn narrow_plan_pages_keep_task_labels_and_navigation_visible() {
                 .iter()
                 .all(|item| item.visible_rect().bottom() <= bounds.bottom())
         );
-        assert!(page.items.iter().any(|item| item.label == "Back"));
+        assert!(page.items.iter().any(|item| item.label == "Close"));
         seen.extend(page.items.iter().map(|item| item.label.clone()));
         let scroll = page.drawer_scroll.as_ref().unwrap();
         if scroll.offset >= scroll.max_offset {
@@ -671,10 +699,7 @@ fn narrow_plan_pages_keep_task_labels_and_navigation_visible() {
         w.app.state.agent_board.drawer_offset = scroll.offset + scroll.page_step();
     }
     assert!(seen.iter().any(|label| label == "Approve revision 2"));
-    assert!(
-        seen.iter()
-            .any(|label| label == "Task details · Write the patch")
-    );
+    assert!(seen.iter().any(|label| label == "Write the patch"));
     open(&mut w, PlanView::Overview);
     open(&mut w, PlanView::Plan(plan_id));
     open(&mut w, PlanView::Task(plan_id, "patch".into()));
@@ -764,13 +789,10 @@ fn opening_plans_keeps_a_late_standalone_claim_out_of_the_plan_view() {
     board_detail(&mut w, id, ticket, Reply::Claimed { task: Some(task) });
     board_reply(&mut w, id, ticket, Ok(standalone));
     assert!(w.app.state.agent_board.details.is_none());
-    assert_eq!(
-        w.app.state.agent_board.focused,
-        Some(Action::Plan(PlanAction::Close))
-    );
-    click(&mut w, Action::Plan(PlanAction::Close));
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::CloseDrawer));
+    click(&mut w, Action::CloseDrawer);
     assert!(shown(&w, "Review terminal output"));
-    assert!(shown(&w, "In progress · 1"));
+    assert!(shown(&w, "In progress"));
 }
 
 /// The Needs you control whose label contains `label`, scrolling the band to it.
@@ -1183,7 +1205,7 @@ fn managed_attention_retains_last_snapshot_and_focus_when_refresh_fails() {
     assert_eq!(w.app.state.agent_board.focused, detail_focus);
     assert!(shown(&w, "Approve revision 2"));
     assert!(shown(&w, "Plan read failed"));
-    click(&mut w, Action::AttentionBack);
+    click(&mut w, Action::CloseDrawer);
     assert_eq!(w.app.state.agent_board.focused.as_ref(), Some(&revision));
     assert_eq!(attention_action(&mut w, "Review"), revision);
     assert!(shown(&w, "Goal plans · Plan read failed"));
@@ -1305,9 +1327,9 @@ fn attention_focus_returns_to_the_available_tasks_control() {
         let back = review
             .items
             .iter()
-            .find(|item| item.label == "Back")
+            .find(|item| item.label == "Close")
             .and_then(|item| item.action.clone())
-            .expect("Back remains visible");
+            .expect("Close remains visible");
         assert!(
             review
                 .items

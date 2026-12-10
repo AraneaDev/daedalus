@@ -8,14 +8,16 @@ fn approval_policy_save_retires_when_refresh_already_confirms_the_choice() {
     w.app.state.set_workspaces(vec![ws]);
     show_board(&mut w, id, Board::default());
     let mode = ApprovalMode::AutoStart;
+    w.app
+        .activate_agent_board(Action::Popover(Some(Popover::Policy)));
     w.app.activate_agent_board(Action::Mode(mode));
-    assert!(
-        rendered_board(&w)
-            .items
-            .iter()
-            .any(|item| item.label == "Unsaved: Direct dispatch")
-    );
-    w.app.activate_agent_board(Action::CheckBoard);
+    assert!(rendered_board(&w).items.iter().any(|item| {
+        item.label == "Direct dispatch" && item.appearance == Appearance::PendingChoice
+    }));
+    // A background check is already reading the board when the person saves.
+    w.app.state.agent_board.refresh_queued = true;
+    w.app.state.agent_board.refresh_at = None;
+    w.app.poll_agent_board(std::time::Instant::now());
     let read = board_request(&w, id, Request::Board);
     w.app.activate_agent_board(Action::SaveMode);
     assert!(w.idle());
@@ -39,9 +41,13 @@ fn approval_policy_save_retires_when_refresh_already_confirms_the_choice() {
     );
     assert!(w.idle(), "the latest policy already matches the choice");
     assert!(w.app.state.agent_board.approval_draft.is_none());
-    assert!(!rendered_board(&w).items.iter().any(|item| {
-        item.label == "Unsaved: Direct dispatch" || item.action == Some(Action::SaveMode)
-    }));
+    assert!(
+        !rendered_board(&w)
+            .items
+            .iter()
+            .any(|item| item.action == Some(Action::SaveMode)),
+        "the matching policy closes the popover"
+    );
     assert_eq!(
         w.app
             .state
@@ -51,11 +57,14 @@ fn approval_policy_save_retires_when_refresh_already_confirms_the_choice() {
             .map(|(message, failed)| (message.as_str(), *failed)),
         Some(("Approval mode is already current.", false))
     );
-    assert_eq!(w.app.state.agent_board.focused, Some(Action::Mode(mode)));
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::Popover(Some(Popover::Policy)))
+    );
 }
 
 #[test]
-fn task_inspector_returns_focus_and_announces_successful_approval() {
+fn task_drawer_returns_focus_and_announces_successful_approval() {
     use accesskit::{Live, Role};
     use daedalus_ui::agent_board::layout;
     use daedalus_ui::layout::Rect;
@@ -384,18 +393,26 @@ fn approval_policy_is_reviewed_before_desktop_saves_it() {
             .find(|item| item.label == "Save approval mode")
             .and_then(|item| item.action)
     };
+    // The policy lives in a popover under the header chip.
+    assert_eq!(save_action(&w), None, "the popover starts closed");
+    w.app
+        .activate_agent_board(Action::Popover(Some(Popover::Policy)));
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::Mode(ApprovalMode::RequireApproval))
+    );
     w.app
         .activate_agent_board(Action::Mode(ApprovalMode::RequireApproval));
     assert!(w.idle());
-    assert_eq!(save_action(&w), None);
     w.app
         .activate_agent_board(Action::Mode(ApprovalMode::AutoStart));
     assert!(w.idle(), "choosing a mode must not write it");
-    for item in rendered_board(&w).items {
-        match item.action {
-            Some(Action::Mode(_)) => assert_eq!(item.rect.width, 136.),
-            Some(Action::SaveMode) => assert_eq!(item.rect.width, 160.),
-            _ => {}
+    let board = rendered_board(&w);
+    let popover = board.popover.expect("the policy popover is drawn");
+    for item in &board.items {
+        if matches!(item.action, Some(Action::Mode(_) | Action::SaveMode)) {
+            assert!(popover.contains(item.rect.x + 0.5, item.rect.y + 0.5));
+            assert!(item.rect.right() <= popover.right());
         }
     }
     let save = save_action(&w).unwrap();
@@ -403,7 +420,9 @@ fn approval_policy_is_reviewed_before_desktop_saves_it() {
         w.app.state.agent_board.snapshot.as_ref().unwrap().mode,
         ApprovalMode::RequireApproval
     );
-    w.app.activate_agent_board(Action::CheckBoard);
+    w.app.state.agent_board.refresh_queued = true;
+    w.app.state.agent_board.refresh_at = None;
+    w.app.poll_agent_board(std::time::Instant::now());
     let read = board_request(&w, id, Request::Board);
     w.app.activate_agent_board(save);
     assert!(w.idle(), "the reviewed write waits for the current read");
@@ -430,8 +449,11 @@ fn approval_policy_is_reviewed_before_desktop_saves_it() {
             ..Board::default()
         }),
     );
-    assert_eq!(save_action(&w), None);
-    assert_eq!(w.app.state.agent_board.focused, Some(Action::Mode(mode)));
+    assert_eq!(save_action(&w), None, "a saved policy closes its popover");
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::Popover(Some(Popover::Policy)))
+    );
     assert_eq!(
         w.app
             .state

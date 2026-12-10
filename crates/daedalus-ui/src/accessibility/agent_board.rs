@@ -7,7 +7,8 @@ use accesskit::{
 use daedalus_proto::{WorkspaceId, agent_bus::Request, board_copy};
 use daedalus_ui::{
     agent_board::{
-        self, Action, Appearance, BoardLayout, BoardScroll, EditorKind, Item, PlanAction, Region,
+        self, Action, Appearance, BoardLayout, BoardScroll, ComposeBox, EditorKind, Item,
+        PlanAction, Region,
     },
     layout::{Rect, WorkspaceControl, WorkspaceLayout},
     state::{AppState, ConnectionState},
@@ -22,6 +23,8 @@ const GOAL_LEAD_OPTIONS: NodeId = NodeId(34);
 const BOARD_FEEDBACK: NodeId = NodeId(35);
 const WORKSPACE_TABS: NodeId = NodeId(36);
 const TERMINALS_TAB: NodeId = NodeId(37);
+const POPOVER_GROUP: NodeId = NodeId(44);
+const AGENT_MENU: NodeId = NodeId(45);
 /// The named groups the board's regions read as, in keyboard order. 38 is the Stop
 /// workspace control, so the groups start after it.
 /// Marks an agent card's group id apart from the card control's own id.
@@ -256,6 +259,24 @@ fn describe_action(
                 child.set_expanded(editor.open_participant_picker == Some(*field));
             }
         }
+        Action::OpenDrawer(agent_board::Drawer::Agent(name)) => {
+            child.set_description(name.clone());
+        }
+        Action::AgentMenu(name) => {
+            child.set_description(name.clone());
+            child.set_has_popup(HasPopup::Menu);
+            set_disclosure(
+                child,
+                state.agent_board.more_actions_open.as_ref() == Some(name),
+            );
+        }
+        Action::Popover(Some(popover)) => {
+            child.set_has_popup(match popover {
+                agent_board::Popover::Policy => HasPopup::Dialog,
+                agent_board::Popover::MoreActions => HasPopup::Menu,
+            });
+            set_disclosure(child, state.agent_board.popover == Some(*popover));
+        }
         Action::Lead(name)
         | Action::SetNudges { name, .. }
         | Action::Edit(EditorKind::Reconnect(name))
@@ -340,6 +361,8 @@ fn item_role(item: &Item, is_outcome: bool, is_lead_option: bool) -> Role {
         )
     {
         Role::ComboBox
+    } else if item.appearance == Appearance::Menu {
+        Role::MenuItem
     } else if item.action.is_some()
         || matches!(
             item.appearance,
@@ -359,6 +382,7 @@ fn item_role(item: &Item, is_outcome: bool, is_lead_option: bool) -> Role {
             | Appearance::ColumnHeading
             | Appearance::AttentionTitle
             | Appearance::Context
+            | Appearance::DrawerTitle
     ) {
         Role::Heading
     } else {
@@ -496,6 +520,8 @@ pub(super) fn append(
         let mut next_editor_run = 1u64 << 63;
         let mut outcome_group = None;
         let mut lead_options = None;
+        let mut popover_group: Option<Node> = None;
+        let mut agent_menu: Option<Node> = None;
         let has_lead_options = board
             .items
             .iter()
@@ -506,14 +532,17 @@ pub(super) fn append(
             .filter_map(|(region, id)| {
                 let rect = board.regions.rect(region)?;
                 let mut group = if region == Region::Drawer {
+                    let in_drawer = |item: &&Item| {
+                        item.action.is_none()
+                            && !item.label.is_empty()
+                            && board.region_of(item) == Region::Drawer
+                    };
                     let title = board
                         .items
                         .iter()
-                        .find(|item| {
-                            item.action.is_none()
-                                && !item.label.is_empty()
-                                && board.region_of(item) == Region::Drawer
-                        })
+                        .filter(in_drawer)
+                        .find(|item| item.appearance == Appearance::DrawerTitle)
+                        .or_else(|| board.items.iter().find(in_drawer))
                         .map_or(region.label(), |item| item.label.as_str());
                     named(Role::Dialog, title)
                 } else {
@@ -533,6 +562,7 @@ pub(super) fn append(
                 Appearance::EditorFeedback
                     | Appearance::AttentionSurface
                     | Appearance::BoardFeedback { .. }
+                    | Appearance::Popover
             ) {
                 continue;
             }
@@ -553,17 +583,24 @@ pub(super) fn append(
                 nodes.push((id, child));
                 continue;
             }
-            if item.action == Some(Action::ComposeField) {
+            if let Some(which) = item.action.as_ref().and_then(ComposeBox::of) {
                 let panel = &state.agent_board;
                 let run = NodeId(id.0 ^ 0x0100_0000_0000_0000);
-                let mut child = editable_field(
-                    board_copy::COMPOSE_LABEL,
-                    &panel.conversation_draft,
-                    run,
-                    panel.compose_selection(),
-                    nodes,
-                );
-                child.set_placeholder(board_copy::COMPOSE_PLACEHOLDER);
+                let (name, value, placeholder) = match which {
+                    ComposeBox::Conversation => (
+                        board_copy::COMPOSE_LABEL,
+                        &panel.conversation_draft,
+                        board_copy::COMPOSE_PLACEHOLDER,
+                    ),
+                    ComposeBox::Thread => (
+                        item.label.as_str(),
+                        &panel.thread_draft,
+                        item.label.as_str(),
+                    ),
+                };
+                let mut child =
+                    editable_field(name, value, run, panel.compose_selection(which), nodes);
+                child.set_placeholder(placeholder);
                 child.set_bounds(bounds(item.visible_rect()));
                 child.add_action(AccessAction::Focus);
                 if item.action == panel.focused {
@@ -618,6 +655,43 @@ pub(super) fn append(
                 }
             }
             let region = board.region_of(item);
+            // A header popover reads as its own dialog or menu; the agent drawer's menu
+            // items as a menu inside the drawer.
+            let in_popover = board
+                .popover
+                .is_some_and(|rect| rect.contains(item.rect.x + 0.5, item.rect.y + 0.5));
+            let menu_item = region == Region::Drawer
+                && (matches!(
+                    item.appearance,
+                    Appearance::Menu | Appearance::DisabledRemove(_)
+                ) || matches!(item.action, Some(Action::ConfirmLeave(Some(_)))));
+            if menu_item {
+                child.set_role(Role::MenuItem);
+            }
+            if in_popover || menu_item {
+                let (menu, container) = if in_popover {
+                    (&mut popover_group, POPOVER_GROUP)
+                } else {
+                    (&mut agent_menu, AGENT_MENU)
+                };
+                menu.get_or_insert_with(|| {
+                    if in_popover {
+                        node.push_child(container);
+                        match state.agent_board.popover {
+                            Some(agent_board::Popover::Policy) => {
+                                named(Role::Dialog, board_copy::POLICY_TITLE)
+                            }
+                            _ => named(Role::Menu, board_copy::MORE_ACTIONS),
+                        }
+                    } else {
+                        parent(&mut node, &mut groups, region).push_child(container);
+                        named(Role::Menu, board_copy::MORE_ACTIONS)
+                    }
+                })
+                .push_child(id);
+                nodes.push((id, child));
+                continue;
+            }
             let in_card = cards.iter_mut().rev().find(|(rect, _, _)| {
                 rect.contains(item.rect.x + 0.5, item.rect.y + 0.5)
                     && matches!(region, Region::Team | Region::Conversation)
@@ -675,6 +749,15 @@ pub(super) fn append(
         }
         if let Some(group) = outcome_group {
             nodes.push((OUTCOME_GROUP, group));
+        }
+        if let Some(mut group) = popover_group {
+            if let Some(rect) = board.popover {
+                group.set_bounds(bounds(rect));
+            }
+            nodes.push((POPOVER_GROUP, group));
+        }
+        if let Some(menu) = agent_menu {
+            nodes.push((AGENT_MENU, menu));
         }
         if state.agent_board.workspace == Some(workspace)
             && board.editor_session.is_some()

@@ -1,12 +1,11 @@
-//! The Team column: one card per agent, the link that adds an open terminal, and the
-//! approval policy until it moves to its popover.
+//! The Team column: one card per agent and the link that adds an open terminal.
 
-use super::participants::{policy_rows, team_feedback_rows};
+use super::participants::team_feedback_rows;
 use crate::agent_board::{
-    Action, Appearance, Cell, EditorKind, Rows, button, control, eligible_panes, label,
+    Action, Appearance, Cell, Drawer, EditorKind, Rows, button, control, eligible_panes, label,
 };
 use crate::state::AppState;
-use daedalus_proto::agent_bus::{Board, Event, Participant, Request};
+use daedalus_proto::agent_bus::{Board, Event, Participant};
 use daedalus_proto::agent_plan::Plan;
 use daedalus_proto::board_copy::{self, ADD_AN_OPEN_TERMINAL};
 
@@ -59,7 +58,6 @@ pub(in crate::agent_board) fn team_rows(
             Action::Edit(EditorKind::Join(pane)),
         )]);
     }
-    rows.extend(policy_rows(panel, board));
     rows
 }
 
@@ -129,7 +127,7 @@ fn card_text(
     cells
 }
 
-/// One agent's card with its buttons, and the removal question or blocker under it.
+/// One agent's card with its buttons: its terminal, and Details for the agent drawer.
 fn agent_card(
     state: &AppState,
     member: &Participant,
@@ -138,7 +136,6 @@ fn agent_card(
     plan: Option<&Plan>,
     now_ms: u64,
 ) -> Rows {
-    let panel = &state.agent_board;
     let name = &member.name;
     let mut card = card_text(state, member, board, events, plan, now_ms);
     card.push(if member.online {
@@ -149,64 +146,9 @@ fn agent_card(
             Action::Edit(EditorKind::Reconnect(name.clone())),
         )
     });
-    // Until the agent drawer opens here, Details shows the agent's thread: the
-    // conversation narrowed to its messages both ways and its results.
     card.push(button(
         board_copy::DETAILS,
-        Action::Conversation(crate::agent_board::ConversationFilter {
-            kind: panel.conversation.kind,
-            agent: Some(name.clone()),
-        }),
+        Action::OpenDrawer(Drawer::Agent(name.clone())),
     ));
-    if member.online && board.orchestrator.as_ref() != Some(name) {
-        card.push(button("Set orchestrator", Action::Lead(name.clone())));
-    }
-    // The switch's label names what a click does.
-    card.push(button(
-        if member.nudges {
-            "Pause nudges"
-        } else {
-            "Resume nudges"
-        },
-        Action::SetNudges {
-            name: name.clone(),
-            enabled: !member.nudges,
-        },
-    ));
-    let blocker = panel.participant_removal_blocker(name);
-    let mut rows = Vec::new();
-    if blocker.is_none() && panel.confirm_leave.as_ref() == Some(name) {
-        // Removing is the one action that cannot be undone from the board, so it asks
-        // first, in place, with the choice to keep the agent focused second.
-        card.push(control(
-            "Remove participant",
-            Action::Request(Request::Leave { name: name.clone() }),
-            Appearance::Danger,
-        ));
-        card.push(button("Keep participant", Action::ConfirmLeave(None)));
-        rows.push(card);
-        rows.push(vec![label(
-            format!(
-                "Remove {name} from the board? It stops receiving tasks until it registers again."
-            ),
-            Appearance::Explanation,
-        )]);
-        return rows;
-    }
-    card.push(match blocker {
-        Some(blocker) => label(
-            format!("Remove participant {name}"),
-            Appearance::DisabledRemove(blocker),
-        ),
-        None => control(
-            "Leave participant",
-            Action::ConfirmLeave(Some(name.clone())),
-            Appearance::Danger,
-        ),
-    });
-    rows.push(card);
-    if let Some(blocker) = blocker {
-        rows.push(vec![label(blocker.message(), Appearance::Explanation)]);
-    }
-    rows
+    vec![card]
 }

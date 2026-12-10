@@ -60,6 +60,13 @@ pub enum UiCommand {
         request: daedalus_proto::actions_v2::ActionRequest,
         scope: crate::ui_commands::WorkspaceScope,
     },
+    /// The text rows of an agent's terminal, for the agent drawer's tail. A plain read: it
+    /// claims no size and moves no focus.
+    AgentTerminalTail {
+        workspace_id: WorkspaceId,
+        ticket: uuid::Uuid,
+        pane_id: PaneId,
+    },
     Workbench {
         workspace_id: WorkspaceId,
         operation: WorkbenchOperation,
@@ -336,6 +343,12 @@ pub enum UiEvent {
         result: Box<Result<daedalus_proto::agent_bus::Board, String>>,
     },
     AgentPlanCapability(bool),
+    /// An agent terminal's rows, top to bottom, or why they could not be read.
+    AgentTerminalTail {
+        workspace_id: WorkspaceId,
+        ticket: uuid::Uuid,
+        result: Result<Vec<String>, String>,
+    },
     AgentPlan {
         workspace_id: WorkspaceId,
         ticket: uuid::Uuid,

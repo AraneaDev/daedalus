@@ -102,6 +102,14 @@ pub enum Action {
     ExpandNeedsYou,
     /// Hides a question to the person, by its event sequence, on this device.
     DismissAsk(u64),
+    /// Opens or closes the agent drawer's "More actions" menu.
+    AgentMenu(String),
+    /// The agent drawer's message box.
+    ThreadField,
+    /// Replaces what the agent drawer's box holds, as assistive technology sets it.
+    SetThread(String),
+    /// Sends what the agent drawer's box holds, as the person, to that agent.
+    SendThread,
     /// Opens a message from the person to the agent that asked.
     ReplyTo(String),
     TaskDetails(Uuid),
@@ -210,6 +218,24 @@ pub struct AgentBoard {
     pub timeline_error: Option<String>,
     /// The conversation's Agent picker is open.
     pub agent_picker_open: bool,
+    /// The agent the agent drawer shows.
+    pub agent_drawer: Option<String>,
+    /// The agent whose drawer has its "More actions" menu open.
+    pub more_actions_open: Option<String>,
+    /// The agent drawer's terminal tail: the agent, then its last rows or why the read
+    /// failed.
+    pub tail: Option<(String, Result<Vec<String>, String>)>,
+    /// When the agent drawer reads its terminal again.
+    pub tail_refresh_at: Option<Instant>,
+    /// The terminal read on its way, by ticket.
+    pub tail_pending: Option<Uuid>,
+    /// The agent drawer's inbox read: the agent and its messages.
+    pub agent_inbox: Option<(String, Vec<Event>)>,
+    /// What the person is writing in the agent drawer's box, and where its caret is.
+    pub thread_draft: String,
+    pub thread_cursor: ComposeCursor,
+    /// Why the agent drawer's box refused to send, until the draft changes.
+    pub thread_error: Option<String>,
     /// Folded runs of routine events the person opened, by the run's first sequence.
     pub folded_open: HashSet<u64>,
     /// What the person is writing in the conversation box, and where its caret is.

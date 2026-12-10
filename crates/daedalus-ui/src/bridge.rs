@@ -509,7 +509,9 @@ async fn handle_command(
             workspace_id,
             token,
         } => clear_all_statuses(conn, sink, workspace_id, token).await?,
-        UiCommand::AgentBoard { .. } | UiCommand::AgentPlan { .. } => {}
+        UiCommand::AgentBoard { .. }
+        | UiCommand::AgentPlan { .. }
+        | UiCommand::AgentTerminalTail { .. } => {}
         UiCommand::ReconcileWorkspaceMembership => reconcile_membership(conn, sink).await?,
         UiCommand::CreateWorkspaceOnly {
             session,

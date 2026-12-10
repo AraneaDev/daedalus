@@ -85,7 +85,9 @@ fn button_group(cell: &Cell) -> ButtonGroup {
             _,
             _,
             Some(
-                Action::Focus(_) | Action::Edit(EditorKind::Reconnect(_)) | Action::Conversation(_),
+                Action::Focus(_)
+                | Action::Edit(EditorKind::Reconnect(_))
+                | Action::OpenDrawer(crate::agent_board::Drawer::Agent(_)),
             ),
         ) => ButtonGroup::Routine,
         _ => ButtonGroup::Admin,

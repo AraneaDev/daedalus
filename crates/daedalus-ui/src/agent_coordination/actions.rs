@@ -3,8 +3,8 @@ use daedalus_proto::agent_bus::{ApprovalMode, PERSON, Request};
 use daedalus_proto::{PaneId, WorkspaceId};
 use daedalus_ui::agent_board::plans::back_action;
 use daedalus_ui::agent_board::{
-    self, Action, AgentBoard, ConversationFilter, Drawer, Editor, EditorKind, Field, GoalView,
-    PlanAction, PlanView, Popover,
+    self, Action, AgentBoard, ComposeBox, ConversationFilter, Drawer, Editor, EditorKind, Field,
+    GoalView, PlanAction, PlanView, Popover,
 };
 use daedalus_ui::layout::HitTarget;
 use daedalus_ui::state::ConnectionState;
@@ -33,6 +33,16 @@ impl DaedalusApp {
         if blocked_while_submitting(panel, &action) {
             return;
         }
+        // A choice from a menu returns focus to the button that opened the menu.
+        let menu_opener = match &action {
+            Action::Lead(_) | Action::SetNudges { .. } | Action::CopyBrief(_) => {
+                panel.more_actions_open.clone().map(Action::AgentMenu)
+            }
+            Action::CheckBoard if panel.popover == Some(Popover::MoreActions) => {
+                Some(Action::Popover(Some(Popover::MoreActions)))
+            }
+            _ => None,
+        };
         if !choosing_workspace {
             close_transient_pickers(panel, &action);
         }
@@ -83,11 +93,25 @@ impl DaedalusApp {
             Action::SetCompose(text) => {
                 if visible {
                     panel.set_compose(String::new());
-                    panel.compose_insert(&text);
+                    panel.compose_insert(ComposeBox::Conversation, &text);
                     panel.focused = Some(Action::ComposeField);
                 }
             }
             Action::SendConversation => self.send_conversation(visible),
+            Action::AgentMenu(name) => toggle_agent_menu(panel, visible, name),
+            Action::ThreadField => {
+                if visible && panel.agent_drawer.is_some() {
+                    panel.focused = Some(Action::ThreadField);
+                }
+            }
+            Action::SetThread(text) => {
+                if visible && panel.agent_drawer.is_some() {
+                    panel.set_box(ComposeBox::Thread, String::new());
+                    panel.compose_insert(ComposeBox::Thread, &text);
+                    panel.focused = Some(Action::ThreadField);
+                }
+            }
+            Action::SendThread => self.send_thread(visible),
             Action::ToggleFold(sequence) => {
                 if visible {
                     if !panel.folded_open.remove(&sequence) {
@@ -173,15 +197,15 @@ impl DaedalusApp {
                 self.cancel_reviewed_task(task, redispatch);
             }
             Action::FollowUp(sequence) => self.open_task_follow_up(sequence),
-            // Asking focuses "Keep participant", so a second Enter does not remove anyone;
-            // keeping returns focus to the participant's Remove button.
+            // Asking focuses "Keep", so a second Enter does not remove anyone; keeping
+            // returns focus to the menu the question came from.
             Action::ConfirmLeave(Some(name)) => {
                 panel.confirm_leave = Some(name);
                 panel.focused = Some(Action::ConfirmLeave(None));
             }
             Action::ConfirmLeave(None) => {
                 if let Some(kept) = panel.confirm_leave.take() {
-                    panel.focused = Some(Action::ConfirmLeave(Some(kept)));
+                    panel.focused = Some(Action::AgentMenu(kept));
                 }
             }
             Action::Mode(mode) => {
@@ -207,6 +231,9 @@ impl DaedalusApp {
                 };
                 self.request_agent_board(request);
             }
+        }
+        if let Some(opener) = menu_opener {
+            self.state.agent_board.focused = Some(opener);
         }
         self.state.sync_agent_board_attention_focus();
         self.request_redraw();
@@ -342,19 +369,76 @@ impl DaedalusApp {
             Drawer::Task(task) => Action::TaskDetails(task),
             Drawer::Result(sequence) => Action::ResultDetails(sequence),
             Drawer::Goal(view) => {
-                // The goal line opened it, so closing it returns there.
-                self.state.agent_board.drawer_return =
-                    Some(Action::OpenDrawer(Drawer::Goal(view.clone())));
+                // What opened the drawer gets focus back when it closes; switching between
+                // the plan and the history inside it keeps that.
+                let panel = &mut self.state.agent_board;
+                if panel.plans.view.is_none() {
+                    panel.drawer_return = Some(Action::OpenDrawer(Drawer::Goal(view.clone())));
+                }
                 Action::Plan(PlanAction::Open(match view {
                     GoalView::Plan(id) => PlanView::Plan(id),
                     GoalView::History => PlanView::Overview,
                 }))
             }
             Drawer::Edit(kind) => Action::Edit(kind),
-            // The agent drawer comes with the team cards.
-            Drawer::Agent(_) => return,
+            Drawer::Agent(name) => {
+                self.open_agent_drawer(name);
+                return;
+            }
         };
         self.activate_agent_board(route);
+    }
+
+    /// Opens an agent's drawer in place of any other: its terminal tail is read now and
+    /// every two seconds after, and its inbox once.
+    fn open_agent_drawer(&mut self, name: String) {
+        if !agent_board::is_visible(&self.state) {
+            return;
+        }
+        let panel = &mut self.state.agent_board;
+        if !panel
+            .snapshot
+            .as_ref()
+            .is_some_and(|board| board.participants.iter().any(|member| member.name == name))
+        {
+            return;
+        }
+        if panel.drawer().is_none() {
+            panel.drawer_return = Some(Action::OpenDrawer(Drawer::Agent(name.clone())));
+        }
+        panel.editor = None;
+        panel.suspended_goal = None;
+        panel.details = None;
+        panel.plans.view = None;
+        panel.attention_return = None;
+        if panel.agent_drawer.as_ref() != Some(&name) {
+            panel.close_agent_drawer();
+            panel.set_box(ComposeBox::Thread, String::new());
+        }
+        panel.agent_drawer = Some(name.clone());
+        panel.tail_refresh_at = Some(Instant::now());
+        panel.drawer_offset = 0.;
+        panel.focused = Some(Action::CloseDrawer);
+        self.request_agent_board(Request::Inbox { name, after: 0 });
+        self.poll_agent_tail(Instant::now());
+        self.request_redraw();
+    }
+
+    /// Sends what the agent drawer's box holds, as the person, to that agent. Like the
+    /// conversation box, one message at a time.
+    fn send_thread(&mut self, visible: bool) {
+        let panel = &mut self.state.agent_board;
+        if !visible || panel.agent_drawer.is_none() {
+            return;
+        }
+        panel.focused = Some(Action::ThreadField);
+        if person_message_in_flight(panel) {
+            return;
+        }
+        if let Some(request) = panel.thread_request() {
+            panel.thread_error = None;
+            self.request_agent_board(request);
+        }
     }
 
     /// Closes whatever the drawer shows and returns focus to what opened it.
@@ -377,6 +461,17 @@ impl DaedalusApp {
         }
         if panel.details.is_some() {
             self.close_task_details();
+            return true;
+        }
+        if panel.agent_drawer.is_some() {
+            panel.close_agent_drawer();
+            panel.drawer_offset = 0.;
+            panel.focused = Some(
+                panel
+                    .drawer_return
+                    .take()
+                    .unwrap_or_else(|| panel.region_focus()),
+            );
             return true;
         }
         false
@@ -415,10 +510,7 @@ impl DaedalusApp {
             return;
         }
         panel.focused = Some(Action::ComposeField);
-        // One message at a time: a second Enter or click while the first is on its way, or
-        // waiting behind another read, sends nothing.
-        let in_flight = |request: &Option<Request>| matches!(request, Some(Request::Send { from, .. }) if from == PERSON);
-        if in_flight(&panel.active_request) || in_flight(&panel.deferred) {
+        if person_message_in_flight(panel) {
             return;
         }
         match panel.compose_request() {
@@ -612,6 +704,46 @@ impl DaedalusApp {
     }
 }
 
+/// One message at a time: a second Enter or click while the first is on its way, or
+/// waiting behind another read, sends nothing.
+fn person_message_in_flight(panel: &AgentBoard) -> bool {
+    let in_flight = |request: &Option<Request>| matches!(request, Some(Request::Send { from, .. }) if from == PERSON);
+    in_flight(&panel.active_request) || in_flight(&panel.deferred)
+}
+
+/// Opens or closes the agent drawer's "More actions" menu. Opening it focuses its first
+/// item; closing it returns focus to the button.
+fn toggle_agent_menu(panel: &mut AgentBoard, visible: bool, name: String) {
+    if !visible || panel.agent_drawer.as_ref() != Some(&name) {
+        return;
+    }
+    if panel.more_actions_open.take().is_some() {
+        panel.focused = Some(Action::AgentMenu(name));
+        return;
+    }
+    let Some(member) = panel
+        .snapshot
+        .as_ref()
+        .and_then(|board| board.participants.iter().find(|member| member.name == name))
+    else {
+        return;
+    };
+    let lead = panel
+        .snapshot
+        .as_ref()
+        .is_some_and(|board| board.orchestrator.as_ref() == Some(&name));
+    panel.focused = Some(if member.online && !lead {
+        Action::Lead(name.clone())
+    } else {
+        Action::SetNudges {
+            name: name.clone(),
+            enabled: !member.nudges,
+        }
+    });
+    panel.confirm_leave = None;
+    panel.more_actions_open = Some(name);
+}
+
 fn toggle_workspace_picker(panel: &mut AgentBoard) {
     if let Some(first) = panel.workspace_picker_return.take() {
         panel.work_offset = first;
@@ -621,11 +753,16 @@ fn toggle_workspace_picker(panel: &mut AgentBoard) {
     panel.focused = Some(Action::WorkspacePicker);
 }
 
-/// Opens or closes a header popover. Until the popover is drawn, the policy chip leads to
-/// the approval policy controls in the Team region.
+/// Opens or closes a header popover. Closing the policy popover without saving drops the
+/// choice it held; focus returns to the control that opened it.
 fn toggle_popover(panel: &mut AgentBoard, visible: bool, popover: Option<Popover>) -> bool {
+    // The control that opened a popover closes it again.
+    let popover = popover.filter(|open| panel.popover != Some(*open));
     if !visible || panel.popover == popover {
         return false;
+    }
+    if panel.popover == Some(Popover::Policy) {
+        panel.discard_approval_draft();
     }
     let opener = panel.popover.take().map(|open| Action::Popover(Some(open)));
     panel.popover = popover;
@@ -639,7 +776,11 @@ fn toggle_popover(panel: &mut AgentBoard, visible: bool, popover: Option<Popover
                 panel.approval_draft.map_or(mode, |draft| draft.mode),
             ))
         }
-        Some(Popover::MoreActions) => Some(Action::Popover(popover)),
+        Some(Popover::MoreActions) => Some(if panel.supported || panel.plans_supported {
+            Action::CheckBoard
+        } else {
+            Action::Toggle
+        }),
         None => opener,
     };
     true
@@ -647,7 +788,7 @@ fn toggle_popover(panel: &mut AgentBoard, visible: bool, popover: Option<Popover
 
 fn attention_back(panel: &mut AgentBoard) {
     if panel.editor.is_none()
-        && back_action(panel) == Action::AttentionBack
+        && daedalus_ui::agent_board::plans::returns_to_attention(panel)
         && panel.restore_attention_focus()
     {
         panel.plans.view = None;
@@ -816,8 +957,26 @@ fn close_transient_pickers(panel: &mut AgentBoard, action: &Action) {
     if !matches!(
         action,
         Action::Popover(_) | Action::Mode(_) | Action::SaveMode
+    ) && panel.popover.take() == Some(Popover::Policy)
+    {
+        panel.discard_approval_draft();
+    }
+    if !matches!(action, Action::AgentMenu(_)) {
+        panel.more_actions_open = None;
+    }
+    // One drawer at a time: another drawer, or an editor, replaces the agent's.
+    if matches!(
+        action,
+        Action::TaskDetails(_)
+            | Action::ResultDetails(_)
+            | Action::Edit(_)
+            | Action::FollowUp(_)
+            | Action::Plan(PlanAction::Open(_) | PlanAction::NewGoal)
+            | Action::OpenDrawer(
+                Drawer::Task(_) | Drawer::Result(_) | Drawer::Goal(_) | Drawer::Edit(_)
+            )
     ) {
-        panel.popover = None;
+        panel.close_agent_drawer();
     }
     if matches!(
         action,

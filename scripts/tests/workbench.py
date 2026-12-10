@@ -1092,14 +1092,15 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.window.configure(x=0, y=0, width=wide["width"], height=wide["height"])
     ui.screen.sync()
     ui.shortcut("g")
-    ui.wait_focus("Back to terminals")
+    # Under 1200 px the header keeps Refresh board and Back to terminals in "More actions".
+    ui.wait_focus("More actions")
     ui.wait_control("Workspaces")
     ui.wait_control("Workspace views")
     ui.wait_control("Workspace settings")
     ui.wait_control("New goal")
     ui.wait_control(scenario["goalLineEmpty"])
     board_mission_regions(ui, scenario)
-    # Back to terminals ends the header, so Needs you and its setup step come next.
+    # "More actions" ends the header, so Needs you and its setup step come next.
     ui.key("Tab")
     ui.wait_focus("Register a terminal")
     ui.key("Return")
@@ -1143,8 +1144,14 @@ def exercise_agent_board(ui, cli, desktop_captures):
     lead_index = next(
         i for i, member in enumerate(participants) if member["pane"] != spare
     )
-    ui.click_control("Set orchestrator", index=lead_index)
+    # An agent's Details opens its drawer, whose "More actions" makes it the orchestrator.
+    lead_name = participants[lead_index]["name"]
+    ui.click_control("Details", description=lead_name)
+    ui.click_control("More actions", description=lead_name)
+    ui.click_control("Make orchestrator", description=lead_name)
     lead = until("orchestrator selected", lambda: agent("board")["orchestrator"])
+    ui.key("Escape")
+    ui.wait_absent("Close")
     worker = next(
         member for member in agent("board")["participants"] if member["name"] != lead
     )
@@ -1210,14 +1217,17 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.key("Escape")
     ui.wait_absent("Close")
     ui.wait_focus("Review task", description=review_description)
-    ui.wait_control("Back to terminals")
+    ui.wait_control("More actions")
     for task in (second, first):
         ui.click_control(
             "Review task",
             description=awaiting(task),
         )
-        ui.wait_control("Done when · checks pass")
-        ui.wait_control("Artifacts · report, notes")
+        ui.wait_control("Done when")
+        ui.wait_control("checks pass")
+        ui.wait_control("Artifacts")
+        ui.wait_control("report")
+        ui.wait_control("notes")
         ui.click_control("Approve task")
         until(
             "approval adds the reviewed task to the queue",
@@ -1295,7 +1305,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.wait_control("Close")
     if desktop_captures:
         capture_window(ui, desktop_captures, "desktop-agent-board-result-details.png")
-    ui.click_control("Create follow-up")
+    ui.click_control("Follow-up task")
     ui.wait_control("Goal")
     ui.wait_control("Done when")
     original_height = ui.window.get_geometry().height
@@ -1318,7 +1328,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.screen.sync()
     # Close the result drawer so Needs you is in view again.
     ui.click_control("Close")
-    ui.wait_absent("Create follow-up")
+    ui.wait_absent("Close")
 
     rejected = dispatch("Propose task", "review rejected work")
     ui.click_control(
@@ -1329,14 +1339,15 @@ def exercise_agent_board(ui, cli, desktop_captures):
     until("proposal removed after rejection", lambda: not agent("board")["proposals"])
     ui.click_control("All")
     ui.wait_control("Proposal rejected", prefix=True, timed=True)
+    # The policy chip opens its popover; the choice waits for Save approval mode.
+    ui.click_control("Approval required")
     ui.click_control("Direct dispatch")
     ui.wait_control("Save approval mode")
-    ui.wait_control("Unsaved: Direct dispatch")
     assert agent("board")["mode"] == "require_approval"
     if desktop_captures:
         capture_window(ui, desktop_captures, "desktop-agent-board-policy-draft.png")
     ui.click_control("Save approval mode")
-    ui.wait_absent("Unsaved: Direct dispatch")
+    ui.wait_absent("Save approval mode")
     until("direct dispatch mode", lambda: agent("board")["mode"] == "auto_start")
     cancelled = dispatch("Dispatch task", "review cancelled work")
     assert not cancelled["claimed"]
@@ -1359,15 +1370,23 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.click_control(CONVERSATION["agent_picker"])
     ui.click_control(CONVERSATION["everyone"])
     ui.wait_absent(CONVERSATION["everyone"])
-    # The header's Refresh board reads the board, team included.
+    # The header's Refresh board, in "More actions" here, reads the board, team included.
+    ui.click_control("More actions")
     ui.click_control("Refresh board")
     ui.wait_control("Board refreshed.")
-    # The orchestrator's card leads the Team column.
-    ui.click_control("Leave participant", index=1)
+    # Removal sits in the agent drawer's "More actions".
+    leaving = next(
+        member["name"]
+        for member in agent("board")["participants"]
+        if member["name"] != lead
+    )
+    ui.click_control("Details", description=leaving)
+    ui.click_control("More actions", description=leaving)
+    ui.click_control("Remove from board", description=leaving)
     # Removal asks first: focus rests on Keep and nothing leaves until it is confirmed.
-    ui.wait_focus("Keep participant")
+    ui.wait_focus("Keep")
     assert len(agent("board")["participants"]) == 2
-    ui.click_control("Remove participant")
+    ui.click_control(f"Remove {leaving}")
     until(
         "participant left the board", lambda: len(agent("board")["participants"]) == 1
     )
@@ -1404,8 +1423,9 @@ def exercise_agent_board(ui, cli, desktop_captures):
     assert goal["lead"] == lead and goal["team"] == ["reviewer"]
     ui.wait_control("Open lead terminal")
     ui.wait_control("Copy lead brief")
+    # Escape steps back to the goal history, where Close leaves the drawer.
     ui.key("Escape")
-    ui.wait_focus("Back to tasks")
+    ui.wait_focus("Close")
     ui.key("Escape")
     wait_goal_line_focus(ui)
 
@@ -1445,8 +1465,9 @@ def exercise_agent_board(ui, cli, desktop_captures):
         description=lambda text: text.startswith("Plan revision 1 · ")
         and text.endswith(". review the workspace rollout"),
     )
-    ui.wait_control("Write · reviewer · Online")
-    ui.wait_control("Depends on Collect rollout evidence")
+    # The plan reads as a table: the reviewer's write task runs after task 1.
+    ui.wait_control("Inspect rollout checks")
+    ui.wait_control("Write")
     if desktop_captures:
         capture_window(ui, desktop_captures, "desktop-agent-board-compact-revision.png")
     ui.click_control("Approve revision 1")
@@ -1455,7 +1476,8 @@ def exercise_agent_board(ui, cli, desktop_captures):
         lambda: agent("plan", "status")["board"]["active"]["approval"],
     )
     assert approval["revision"] == 1
-    ui.wait_focus("Back")
+    # The review opened from Needs you, so focus rests on the drawer's way back there.
+    ui.wait_focus("Close")
     visit_label = "Teammate · reviewer · Open pane"
     visit_action = ui.wait_control(visit_label)
     visit_name = ui.a11y.property(visit_action, "Description")

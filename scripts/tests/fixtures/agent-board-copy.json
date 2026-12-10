@@ -2273,5 +2273,340 @@
    "label": "Blocked · reviewer · Check release notes",
    "owner": "Blocked · reviewer"
   }
+ ],
+ "drawer_labels": {
+  "close": "Close",
+  "done_when": "Done when",
+  "artifacts": "Artifacts",
+  "no_artifacts": "None",
+  "cancel_task": "Cancel task",
+  "redispatch": "Redispatch…",
+  "reject_task": "Reject task",
+  "approve_task": "Approve task",
+  "claim_next": "Claim next",
+  "report_result": "Report result",
+  "follow_up_task": "Follow-up task",
+  "confirm_cancellation": "Confirm cancellation",
+  "offline_assignment": "The recipient is offline. Reconnect them to keep the assignment.",
+  "history": "History",
+  "back_to_plan": "Back to plan",
+  "send_back": "Send back…",
+  "goal_table": [
+   "#",
+   "Task",
+   "Agent",
+   "Access",
+   "After"
+  ],
+  "open_terminal": "Open terminal",
+  "reconnect": "Reconnect",
+  "more_actions": "More actions",
+  "make_orchestrator": "Make orchestrator",
+  "pause_nudges": "Pause nudges",
+  "resume_nudges": "Resume nudges",
+  "copy_brief": "Copy brief",
+  "remove_from_board": "Remove from board",
+  "keep": "Keep",
+  "remove_blocked_by_goal": "Close the active goal before removing this agent.",
+  "remove_blocked_by_tasks": "Finish or cancel this agent's tasks before removing it.",
+  "agent_no_tasks": "No tasks for this agent yet.",
+  "section_terminal": "Terminal",
+  "section_tasks": "Tasks",
+  "section_thread": "Thread",
+  "tail_empty": "No output yet.",
+  "tail_loading": "Loading output…",
+  "send_message": "Send message",
+  "policy_title": "Approval policy",
+  "cancel": "Cancel",
+  "save_approval_mode": "Save approval mode",
+  "refresh_board": "Refresh board",
+  "back_to_terminals": "Back to terminals"
+ },
+ "task_pill": [
+  {
+   "stage": "proposal",
+   "text": "Awaiting approval",
+   "tone": "waiting"
+  },
+  {
+   "stage": "queued",
+   "text": "Queued",
+   "tone": "muted"
+  },
+  {
+   "stage": "claimed",
+   "text": "In progress",
+   "tone": "working"
+  },
+  {
+   "outcome": "completed",
+   "text": "Done",
+   "tone": "accent"
+  },
+  {
+   "outcome": "blocked",
+   "text": "Blocked",
+   "tone": "bad"
+  },
+  {
+   "cancelled": true,
+   "text": "Cancelled",
+   "tone": "muted"
+  }
+ ],
+ "task_drawer_meta": [
+  {
+   "task": {
+    "id": "7f3a12bc-0000-0000-0000-000000000001",
+    "from": "lead",
+    "to": "reviewer",
+    "goal": "Review",
+    "done_when": "ok",
+    "artifacts": [],
+    "claimed": false,
+    "created_at_ms": 1764999880000,
+    "claimed_at_ms": null
+   },
+   "text": "From lead → reviewer · proposed 2m ago · task 7f3a12bc"
+  },
+  {
+   "task": {
+    "id": "7f3a12bc-0000-0000-0000-000000000001",
+    "from": "the person",
+    "to": "reviewer",
+    "goal": "Review",
+    "done_when": "ok",
+    "artifacts": [],
+    "claimed": false,
+    "created_at_ms": 0,
+    "claimed_at_ms": null
+   },
+   "text": "From you → reviewer · task 7f3a12bc"
+  }
+ ],
+ "offline_note": [
+  {
+   "name": "reviewer",
+   "text": "reviewer is offline. Approving queues the task until it reconnects."
+  }
+ ],
+ "goal_pill": [
+  {
+   "plan": {
+    "goal": "Ship",
+    "lead": "lead",
+    "revision": 0,
+    "status": "waiting_for_plan",
+    "tasks": []
+   },
+   "text": "Waiting for a plan"
+  },
+  {
+   "plan": {
+    "goal": "Ship",
+    "lead": "lead",
+    "revision": 2,
+    "status": "awaiting_approval",
+    "tasks": []
+   },
+   "text": "Revision 2 awaits you"
+  },
+  {
+   "plan": {
+    "goal": "Ship",
+    "lead": "lead",
+    "revision": 2,
+    "status": "running",
+    "tasks": []
+   },
+   "text": "Running"
+  },
+  {
+   "plan": {
+    "goal": "Ship",
+    "lead": "lead",
+    "revision": 3,
+    "status": "completed",
+    "tasks": []
+   },
+   "text": "Completed"
+  },
+  {
+   "plan": {
+    "goal": "Ship",
+    "lead": "lead",
+    "revision": 1,
+    "status": "cancelled",
+    "tasks": []
+   },
+   "text": "Cancelled"
+  }
+ ],
+ "mark_label": [
+  {
+   "mark": "none",
+   "text": ""
+  },
+  {
+   "mark": "new",
+   "text": "new"
+  },
+  {
+   "mark": "changed",
+   "text": "changed"
+  }
+ ],
+ "remove_agent": [
+  {
+   "name": "builder",
+   "text": "Remove builder"
+  }
+ ],
+ "remove_question": [
+  {
+   "name": "builder",
+   "text": "Remove builder from the board? It stops receiving tasks until it registers again."
+  }
+ ],
+ "tail_failed": [
+  {
+   "error": "pane not found",
+   "text": "Could not read the terminal: pane not found"
+  }
+ ],
+ "tail_offline": [
+  {
+   "name": "builder",
+   "text": "builder is offline. Reconnect to see its terminal."
+  }
+ ],
+ "thread_placeholder": [
+  {
+   "name": "builder",
+   "text": "Message builder…"
+  }
+ ],
+ "agent_drawer_identity": [
+  {
+   "participant": {
+    "name": "lead",
+    "pane": "00000000-0000-0000-0000-000000000001",
+    "online": true,
+    "client": "claude",
+    "model": "Opus 5.5",
+    "last_output_at": 1764999880000
+   },
+   "text": "Claude · Opus 5.5 · active 2m ago"
+  },
+  {
+   "participant": {
+    "name": "builder",
+    "pane": "00000000-0000-0000-0000-000000000001",
+    "online": true,
+    "client": "codex",
+    "role": "Builder"
+   },
+   "text": "Codex · default model"
+  }
+ ],
+ "terminal_tail": [
+  {
+   "rows": [
+    "",
+    "   ",
+    "$ cargo test",
+    "",
+    "test result: ok  "
+   ],
+   "tail": [
+    "$ cargo test",
+    "test result: ok"
+   ]
+  },
+  {
+   "rows": [
+    "╭────╮",
+    "│ > │",
+    "╰────╯",
+    "done"
+   ],
+   "tail": [
+    "│ > │",
+    "done"
+   ]
+  },
+  {
+   "rows": [
+    "safe\u202eevil\u202c",
+    "zero\u200bwidth\ufeff",
+    "bell\u0007 and\u001b[0m escape",
+    "\u200b\u2066\u2069"
+   ],
+   "tail": [
+    "safeevil",
+    "zerowidth",
+    "bell and[0m escape"
+   ]
+  },
+  {
+   "rows": [
+    "line 1",
+    "line 2",
+    "line 3",
+    "line 4",
+    "line 5",
+    "line 6",
+    "line 7",
+    "line 8",
+    "line 9",
+    "line 10",
+    "line 11",
+    "line 12",
+    "line 13",
+    "line 14",
+    "line 15"
+   ],
+   "tail": [
+    "line 4",
+    "line 5",
+    "line 6",
+    "line 7",
+    "line 8",
+    "line 9",
+    "line 10",
+    "line 11",
+    "line 12",
+    "line 13",
+    "line 14",
+    "line 15"
+   ]
+  }
+ ],
+ "policy_chip": [
+  {
+   "mode": "require_approval",
+   "text": "Approval required"
+  },
+  {
+   "mode": "auto_start",
+   "text": "Direct dispatch"
+  }
+ ],
+ "policy_description": [
+  {
+   "mode": "require_approval",
+   "text": "Each task waits until you approve it."
+  },
+  {
+   "mode": "auto_start",
+   "text": "Tasks go straight to the agent's queue."
+  }
+ ],
+ "drawer_task_line": [
+  {"pill": "In progress", "goal": "Write the patch", "text": "In progress · Write the patch"},
+  {"pill": "Done", "goal": "Review", "text": "Done · Review"}
+ ],
+ "thread_empty": [
+  {"name": "builder", "text": "No messages with builder yet."}
  ]
 }

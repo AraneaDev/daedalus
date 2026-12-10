@@ -10,6 +10,9 @@ pub struct BoardScroll {
     focused: Option<(Action, std::ops::Range<f32>)>,
     pub actions: Vec<Action>,
     pub scrollbar: Option<(Rect, Rect)>,
+    /// Where focus goes when the focused control scrolls out of view and nothing in the
+    /// region takes it: the header's Back to terminals, or its "More actions".
+    pub header_back: Action,
 }
 
 impl BoardScroll {
@@ -98,6 +101,7 @@ pub(super) fn board_scroll(
         focused: focused
             .map(|(action, extent)| (action.clone(), extent.start / scale..extent.end / scale)),
         actions,
+        header_back: Action::Toggle,
         scrollbar: (maximum > 0. && viewport.height > 0.).then(|| {
             crate::geometry::vertical_scrollbar(viewport, scale, content_height, offset / maximum)
         }),

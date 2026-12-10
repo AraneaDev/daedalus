@@ -210,9 +210,23 @@ fn escape_without_an_editor_backs_out_of_plans_then_details_then_the_board() {
         ..AgentBoard::default()
     };
     panel.plans.view = Some(PlanView::Overview);
-    assert_eq!(panel.escape_action(false), Action::Plan(PlanAction::Close));
+    // The goal history closes its drawer, through the header's Close.
+    assert_eq!(panel.escape_action(false), Action::CloseDrawer);
     panel.plans.view = None;
     assert_eq!(panel.escape_action(false), Action::CloseDetails);
     panel.details = None;
+    // An agent's drawer closes after its menu and its removal question.
+    panel.agent_drawer = Some("builder".into());
+    panel.confirm_leave = Some("builder".into());
+    assert_eq!(panel.escape_action(false), Action::ConfirmLeave(None));
+    panel.confirm_leave = None;
+    panel.more_actions_open = Some("builder".into());
+    assert_eq!(
+        panel.escape_action(false),
+        Action::AgentMenu("builder".into())
+    );
+    panel.more_actions_open = None;
+    assert_eq!(panel.escape_action(false), Action::CloseDrawer);
+    panel.agent_drawer = None;
     assert_eq!(panel.escape_action(false), Action::Toggle);
 }
