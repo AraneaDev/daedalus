@@ -414,3 +414,87 @@ fn a_team_cannot_begin_twice_and_a_leaving_member_leaves_the_team() {
     assert_eq!(fixture.board().team.unwrap().members, ["lead"]);
     assert_eq!(fixture.participant("lead").role, None);
 }
+
+#[test]
+fn a_started_request_keeps_its_slot_so_the_next_one_past_the_allowance_is_refused() {
+    let fixture = Fixture::new(None);
+    fixture.begin(1);
+    fixture.request_as("lead", "docs", "claude", None);
+    let request = fixture.board().agent_requests[0].id;
+    fixture
+        .team(TeamOp::RequestStarted {
+            request,
+            name: "docs".into(),
+        })
+        .unwrap();
+    assert_eq!(
+        refusal(fixture.try_request("lead", "tests", "claude", None)),
+        "This team may request 1 extra agent and 1 is started or waiting. Ask the person instead."
+    );
+}
+
+#[test]
+fn a_team_with_no_allowance_sends_the_lead_to_the_person() {
+    let fixture = Fixture::new(None);
+    fixture.begin(0);
+    assert_eq!(
+        refusal(fixture.try_request("lead", "docs", "claude", None)),
+        "This team has no allowance for extra agents. Ask the person instead."
+    );
+}
+
+#[test]
+fn a_decision_goes_to_the_current_lead_and_to_the_requester_only_without_one() {
+    let fixture = Fixture::new(None);
+    fixture.begin(3);
+    fixture.request_as("lead", "docs", "claude", None);
+    fixture.request_as("lead", "tests", "claude", None);
+    let requests: Vec<Uuid> = fixture
+        .board()
+        .agent_requests
+        .iter()
+        .map(|request| request.id)
+        .collect();
+    // The lead role moves on before the person answers.
+    fixture
+        .store
+        .apply_with(
+            fixture.workspace,
+            Request::SelectOrchestrator {
+                name: "builder-1".into(),
+            },
+            &fixture.panes,
+        )
+        .unwrap();
+    fixture
+        .team(TeamOp::Decline {
+            request: requests[0],
+            reason: None,
+        })
+        .unwrap();
+    assert!(matches!(
+        fixture.kinds().last(),
+        Some(EventKind::Message { to, .. }) if to == "builder-1"
+    ));
+    // With no lead on the board, the requester hears it.
+    fixture
+        .store
+        .apply_with(
+            fixture.workspace,
+            Request::Leave {
+                name: "builder-1".into(),
+            },
+            &fixture.panes,
+        )
+        .unwrap();
+    fixture
+        .team(TeamOp::Decline {
+            request: requests[1],
+            reason: None,
+        })
+        .unwrap();
+    assert!(matches!(
+        fixture.kinds().last(),
+        Some(EventKind::Message { to, .. }) if to == "lead"
+    ));
+}

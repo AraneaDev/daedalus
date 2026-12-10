@@ -170,7 +170,11 @@ impl State {
         let used = usize::from(team.extra_used) + self.agent_requests.len();
         if used >= allowed {
             return Err(invalid(match allowed {
-                1 => "This team may request 1 extra agent and 1 is started or waiting. Ask the person instead.".to_owned(),
+                0 => "This team has no allowance for extra agents. Ask the person instead."
+                    .to_owned(),
+                1 => format!(
+                    "This team may request 1 extra agent and {used} is started or waiting. Ask the person instead."
+                ),
                 _ => format!(
                     "This team may request {allowed} extra agents and {used} are started or waiting. Ask the person instead."
                 ),
@@ -199,9 +203,10 @@ impl State {
         Ok(self.agent_requests.remove(index))
     }
 
-    /// Tells whoever asked, or else the lead, what the person decided. The message nudges them.
+    /// Tells the current lead what the person decided, or the requester when the board has no
+    /// lead. The message nudges them.
     fn tell_requester(&mut self, request: &AgentRequest, text: String) -> Result<(), ProtoError> {
-        let to = [Some(request.from.clone()), self.lead()]
+        let to = [self.lead(), Some(request.from.clone())]
             .into_iter()
             .flatten()
             .find(|name| self.participants.contains_key(name));
