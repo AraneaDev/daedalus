@@ -50,6 +50,49 @@ async fn board(daemon: &mut TypedFixture, workspace_id: WorkspaceId) -> Board {
     board
 }
 
+/// The board without what the panes' own output changes while a test runs: the time of each
+/// pane's last output. Everything a refused action could change is kept.
+fn settled(mut board: Board) -> Board {
+    for participant in &mut board.participants {
+        participant.last_output_at = None;
+    }
+    board
+}
+
+/// Types into `pane` until the board shows output newer than `before`.
+async fn output_after(
+    daemon: &mut TypedFixture,
+    workspace_id: WorkspaceId,
+    pane: PaneId,
+    before: &Board,
+) {
+    let last_output = |board: &Board| {
+        board
+            .participants
+            .iter()
+            .find(|participant| participant.pane == pane)
+            .and_then(|participant| participant.last_output_at)
+    };
+    let was = last_output(before);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let reply = daemon
+                .rpc(Action::TerminalBytes {
+                    pane_id: pane,
+                    data: b"echo settled\r".to_vec(),
+                })
+                .await;
+            assert_eq!(reply, Reply::Ok);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if last_output(&board(daemon, workspace_id).await) > was {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the pane printed nothing");
+}
+
 async fn timeline(
     daemon: &mut TypedFixture,
     workspace_id: WorkspaceId,
@@ -224,7 +267,7 @@ async fn peer_action(
 async fn checked_dispatch_rejects_policy_changes_without_recording_a_task() {
     let mut daemon = TypedFixture::start().await;
     let workspace_id = daemon.workspace().await;
-    participants(&mut daemon, workspace_id).await;
+    let worker = participants(&mut daemon, workspace_id).await;
     let mut peer = IpcStream::connect(&daemon.directory.path().join("control.sock"))
         .await
         .unwrap();
@@ -263,13 +306,18 @@ async fn checked_dispatch_rejects_policy_changes_without_recording_a_task() {
         )
         .await
         .unwrap();
-        let before = board(&mut daemon, workspace_id).await;
+        let read = board(&mut daemon, workspace_id).await;
+        let before = settled(read.clone());
+        // A shell keeps printing for a while after it starts, and the board carries the time of
+        // each pane's last output. Make that happen here on purpose, so the comparison below
+        // cannot depend on timing.
+        output_after(&mut daemon, workspace_id, worker.id, &read).await;
         let cursor = daemon.events(None).await.cursor;
 
         let result = daemon.action(checked(reviewed, goal)).await;
         assert!(matches!(result, Err(ProtoError::InvalidRequest(message))
             if message.contains("approval policy changed")));
-        assert_eq!(board(&mut daemon, workspace_id).await, before);
+        assert_eq!(settled(board(&mut daemon, workspace_id).await), before);
         assert!(daemon.events(Some(cursor)).await.events.is_empty());
 
         let result = daemon.agent(checked(mode, goal)).await;
