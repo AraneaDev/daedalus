@@ -1899,7 +1899,7 @@ fn browser_approval_policy_labels_match_the_approval_modes() {
         serde_label_table(&ApprovalMode::ALL, ApprovalMode::submit_label)
     );
 
-    // The policy buttons in the Participants section: `data-board-policy="id">Label</button>`.
+    // The policy buttons in the header's policy popover: `data-board-policy="id">Label</button>`.
     let (_, bytes) = super::assets::find("/").unwrap();
     let html = std::str::from_utf8(bytes).unwrap();
     let marker = "data-board-policy=\"";

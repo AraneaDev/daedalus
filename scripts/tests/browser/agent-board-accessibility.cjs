@@ -81,9 +81,10 @@ test("Agent Board keeps current and draft selections distinct in forced colors",
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   const plain = board.getByRole("button", { name: "Approval required", exact: true });
-  const policy = board.getByRole("group", { name: "Approval policy", exact: true });
+  const policy = board.getByRole("dialog", { name: "Approval policy", exact: true });
   const current = policy.getByRole("button", { name: "Require approval", exact: true });
   const draft = policy.getByRole("button", { name: "Direct dispatch", exact: true });
+  await plain.click();
   await draft.click();
   await page.mouse.move(0, 0);
   await page.evaluate(() => document.activeElement.blur());
@@ -115,14 +116,15 @@ test("Agent Board buttons look compact with mouse and touch", async (t) => {
   await page.setViewportSize({ width: 480, height: 640 });
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  const policy = board.getByRole("group", { name: "Approval policy", exact: true });
+  const chip = board.getByRole("button", { name: "Approval required", exact: true });
+  const policy = board.getByRole("dialog", { name: "Approval policy", exact: true });
   const required = policy.getByRole("button", { name: "Require approval", exact: true });
   const direct = policy.getByRole("button", { name: "Direct dispatch", exact: true });
-  await required.waitFor();
-  // The accessible name keeps the visible action and identifies its participant.
-  const orchestrator = board.getByRole("button", { name: "Set orchestrator · lead", exact: true });
+  // The accessible name keeps the visible action and identifies its agent.
+  const details = board.getByRole("button", { name: "Details · lead", exact: true });
+  await details.waitFor();
   await page.setViewportSize({ width: 320, height: 640 });
-  const control = await orchestrator.evaluate((button) => {
+  const control = await details.evaluate((button) => {
     const style = getComputedStyle(button);
     const icon = getComputedStyle(button, "::before");
     const physical = button.getBoundingClientRect();
@@ -138,26 +140,27 @@ test("Agent Board buttons look compact with mouse and touch", async (t) => {
       singleLine: text.getClientRects().length === 1,
     };
   });
-  assert(control.icon.includes("/workbench-icons/check.svg"));
-  // Participant actions take the width of their label, so they keep the full 12px inset.
-  assert.equal(control.inset, "12px");
+  assert(control.icon.includes("/workbench-icons/chevron-right.svg"));
+  // Card actions take the width of their label with a 6px inset, so two share the 260 px column.
+  assert.equal(control.inset, "6px");
   assert.equal(control.height, 29);
   assert(control.textFits && control.iconFits && control.singleLine, JSON.stringify(control));
   await page.setViewportSize({ width: 480, height: 640 });
 
+  await chip.click();
   await direct.press("Enter");
-  const controls = [required, direct, policy.getByRole("button", { name: "Save approval mode" }),
-    board.getByRole("button", { name: "Add an open terminal", exact: true }),
-    board.getByRole("button", { name: "Details · lead", exact: true }),
+  const policyControls = [required, direct, policy.getByRole("button", { name: "Save approval mode" })];
+  const cardControls = [
+    board.getByRole("button", { name: "Add an open terminal", exact: true }), details,
     board.getByRole("button", { name: "Reconnect · away", exact: true }),
-    board.getByRole("button", { name: "Remove participant lead", exact: true }),
-    orchestrator, board.getByRole("button", { name: "Open terminal · lead", exact: true })];
+    board.getByRole("button", { name: "Open terminal · lead", exact: true })];
+  const controls = [...policyControls, ...cardControls];
   const [requiredBox, directBox] = await Promise.all([required.boundingBox(), direct.boundingBox()]);
   assert(requiredBox.width <= 136 && directBox.width <= 136);
   assert.deepEqual(await Promise.all(controls.map(async (button) => (await button.boundingBox()).height)),
     controls.map(() => 29));
-  const expectedIcons = [[required, "check"], [direct, "forward"], [controls[3], "add"],
-    [controls[4], "chevron-right"], [controls[5], "refresh"]];
+  const expectedIcons = [[required, "check"], [direct, "forward"], [cardControls[0], "add"],
+    [cardControls[1], "chevron-right"], [cardControls[2], "refresh"]];
   for (const [control, icon] of expectedIcons) {
     assert(await control.evaluate((button, glyph) =>
       getComputedStyle(button, "::before").maskImage.includes(`/workbench-icons/${glyph}.svg`), icon));
@@ -167,7 +170,8 @@ test("Agent Board buttons look compact with mouse and touch", async (t) => {
     await page.emulateMedia({ colorScheme: "dark" });
     await page.screenshot({ path: join(capture, "browser-agent-board-compact-actions.png") });
   }
-  await controls[3].press("Enter");
+  await page.keyboard.press("Escape");
+  await cardControls[0].press("Enter");
   const editor = board.getByRole("region", { name: "Add an open terminal", exact: true });
   const register = editor.getByRole("button", { name: "Add to board", exact: true });
   const cancel = editor.getByRole("button", { name: "Cancel", exact: true });
@@ -191,13 +195,17 @@ test("Agent Board buttons look compact with mouse and touch", async (t) => {
     assert(target >= 44 && parseFloat(surface) >= 26 && parseFloat(surface) <= 29);
     assert.deepEqual([outline, background], ["none", "rgba(0, 0, 0, 0)"]);
   };
-  for (const control of controls) await assertCompactOnTouch(control);
+  for (const control of cardControls) await assertCompactOnTouch(control);
+  await chip.click();
+  await direct.press("Enter");
+  for (const control of policyControls) await assertCompactOnTouch(control);
   assert.equal(await required.getAttribute("aria-current"), "true");
   assert.equal(await direct.getAttribute("aria-pressed"), "true");
   const requiredStroke = await required.evaluate((button) => getComputedStyle(button, "::after").borderTopColor);
   const draftStroke = await direct.evaluate((button) => getComputedStyle(button, "::after").borderTopColor);
   assert.notEqual(requiredStroke, draftStroke);
-  await controls[3].press("Enter");
+  await page.keyboard.press("Escape");
+  await cardControls[0].press("Enter");
   for (const control of [register, cancel, boardControls]) await assertCompactOnTouch(control);
   assert.equal((await boardControls.boundingBox()).width, 44);
   await boardControls.press("ArrowDown");
@@ -253,16 +261,15 @@ test("Agent Board recognizes an approval policy already saved by another client"
   ];
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  const policy = board.getByRole("group", { name: "Approval policy" });
+  const chip = board.locator("#board-policy-chip");
+  const policy = board.getByRole("dialog", { name: "Approval policy" });
   const direct = policy.getByRole("button", { name: "Direct dispatch", exact: true });
   const required = policy.getByRole("button", { name: "Require approval", exact: true });
-  const draft = policy.getByText("Unsaved: Direct dispatch", { exact: true });
+  await chip.click();
   await direct.press("Enter");
-  await draft.waitFor({ timeout: 3000 });
   assert.equal(await required.getAttribute("aria-current"), "true");
   assert.equal(await required.getAttribute("aria-pressed"), "false");
   assert.equal(await direct.getAttribute("aria-pressed"), "true");
-  assert.equal(await direct.getAttribute("aria-describedby"), "board-policy-draft");
   const save = policy.getByRole("button", { name: "Save approval mode", exact: true });
   assert(await save.evaluate((node) => getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/save.svg")));
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
@@ -273,7 +280,6 @@ test("Agent Board recognizes an approval policy already saved by another client"
     await board.locator('[data-agent-card][data-focus-group="reviewer"]').waitFor();
     await page.screenshot({ path: join(capture, "browser-agent-board-approval-mode.png") });
     await page.setViewportSize({ width: 320, height: 640 });
-    await draft.scrollIntoViewIfNeeded();
     await page.screenshot({ path: join(capture, "browser-agent-board-policy-draft.png") });
     await page.setViewportSize(viewport);
   }
@@ -283,10 +289,10 @@ test("Agent Board recognizes an approval policy already saved by another client"
   await save.press("Enter");
   await board.getByText("Approval mode is already current.", { exact: true }).waitFor({ timeout: 3000 });
   assert(!calls.some(({ request }) => request.action === "agent.set_approval_mode"));
-  assert.equal(await direct.getAttribute("aria-current"), "true");
-  assert.equal(await direct.getAttribute("aria-describedby"), null);
-  assert(!await draft.isVisible() && !await save.isVisible());
-  assert(await direct.evaluate((node) => node === document.activeElement));
+  // The popover closes on the policy already in effect and returns to the chip.
+  await policy.waitFor({ state: "hidden" });
+  assert.equal(await chip.textContent(), "Direct dispatch");
+  assert(await chip.evaluate((node) => node === document.activeElement));
 });
 
 test("Agent Board keeps the conversation draft across roster changes and sends it as the person", async (t) => {
@@ -329,27 +335,36 @@ test("Agent Board permits custom registration and reads persisted inbox and time
     await register.getByRole("button", { name: "Add to board", exact: true }).click();
     await board.locator(`[data-agent-card][data-focus-group="${name}"]`).waitFor();
   }
-  await board.getByRole("button", { name: "Set orchestrator · custom-lead" }).click();
+  // The agent drawer's More actions makes an agent the orchestrator.
+  await board.getByRole("button", { name: "Details · custom-lead", exact: true }).click();
+  await board.getByRole("button", { name: "More actions", exact: true }).first().waitFor();
+  await board.locator("#board-agent-more").click();
+  await board.getByRole("menuitem", { name: "Make orchestrator", exact: true }).click();
   await board.getByText("Orchestrator selected.").waitFor();
-  const approval = board.getByRole("group", { name: "Approval policy" });
+  await page.keyboard.press("Escape");
+  await board.locator("#board-drawer").waitFor({ state: "hidden" });
+  await board.locator("#board-policy-chip").click();
+  const approval = board.getByRole("dialog", { name: "Approval policy" });
   const direct = approval.getByRole("button", { name: "Direct dispatch", exact: true });
   await direct.press("Enter");
   assert.equal(await direct.getAttribute("aria-pressed"), "true");
   assert(!calls.some(({ request }) => request.action === "agent.set_approval_mode"));
   await board.getByRole("button", { name: "Save approval mode" }).click();
   await board.getByText("Approval mode updated.").waitFor();
-  await direct.and(approval.locator('[aria-current="true"]')).waitFor();
+  await board.getByRole("button", { name: "Direct dispatch", exact: true }).waitFor();
   const goal = "Review the build\n  Verify the logs\n" + "W".repeat(96);
   state.board.tasks.push({
     id: "c2fd7049-a70d-4509-b7e7-cecc82d301a2", from: "custom-lead", to: "reviewer",
     goal, done_when: "Build reviewed", artifacts: [], claimed: true,
   });
-  // Details narrows the conversation to the agent's messages both ways and its results.
+  // Details opens the agent drawer, which reads the agent's inbox; Escape returns to Details.
   const details = board.getByRole("button", { name: "Details · reviewer", exact: true });
   await details.press("Enter");
-  const conversation = board.getByRole("region", { name: "Conversation", exact: true });
-  await conversation.getByRole("button", { name: "Agent · reviewer", exact: true }).waitFor();
+  await poll(() => calls.some(({ request }) => request.action === "agent.inbox" && request.name === "reviewer"));
+  await page.keyboard.press("Escape");
+  await board.locator("#board-drawer").waitFor({ state: "hidden" });
   assert(await details.evaluate((node) => node === document.activeElement));
+  const conversation = board.getByRole("region", { name: "Conversation", exact: true });
   const refresh = conversation.getByRole("button", { name: "Check for new events", exact: true });
   assert(await refresh.evaluate((node) =>
     getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/refresh.svg")));
@@ -367,8 +382,6 @@ test("Agent Board permits custom registration and reads persisted inbox and time
   assert.deepEqual(calls.filter(({ request }) => request.action === "agent.send").map(({ request }) => request), [
     { action: "agent.send", workspace_id: fixture.workspace, from: "the person", to: "reviewer", text },
   ]);
-  await conversation.getByRole("button", { name: "Agent · reviewer", exact: true }).click();
-  await conversation.locator("#board-conversation-agents").getByRole("button", { name: "Everyone", exact: true }).click();
   // The joins, the orchestrator and the policy change fold into one line.
   await board.getByRole("log").getByText("Agent joined · custom-lead · 3 more events", { exact: true }).waitFor();
   await board.getByRole("button", { name: "Check for new events", exact: true }).click();

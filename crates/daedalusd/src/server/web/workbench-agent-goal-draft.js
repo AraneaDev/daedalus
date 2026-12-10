@@ -2,12 +2,13 @@ import { boardRegionFocus, boardStatus, currentBoardView, isCurrentBoard } from 
 import { readNonEmpty, requiredSelect, requiredText, updateRequiredOptions } from "./workbench-agent-forms.js";
 import { requireBoard } from "./workbench-agent-model.js";
 import { closeBoardOperation, openBoardOperation } from "./workbench-agent-operations.js";
-import { availableAgentPanes, registrationFields } from "./workbench-agent-participants.js";
+import { ADD_AN_OPEN_TERMINAL, ADD_TO_BOARD } from "./workbench-agent-board-copy.js";
+import { availableAgentPanes, registrationFields } from "./workbench-agent-drawer.js";
 import { closeTaskDetails } from "./workbench-agent-tasks.js";
 import { fillSelect, paneOptions } from "./workbench-agent-picker.js";
 import { button, byId, element, labeledInput, on, stableList, textInput, valueOf } from "./workbench-ui.js";
 
-// The goal draft: the New goal entry, the draft form, its participant registration and the create reconciliation.
+// The goal draft: the New goal entry, the draft form, adding an open terminal to it and the create reconciliation.
 // The plan board passes in what it owns; this module never imports the plan board back.
 let planBoard;
 
@@ -82,7 +83,7 @@ function openGoalDraft(view, draft) {
     const team = element("fieldset");
     teammates = element("div");
     team.append(element("legend", "Teammates"), teammates);
-    addTerminal = button("Add existing terminal", () => openGoalRegistration(view, draft, () => openGoalDraft(view, draft)));
+    addTerminal = button(ADD_AN_OPEN_TERMINAL, () => openGoalRegistration(view, draft, () => openGoalDraft(view, draft)));
     issue = element("p");
     issue.className = "plan-meta";
     issue.setAttribute("role", "status");
@@ -142,16 +143,17 @@ function focusGoalHeading(view, planId) {
 }
 
 function openGoalRegistration(view, draft, reopenDraft) {
-  openBoardOperation(view, "Add existing terminal", "Register participant", "agent.join", (fields) => {
+  let submitted = "";
+  openBoardOperation(view, ADD_AN_OPEN_TERMINAL, ADD_TO_BOARD, "agent.join", (fields) => {
     requiredSelect(fields, "goal-terminal", "Agent terminal", [], "");
     const name = textInput();
     name.required = true;
     name.maxLength = 64;
-    labeledInput(fields, "Participant name", "goal-participant", name);
-  }, () => registrationFields(view, valueOf("goal-participant").trim(), valueOf("goal-terminal")),
+    labeledInput(fields, "Name", "goal-participant", name);
+  }, () => registrationFields(view, submitted = valueOf("goal-participant").trim(), valueOf("goal-terminal")),
   (_, selected) => {
     if (selected) reopenDraft();
-    return "Participant registered.";
+    return submitted + " registered.";
   }, () => updateRequiredOptions("goal-terminal", paneOptions(availableAgentPanes(view)), "Choose a terminal"), {
     goalDraft: draft,
     back: reopenDraft,

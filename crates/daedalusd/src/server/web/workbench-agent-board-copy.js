@@ -441,6 +441,146 @@ const resultOwner = (outcome, name) => outcomeLabel(outcome) + " · " + name;
 // A result card's name: "Completed · builder-1 · Write the patch".
 const resultCardLabel = (outcome, name, goal) => resultOwner(outcome, name) + " · " + goal;
 
+// Drawers: a task, a goal or an agent over the work and the conversation.
+const CLOSE = "Close";
+const DONE_WHEN = "Done when";
+const ARTIFACTS = "Artifacts";
+const NO_ARTIFACTS = "None";
+const CANCEL_TASK = "Cancel task";
+const REDISPATCH = "Redispatch…";
+const REJECT_TASK = "Reject task";
+const REPORT_RESULT = "Report result";
+const CONFIRM_CANCELLATION = "Confirm cancellation";
+// A queued or claimed task whose agent went offline.
+const OFFLINE_ASSIGNMENT = "The recipient is offline. Reconnect them to keep the assignment.";
+const HISTORY = "History";
+const BACK_TO_PLAN = "Back to plan";
+// Opens the feedback field that sends a revision back to the lead.
+const SEND_BACK = "Send back…";
+const GOAL_TABLE = ["#", "Task", "Agent", "Access", "After"];
+const MORE_ACTIONS = "More actions";
+const MAKE_ORCHESTRATOR = "Make orchestrator";
+const PAUSE_NUDGES = "Pause nudges";
+const RESUME_NUDGES = "Resume nudges";
+const REMOVE_FROM_BOARD = "Remove from board";
+const KEEP = "Keep";
+const REMOVE_BLOCKED_BY_GOAL = "Close the active goal before removing this agent.";
+const REMOVE_BLOCKED_BY_TASKS = "Finish or cancel this agent's tasks before removing it.";
+const AGENT_NO_TASKS = "No tasks for this agent yet.";
+const SECTION_TERMINAL = "Terminal";
+const SECTION_TASKS = "Tasks";
+const SECTION_THREAD = "Thread";
+const TAIL_EMPTY = "No output yet.";
+const TAIL_LOADING = "Loading output…";
+// How many rows of an agent's terminal the drawer shows.
+const TAIL_ROWS = 12;
+const POLICY_TITLE = "Approval policy";
+const CANCEL = "Cancel";
+const SAVE_APPROVAL_MODE = "Save approval mode";
+const REFRESH_BOARD = "Refresh board";
+const BACK_TO_TERMINALS = "Back to terminals";
+// The drawer labels, keyed as in the fixture's `drawer_labels`.
+const drawerLabels = {
+  close: CLOSE, done_when: DONE_WHEN, artifacts: ARTIFACTS, no_artifacts: NO_ARTIFACTS, cancel_task: CANCEL_TASK,
+  redispatch: REDISPATCH, reject_task: REJECT_TASK, approve_task: APPROVE_TASK, claim_next: CLAIM_NEXT,
+  report_result: REPORT_RESULT, follow_up_task: FOLLOW_UP_TASK, confirm_cancellation: CONFIRM_CANCELLATION,
+  offline_assignment: OFFLINE_ASSIGNMENT, history: HISTORY, back_to_plan: BACK_TO_PLAN, send_back: SEND_BACK,
+  goal_table: GOAL_TABLE, open_terminal: OPEN_TERMINAL, reconnect: RECONNECT, more_actions: MORE_ACTIONS,
+  make_orchestrator: MAKE_ORCHESTRATOR, pause_nudges: PAUSE_NUDGES, resume_nudges: RESUME_NUDGES,
+  copy_brief: COPY_BRIEF, remove_from_board: REMOVE_FROM_BOARD, keep: KEEP,
+  remove_blocked_by_goal: REMOVE_BLOCKED_BY_GOAL, remove_blocked_by_tasks: REMOVE_BLOCKED_BY_TASKS,
+  agent_no_tasks: AGENT_NO_TASKS, section_terminal: SECTION_TERMINAL, section_tasks: SECTION_TASKS,
+  section_thread: SECTION_THREAD, tail_empty: TAIL_EMPTY, tail_loading: TAIL_LOADING, send_message: SEND_MESSAGE,
+  policy_title: POLICY_TITLE, cancel: CANCEL, save_approval_mode: SAVE_APPROVAL_MODE, refresh_board: REFRESH_BOARD,
+  back_to_terminals: BACK_TO_TERMINALS,
+};
+
+// The task drawer's status pill, by stage, by outcome, or cancelled: `{ label, tone }`.
+const taskPills = {
+  awaitingApproval: { label: "Awaiting approval", tone: "waiting" },
+  queued: { label: "Queued", tone: "muted" },
+  inProgress: { label: "In progress", tone: "working" },
+  done: { label: "Done", tone: "accent" },
+  blocked: { label: "Blocked", tone: "bad" },
+  cancelled: { label: "Cancelled", tone: "muted" },
+};
+const taskPill = {
+  forStage: (stage) => ({ proposal: taskPills.awaitingApproval, queued: taskPills.queued, claimed: taskPills.inProgress })[stage],
+  // An unknown outcome reads as completed, as `outcomeLabel` does.
+  forOutcome: (outcome) => outcome === "blocked" ? taskPills.blocked : taskPills.done,
+  cancelled: taskPills.cancelled,
+};
+
+// "From lead → reviewer · proposed 2m ago · task 7f3a12bc".
+function taskDrawerMeta(task, nowMs) {
+  return proposalDetail(task, nowMs) + " · task " + task.id.replaceAll("-", "").slice(0, 8);
+}
+
+// "reviewer is offline. Approving queues the task until it reconnects."
+const offlineNote = (to) => to + " is offline. Approving queues the task until it reconnects.";
+
+// The goal drawer's pill.
+function goalPill(plan) {
+  switch (plan.status) {
+    case "waiting_for_plan": return "Waiting for a plan";
+    case "awaiting_approval": return "Revision " + plan.revision + " awaits you";
+    case "running": return "Running";
+    case "completed": return "Completed";
+    default: return "Cancelled";
+  }
+}
+
+// The mark beside a plan task: "new", "changed", or nothing.
+const markLabel = (mark) => mark === "new" || mark === "changed" ? mark : "";
+
+// "Remove builder", the second step of removing an agent, and the question it answers.
+const removeAgent = (name) => "Remove " + name;
+const removeQuestion = (name) => "Remove " + name + " from the board? It stops receiving tasks until it registers again.";
+
+const tailFailed = (error) => "Could not read the terminal: " + error;
+const tailOffline = (name) => name + " is offline. Reconnect to see its terminal.";
+
+// A task in the agent drawer: "In progress · Write the patch".
+const drawerTaskLine = (pill, goal) => pill + " · " + goal;
+
+const threadEmpty = (name) => "No messages with " + name + " yet.";
+const threadPlaceholder = (name) => "Message " + name + "…";
+
+// "Claude · Opus 5.5 · active 2m ago": the agent's identity and when it last wrote.
+function agentDrawerIdentity(participant, nowMs) {
+  const active = activeAgo(nowMs, participant.last_output_at);
+  return active === null ? identity(participant) : identity(participant) + " · " + active;
+}
+
+// Rust's `char::is_control`: the C0 and C1 controls and DEL.
+const controlCharacters = /[\u0000-\u001F\u007F-\u009F]/gu;
+// The last TAIL_ROWS rows of an agent's terminal worth showing, oldest first. Each row loses
+// its control, bidirectional and zero-width characters, because a terminal can print
+// anything; then, like every terminal line on the board, blank rows and rows drawn only in
+// box-drawing characters go.
+function terminalTail(rows) {
+  const tail = [];
+  for (let index = rows.length - 1; index >= 0 && tail.length < TAIL_ROWS; index -= 1) {
+    const line = screenLine(rows[index].replace(controlCharacters, "").replace(hiddenCharacters, ""));
+    if (line !== null) tail.push(line);
+  }
+  return tail.reverse();
+}
+
+// The header chip that opens the policy popover, and what each choice in it does.
+const policyChip = (mode) => mode === "auto_start" ? "Direct dispatch" : "Approval required";
+const policyDescription = (mode) => mode === "auto_start"
+  ? "Tasks go straight to the agent's queue." : "Each task waits until you approve it.";
+
+export {
+  AGENT_NO_TASKS, ARTIFACTS, BACK_TO_PLAN, BACK_TO_TERMINALS, CANCEL, CANCEL_TASK, CLOSE, CONFIRM_CANCELLATION,
+  DONE_WHEN, GOAL_TABLE, HISTORY, KEEP, MAKE_ORCHESTRATOR, MORE_ACTIONS, NO_ARTIFACTS, OFFLINE_ASSIGNMENT, PAUSE_NUDGES,
+  POLICY_TITLE, REDISPATCH, REFRESH_BOARD, REJECT_TASK, REMOVE_BLOCKED_BY_GOAL, REMOVE_BLOCKED_BY_TASKS,
+  REMOVE_FROM_BOARD, REPORT_RESULT, RESUME_NUDGES, SAVE_APPROVAL_MODE, SECTION_TERMINAL, SECTION_TASKS, SECTION_THREAD,
+  SEND_BACK, TAIL_EMPTY, TAIL_LOADING, agentDrawerIdentity, drawerLabels, drawerTaskLine, goalPill, markLabel,
+  offlineNote, policyChip, policyDescription, removeAgent, removeQuestion, tailFailed, tailOffline, taskDrawerMeta,
+  taskPill, terminalTail, threadEmpty, threadPlaceholder,
+};
 export {
   ADD_AN_OPEN_TERMINAL, ADD_TO_BOARD, AGENT_PICKER, APPROVE_TASK, BLOCKED_PILL, CHECK_FOR_NEW_EVENTS, CLAIM_NEXT,
   COMPOSE_LABEL, COMPOSE_PLACEHOLDER, CONFIRM_TERMINAL_STOPPED, CONVERSATION_EMPTY, CONVERSATION_GAP,

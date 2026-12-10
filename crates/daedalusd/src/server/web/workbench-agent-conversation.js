@@ -5,12 +5,13 @@ import {
   CHECK_FOR_NEW_EVENTS, COMPOSE_LABEL, COMPOSE_PLACEHOLDER, CONVERSATION_EMPTY, CONVERSATION_GAP, CONVERSATION_LOADING,
   CONVERSATION_NO_MATCH, CONVERSATION_SHOW_EVERYTHING, COPY_BRIEF, DETAILS, EVERYONE, FILTER_ALL, FILTER_MESSAGES,
   FILTER_RESULTS, FOLLOW_UP_TASK, PERSON, SEND_MESSAGE, TEAM, agentPickerLabel, clock, composeAddress, eventLine,
-  foldLine, foldToggle, isRoutine, messageHeader, outcomeLabel, resultCardLabel, resultOwner, unknownAgent,
+  foldLine, foldToggle, isRoutine, messageHeader, outcomeLabel, resultCardLabel, resultOwner, taskPill, unknownAgent,
 } from "./workbench-agent-board-copy.js";
 import {
   agentRead, boardRegionFocus, boardStatus, clearBoardStatus, currentBoardView, isCurrentBoard, openDrawer,
   renderBoardRegions, writeBoard,
 } from "./workbench-agent-board.js";
+import { focusDrawerClose, registerDrawer } from "./workbench-agent-drawer.js";
 import { agentClientLabel, boardEvents, boardParticipants, member, policyLabel } from "./workbench-agent-model.js";
 import { openDispatch } from "./workbench-agent-operations.js";
 import { boardBrief, updateBoardPanel } from "./workbench-agent-tasks.js";
@@ -456,8 +457,8 @@ function openResultDetails(view, sequence) {
   openDrawer(view, "result");
   view.resultDetail = sequence;
   renderResultDetails(view);
-  byId("board-drawer").scrollTop = 0;
-  byId("board-result-heading").focus();
+  byId("board-drawer-body").scrollTop = 0;
+  focusDrawerClose();
 }
 
 function closeResultDetails(view, focus = true) {
@@ -481,14 +482,6 @@ function showResults(view, name) {
   byId("board-conversation-filters").querySelector('[data-conversation-kind="results"]').focus();
 }
 
-// An agent card's Details: until the agent drawer exists, the conversation narrowed to that
-// agent's messages both ways and its results.
-function showAgent(view, name) {
-  if (!isCurrentBoard(view)) return;
-  selectConversation(view, { agent: name });
-  byId("board-conversation").scrollIntoView({ block: "nearest" });
-}
-
 // Reply in Needs you: the box names the agent that asked, and takes focus.
 function replyTo(view, name) {
   if (!isCurrentBoard(view)) return;
@@ -499,7 +492,6 @@ function replyTo(view, name) {
   field.focus();
   field.setSelectionRange(field.value.length, field.value.length);
 }
-on("board-result-back", "click", () => closeResultDetails(currentBoardView()));
 
 function markSelectedResult(view) {
   for (const control of byId("board-feed").querySelectorAll("[data-result-sequence]")) {
@@ -508,33 +500,49 @@ function markSelectedResult(view) {
   }
 }
 
-function renderResultDetails(view) {
-  const panel = byId("board-result-detail");
-  panel.hidden = view.resultDetail === null || Boolean(view.operation);
-  if (!panel.hidden) {
-    const result = view.timelineResults.get(view.resultDetail);
-    const body = byId("board-result-content");
-    const hadFocus = body.contains(document.activeElement);
-    stableList(body, JSON.stringify([view.resultDetail, result]), () => {
-      if (!result) return [element("p", "This result is no longer available.")];
-      const { event, brief } = result;
-      const text = element("p", event.result);
-      text.className = "board-result";
-      const followup = button("Create follow-up", () => {
-        const selected = view.timelineResults.get(event.sequence);
-        if (isCurrentBoard(view) && !view.operation &&
-            view.resultDetail === event.sequence && selected) {
-          openDispatch(view, selected.brief, selected.event.result);
-        }
-      }, "agent.dispatch", "forward");
-      return [
-        element("h3", resultLabel(event)),
-        brief ? boardBrief(brief, { includeGoal: true, inspector: true }) : element("p", "Task " + event.task),
-        text, followup,
-      ];
-    });
-    if (hadFocus && !body.contains(document.activeElement)) byId("board-result-heading").focus();
+// The result drawer: the outcome's pill, the task's goal, who reported it, the brief and the
+// result, with "Follow-up task" in the footer. The browser mirror of the native `result_rows`.
+function resultDrawer(view) {
+  const result = view.timelineResults.get(view.resultDetail);
+  if (!result) {
+    return { label: "Result details", pill: null, title: "Result details", actions: null, footer: null,
+      content: { signature: "gone", render: () => [element("p", "This result is no longer available.")] } };
   }
+  const { event, brief } = result;
+  const outcome = outcomeOf(event.outcome);
+  return {
+    label: "Result details",
+    pill: taskPill.forOutcome(outcome),
+    title: brief?.goal ?? "Result details",
+    actions: null,
+    content: {
+      signature: [view.resultDetail, result],
+      render: () => {
+        const owner = element("h3", resultOwner(outcome, event.name));
+        owner.className = "board-drawer-section";
+        const text = element("p", event.result);
+        text.className = "board-result";
+        return [owner, brief ? boardBrief(brief, { includeGoal: true, inspector: true }) : element("p", "Task " + event.task), text];
+      },
+    },
+    footer: {
+      signature: view.resultDetail,
+      render: () => {
+        const followUp = button(FOLLOW_UP_TASK, () => {
+          const selected = view.timelineResults.get(event.sequence);
+          if (isCurrentBoard(view) && !view.operation && view.resultDetail === event.sequence && selected) {
+            openDispatch(view, selected.brief, selected.event.result);
+          }
+        }, "agent.dispatch", "forward");
+        followUp.classList.add("primary");
+        return [followUp];
+      },
+    },
+  };
+}
+registerDrawer("result", resultDrawer);
+
+function renderResultDetails(view) {
   markSelectedResult(view);
   updateBoardPanel();
 }
@@ -556,11 +564,22 @@ function sendConversation(view) {
   }
   state.error = "";
   renderCompose(view);
-  state.sending = true;
-  void writeBoard(view, "agent.send", () => ({ from: PERSON, to, text }), () => {
+  sendToAgent(view, to, text, () => {
     // A sent message leaves the box empty, unless the person already wrote something else.
     const now = composeAddress(field.value);
     if (isCurrentBoard(view) && now?.to === to && now.text === text) field.value = "";
+  });
+}
+
+// Sends one message from the person, from the conversation's box or an agent drawer's: one at
+// a time, so a second Enter or click while one is on its way sends nothing.
+function sendToAgent(view, to, text, sent) {
+  if (!isCurrentBoard(view) || !view.state) return;
+  const state = conversationState(view);
+  if (state.sending || view.writing) return;
+  state.sending = true;
+  void writeBoard(view, "agent.send", () => ({ from: PERSON, to, text }), () => {
+    sent();
     return "Message sent to " + to + ".";
   }).finally(() => { state.sending = false; });
 }
@@ -632,5 +651,5 @@ on("refresh-timeline", "click", () => void readTimeline(currentBoardView(), { ex
 
 export {
   closeResultDetails, describeAgentEvent, openResultDetails, readTimeline, renderConversation, renderResultDetails,
-  replyTo, showAgent, showResults,
+  replyTo, sendToAgent, showResults,
 };

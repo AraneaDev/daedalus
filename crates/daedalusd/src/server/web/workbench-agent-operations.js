@@ -7,7 +7,8 @@ import {
   activeTask, dispatchLabel, member, onlineMembers, orchestrator, participantOptions, policyDescription,
   proposalById, requireBoard, taskById,
 } from "./workbench-agent-model.js";
-import { availableAgentPanes, requireAvailablePane } from "./workbench-agent-participants.js";
+import { CANCEL_TASK, CONFIRM_CANCELLATION } from "./workbench-agent-board-copy.js";
+import { availableAgentPanes, requireAvailablePane } from "./workbench-agent-drawer.js";
 import { paneOptions } from "./workbench-agent-picker.js";
 import {
   boardBrief, closeTaskDetails, renderTaskDetails, setBoardDraftControls, updateBoardPanel,
@@ -59,12 +60,11 @@ function openBoardOperation(view, title, label, action, build, submit, success, 
   setBoardOperationIcon(confirm, confirmIcon);
   setBoardOperationIcon(back, behavior.registration ? "close" : "chevron-left");
   confirm.disabled = false;
+  confirm.hidden = false;
   confirm.dataset.agentAction = action;
   const status = byId("board-operation-status");
   status.removeAttribute("data-error");
   status.textContent = "";
-  byId("board-detail").hidden = true;
-  byId("board-result-detail").hidden = true;
   operation.hidden = false;
   setBoardDraftControls(!!view.requireCheck);
   updateBoardPanel();
@@ -84,9 +84,14 @@ function closeBoardOperation(view, focus = true) {
   conversationActions.renderResultDetails(view);
   if (focus && operation.attentionOrigin && !view.planOverview) focusAttention(view, operation.attentionOrigin);
   else if (focus) {
-    const origin = operation.returnFocus?.() ?? operation.origin;
-    const fallback = view.planOverview ? byId("board-plan-overview") :
-      view.resultDetail !== null ? byId("board-result-heading") : boardRegionFocus();
+    let origin = operation.returnFocus?.() ?? operation.origin;
+    // The drawer repaints its controls while an editor covers it: find the opener's successor.
+    if (origin && !origin.isConnected) {
+      origin = [...byId("board-drawer-panel").querySelectorAll("button")].find((node) =>
+        node.textContent === origin.textContent && node.dataset.agentAction === origin.dataset.agentAction) ?? origin;
+    }
+    const fallback = view.planOverview || view.resultDetail !== null || view.details || view.agentDrawer
+      ? byId("board-drawer-close") ?? byId("board-plan-overview") : boardRegionFocus();
     (origin?.isConnected && origin.getClientRects().length && !origin.disabled ? origin : fallback)?.focus();
   }
 }
@@ -190,16 +195,36 @@ function openFinishTask(view, task) {
   });
 }
 
+// Why a task cannot be cancelled now, or null: it changed since it was shown, its agent came
+// back for a redispatch, or no online orchestrator can cancel it. As the native
+// `cancellation_blocker`.
+function cancellationBlocker(view, task, stage, redispatch) {
+  const current = taskById(view, task.id);
+  const now = current && (proposalById(view, task.id) ? "proposal" : current.claimed ? "claimed" : "queued");
+  if (now !== stage) return "The task changed. Return to review its current state.";
+  if (redispatch && member(view, task.to)?.online) return "The participant reconnected. Review the current assignment.";
+  if (!orchestrator(view)?.online) return "Select an online orchestrator in Team before canceling.";
+  return null;
+}
+
 function openCancelTask(view, task, redispatch) {
-  const title = redispatch ? "Cancel and redispatch" : "Cancel task";
-  const wasProposal = Boolean(proposalById(view, task.id));
-  openBoardOperation(view, title, "Confirm cancellation", "agent.cancel", (fields) => {
-    fields.append(element("p", "Cancellation releases the assignment. The terminal process can continue."));
-    if (redispatch) fields.append(element("p", "After cancellation, choose a recipient and submit a separate task."));
+  const title = redispatch ? "Cancel and redispatch" : CANCEL_TASK;
+  const stage = proposalById(view, task.id) ? "proposal" : task.claimed ? "claimed" : "queued";
+  const blocker = cancellationBlocker(view, task, stage, redispatch);
+  openBoardOperation(view, title, CONFIRM_CANCELLATION, "agent.cancel", (fields) => {
+    if (blocker) {
+      const reason = element("p", blocker);
+      reason.className = "board-meta";
+      fields.append(reason);
+    } else {
+      fields.append(element("p", "Cancellation releases the assignment. The terminal process can continue."));
+      if (redispatch) fields.append(element("p", "After cancellation, choose a recipient and submit a separate task."));
+    }
     fields.append(boardBrief(task, { includeGoal: true }));
   }, () => {
     const current = taskById(view, task.id);
     const from = orchestrator(view);
+    const wasProposal = stage === "proposal";
     requireBoard(current && Boolean(proposalById(view, task.id)) === wasProposal && current.claimed === task.claimed,
       "The task changed. Review its current details before canceling.");
     requireBoard(!redispatch || !member(view, task.to)?.online, "The participant reconnected. Review the current assignment.");
@@ -212,6 +237,8 @@ function openCancelTask(view, task, redispatch) {
     }
     return "Task canceled.";
   });
+  // A cancellation that cannot go ahead says why, with nothing to confirm.
+  byId("board-operation-submit").hidden = Boolean(blocker);
 }
 
 function openReconnect(view, entry) {

@@ -24,6 +24,16 @@ function managedClaimBlocker(view, name) {
   return view.state.managed_busy?.includes(name) ? name + " has a managed task to finish or recover." : "";
 }
 
+// Claims the agent's next queued task, from the work, a task drawer or an agent drawer.
+function claimNext(view, name, actions) {
+  void actions.writeBoard(view, "agent.claim", () => {
+    const latestBlocker = managedClaimBlocker(view, name);
+    requireBoard(!latestBlocker, latestBlocker);
+    requireBoard(hasStandaloneWorkToClaim(view, name), "The participant can no longer claim queued work.");
+    return { name };
+  }, ({ task }) => task ? "Claimed " + task.goal + "." : "No standalone task is ready to claim for " + name + ".");
+}
+
 function pill(text, tone) {
   const node = element("span", text);
   node.className = "board-pill";
@@ -155,13 +165,7 @@ function renderClaimControls(view, actions) {
     const row = element("p");
     row.className = "board-claim";
     row.dataset.focusGroup = "claim-" + name;
-    const claim = button(CLAIM_NEXT, () => void actions.writeBoard(view, "agent.claim", () => {
-      const latestBlocker = managedClaimBlocker(view, name);
-      requireBoard(!latestBlocker, latestBlocker);
-      requireBoard(hasStandaloneWorkToClaim(view, name), "The participant can no longer claim queued work.");
-      return { name };
-    }, ({ task }) => task ? "Claimed " + task.goal + "." : "No standalone task is ready to claim for " + name + "."),
-    "agent.claim");
+    const claim = button(CLAIM_NEXT, () => claimNext(view, name, actions), "agent.claim");
     claim.setAttribute("aria-label", CLAIM_NEXT + " · " + name);
     row.append(element("span", name), claim);
     return row;
@@ -200,4 +204,4 @@ function renderWork(view, actions) {
   }
 }
 
-export { outcomeOf, outcomeTones, pill, renderWork };
+export { claimNext, outcomeOf, outcomeTones, pill, renderWork };

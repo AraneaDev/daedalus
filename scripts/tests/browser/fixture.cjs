@@ -543,6 +543,19 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
         break;
       }
       case "terminal.snapshot":
+        // An agent drawer's terminal tail: the rows a test sets for that pane, or its refusal.
+        if (state.terminalTail) {
+          const tail = await state.terminalTail(data.pane_id);
+          if (tail?.error) {
+            send({ error: { code: "invalid_request", message: tail.error } }, 400);
+            return;
+          }
+          if (tail) {
+            result = rpc("Snapshot", { ...snapshot, pane_id: data.pane_id, rows: tail.length,
+              rows_data: tail.map((text, index) => row(text, index)) });
+            break;
+          }
+        }
         state.snapshotFallback = false;
         result = rpc("Snapshot", {
           ...snapshot, pane_id: data.pane_id, rows_data: [row("Fallback snapshot", 0, 12), ...snapshot.rows_data.slice(1)],
@@ -690,8 +703,16 @@ async function afterBrowserReply(page, response) {
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 }
 
+// Refresh board: the header's button, or its "More actions" item where a narrow board moved it.
+async function clickRefresh(board) {
+  const button = board.locator("#reload-board");
+  if (await button.isVisible()) return button.click();
+  await board.locator("#board-more-actions-button").click();
+  await board.getByRole("menuitem", { name: "Refresh board", exact: true }).click();
+}
+
 module.exports = {
-  afterBrowserReply, assets, delta, emptyAgentBoard, fixture, fixtureAgentOutput, inspection,
+  afterBrowserReply, assets, clickRefresh, delta, emptyAgentBoard, fixture, fixtureAgentOutput, inspection,
   installerPane, mutates, poll, recordFixtureActivity, replacementPane, reviewedTemplateToml, row,
   rpc, secondPane, setupRecipes, snapshot, spawnedPane, start, templateToml, userWorkspace, uuid,
 };

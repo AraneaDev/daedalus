@@ -188,9 +188,8 @@
   background: var(--board-panel); border: 1px solid var(--line); border-radius: var(--radius);
 }
 #board-drawer[hidden] { display: none; }
-#board-content:not([data-goal-front]) > #board-drawer > #board-plan,
-#board-content[data-goal-front] > #board-drawer > #board-operation { display: none; }
-#board-drawer > #board-plan { padding: var(--space-2); }
+#board-content:not([data-goal-view="history"]) #board-drawer-body > #board-plan { display: none; }
+#board-drawer-body > #board-plan { padding: var(--space-2); }
 #board-work > :is(#board-new-goal-status, #board-claim-controls):empty { display: none; }
 #board-attention {
   padding: var(--space-2); border: 1px solid var(--line); border-radius: var(--radius); background: var(--board-panel);
@@ -220,17 +219,10 @@
 #board-plan:has(.plan-overview[data-expanded]) ~ :is(#board-work-filter, #board-claim-controls, #board-columns) { display: none; }
 #board-plan[data-overview] > :is(h2, p) { padding-inline: 9px; }
 #board-plan-overview { justify-content: center; }
-#agent-board[data-plan-overview] #board-plan[data-overview] > .plan-detail-bar h2 { font-size: 16px; }
 @media (max-width: 400px) {
   #agent-board[data-plan-overview] .board-heading-row { flex-wrap: wrap; gap: 4px; }
 }
 
-#board-plan[data-overview] > .plan-detail-bar {
-  position: sticky; inset-block-start: 0; z-index: 1; background: var(--well);
-  grid-template-columns: minmax(0, 1fr) min(88px, 50%);
-  margin: 0; border: 0; padding: 0 0 0 9px;
-}
-#board-drawer:has(> #board-plan[data-overview]) { scroll-padding-block-start: 38px; }
 
 
 #agent-board .plan-overview[data-expanded] {
@@ -348,7 +340,7 @@
   min-width: 0; padding: 0 var(--space-2) var(--space-2); background: var(--board-panel);
   border: 1px solid var(--line); border-radius: var(--radius);
 }
-#board-drawer > .board-panel { flex: 1 0 auto; border: 0; }
+#board-drawer-body > .board-panel { flex: 1 0 auto; border: 0; }
 /* Where the board fits the window, the drawer scrolls on its own; an editor fills it, its
    fields scroll and its footer stays in view. */
 @media (min-width: 781px) {
@@ -358,49 +350,105 @@
   @media (max-height: 360px) {
     #agent-board:has(#board-operation:not([hidden])) > .board-header { display: none; }
   }
-  #board-drawer { overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
-  #board-content:not([data-goal-front]) > #board-drawer:has(> #board-operation:not([hidden])) { overflow: hidden; }
-  #board-drawer > #board-operation:not([hidden]) {
+  #board-drawer-body { scrollbar-gutter: stable; }
+  #board-drawer-body:has(> #board-operation:not([hidden])) { overflow: hidden; display: flex; flex-direction: column; }
+  #board-drawer-body > #board-operation:not([hidden]) {
     flex: 1 1 0; min-block-size: 0; display: flex; flex-direction: column;
   }
-  #board-drawer > #board-operation > #board-operation-form {
+  #board-drawer-body > #board-operation > #board-operation-form {
     flex: 1 1 0; min-block-size: 0; display: flex; flex-direction: column;
   }
-  #board-drawer > #board-operation #board-operation-fields { flex: 1 1 auto; min-block-size: 0; overflow: auto; }
-  #board-drawer > #board-operation .board-operation-footer { flex: none; }
+  #board-drawer-body > #board-operation #board-operation-fields { flex: 1 1 auto; min-block-size: 0; overflow: auto; }
+  #board-drawer-body > #board-operation .board-operation-footer { flex: none; }
 }
-.board-inspector-header {
-  position: sticky; inset-block-start: 0; z-index: 1;
-  background: var(--board-panel);
-  display: grid; grid-template-columns: minmax(0, 1fr) min(112px, 50%);
-  align-items: center; gap: 4px; padding-block: 4px;
+/* The drawer's frame: its header and footer stay put while the body between them scrolls. */
+#board-drawer { overflow: clip; }
+#board-drawer-panel { flex: 1 1 auto; min-block-size: 0; display: flex; flex-direction: column; }
+#board-drawer-header {
+  flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--space-1);
+  padding: var(--space-1) var(--space-2); border-block-end: 1px solid var(--line);
 }
-:is(#board-detail-content, #board-result-content) :is(button, [tabindex]) {
-  scroll-margin-block-start: 38px;
+#board-drawer-header[hidden], #board-drawer-pill[hidden], #board-drawer-footer[hidden] { display: none; }
+#agent-board #board-drawer-title {
+  flex: 1 1 8rem; min-inline-size: 0; margin: 0; font-size: 16px; overflow-wrap: anywhere;
 }
-#board-detail-content .board-inspector-goal,
-:is(#board-detail-content, #board-result-content) .board-brief {
-  margin-block: 0; color: var(--muted); font: 400 12px/21px system-ui, sans-serif;
+#board-drawer-actions { flex: none; display: flex; flex-wrap: wrap; gap: 4px; margin-inline-start: auto; }
+#board-drawer-actions > button.dialog-icon { justify-content: center; }
+#board-drawer-body { flex: 1 1 auto; min-block-size: 0; overflow: auto; overscroll-behavior: contain; }
+#board-drawer-content { display: grid; align-content: start; gap: 4px; padding: var(--space-2); }
+#board-drawer-content[hidden] { display: none; }
+#board-drawer-content > :is(p, h3, ul) { margin: 0; overflow-wrap: anywhere; }
+#board-drawer-content > button, .board-drawer-lines > button { justify-self: start; max-inline-size: 100%; }
+#board-drawer-content .board-drawer-section { margin-block-start: var(--space-2); font-size: 13px; }
+.board-drawer-brief { white-space: pre-wrap; color: var(--muted); font-size: 12px; line-height: 18px; }
+ul.board-drawer-brief { padding-inline-start: var(--space-4); }
+.board-drawer-note { color: var(--muted); }
+#board-drawer-content .board-brief { margin-block: 0; color: var(--muted); font: 400 12px/21px system-ui, sans-serif; }
+#board-drawer-content .board-brief :is(dt, dd) { display: inline; margin: 0; font: inherit; }
+#board-drawer-content .board-brief dd { white-space: pre-wrap; }
+#board-drawer-content .board-brief dt::after { content: " · "; }
+#board-drawer-content .board-brief dd:has(> ul) { display: block; }
+#board-drawer-content > .board-result { font-size: 13px; line-height: 18px; white-space: pre-wrap; }
+#board-drawer-content [data-error] { color: var(--danger); }
+.board-drawer-row { display: flex; flex-wrap: wrap; gap: 4px; }
+.board-drawer-lines { display: grid; gap: 4px; }
+.board-drawer-lines > button { text-align: start; }
+[role="menu"] { display: grid; gap: 2px; padding: 4px; background: var(--board-panel);
+  border: 1px solid var(--line); border-radius: var(--radius); }
+[role="menu"][hidden] { display: none; }
+#agent-board [role="menuitem"] { justify-content: flex-start; text-align: start; }
+#board-agent-menu { justify-self: start; min-inline-size: 12rem; }
+/* The agent's terminal, its last rows in the terminal font. */
+.board-terminal-tail {
+  padding: 6px 9px; background: var(--well); border-radius: var(--radius);
+  font: 12px/17px var(--mono); white-space: pre; overflow-x: auto;
 }
-.board-inspector-goal::before { content: "Goal · "; }
-:is(#board-detail-content, #board-result-content) > p:not(.sr-only) { padding-block: 5px; }
-:is(#board-detail-content, #board-result-content) .board-brief :is(dt, dd) {
-  display: inline; margin: 0; font: inherit;
+.board-drawer-thread { display: grid; gap: 2px; }
+.board-drawer-thread > p { margin: 0; overflow-wrap: anywhere; }
+/* The decisions sit at the end of the footer, the primary one last, sized to their labels;
+   when they do not fit on one row they wrap onto the next, inside the drawer. */
+#board-drawer-footer {
+  flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px;
+  padding: var(--space-1) var(--space-2); border-block-start: 1px solid var(--line); background: var(--board-panel);
 }
-:is(#board-detail-content, #board-result-content) .board-brief dd { white-space: pre-wrap; }
-:is(#board-detail-content, #board-result-content) .board-brief dt::after { content: " · "; }
-:is(#board-detail-content, #board-result-content) .board-brief dd:has(> ul) { display: block; }
-#board-result-content > h3 { margin-block: 7px 0; }
-#board-result-content > .board-result { font-size: 13px; line-height: 18px; }
-#board-result-content > button { width: 100%; }
-.board-inspector-header > button.dialog-icon, #board-result-content > button.dialog-icon { justify-content: center; }
-#board-detail-content > .controls {
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-1); margin-block-start: 4px;
+/* A short window has no room for a fixed header and footer around a body: the drawer scrolls
+   as one and only its footer stays, so the decisions remain in reach. */
+@media (max-height: 520px) {
+  #board-drawer:not(:has(#board-operation:not([hidden]))) { overflow: auto; overscroll-behavior: contain; }
+  #board-drawer:not(:has(#board-operation:not([hidden]))) > #board-drawer-panel { flex: 1 0 auto; }
+  #board-drawer:not(:has(#board-operation:not([hidden]))) #board-drawer-body { flex: 1 0 auto; overflow: visible; }
+  #board-drawer-footer { position: sticky; inset-block-end: 0; z-index: 2; }
 }
-#board-detail-content > .controls > button { justify-content: center; }
-#board-detail-content button:is([data-agent-action="agent.finish"], [data-agent-action="agent.cancel"]) { grid-column: 1 / -1; }
-#board-detail-content > .controls > button[data-agent-action="agent.approve"] { justify-content: flex-start; text-align: start; }
+#board-drawer-footer > button { flex: none; max-inline-size: 100%; white-space: nowrap; justify-content: center; }
+.board-drawer-compose { flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: 4px; min-inline-size: 0; }
+#agent-board .board-drawer-compose > input { flex: 1 1 12rem; min-inline-size: 0; }
+.board-drawer-compose > button { flex: none; margin-inline-start: auto; white-space: nowrap; }
+.board-goal-table { border-collapse: collapse; inline-size: 100%; font-size: 13px; }
+.board-goal-table :is(th, td) { padding: 3px 6px; text-align: start; vertical-align: top; overflow-wrap: anywhere; }
+.board-goal-table th { color: var(--muted); font-weight: 500; border-block-end: 1px solid var(--line); }
+.board-goal-table td > button { max-inline-size: 100%; text-align: start; }
+.board-goal-status > td { padding-block-start: 0; color: var(--muted); font-size: 12px; }
+/* The policy chip opens its popover under it; the header's More actions opens its menu. */
+#board-policy-anchor, #board-more-anchor { position: relative; display: inline-flex; flex: none; }
+#board-policy-popover {
+  position: absolute; inset-block-start: calc(100% + 4px); inset-inline-start: 0; z-index: 5;
+  display: grid; gap: var(--space-1); inline-size: min(320px, 90vw); padding: var(--space-2);
+  background: var(--board-panel); border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: 0 6px 18px rgb(0 0 0 / .25);
+}
+#board-policy-popover[hidden] { display: none; }
+#board-policy-popover > h3 { margin: 0; }
+#board-policy-popover .board-policy-choices { display: grid; gap: 4px; }
+#board-policy-popover .board-policy-choices > p { margin: 0 0 4px; padding-inline: 9px; }
+/* Label-sized choices, each with what it does under it. */
+#agent-board #board-policy-popover .board-policy-choices > button {
+  justify-self: start; inline-size: 136px; max-inline-size: 100%; padding-inline: var(--space-1); white-space: nowrap;
+}
+#board-policy-popover > .controls { justify-content: flex-end; gap: 4px; }
+#board-more-actions { position: absolute; inset-block-start: calc(100% + 4px); inset-inline-end: 0; z-index: 5;
+  min-inline-size: 12rem; }
+#board-header-actions [data-overflow] { display: none; }
+#board-more-actions-button[hidden] { display: none; }
 #agent-board #board-operation-heading { font-size: 16px; }
 #agent-board :is(.board-operation-footer, #board-operation-header) button.dialog-icon { justify-content: center; }
 #board-operation { padding-block-start: 4px; }
@@ -504,22 +552,24 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 @media (max-width: 780px) {
   body:has(#agent-board:not([hidden])) { height: 100dvh; overflow: hidden; }
   main:has(#agent-board:not([hidden])) { overflow: auto; }
-  /* A task, result or goal drawer fits the window and scrolls under its fixed Close. In a
-     window too short for the header and a useful drawer, the page scrolls to the drawer. */
-  #agent-board:has(> #board-content:is([data-drawer="task"], [data-drawer="result"], [data-drawer="goal"])) {
+  /* A task, result, agent or goal drawer fits the window and scrolls between its fixed header
+     and footer. In a window too short for the header and a useful drawer, the page scrolls to
+     the drawer. */
+  #agent-board:has(> #board-content:is([data-drawer="task"], [data-drawer="result"], [data-drawer="goal"], [data-drawer="agent"])) {
     flex: 1 0 0; min-block-size: auto;
   }
-  #board-content:is([data-drawer="task"], [data-drawer="result"], [data-drawer="goal"]) {
+  #board-content:is([data-drawer="task"], [data-drawer="result"], [data-drawer="goal"], [data-drawer="agent"]) {
     flex: 1 1 0; min-block-size: 10rem; grid-template-rows: minmax(0, 1fr);
-  }
-  #board-content:is([data-drawer="task"], [data-drawer="result"], [data-drawer="goal"]) > #board-drawer {
-    overflow: auto; overscroll-behavior: contain;
   }
   /* An editor fills the window so its actions rest at the bottom edge however short its form. */
   #agent-board:has(> #board-content[data-drawer="operation"]) { flex: 1 0 auto; }
   #board-content[data-drawer="operation"] { flex: 1 0 auto; grid-template-rows: 1fr; align-content: stretch; }
   #board-content[data-drawer="operation"] > #board-drawer { align-self: stretch; }
-  #board-content[data-drawer="operation"] > #board-drawer > #board-operation:not([hidden]),
+  /* The page scrolls the editor here, so its sticky heading sticks to the page. */
+  #board-content[data-drawer="operation"] #board-drawer-body { overflow: visible; }
+  #board-content[data-drawer="operation"] #board-drawer-panel,
+  #board-content[data-drawer="operation"] #board-drawer-body,
+  #board-content[data-drawer="operation"] #board-drawer-body > #board-operation:not([hidden]),
   #board-content[data-drawer="operation"] #board-operation-form { display: flex; flex-direction: column; flex: 1 0 auto; }
   #board-content[data-drawer="operation"] #board-operation-form > .board-operation-footer { margin-block-start: auto; }
 }
@@ -541,28 +591,6 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   #board-operation[data-registration] #board-operation-fields > :is(input, select) { min-width: 0; }
   #board-operation[data-registration] .board-operation-footer { margin-block-start: auto; }
 }
-.board-policy {
-  display: grid; gap: var(--space-1);
-}
-.board-policy {
-  max-width: 100%; padding-block: var(--space-1);
-  border-radius: var(--radius); box-shadow: inset 0 0 0 1px var(--line); background: var(--board-panel);
-}
-.board-policy h4 { padding-inline: 9px; }
-#board-policy-draft { margin: 0; padding-inline: 9px; color: var(--muted); font-size: 12px; }
-.board-policy-choices {
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: var(--space-1);
-}
-/* Label-sized choices; in a narrow Team column they stack. */
-.board-policy-choices { grid-template-columns: repeat(auto-fit, 136px); max-inline-size: 100%; }
-#agent-board :is(.board-policy-choices button, #save-approval-mode) { white-space: nowrap; padding-inline: var(--space-1); }
-#save-approval-mode { justify-self: start; justify-content: center; inline-size: min(160px, 100%); }
-.participant-removal-reason { margin: 0; padding-inline: 9px; }
-.participant-admin-group:empty { display: none; }
-/* Remove stands apart at the end of the admin row. */
-#agent-board .board-card-remove { margin-inline-start: auto; }
-.participant-confirm { display: grid; gap: var(--space-1); }
-.participant-confirm > p { margin: 0; padding-inline: 9px; }
 #agent-board button.danger { --button-stroke: var(--danger); color: var(--danger); }
 #agent-board button.danger:hover:not(:disabled) { --button-fill: color-mix(in srgb, var(--danger) 16%, var(--well)); }
 .board-section-heading {
@@ -570,7 +598,6 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   min-block-size: var(--button-height);
 }
 .board-section-heading > h3 { margin: 0; }
-#agent-board .board-agent-card .participant-admin { color: var(--muted); }
 #board-operation-fields textarea { width: 100%; min-width: 0; resize: vertical; }
 @media (forced-colors: none) {
   #agent-board :is(input, textarea)::selection {
@@ -719,7 +746,6 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   #board-header-actions:has(> #board-task-actions) { flex: 1 1 100%; }
   #board-task-actions { flex: 1 1 0; margin-inline-start: 0; }
   #board-task-actions > button { flex: 1 1 0; inline-size: auto; }
-  #board-detail-content > .controls > button { padding-inline: var(--space-1); }
   #agent-board:has(> #board-content[data-panel="inspector"]) #board-header-actions button {
     padding-inline: var(--space-1);
   }

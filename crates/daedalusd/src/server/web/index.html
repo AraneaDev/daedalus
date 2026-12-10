@@ -183,7 +183,23 @@
           <div id="board-context" class="board-context-row">
             <p id="board-lead"></p>
             <button id="board-goal-line" type="button" aria-controls="board-drawer" hidden></button>
-            <button id="board-policy-chip" type="button" aria-controls="board-policy" hidden></button>
+            <span id="board-policy-anchor">
+              <button id="board-policy-chip" type="button" aria-haspopup="dialog" aria-expanded="false"
+                aria-controls="board-policy-popover" hidden></button>
+              <div id="board-policy-popover" role="dialog" aria-labelledby="board-policy-title" hidden>
+                <h3 id="board-policy-title"></h3>
+                <div class="board-policy-choices">
+                  <button type="button" data-board-policy="require_approval" aria-pressed="false" aria-describedby="board-policy-require-approval">Require approval</button>
+                  <p id="board-policy-require-approval" class="board-meta"></p>
+                  <button type="button" data-board-policy="auto_start" aria-pressed="false" aria-describedby="board-policy-auto-start">Direct dispatch</button>
+                  <p id="board-policy-auto-start" class="board-meta"></p>
+                </div>
+                <div class="controls">
+                  <button id="board-policy-cancel" class="dialog-icon" data-icon="close" type="button"></button>
+                  <button id="save-approval-mode" class="primary dialog-icon" data-icon="save" type="button" data-agent-action="agent.set_approval_mode"></button>
+                </div>
+              </div>
+            </span>
             <div id="board-header-actions" class="controls">
               <div id="board-task-actions">
                 <button id="dispatch-task" class="primary dialog-icon" data-icon="forward" type="button" data-agent-action="agent.dispatch" hidden disabled>Propose task</button>
@@ -193,6 +209,13 @@
                 aria-label="Refresh board" title="Refresh board" data-agent-action="agent.board">
                 <span class="board-refresh-tooltip" aria-hidden="true">Refresh board</span>
               </button>
+              <span id="board-more-anchor">
+                <button id="board-more-actions-button" class="dialog-icon board-refresh" data-icon="chevron-down" type="button"
+                  aria-haspopup="menu" aria-expanded="false" aria-controls="board-more-actions" hidden>
+                  <span class="board-refresh-tooltip" aria-hidden="true"></span>
+                </button>
+                <div id="board-more-actions" role="menu" hidden></div>
+              </span>
             </div>
           </div>
         </header>
@@ -207,15 +230,6 @@
           </section>
           <section id="board-team" class="board-region">
             <h3 id="board-team-heading" class="board-region-heading"></h3>
-            <div id="board-policy" class="board-policy" role="group" aria-labelledby="board-policy-heading" hidden>
-              <h4 id="board-policy-heading">Approval policy</h4>
-              <div class="board-policy-choices">
-                <button type="button" data-board-policy="require_approval" aria-pressed="false" disabled>Require approval</button>
-                <button type="button" data-board-policy="auto_start" aria-pressed="false" disabled>Direct dispatch</button>
-              </div>
-              <p id="board-policy-draft" hidden></p>
-              <button id="save-approval-mode" class="dialog-icon" data-icon="save" type="button" data-agent-action="agent.set_approval_mode" hidden>Save approval mode</button>
-            </div>
             <p id="board-team-status" class="board-meta" role="status" aria-live="polite"></p>
             <div id="board-agent-cards"></div>
             <p id="board-team-empty" class="board-meta" hidden></p>
@@ -280,34 +294,31 @@
             </section>
           </div>
           <div id="board-drawer" role="dialog" hidden>
-            <section id="board-detail" aria-label="Task details" class="board-panel" hidden>
-              <header class="board-inspector-header">
-                <h2>Task details</h2>
-                <button id="board-detail-back" type="button" class="dialog-icon" data-icon="close">Close</button>
+            <section id="board-drawer-panel">
+              <header id="board-drawer-header" hidden>
+                <span id="board-drawer-pill" class="board-pill board-state-pill" data-state-pill hidden></span>
+                <h2 id="board-drawer-title" tabindex="-1"></h2>
+                <div id="board-drawer-actions" class="controls"></div>
               </header>
-              <div id="board-detail-content"></div>
-            </section>
-            <section id="board-result-detail" aria-labelledby="board-result-heading" class="board-panel" hidden>
-              <header class="board-inspector-header">
-                <h2 id="board-result-heading" tabindex="-1">Result details</h2>
-                <button id="board-result-back" type="button" class="dialog-icon" data-icon="close">Close</button>
-              </header>
-              <div id="board-result-content"></div>
-            </section>
-            <section id="board-operation" aria-labelledby="board-operation-heading" class="board-panel" hidden>
-              <header id="board-operation-header">
-                <h2 id="board-operation-heading" tabindex="-1"></h2>
-              </header>
-              <form id="board-operation-form">
-                <div id="board-operation-fields"></div>
-                <footer class="board-operation-footer">
-                  <p id="board-operation-status" role="status"></p>
-                  <div class="controls">
-                    <button id="board-operation-back" type="button">Back</button>
-                    <button id="board-operation-submit" type="submit" class="primary"></button>
-                  </div>
-                </footer>
-              </form>
+              <div id="board-drawer-body">
+                <div id="board-drawer-content" hidden></div>
+                <section id="board-operation" aria-labelledby="board-operation-heading" class="board-panel" hidden>
+                  <header id="board-operation-header">
+                    <h2 id="board-operation-heading" tabindex="-1"></h2>
+                  </header>
+                  <form id="board-operation-form">
+                    <div id="board-operation-fields"></div>
+                    <footer class="board-operation-footer">
+                      <p id="board-operation-status" role="status"></p>
+                      <div class="controls">
+                        <button id="board-operation-back" type="button">Back</button>
+                        <button id="board-operation-submit" type="submit" class="primary"></button>
+                      </div>
+                    </footer>
+                  </form>
+                </section>
+              </div>
+              <footer id="board-drawer-footer" hidden></footer>
             </section>
           </div>
         </div>

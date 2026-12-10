@@ -5,7 +5,7 @@ import { isCurrentBoard } from "./workbench-agent-board.js";
 import { requiredSelect } from "./workbench-agent-forms.js";
 import { requireBoard } from "./workbench-agent-model.js";
 import { openBoardOperation } from "./workbench-agent-operations.js";
-import { availableAgentPanes, registrationFields } from "./workbench-agent-participants.js";
+import { availableAgentPanes, registrationFields } from "./workbench-agent-drawer.js";
 import { eligibleAgentPanes, paneOptions, updateAgentPicker } from "./workbench-agent-picker.js";
 import { byId, labeledInput, textInput, valueOf } from "./workbench-ui.js";
 

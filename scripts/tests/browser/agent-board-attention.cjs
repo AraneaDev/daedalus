@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { join } = require("node:path");
 const { test } = require("node:test");
-const { fixture, poll, replacementPane, secondPane, spawnedPane, start, userWorkspace, uuid } = require("./fixture.cjs");
+const { fixture, poll, replacementPane, secondPane, spawnedPane, clickRefresh, start, userWorkspace, uuid } = require("./fixture.cjs");
 const { assertResponsiveBoardFields, goalLineButton, refreshAttentionFixture, reviewTask, setupAttentionFixture } = require("./board-fixture.cjs");
 
 test("Agent Board makes approval explicit and lets the selected participant claim and finish", async (t) => {
@@ -75,9 +75,10 @@ test("Agent Board makes approval explicit and lets the selected participant clai
       const action = details.getByRole("button", { name: label, exact: true });
       assert.equal(await action.getAttribute("data-icon"), icon);
     }
-    assert.equal(approvalChrome.border, "rgba(0, 0, 0, 0)");
-    assert.equal(approvalChrome.fill, "rgba(0, 0, 0, 0)");
-    await details.getByRole("heading", { name: goal, exact: true }).focus();
+    // Approve task is the drawer's one primary decision.
+    assert(await approve.evaluate((node) => node.classList.contains("primary")), JSON.stringify(approvalChrome));
+    // Approve task ends the footer, so Tab reaches it from Reject task.
+    await details.getByRole("button", { name: "Reject task", exact: true }).focus();
     await page.keyboard.press("Tab");
     assert(await approve.evaluate((node) => node.matches(":focus-visible")
       && getComputedStyle(node).textDecorationLine === "underline"));
@@ -98,8 +99,8 @@ test("Agent Board makes approval explicit and lets the selected participant clai
   const reportResult = details.getByRole("button", { name: "Report result", exact: true });
   assert.equal(await reportResult.getAttribute("data-icon"), "output");
   const cancel = details.getByRole("button", { name: "Cancel task", exact: true });
-  assert.equal((await reportResult.boundingBox()).width, (await cancel.boundingBox()).width);
-  assert((await reportResult.boundingBox()).y < (await cancel.boundingBox()).y);
+  // Report result is the footer's primary decision, last in its row.
+  assert((await reportResult.boundingBox()).x > (await cancel.boundingBox()).x);
   await reportResult.click();
   const finish = board.getByRole("region", { name: "Report result", exact: true });
   await finish.getByText("Output is green", { exact: true }).waitFor();
@@ -160,8 +161,8 @@ test("Agent Board makes approval explicit and lets the selected participant clai
     .getByRole("button", { name: "Details", exact: true });
   await outcome.click();
   const retained = board.getByRole("region", { name: "Result details", exact: true });
-  assert(await retained.getByText("test-report.txt", { exact: true }).isVisible());
-  const followupAction = retained.getByRole("button", { name: "Create follow-up", exact: true });
+  assert(await retained.locator("#board-drawer-content").getByText("test-report.txt", { exact: true }).isVisible());
+  const followupAction = retained.getByRole("button", { name: "Follow-up task", exact: true });
   await followupAction.focus();
   await page.setViewportSize({ width: 1440, height: 900 });
   state.board.recent.push({
@@ -171,7 +172,7 @@ test("Agent Board makes approval explicit and lets the selected participant clai
   await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
   await board.getByText(/New activity/).waitFor();
   assert(await followupAction.evaluate((node) => node === document.activeElement));
-  assert(await retained.getByText("test-report.txt", { exact: true }).isVisible());
+  assert(await retained.locator("#board-drawer-content").getByText("test-report.txt", { exact: true }).isVisible());
   await followupAction.click();
   const followup = board.getByRole("region", { name: "Propose task", exact: true });
   assert.equal(await followup.getByLabel("Goal").inputValue(), "Run the fixture");
@@ -238,7 +239,11 @@ test("Agent Board Escape returns a revision review to the control that opened it
   const attentionReview = board.getByRole("button", { name: "Review", exact: true });
   const directReview = plan.getByRole("button", { name: "Review revision 4", exact: true });
   for (const opener of [attentionReview, directReview]) {
-    if (opener === directReview) await goalLineButton(board, state.plans.active?.goal).press("Enter");
+    if (opener === directReview) {
+      // The goal drawer opens on the plan; History lists the goals with the review's entry.
+      await goalLineButton(board, state.plans.active?.goal).press("Enter");
+      await board.getByRole("button", { name: "History", exact: true }).click();
+    }
     await opener.press("Enter");
     await detail.getByRole("button", { name: "Approve revision 4", exact: true }).focus();
     await page.keyboard.press("Escape");
@@ -317,13 +322,14 @@ test("Agent Board restores approval focus only when the inspector still owns it"
     await page.getByRole("button", { name: "Agent Board", exact: true }).press("Enter");
     const board = page.getByRole("region", { name: "Agent Board", exact: true });
     await board.getByRole("button", { name: "Review task", exact: true }).press("Enter");
-    await page.keyboard.press("Tab");
     const approve = board.getByRole("button", { name: "Approve task", exact: true });
+    await approve.focus();
     const focused = (control) => control.evaluate((node) => node === document.activeElement);
     assert(await focused(approve));
     await page.keyboard.press("Enter");
     await poll(() => calls.some(({ request }) => request.action === "agent.approve"));
-    const refreshBoard = board.getByRole("button", { name: "Refresh board", exact: true });
+    // The goal line leads the header at every width.
+    const refreshBoard = board.locator("#board-goal-line");
     if (moveFocus) {
       // Move focus to the header while the approval is still pending.
       await refreshBoard.focus();
@@ -338,10 +344,6 @@ test("Agent Board restores approval focus only when the inspector still owns it"
     // Focus moves to the row after the approved one, as on the native board.
     const next = board.getByRole("button", { name: "Reconnect participant · worker", exact: true });
     assert(await focused(moveFocus ? refreshBoard : next));
-    if (moveFocus) {
-      await page.keyboard.press("Enter");
-      await board.getByText("Board refreshed.", { exact: true }).waitFor();
-    }
   }
 });
 
@@ -643,18 +645,18 @@ test("Agent Board registers an existing terminal from a goal draft", async (t) =
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   const tasks = board.getByRole("region", { name: "Work", exact: true });
   const draft = board.getByRole("region", { name: "New goal", exact: true });
-  const registration = board.getByRole("region", { name: "Add existing terminal", exact: true });
+  const registration = board.getByRole("region", { name: "Add an open terminal", exact: true });
   await board.getByRole("button", { name: "New goal", exact: true }).click({ timeout: 3000 });
   await draft.getByLabel("Goal", { exact: true }).fill("Prepare release notes");
   await draft.getByRole("checkbox", { name: "reviewer" }).check();
-  await draft.getByRole("button", { name: "Add existing terminal" }).click({ timeout: 3000 });
+  await draft.getByRole("button", { name: "Add an open terminal" }).click({ timeout: 3000 });
   await registration.getByLabel("Agent terminal").selectOption(spawnedPane);
-  await registration.getByLabel("Participant name").fill("writer");
+  await registration.getByLabel("Name", { exact: true }).fill("writer");
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   state.agentBeforeRequest = ({ action }) => action === "agent.join" ? "Registration failed temporarily" : null;
-  await registration.getByRole("button", { name: "Register participant" }).click();
+  await registration.getByRole("button", { name: "Add to board" }).click();
   await registration.getByText("Registration failed temporarily", { exact: true }).waitFor();
-  assert.equal(await registration.getByLabel("Participant name").inputValue(), "writer");
+  assert.equal(await registration.getByLabel("Name", { exact: true }).inputValue(), "writer");
   assert.equal(await registration.getByLabel("Agent terminal").inputValue(), spawnedPane);
   await registration.getByRole("button", { name: "Back", exact: true }).click();
   assert.equal(await draft.getByLabel("Goal", { exact: true }).inputValue(), "Prepare release notes");
@@ -664,9 +666,9 @@ test("Agent Board registers an existing terminal from a goal draft", async (t) =
   let rejectBoardRead = false;
   state.agentBeforeRequest = ({ action }) => action === "agent.board" && rejectBoardRead ? "Board refresh failed" : null;
   state.agentAfterRequest = ({ action }) => { if (action === "agent.join") rejectBoardRead = true; };
-  await draft.getByRole("button", { name: "Add existing terminal" }).click();
+  await draft.getByRole("button", { name: "Add an open terminal" }).click();
   await registration.getByLabel("Agent terminal").selectOption(spawnedPane);
-  await registration.getByLabel("Participant name").fill("writer");
+  await registration.getByLabel("Name", { exact: true }).fill("writer");
   let releasePlanRead;
   const oldPlanRead = new Promise((resolve) => { releasePlanRead = resolve; });
   t.after(releasePlanRead);
@@ -678,8 +680,8 @@ test("Agent Board registers an existing terminal from a goal draft", async (t) =
   };
   await refreshAttentionFixture(page);
   await poll(() => oldPlanRequested);
-  await registration.getByRole("button", { name: "Register participant" }).click();
-  await board.getByText(/Participant registered.*could not refresh/).waitFor();
+  await registration.getByRole("button", { name: "Add to board" }).click();
+  await board.getByText(/registered.*could not refresh/).waitFor();
   assert.equal(await draft.getByLabel("Goal", { exact: true }).inputValue(), "Prepare release notes");
   assert.equal(await draft.getByLabel("Lead", { exact: true }).inputValue(), "planner");
   assert(await draft.getByRole("checkbox", { name: "reviewer" }).isChecked());
@@ -692,7 +694,7 @@ test("Agent Board registers an existing terminal from a goal draft", async (t) =
   assert.equal(calls.filter(({ request }) => request.action === "agent.join").length, 2);
   assert.equal(state.board.participants.filter(({ name }) => name === "writer").length, 1);
   rejectBoardRead = false;
-  await board.getByRole("button", { name: "Refresh board" }).click();
+  await clickRefresh(board);
   await board.getByText("Board refreshed. Check the current assignments before taking another action.").waitFor();
   await draft.getByRole("button", { name: "Back", exact: true }).click();
   await board.locator('[data-agent-card][data-focus-group="writer"]').waitFor();
@@ -738,20 +740,20 @@ test("Agent Board retains a goal draft when its roster or active goal changes", 
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   const newGoal = board.getByRole("button", { name: "New goal", exact: true });
   const draft = board.getByRole("region", { name: "New goal", exact: true });
-  const registration = board.getByRole("region", { name: "Add existing terminal", exact: true });
+  const registration = board.getByRole("region", { name: "Add an open terminal", exact: true });
   await newGoal.click({ timeout: 3000 });
   await draft.getByLabel("Goal", { exact: true }).fill("Original draft");
   assert(await newGoal.isVisible());
   await newGoal.evaluate((button) => button.click());
   assert.equal(await draft.getByLabel("Goal", { exact: true }).inputValue(), "Original draft");
-  await draft.getByRole("button", { name: "Add existing terminal" }).click({ timeout: 3000 });
+  await draft.getByRole("button", { name: "Add an open terminal" }).click({ timeout: 3000 });
   await registration.getByLabel("Agent terminal").selectOption(fixture.pane);
-  await registration.getByLabel("Participant name").fill("original-lead");
-  await registration.getByRole("button", { name: "Register participant" }).click();
+  await registration.getByLabel("Name", { exact: true }).fill("original-lead");
+  await registration.getByRole("button", { name: "Add to board" }).click();
   await poll(() => state.board.participants.some(({ name }) => name === "original-lead"));
   assert(await newGoal.isVisible());
   await newGoal.evaluate((button) => button.click());
-  assert.equal(await registration.getByLabel("Participant name").inputValue(), "original-lead");
+  assert.equal(await registration.getByLabel("Name", { exact: true }).inputValue(), "original-lead");
   const reply = page.waitForResponse((response) => response.url().endsWith("/agent.join"));
   await page.getByTestId("workspace-" + nextWorkspace.id).click();
   await page.waitForFunction((name) => document.getElementById("workspace-name").textContent === name, "Other workspace");
@@ -764,10 +766,10 @@ test("Agent Board retains a goal draft when its roster or active goal changes", 
   assert.equal(await goal.inputValue(), "Different workspace draft");
   assert.equal(await lead.inputValue(), "");
   assert.equal(await draft.getByRole("option", { name: "original-lead" }).count(), 0);
-  await draft.getByRole("button", { name: "Add existing terminal" }).click();
+  await draft.getByRole("button", { name: "Add an open terminal" }).click();
   await registration.getByLabel("Agent terminal").selectOption(spawnedPane);
-  await registration.getByLabel("Participant name").fill("other-lead");
-  await registration.getByRole("button", { name: "Register participant" }).click();
+  await registration.getByLabel("Name", { exact: true }).fill("other-lead");
+  await registration.getByRole("button", { name: "Add to board" }).click();
   await draft.getByRole("option", { name: "other-lead", exact: true }).waitFor({ state: "attached" });
   assert.equal(await goal.inputValue(), "Different workspace draft");
   assert.equal(await lead.inputValue(), "");
@@ -779,10 +781,10 @@ test("Agent Board retains a goal draft when its roster or active goal changes", 
   await page.waitForFunction((name) => document.getElementById("workspace-name").textContent === name, workspace.name);
   await newGoal.click();
   await goal.fill("Draft through concurrent changes");
-  await draft.getByRole("button", { name: "Add existing terminal" }).click();
+  await draft.getByRole("button", { name: "Add an open terminal" }).click();
   await registration.getByLabel("Agent terminal").selectOption(secondPane);
-  await registration.getByLabel("Participant name").fill("new-lead");
-  await registration.getByRole("button", { name: "Register participant" }).click();
+  await registration.getByLabel("Name", { exact: true }).fill("new-lead");
+  await registration.getByRole("button", { name: "Add to board" }).click();
   await draft.getByRole("option", { name: "new-lead", exact: true }).waitFor({ state: "attached" });
   assert.equal(await lead.inputValue(), "original-lead");
   await lead.selectOption("new-lead");
@@ -854,9 +856,9 @@ for (const scenario of ["matching goal", "closed goal", "competing goal", "repla
     const goal = draft.getByLabel("Goal", { exact: true });
     const submit = draft.getByRole("button", { name: "Create goal", exact: true });
     const brief = board.getByRole("button", { name: "Copy lead brief", exact: true });
-    const registration = board.getByRole("region", { name: "Add existing terminal", exact: true });
-    const registrationName = registration.getByLabel("Participant name", { exact: true });
-    const register = draft.getByRole("button", { name: "Add existing terminal", exact: true });
+    const registration = board.getByRole("region", { name: "Add an open terminal", exact: true });
+    const registrationName = registration.getByLabel("Name", { exact: true });
+    const register = draft.getByRole("button", { name: "Add an open terminal", exact: true });
     await newGoal.click();
     await goal.fill("Prepare handoff after a lost reply");
     await submit.click();
@@ -885,7 +887,7 @@ for (const scenario of ["matching goal", "closed goal", "competing goal", "repla
         : committedGoal;
     }
     if (scenario === "registration before loss") await refreshAttentionFixture(page);
-    else await board.getByRole("button", { name: "Refresh board", exact: true }).click();
+    else await clickRefresh(board);
 
     if (nested) {
       await board.getByRole("heading", { name: committedGoal.goal, exact: true, includeHidden: true }).waitFor({ state: "attached" });
@@ -1023,22 +1025,24 @@ test("Agent Board creates goals and refreshes a stale proposal before approval",
   const planDetails = board.getByRole("button", { name: "Hide plan details", exact: true });
   assert(await planDetails.evaluate((button) => button === document.activeElement));
   await planDetails.click();
+  // The goal line opens the goal drawer on the plan; a task's goal opens its details.
   await goalLineButton(board, state.plans.active?.goal).click();
-  await board.getByRole("button", { name: "Review revision 1", exact: true }).click();
-  const buildDetails = board.getByRole("button", { name: "Task details · Build patch", exact: true });
-  const reviewDetails = board.getByRole("button", { name: "Task details · Review patch", exact: true });
+  const drawer = board.getByRole("dialog", { name: "Details", exact: true });
+  const buildDetails = drawer.getByRole("button", { name: "Build patch", exact: true });
+  const reviewDetails = drawer.getByRole("button", { name: "Review patch", exact: true });
+  const backToPlan = drawer.getByRole("button", { name: "Back to plan", exact: true });
   await buildDetails.click();
   await board.getByText("Patch commit", { exact: true }).waitFor();
+  await backToPlan.click();
   await reviewDetails.click();
   await board.getByText("Record verdict", { exact: true }).waitFor();
-  await board.getByText("Read-only · planner · Online", { exact: true }).waitFor();
-  await board.getByText("Write · builder · Online", { exact: true }).waitFor();
   assert.equal(await board.getByText("Patch commit", { exact: true }).count(), 0);
-  await board.getByRole("button", { name: "Send back" }).click();
+  await backToPlan.click();
+  await drawer.getByRole("button", { name: "Send back…", exact: true }).click();
   const feedback = board.getByRole("region", { name: "Send back revision 1", exact: true });
   await feedback.getByLabel("Feedback").fill("Include a second check");
   await feedback.getByRole("button", { name: "Send back" }).click();
-  await board.getByText("Include a second check", { exact: false }).waitFor();
+  await board.locator("#board-drawer-content").getByText("Include a second check", { exact: false }).waitFor();
   Object.assign(state.plans.active, { revision: 2, status: "awaiting_approval", feedback: null });
   state.eventGap = true;
   await board.getByRole("button", { name: "Approve revision 2" }).waitFor();
@@ -1050,20 +1054,20 @@ test("Agent Board creates goals and refreshes a stale proposal before approval",
   await buildDetails.click();
   await board.getByText("Both checks pass", { exact: true }).waitFor();
   assert.equal(state.plans.active.approval, null);
+  await backToPlan.click();
   await board.getByRole("button", { name: "Approve revision 3" }).click();
-  await board.getByRole("heading", { name: "Ready", exact: false }).waitFor();
+  await board.locator("#board-drawer-pill").getByText("Running", { exact: true }).waitFor();
   assert.deepEqual(calls.filter(({ request }) => request.command?.kind === "approve")
     .map(({ request }) => request.command.revision), [2, 3]);
   await board.getByRole("button", { name: "Teammate · builder · Open pane", exact: true }).click();
   await board.waitFor({ state: "hidden" });
   await poll(() => calls.some(({ request }) => request.action === "terminal.updates" && request.pane_id === secondPane));
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
-  await board.getByRole("region", { name: "Goal details", exact: true }).waitFor();
   // The goal drawer covers the conversation; closed, the box sends from the person.
   await board.locator("#board-goal-line").click();
-  await board.getByRole("region", { name: "Goal details", exact: true }).waitFor({ state: "hidden" });
-  await board.locator("#board-drawer").getByRole("button", { name: "Close", exact: true }).click();
-  await board.locator("#board-drawer").waitFor({ state: "hidden" });
+  await drawer.waitFor();
+  await drawer.getByRole("button", { name: "Close", exact: true }).click();
+  await drawer.waitFor({ state: "hidden" });
   const conversation = board.getByRole("region", { name: "Conversation", exact: true });
   await conversation.getByRole("textbox", { name: "Message", exact: true }).fill("@builder The approved revision is ready");
   await conversation.getByRole("button", { name: "Send message", exact: true }).click();

@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { captureScreenshot, screenshotPath } = require("../docs-screenshot.cjs");
-const { fixture, secondPane, start, userWorkspace } = require("./fixture.cjs");
+const { fixture, secondPane, clickRefresh, start, userWorkspace } = require("./fixture.cjs");
 const copyFixture = require("../fixtures/agent-board-copy.json");
 const { board_mission_regions: mission } = require("../fixtures/workbench-ux-scenarios.json");
 
@@ -116,6 +116,27 @@ test("Agent Board copy matches the shared board copy fixture", async (t) => {
     each("result_card", (entry, name) => check(name,
       [copy.resultCardLabel(entry.outcome, entry.name, entry.goal), copy.resultOwner(entry.outcome, entry.name)],
       [entry.label, entry.owner]));
+    check("drawer_labels", copy.drawerLabels, cases.drawer_labels);
+    each("task_pill", (entry, name) => {
+      const pill = entry.stage ? copy.taskPill.forStage(entry.stage)
+        : entry.outcome ? copy.taskPill.forOutcome(entry.outcome) : copy.taskPill.cancelled;
+      check(name, pill, { label: entry.text, tone: entry.tone });
+    });
+    each("task_drawer_meta", (entry, name) => check(name, copy.taskDrawerMeta(entry.task, now), entry.text));
+    each("offline_note", (entry, name) => check(name, copy.offlineNote(entry.name), entry.text));
+    each("goal_pill", (entry, name) => check(name, copy.goalPill(entry.plan), entry.text));
+    each("mark_label", (entry, name) => check(name, copy.markLabel(entry.mark), entry.text));
+    each("remove_agent", (entry, name) => check(name, copy.removeAgent(entry.name), entry.text));
+    each("remove_question", (entry, name) => check(name, copy.removeQuestion(entry.name), entry.text));
+    each("tail_failed", (entry, name) => check(name, copy.tailFailed(entry.error), entry.text));
+    each("tail_offline", (entry, name) => check(name, copy.tailOffline(entry.name), entry.text));
+    each("drawer_task_line", (entry, name) => check(name, copy.drawerTaskLine(entry.pill, entry.goal), entry.text));
+    each("thread_empty", (entry, name) => check(name, copy.threadEmpty(entry.name), entry.text));
+    each("thread_placeholder", (entry, name) => check(name, copy.threadPlaceholder(entry.name), entry.text));
+    each("agent_drawer_identity", (entry, name) => check(name, copy.agentDrawerIdentity(entry.participant, now), entry.text));
+    each("terminal_tail", (entry, name) => check(name, copy.terminalTail(entry.rows), entry.tail));
+    each("policy_chip", (entry, name) => check(name, copy.policyChip(entry.mode), entry.text));
+    each("policy_description", (entry, name) => check(name, copy.policyDescription(entry.mode), entry.text));
     // `clock` reads the browser's offset now when none is given, whatever the season of `at`.
     const at = 1765053060000;
     check("clock offset", copy.clock(at), copy.clock(at, -new Date().getTimezoneOffset()));
@@ -209,7 +230,7 @@ test("Agent Board background refreshes leave the conversation's status text alon
   const { page, board, calls, state } = await openMissionBoard(t, mission.viewport.wide);
   const [lead, worker] = mission.seed.participants;
   state.board.recent = [{ sequence: 1, kind: "message", from: worker, to: lead, text: "Status check" }];
-  await board.getByRole("button", { name: "Refresh board", exact: true }).click();
+  await clickRefresh(board);
   const status = board.locator("#board-conversation-status");
   await board.getByRole("log").getByText("Status check", { exact: true }).waitFor();
   const loading = copyFixture.conversation_labels.loading;
@@ -242,7 +263,7 @@ test("Agent Board Needs you shows exactly three decisions and keeps that size ac
     goal: "Decision " + (index + 1) + " " + "with a longer goal ".repeat(index % 2 ? 6 : 1),
     done_when: "Every region shows", artifacts: [], claimed: false,
   }));
-  await board.getByRole("button", { name: "Refresh board", exact: true }).click();
+  await clickRefresh(board);
   const list = board.locator("#board-attention-list");
   // The band shows three rows, then Show all; shown in full it keeps the three rows' height.
   await board.getByRole("button", { name: "Show all 5", exact: true }).click();
@@ -375,11 +396,11 @@ test("Agent Board cards show client, model, role, state and last line", async (t
     .board_participants_and_inbox.expected;
   assert.equal(await card("builder-1").getByRole("button", { name: primaryOnline + " · builder-1", exact: true }).count(), 1);
   assert.equal(await card("reviewer").getByRole("button", { name: primaryOffline + " · reviewer", exact: true }).count(), 1);
-  // Routine actions share the first row; removal sits apart at the end of the card.
+  // The card's actions share one row; removing an agent lives in its drawer.
   const routine = await card("builder-1").locator(".board-card-actions > button").evaluateAll((nodes) =>
     nodes.map((node) => node.getBoundingClientRect().y));
   assert(routine.length >= 2 && routine.every((y) => y === routine[0]), "routine actions on one row: " + JSON.stringify(routine));
-  const remove = await card("builder-1").getByRole("button", { name: "Remove participant builder-1", exact: true }).boundingBox();
+  assert.equal(await card("builder-1").getByRole("button", { name: /Remove/ }).count(), 0);
   const cardBox = await card("builder-1").boundingBox();
   // Every action fits inside its card in the 260 px Team column beside the sidebar.
   for (const name of ["lead", "builder-1", "reviewer"]) {
@@ -391,7 +412,7 @@ test("Agent Board cards show client, model, role, state and last line", async (t
   // The card surface carries no button chevron.
   assert.equal(await card("lead").locator(".board-card-body").evaluate((node) => getComputedStyle(node, "::before").content),
     "none");
-  assert(Math.abs(cardBox.x + cardBox.width - remove.x - remove.width) <= 13, "Remove ends the card's last row");
+  assert(routine.length === 2 && cardBox.width > 0);
 });
 
 test("Agent Board card click filters the work and Show all clears it", async (t) => {
@@ -499,7 +520,7 @@ test("Agent Board Needs you shows three rows, then Show all, and says when nothi
     "Proposal 4");
 
   state.board.proposals = [];
-  await board.getByRole("button", { name: "Refresh board", exact: true }).click();
+  await clickRefresh(board);
   await needs.getByText(copyFixture.nothing_needs_you, { exact: true }).waitFor();
   assert.equal(await rows.count(), 0);
   assert.equal(await needs.locator("#board-attention-heading").textContent(), "Needs you");
@@ -572,7 +593,7 @@ test("Agent Board work columns split standalone and goal tasks by stage with age
   await page.setViewportSize(mission.viewport.wide);
   // Each standalone card opens the task drawer.
   await work.getByRole("button", { name: "Collect evidence", exact: true }).click();
-  await page.locator("#board-task-heading").getByText("Collect evidence", { exact: true }).waitFor();
+  await page.locator("#board-drawer-title").getByText("Collect evidence", { exact: true }).waitFor();
 });
 
 test("Agent Board Done shows results with outcomes, opens them and links to the conversation", async (t) => {
@@ -608,7 +629,7 @@ test("Agent Board Done shows results with outcomes, opens them and links to the 
   // A result opens in the drawer; closing it returns focus to its card.
   const open = done.getByRole("button", { name: "Write the patch", exact: true });
   await open.click();
-  const drawer = board.locator("#board-result-detail");
+  const drawer = board.getByRole("region", { name: "Result details", exact: true });
   await drawer.getByText("Waiting for review", { exact: true }).waitFor();
   await page.keyboard.press("Escape");
   await drawer.waitFor({ state: "hidden" });
@@ -673,7 +694,7 @@ test("Agent Board asks clear after a reply and Dismiss hides them in this browse
   assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("daedalus.board.dismissedAsks"))),
     { [fixture.workspace]: [2] });
   // A dismissed question stays hidden across board reads.
-  await board.getByRole("button", { name: "Refresh board", exact: true }).click();
+  await clickRefresh(board);
   await board.getByText("Board refreshed.", { exact: true }).waitFor();
   assert.equal(await row("builder asks").count(), 0);
   assert.equal(state.board.recent.length, 3);
@@ -710,7 +731,7 @@ test("Agent Board Dismiss moves focus to the next row, then the previous one, an
   assert.deepEqual(stored[fixture.workspace].slice(-3), [2, 3, 1]);
   assert.equal(stored[fixture.workspace][0], 1003);
   assert.deepEqual(stored.other, [7]);
-  await board.getByRole("button", { name: "Refresh board", exact: true }).click();
+  await clickRefresh(board);
   await board.getByText("Board refreshed.", { exact: true }).waitFor();
   assert.equal(await needs.locator("#board-attention-list article").count(), 0);
 });
@@ -796,7 +817,7 @@ test("Agent Board conversation reads messages as chat with times and parties", a
   // A new message keeps the newest entry in view.
   await region.evaluate((node) => { node.scrollTop = node.scrollHeight; });
   state.board.recent.push({ sequence: 63, at_ms: minutesAgo(1), kind: "message", from: "lead", to: "the person", text: "Done" });
-  await board.getByRole("button", { name: "Refresh board", exact: true }).click();
+  await clickRefresh(board);
   await feed.getByText("Done", { exact: true }).waitFor();
   await page.waitForFunction(() => {
     const region = document.getElementById("board-conversation");
@@ -850,7 +871,7 @@ test("Agent Board conversation folds routine events and never folds blocked resu
   }
   await feed.getByRole("button", { name: labels.copy_brief, exact: true }).waitFor();
   await card.getByRole("button", { name: labels.details, exact: true }).click();
-  await page.locator("#board-result-detail").getByText(/Waiting for review/).waitFor();
+  await page.locator("#board-drawer-content").getByText(/Waiting for review/).waitFor();
 });
 
 test("Agent Board conversation updates shown rows in place as runs grow and the window drops old events", async (t) => {
@@ -1036,13 +1057,6 @@ test("Agent Board conversation agent filter shows both directions and results", 
   assert.deepEqual(await shown(), ["Completed · builder · Write the patch"]);
   await filters.getByRole("button", { name: labels.filter_messages, exact: true }).click();
   assert.deepEqual(await shown(), ["To builder", "From builder"]);
-  // An agent card's Details narrows the conversation to that agent until its drawer exists.
-  const card = team.locator('[data-agent-card][data-focus-group="docs"]');
-  await card.getByRole("button", { name: labels.details + " · docs", exact: true }).click();
-  await filters.getByRole("button", { name: "Agent · docs", exact: true }).waitFor();
-  assert.deepEqual(await shown(), ["From docs"]);
-  await filters.getByRole("button", { name: labels.filter_all, exact: true }).click();
-  assert.deepEqual(await shown(), ["From docs", "Completed · docs · Check release notes"]);
 });
 
 test("Agent Board conversation box shows its whole placeholder on a wide board and fits a phone", async (t) => {
@@ -1076,4 +1090,395 @@ test("Agent Board conversation box shows its whole placeholder on a wide board a
   assert.equal(phone.overflow, 0, `the page does not scroll sideways: ${JSON.stringify(phone)}`);
   assert(phone.sendRight <= phone.columnRight + 0.5, `Send stays in the column: ${JSON.stringify(phone)}`);
   assert(phone.room >= phone.placeholder, `the placeholder fits on a phone: ${JSON.stringify(phone)}`);
+});
+
+// The drawers: a task's decisions in a fixed footer, a goal's revision marks, an agent's
+// terminal, thread and menu, and the policy popover. The browser mirror of the native
+// controller_tests/agent_board/drawers.rs.
+const drawerLabels = copyFixture.drawer_labels;
+const drawerOf = (board) => board.getByRole("dialog", { name: "Details", exact: true });
+const footerLabels = (drawer) => drawer.locator("#board-drawer-footer button").evaluateAll((nodes) =>
+  nodes.filter((node) => node.getClientRects().length)
+    .sort((a, b) => a.getBoundingClientRect().y - b.getBoundingClientRect().y ||
+      a.getBoundingClientRect().x - b.getBoundingClientRect().x)
+    .map((node) => node.textContent));
+const focused = (locator) => locator.evaluate((node) => node === document.activeElement);
+
+test("Agent Board task drawer keeps one primary decision in a fixed footer", async (t) => {
+  const { board, needs, work, page } = await openTeamBoard(t, (state) => {
+    state.board.participants = [agent("lead", 0), agent("builder", 1)];
+    state.board.proposals = [standalone(1, "Review the release notes", "builder", {
+      created_at_ms: minutesAgo(2), done_when: "Check each note against the release log. ".repeat(35),
+    })];
+    state.board.tasks = [
+      standalone(2, "Queued work", "builder", { created_at_ms: minutesAgo(4) }),
+      standalone(3, "Claimed work", "builder", { claimed: true, claimed_at_ms: minutesAgo(3) }),
+    ];
+  });
+  // A short window, so the brief scrolls.
+  await page.setViewportSize({ width: 1440, height: 600 });
+  await needs.getByRole("button", { name: copyFixture.team_and_work_labels.review_task, exact: true }).click();
+  const drawer = drawerOf(board);
+  const header = drawer.locator("#board-drawer-header");
+  await header.getByRole("heading", { name: "Review the release notes", exact: true }).waitFor();
+  assert.equal(await header.locator("[data-state-pill]").textContent(), "Awaiting approval");
+  assert.equal(await header.locator("[data-state-pill]").getAttribute("data-tone"), "waiting");
+  await drawer.getByText("From lead → builder · proposed 2m ago · task 60700000", { exact: true }).waitFor();
+  for (const label of [drawerLabels.done_when, drawerLabels.artifacts, drawerLabels.no_artifacts]) {
+    await drawer.getByText(label, { exact: true }).waitFor();
+  }
+  const footer = drawer.locator("#board-drawer-footer");
+  assert.deepEqual(await footerLabels(drawer), [drawerLabels.cancel_task, drawerLabels.redispatch,
+    drawerLabels.reject_task, drawerLabels.approve_task]);
+  // One primary decision, last, at the end of the row; every decision is sized to its label.
+  const decisions = await footer.getByRole("button").evaluateAll((nodes) => nodes.map((node) => ({
+    label: node.textContent, primary: node.classList.contains("primary"), ...node.getBoundingClientRect().toJSON(),
+  })));
+  const primary = decisions.filter((entry) => entry.primary);
+  assert.deepEqual(primary.map((entry) => entry.label), [drawerLabels.approve_task]);
+  assert(decisions.every((entry) => entry.x <= primary[0].x), JSON.stringify(decisions));
+  assert(decisions.every((entry) => entry.width < 200), JSON.stringify(decisions));
+  // The brief scrolls under the footer, which stays put and inside the drawer.
+  const body = drawer.locator("#board-drawer-body");
+  const before = await footer.boundingBox();
+  assert(await body.evaluate((node) => node.scrollHeight > node.clientHeight), "the brief scrolls");
+  await body.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+  assert.deepEqual(await footer.boundingBox(), before, "the footer stays put");
+  const box = await drawer.boundingBox();
+  assert(before.y + before.height <= box.y + box.height + 0.5, "the footer stays inside the drawer");
+
+  // A queued task is cancelled, redispatched or claimed; a claimed one cancelled or reported.
+  await drawer.getByRole("button", { name: drawerLabels.close, exact: true }).click();
+  await drawer.waitFor({ state: "hidden" });
+  await work.getByRole("button", { name: "Queued work", exact: true }).click();
+  await header.getByRole("heading", { name: "Queued work", exact: true }).waitFor();
+  assert.equal(await header.locator("[data-state-pill]").textContent(), "Queued");
+  assert.deepEqual(await footerLabels(drawer), [drawerLabels.cancel_task, drawerLabels.redispatch, drawerLabels.claim_next]);
+  await work.page().keyboard.press("Escape");
+  await drawer.waitFor({ state: "hidden" });
+  await work.getByRole("button", { name: "Claimed work", exact: true }).click();
+  await header.getByRole("heading", { name: "Claimed work", exact: true }).waitFor();
+  assert.equal(await header.locator("[data-state-pill]").textContent(), "In progress");
+  assert.deepEqual(await footerLabels(drawer), [drawerLabels.cancel_task, drawerLabels.report_result]);
+});
+
+test("Agent Board task drawer wraps decisions that do not fit and keeps them inside a compact drawer", async (t) => {
+  const { board, needs, page } = await openTeamBoard(t, (state) => {
+    state.board.participants = [agent("lead", 0), agent("builder", null)];
+    state.board.proposals = [standalone(1, "Review the release notes", "builder", { created_at_ms: minutesAgo(2) })];
+  });
+  await page.setViewportSize({ width: 320, height: 700 });
+  await needs.getByRole("button", { name: copyFixture.team_and_work_labels.review_task, exact: true }).click();
+  const drawer = drawerOf(board);
+  // An offline agent's proposal says the task waits, and can still go to someone else.
+  await drawer.getByText(copyFixture.offline_note[0].text.replace("reviewer", "builder"), { exact: true }).waitFor();
+  const box = await drawer.boundingBox();
+  const decisions = await drawer.locator("#board-drawer-footer").getByRole("button").evaluateAll((nodes) =>
+    nodes.map((node) => node.getBoundingClientRect().toJSON()));
+  assert.equal(decisions.length, 4);
+  for (const decision of decisions) {
+    assert(decision.x >= box.x - 0.5 && decision.right <= box.x + box.width + 0.5, JSON.stringify([decision, box]));
+  }
+  assert(new Set(decisions.map(({ y }) => Math.round(y))).size > 1, "the decisions wrap onto another row");
+});
+
+test("Agent Board goal drawer marks new and changed tasks against the previous revision", async (t) => {
+  const patch = { id: "patch", assignee: "builder", goal: "Write the patch", access: "write", done_when: "Tests pass",
+    dependencies: [], expected_outputs: [] };
+  const review = { id: "review", assignee: "reviewer", goal: "Review the patch", access: "read",
+    done_when: "A verdict is recorded", dependencies: ["patch"], expected_outputs: [] };
+  const { board, page, state, calls } = await openTeamBoard(t, (state) => {
+    state.board.participants = [agent("lead", 0), agent("builder", 1), agent("reviewer", 2)];
+    state.plans.lead = "lead";
+    state.plans.active = {
+      id: "60800000-0000-4000-8000-000000000003", lead: "lead", team: ["builder", "reviewer"], goal: "Ship 0.0.49",
+      status: "awaiting_approval", revision: 3, approval: null, feedback: null, cancellation_reason: null,
+      previous_tasks: [patch],
+      tasks: [{ spec: { ...patch, done_when: "The full suite passes" }, status: "waiting_on_prerequisites",
+        attempts: [], recoveries: [] },
+      { spec: review, status: "waiting_on_prerequisites", attempts: [], recoveries: [] }],
+    };
+  });
+  const goalLine = board.locator("#board-goal-line");
+  await goalLine.getByText(/^Goal · Ship 0\.0\.49/).waitFor();
+  await goalLine.click();
+  const drawer = drawerOf(board);
+  const header = drawer.locator("#board-drawer-header");
+  await header.getByRole("heading", { name: "Ship 0.0.49", exact: true }).waitFor();
+  assert.equal(await header.locator("[data-state-pill]").textContent(), "Revision 3 awaits you");
+  await drawer.getByText("Changed since revision 2: task 1 changed, task 2 added.", { exact: true }).waitFor();
+  const table = drawer.getByRole("table");
+  assert.deepEqual(await table.getByRole("columnheader").allTextContents(), drawerLabels.goal_table);
+  const row = (goal) => table.getByRole("row").filter({ has: page.getByRole("button", { name: goal, exact: true }) });
+  assert.deepEqual(await row("Write the patch").getByRole("cell").allTextContents(),
+    ["1", "Write the patch", "builder", "Write", "", "changed"]);
+  assert.deepEqual(await row("Review the patch").getByRole("cell").allTextContents(),
+    ["2", "Review the patch", "reviewer", "Read-only", "1", "new"]);
+  // The review's decisions sit in the footer, the approval last.
+  assert.deepEqual(await footerLabels(drawer), [drawerLabels.send_back, "Approve revision 3"]);
+  // History switches to the goals and back.
+  await header.getByRole("button", { name: drawerLabels.history, exact: true }).click();
+  await header.getByRole("heading", { name: "Goals", exact: true }).waitFor();
+  await header.getByRole("button", { name: drawerLabels.back_to_plan, exact: true }).click();
+  await header.getByRole("heading", { name: "Ship 0.0.49", exact: true }).waitFor();
+  // A task's goal opens its details; Back to plan returns.
+  await row("Review the patch").getByRole("button", { name: "Review the patch", exact: true }).click();
+  await header.getByRole("heading", { name: "Review the patch", exact: true }).waitFor();
+  await header.getByRole("button", { name: drawerLabels.back_to_plan, exact: true }).click();
+  await header.getByRole("heading", { name: "Ship 0.0.49", exact: true }).waitFor();
+  // A decision on a revision that changed meanwhile is refused as stale.
+  state.plans.active.revision = 4;
+  await drawer.locator("#board-drawer-footer").getByRole("button", { name: "Approve revision 3", exact: true }).click();
+  await board.getByText("The plan revision changed. Review the latest plan before continuing.", { exact: true }).waitFor();
+  assert(!calls.some(({ request }) => request.action === "agent.plan.apply"), "a stale decision sends nothing");
+  // Close returns focus to the goal line.
+  await header.getByRole("button", { name: drawerLabels.close, exact: true }).click();
+  await drawer.waitFor({ state: "hidden" });
+  assert(await focused(goalLine));
+});
+
+test("Agent Board agent drawer shows the terminal tail, the thread and the actions menu", async (t) => {
+  // Fifteen rows of output between blank ones, one with a bidi override in it.
+  let rows = ["", "", "", ...Array.from({ length: 15 }, (_, index) => "line " + (index + 1)), "", "   "];
+  rows[10] = "line 8‮";
+  let tailReads = 0;
+  let sendDelay = null;
+  const { board, team, page, state, calls } = await openTeamBoard(t, (state) => {
+    state.board.participants = [agent("lead", 0), agent("builder", 1, { client: "codex", model: "gpt-5",
+      last_output_at: minutesAgo(2) })];
+    state.board.recent = [
+      { sequence: 1, at_ms: minutesAgo(9), kind: "message", from: "builder", to: "the person", text: "Ready to start" },
+      { sequence: 2, at_ms: minutesAgo(8), kind: "message", from: "lead", to: "docs", text: "Not about builder" },
+    ];
+    state.terminalTail = (pane) => {
+      if (pane !== agentPanes[1]) return null;
+      tailReads += 1;
+      return rows;
+    };
+    state.agentBeforeRequest = async (request) => {
+      if (request.action === "agent.send" && sendDelay) await sendDelay;
+    };
+  });
+  const card = team.locator('[data-agent-card][data-focus-group="builder"]');
+  const details = card.getByRole("button", { name: copyFixture.conversation_labels.details + " · builder", exact: true });
+  await details.click();
+  const drawer = drawerOf(board);
+  const header = drawer.locator("#board-drawer-header");
+  await header.getByRole("heading", { name: "builder", exact: true }).waitFor();
+  assert.equal(await header.locator("[data-state-pill]").textContent(), "Idle");
+  const close = header.getByRole("button", { name: drawerLabels.close, exact: true });
+  assert(await focused(close), "the drawer opens on Close");
+  await drawer.getByText("Codex · gpt-5 · active 2m ago", { exact: true }).waitFor();
+  await drawer.getByRole("button", { name: drawerLabels.open_terminal, exact: true }).waitFor();
+  for (const section of [drawerLabels.section_terminal, drawerLabels.section_tasks, drawerLabels.section_thread]) {
+    await drawer.getByRole("heading", { name: section, exact: true }).waitFor();
+  }
+  // The last 12 rows with output, cleaned of the bidi override.
+  const tail = drawer.locator("[data-terminal-tail] > *");
+  await page.waitForFunction(() => document.querySelectorAll("[data-terminal-tail] > *").length === 12);
+  assert.deepEqual(await tail.allTextContents(), Array.from({ length: 12 }, (_, index) => "line " + (index + 4)));
+  assert.equal(await tail.first().evaluate((node) => getComputedStyle(node).fontFamily.includes("mono")), true);
+  // Two seconds later it reads again, and only the terminal; focus stays where it was.
+  const reads = tailReads;
+  rows = [...rows.slice(0, -2), "line 16"];
+  await drawer.getByText("line 16", { exact: true }).waitFor({ timeout: 5000 });
+  assert(tailReads > reads);
+  assert(await focused(close), "a refresh leaves focus alone");
+  // A failed read says why.
+  state.terminalTail = () => ({ error: "Pane not found" });
+  await drawer.getByText(copyFixture.tail_failed[0].text.replace("pane not found", "Pane not found"), { exact: true })
+    .waitFor({ timeout: 5000 });
+
+  // The thread: messages to and from builder, with what its inbox read adds.
+  assert(calls.some(({ request }) => request.action === "agent.inbox" && request.name === "builder"));
+  const thread = drawer.locator("[data-thread]");
+  await thread.getByText("Ready to start", { exact: true }).waitFor();
+  assert.equal(await thread.getByText("Not about builder", { exact: true }).count(), 0);
+  // The box sends as the person to builder, one message at a time.
+  const box = drawer.getByPlaceholder(copyFixture.thread_placeholder[0].text, { exact: true });
+  await box.fill("Run the tests again");
+  let release;
+  sendDelay = new Promise((resolve) => { release = resolve; });
+  const send = drawer.locator("#board-drawer-footer").getByRole("button", { name: drawerLabels.send_message, exact: true });
+  await send.click();
+  await send.click();
+  release();
+  await thread.getByText("Run the tests again", { exact: true }).waitFor();
+  const sends = calls.filter(({ request }) => request.action === "agent.send");
+  assert.deepEqual(sends.map(({ request }) => [request.from, request.to, request.text]),
+    [["the person", "builder", "Run the tests again"]]);
+  assert.equal(await box.inputValue(), "");
+
+  // More actions: Make orchestrator, Pause nudges and Remove from board.
+  const more = drawer.getByRole("button", { name: drawerLabels.more_actions, exact: true });
+  assert.equal(await more.getAttribute("aria-haspopup"), "menu");
+  await more.click();
+  assert.equal(await more.getAttribute("aria-expanded"), "true");
+  const menu = drawer.getByRole("menu");
+  assert.deepEqual(await menu.getByRole("menuitem").allTextContents(),
+    [drawerLabels.make_orchestrator, drawerLabels.pause_nudges, drawerLabels.remove_from_board]);
+  assert(await focused(menu.getByRole("menuitem").first()), "the menu opens on its first item");
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "hidden" });
+  assert(await focused(more), "Escape closes the menu first and returns to its button");
+  assert(await drawer.isVisible());
+  await more.click();
+  await menu.getByRole("menuitem", { name: drawerLabels.make_orchestrator, exact: true }).click();
+  await board.getByText("Orchestrator selected.", { exact: true }).waitFor();
+  assert.equal(state.board.orchestrator, "builder");
+  await more.click();
+  assert.deepEqual(await menu.getByRole("menuitem").allTextContents(),
+    [drawerLabels.pause_nudges, drawerLabels.remove_from_board]);
+});
+
+test("Agent Board removes an agent in two steps from its drawer", async (t) => {
+  const { board, team, page, state, calls } = await openTeamBoard(t, (state) => {
+    state.board.participants = [agent("lead", 0), agent("builder", 1), agent("docs", 2)];
+    state.board.tasks = [standalone(1, "Write the docs", "docs")];
+  });
+  const open = async (name) => {
+    await team.locator(`[data-agent-card][data-focus-group="${name}"]`)
+      .getByRole("button", { name: copyFixture.conversation_labels.details + " · " + name, exact: true }).click();
+    await drawerOf(board).locator("#board-drawer-header").getByRole("heading", { name, exact: true }).waitFor();
+  };
+  const drawer = drawerOf(board);
+  const more = drawer.getByRole("button", { name: drawerLabels.more_actions, exact: true });
+  // An agent with work cannot be removed, and the menu says why.
+  await open("docs");
+  await more.click();
+  const blocked = drawer.getByRole("menuitem", { name: drawerLabels.remove_from_board, exact: true });
+  assert.equal(await blocked.isDisabled(), true);
+  await drawer.getByText(drawerLabels.remove_blocked_by_tasks, { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+
+  await open("builder");
+  await more.click();
+  await drawer.getByRole("menuitem", { name: drawerLabels.remove_from_board, exact: true }).click();
+  // The first step only asks.
+  await drawer.getByText(copyFixture.remove_question[0].text, { exact: true }).waitFor();
+  const keep = drawer.getByRole("button", { name: drawerLabels.keep, exact: true });
+  assert(await focused(keep), "the question opens on Keep");
+  assert(!calls.some(({ request }) => request.action === "agent.leave"));
+  await keep.click();
+  await drawer.getByText(copyFixture.remove_question[0].text, { exact: true }).waitFor({ state: "hidden" });
+  assert(await focused(more));
+  await more.click();
+  await drawer.getByRole("menuitem", { name: drawerLabels.remove_from_board, exact: true }).click();
+  const remove = drawer.getByRole("button", { name: copyFixture.remove_agent[0].text, exact: true });
+  assert(await remove.evaluate((node) => node.classList.contains("danger")));
+  await remove.click();
+  // The removed agent's drawer closes with it.
+  await drawer.waitFor({ state: "hidden" });
+  await team.locator('[data-agent-card][data-focus-group="builder"]').waitFor({ state: "detached" });
+  assert.deepEqual(calls.filter(({ request }) => request.action === "agent.leave").map(({ request }) => request.name),
+    ["builder"]);
+  assert.equal(state.board.participants.some(({ name }) => name === "builder"), false);
+});
+
+test("Agent Board policy chip opens a popover that saves the approval mode", async (t) => {
+  const { board, page, state, calls } = await openTeamBoard(t, (state) => {
+    state.board.participants = [agent("lead", 0)];
+  });
+  const chip = board.getByRole("button", { name: copyFixture.policy_chip[0].text, exact: true });
+  await chip.waitFor();
+  assert.equal(await chip.getAttribute("aria-expanded"), "false");
+  assert.equal(await chip.getAttribute("aria-haspopup"), "dialog");
+  await chip.click();
+  assert.equal(await chip.getAttribute("aria-expanded"), "true");
+  const popover = board.getByRole("dialog", { name: drawerLabels.policy_title, exact: true });
+  await popover.waitFor();
+  for (const { text } of copyFixture.policy_description) await popover.getByText(text, { exact: true }).waitFor();
+  const required = popover.getByRole("button", { name: "Require approval", exact: true });
+  const direct = popover.getByRole("button", { name: "Direct dispatch", exact: true });
+  assert.equal(await required.getAttribute("aria-pressed"), "true");
+  assert(await focused(required), "the popover opens on the current choice");
+  // Tab stays inside the open popover.
+  for (let step = 0; step < 6; step += 1) {
+    await page.keyboard.press(step % 2 ? "Shift+Tab" : "Tab");
+    assert(await popover.evaluate((node) => node.contains(document.activeElement)), "focus stays in the popover");
+  }
+  for (let step = 0; step < 5; step += 1) {
+    await page.keyboard.press("Tab");
+    assert(await popover.evaluate((node) => node.contains(document.activeElement)), "Tab wraps inside the popover");
+  }
+  // Cancel drops the choice and returns to the chip.
+  await direct.click();
+  assert.equal(await direct.getAttribute("aria-pressed"), "true");
+  await popover.getByRole("button", { name: drawerLabels.cancel, exact: true }).click();
+  await popover.waitFor({ state: "hidden" });
+  assert.equal(await chip.getAttribute("aria-expanded"), "false");
+  assert(await focused(chip));
+  assert(!calls.some(({ request }) => request.action === "agent.set_approval_mode"));
+  await chip.click();
+  assert.equal(await required.getAttribute("aria-pressed"), "true", "a cancelled choice is gone");
+  await direct.click();
+  await popover.getByRole("button", { name: drawerLabels.save_approval_mode, exact: true }).click();
+  await popover.waitFor({ state: "hidden" });
+  const saved = board.getByRole("button", { name: copyFixture.policy_chip[1].text, exact: true });
+  await saved.waitFor();
+  assert(await focused(saved), "a saved policy returns to the chip");
+  assert.equal(state.board.mode, "auto_start");
+  assert.deepEqual(calls.filter(({ request }) => request.action === "agent.set_approval_mode")
+    .map(({ request }) => request.mode), ["auto_start"]);
+  // The old policy box is gone from the Team column.
+  assert.equal(await board.locator("#board-team [data-board-policy]").count(), 0);
+});
+
+test("Agent Board Escape closes the popover, then the drawer, and restores focus", async (t) => {
+  const { board, team, page } = await openTeamBoard(t, (state) => {
+    state.board.participants = [agent("lead", 0), agent("builder", 1)];
+  });
+  const details = team.locator('[data-agent-card][data-focus-group="builder"]')
+    .getByRole("button", { name: copyFixture.conversation_labels.details + " · builder", exact: true });
+  await details.click();
+  const drawer = drawerOf(board);
+  await drawer.locator("#board-drawer-header").getByRole("heading", { name: "builder", exact: true }).waitFor();
+  // What the drawer covers leaves the tab order.
+  assert.deepEqual(await page.evaluate(() => ["board-needs", "board-flow"].map((id) => document.getElementById(id).inert)),
+    [true, true]);
+  const chip = board.locator("#board-policy-chip");
+  await chip.click();
+  const popover = board.getByRole("dialog", { name: drawerLabels.policy_title, exact: true });
+  await popover.waitFor();
+  await page.keyboard.press("Escape");
+  await popover.waitFor({ state: "hidden" });
+  assert(await focused(chip), "the popover returns focus to the chip");
+  assert(await drawer.isVisible(), "the drawer stays");
+  await page.keyboard.press("Escape");
+  await drawer.waitFor({ state: "hidden" });
+  assert(await focused(details), "the drawer returns focus to Details");
+  assert(await board.isVisible(), "Escape closes the drawer before it leaves the board");
+});
+
+test("Agent Board header keeps its first two actions and moves the rest into More actions on a narrow board", async (t) => {
+  const { board, page, state } = await openTeamBoard(t, (state) => {
+    state.board.participants = [agent("lead", 0), agent("builder", 1)];
+  });
+  const actions = board.locator("#board-header-actions");
+  const shown = () => actions.locator(":scope button").evaluateAll((nodes) => nodes
+    .filter((node) => node.getClientRects().length && !node.closest("[role=menu]"))
+    .map((node) => node.getAttribute("aria-label") ?? node.textContent.trim()));
+  // Wide: every action in the header, no menu.
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await actions.getByRole("button", { name: "New goal", exact: true }).waitFor();
+  assert.deepEqual(await shown(), ["Propose task", "New goal", drawerLabels.refresh_board]);
+  // Under 1200 px of board: the first two stay, the rest move into More actions.
+  await page.setViewportSize({ width: 1240, height: 900 });
+  const more = actions.getByRole("button", { name: drawerLabels.more_actions, exact: true });
+  await more.waitFor();
+  assert.deepEqual(await shown(), ["Propose task", "New goal", drawerLabels.more_actions]);
+  await more.click();
+  const menu = actions.getByRole("menu");
+  // The browser's way back to the terminals is the Terminals view switch above the board.
+  assert.deepEqual(await menu.getByRole("menuitem").allTextContents(), [drawerLabels.refresh_board]);
+  assert(await focused(menu.getByRole("menuitem").first()));
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "hidden" });
+  assert(await focused(more));
+  // With nothing to move there is no menu at all.
+  state.board.orchestrator = null;
+  await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
+  await actions.getByRole("button", { name: "Propose task", exact: true }).waitFor({ state: "hidden" });
+  await more.waitFor({ state: "hidden" });
+  assert.deepEqual(await shown(), ["New goal", drawerLabels.refresh_board]);
 });

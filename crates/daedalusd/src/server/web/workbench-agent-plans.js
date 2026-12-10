@@ -1,9 +1,10 @@
 import { closeResultDetails } from "./workbench-agent-conversation.js";
 import {
-  CONFIRM_TERMINAL_STOPPED, OPEN_TERMINAL, REVIEW, REVIEW_RECOVERY, approveRevision, recoveryDetail, revisionTitle,
+  BACK_TO_PLAN, CONFIRM_TERMINAL_STOPPED, GOAL_TABLE, HISTORY, OPEN_TERMINAL, REVIEW, REVIEW_RECOVERY, SEND_BACK,
+  approveRevision, goalPill, markLabel, recoveryDetail, revisionChanges, revisionTitle,
 } from "./workbench-agent-board-copy.js";
 import {
-  boardActions, boardSetupStep, boardStatus, clearBoardStatus, closeDrawer, isCurrentBoard, leaveAgentBoard, openBoardSetup,
+  boardActions, boardSetupStep, boardStatus, clearBoardStatus, isCurrentBoard, leaveAgentBoard, openBoardSetup,
   openDrawer, renderGoalLine, writeBoard,
 } from "./workbench-agent-board.js";
 import { requiredSelect, requiredText } from "./workbench-agent-forms.js";
@@ -13,7 +14,7 @@ import {
 } from "./workbench-agent-goal-draft.js";
 import { requireBoard } from "./workbench-agent-model.js";
 import { closeBoardOperation, openBoardOperation, updateBoardOperationOptions } from "./workbench-agent-operations.js";
-import { renderMembers } from "./workbench-agent-participants.js";
+import { registerDrawer, renderMembers } from "./workbench-agent-drawer.js";
 import { closeTaskDetails, updateBoardPanel } from "./workbench-agent-tasks.js";
 import { localClipboardWrite } from "./workbench-client-local.js";
 import { button, byId, element, stableList, valueOf } from "./workbench-ui.js";
@@ -261,11 +262,7 @@ function approvePlanRevision(view, plan) {
 // Opens the goal drawer on one of its tasks, from a Work card.
 function openPlanTask(view, planId, taskId, opener) {
   if (!isCurrentBoard(view)) return;
-  const key = planId + "/" + taskId;
-  view.planSelection.expandedPlan = planId;
-  view.planSelection.expandedTask = key;
-  openDrawer(view, "goal", opener);
-  focusPlanControl(key, "task-details");
+  openDrawer(view, "goal", opener, { kind: "task", planId, taskId });
 }
 
 function openAttentionPlan(view, target, origin) {
@@ -475,23 +472,26 @@ function revisionDecisionActions(view, plan) {
   const actions = element("div");
   actions.className = "controls plan-review-actions";
   actions.setAttribute("aria-label", "Revision decision");
-  const update = { plan_id: plan.id, revision: plan.revision };
   const approve = button(approveRevision(plan.revision), () => approvePlanRevision(view, plan), "agent.plan.apply");
   approve.className = "approve-action";
-  actions.append(approve, button("Send back", () => {
-    const draft = view.planFeedback?.planId === plan.id ? view.planFeedback : { planId: plan.id, note: "" };
-    openBoardOperation(view, "Send back revision " + plan.revision, "Send back", "agent.plan.apply", (fields) => {
-      const note = requiredText(fields, "plan-feedback", "Feedback", 2048, draft.note);
-      note.addEventListener("input", () => {
-        draft.note = note.value;
-        view.planFeedback = draft;
-      });
-    }, () => planCommand(view, { kind: "send_back", ...update, note: valueOf("plan-feedback").trim() }), () => {
-      if (view.planFeedback === draft) view.planFeedback = null;
-      return "Revision sent back to the lead.";
-    });
-  }, "agent.plan.apply"));
+  actions.append(approve, button("Send back", () => openSendBack(view, plan), "agent.plan.apply"));
   return actions;
+}
+
+// Sending a revision back asks for the feedback, kept while the lead revises.
+function openSendBack(view, plan) {
+  const update = { plan_id: plan.id, revision: plan.revision };
+  const draft = view.planFeedback?.planId === plan.id ? view.planFeedback : { planId: plan.id, note: "" };
+  openBoardOperation(view, "Send back revision " + plan.revision, "Send back", "agent.plan.apply", (fields) => {
+    const note = requiredText(fields, "plan-feedback", "Feedback", 2048, draft.note);
+    note.addEventListener("input", () => {
+      draft.note = note.value;
+      view.planFeedback = draft;
+    });
+  }, () => planCommand(view, { kind: "send_back", ...update, note: valueOf("plan-feedback").trim() }), () => {
+    if (view.planFeedback === draft) view.planFeedback = null;
+    return "Revision sent back to the lead.";
+  });
 }
 
 function cancelPlanButton(view, plan) {
@@ -568,7 +568,7 @@ function renderPlanBoard(view, actions) {
   const panel = byId("board-plan");
   panel.toggleAttribute("data-overview", planOverview);
   // The goal drawer shows the goals over Work and Conversation; otherwise the plan sits in Work.
-  if (planOverview && panel.parentElement.id !== "board-drawer") byId("board-drawer").prepend(panel);
+  if (planOverview && panel.parentElement.id !== "board-drawer-body") byId("board-drawer-content").after(panel);
   else if (!planOverview && panel.parentElement.id !== "board-work") byId("board-new-goal-status").after(panel);
   const reviewing = plans?.active?.id === expandedPlan && plans?.active?.status === "awaiting_approval";
   panel.toggleAttribute("data-review", reviewing);
@@ -579,16 +579,6 @@ function renderPlanBoard(view, actions) {
     Boolean(view.state), session.activeWorkspace?.panes.map(({ id }) => id), goalSetup]), () => {
     if (!plans) return [element("p", planError ? "Goal plans unavailable · " + planError : "Loading goal plan…")];
     const nodes = [];
-    if (planOverview) {
-      // The goal drawer's header: the goal line opened it, and Close returns there.
-      const close = button("Close", () => closeDrawer(view), null, "close");
-      close.id = "board-plan-overview";
-      close.dataset.focusKey = "plan-overview";
-      const header = element("header");
-      header.className = "plan-detail-bar";
-      header.append(element("h2", "Goals"), close);
-      nodes.push(header);
-    }
     if (planError) nodes.push(element("p", "Could not refresh goal plans · " + planError));
     if (plans.active) nodes.push(renderPlan(view, plans.active, true, actions));
     for (const hold of plans.write_holds) {
@@ -627,7 +617,140 @@ function renderPlanBoard(view, actions) {
     }
     return nodes;
   }, 'button, summary, [data-focus-key="goal-heading"]');
+  updateBoardPanel();
 }
+
+// The goal pill's tone, by the plan's state.
+const goalTones = {
+  waiting_for_plan: "muted", awaiting_approval: "waiting", running: "working", completed: "accent", cancelled: "muted",
+};
+const accessLabel = (access) => access === "write" ? "Write" : "Read-only";
+const findPlan = (plans, id) => plans && [plans.active, ...plans.history].find((plan) => plan?.id === id);
+
+// The plan as a table: "#", "Task", "Agent", "Access", "After", each task marked "new" or
+// "changed" against the revision before, with the changes summed up above it. A task's goal
+// opens its details.
+function planTable(view, plan) {
+  const { marks, summary } = revisionChanges(plan.previous_tasks ?? [], plan.tasks.map(({ spec }) => spec),
+    Math.max(0, plan.revision - 1));
+  const nodes = [];
+  if (summary) nodes.push(Object.assign(element("p", summary), { className: "board-drawer-note" }));
+  const table = element("table");
+  table.className = "board-goal-table";
+  table.createTHead().insertRow().append(...GOAL_TABLE.map((text) => Object.assign(element("th", text), { scope: "col" })));
+  const body = table.createTBody();
+  const reviewing = plan.status === "awaiting_approval";
+  plan.tasks.forEach((task, index) => {
+    const { spec } = task;
+    const after = spec.dependencies.map((id) => plan.tasks.findIndex((other) => other.spec.id === id))
+      .filter((position) => position >= 0).map((position) => String(position + 1));
+    const row = element("tr");
+    row.dataset.focusGroup = "task-" + spec.id;
+    const goal = element("td");
+    const open = button(spec.goal, () => {
+      view.goalView = { kind: "task", planId: plan.id, taskId: spec.id };
+      updateBoardPanel();
+      byId("board-drawer-body").scrollTop = 0;
+      byId("board-drawer-title").focus();
+    });
+    open.dataset.focusKey = "task";
+    goal.append(open);
+    const mark = element("td");
+    const text = markLabel(marks[index] ?? "none");
+    if (text) mark.append(Object.assign(element("span", text), { className: "board-pill" }));
+    row.append(element("td", String(index + 1)), goal, element("td", spec.assignee), element("td", accessLabel(spec.access)),
+      element("td", after.join(", ")), mark);
+    body.append(row);
+    if (!reviewing) {
+      const status = element("tr");
+      status.className = "board-goal-status";
+      const cell = element("td", planTaskStatus[task.status] ?? task.status);
+      cell.colSpan = 5;
+      status.append(element("td"), cell);
+      body.append(status);
+    }
+  });
+  nodes.push(table);
+  return nodes;
+}
+
+// The goal drawer: a plan with its pill, its table and the review's decisions in the footer;
+// one of its tasks; or the goals, active and past. The browser mirror of the native
+// `plans::drawer_header` and `plans::view_rows`.
+function goalDrawer(view) {
+  const plans = view.plans;
+  const active = plans?.active ?? null;
+  const goalView = view.goalView ?? { kind: "history" };
+  const plan = goalView.kind === "history" ? null : findPlan(plans, goalView.planId);
+  const backToPlan = (planId) => ({
+    signature: ["back", planId],
+    render: () => {
+      const back = button(BACK_TO_PLAN, () => {
+        view.goalView = { kind: "plan", planId };
+        updatePlanBoard(view);
+        byId("board-drawer-title").focus();
+      }, null, "chevron-left");
+      back.dataset.focusKey = "back-to-plan";
+      return [back];
+    },
+  });
+  if (!plan) {
+    return { label: "Goals", pill: null, title: "Goals", content: null, footer: null,
+      actions: active ? backToPlan(active.id) : null };
+  }
+  const isActive = active?.id === plan.id;
+  if (goalView.kind === "task") {
+    const task = plan.tasks.find(({ spec }) => spec.id === goalView.taskId);
+    return {
+      label: "Goals", pill: null, title: task?.spec.goal ?? "Task details", footer: null,
+      actions: backToPlan(plan.id),
+      content: {
+        signature: [plan, goalView.taskId, view.state?.participants, session.activeWorkspace?.panes.map(({ id }) => id)],
+        render: () => task ? [planTaskDetails(view, plan, task, isActive)] : [element("p", "This task is no longer in the plan.")],
+      },
+    };
+  }
+  const reviewing = isActive && plan.status === "awaiting_approval";
+  return {
+    label: "Goals",
+    pill: { label: goalPill(plan), tone: goalTones[plan.status] ?? "muted" },
+    title: plan.goal,
+    actions: {
+      signature: "history",
+      render: () => {
+        const history = button(HISTORY, () => {
+          view.goalView = { kind: "history" };
+          updatePlanBoard(view);
+          byId("board-drawer-title").focus();
+        });
+        history.dataset.focusKey = "history";
+        return [history];
+      },
+    },
+    content: {
+      signature: [plan, isActive, view.goalHandoff, view.state?.participants, plans.participants,
+        session.activeWorkspace?.panes.map(({ id }) => id), view.writing === "plan"],
+      render: () => {
+        const status = element("p", planStatus[plan.status] + (plan.revision ? " · Revision " + plan.revision : ""));
+        status.className = "plan-status";
+        const nodes = [status, ...planSummary(view, plan, isActive, true), ...planTable(view, plan)];
+        if (!reviewing) nodes.push(Object.assign(element("h3", "Team"), { className: "board-drawer-section" }), planTerminalRows(view, plan));
+        if (isActive) nodes.push(planCli(view, plan));
+        if (isActive && view.writing !== "plan") nodes.push(cancelPlanButton(view, plan));
+        return nodes;
+      },
+    },
+    footer: reviewing && view.writing !== "plan" ? {
+      signature: [plan.id, plan.revision],
+      render: () => {
+        const approve = button(approveRevision(plan.revision), () => approvePlanRevision(view, plan), "agent.plan.apply");
+        approve.classList.add("primary");
+        return [button(SEND_BACK, () => openSendBack(view, plan), "agent.plan.apply"), approve];
+      },
+    } : null,
+  };
+}
+registerDrawer("goal", goalDrawer);
 
 function planOnlineMembers(view) {
   return view.plans?.participants.filter(({ online }) => online) ?? [];

@@ -1,10 +1,15 @@
 import {
+  APPROVE_TASK, ARTIFACTS, CANCEL_TASK, CLAIM_NEXT, DONE_WHEN, NO_ARTIFACTS, OFFLINE_ASSIGNMENT, OPEN_TERMINAL,
+  REDISPATCH, REJECT_TASK, REPORT_RESULT, offlineNote, taskDrawerMeta, taskPill,
+} from "./workbench-agent-board-copy.js";
+import {
   boardActions, boardListAnchor, boardRegionFocus, currentBoardView, isCurrentBoard, openDrawer, restoreBoardListAnchor,
 } from "./workbench-agent-board.js";
 import { focusAttention, renderAttention, syncSetupStep } from "./workbench-agent-attention.js";
-import { member, orchestrator, proposalById, requireBoard, taskById } from "./workbench-agent-model.js";
-import { renderWork } from "./workbench-agent-work.js";
-import { button, byId, element, on, stableList } from "./workbench-ui.js";
+import { focusDrawerClose, paintDrawer, registerDrawer } from "./workbench-agent-drawer.js";
+import { member, proposalById, requireBoard, taskById } from "./workbench-agent-model.js";
+import { claimNext, renderWork } from "./workbench-agent-work.js";
+import { button, byId, element, on } from "./workbench-ui.js";
 
 // The task drawer, and the panel that shows whichever drawer is open.
 let operationActions;
@@ -56,14 +61,23 @@ on("board-draft-controls", "click", (event) => {
   setBoardDraftControls(event.currentTarget.getAttribute("aria-expanded") !== "true");
 });
 
-// Shows the drawer while one of its panels or the goals is open, and names what it shows.
+// Which drawer is in front: an editor, a task, a result, an agent or the goals. With an editor
+// and the goals both open, the one opened last is in front.
+function frontDrawer(view) {
+  if (!view) return "";
+  const goalInFront = Boolean(view.planOverview) && (view.drawerFront === "goal" || !view.operation);
+  if (view.operation && !goalInFront) return "operation";
+  if (view.details) return "task";
+  if (view.resultDetail !== null && view.resultDetail !== undefined) return "result";
+  if (view.agentDrawer) return "agent";
+  return view.planOverview ? "goal" : "";
+}
+
+// Shows the drawer while one is open, names what it shows and fills its frame.
 function updateBoardPanel() {
   const boardView = currentBoardView();
   const content = byId("board-content");
-  const drawer = !byId("board-operation").hidden ? "operation"
-    : !byId("board-detail").hidden ? "task"
-      : !byId("board-result-detail").hidden ? "result"
-        : boardView?.planOverview ? "goal" : "";
+  const drawer = frontDrawer(boardView);
   if (drawer === "operation") {
     const action = boardView.operation.action;
     content.dataset.panel = ["agent.dispatch", "agent.finish", "agent.join"].includes(action) ? "editor" : "inspector";
@@ -74,9 +88,10 @@ function updateBoardPanel() {
   }
   if (drawer) content.dataset.drawer = drawer;
   else delete content.dataset.drawer;
-  // With an editor and the goals both open, the one opened last is in front.
-  const goalInFront = Boolean(boardView?.planOverview) && (boardView.drawerFront === "goal" || !boardView.operation);
+  const goalInFront = drawer === "goal";
   content.toggleAttribute("data-goal-front", goalInFront);
+  content.dataset.goalView = goalInFront ? boardView.goalView?.kind ?? "history" : "";
+  byId("board-operation").hidden = !boardView?.operation || drawer !== "operation";
   byId("board-drawer").hidden = !drawer;
   // The drawer covers Needs you, the work and the conversation, as on the native board; what it
   // covers leaves the tab order so focus never lands behind it. Team stays beside it.
@@ -84,6 +99,7 @@ function updateBoardPanel() {
   byId("board-draft-controls").hidden = content.dataset.panel !== "editor" || Boolean(boardView.operation?.goalDraft);
   const overview = Boolean(boardView?.planOverview) && !boardView.operation;
   byId("agent-board").toggleAttribute("data-plan-overview", overview);
+  paintDrawer(boardView, drawer);
   if (boardView) syncSetupStep(boardView);
 }
 
@@ -96,9 +112,9 @@ function showTaskDetails(view, id, attentionOrigin = null) {
   view.detailsAttentionOrigin = attentionOrigin;
   renderAttention(view, boardActions);
   renderWork(view, boardActions);
-  renderTaskDetails(view, boardActions);
-  byId("board-drawer").scrollTop = 0;
-  byId("board-task-heading").focus();
+  updateBoardPanel();
+  byId("board-drawer-body").scrollTop = 0;
+  focusDrawerClose();
 }
 function closeTaskDetails(view, focus = true) {
   if (!view.details) return;
@@ -108,7 +124,6 @@ function closeTaskDetails(view, focus = true) {
   view.detailsAnchor = null;
   view.details = null;
   view.detailsAttentionOrigin = null;
-  byId("board-detail").hidden = true;
   updateBoardPanel();
   if (view.state) {
     renderAttention(view, boardActions);
@@ -121,61 +136,99 @@ function closeTaskDetails(view, focus = true) {
     (card?.querySelector("button") ?? boardRegionFocus())?.focus();
   }
 }
-on("board-detail-back", "click", () => closeTaskDetails(currentBoardView()));
 
-function renderTaskDetails(view, actions) {
-  if (view.operation || !view.details) return;
-  const task = taskById(view, view.details);
-  const proposed = Boolean(proposalById(view, view.details));
-  const recipient = task && member(view, task.to);
+function section(text) {
+  const heading = element("h3", text);
+  heading.className = "board-drawer-section";
+  return heading;
+}
+
+// The task drawer: the task's pill and goal, its route and age, "Done when", "Artifacts", the
+// offline note and the way to its agent's terminal, with the decisions its stage allows in the
+// footer, the primary one last. The browser mirror of the native `rows::details`.
+function taskDrawer(view) {
+  const id = view.details;
+  const task = taskById(view, id);
+  if (!task) {
+    return { label: "Task details", pill: null, title: "Task details", actions: null, footer: null,
+      content: { signature: "gone", render: () => [element("p", "This task is no longer active.")] } };
+  }
+  const stage = proposalById(view, id) ? "proposal" : task.claimed ? "claimed" : "queued";
+  const recipient = member(view, task.to);
   const online = Boolean(recipient?.online);
   const terminal = online && paneSummary(recipient.pane)?.role === "agent" ? recipient.pane : null;
-  const canCancel = Boolean(orchestrator(view)?.online);
-  const body = byId("board-detail-content");
-  stableList(body, JSON.stringify([view.details, task, proposed, online, canCancel, terminal]), () => {
-    if (!task) return [element("p", "This task is no longer active.")];
-    const title = element("h2", task.goal);
-    title.id = "board-task-heading";
-    title.className = "board-inspector-goal";
-    title.setAttribute("aria-label", task.goal);
-    title.tabIndex = -1;
-    const controls = element("div");
-    controls.className = "controls";
-    if (proposed) {
-      for (const [action, label, message, icon] of [
-        ["agent.approve", "Approve task", "Task approved.", "check"],
-        ["agent.reject", "Reject task", "Task rejected.", "close"],
-      ]) {
-        controls.append(button(label, () => void actions.writeBoard(view, action, () => {
+  const busy = Boolean(view.state.managed_busy?.includes(task.to));
+  const nowMs = Date.now();
+  const meta = taskDrawerMeta(task, nowMs);
+  return {
+    label: "Task details",
+    pill: taskPill.forStage(stage),
+    title: task.goal,
+    actions: null,
+    content: {
+      signature: [id, task, stage, online, terminal, meta],
+      render: () => {
+        const nodes = [Object.assign(element("p", meta), { className: "board-meta" })];
+        if (!online) {
+          const note = element("p", stage === "proposal" ? offlineNote(task.to) : OFFLINE_ASSIGNMENT);
+          note.className = "board-drawer-note";
+          nodes.push(note);
+        }
+        const done = element("p", task.done_when);
+        done.className = "board-drawer-brief";
+        nodes.push(section(DONE_WHEN), done, section(ARTIFACTS));
+        if (task.artifacts.length) {
+          const list = element("ul");
+          list.className = "board-drawer-brief";
+          list.append(...task.artifacts.map((artifact) => element("li", artifact)));
+          nodes.push(list);
+        } else nodes.push(Object.assign(element("p", NO_ARTIFACTS), { className: "board-drawer-brief" }));
+        if (terminal) nodes.push(button(OPEN_TERMINAL, () => {
+          const current = member(view, taskById(view, task.id)?.to);
+          if (current?.online && current.pane === terminal && isCurrentBoard(view)) boardActions.leaveAgentBoard(terminal);
+        }, "terminal.snapshot", "launch"));
+        return nodes;
+      },
+    },
+    footer: {
+      signature: [id, stage, online, busy],
+      render: () => {
+        const decisions = [
+          button(CANCEL_TASK, () => operationActions.openCancelTask(view, task, false), "agent.cancel", "close"),
+        ];
+        if (stage !== "claimed") {
+          const redispatch = button(REDISPATCH, () => operationActions.openCancelTask(view, task, true), "agent.cancel", "forward");
+          redispatch.dataset.focusKey = "redispatch";
+          decisions.push(redispatch);
+        }
+        const primary = (control) => {
+          control.classList.add("primary");
+          decisions.push(control);
+        };
+        const decide = (action, label, message, icon) => button(label, () => void boardActions.writeBoard(view, action, () => {
           requireBoard(proposalById(view, task.id), "This proposal is no longer pending.");
           return { task: task.id };
         }, (_, selected) => {
-          if (selected) actions.closeTaskDetails(view, byId("board-detail").contains(document.activeElement));
+          if (selected) boardActions.closeTaskDetails(view, byId("board-drawer").contains(document.activeElement));
           return message;
-        }), action, icon));
-      }
-    }
-    if (task.claimed && online) {
-      const report = button("Report result", () => operationActions.openFinishTask(view, task), "agent.finish", "output");
-      report.classList.add("primary");
-      controls.append(report);
-    }
-    if (canCancel) {
-      controls.append(button("Cancel task", () => operationActions.openCancelTask(view, task, false), "agent.cancel", "close"));
-      if (!online) {
-        controls.append(button("Cancel and redispatch", () => operationActions.openCancelTask(view, task, true), "agent.cancel", "forward"));
-      }
-    }
-    if (terminal) controls.append(button("Open terminal", () => {
-      const current = member(view, taskById(view, task.id)?.to);
-      if (current?.online && current.pane === terminal && isCurrentBoard(view)) actions.leaveAgentBoard(terminal);
-    }, "terminal.snapshot", "launch"));
-    const state = element("p", proposed ? "Needs approval" : task.claimed ? "In progress" : "Queued");
-    state.className = "sr-only";
-    return [title, state, boardBrief(task, { inspector: true }),
-      ...(!online ? [element("p", "The recipient is offline. Reconnect them in Team to keep the assignment.")] : []), controls];
-  }, "button, #board-task-heading", byId("board-detail-back"));
-  byId("board-detail").hidden = false;
+        }), action, icon);
+        if (stage === "proposal") {
+          decisions.push(decide("agent.reject", REJECT_TASK, "Task rejected.", "close"));
+          primary(decide("agent.approve", APPROVE_TASK, "Task approved.", "check"));
+        } else if (stage === "queued" && online && !busy) {
+          primary(button(CLAIM_NEXT, () => claimNext(view, task.to, boardActions), "agent.claim", "forward"));
+        } else if (stage === "claimed" && online) {
+          primary(button(REPORT_RESULT, () => operationActions.openFinishTask(view, task), "agent.finish", "output"));
+        }
+        return decisions;
+      },
+    },
+  };
+}
+registerDrawer("task", taskDrawer);
+
+// The board re-reads its tasks: the open task drawer follows.
+function renderTaskDetails() {
   updateBoardPanel();
 }
 

@@ -418,8 +418,12 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
     await control("Add to board", registration).click();
     await board.locator(`[data-agent-card][data-focus-group="${name}"]`).waitFor();
   }
-  await control("Set orchestrator · browser-lead").click();
+  // The agent drawer's More actions makes an agent the orchestrator.
+  await control("Details · browser-lead").click();
+  await board.locator("#board-agent-more").click();
+  await board.getByRole("menuitem", { name: "Make orchestrator", exact: true }).click();
   await board.getByText("Orchestrator selected.").waitFor();
+  await page.keyboard.press("Escape");
 
   const completion = "Smoke passes";
   const artifact = "reports/browser.txt";
@@ -488,7 +492,7 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
     .getByRole("article", { name: `Completed · browser-worker · ${claimed.goal}`, exact: true })).click();
   const resultDetails = board.getByRole("region", { name: "Result details" });
   await resultDetails.getByText("Terminal output verified", { exact: true }).waitFor();
-  await control("Create follow-up", resultDetails).click();
+  await control("Follow-up task", resultDetails).click();
   await compose.waitFor();
   assert.equal(await compose.getByLabel("Goal", { exact: true }).inputValue(), claimed.goal);
   assert.equal(await compose.getByLabel("Done when").inputValue(), completion);
@@ -501,6 +505,14 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
   await page.waitForFunction(() => document.activeElement?.id === "terminal-capture");
 }
 
+// Refresh board sits in the header, or in its More actions on a board under 1200 px.
+async function clickRefresh(board) {
+  const button = board.locator("#reload-board");
+  if (await button.isVisible()) return button.click();
+  await board.locator("#board-more-actions-button").click();
+  await board.getByRole("menuitem", { name: "Refresh board", exact: true }).click();
+}
+
 async function fillGoalDraft(board, title, reviewerPane) {
   await board.getByRole("button", { name: "New goal", exact: true }).click();
   const goal = board.getByRole("region", { name: "New goal", exact: true });
@@ -508,11 +520,11 @@ async function fillGoalDraft(board, title, reviewerPane) {
   await goal.getByLabel("Lead", { exact: true }).selectOption("browser-lead");
   await goal.getByRole("checkbox", { name: "browser-worker" }).check();
   if (reviewerPane) {
-    await goal.getByRole("button", { name: "Add existing terminal", exact: true }).click();
-    const register = board.getByRole("region", { name: "Add existing terminal", exact: true });
+    await goal.getByRole("button", { name: "Add an open terminal", exact: true }).click();
+    const register = board.getByRole("region", { name: "Add an open terminal", exact: true });
     await register.getByLabel("Agent terminal").selectOption(reviewerPane);
-    await register.getByLabel("Participant name").fill("browser-reviewer");
-    await register.getByRole("button", { name: "Register participant", exact: true }).click();
+    await register.getByLabel("Name", { exact: true }).fill("browser-reviewer");
+    await register.getByRole("button", { name: "Add to board", exact: true }).click();
     await goal.waitFor();
     assert.equal(await goal.getByLabel("Goal", { exact: true }).inputValue(), title);
     assert.equal(await goal.getByLabel("Lead", { exact: true }).inputValue(), "browser-lead");
@@ -554,7 +566,7 @@ async function exerciseGoalPlan(page, browser, launchUrl, workspace, shell, page
   try {
     await goal.getByRole("button", { name: "Create goal" }).click();
     await goal.getByText(/daemon did not confirm the action/i).waitFor();
-    await board.getByRole("button", { name: "Refresh board", exact: true }).click();
+    await clickRefresh(board);
     refreshAllowed.resolve();
     await waitForGoalHandoff(board, goal);
   } finally {
