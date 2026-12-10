@@ -1,7 +1,7 @@
 use super::{BoardScrollRegion, DaedalusApp, close_goal_lead_picker_unless};
 use daedalus_proto::agent_bus::Outcome;
 use daedalus_ui::agent_board::plans::back_action;
-use daedalus_ui::agent_board::{self, Action, BoardLayout, EditorKind, PlanAction};
+use daedalus_ui::agent_board::{self, Action, BoardLayout, PlanAction};
 use daedalus_ui::input::SearchMove;
 use winit::keyboard::{Key, NamedKey};
 
@@ -244,7 +244,7 @@ impl DaedalusApp {
 
     fn move_task_filter_focus(&mut self, current: &Action, forward: bool) -> bool {
         let panel = &self.state.agent_board;
-        if !matches!(current, Action::TaskFilter | Action::Filter(_)) {
+        if !matches!(current, Action::TaskFilter | Action::FilterWork(_)) {
             return false;
         }
         if !panel.task_filter_open {
@@ -257,13 +257,13 @@ impl DaedalusApp {
         let Some(board) = &panel.snapshot else {
             return false;
         };
-        let choices = [Action::TaskFilter, Action::Filter(None)]
+        let choices = [Action::TaskFilter, Action::FilterWork(None)]
             .into_iter()
             .chain(
                 board
                     .participants
                     .iter()
-                    .map(|member| Action::Filter(Some(member.name.clone()))),
+                    .map(|member| Action::FilterWork(Some(member.name.clone()))),
             )
             .collect::<Vec<_>>();
         let index = choices
@@ -374,44 +374,44 @@ impl DaedalusApp {
         reverse: bool,
     ) {
         let Some(board) = board else { return };
+        // Each region's controls join the order where the region starts, including the
+        // ones scrolled out of view.
+        let mut pending: Vec<_> = BoardScrollRegion::ALL
+            .into_iter()
+            .filter_map(|region| region.scroll(board).map(|scroll| (region, scroll)))
+            .collect();
+        let scrolled = |action: &Action| {
+            BoardScrollRegion::ALL.into_iter().any(|region| {
+                region
+                    .scroll(board)
+                    .is_some_and(|scroll| scroll.actions.contains(action))
+            })
+        };
         let mut choices = Vec::new();
-        let mut list = board.list_scroll.as_ref();
         for item in &board.items {
             let visible = item.visible_rect();
-            let position = (visible.x, visible.y);
-            let inspector_back =
-                matches!(item.action, Some(Action::CloseDetails | Action::CancelEdit))
-                    && board
-                        .inspector
-                        .is_some_and(|bounds| bounds.contains(position.0, position.1));
-            if list.is_some_and(|scroll| {
-                scroll.viewport.contains(position.0, position.1)
-                    || inspector_back
-                    || board
-                        .editor_footer
-                        .is_some_and(|footer| footer.contains(position.0, position.1))
-            }) && let Some(scroll) = list.take()
+            let (x, y) = (visible.x, visible.y);
+            if let Some(index) = pending
+                .iter()
+                .position(|(_, scroll)| scroll.viewport.contains(x, y))
             {
-                choices.extend(scroll.actions.iter());
+                choices.extend(pending.remove(index).1.actions.iter());
             }
             let Some(action) = &item.action else { continue };
-            if board
-                .list_scroll
-                .as_ref()
-                .is_some_and(|scroll| scroll.actions.contains(action))
-                || board
-                    .inspector_scroll
-                    .as_ref()
-                    .is_some_and(|scroll| scroll.actions.contains(action))
-            {
+            if scrolled(action) {
                 continue;
             }
             choices.push(action);
-            if inspector_back && let Some(scroll) = &board.inspector_scroll {
-                choices.extend(scroll.actions.iter());
+            // The drawer's header comes before its rows; its footer after them.
+            if board.drawer().is_some_and(|drawer| drawer.contains(x, y))
+                && let Some(index) = pending
+                    .iter()
+                    .position(|(region, _)| *region == BoardScrollRegion::Drawer)
+            {
+                choices.extend(pending.remove(index).1.actions.iter());
             }
         }
-        if let Some(scroll) = list {
+        for (_, scroll) in pending {
             choices.extend(scroll.actions.iter());
         }
         choices.retain(|action| !matches!(action, Action::Plan(PlanAction::SelectLead(..))));
@@ -433,11 +433,22 @@ impl DaedalusApp {
         } else {
             (index + 1) % choices.len()
         };
-        if let Some(scroll) = &board.inspector_scroll {
-            self.state.agent_board.inspector_offset = scroll.offset;
+        let next = choices[next].clone();
+        self.keep_board_offsets(board);
+        self.focus_agent_board_with_anchor(next);
+    }
+
+    /// Holds every region at the offset it was drawn at, so moving focus scrolls only as
+    /// far as the newly focused control needs.
+    fn keep_board_offsets(&mut self, board: &BoardLayout) {
+        for region in BoardScrollRegion::ALL {
+            if let Some(scroll) = region.scroll(board) {
+                *region.offset(&mut self.state.agent_board) = scroll.offset;
+                if region == BoardScrollRegion::Work {
+                    self.state.agent_board.reveal_inspected_entry = false;
+                }
+            }
         }
-        let anchor = board.list_scroll.as_ref().map(|scroll| scroll.offset);
-        self.focus_agent_board_with_anchor(choices[next].clone(), anchor);
     }
 
     pub(crate) fn scroll_agent_board_by_key(
@@ -446,24 +457,27 @@ impl DaedalusApp {
         current: &Action,
         direction: NamedKey,
     ) -> bool {
-        let inspector = board.inspector_scroll.as_ref().filter(|scroll| {
-            board.list_scroll.is_none()
-                || matches!(
-                    current,
-                    Action::CloseDetails
-                        | Action::CancelEdit
-                        | Action::Submit
-                        | Action::RefreshInbox(_)
-                        | Action::Edit(EditorKind::Message)
-                )
-                || scroll.actions.contains(current)
-        });
-        let (region, scroll) = if let Some(scroll) = inspector {
-            (BoardScrollRegion::Inspector, Some(scroll))
-        } else {
-            (BoardScrollRegion::List, board.list_scroll.as_ref())
-        };
-        let Some(scroll) = scroll else {
+        // The region holding focus scrolls; an open drawer otherwise, then the work.
+        let region = BoardScrollRegion::ALL
+            .into_iter()
+            .find(|region| {
+                region
+                    .scroll(board)
+                    .is_some_and(|scroll| scroll.actions.contains(current))
+            })
+            .or_else(|| {
+                [
+                    BoardScrollRegion::Drawer,
+                    BoardScrollRegion::Work,
+                    BoardScrollRegion::Team,
+                    BoardScrollRegion::Conversation,
+                ]
+                .into_iter()
+                .find(|region| region.scroll(board).is_some())
+            });
+        let Some((region, scroll)) =
+            region.and_then(|region| region.scroll(board).map(|scroll| (region, scroll)))
+        else {
             return false;
         };
         let next = match direction {
@@ -488,33 +502,28 @@ impl DaedalusApp {
             return;
         }
         let panel = &mut self.state.agent_board;
+        *region.offset(panel) = offset;
         let fallback = match region {
-            BoardScrollRegion::Inspector => {
-                panel.inspector_offset = offset;
-                if panel
-                    .editor
-                    .as_ref()
-                    .is_some_and(|editor| editor.kind == EditorKind::NewGoal)
-                {
-                    Action::CancelEdit
-                } else {
-                    Action::CloseDetails
-                }
-            }
-            BoardScrollRegion::List => {
-                panel.list_offset = offset;
-                panel.reveal_inspected_entry = false;
-                if panel.workspace_picker_return.is_some() {
-                    Action::WorkspacePicker
-                } else if panel.editor.as_ref().is_some_and(|editor| {
-                    editor.kind.is_plan() && editor.kind != EditorKind::NewGoal
-                }) {
+            BoardScrollRegion::Drawer => {
+                if panel.editor.is_some() {
                     Action::CancelEdit
                 } else if panel.plans.view.is_some() {
                     back_action(panel)
                 } else {
-                    Action::Toggle
+                    Action::CloseDetails
                 }
+            }
+            BoardScrollRegion::Work if panel.workspace_picker_return.is_some() => {
+                Action::WorkspacePicker
+            }
+            BoardScrollRegion::NeedsYou
+            | BoardScrollRegion::Work
+            | BoardScrollRegion::Team
+            | BoardScrollRegion::Conversation => {
+                if region == BoardScrollRegion::Work {
+                    panel.reveal_inspected_entry = false;
+                }
+                Action::Toggle
             }
         };
         if panel.focused.as_ref().is_some_and(|action| {
@@ -530,37 +539,26 @@ impl DaedalusApp {
     }
 
     pub(crate) fn focus_agent_board(&mut self, action: Action) {
-        let board = self
+        if let Some(board) = self
             .compute_current_layout()
-            .and_then(|layout| layout.agent_board);
-        if let Some(scroll) = board
-            .as_ref()
-            .and_then(|board| board.inspector_scroll.as_ref())
+            .and_then(|layout| layout.agent_board)
         {
-            self.state.agent_board.inspector_offset = scroll.offset;
+            self.keep_board_offsets(&board);
         }
-        let anchor = board
-            .as_ref()
-            .and_then(|board| board.list_scroll.as_ref())
-            .map(|scroll| scroll.offset);
-        self.focus_agent_board_with_anchor(action, anchor);
+        self.focus_agent_board_with_anchor(action);
     }
 
-    fn focus_agent_board_with_anchor(&mut self, action: Action, anchor: Option<f32>) {
+    fn focus_agent_board_with_anchor(&mut self, action: Action) {
         close_goal_lead_picker_unless(&mut self.state.agent_board.editor, &action);
-        if let Some(first) = anchor {
-            self.state.agent_board.list_offset = first;
-            self.state.agent_board.reveal_inspected_entry = false;
-        }
-        if !matches!(action, Action::TaskFilter | Action::Filter(_))
+        if !matches!(action, Action::TaskFilter | Action::FilterWork(_))
             && std::mem::take(&mut self.state.agent_board.task_filter_open)
         {
-            self.state.agent_board.list_offset = 0.;
+            self.state.agent_board.work_offset = 0.;
         }
         if !matches!(action, Action::InboxPicker | Action::Inbox(_))
             && std::mem::take(&mut self.state.agent_board.inbox_picker_open)
         {
-            self.state.agent_board.list_offset = 0.;
+            self.state.agent_board.conversation_offset = 0.;
         }
         if let Action::Field(field, session) = action {
             self.activate_editor_field(field, session);

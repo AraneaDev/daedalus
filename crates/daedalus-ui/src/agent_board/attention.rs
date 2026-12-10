@@ -1,8 +1,8 @@
 pub use super::model::AttentionTarget;
 use super::model::Target;
 use super::{
-    Action, AgentBoard, Appearance, EditorKind, PlanAction, PlanView, Rows, Tab, control,
-    is_visible, label, plan_queries,
+    Action, AgentBoard, Appearance, EditorKind, PlanAction, PlanView, Rows, control, is_visible,
+    label, plan_queries,
 };
 use crate::state::AppState;
 use daedalus_proto::agent_bus::Board;
@@ -52,7 +52,6 @@ impl AttentionTarget {
     pub fn resolve(&self, state: &AppState) -> Option<Action> {
         let panel = &state.agent_board;
         if !is_visible(state)
-            || panel.tab != Tab::Tasks
             || panel
                 .editor
                 .as_ref()
@@ -91,7 +90,6 @@ impl AgentBoard {
             return false;
         };
         self.focused = Some(Action::Attention(target));
-        self.list_offset = 0.;
         true
     }
 }
@@ -124,14 +122,11 @@ impl AppState {
         }) {
             return;
         }
-        let focus = decisions
-            .iter()
-            .find(available)
-            .map_or(Action::Tab(Tab::Tasks), |item| {
-                Action::Attention(item.target.clone())
-            });
+        let focus = decisions.iter().find(available).map_or_else(
+            || self.agent_board.region_focus(),
+            |item| Action::Attention(item.target.clone()),
+        );
         self.agent_board.focused = Some(focus);
-        self.agent_board.list_offset = 0.;
     }
 }
 

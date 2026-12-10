@@ -80,13 +80,13 @@ fn board_activity_filters_keep_retained_results_and_resolve_captured_task_titles
     }
     let has =
         |rows: &Rows, expected: &str| rows.iter().flatten().any(|(label, _, _)| label == expected);
-    panel.activity_type = ActivityType::Messages;
+    panel.conversation.kind = ActivityType::Messages;
     let rows = activity_rows(&panel, &board, 900., 1.);
     assert!(has(&rows, "reviewer → lead · Build log attached"));
     assert!(!has(&rows, "Suite failed"));
 
-    panel.activity_type = ActivityType::Results;
-    panel.activity_participant = Some("reviewer".into());
+    panel.conversation.kind = ActivityType::Results;
+    panel.conversation.agent = Some("reviewer".into());
     let rows = activity_rows(&panel, &board, 900., 1.);
     assert!(rows.iter().flatten().any(|(label, _, action)| {
         label == "Blocked · reviewer · Check release notes"
@@ -94,7 +94,7 @@ fn board_activity_filters_keep_retained_results_and_resolve_captured_task_titles
     }));
     assert!(!has(&rows, "Older blocked result"));
 
-    panel.activity_participant = Some("observer".into());
+    panel.conversation.agent = Some("observer".into());
     let rows = activity_rows(&panel, &board, 900., 1.);
     assert!(has(&rows, &format!("Blocked · observer · Task {expired}")));
     assert!(!has(&rows, "Suite failed"));

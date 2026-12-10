@@ -3,7 +3,8 @@ use daedalus_proto::agent_bus::{ApprovalMode, Request};
 use daedalus_proto::{PaneId, WorkspaceId};
 use daedalus_ui::agent_board::plans::back_action;
 use daedalus_ui::agent_board::{
-    self, Action, ActivityType, AgentBoard, Editor, EditorKind, Field, Tab,
+    self, Action, AgentBoard, ConversationFilter, Drawer, Editor, EditorKind, Field, GoalView,
+    PlanAction, PlanView, Popover,
 };
 use daedalus_ui::layout::HitTarget;
 use daedalus_ui::state::ConnectionState;
@@ -44,15 +45,23 @@ impl DaedalusApp {
             }
             Action::Toggle if visible => self.close_agent_board(workspace),
             Action::Toggle => self.open_agent_board(),
-            Action::Tab(tab)
-                if tab == panel.tab
-                    && panel
-                        .editor
-                        .as_ref()
-                        .is_some_and(|editor| editor.kind == EditorKind::NewGoal) => {}
             Action::SetupNext | Action::FocusApprovals => unreachable!(),
-            Action::Tab(_) | Action::ParticipantTasks(_) => {
-                if !self.switch_tab(action) {
+            Action::OpenDrawer(drawer) => {
+                self.open_drawer(drawer);
+                return;
+            }
+            Action::CloseDrawer => {
+                if !self.close_drawer(workspace) {
+                    return;
+                }
+            }
+            Action::Popover(popover) => {
+                if !toggle_popover(panel, visible, popover) {
+                    return;
+                }
+            }
+            Action::ParticipantTasks(name) => {
+                if !filter_tasks(panel, Some(name)) {
                     return;
                 }
             }
@@ -76,12 +85,9 @@ impl DaedalusApp {
             Action::Plan(action) => self.activate_plan(action),
             Action::Edit(kind) if kind.is_plan() => self.open_plan_editor(kind),
             Action::RefreshInbox(name) => self.refresh_inbox(name),
-            Action::ActivityType(kind) => select_activity_type(panel, visible, kind),
+            Action::Conversation(filter) => select_conversation(panel, visible, filter),
             Action::ActivityParticipantPicker => {
                 toggle_activity_participant_picker(panel, visible);
-            }
-            Action::ActivityParticipant(name) => {
-                select_activity_participant(panel, visible, name);
             }
             Action::RefreshActivity => {
                 let after = panel.timeline_cursor;
@@ -127,7 +133,7 @@ impl DaedalusApp {
                 }
             }
             Action::TaskFilter => toggle_task_filter(panel),
-            Action::Filter(name) => {
+            Action::FilterWork(name) => {
                 if !filter_tasks(panel, name) {
                     return;
                 }
@@ -246,7 +252,6 @@ impl DaedalusApp {
             agent_board::SetupStep::ChooseOrchestrator(name) => Action::Lead(name),
             agent_board::SetupStep::Reconnect(name) => Action::Edit(EditorKind::Reconnect(name)),
         };
-        self.activate_agent_board(Action::Tab(Tab::Participants));
         if matches!(focus, Action::Edit(EditorKind::Join(_))) {
             self.activate_agent_board(focus);
         } else {
@@ -268,8 +273,7 @@ impl DaedalusApp {
                         .is_none_or(|board| board.active.is_some())
                     || agent_board::plans::can_create(&self.state)
             } else {
-                panel.tab == Tab::Participants
-                    || panel.plans.view.is_some()
+                panel.plans.view.is_some()
                     || panel.snapshot.as_ref().is_none_or(|board| {
                         board
                             .orchestrator
@@ -324,49 +328,49 @@ impl DaedalusApp {
         self.schedule_resize_flush();
     }
 
-    fn switch_tab(&mut self, action: Action) -> bool {
+    fn open_drawer(&mut self, drawer: Drawer) {
+        let route = match drawer {
+            Drawer::Task(task) => Action::TaskDetails(task),
+            Drawer::Result(sequence) => Action::ResultDetails(sequence),
+            Drawer::Goal(view) => {
+                // The goal line opened it, so closing it returns there.
+                self.state.agent_board.drawer_return =
+                    Some(Action::OpenDrawer(Drawer::Goal(view.clone())));
+                Action::Plan(PlanAction::Open(match view {
+                    GoalView::Plan(id) => PlanView::Plan(id),
+                    GoalView::History => PlanView::Overview,
+                }))
+            }
+            Drawer::Edit(kind) => Action::Edit(kind),
+            // The agent drawer comes with the team cards.
+            Drawer::Agent(_) => return,
+        };
+        self.activate_agent_board(route);
+    }
+
+    /// Closes whatever the drawer shows and returns focus to what opened it.
+    fn close_drawer(&mut self, workspace: Option<WorkspaceId>) -> bool {
         let panel = &mut self.state.agent_board;
-        let (tab, focus) = match action {
-            Action::Tab(tab) => (tab, Action::Tab(tab)),
-            Action::ParticipantTasks(name)
-                if panel.tab == Tab::Participants
-                    && panel.snapshot.as_ref().is_some_and(|board| {
-                        board.participants.iter().any(|member| member.name == name)
-                    }) =>
-            {
-                panel.filter = Some(name);
-                (Tab::Tasks, Action::TaskFilter)
-            }
-            _ => return false,
-        };
-        panel.attention_return = None;
-        panel.tab = tab;
-        panel.list_offset = 0.;
-        panel.details = None;
-        panel.plans.view = None;
-        panel.editor = None;
-        panel.suspended_goal = None;
-        panel.inbox_load_pending = false;
-        panel.focused = Some(focus);
-        let request = match tab {
-            Tab::Activity => Some(Request::Timeline {
-                after: panel.timeline_cursor,
-            }),
-            Tab::Inbox => {
-                panel.select_default_inbox();
-                if panel.snapshot.is_none() {
-                    Some(Request::Board)
-                } else {
-                    panel.schedule_inbox_read()
-                }
-            }
-            _ => None,
-        };
-        if let Some(request) = request {
-            self.request_agent_board(request);
+        if panel.editor.is_some() {
+            return self.cancel_edit(workspace);
         }
-        self.save_workspace_view(|view| view.board_tab = tab);
-        true
+        if panel.plans.view.take().is_some() {
+            panel.drawer_offset = 0.;
+            if !panel.restore_attention_focus() {
+                panel.focused = Some(
+                    panel
+                        .drawer_return
+                        .take()
+                        .unwrap_or_else(|| panel.goal_line_action()),
+                );
+            }
+            return true;
+        }
+        if panel.details.is_some() {
+            self.close_task_details();
+            return true;
+        }
+        false
     }
 
     fn select_inbox(&mut self, name: String) -> bool {
@@ -379,15 +383,8 @@ impl DaedalusApp {
             return false;
         }
         panel.attention_return = None;
-        if panel.tab != Tab::Inbox || panel.inbox_picker_open {
-            panel.list_offset = 0.;
-        }
         panel.inbox_picker_open = false;
-        panel.tab = Tab::Inbox;
         panel.focused = Some(Action::RefreshInbox(name.clone()));
-        panel.inspector_offset = 0.;
-        panel.details = None;
-        panel.plans.view = None;
         panel.inbox_member = Some(name.clone());
         if let Some(workspace) = panel.workspace {
             panel.inbox_selections.insert(workspace, name.clone());
@@ -396,17 +393,13 @@ impl DaedalusApp {
             self.request_agent_board(request);
         }
         let selection = self.state.agent_board.inbox_member.clone();
-        self.save_workspace_view(|view| {
-            view.board_tab = Tab::Inbox;
-            view.board_inbox = selection;
-        });
+        self.save_workspace_view(|view| view.board_inbox = selection);
         true
     }
 
     fn refresh_inbox(&mut self, name: String) {
         let panel = &mut self.state.agent_board;
-        if panel.tab == Tab::Inbox
-            && panel.inbox_member.as_ref() == Some(&name)
+        if panel.inbox_member.as_ref() == Some(&name)
             && let Some(request) = panel.schedule_inbox_read()
         {
             self.request_agent_board(request);
@@ -445,6 +438,8 @@ impl DaedalusApp {
     fn open_editor(&mut self, kind: EditorKind) {
         let panel = &mut self.state.agent_board;
         if let Some(snapshot) = panel.snapshot.as_ref() {
+            // The control that opened the drawer takes focus back when it closes.
+            panel.drawer_return = Some(Action::Edit(kind.clone()));
             let mut editor = Editor::new(kind, snapshot);
             if editor.kind == EditorKind::Message
                 && let Some(name) = panel.inbox_member.as_ref()
@@ -465,7 +460,7 @@ impl DaedalusApp {
                     .map(|field| Action::Field(*field, editor.session)),
             };
             panel.editor = Some(editor);
-            panel.list_offset = 0.;
+            panel.drawer_offset = 0.;
             if !panel.needs_review {
                 panel.error = None;
             }
@@ -483,9 +478,7 @@ impl DaedalusApp {
             .as_ref()
             .is_some_and(|editor| editor.kind.is_plan());
         let goal_editor = closed_editor.is_some_and(|editor| editor.kind == EditorKind::NewGoal);
-        if !goal_editor {
-            panel.list_offset = 0.;
-        }
+        panel.drawer_offset = 0.;
         if plan_editor && panel.plans.view.is_some() {
             panel.focused = Some(back_action(panel));
         } else if !panel.restore_attention_focus() {
@@ -494,7 +487,10 @@ impl DaedalusApp {
             } else if panel.details.is_some() {
                 Action::CloseDetails
             } else {
-                Action::Tab(panel.tab)
+                panel
+                    .drawer_return
+                    .take()
+                    .unwrap_or_else(|| panel.region_focus())
             });
         }
         true
@@ -515,7 +511,7 @@ impl DaedalusApp {
                     let panel = &mut self.state.agent_board;
                     if panel.editor_submitting() {
                         panel.focused = Some(Action::CancelEdit);
-                        panel.list_offset = 0.;
+                        panel.drawer_offset = 0.;
                     }
                 }
                 Err(error) => {
@@ -527,7 +523,7 @@ impl DaedalusApp {
                         // Picker focus would scroll back past the error.
                         panel.focused = Some(Action::Submit);
                     }
-                    panel.list_offset = f32::MAX;
+                    panel.drawer_offset = f32::MAX;
                 }
             }
         }
@@ -536,7 +532,7 @@ impl DaedalusApp {
 
     fn save_mode(&mut self, visible: bool) -> bool {
         let panel = &mut self.state.agent_board;
-        if !visible || panel.tab != Tab::Participants || panel.editor.is_some() {
+        if !visible || panel.editor.is_some() {
             return false;
         }
         let Some(draft) = panel.approval_draft else {
@@ -585,8 +581,10 @@ impl DaedalusApp {
             context,
             details: panel.details,
             attention: panel.attention_return.clone(),
-            list_offset: panel.list_offset,
-            inspector_offset: panel.inspector_offset,
+            team_offset: panel.team_offset,
+            work_offset: panel.work_offset,
+            conversation_offset: panel.conversation_offset,
+            drawer_offset: panel.drawer_offset,
             refresh: None,
         });
         panel.attention_return = None;
@@ -602,23 +600,41 @@ impl DaedalusApp {
 
 fn toggle_workspace_picker(panel: &mut AgentBoard) {
     if let Some(first) = panel.workspace_picker_return.take() {
-        panel.list_offset = first;
+        panel.work_offset = first;
     } else {
-        panel.workspace_picker_return = Some(std::mem::take(&mut panel.list_offset));
+        panel.workspace_picker_return = Some(std::mem::take(&mut panel.work_offset));
     }
     panel.focused = Some(Action::WorkspacePicker);
 }
 
-/// Focuses `action` and scrolls the list back to the top.
-fn focus_list(panel: &mut AgentBoard, action: Action) {
-    panel.focused = Some(action);
-    panel.list_offset = 0.;
+/// Opens or closes a header popover. Until the popover is drawn, the policy chip leads to
+/// the approval policy controls in the Team region.
+fn toggle_popover(panel: &mut AgentBoard, visible: bool, popover: Option<Popover>) -> bool {
+    if !visible || panel.popover == popover {
+        return false;
+    }
+    let opener = panel.popover.take().map(|open| Action::Popover(Some(open)));
+    panel.popover = popover;
+    panel.focused = match popover {
+        Some(Popover::Policy) => {
+            let Some(mode) = panel.snapshot.as_ref().map(|board| board.mode) else {
+                panel.popover = None;
+                return false;
+            };
+            Some(Action::Mode(
+                panel.approval_draft.map_or(mode, |draft| draft.mode),
+            ))
+        }
+        Some(Popover::MoreActions) => Some(Action::Popover(popover)),
+        None => opener,
+    };
+    true
 }
 
 fn toggle_inbox_picker(panel: &mut AgentBoard, visible: bool) {
-    if visible && panel.tab == Tab::Inbox && panel.inbox_member.is_some() {
+    if visible && panel.inbox_member.is_some() {
         panel.inbox_picker_open = !panel.inbox_picker_open;
-        focus_list(panel, Action::InboxPicker);
+        panel.focused = Some(Action::InboxPicker);
     }
 }
 
@@ -631,31 +647,33 @@ fn attention_back(panel: &mut AgentBoard) {
     }
 }
 
-fn select_activity_type(panel: &mut AgentBoard, visible: bool, kind: ActivityType) {
-    if visible && panel.tab == Tab::Activity {
-        panel.activity_type = kind;
-        focus_list(panel, Action::ActivityType(kind));
+/// Applies a conversation filter: a kind from the filter buttons, or an agent from the
+/// open picker.
+fn select_conversation(panel: &mut AgentBoard, visible: bool, filter: ConversationFilter) {
+    if !visible {
+        return;
     }
-}
-
-fn toggle_activity_participant_picker(panel: &mut AgentBoard, visible: bool) {
-    if visible && panel.tab == Tab::Activity {
-        panel.activity_participant_open = !panel.activity_participant_open;
-        focus_list(panel, Action::ActivityParticipantPicker);
-    }
-}
-
-fn select_activity_participant(panel: &mut AgentBoard, visible: bool, name: Option<String>) {
-    if visible
-        && panel.tab == Tab::Activity
-        && panel.activity_participant_open
-        && name
+    if filter.kind != panel.conversation.kind {
+        panel.focused = Some(Action::Conversation(filter.clone()));
+        panel.conversation = filter;
+        panel.conversation_offset = 0.;
+    } else if panel.activity_participant_open
+        && filter
+            .agent
             .as_deref()
             .is_none_or(|name| agent_board::has_activity_participant(panel, name))
     {
         panel.activity_participant_open = false;
-        panel.activity_participant = name;
-        focus_list(panel, Action::ActivityParticipantPicker);
+        panel.conversation = filter;
+        panel.focused = Some(Action::ActivityParticipantPicker);
+        panel.conversation_offset = 0.;
+    }
+}
+
+fn toggle_activity_participant_picker(panel: &mut AgentBoard, visible: bool) {
+    if visible {
+        panel.activity_participant_open = !panel.activity_participant_open;
+        panel.focused = Some(Action::ActivityParticipantPicker);
     }
 }
 
@@ -701,11 +719,10 @@ fn select_participant(panel: &mut AgentBoard, field: Field, session: Uuid, name:
 }
 
 fn toggle_task_filter(panel: &mut AgentBoard) {
-    if panel.tab == Tab::Tasks
-        && panel
-            .snapshot
-            .as_ref()
-            .is_some_and(|board| !board.participants.is_empty())
+    if panel
+        .snapshot
+        .as_ref()
+        .is_some_and(|board| !board.participants.is_empty())
     {
         panel.task_filter_open = !panel.task_filter_open;
         panel.focused = Some(Action::TaskFilter);
@@ -725,15 +742,14 @@ fn filter_tasks(panel: &mut AgentBoard, name: Option<String>) -> bool {
     panel.task_filter_open = false;
     panel.focused = Some(Action::TaskFilter);
     panel.attention_return = None;
-    panel.filter = name;
+    panel.work_filter = name;
     panel.details = None;
-    panel.list_offset = 0.;
+    panel.work_offset = 0.;
     true
 }
 
 fn draft_mode(panel: &mut AgentBoard, visible: bool, mode: ApprovalMode) -> bool {
     if !visible
-        || panel.tab != Tab::Participants
         || panel.editor.is_some()
         || panel.active_request.as_ref().is_some_and(Request::is_write)
         || panel.deferred.as_ref().is_some_and(Request::is_write)
@@ -784,23 +800,29 @@ fn close_transient_pickers(panel: &mut AgentBoard, action: &Action) {
     ) {
         panel.confirm_leave = None;
     }
-    if !matches!(action, Action::TaskFilter | Action::Filter(_)) {
+    if !matches!(action, Action::TaskFilter | Action::FilterWork(_)) {
         panel.task_filter_open = false;
     }
     if !matches!(
         action,
-        Action::ActivityParticipantPicker | Action::ActivityParticipant(_)
+        Action::ActivityParticipantPicker | Action::Conversation(_)
     ) {
         panel.activity_participant_open = false;
     }
     if !matches!(action, Action::InboxPicker | Action::Inbox(_)) {
         panel.inbox_picker_open = false;
     }
+    if !matches!(
+        action,
+        Action::Popover(_) | Action::Mode(_) | Action::SaveMode
+    ) {
+        panel.popover = None;
+    }
     if matches!(
         action,
-        Action::Tab(_)
+        Action::OpenDrawer(_)
             | Action::TaskDetails(_)
-            | Action::Filter(_)
+            | Action::FilterWork(_)
             | Action::ResultDetails(_)
             | Action::Inbox(_)
     ) {

@@ -310,7 +310,7 @@ pub(super) fn board_label_width(span: f32, scale: f32) -> f32 {
 
 #[cfg(test)]
 mod label_cache_tests {
-    use super::super::{AgentBoard, Details, Tab, layout};
+    use super::super::{AgentBoard, Details, layout};
     use super::*;
     use crate::{layout::Rect, state::AppState};
     use daedalus_proto::{
@@ -393,7 +393,6 @@ mod label_cache_tests {
     #[test]
     fn compact_activity_layout_keeps_only_the_latest_wrapped_result() {
         let mut state = state();
-        state.agent_board.tab = Tab::Activity;
         for sequence in 1..=4 {
             state.agent_board.timeline.push(Event {
                 sequence,

@@ -3,7 +3,6 @@ use super::*;
 #[test]
 fn activity_distinguishes_loading_empty_and_failed_refreshes() {
     use daedalus_proto::agent_bus::{Event, EventKind, EventPage, Reply};
-    use daedalus_ui::agent_board::Tab;
 
     let mut w = Workbench::new();
     let ws = workspace("Activity states");
@@ -18,7 +17,7 @@ fn activity_distinguishes_loading_empty_and_failed_refreshes() {
     };
     let loading = "Loading activity…";
     let empty = "The Agent Board has no recorded activity.";
-    w.app.activate_agent_board(Action::Tab(Tab::Activity));
+    w.app.activate_agent_board(Action::RefreshActivity);
     for (width, expected_width) in [(320., 44.), (1120., 36.)] {
         let board = daedalus_ui::agent_board::layout(
             &w.app.state,
@@ -110,14 +109,11 @@ fn activity_distinguishes_loading_empty_and_failed_refreshes() {
     assert!(has(&w, "Activity refresh unavailable"));
     assert!(has(&w, retained));
     assert!(!has(&w, empty));
-    w.app.activate_agent_board(Action::Tab(Tab::Participants));
-    assert!(!has(&w, "Activity refresh unavailable"));
 }
 
 #[test]
 fn inbox_restores_a_saved_selection_and_loads_a_fallback_after_removal() {
     use daedalus_proto::agent_bus::{EventPage, Participant, Reply};
-    use daedalus_ui::agent_board::Tab;
     use daedalus_ui::view_preferences::WorkspaceViewPreferences;
 
     let mut w = Workbench::new();
@@ -129,7 +125,6 @@ fn inbox_restores_a_saved_selection_and_loads_a_fallback_after_removal() {
         .save_workspace(
             id,
             &WorkspaceViewPreferences {
-                board_tab: Tab::Inbox,
                 board_inbox: Some("reviewer".into()),
                 ..Default::default()
             },
@@ -207,7 +202,7 @@ fn inbox_restores_a_saved_selection_and_loads_a_fallback_after_removal() {
         .poll_agent_board(w.app.agent_board_deadline().unwrap());
     let refresh = board_request(&w, id, inbox("builder"));
     w.app.activate_agent_board(Action::RefreshActivity);
-    w.app.activate_agent_board(Action::Tab(Tab::Inbox));
+    w.app.activate_agent_board(Action::Inbox("builder".into()));
     empty_inbox(&mut w, refresh);
     board_reply(
         &mut w,
@@ -244,10 +239,7 @@ fn inbox_restores_a_saved_selection_and_loads_a_fallback_after_removal() {
     w.app.state.agent_board.focused = Some(Action::RefreshInbox("builder".into()));
     board_reply(&mut w, id, refresh, Ok(Board::default()));
     assert_eq!(w.app.state.agent_board.inbox_member, None);
-    assert_eq!(
-        w.app.state.agent_board.focused,
-        Some(Action::Tab(Tab::Inbox))
-    );
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::CheckBoard));
     assert!(
         rendered_board(&w)
             .items
@@ -304,17 +296,18 @@ fn compact_inbox_keeps_the_thread_and_recipient_picker_reachable() {
             .iter()
             .any(|item| item.action == Some(Action::InboxPicker))
     );
+    // The selected thread replaces the list of inbox openers.
     assert!(
         !board
             .items
             .iter()
-            .any(|item| matches!(item.action, Some(Action::Inbox(_))))
+            .any(|item| item.label == "Inbox participants")
     );
     w.app.activate_agent_board(Action::InboxPicker);
     let picker = layout(&w);
     assert!(
         picker
-            .list_scroll
+            .work_scroll
             .as_ref()
             .unwrap()
             .actions
@@ -490,7 +483,6 @@ fn board_participants_and_inbox_rejects_delayed_messages_across_threads_and_work
     let builder = seed["onlineAssignee"].as_str().unwrap();
     let reviewer_name = seed["offlineAssignee"].as_str().unwrap();
     use daedalus_proto::agent_bus::{Event, EventKind, EventPage, Reply};
-    use daedalus_ui::agent_board::Tab;
 
     let mut w = Workbench::new();
     let mut ws = workspace("First board");
@@ -585,7 +577,6 @@ fn board_participants_and_inbox_rejects_delayed_messages_across_threads_and_work
         ..Board::default()
     };
     show_board(&mut w, id, snapshot.clone());
-    w.app.activate_agent_board(Action::Tab(Tab::Participants));
     w.app.activate_agent_board(Action::Request(Request::List));
     let roster = board_request(&w, id, Request::List);
     board_detail(
@@ -638,23 +629,18 @@ fn board_participants_and_inbox_rejects_delayed_messages_across_threads_and_work
         daedalus_ui::layout::Rect::new(0., 0., 1160., 880.),
         1.,
     );
-    let roster = wide
+    // The conversation column keeps the thread under its recipient picker at every width.
+    let picker = wide
         .items
         .iter()
-        .find(|item| item.action == Some(Action::Inbox(lead.into())))
+        .find(|item| item.action == Some(Action::InboxPicker))
         .unwrap();
     let thread = wide
         .items
         .iter()
         .find(|item| item.label == format!("Inbox for {lead}"))
         .unwrap();
-    assert!(roster.rect.right() < thread.rect.x);
-    assert!(
-        !wide
-            .items
-            .iter()
-            .any(|item| item.action == Some(Action::InboxPicker))
-    );
+    assert!(picker.rect.bottom() <= thread.rect.y);
     let first = board_request(
         &w,
         id,
@@ -752,7 +738,6 @@ fn board_participants_and_inbox_rejects_delayed_messages_across_threads_and_work
     w.app.open_agent_board();
     w.app.poll_agent_board(Instant::now());
     let restored = board_request(&w, id, Request::Board);
-    assert_eq!(w.app.state.agent_board.tab, Tab::Inbox);
     assert_eq!(
         w.app.state.agent_board.inbox_member.as_deref(),
         Some("reviewer")
@@ -763,20 +748,31 @@ fn board_participants_and_inbox_rejects_delayed_messages_across_threads_and_work
 
 #[test]
 fn manual_board_refresh_waits_for_timeline_and_keeps_recovery_after_a_failed_read() {
-    use daedalus_ui::agent_board::Tab;
-
     let mut w = Workbench::new();
     let workspace = workspace("Board refresh recovery");
     let id = workspace.id;
     w.app.state.set_workspaces(vec![workspace]);
     show_board(&mut w, id, Board::default());
     w.app.state.agent_board.needs_review = true;
-    w.app.activate_agent_board(Action::Tab(Tab::Activity));
+    w.app.activate_agent_board(Action::RefreshActivity);
     let timeline = board_request(&w, id, Request::Timeline { after: 0 });
     w.app.activate_agent_board(Action::CheckBoard);
     assert!(w.app.state.agent_board.refresh_queued);
     assert!(!w.app.state.agent_board.checking);
     assert!(w.idle());
+    // A loaded conversation is read again after every board check.
+    board_detail(
+        &mut w,
+        id,
+        timeline,
+        daedalus_proto::agent_bus::Reply::Timeline {
+            page: daedalus_proto::agent_bus::EventPage {
+                cursor: 0,
+                gap: false,
+                events: vec![],
+            },
+        },
+    );
     board_reply(&mut w, id, timeline, Ok(Board::default()));
     let read = board_request(&w, id, Request::Board);
     assert!(w.app.state.agent_board.needs_review);
@@ -803,7 +799,6 @@ fn manual_board_refresh_waits_for_timeline_and_keeps_recovery_after_a_failed_rea
 #[test]
 fn activity_polling_resumes_from_its_cursor_and_replaces_truncated_history() {
     use daedalus_proto::agent_bus::{Event, EventKind, EventPage, Reply};
-    use daedalus_ui::agent_board::Tab;
     use std::time::Duration;
 
     let mut w = Workbench::new();
@@ -811,7 +806,7 @@ fn activity_polling_resumes_from_its_cursor_and_replaces_truncated_history() {
     let id = ws.id;
     w.app.state.set_workspaces(vec![ws]);
     show_board(&mut w, id, Board::default());
-    w.app.activate_agent_board(Action::Tab(Tab::Activity));
+    w.app.activate_agent_board(Action::RefreshActivity);
     let request = board_request(&w, id, Request::Timeline { after: 0 });
     let page = |sequences: std::ops::RangeInclusive<u64>, gap| {
         let cursor = *sequences.end();
@@ -893,14 +888,13 @@ fn activity_polling_resumes_from_its_cursor_and_replaces_truncated_history() {
 #[test]
 fn an_undelivered_brief_offers_copy_brief_in_activity() {
     use daedalus_proto::agent_bus::{Event, EventKind, EventPage, Reply};
-    use daedalus_ui::agent_board::Tab;
 
     let mut w = Workbench::new();
     let ws = workspace("Undelivered brief");
     let id = ws.id;
     w.app.state.set_workspaces(vec![ws]);
     show_board(&mut w, id, Board::default());
-    w.app.activate_agent_board(Action::Tab(Tab::Activity));
+    w.app.activate_agent_board(Action::RefreshActivity);
     let timeline = board_request(&w, id, Request::Timeline { after: 0 });
     board_detail(
         &mut w,

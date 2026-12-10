@@ -2,14 +2,11 @@ use super::*;
 
 #[test]
 fn approval_policy_save_retires_when_refresh_already_confirms_the_choice() {
-    use daedalus_ui::agent_board::Tab;
-
     let mut w = Workbench::new();
     let ws = workspace("Approval policy refresh");
     let id = ws.id;
     w.app.state.set_workspaces(vec![ws]);
     show_board(&mut w, id, Board::default());
-    w.app.activate_agent_board(Action::Tab(Tab::Participants));
     let mode = ApprovalMode::AutoStart;
     w.app.activate_agent_board(Action::Mode(mode));
     assert!(
@@ -51,7 +48,7 @@ fn approval_policy_save_retires_when_refresh_already_confirms_the_choice() {
 #[test]
 fn task_inspector_returns_focus_and_announces_successful_approval() {
     use accesskit::{Live, Role};
-    use daedalus_ui::agent_board::{Tab, layout};
+    use daedalus_ui::agent_board::layout;
     use daedalus_ui::layout::Rect;
 
     let mut w = Workbench::new();
@@ -86,7 +83,7 @@ fn task_inspector_returns_focus_and_announces_successful_approval() {
         },
     );
     let review = layout(&w.app.state, Rect::new(0., 0., 440., 560.), 1.)
-        .list_scroll
+        .work_scroll
         .unwrap()
         .actions
         .into_iter()
@@ -156,10 +153,7 @@ fn task_inspector_returns_focus_and_announces_successful_approval() {
     let refresh = board_request(&w, id, Request::Board);
     board_reply(&mut w, id, refresh, Ok(Board::default()));
     w.app.activate_agent_board(Action::CloseDetails);
-    assert_eq!(
-        w.app.state.agent_board.focused,
-        Some(Action::Tab(Tab::Tasks))
-    );
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::CheckBoard));
 }
 
 #[test]
@@ -356,14 +350,11 @@ fn agent_board_approves_the_visible_proposal_and_ignores_retired_replies() {
 
 #[test]
 fn approval_policy_is_reviewed_before_desktop_saves_it() {
-    use daedalus_ui::agent_board::Tab;
-
     let mut w = Workbench::new();
     let ws = workspace("Approval policy");
     let id = ws.id;
     w.app.state.set_workspaces(vec![ws]);
     show_board(&mut w, id, Board::default());
-    w.app.activate_agent_board(Action::Tab(Tab::Participants));
     let save_action = |w: &Workbench| {
         rendered_board(w)
             .items
@@ -490,7 +481,6 @@ fn late_approval_keeps_a_new_task_detail_open() {
 
 #[test]
 fn keyboard_focus_recovers_when_the_last_approval_disappears() {
-    use daedalus_ui::agent_board::Tab;
     use winit::keyboard::{Key, NamedKey};
 
     let mut w = Workbench::new();
@@ -526,10 +516,7 @@ fn keyboard_focus_recovers_when_the_last_approval_disappears() {
     let ticket = board_request(&w, id, Request::Board);
     board_reply(&mut w, id, ticket, Ok(Board::default()));
 
-    assert_eq!(
-        w.app.state.agent_board.focused,
-        Some(Action::Tab(Tab::Tasks))
-    );
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::CheckBoard));
     w.app
         .agent_board_key(&Key::Named(NamedKey::Enter), None, false);
     assert!(daedalus_ui::agent_board::is_visible(&w.app.state));

@@ -1,6 +1,6 @@
 use super::plan_queries::{self, current_proposal, editor_matches};
 use super::plans::{Pending, back_action};
-use super::{Action, AgentBoard, EditorKind, Field, PlanAction, PlanView, Tab, WorkspaceScope};
+use super::{Action, AgentBoard, EditorKind, Field, PlanAction, PlanView, WorkspaceScope};
 use crate::bridge::AgentBoardCheck;
 use daedalus_proto::WorkspaceId;
 use daedalus_proto::agent_bus::Request;
@@ -56,9 +56,7 @@ impl AgentBoard {
             return BeginOutcome::Ignored;
         }
         let current_inbox = match &request {
-            Request::Inbox { name, .. }
-                if panel.tab == Tab::Inbox && panel.inbox_member.as_ref() == Some(name) =>
-            {
+            Request::Inbox { name, .. } if panel.inbox_member.as_ref() == Some(name) => {
                 Some(name.clone())
             }
             _ => None,
@@ -74,11 +72,8 @@ impl AgentBoard {
             && let Some(blocker) = panel.participant_removal_blocker(name)
         {
             panel.error = Some(blocker.message().into());
-            if panel.tab == Tab::Participants
-                && panel.editor.is_none()
-                && panel.plans.view.is_none()
-            {
-                panel.focused = Some(Action::Tab(Tab::Participants));
+            if panel.editor.is_none() && panel.plans.view.is_none() {
+                panel.focused = Some(Action::Request(Request::List));
             }
             return BeginOutcome::Redraw;
         }
@@ -107,7 +102,7 @@ impl AgentBoard {
             return BeginOutcome::Ignored;
         }
         let ticket = Uuid::new_v4();
-        let current_activity = panel.tab == Tab::Activity && timeline;
+        let current_activity = timeline;
         panel.pending = Some(ticket);
         panel.active_request = Some(request.clone());
         if request == Request::Board
@@ -121,7 +116,7 @@ impl AgentBoard {
         if request.is_write() {
             panel.refresh_queued = false;
             panel.notice = None;
-            panel.write_view = Some((panel.tab, panel.details));
+            panel.write_view = Some(panel.details);
         }
         let expected_mode = match &request {
             Request::Dispatch { .. } => panel.editor.as_ref().map(|editor| editor.mode),
@@ -229,11 +224,14 @@ impl AgentBoard {
                         .filter(|plan| plan.id == id)
                         .map(|_| id);
                     panel.plans.view = Some(PlanView::Plan(id));
+                    // New goal goes away with an active goal; closing the plan focuses the
+                    // goal line in its place.
+                    panel.drawer_return = None;
                     panel.plans.error = None;
                     panel.plans.write_error = false;
                     closed_editor = true;
                 } else if succeeded {
-                    panel.inspector_offset = 0.;
+                    panel.drawer_offset = 0.;
                     panel.plans.error = Some("The daemon did not confirm this goal.".into());
                     panel.plans.write_error = true;
                 }
@@ -254,7 +252,7 @@ impl AgentBoard {
             }
             if closed_editor {
                 panel.editor = None;
-                panel.list_offset = 0.;
+                panel.work_offset = 0.;
                 panel.focused = Some(back_action(panel));
             }
         }
@@ -268,7 +266,7 @@ impl AgentBoard {
             && !current_proposal(board, *plan_id, *revision)
         {
             panel.focused = Some(back_action(panel));
-            panel.list_offset = 0.;
+            panel.work_offset = 0.;
         }
     }
 

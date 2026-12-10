@@ -353,13 +353,38 @@ fn paint_board(
             board.bounds.height,
             theme.border_unfocused,
         ));
-        if let Some(inspector) = board.inspector {
-            quads.push(QuadInstance::new(inspector, theme.bg_sidebar));
+        // The side regions sit on the sidebar surface, a little wider than their rows.
+        let regions = &board.regions;
+        let pad = 8. * s;
+        if board.team_scroll.is_some() || board.conversation_scroll.is_some() {
+            for (region, scroll) in [
+                (Some(regions.team), board.team_scroll.as_ref()),
+                (regions.conversation, board.conversation_scroll.as_ref()),
+            ] {
+                if let (Some(rect), Some(_)) = (region, scroll) {
+                    quads.push(QuadInstance::from_xywh(
+                        rect.x - pad,
+                        rect.y - pad,
+                        rect.width + 2. * pad,
+                        rect.height + 2. * pad,
+                        theme.bg_sidebar,
+                    ));
+                }
+            }
+        }
+        if let Some(drawer) = regions.drawer {
             quads.push(QuadInstance::from_xywh(
-                inspector.x,
-                inspector.y,
+                drawer.x - pad,
+                drawer.y - pad,
+                drawer.width + 2. * pad,
+                drawer.height + 2. * pad,
+                theme.bg_sidebar,
+            ));
+            quads.push(QuadInstance::from_xywh(
+                drawer.x - pad,
+                drawer.y - pad,
                 border_w,
-                inspector.height,
+                drawer.height + 2. * pad,
                 theme.border_unfocused,
             ));
         }
@@ -384,10 +409,10 @@ fn paint_board(
                 clips.push((start..quads.len() as u32, clip));
             }
         }
-        for (track, thumb) in [board.list_scroll.as_ref(), board.inspector_scroll.as_ref()]
+        for (track, thumb) in board
+            .scrolls()
             .into_iter()
-            .flatten()
-            .filter_map(|scroll| scroll.scrollbar)
+            .filter_map(|(_, scroll)| scroll.and_then(|scroll| scroll.scrollbar))
         {
             paint_scrollbar(quads, track, thumb, theme, s);
         }

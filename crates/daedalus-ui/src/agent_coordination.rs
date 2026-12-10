@@ -10,10 +10,53 @@ mod plans;
 mod sync;
 mod task_details;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+/// A board region that scrolls on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum BoardScrollRegion {
-    List,
-    Inspector,
+    NeedsYou,
+    Team,
+    Work,
+    Conversation,
+    Drawer,
+}
+
+impl BoardScrollRegion {
+    pub(super) const ALL: [Self; 5] = [
+        Self::NeedsYou,
+        Self::Team,
+        Self::Work,
+        Self::Conversation,
+        Self::Drawer,
+    ];
+
+    pub(super) fn region(self) -> daedalus_ui::agent_board::Region {
+        use daedalus_ui::agent_board::Region;
+        match self {
+            Self::NeedsYou => Region::NeedsYou,
+            Self::Team => Region::Team,
+            Self::Work => Region::Work,
+            Self::Conversation => Region::Conversation,
+            Self::Drawer => Region::Drawer,
+        }
+    }
+
+    pub(super) fn scroll(
+        self,
+        board: &daedalus_ui::agent_board::BoardLayout,
+    ) -> Option<&daedalus_ui::agent_board::BoardScroll> {
+        board.scroll(self.region())
+    }
+
+    /// The region's scroll offset, in logical pixels.
+    pub(super) fn offset(self, panel: &mut daedalus_ui::agent_board::AgentBoard) -> &mut f32 {
+        match self {
+            Self::NeedsYou => &mut panel.needs_you_offset,
+            Self::Team => &mut panel.team_offset,
+            Self::Work => &mut panel.work_offset,
+            Self::Conversation => &mut panel.conversation_offset,
+            Self::Drawer => &mut panel.drawer_offset,
+        }
+    }
 }
 
 impl DaedalusApp {
@@ -32,7 +75,7 @@ impl DaedalusApp {
         panel.workspace_picker_return = None;
         panel.focused = Some(Action::Toggle);
         if panel.terminal_visit.is_none() {
-            panel.list_offset = 0.;
+            panel.work_offset = 0.;
         }
         panel.refresh_at = None;
         self.request_redraw();

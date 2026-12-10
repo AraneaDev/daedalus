@@ -11,6 +11,17 @@
       "wide": { "boardWidth": 980, "height": 850 }
     }
   },
+  "board_mission_regions": {
+    "id": "board_mission_regions",
+    "seed": { "participants": ["lead", "worker"] },
+    "regions": ["Needs you", "Team", "Work", "Conversation"],
+    "goalLineEmpty": "No active goal",
+    "viewport": {
+      "wide": { "width": 1440, "height": 900 },
+      "large": { "width": 2560, "height": 1440 },
+      "compact": { "width": 390, "height": 780 }
+    }
+  },
   "board_decision_queue": {
     "id": "board_decision_queue",
     "seed": {

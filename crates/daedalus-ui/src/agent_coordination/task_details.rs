@@ -28,8 +28,9 @@ impl DaedalusApp {
         {
             panel.attention_return = None;
         }
+        panel.plans.view = None;
         panel.details = Some(Details::Task(task));
-        panel.inspector_offset = 0.;
+        panel.drawer_offset = 0.;
         panel.reveal_inspected_entry = true;
         panel.focused = Some(Action::CloseDetails);
     }
@@ -37,8 +38,9 @@ impl DaedalusApp {
     pub(super) fn open_result_details(&mut self, sequence: u64) {
         let panel = &mut self.state.agent_board;
         panel.attention_return = None;
+        panel.plans.view = None;
         panel.details = Some(Details::Result(sequence));
-        panel.inspector_offset = 0.;
+        panel.drawer_offset = 0.;
         panel.reveal_inspected_entry = true;
         panel.focused = Some(Action::CloseDetails);
     }
@@ -47,7 +49,7 @@ impl DaedalusApp {
         let panel = &mut self.state.agent_board;
         if let Some(Details::Cancel { task, .. }) = panel.details {
             panel.details = Some(Details::Task(task));
-            panel.inspector_offset = 0.;
+            panel.drawer_offset = 0.;
             panel.focused = Some(Action::CloseDetails);
         } else {
             panel.dismiss_details(true);
@@ -62,7 +64,7 @@ impl DaedalusApp {
                 redispatch,
                 stage,
             });
-            panel.inspector_offset = 0.;
+            panel.drawer_offset = 0.;
             panel.focused = Some(Action::CloseDetails);
         }
     }
@@ -104,7 +106,7 @@ impl DaedalusApp {
             );
             panel.focused = Some(Action::ParticipantPicker(Field::To, editor.session));
             panel.editor = Some(editor);
-            panel.list_offset = 0.;
+            panel.drawer_offset = 0.;
         }
     }
 }

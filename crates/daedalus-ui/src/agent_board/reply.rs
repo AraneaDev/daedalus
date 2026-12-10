@@ -1,6 +1,6 @@
 //! Pure reducers that apply an agent board reply to the panel state.
 
-use crate::agent_board::{self, Action, AgentBoard, Editor, EditorKind, Field, InboxReceipt, Tab};
+use crate::agent_board::{self, Action, AgentBoard, Editor, EditorKind, Field, InboxReceipt};
 use daedalus_proto::WorkspaceId;
 use daedalus_proto::agent_bus::{ApprovalMode, Board, Event, EventPage, Request, Task};
 use std::time::{Duration, Instant};
@@ -64,7 +64,7 @@ pub fn take_reply_context(
     let timeline_missing = matches!(active, Some(Request::Timeline { .. }))
         && std::mem::take(&mut panel.timeline_loading);
     let checked = std::mem::take(&mut panel.checking);
-    let same_selection = panel.write_view.take() == Some((panel.tab, panel.details));
+    let same_selection = panel.write_view.take() == Some(panel.details);
     let submitted_editor = panel.submitted_editor.take();
     let redispatch = panel.redispatch.take();
     panel.cancel_stage = None;
@@ -138,21 +138,20 @@ pub fn apply_board_snapshot(
         panel.inbox_selections.remove(&workspace);
     }
     if panel
-        .filter
+        .work_filter
         .as_ref()
         .is_some_and(|name| !board.participants.iter().any(|member| member.name == *name))
     {
-        panel.filter = None;
+        panel.work_filter = None;
     }
     repair_focus_after_snapshot(panel, &board);
     let latest = board.recent.last().map_or(0, |event| event.sequence);
     let more_history = match &context.active {
-        Some(Request::Timeline { after }) if panel.tab == Tab::Activity => {
+        Some(Request::Timeline { after }) => {
             *after < panel.timeline_cursor && panel.timeline_cursor < latest
         }
         Some(Request::Inbox { name, after })
             if context.inbox_receipt == Some(InboxReceipt::Applied)
-                && panel.tab == Tab::Inbox
                 && panel.inbox_member.as_ref() == Some(name) =>
         {
             panel
@@ -169,22 +168,25 @@ pub fn apply_board_snapshot(
     panel.snapshot = Some(board);
     if context.inbox_receipt.is_none()
         && let Some(name) = context.active_inbox()
-        && panel.tab == Tab::Inbox
         && panel.inbox_member.as_ref() == Some(name)
     {
         panel.fail_inbox(name, "Unexpected inbox response.");
     }
     panel.sync_participant_removal_focus();
-    if panel.select_default_inbox() || first_snapshot && panel.tab == Tab::Inbox {
-        panel.inbox_load_pending = panel.inbox_member.is_some();
+    // A thread restored with the workspace loads with the first snapshot; one whose
+    // participant left falls back to the first participant's.
+    if removed_inbox.is_some() && panel.select_default_inbox()
+        || first_snapshot && panel.inbox_member.is_some()
+    {
+        panel.inbox_load_pending = true;
     }
     if inbox_focus_removed {
         panel.focused = Some(match (&panel.focused, &panel.inbox_member) {
             (Some(Action::Inbox(_)), Some(name)) => Action::Inbox(name.clone()),
             (Some(Action::RefreshInbox(_)), Some(name)) => Action::RefreshInbox(name.clone()),
-            _ => Action::Tab(panel.tab),
+            _ => panel.region_focus(),
         });
-        panel.list_offset = 0.;
+        panel.conversation_offset = 0.;
     }
     restore_terminal_visit(panel, visible, ticket);
     if context.checked {
@@ -199,11 +201,9 @@ pub fn apply_board_snapshot(
             panel.notice_expires =
                 (!panel.needs_review).then(|| Instant::now() + agent_board::ROUTINE_NOTICE_TTL);
         }
-        if panel.tab == Tab::Inbox {
-            panel.inbox_load_pending = panel.inbox_member.is_some();
-        } else if panel.tab == Tab::Activity {
-            panel.activity_refresh_pending = true;
-        }
+        // The conversation is on screen, so a refresh reads it too.
+        panel.inbox_load_pending = panel.inbox_member.is_some();
+        panel.activity_refresh_pending = panel.timeline_loaded;
     }
     if visible && context.queued_policy && policy_matches {
         panel.notice = Some(("Approval mode is already current.".into(), false));
@@ -229,31 +229,37 @@ pub fn repair_focus_after_snapshot(panel: &mut AgentBoard, board: &Board) {
         _ => false,
     };
     if missing_action {
-        panel.focused = Some(Action::Tab(panel.tab));
+        panel.focused = Some(panel.region_focus());
     }
     if board.participants.is_empty() {
-        if matches!(panel.focused, Some(Action::TaskFilter | Action::Filter(_))) {
-            panel.focused = Some(Action::Tab(Tab::Tasks));
-            panel.list_offset = 0.;
+        if matches!(
+            panel.focused,
+            Some(Action::TaskFilter | Action::FilterWork(_))
+        ) {
+            panel.focused = Some(panel.region_focus());
+            panel.work_offset = 0.;
         }
         panel.task_filter_open = false;
-    } else if let Some(Action::Filter(Some(name))) = &panel.focused
+    } else if let Some(Action::FilterWork(Some(name))) = &panel.focused
         && !board.participants.iter().any(|member| member.name == *name)
     {
         panel.focused = Some(Action::TaskFilter);
     }
     if panel.details.is_none()
         && let Some(Action::TaskDetails(id)) = panel.focused
-        && board
-            .task(id)
-            .is_none_or(|task| panel.filter.as_ref().is_some_and(|name| task.to != *name))
+        && board.task(id).is_none_or(|task| {
+            panel
+                .work_filter
+                .as_ref()
+                .is_some_and(|name| task.to != *name)
+        })
     {
         panel.focused = Some(if board.participants.is_empty() {
-            Action::Tab(Tab::Tasks)
+            panel.region_focus()
         } else {
             Action::TaskFilter
         });
-        panel.list_offset = 0.;
+        panel.work_offset = 0.;
     }
 }
 
@@ -266,14 +272,16 @@ pub fn restore_terminal_visit(panel: &mut AgentBoard, visible: bool, ticket: Uui
             .is_some_and(|visit| visit.refresh == Some(ticket))
         && let Some(visit) = panel.terminal_visit.take()
     {
-        panel.list_offset = visit.list_offset;
-        panel.inspector_offset = visit.inspector_offset;
+        panel.team_offset = visit.team_offset;
+        panel.work_offset = visit.work_offset;
+        panel.conversation_offset = visit.conversation_offset;
+        panel.drawer_offset = visit.drawer_offset;
         if let Some(agent_board::Details::Task(task)) = visit.details
             && let Some(board) = &panel.snapshot
             && let Some(selected) = board.task(task)
             && (board.proposals.iter().any(|proposal| proposal.id == task)
                 || panel
-                    .filter
+                    .work_filter
                     .as_ref()
                     .is_none_or(|name| selected.to == *name))
         {
@@ -284,14 +292,10 @@ pub fn restore_terminal_visit(panel: &mut AgentBoard, visible: bool, ticket: Uui
             });
             panel.reveal_inspected_entry = true;
             panel.focused = Some(Action::CloseDetails);
-        } else if visit.details.is_some() && panel.tab == Tab::Tasks {
-            panel.focused = Some(if panel.filter.is_some() {
-                Action::TaskFilter
-            } else {
-                Action::Tab(Tab::Tasks)
-            });
+        } else if visit.details.is_some() && panel.work_filter.is_some() {
+            panel.focused = Some(Action::TaskFilter);
         } else {
-            panel.focused = Some(Action::Tab(panel.tab));
+            panel.focused = Some(panel.region_focus());
         }
     }
 }
@@ -343,18 +347,22 @@ pub fn apply_success_follow_ups(
         && panel.editor.as_ref().map(|editor| editor.session) == context.submitted_editor
         && !panel.restore_goal_draft(Some(workspace))
     {
-        panel.editor = None;
+        let closed = panel.editor.take();
         if matches!(context.active, Some(Request::Finish { .. })) {
             panel.details = None;
         }
+        panel.drawer_return = None;
         if !panel.restore_attention_focus() {
             panel.focused = Some(if panel.details.is_some() {
                 Action::CloseDetails
             } else {
-                Action::Tab(panel.tab)
+                closed.map_or_else(
+                    || panel.region_focus(),
+                    |editor| panel.editor_region_focus(&editor.kind),
+                )
             });
         }
-        panel.list_offset = 0.;
+        panel.drawer_offset = 0.;
     }
     if context.same_selection
         && matches!(
@@ -377,7 +385,7 @@ pub fn apply_success_follow_ups(
         let editor = Editor::follow_up(board, Some(task), None);
         panel.focused = Some(Action::ParticipantPicker(Field::To, editor.session));
         panel.editor = Some(editor);
-        panel.list_offset = 0.;
+        panel.drawer_offset = 0.;
     }
 }
 
@@ -387,7 +395,7 @@ pub fn apply_board_error(panel: &mut AgentBoard, error: String, context: &ReplyC
     } else if context.timeline_missing {
         panel.timeline_error = Some(error);
     } else if let Some(name) = context.active_inbox() {
-        if panel.tab == Tab::Inbox && panel.inbox_member.as_ref() == Some(name) {
+        if panel.inbox_member.as_ref() == Some(name) {
             match context.inbox_receipt {
                 Some(InboxReceipt::Applied) => {
                     panel.error =

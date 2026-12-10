@@ -11,19 +11,6 @@ use daedalus_proto::{PaneId, WorkspaceId};
 use std::{collections::HashMap, time::Instant};
 use uuid::Uuid;
 
-#[derive(
-    Debug, Default, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum Tab {
-    #[default]
-    Tasks,
-    #[serde(rename = "agents", alias = "participants")]
-    Participants,
-    Inbox,
-    Activity,
-}
-
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum ActivityType {
     #[default]
@@ -32,13 +19,46 @@ pub enum ActivityType {
     Messages,
 }
 
+/// What the conversation shows: every event, results or messages, for everyone or for one
+/// agent.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ConversationFilter {
+    pub kind: ActivityType,
+    pub agent: Option<String>,
+}
+
+/// Which goal page the goal drawer shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GoalView {
+    Plan(Uuid),
+    History,
+}
+
+/// What the drawer over the work and the conversation shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Drawer {
+    Task(Uuid),
+    Result(u64),
+    Goal(GoalView),
+    Agent(String),
+    Edit(EditorKind),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Popover {
+    Policy,
+    MoreActions,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Toggle,
     WorkspacePicker,
     ChooseWorkspace(WorkspaceId),
     SetupNext,
-    Tab(Tab),
+    OpenDrawer(Drawer),
+    CloseDrawer,
+    Popover(Option<Popover>),
     Focus(PaneId),
     Lead(String),
     /// Turns idle nudges on or off for a participant.
@@ -65,13 +85,12 @@ pub enum Action {
     Inbox(String),
     RefreshInbox(String),
     RefreshActivity,
-    ActivityType(ActivityType),
+    Conversation(ConversationFilter),
     ActivityParticipantPicker,
-    ActivityParticipant(Option<String>),
     CheckBoard,
     TaskFilter,
     FocusApprovals,
-    Filter(Option<String>),
+    FilterWork(Option<String>),
     ParticipantTasks(String),
     TaskDetails(Uuid),
     ResultDetails(u64),
@@ -98,8 +117,10 @@ pub struct TerminalVisit {
     pub context: Option<String>,
     pub details: Option<Details>,
     pub attention: Option<AttentionTarget>,
-    pub list_offset: f32,
-    pub inspector_offset: f32,
+    pub team_offset: f32,
+    pub work_offset: f32,
+    pub conversation_offset: f32,
+    pub drawer_offset: f32,
     pub refresh: Option<Uuid>,
 }
 
@@ -152,8 +173,16 @@ pub struct AgentBoard {
     pub return_to: Option<PaneId>,
     pub terminal_visit: Option<TerminalVisit>,
     pub workspace_picker_return: Option<f32>,
-    pub tab: Tab,
-    pub list_offset: f32,
+    /// The open popover over the header.
+    pub popover: Option<Popover>,
+    /// Where focus returns when the drawer or the popover closes.
+    pub drawer_return: Option<Action>,
+    pub conversation: ConversationFilter,
+    /// Scroll offsets of the Needs you band and the regions, in logical pixels.
+    pub needs_you_offset: f32,
+    pub team_offset: f32,
+    pub work_offset: f32,
+    pub conversation_offset: f32,
     pub focused: Option<Action>,
     pub hovered_action: Option<Action>,
     pub attention_return: Option<AttentionTarget>,
@@ -185,11 +214,9 @@ pub struct AgentBoard {
     pub timeline_loaded: bool,
     pub timeline_loading: bool,
     pub timeline_error: Option<String>,
-    pub activity_type: ActivityType,
-    pub activity_participant: Option<String>,
     pub activity_participant_open: bool,
     pub active_request: Option<Request>,
-    pub write_view: Option<(Tab, Option<Details>)>,
+    pub write_view: Option<Option<Details>>,
     pub submitted_editor: Option<Uuid>,
     pub redispatch: Option<Task>,
     pub cancel_stage: Option<Stage>,
@@ -197,11 +224,13 @@ pub struct AgentBoard {
     pub needs_review: bool,
     pub checking: bool,
     pub refresh_queued: bool,
+    /// Which read the next poll makes, in turn.
+    pub poll_turn: usize,
     pub activity_refresh_pending: bool,
     pub details: Option<Details>,
     pub reveal_inspected_entry: bool,
-    pub inspector_offset: f32,
-    pub filter: Option<String>,
+    pub drawer_offset: f32,
+    pub work_filter: Option<String>,
     pub task_filter_open: bool,
 }
 

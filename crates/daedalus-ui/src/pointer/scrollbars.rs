@@ -230,15 +230,15 @@ impl DaedalusApp {
         let (x, y) = self.pointer.position;
         let gutter = 10. * metrics.scale_factor;
         let Some((region, scroll, track, thumb)) = [
-            (
-                BoardScrollRegion::Inspector,
-                board.inspector_scroll.as_ref(),
-            ),
-            (BoardScrollRegion::List, board.list_scroll.as_ref()),
+            BoardScrollRegion::Drawer,
+            BoardScrollRegion::NeedsYou,
+            BoardScrollRegion::Team,
+            BoardScrollRegion::Work,
+            BoardScrollRegion::Conversation,
         ]
         .into_iter()
-        .find_map(|(region, scroll)| {
-            let scroll = scroll?;
+        .find_map(|region| {
+            let scroll = region.scroll(&board)?;
             let (track, thumb) = scroll.scrollbar?;
             let hit_zone = Rect::new(
                 scroll.viewport.right() - gutter,

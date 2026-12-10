@@ -8,6 +8,7 @@ use daedalus_proto::{WorkspaceId, agent_bus::Request};
 use daedalus_ui::{
     agent_board::{
         self, Action, Appearance, BoardLayout, BoardScroll, Details, EditorKind, Item, PlanAction,
+        Region,
     },
     layout::{Rect, WorkspaceControl, WorkspaceLayout},
     state::{AppState, ConnectionState},
@@ -22,22 +23,61 @@ const GOAL_LEAD_OPTIONS: NodeId = NodeId(34);
 const BOARD_FEEDBACK: NodeId = NodeId(35);
 const WORKSPACE_TABS: NodeId = NodeId(36);
 const TERMINALS_TAB: NodeId = NodeId(37);
+/// The named groups the board's regions read as, in keyboard order.
+const REGION_GROUPS: [(Region, NodeId); 5] = [
+    (Region::NeedsYou, NodeId(38)),
+    (Region::Team, NodeId(39)),
+    (Region::Work, NodeId(40)),
+    (Region::Conversation, NodeId(41)),
+    (Region::Drawer, NodeId(42)),
+];
 
 fn item_id(
     workspace: WorkspaceId,
     editor_session: Option<uuid::Uuid>,
     index: usize,
     item: &Item,
+    occurrence: usize,
 ) -> NodeId {
     let mut hash = DefaultHasher::new();
     workspace.hash(&mut hash);
     editor_session.hash(&mut hash);
     if let Some(action) = &item.action {
         format!("{action:?}").hash(&mut hash);
+        // The same action can show in two regions, such as Open inbox in Team and in
+        // Conversation; later copies get their own node.
+        if occurrence > 0 {
+            occurrence.hash(&mut hash);
+        }
     } else {
         index.hash(&mut hash);
     }
     NodeId(0x5a00_0000_0000_0000 | (hash.finish() & 0x00ff_ffff_ffff_ffff))
+}
+
+/// Each item's node id, in item order.
+fn item_ids(workspace: WorkspaceId, board: &BoardLayout) -> Vec<NodeId> {
+    let mut seen: Vec<(&Action, usize)> = Vec::new();
+    board
+        .items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let occurrence = item.action.as_ref().map_or(0, |action| {
+                match seen.iter_mut().find(|(other, _)| *other == action) {
+                    Some((_, count)) => {
+                        *count += 1;
+                        *count
+                    }
+                    None => {
+                        seen.push((action, 0));
+                        0
+                    }
+                }
+            });
+            item_id(workspace, board.editor_session, index, item, occurrence)
+        })
+        .collect()
 }
 
 fn scrollbars<'a>(
@@ -48,30 +88,23 @@ fn scrollbars<'a>(
     let scope = (
         state.active_workspace_id,
         board.editor_session,
-        panel.tab,
         panel.workspace_picker_return.is_some(),
         &panel.plans.view,
         panel.details,
-        &panel.filter,
+        &panel.work_filter,
         &panel.inbox_member,
     );
-    [
-        (BoardScrollRegion::List, board.list_scroll.as_ref()),
-        (
-            BoardScrollRegion::Inspector,
-            board.inspector_scroll.as_ref(),
-        ),
-    ]
-    .into_iter()
-    .filter_map(move |(region, scroll)| {
-        let scroll = scroll?;
-        let (track, _) = scroll.scrollbar?;
-        let mut hash = DefaultHasher::new();
-        scope.hash(&mut hash);
-        region.hash(&mut hash);
-        let id = NodeId(0x5b00_0000_0000_0000 | (hash.finish() & 0x00ff_ffff_ffff_ffff));
-        Some((region, id, scroll, track))
-    })
+    BoardScrollRegion::ALL
+        .into_iter()
+        .filter_map(move |region| {
+            let scroll = region.scroll(board)?;
+            let (track, _) = scroll.scrollbar?;
+            let mut hash = DefaultHasher::new();
+            scope.hash(&mut hash);
+            region.hash(&mut hash);
+            let id = NodeId(0x5b00_0000_0000_0000 | (hash.finish() & 0x00ff_ffff_ffff_ffff));
+            Some((region, id, scroll, track))
+        })
 }
 
 pub(crate) fn scroll_request<'a>(
@@ -339,7 +372,8 @@ fn apply_action_state(
             child.set_description("Unsaved selection");
         }
     } else if is_outcome
-        || matches!(action, Action::ActivityType(_))
+        || matches!(action, Action::Conversation(filter)
+            if filter.agent == state.agent_board.conversation.agent)
         || matches!(
             action,
             Action::Plan(
@@ -363,8 +397,11 @@ fn board_scrollbar_node(region: BoardScrollRegion, scroll: &BoardScroll, track: 
     let mut scrollbar = named(
         Role::ScrollBar,
         match region {
-            BoardScrollRegion::List => "Agent Board list",
-            BoardScrollRegion::Inspector => "Agent Board details",
+            BoardScrollRegion::NeedsYou => "Agent Board needs you",
+            BoardScrollRegion::Team => "Agent Board team",
+            BoardScrollRegion::Work => "Agent Board work",
+            BoardScrollRegion::Conversation => "Agent Board conversation",
+            BoardScrollRegion::Drawer => "Agent Board details",
         },
     );
     scrollbar.set_bounds(bounds(track));
@@ -384,6 +421,19 @@ fn board_scrollbar_node(region: BoardScrollRegion, scroll: &BoardScroll, track: 
         scrollbar.add_action(action);
     }
     scrollbar
+}
+
+/// The node an item in `region` belongs under: its region's group, or the board itself
+/// for the header.
+fn parent<'a>(
+    board: &'a mut Node,
+    groups: &'a mut [(Region, NodeId, Node)],
+    region: Region,
+) -> &'a mut Node {
+    match groups.iter_mut().find(|(group, _, _)| *group == region) {
+        Some((_, _, node)) => node,
+        None => board,
+    }
 }
 
 pub(super) fn append(
@@ -417,6 +467,30 @@ pub(super) fn append(
             .items
             .iter()
             .any(|item| matches!(item.action, Some(Action::Plan(PlanAction::SelectLead(..)))));
+        // Regions read as named groups; the drawer as a dialog named by its title.
+        let mut groups: Vec<(Region, NodeId, Node)> = REGION_GROUPS
+            .into_iter()
+            .filter_map(|(region, id)| {
+                let rect = board.regions.rect(region)?;
+                let mut group = if region == Region::Drawer {
+                    let title = board
+                        .items
+                        .iter()
+                        .find(|item| {
+                            item.action.is_none()
+                                && !item.label.is_empty()
+                                && board.region_of(item) == Region::Drawer
+                        })
+                        .map_or(region.label(), |item| item.label.as_str());
+                    named(Role::Dialog, title)
+                } else {
+                    named(Role::Group, region.label())
+                };
+                group.set_bounds(bounds(rect));
+                Some((region, id, group))
+            })
+            .collect();
+        let ids = item_ids(workspace, board);
         for (index, item) in board.items.iter().enumerate() {
             if matches!(
                 item.appearance,
@@ -426,7 +500,7 @@ pub(super) fn append(
             ) {
                 continue;
             }
-            let id = item_id(workspace, board.editor_session, index, item);
+            let id = ids[index];
             if let Some(Action::Field(field, session)) = &item.action
                 && let Some(editor) = state
                     .agent_board
@@ -439,7 +513,7 @@ pub(super) fn append(
                 if item.action == state.agent_board.focused {
                     focus = Some(id);
                 }
-                node.push_child(id);
+                parent(&mut node, &mut groups, board.region_of(item)).push_child(id);
                 nodes.push((id, child));
                 continue;
             }
@@ -482,22 +556,27 @@ pub(super) fn append(
                     focus = Some(id);
                 }
             }
+            let region = board.region_of(item);
             if is_outcome {
                 let group = outcome_group.get_or_insert_with(|| {
-                    node.push_child(OUTCOME_GROUP);
+                    parent(&mut node, &mut groups, region).push_child(OUTCOME_GROUP);
                     named(Role::RadioGroup, "Outcome")
                 });
                 group.push_child(id);
             } else if is_lead_option {
                 let options = lead_options.get_or_insert_with(|| {
-                    node.push_child(GOAL_LEAD_OPTIONS);
+                    parent(&mut node, &mut groups, region).push_child(GOAL_LEAD_OPTIONS);
                     named(Role::ListBox, "Online leads")
                 });
                 options.push_child(id);
             } else {
-                node.push_child(id);
+                parent(&mut node, &mut groups, region).push_child(id);
             }
             nodes.push((id, child));
+        }
+        for (_, id, group) in groups {
+            node.push_child(id);
+            nodes.push((id, group));
         }
         if let Some(options) = lead_options {
             nodes.push((GOAL_LEAD_OPTIONS, options));
@@ -522,9 +601,9 @@ pub(super) fn append(
             focus = board
                 .items
                 .iter()
-                .enumerate()
-                .find(|(_, item)| item.action.is_some())
-                .map(|(index, item)| item_id(workspace, board.editor_session, index, item));
+                .zip(item_ids(workspace, board))
+                .find(|(item, _)| item.action.is_some())
+                .map(|(_, id)| id);
         }
     }
     focus
@@ -552,10 +631,11 @@ pub(super) fn action(
     }
     let board = layout.agent_board.as_ref()?;
     let workspace = state.active_workspace_id?;
-    let item = board.items.iter().enumerate().find_map(|(index, item)| {
-        (item_id(workspace, board.editor_session, index, item) == request.target_node)
-            .then_some(item)
-    })?;
+    let item = board
+        .items
+        .iter()
+        .zip(item_ids(workspace, board))
+        .find_map(|(item, id)| (id == request.target_node).then_some(item))?;
     match (&item.action, request.action, request.data.as_ref()) {
         (
             Some(Action::Field(field, session)),

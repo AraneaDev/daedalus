@@ -2,8 +2,8 @@ use crate::agent_board::label_layout::{
     BoardLabelLayout, board_label_width, with_board_label_layout,
 };
 use crate::agent_board::{
-    ACTIVITY_REFRESH_LABEL, Action, ActivityType, AgentBoard, Appearance, Details, Rows, button,
-    control, label,
+    ACTIVITY_REFRESH_LABEL, Action, ActivityType, AgentBoard, Appearance, ConversationFilter,
+    Details, Rows, button, control, label,
 };
 use daedalus_proto::agent_bus::{Board, Event, EventKind, Request, Task};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -122,8 +122,11 @@ pub(in crate::agent_board) fn activity_rows(
         .map(|kind| {
             control(
                 kind.label(),
-                Action::ActivityType(kind),
-                if kind == panel.activity_type {
+                Action::Conversation(ConversationFilter {
+                    kind,
+                    agent: panel.conversation.agent.clone(),
+                }),
+                if kind == panel.conversation.kind {
                     Appearance::Selected
                 } else {
                     Appearance::Button
@@ -150,7 +153,8 @@ pub(in crate::agent_board) fn activity_rows(
         .collect();
     let participants = activity_participants(board, events.values().copied());
     let selected = panel
-        .activity_participant
+        .conversation
+        .agent
         .as_deref()
         .filter(|name| participants.contains(name));
     rows.push(vec![control(
@@ -165,7 +169,10 @@ pub(in crate::agent_board) fn activity_rows(
                 .map(|name| {
                     vec![control(
                         name.unwrap_or("Everyone"),
-                        Action::ActivityParticipant(name.map(str::to_owned)),
+                        Action::Conversation(ConversationFilter {
+                            kind: panel.conversation.kind,
+                            agent: name.map(str::to_owned),
+                        }),
                         if name == selected {
                             Appearance::Selected
                         } else {
@@ -180,7 +187,7 @@ pub(in crate::agent_board) fn activity_rows(
         .rev()
         .copied()
         .filter(|event| {
-            panel.activity_type.accepts(&event.kind)
+            panel.conversation.kind.accepts(&event.kind)
                 && selected.is_none_or(|name| event_participants(&event.kind).contains(&Some(name)))
         })
         .collect();

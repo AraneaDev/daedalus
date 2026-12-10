@@ -9,6 +9,7 @@ mod board_navigation;
 
 mod dispatch;
 mod managed_goals;
+mod mission;
 
 mod participants;
 mod task_inspector;
@@ -54,9 +55,10 @@ fn board_detail(
     });
 }
 
+/// The board at a desktop size, where every region sits side by side.
 fn rendered_board(w: &Workbench) -> daedalus_ui::agent_board::BoardLayout {
     use daedalus_ui::layout::Rect;
-    daedalus_ui::agent_board::layout(&w.app.state, Rect::new(0., 0., 440., 780.), 1.)
+    daedalus_ui::agent_board::layout(&w.app.state, Rect::new(0., 0., 1440., 900.), 1.)
 }
 
 fn show_board(w: &mut Workbench, id: WorkspaceId, snapshot: Board) {

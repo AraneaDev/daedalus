@@ -188,7 +188,7 @@ fn agent_board_keeps_the_selected_task_beside_its_inspector_on_wide_windows() {
 #[test]
 fn compact_task_inspector_keeps_board_controls_and_can_switch_sections() {
     use daedalus_proto::agent_bus::Participant;
-    use daedalus_ui::agent_board::{Appearance, EditorKind, Tab, layout};
+    use daedalus_ui::agent_board::{Appearance, EditorKind, layout};
     use daedalus_ui::layout::Rect;
 
     let mut w = Workbench::new();
@@ -234,8 +234,8 @@ fn compact_task_inspector_keeps_board_controls_and_can_switch_sections() {
 
     for height in [480., 218.] {
         let board = layout(&w.app.state, Rect::new(0., 0., 376., height), 1.);
-        let inspector = board.inspector.unwrap();
-        let scroll = board.inspector_scroll.as_ref().unwrap();
+        let inspector = board.drawer().unwrap();
+        let scroll = board.drawer_scroll.as_ref().unwrap();
         assert!(scroll.viewport.height >= 32.);
         assert!(scroll.scrollbar.is_some());
         let refresh = board
@@ -244,22 +244,22 @@ fn compact_task_inspector_keeps_board_controls_and_can_switch_sections() {
             .find(|item| item.action == Some(Action::CheckBoard))
             .expect("compact board keeps Refresh available");
         assert!(refresh.rect.width <= 44., "the icon uses a compact button");
-        for tab in [Tab::Tasks, Tab::Participants, Tab::Inbox, Tab::Activity] {
+        for header in [Action::CheckBoard, Action::Toggle] {
             let item = board
                 .items
                 .iter()
-                .find(|item| item.action == Some(Action::Tab(tab)))
-                .expect("board section stays reachable from task details");
+                .find(|item| item.action == Some(header.clone()))
+                .expect("the header stays reachable from task details");
             assert!(item.visible_rect().bottom() <= inspector.y);
-            assert_eq!(item.appearance == Appearance::Selected, tab == Tab::Tasks);
+            assert_ne!(item.appearance, Appearance::Selected);
         }
+        // The compact drawer covers the goal and action rows; closing it brings them back.
         let dispatch = Action::Edit(EditorKind::Dispatch);
         assert!(
-            board
+            !board
                 .items
                 .iter()
                 .any(|item| item.action == Some(dispatch.clone()))
-                || scroll.actions.contains(&dispatch)
         );
         assert!(
             board
@@ -322,18 +322,21 @@ fn compact_task_inspector_keeps_board_controls_and_can_switch_sections() {
         "keyboard focus shows the icon's label"
     );
 
-    let section = Action::Tab(Tab::Participants);
-    w.app.focus_agent_board(section.clone());
+    w.app.focus_agent_board(Action::CloseDetails);
     assert!(
         !has_refresh_tooltip(&w.app),
         "moving focus dismisses the label"
     );
-    w.app.activate_agent_board(section.clone());
-    assert_eq!(w.app.state.agent_board.tab, Tab::Participants);
-    assert_eq!(w.app.state.agent_board.focused, Some(section));
+    w.app.activate_agent_board(Action::CloseDetails);
     assert!(w.app.state.agent_board.details.is_none());
     let board = layout(&w.app.state, Rect::new(0., 0., 376., 480.), 1.);
-    assert!(board.inspector.is_none());
+    assert!(board.drawer().is_none());
+    assert!(
+        board
+            .items
+            .iter()
+            .any(|item| item.action == Some(Action::Edit(EditorKind::Dispatch)))
+    );
     assert!(
         board
             .items
@@ -373,7 +376,8 @@ fn agent_board_accessibility_has_distinct_scrollbars_for_the_list_and_inspector(
         },
     );
     let metrics = ViewportMetrics {
-        size: (1200, 360).into(),
+        // Wide enough beside the sidebar for Needs you to stay beside the drawer.
+        size: (1800, 360).into(),
         scale_factor: 1.,
         cell: (8., 18.),
     };
@@ -381,7 +385,7 @@ fn agent_board_accessibility_has_distinct_scrollbars_for_the_list_and_inspector(
     let tree = |app: &mut DaedalusApp, layout: &daedalus_ui::layout::WorkspaceLayout| {
         accessibility::workbench_tree_with_layout(
             &app.state,
-            1200.,
+            1800.,
             360.,
             1.,
             &mut app.terminal_controls,
@@ -407,7 +411,7 @@ fn agent_board_accessibility_has_distinct_scrollbars_for_the_list_and_inspector(
             target_node: *id,
         }
     };
-    let list_request = scroll("Agent Board list");
+    let list_request = scroll("Agent Board needs you");
     let details_request = scroll("Agent Board details");
     let contains = |tree: &accesskit::TreeUpdate, label| {
         tree.nodes
@@ -470,7 +474,7 @@ fn agent_board_accessibility_has_distinct_scrollbars_for_the_list_and_inspector(
 
 #[test]
 fn task_inspector_scrolls_long_briefs_and_keeps_back_visible() {
-    use daedalus_ui::agent_board::{Appearance, Tab};
+    use daedalus_ui::agent_board::Appearance;
     use winit::event::MouseScrollDelta;
     let mut w = Workbench::new();
     let ws = workspace("Long task brief");
@@ -511,7 +515,7 @@ fn task_inspector_scrolls_long_briefs_and_keeps_back_visible() {
                 .unwrap()
                 .rect
         };
-        let scroll = top.inspector_scroll.as_ref().unwrap();
+        let scroll = top.drawer_scroll.as_ref().unwrap();
         assert!(scroll.max_offset > 0. && scroll.scrollbar.is_some());
         assert_eq!(scroll.offset, 0.);
         let prose = top
@@ -548,14 +552,16 @@ fn task_inspector_scrolls_long_briefs_and_keeps_back_visible() {
                     .any(|item| matches!(item.label.as_str(), "Previous" | "Next"))
             );
         }
-        let tab = Action::Tab(Tab::Tasks);
+        // A header control holds focus, so the keys scroll the open drawer.
+        let tab = Action::CheckBoard;
         w.app.focus_agent_board(tab.clone());
-        assert_eq!(top.list_scroll.is_none(), width == 440);
+        // Beside the sidebar, neither board leaves the work room next to the drawer.
+        assert!(top.work_scroll.is_none());
         assert!(w.app.scroll_agent_board_by_key(&top, &tab, NamedKey::End));
         let end = w.app.layout_for(metrics).agent_board.unwrap();
         assert_eq!(
-            end.inspector_scroll.as_ref().unwrap().offset,
-            if width == 440 { scroll.max_offset } else { 0. }
+            end.drawer_scroll.as_ref().unwrap().offset,
+            scroll.max_offset
         );
         assert_eq!(w.app.state.agent_board.focused, Some(tab.clone()));
         assert!(w.app.scroll_agent_board_by_key(&end, &tab, NamedKey::Home));
@@ -567,25 +573,25 @@ fn task_inspector_scrolls_long_briefs_and_keeps_back_visible() {
         );
         let partially_scrolled = w.app.layout_for(metrics).agent_board.unwrap();
         assert_eq!(
-            partially_scrolled.inspector_scroll.as_ref().unwrap().offset,
+            partially_scrolled.drawer_scroll.as_ref().unwrap().offset,
             6.
         );
         assert_eq!(
             partially_scrolled
-                .list_scroll
+                .work_scroll
                 .as_ref()
                 .map(|scroll| scroll.offset),
-            top.list_scroll.as_ref().map(|scroll| scroll.offset),
+            top.work_scroll.as_ref().map(|scroll| scroll.offset),
         );
         assert_eq!(back(&partially_scrolled), back(&top));
         w.app
             .scroll_at(Some(metrics), MouseScrollDelta::LineDelta(0., -1000.));
         let bottom = w.app.layout_for(metrics).agent_board.unwrap();
-        let scrolled = bottom.inspector_scroll.as_ref().unwrap();
+        let scrolled = bottom.drawer_scroll.as_ref().unwrap();
         assert_eq!(scrolled.offset, scrolled.max_offset);
         assert_eq!(
-            bottom.list_scroll.as_ref().map(|scroll| scroll.offset),
-            top.list_scroll.as_ref().map(|scroll| scroll.offset),
+            bottom.work_scroll.as_ref().map(|scroll| scroll.offset),
+            top.work_scroll.as_ref().map(|scroll| scroll.offset),
             "scrolling the inspector leaves the task list in place"
         );
         assert_eq!(back(&top), back(&bottom));
@@ -603,7 +609,7 @@ fn task_inspector_scrolls_long_briefs_and_keeps_back_visible() {
         w.app.move_pointer(x, track.y + 1., Some(metrics));
         w.app.handle_left_mouse_up();
         let dragged = w.app.layout_for(metrics).agent_board.unwrap();
-        assert_eq!(dragged.inspector_scroll.unwrap().offset, 0.);
+        assert_eq!(dragged.drawer_scroll.unwrap().offset, 0.);
         w.app.focus_agent_board(Action::Approve(proposal.id));
         let focused = w.app.layout_for(metrics).agent_board.unwrap();
         assert!(
@@ -690,7 +696,6 @@ fn task_rows_expose_descriptions_for_identical_goals() {
 #[test]
 fn task_filter_keeps_the_roster_collapsed_and_supports_keyboard_selection() {
     use daedalus_proto::agent_bus::Participant;
-    use daedalus_ui::agent_board::Tab;
     use winit::keyboard::{Key, NamedKey};
 
     let mut w = Workbench::new();
@@ -735,7 +740,8 @@ fn task_filter_keeps_the_roster_collapsed_and_supports_keyboard_selection() {
     w.app.state.set_workspaces(vec![ws]);
     show_board(&mut w, id, board);
     let metrics = ViewportMetrics {
-        size: winit::dpi::PhysicalSize::new(440, 520),
+        // A desktop window: the work column sits beside the team, not under it.
+        size: winit::dpi::PhysicalSize::new(1800, 700),
         scale_factor: 1.,
         cell: (8., 18.),
     };
@@ -751,15 +757,15 @@ fn task_filter_keeps_the_roster_collapsed_and_supports_keyboard_selection() {
     assert!(
         !collapsed
             .iter()
-            .any(|item| matches!(item.action, Some(Action::Filter(_))))
+            .any(|item| matches!(item.action, Some(Action::FilterWork(_))))
     );
 
     w.app.activate_agent_board(Action::TaskFilter);
     let layout = w.app.layout_for(metrics);
     let tree = accessibility::workbench_tree_with_layout(
         &w.app.state,
-        440.,
-        520.,
+        1800.,
+        700.,
         1.,
         &mut accessibility::TerminalControls::default(),
         None,
@@ -776,7 +782,7 @@ fn task_filter_keeps_the_roster_collapsed_and_supports_keyboard_selection() {
                 .agent_board_key(&Key::Named(NamedKey::ArrowDown), None, false)
         );
     }
-    let last = Action::Filter(names.last().cloned());
+    let last = Action::FilterWork(names.last().cloned());
     assert_eq!(w.app.state.agent_board.focused.as_ref(), Some(&last));
     assert!(
         items(&w)
@@ -787,7 +793,7 @@ fn task_filter_keeps_the_roster_collapsed_and_supports_keyboard_selection() {
         w.app
             .agent_board_key(&Key::Named(NamedKey::Enter), None, false)
     );
-    assert_eq!(w.app.state.agent_board.filter.as_ref(), names.last());
+    assert_eq!(w.app.state.agent_board.work_filter.as_ref(), names.last());
     assert_eq!(w.app.state.agent_board.focused, Some(Action::TaskFilter));
     assert!(!w.app.state.agent_board.task_filter_open);
 
@@ -798,7 +804,7 @@ fn task_filter_keeps_the_roster_collapsed_and_supports_keyboard_selection() {
     );
     assert!(!w.app.state.agent_board.task_filter_open);
     assert_eq!(w.app.state.agent_board.focused, Some(Action::TaskFilter));
-    assert_eq!(w.app.state.agent_board.filter.as_ref(), names.last());
+    assert_eq!(w.app.state.agent_board.work_filter.as_ref(), names.last());
     assert!(w.idle(), "the filter uses the current snapshot");
 
     let mut snapshot = w.app.state.agent_board.snapshot.clone().unwrap();
@@ -828,11 +834,8 @@ fn task_filter_keeps_the_roster_collapsed_and_supports_keyboard_selection() {
     w.app.activate_agent_board(Action::CheckBoard);
     let ticket = board_request(&w, id, Request::Board);
     board_reply(&mut w, id, ticket, Ok(Board::default()));
-    assert!(w.app.state.agent_board.filter.is_none());
-    assert_eq!(
-        w.app.state.agent_board.focused,
-        Some(Action::Tab(Tab::Tasks))
-    );
+    assert!(w.app.state.agent_board.work_filter.is_none());
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::CheckBoard));
 }
 
 #[test]
@@ -870,7 +873,7 @@ fn agent_board_list_moves_on_a_subrow_trackpad_delta() {
         cell: (12., 24.),
     };
     let start = w.app.layout_for(metrics).agent_board.unwrap();
-    let scroll = start.list_scroll.as_ref().unwrap();
+    let scroll = start.work_scroll.as_ref().unwrap();
     assert!(scroll.scrollbar.is_some());
     let action = start
         .items
@@ -929,7 +932,6 @@ fn agent_board_list_moves_on_a_subrow_trackpad_delta() {
 #[test]
 fn cancellation_keeps_the_activity_tab_at_the_same_pointer_target() {
     use daedalus_proto::agent_bus::{Event, EventKind, Participant, Reply};
-    use daedalus_ui::agent_board::Tab;
 
     let mut w = Workbench::new();
     let ws = workspace("Queued cancellation");
@@ -1006,7 +1008,8 @@ fn cancellation_keeps_the_activity_tab_at_the_same_pointer_target() {
         scale_factor: 1.,
         cell: (8., 18.),
     };
-    let activity = Action::Tab(Tab::Activity);
+    // The board's header control stays put while the cancellation settles.
+    let activity = Action::CheckBoard;
     let bounds = |w: &Workbench| {
         w.app
             .layout_for(metrics)
@@ -1094,7 +1097,7 @@ fn agent_board_keeps_a_scrolled_task_visible_through_inspection_and_cancel_revie
         },
     );
 
-    let frame = |w: &Workbench| layout(&w.app.state, Rect::new(0., 0., 1200., 620.), 1.);
+    let frame = |w: &Workbench| layout(&w.app.state, Rect::new(0., 0., 1440., 620.), 1.);
     let task_visible = |w: &Workbench| {
         let view = frame(w);
         assert!(
@@ -1103,11 +1106,11 @@ fn agent_board_keeps_a_scrolled_task_visible_through_inspection_and_cancel_revie
                 .any(|item| item.action == Some(Action::TaskDetails(target))),
             "the last scrolled task stays visible"
         );
-        view.list_scroll.unwrap().offset
+        view.work_scroll.unwrap().offset
     };
-    let end = frame(&w).list_scroll.unwrap().max_offset;
+    let end = frame(&w).work_scroll.unwrap().max_offset;
     assert!(end > 0.);
-    w.app.state.agent_board.list_offset = end;
+    w.app.state.agent_board.work_offset = end;
     assert_eq!(task_visible(&w), end);
     w.app.activate_agent_board(Action::TaskDetails(target));
     assert!(task_visible(&w) > 0.);
@@ -1126,13 +1129,13 @@ fn agent_board_keeps_a_scrolled_task_visible_through_inspection_and_cancel_revie
         Some(Action::TaskDetails(target))
     );
     w.app.activate_agent_board(Action::TaskDetails(target));
-    let list = frame(&w).list_scroll.unwrap();
+    let list = frame(&w).work_scroll.unwrap();
     w.app.scroll_agent_board(
-        crate::agent_coordination::BoardScrollRegion::List,
+        crate::agent_coordination::BoardScrollRegion::Work,
         &list,
         0.,
     );
-    assert_eq!(frame(&w).list_scroll.unwrap().offset, 0.);
+    assert_eq!(frame(&w).work_scroll.unwrap().offset, 0.);
 }
 
 #[test]
@@ -1271,7 +1274,7 @@ fn agent_board_list_scrolls_and_keyboard_focus_reveals_offscreen_tasks() {
         cell: (16., 36.),
     };
     let first = w.app.layout_for(metrics).agent_board.unwrap();
-    let scroll = first.list_scroll.as_ref().unwrap();
+    let scroll = first.work_scroll.as_ref().unwrap();
     assert!(scroll.max_offset > 32.);
     let last = scroll
         .actions
@@ -1294,7 +1297,7 @@ fn agent_board_list_scrolls_and_keyboard_focus_reveals_offscreen_tasks() {
             .iter()
             .any(|item| item.action.as_ref() == Some(&last))
     );
-    assert!(focused.list_scroll.as_ref().unwrap().offset > scroll.offset);
+    assert!(focused.work_scroll.as_ref().unwrap().offset > scroll.offset);
 
     use winit::event::MouseScrollDelta;
     w.app.pointer.position = (scroll.viewport.x + 10., scroll.viewport.y + 10.);
@@ -1303,8 +1306,8 @@ fn agent_board_list_scrolls_and_keyboard_focus_reveals_offscreen_tasks() {
             .scroll_at(Some(metrics), MouseScrollDelta::LineDelta(0., delta));
         let landed = w.app.layout_for(metrics).agent_board.unwrap();
         assert!(is_visible(&w.app.state));
-        assert_eq!(landed.list_scroll.as_ref().unwrap().offset, expected);
-        assert!(landed.list_scroll.as_ref().unwrap().scrollbar.is_some());
+        assert_eq!(landed.work_scroll.as_ref().unwrap().offset, expected);
+        assert!(landed.work_scroll.as_ref().unwrap().scrollbar.is_some());
         assert!(
             !landed
                 .items
@@ -1363,27 +1366,28 @@ fn the_wide_board_uses_the_screen_with_even_margins_and_shared_edges() {
         "the board reaches the right margin instead of centring in a narrow column: {right}"
     );
 
-    // Headings start at the same edge as the controls and cards below them.
-    let starts = |appearance: Appearance| {
+    // Headings start at their region's edge, like the controls and cards below them.
+    let starts_at_region = |appearance: Appearance| {
         board
             .items
             .iter()
             .filter(|item| item.appearance == appearance)
-            .map(|item| item.rect.x)
-            .collect::<Vec<_>>()
+            .all(|item| {
+                board
+                    .regions
+                    .rect(board.region_of(item))
+                    .is_some_and(|region| item.rect.x == region.x)
+            })
     };
-    assert!(starts(Appearance::Section).iter().all(|&x| x == left));
-    assert!(
-        starts(Appearance::AttentionSurface)
-            .iter()
-            .all(|&x| x == left)
-    );
+    assert!(starts_at_region(Appearance::Section));
+    assert!(starts_at_region(Appearance::AttentionSurface));
+    assert_eq!(board.regions.team.x, left);
 }
 
 #[test]
 fn the_board_spaces_sections_and_drops_empty_task_stages() {
     use daedalus_proto::agent_bus::Participant;
-    use daedalus_ui::agent_board::{Appearance, Tab, layout};
+    use daedalus_ui::agent_board::{Appearance, layout};
     use daedalus_ui::layout::Rect;
 
     let mut w = Workbench::new();
@@ -1444,26 +1448,19 @@ fn the_board_spaces_sections_and_drops_empty_task_stages() {
     let task = item(&queued.goal);
     assert_eq!(task.rect.x, heading.rect.x);
     assert!(
-        task.rect.width > 1000.,
+        task.rect.width > board.regions.work.width - 24.,
         "the only stage takes the full width: {}",
         task.rect.width
     );
-    // A heading after other rows gets extra space above it.
-    let above = board
-        .items
-        .iter()
-        .filter(|other| {
-            other.rect.bottom() <= heading.rect.y && other.rect.x < heading.rect.right()
-        })
-        .map(|other| other.rect.bottom())
-        .fold(f32::MIN, f32::max);
-    assert!(
-        heading.rect.y - above >= 10.,
-        "space above the heading: {}",
-        heading.rect.y - above
+    // The stage sits in the Work region, under its heading.
+    let work = item("Work");
+    assert!(heading.rect.y > work.rect.y);
+    assert_eq!(
+        board.region_of(heading),
+        daedalus_ui::agent_board::Region::Work
     );
 
-    w.app.state.agent_board.tab = Tab::Participants;
+    // A heading after other rows gets extra space above it.
     let board = layout(&w.app.state, Rect::new(0., 0., 1400., 900.), 1.);
     let sections = board
         .items

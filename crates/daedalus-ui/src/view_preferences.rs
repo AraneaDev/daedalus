@@ -1,4 +1,3 @@
-use crate::agent_board::Tab;
 use crate::{agent_preset::AgentPreset, config::clamp_font_size, theme::ThemePreference};
 use daedalus_proto::WorkspaceId;
 use serde::{Deserialize, Serialize};
@@ -28,7 +27,6 @@ pub struct ViewPreferences {
 pub struct WorkspaceViewPreferences {
     pub sidebar: Option<bool>,
     pub board: Option<bool>,
-    pub board_tab: Tab,
     pub board_inbox: Option<String>,
     pub search_case: bool,
 }
@@ -140,7 +138,6 @@ mod tests {
         let view = WorkspaceViewPreferences {
             sidebar: Some(false),
             board: Some(true),
-            board_tab: Tab::Inbox,
             board_inbox: Some("reviewer".into()),
             search_case: true,
         };

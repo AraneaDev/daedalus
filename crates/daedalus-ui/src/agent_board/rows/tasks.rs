@@ -64,7 +64,7 @@ pub(in crate::agent_board) fn columns(lists: &[&Rows]) -> Rows {
 
 pub(in crate::agent_board) fn task_rows(panel: &AgentBoard, board: &Board, wide: bool) -> Rows {
     let mut rows = Vec::new();
-    if panel.filter.is_none()
+    if panel.work_filter.is_none()
         && board.proposals.is_empty()
         && board.tasks.is_empty()
         && !board
@@ -84,7 +84,7 @@ pub(in crate::agent_board) fn task_rows(panel: &AgentBoard, board: &Board, wide:
     }
     rows.push(heading);
     if !board.participants.is_empty() {
-        let current = panel.filter.as_deref().unwrap_or("All participants");
+        let current = panel.work_filter.as_deref().unwrap_or("All participants");
         rows.push(vec![control(
             format!("Standalone tasks for · {current}"),
             Action::TaskFilter,
@@ -95,14 +95,14 @@ pub(in crate::agent_board) fn task_rows(panel: &AgentBoard, board: &Board, wide:
                 .chain(board.participants.iter().map(|member| Some(&member.name)))
             {
                 let text = name.map(String::as_str).unwrap_or("All participants");
-                let appearance = if panel.filter.as_ref() == name {
+                let appearance = if panel.work_filter.as_ref() == name {
                     Appearance::Selected
                 } else {
                     Appearance::Button
                 };
                 rows.push(vec![control(
                     text,
-                    Action::Filter(name.cloned()),
+                    Action::FilterWork(name.cloned()),
                     appearance,
                 )]);
             }
@@ -121,7 +121,7 @@ pub(in crate::agent_board) fn task_rows(panel: &AgentBoard, board: &Board, wide:
             && queued
             && !occupied
             && panel
-                .filter
+                .work_filter
                 .as_ref()
                 .is_none_or(|filter| *filter == member.name)
         {
@@ -147,10 +147,10 @@ pub(in crate::agent_board) fn task_rows(panel: &AgentBoard, board: &Board, wide:
         Some(Details::Task(id) | Details::Cancel { task: id, .. }) => Some(id),
         _ => None,
     };
-    let groups = task_groups(board, panel.filter.as_deref(), selected);
+    let groups = task_groups(board, panel.work_filter.as_deref(), selected);
     if groups.iter().all(|group| group.len() == 1) {
         rows.push(vec![label(
-            panel.filter.as_ref().map_or_else(
+            panel.work_filter.as_ref().map_or_else(
                 || "No standalone tasks yet.".to_string(),
                 |name| format!("No standalone tasks for {name}."),
             ),
@@ -158,7 +158,7 @@ pub(in crate::agent_board) fn task_rows(panel: &AgentBoard, board: &Board, wide:
         )]);
         // Empty states name the next step.
         rows.push(vec![label(
-            if panel.filter.is_some() {
+            if panel.work_filter.is_some() {
                 "Choose All participants to see every task, or use Propose task to assign one."
             } else {
                 "Use Propose task to assign work to a participant."

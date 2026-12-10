@@ -976,10 +976,26 @@ def exercise_workspace_status(ui, cli):
     until("daemon agent status in the terminal accessibility tree", agent_thinking)
 
 
-def board_destination_baseline(ui, scenario):
-    for destination in scenario["expected"]["destinations"]:
-        ui.activate_button(destination)
-        ui.wait_focus(destination)
+def board_mission_regions(ui, scenario):
+    for region in scenario["regions"]:
+        until(
+            f"{region} region",
+            lambda region=region: next(ui.a11y.find_all(ui.tree, region), None),
+        )
+
+
+def wait_goal_line_focus(ui):
+    until(
+        "keyboard focus on the goal line",
+        lambda: next(
+            (
+                node
+                for node in ui.a11y.find_all(ui.tree, "Goal · ", prefix=True)
+                if ui.a11y.focused(node)
+            ),
+            None,
+        ),
+    )
 
 
 def exercise_agent_board(ui, cli, desktop_captures):
@@ -987,7 +1003,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
         (Path(__file__).parent / "fixtures" / "workbench-ux-scenarios.json").read_text(
             encoding="utf-8"
         )
-    )["board_destination_baseline"]
+    )["board_mission_regions"]
     listing = cli("workspace", "list", "--json")
     assert listing.returncode == 0, listing.stderr
     workspace = json.loads(listing.stdout)[0]["id"]
@@ -1007,15 +1023,20 @@ def exercise_agent_board(ui, cli, desktop_captures):
     spare = spawn_agent()
     terminal = "Coding agent, Agent pane in orbit"
     ui.wait_focus(terminal)
+    # A desktop window, so Team, Work and Conversation sit side by side.
+    board_window = ui.window.get_geometry()
+    wide = scenario["viewport"]["wide"]
+    ui.window.configure(x=0, y=0, width=wide["width"], height=wide["height"])
+    ui.screen.sync()
     ui.shortcut("g")
     ui.wait_focus("Back to terminals")
     ui.wait_control("Workspaces")
     ui.wait_control("Workspace views")
     ui.wait_control("Workspace settings")
     ui.wait_control("New goal")
-    ui.key("Tab")
-    ui.wait_focus("Refresh board")
-    # New goal sits on the tabs' row now, after the tabs, so setup guidance comes first.
+    ui.wait_control(scenario["goalLineEmpty"])
+    board_mission_regions(ui, scenario)
+    # Back to terminals ends the header, so Needs you and its setup step come next.
     ui.key("Tab")
     ui.wait_focus("Register a terminal")
     ui.key("Return")
@@ -1026,13 +1047,29 @@ def exercise_agent_board(ui, cli, desktop_captures):
         ui.key("Control_L", "a")
         ui.type_text(value)
 
+    def click_in_drawer(label):
+        # The drawer comes last in the tree, after a Team button with the same label.
+        def center():
+            centers = [
+                value
+                for value in (
+                    ui.a11y.center(node, button=True)
+                    for node in ui.a11y.find_all(ui.tree, label)
+                )
+                if value
+            ]
+            return centers[-1] if centers else None
+
+        ui.click(*until(f"enabled, visible {label} in the drawer", center))
+
     for index, name in enumerate(scenario["seed"]["participants"]):
         if index:
             ui.click_control("Register participant")
         edit("Participant name", "x" + name)
         ui.key("Home")
         ui.key("Delete")
-        ui.click_control("Register participant")
+        # Return submits the form; the Team button with the same label stays put.
+        ui.key("Return")
         until(
             f"registered participant {name}",
             lambda name=name: any(
@@ -1048,12 +1085,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
     worker = next(
         member for member in agent("board")["participants"] if member["name"] != lead
     )
-    board_destination_baseline(ui, scenario)
-    ui.click_control("Tasks")
-
     def dispatch(action, goal):
-        ui.wait_focus("Tasks")
-        # New goal shares the status row on Tasks and shifts the dispatch button.
         ui.activate_button(action)
         ui.click_control("Recipient · ", prefix=True)
         ui.click_control(worker["name"])
@@ -1138,7 +1170,8 @@ def exercise_agent_board(ui, cli, desktop_captures):
         )
 
     def report(task, result, outcome, *, open_details=False):
-        if open_details:
+        # A claimed task may already be open in the drawer.
+        if open_details and not ui.control_center("Report result"):
             ui.click_control(task["goal"])
         ui.click_control("Report result")
         edit("Result", result)
@@ -1154,7 +1187,6 @@ def exercise_agent_board(ui, cli, desktop_captures):
     claim(second)
     assert cli("pane", "close", worker["pane"]).returncode == 0
     replacement = spawn_agent()
-    ui.click_control("Participants")
     ui.click_control("Reconnect participant")
     board = until(
         "Agent Board content",
@@ -1168,7 +1200,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
         ),
     )
     ui.click_control("Agent", prefix=True, within=board)
-    ui.click_control("Reconnect participant")
+    click_in_drawer("Reconnect participant")
     until(
         "offline participant reconnected to the replacement terminal",
         lambda: any(
@@ -1180,11 +1212,9 @@ def exercise_agent_board(ui, cli, desktop_captures):
     )
     assert agent("board")["tasks"][0]["id"] == second["id"]
     assert agent("board")["tasks"][0]["claimed"]
-    ui.click_control("Tasks")
     report(second, "output verified", "Completed", open_details=True)
     claim(first)
     report(first, "checks blocked", "Blocked")
-    ui.click_control("Activity")
     ui.click_control("Results")
     ui.click_control("Activity participant")
     ui.click_control(worker["name"])
@@ -1214,7 +1244,9 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.key("Escape")
     ui.window.configure(height=original_height)
     ui.screen.sync()
-    ui.click_control("Tasks")
+    # Close the result drawer so Needs you is in view again.
+    ui.click_control("Back to Activity")
+    ui.wait_absent("Back to Activity")
 
     rejected = dispatch("Propose task", "review rejected work")
     ui.click_control(
@@ -1223,10 +1255,8 @@ def exercise_agent_board(ui, cli, desktop_captures):
     )
     ui.click_control("Reject task")
     until("proposal removed after rejection", lambda: not agent("board")["proposals"])
-    ui.click_control("Activity")
     ui.click_control("All")
     ui.wait_control("Proposal rejected", prefix=True)
-    ui.click_control("Participants")
     ui.click_control("Direct dispatch")
     ui.wait_control("Save approval mode")
     ui.wait_control("Unsaved: Direct dispatch")
@@ -1236,17 +1266,15 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.click_control("Save approval mode")
     ui.wait_absent("Unsaved: Direct dispatch")
     until("direct dispatch mode", lambda: agent("board")["mode"] == "auto_start")
-    ui.click_control("Tasks")
     cancelled = dispatch("Dispatch task", "review cancelled work")
     assert not cancelled["claimed"]
     ui.click_control(cancelled["goal"])
     ui.click_control("Cancel task")
     ui.click_control("Confirm cancellation")
     until("queued task removed after cancellation", lambda: not agent("board")["tasks"])
-    ui.click_control("Activity")
     ui.wait_control("Task cancelled", prefix=True)
 
-    ui.click_control("Inbox")
+    # The Team region lists each participant's Open inbox first.
     ui.click_control("Open inbox", index=participants.index(worker))
     ui.wait_control(f"Inbox for {worker['name']}")
     ui.click_control("Send a message")
@@ -1256,9 +1284,11 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.click_control("Send message")
     ui.wait_control(f"Inbox for {worker['name']}")
     ui.click_control("Refresh inbox")
+    ui.wait_absent("Loading inbox…")
+    # The thread ends the column under the work; End scrolls it into view.
+    ui.key("End")
     ui.wait_control(f"{lead} → {worker['name']}")
     ui.wait_control("check the release notes")
-    ui.click_control("Participants")
     ui.click_control("Refresh participants")
     ui.wait_control("Participants refreshed.")
     ui.click_control("Leave participant", index=participants.index(worker))
@@ -1269,21 +1299,19 @@ def exercise_agent_board(ui, cli, desktop_captures):
     until(
         "participant left the board", lambda: len(agent("board")["participants"]) == 1
     )
-    ui.click_control("Activity")
     ui.wait_control("Task cancelled", prefix=True)
 
     ui.activate_button("Terminals")
     ui.wait_focus(terminal)
     ui.shortcut("g")
     ui.wait_control("Task cancelled", prefix=True)
-    ui.click_control("Tasks")
     ui.click_control("New goal")
     edit("Goal", "review the workspace rollout")
     ui.click_control("Lead")
     ui.click_control(f"Lead · {lead}")
     ui.click_control("Add existing terminal")
     edit("Participant name", "reviewer")
-    ui.click_control("Register participant")
+    ui.key("Return")
     until(
         "goal draft registered the existing terminal",
         lambda: any(
@@ -1307,7 +1335,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.key("Escape")
     ui.wait_focus("Back to tasks")
     ui.key("Escape")
-    ui.wait_control("Tasks")
+    wait_goal_line_focus(ui)
 
     with TemporaryDirectory(prefix="dd-plan-") as directory:
         proposal = Path(directory) / "tasks.json"
@@ -1366,8 +1394,9 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.key("Escape")
     ui.wait_control("Open goal")
     ui.key("Escape")
-    ui.wait_focus("View goals")
-    ui.click_control("Inbox")
+    wait_goal_line_focus(ui)
+    # The phone column ends with the conversation and its inbox.
+    ui.key("End")
     ui.click_control("Inbox recipient")
     ui.click_control("reviewer", description="reviewer")
     ui.wait_control("Inbox for reviewer")
@@ -1381,6 +1410,13 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.window.configure(width=original.width, height=original.height)
     ui.screen.sync()
     ui.wait_focus(visit_terminal)
+    ui.window.configure(
+        x=board_window.x,
+        y=board_window.y,
+        width=board_window.width,
+        height=board_window.height,
+    )
+    ui.screen.sync()
 
 
 def exercise_auto_spawn(binaries, scratch, screen):

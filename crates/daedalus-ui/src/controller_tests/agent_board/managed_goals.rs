@@ -119,7 +119,7 @@ fn managed_goal_submission_preserves_the_selected_team_and_goal_id_on_retry() {
 #[test]
 fn a_retained_outcome_without_its_brief_can_seed_an_editable_follow_up() {
     use daedalus_proto::agent_bus::{Event, EventKind, Outcome};
-    use daedalus_ui::agent_board::{Appearance, Field, Tab};
+    use daedalus_ui::agent_board::{Appearance, Field};
 
     let mut w = Workbench::new();
     let ws = workspace("Retained history");
@@ -141,7 +141,7 @@ fn a_retained_outcome_without_its_brief_can_seed_an_editable_follow_up() {
         ..Default::default()
     };
     show_board(&mut w, id, snapshot.clone());
-    w.app.activate_agent_board(Action::Tab(Tab::Activity));
+    w.app.activate_agent_board(Action::RefreshActivity);
     let ticket = board_request(&w, id, Request::Timeline { after: 0 });
     let page = daedalus_proto::agent_bus::EventPage {
         cursor: 600,
@@ -167,12 +167,10 @@ fn a_retained_outcome_without_its_brief_can_seed_an_editable_follow_up() {
         daedalus_ui::layout::Rect::new(0., 0., 1100., 780.),
         1.,
     );
-    assert!(
-        layout
-            .items
-            .iter()
-            .any(|item| item.action == Some(Action::ResultDetails(600))
-                && item.appearance == Appearance::Selected)
+    // The drawer covers the conversation entry it came from.
+    assert_eq!(
+        w.app.state.agent_board.drawer(),
+        Some(daedalus_ui::agent_board::Drawer::Result(600))
     );
     let body: Vec<_> = layout
         .items

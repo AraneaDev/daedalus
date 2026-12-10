@@ -1,0 +1,403 @@
+//! The Agent Board as one mission-control screen: a header over Needs you, Team, Work and
+//! Conversation, with a drawer for details.
+
+use super::*;
+use daedalus_proto::agent_bus::Participant;
+use daedalus_ui::agent_board::{BoardLayout, Drawer, FrameMode, GoalView, Region, layout};
+use daedalus_ui::layout::Rect;
+
+fn fixture() -> serde_json::Value {
+    let scenarios: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../scripts/tests/fixtures/workbench-ux-scenarios.json"
+    ))
+    .unwrap();
+    scenarios["board_mission_regions"].clone()
+}
+
+fn viewport(name: &str) -> (f32, f32) {
+    let size = &fixture()["viewport"][name];
+    (
+        size["width"].as_f64().unwrap() as f32,
+        size["height"].as_f64().unwrap() as f32,
+    )
+}
+
+fn member(name: &str, pane: PaneId) -> Participant {
+    Participant {
+        name: name.into(),
+        pane,
+        online: true,
+        client: None,
+        model: None,
+        nudges: true,
+        last_output_at: None,
+        role: None,
+        auto_approve: false,
+        branch: None,
+        agent_state: None,
+        last_line: None,
+    }
+}
+
+fn task(goal: &str) -> Task {
+    Task {
+        id: uuid::Uuid::new_v4(),
+        from: "lead".into(),
+        to: "worker".into(),
+        goal: goal.into(),
+        done_when: "The notes are reviewed".into(),
+        artifacts: Vec::new(),
+        claimed: false,
+        claimed_at_ms: None,
+        created_at_ms: 0,
+    }
+}
+
+/// A board with a lead and a worker, one proposal waiting on the person and one queued
+/// task.
+fn mission_board() -> (Workbench, WorkspaceId, Task) {
+    let mut w = Workbench::new();
+    let ws = workspace("Mission control");
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    let queued = task("Collect release evidence");
+    show_board(
+        &mut w,
+        id,
+        Board {
+            orchestrator: Some("lead".into()),
+            participants: vec![member("lead", pane), member("worker", PaneId::new())],
+            proposals: vec![task("Review release notes")],
+            tasks: vec![queued.clone()],
+            ..Board::default()
+        },
+    );
+    (w, id, queued)
+}
+
+fn board_at(w: &Workbench, (width, height): (f32, f32)) -> BoardLayout {
+    layout(&w.app.state, Rect::new(0., 0., width, height), 1.)
+}
+
+fn heading(board: &BoardLayout, name: &str) -> Rect {
+    board
+        .items
+        .iter()
+        .find(|item| item.label == name && item.action.is_none())
+        .unwrap_or_else(|| panic!("{name} heading"))
+        .rect
+}
+
+#[test]
+fn a_wide_board_shows_team_work_and_conversation_side_by_side() {
+    let (w, _, _) = mission_board();
+    let board = board_at(&w, viewport("wide"));
+    let frame = board.regions;
+    let conversation = frame.conversation.unwrap();
+    assert_eq!(frame.mode, FrameMode::Wide);
+    assert_eq!(frame.team.x, 24.);
+    assert_eq!(frame.team.width, 300.);
+    assert_eq!(conversation.width, 380.);
+    assert_eq!(conversation.right(), 1440. - 24.);
+    assert_eq!(frame.work.x, frame.team.right() + 16.);
+    assert_eq!(conversation.x, frame.work.right() + 16.);
+    assert_eq!(frame.team.y, frame.needs_you.y);
+    assert_eq!(frame.needs_you.x, frame.work.x);
+    assert!(frame.needs_you.bottom() <= frame.work.y);
+    for name in fixture()["regions"].as_array().unwrap() {
+        heading(&board, name.as_str().unwrap());
+    }
+    for tab in ["Tasks", "Participants", "Inbox", "Activity"] {
+        assert!(
+            !board
+                .items
+                .iter()
+                .any(|item| item.label == tab && item.action.is_some()),
+            "{tab} is no longer a tab"
+        );
+    }
+}
+
+#[test]
+fn a_2560_board_fills_the_window_and_widens_the_conversation() {
+    let (w, _, _) = mission_board();
+    let (width, height) = viewport("large");
+    let board = board_at(&w, (width, height));
+    let frame = board.regions;
+    let conversation = frame.conversation.unwrap();
+    assert_eq!(frame.team.x, 24.);
+    assert_eq!(conversation.width, 440.);
+    assert_eq!(conversation.right(), width - 24.);
+    assert_eq!(frame.header.width, width - 48.);
+    assert!(
+        frame.work.width > 1600.,
+        "the work column takes what is left"
+    );
+}
+
+#[test]
+fn a_medium_board_stacks_the_conversation_under_the_work() {
+    let (w, _, queued) = mission_board();
+    let board = board_at(&w, (1000., 900.));
+    let frame = board.regions;
+    assert_eq!(frame.mode, FrameMode::Medium);
+    assert_eq!(frame.team.width, 260.);
+    assert!(board.conversation_scroll.is_none(), "one scroll holds both");
+    assert_eq!(frame.work.right(), 1000. - 24.);
+    let task = board
+        .items
+        .iter()
+        .find(|item| item.label == queued.goal)
+        .unwrap()
+        .rect;
+    let conversation = heading(&board, "Conversation");
+    assert!(conversation.y > task.y);
+    assert_eq!(conversation.x, frame.work.x);
+    let region = frame.conversation.unwrap();
+    assert_eq!(region.y, conversation.y);
+    assert_eq!(frame.work.bottom(), region.y);
+    // The compose control stays pinned at the foot of the column.
+    let compose = board
+        .items
+        .iter()
+        .find(|item| {
+            item.action == Some(Action::Edit(daedalus_ui::agent_board::EditorKind::Message))
+        })
+        .unwrap();
+    assert!(compose.rect.y >= 900. - 24. - 32. && compose.rect.bottom() <= 900. - 24.);
+}
+
+#[test]
+fn a_phone_width_board_stacks_every_region_in_one_column() {
+    let (mut w, _, _) = mission_board();
+    let size = viewport("compact");
+    let board = board_at(&w, size);
+    let frame = board.regions;
+    assert_eq!(frame.mode, FrameMode::Compact);
+    let conversation = frame.conversation.unwrap();
+    let column = [frame.needs_you, frame.team, frame.work, conversation];
+    assert!(
+        column
+            .iter()
+            .all(|rect| rect.x == 8. && rect.width == 390. - 16.)
+    );
+    assert!(column.windows(2).all(|pair| pair[0].bottom() <= pair[1].y));
+    // The column scrolls as one: Needs you and Team lead, the rest follow further down.
+    let scroll = board.work_scroll.as_ref().unwrap();
+    assert!(board.team_scroll.is_none() && board.conversation_scroll.is_none());
+    assert!(scroll.max_offset > 0.);
+    assert!(heading(&board, "Needs you").y < heading(&board, "Team").y);
+    w.app.state.agent_board.work_offset = scroll.max_offset;
+    let end = board_at(&w, size);
+    let conversation = heading(&end, "Conversation");
+    assert!(
+        end.regions
+            .conversation
+            .unwrap()
+            .contains(conversation.x, conversation.y)
+    );
+    let regions = fixture()["regions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|name| name.as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    let order = end
+        .items
+        .iter()
+        .filter(|item| item.action.is_none() && regions.contains(&item.label))
+        .map(|item| item.label.clone())
+        .collect::<Vec<_>>();
+    assert!(order.windows(2).all(|pair| {
+        regions.iter().position(|name| *name == pair[0])
+            < regions.iter().position(|name| *name == pair[1])
+    }));
+}
+
+#[test]
+fn the_goal_line_opens_the_goal_drawer_and_escape_returns_focus_to_it() {
+    use winit::keyboard::{Key, NamedKey};
+
+    let (mut w, _, _) = mission_board();
+    w.app.state.agent_board.plans_supported = true;
+    w.app.state.agent_board.plans.board = Some(daedalus_proto::agent_plan::Board::default());
+    let empty = fixture()["goalLineEmpty"].as_str().unwrap().to_owned();
+    let board = board_at(&w, viewport("wide"));
+    let goal_line = board
+        .items
+        .iter()
+        .find(|item| item.label == empty)
+        .expect("the header shows the goal line");
+    let open = Action::OpenDrawer(Drawer::Goal(GoalView::History));
+    assert_eq!(goal_line.action, Some(open.clone()));
+    assert_eq!(board.region_of(goal_line), Region::Header);
+
+    w.app.focus_agent_board(open.clone());
+    w.app.activate_agent_board(open.clone());
+    assert_eq!(
+        w.app.state.agent_board.drawer(),
+        Some(Drawer::Goal(GoalView::History))
+    );
+    assert!(board_at(&w, viewport("wide")).regions.drawer.is_some());
+
+    w.app
+        .agent_board_key(&Key::Named(NamedKey::Escape), None, false);
+    assert_eq!(w.app.state.agent_board.drawer(), None);
+    assert!(board_at(&w, viewport("wide")).regions.drawer.is_none());
+    assert_eq!(w.app.state.agent_board.focused, Some(open));
+}
+
+#[test]
+fn a_task_row_opens_the_task_drawer_over_work_and_conversation() {
+    let (mut w, _, queued) = mission_board();
+    let before = board_at(&w, viewport("wide")).regions;
+    w.app.activate_agent_board(Action::TaskDetails(queued.id));
+    assert_eq!(
+        w.app.state.agent_board.drawer(),
+        Some(Drawer::Task(queued.id))
+    );
+    let board = board_at(&w, viewport("wide"));
+    let drawer = board.regions.drawer.unwrap();
+    let conversation = before.conversation.unwrap();
+    assert_eq!(drawer.right(), conversation.right());
+    assert!(drawer.x < conversation.x && drawer.x > before.team.right());
+    assert!((drawer.width - 0.58 * (1440. - 48.)).abs() < 1.);
+    // The team stays in view beside the drawer.
+    assert_eq!(board.regions.team, before.team);
+    let close = board
+        .items
+        .iter()
+        .find(|item| item.action == Some(Action::CloseDetails))
+        .unwrap();
+    assert_eq!(board.region_of(close), Region::Drawer);
+}
+
+#[test]
+fn regions_are_named_groups_for_assistive_tech() {
+    let (w, _, _) = mission_board();
+    // The workspace sidebar sits beside the board, so the window is wider than the board.
+    let (board_width, height) = viewport("wide");
+    let width = board_width + 300.;
+    let layout = w.app.layout_for(ViewportMetrics {
+        size: (width as u32, height as u32).into(),
+        scale_factor: 1.,
+        cell: (8., 18.),
+    });
+    let board = layout.agent_board.as_ref().unwrap();
+    assert_eq!(board.regions.mode, FrameMode::Wide, "{:?}", board.bounds);
+    let tree = crate::accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        width,
+        height,
+        1.,
+        &mut Default::default(),
+        None,
+        Some(&layout),
+    );
+    // Open inbox shows in Team and in Conversation; each copy is its own node.
+    let mut ids = tree.nodes.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+    let count = ids.len();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), count, "every node id is unique");
+    for name in fixture()["regions"].as_array().unwrap() {
+        let name = name.as_str().unwrap();
+        let (_, group) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == accesskit::Role::Group && node.label() == Some(name))
+            .unwrap_or_else(|| panic!("{name} group"));
+        assert!(!group.children().is_empty(), "{name} holds its controls");
+    }
+}
+
+#[test]
+fn each_region_scrolls_on_its_own() {
+    use winit::event::MouseScrollDelta;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Busy board");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            orchestrator: Some("member-1".into()),
+            participants: (1..=25)
+                .map(|index| member(&format!("member-{index}"), PaneId::new()))
+                .collect(),
+            tasks: (1..=40)
+                .map(|index| task(&format!("Task {index}")))
+                .collect(),
+            ..Board::default()
+        },
+    );
+    let metrics = ViewportMetrics {
+        size: (1440, 700).into(),
+        scale_factor: 1.,
+        cell: (8., 18.),
+    };
+    let board = w.app.layout_for(metrics).agent_board.unwrap();
+    let team = board.team_scroll.clone().unwrap();
+    let work = board.work_scroll.clone().unwrap();
+    assert!(team.max_offset > 0. && work.max_offset > 0.);
+
+    w.app.pointer.position = (team.viewport.x + 10., team.viewport.y + 10.);
+    w.app.scroll_at(
+        Some(metrics),
+        MouseScrollDelta::PixelDelta((0., -40.).into()),
+    );
+    let board = w.app.layout_for(metrics).agent_board.unwrap();
+    assert_eq!(board.team_scroll.as_ref().unwrap().offset, 40.);
+    assert_eq!(board.work_scroll.as_ref().unwrap().offset, 0.);
+
+    w.app.pointer.position = (work.viewport.x + 10., work.viewport.y + 10.);
+    w.app.scroll_at(
+        Some(metrics),
+        MouseScrollDelta::PixelDelta((0., -60.).into()),
+    );
+    let board = w.app.layout_for(metrics).agent_board.unwrap();
+    assert_eq!(board.team_scroll.as_ref().unwrap().offset, 40.);
+    assert_eq!(board.work_scroll.as_ref().unwrap().offset, 60.);
+}
+
+#[test]
+fn an_old_preferences_file_with_a_board_tab_still_loads() {
+    use daedalus_ui::view_preferences::WorkspaceViewPreferences;
+
+    let w = Workbench::new();
+    let id = WorkspaceId::new();
+    w.app
+        .preferences
+        .save_workspace(id, &WorkspaceViewPreferences::default())
+        .unwrap();
+    let name = format!("{id}.json");
+    let mut pending = vec![w.root.path().to_owned()];
+    let mut file = None;
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.file_name().is_some_and(|file| file == name.as_str()) {
+                file = Some(path);
+            }
+        }
+    }
+    std::fs::write(
+        file.expect("saved preferences file"),
+        r#"{"sidebar":true,"board":true,"board_tab":"activity","board_inbox":"reviewer","search_case":false}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        w.app.preferences.workspace(id),
+        WorkspaceViewPreferences {
+            sidebar: Some(true),
+            board: Some(true),
+            board_inbox: Some("reviewer".into()),
+            search_case: false,
+        }
+    );
+}

@@ -98,7 +98,7 @@ fn standalone_claim_control_explains_managed_work_until_it_is_released() {
 #[test]
 fn failed_agent_write_keeps_the_editor_and_drops_the_waiting_action() {
     use daedalus_proto::agent_bus::{Outcome, Participant};
-    use daedalus_ui::agent_board::{EditorKind, Field, Tab};
+    use daedalus_ui::agent_board::{EditorKind, Field};
 
     let mut w = Workbench::new();
     let ws = workspace("Finish review");
@@ -240,10 +240,7 @@ fn failed_agent_write_keeps_the_editor_and_drops_the_waiting_action() {
     assert_ne!(retry, mutation);
     board_reply(&mut w, id, retry, Ok(Board::default()));
     assert!(w.app.state.agent_board.editor.is_none());
-    assert_eq!(
-        w.app.state.agent_board.focused,
-        Some(Action::Tab(Tab::Tasks))
-    );
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::CheckBoard));
     assert!(
         w.app
             .state
@@ -519,7 +516,7 @@ fn the_short_scaled_report_form_exposes_every_control_within_its_board() {
     let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
     let bounds = Rect::new(0., 0., 820., 300.);
     let first = layout(&w.app.state, bounds, 2.);
-    assert!(first.list_scroll.as_ref().unwrap().scrollbar.is_some());
+    assert!(first.drawer_scroll.as_ref().unwrap().scrollbar.is_some());
     assert!(
         first
             .items
@@ -550,7 +547,7 @@ fn the_short_scaled_report_form_exposes_every_control_within_its_board() {
     w.app.focus_agent_board(Action::CancelEdit);
     loop {
         let current = layout(&w.app.state, bounds, 2.);
-        let scroll = current.list_scroll.as_ref().unwrap();
+        let scroll = current.drawer_scroll.as_ref().unwrap();
         assert_eq!(action_bounds(&current, Action::Submit), submit);
         assert_eq!(action_bounds(&current, Action::CancelEdit), cancel);
         assert_eq!(current.editor_footer, Some(footer));
@@ -564,14 +561,14 @@ fn the_short_scaled_report_form_exposes_every_control_within_its_board() {
         if scroll.offset >= scroll.max_offset {
             break;
         }
-        w.app.state.agent_board.list_offset = scroll.offset + scroll.page_step();
+        w.app.state.agent_board.drawer_offset = scroll.offset + scroll.page_step();
     }
     assert!(reached.contains(&Action::Field(Field::Result, session)));
     assert!(reached.contains(&Action::SetOutcome(
         daedalus_proto::agent_bus::Outcome::Blocked
     )));
     assert!(reached.contains(&Action::Submit));
-    w.app.state.agent_board.list_offset = 0.;
+    w.app.state.agent_board.drawer_offset = 0.;
     w.app.activate_agent_board(Action::Submit);
     let invalid = layout(&w.app.state, bounds, 2.);
     assert!(
@@ -1085,7 +1082,7 @@ fn rejected_checked_dispatch_preserves_the_draft_until_the_operator_retries() {
 #[test]
 fn agent_board_keyboard_edits_a_join_request_and_escape_returns_terminal_focus() {
     use daedalus_proto::agent_bus::Participant;
-    use daedalus_ui::agent_board::{EditorKind, Field, Tab, is_visible};
+    use daedalus_ui::agent_board::{EditorKind, Field, is_visible};
     use winit::keyboard::{KeyCode, ModifiersState};
 
     let mut w = Workbench::new();
@@ -1107,7 +1104,6 @@ fn agent_board_keyboard_edits_a_join_request_and_escape_returns_terminal_focus()
     let opened = board_request(&w, id, Request::Board);
     board_reply(&mut w, id, opened, Ok(Board::default()));
 
-    w.app.activate_agent_board(Action::Tab(Tab::Participants));
     w.app
         .activate_agent_board(Action::Edit(EditorKind::Join(pane)));
     let initial_session = w.app.state.agent_board.editor.as_ref().unwrap().session;
@@ -1121,7 +1117,7 @@ fn agent_board_keyboard_edits_a_join_request_and_escape_returns_terminal_focus()
     assert!(w.app.state.agent_board.editor.is_none());
     assert_eq!(
         w.app.state.agent_board.focused,
-        Some(Action::Tab(Tab::Participants))
+        Some(Action::Edit(EditorKind::Join(pane)))
     );
     w.app
         .activate_agent_board(Action::Edit(EditorKind::Join(pane)));
@@ -1296,7 +1292,7 @@ fn agent_board_keyboard_edits_a_join_request_and_escape_returns_terminal_focus()
     assert!(w.app.state.agent_board.editor.is_none());
     assert_eq!(
         w.app.state.agent_board.focused,
-        Some(Action::Tab(Tab::Participants))
+        Some(Action::Request(Request::List))
     );
     w.app.key_pressed(
         KeyCode::Escape.into(),

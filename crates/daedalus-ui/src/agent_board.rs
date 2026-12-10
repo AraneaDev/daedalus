@@ -10,6 +10,7 @@ mod attention;
 mod editor;
 mod geometry;
 mod label_layout;
+mod mission;
 pub(crate) mod model;
 mod plan_editor;
 pub mod plan_queries;
@@ -23,9 +24,10 @@ mod tests;
 pub use attention::AttentionTarget;
 pub use editor::{Editor, EditorKind, Field};
 pub use geometry::{BoardLayout, BoardScroll, Item, layout};
+pub use mission::{FrameMode, Region, Regions, regions};
 pub use model::{
-    Action, ActivityType, AgentBoard, ApprovalDraft, Details, Inbox, InboxReceipt,
-    ParticipantRoster, Tab, TerminalVisit,
+    Action, ActivityType, AgentBoard, ApprovalDraft, ConversationFilter, Details, Drawer, GoalView,
+    Inbox, InboxReceipt, ParticipantRoster, Popover, TerminalVisit,
 };
 pub use plans::{PlanAction, PlanView};
 pub use requests::{BeginOutcome, Dispatch, RequestFollowup};
@@ -103,7 +105,7 @@ impl AgentBoard {
     }
 
     pub fn select_default_inbox(&mut self) -> bool {
-        if self.tab != Tab::Inbox || self.inbox_member.is_some() {
+        if self.inbox_member.is_some() {
             return false;
         }
         self.inbox_member = self
@@ -171,7 +173,7 @@ impl AgentBoard {
     }
 
     pub fn sync_participant_removal_focus(&mut self) {
-        if self.tab != Tab::Participants || self.editor.is_some() || self.plans.view.is_some() {
+        if self.editor.is_some() || self.plans.view.is_some() {
             return;
         }
         // The open question belongs to one participant; a blocker or departure closes it.
@@ -193,7 +195,7 @@ impl AgentBoard {
                 self.focused,
                 Some(Action::Request(Request::Leave { .. }) | Action::ConfirmLeave(_))
             ) {
-                self.focused = Some(Action::Tab(Tab::Participants));
+                self.focused = Some(Action::Request(Request::List));
             }
             self.confirm_leave = None;
         }
@@ -202,6 +204,7 @@ impl AgentBoard {
     pub fn dismiss_details(&mut self, restore_entry: bool) {
         let details = self.details.take();
         self.reveal_inspected_entry = false;
+        let opener = self.drawer_return.take();
         if restore_entry && self.restore_attention_focus() {
             return;
         }
@@ -209,27 +212,78 @@ impl AgentBoard {
         self.focused = Some(if restore_entry {
             match details {
                 Some(Details::Task(id) | Details::Cancel { task: id, .. })
-                    if self.tab == Tab::Tasks
-                        && self
-                            .snapshot
-                            .as_ref()
-                            .and_then(|board| board.task(id))
-                            .is_some_and(|task| {
-                                self.filter.as_ref().is_none_or(|name| task.to == *name)
-                            }) =>
+                    if self
+                        .snapshot
+                        .as_ref()
+                        .and_then(|board| board.task(id))
+                        .is_some_and(|task| {
+                            self.work_filter
+                                .as_ref()
+                                .is_none_or(|name| task.to == *name)
+                        }) =>
                 {
                     Action::TaskDetails(id)
                 }
-                Some(Details::Result(sequence))
-                    if self.tab == Tab::Activity && result_event(self, sequence).is_some() =>
-                {
+                Some(Details::Result(sequence)) if result_event(self, sequence).is_some() => {
                     Action::ResultDetails(sequence)
                 }
-                _ => Action::Tab(self.tab),
+                _ => opener.unwrap_or_else(|| self.region_focus()),
             }
         } else {
-            Action::Tab(self.tab)
+            self.region_focus()
         });
+    }
+
+    /// What the drawer shows, if one is open. The drawer's content lives in `details`,
+    /// `plans.view` and `editor`; this names it.
+    pub fn drawer(&self) -> Option<Drawer> {
+        if let Some(editor) = &self.editor {
+            return Some(Drawer::Edit(editor.kind.clone()));
+        }
+        match &self.plans.view {
+            Some(PlanView::Overview) => return Some(Drawer::Goal(GoalView::History)),
+            Some(PlanView::Plan(id) | PlanView::Task(id, _)) => {
+                return Some(Drawer::Goal(GoalView::Plan(*id)));
+            }
+            None => {}
+        }
+        Some(match self.details? {
+            Details::Task(id) | Details::Cancel { task: id, .. } => Drawer::Task(id),
+            Details::Result(sequence) => Drawer::Result(sequence),
+        })
+    }
+
+    /// The header control focus falls back to when what held it goes away: the goal line
+    /// when the board has goals, otherwise the board refresh.
+    pub fn region_focus(&self) -> Action {
+        if self.plans_supported {
+            self.goal_line_action()
+        } else {
+            Action::CheckBoard
+        }
+    }
+
+    /// Where focus goes once an editor of `kind` has done its work: the region the editor
+    /// changed.
+    pub fn editor_region_focus(&self, kind: &EditorKind) -> Action {
+        match kind {
+            EditorKind::Join(_) | EditorKind::Reconnect(_) | EditorKind::Rebind { .. } => {
+                Action::Request(Request::List)
+            }
+            EditorKind::Message => Action::Edit(EditorKind::Message),
+            _ => self.region_focus(),
+        }
+    }
+
+    /// The goal line's action: the active goal's plan, or the goal history.
+    pub fn goal_line_action(&self) -> Action {
+        let view = self
+            .plans
+            .board
+            .as_ref()
+            .and_then(|board| board.active.as_ref())
+            .map_or(GoalView::History, |plan| GoalView::Plan(plan.id));
+        Action::OpenDrawer(Drawer::Goal(view))
     }
 
     pub fn editor_submitting(&self) -> bool {
@@ -244,6 +298,8 @@ impl AgentBoard {
     pub fn escape_action(&self, multiple_workspaces: bool) -> Action {
         if multiple_workspaces && self.workspace_picker_return.is_some() {
             Action::WorkspacePicker
+        } else if self.popover.is_some() {
+            Action::Popover(None)
         } else if self.activity_participant_open {
             Action::ActivityParticipantPicker
         } else if self.inbox_picker_open {
@@ -260,6 +316,15 @@ impl AgentBoard {
             } else {
                 Action::CancelEdit
             }
+        } else if matches!(self.plans.view, Some(PlanView::Plan(_)))
+            && matches!(
+                self.drawer_return,
+                Some(Action::OpenDrawer(Drawer::Goal(GoalView::Plan(_))))
+            )
+        {
+            // The goal line opened this plan; Escape closes the drawer rather than paging
+            // back through the history.
+            Action::CloseDrawer
         } else if self.plans.view.is_some() {
             plans::back_action(self)
         } else if self.details.is_some() {
@@ -296,8 +361,8 @@ impl AgentBoard {
         }
         self.focused = Some(Action::Field(Field::Goal, goal.session));
         self.editor = self.suspended_goal.take();
-        self.list_offset = 0.;
-        self.inspector_offset = 0.;
+        self.work_offset = 0.;
+        self.drawer_offset = 0.;
         true
     }
 }
@@ -521,37 +586,11 @@ pub fn pane_name(state: &AppState, pane: PaneId) -> String {
         .unwrap_or_else(|| pane.to_string())
 }
 
-fn navigation_row(tab: Tab) -> Vec<Cell> {
-    [
-        (Tab::Tasks, "Tasks"),
-        (Tab::Participants, "Participants"),
-        (Tab::Inbox, "Inbox"),
-        (Tab::Activity, "Activity"),
-    ]
-    .into_iter()
-    .map(|(destination, text)| {
-        control(
-            text,
-            Action::Tab(destination),
-            if tab == destination {
-                Appearance::Selected
-            } else {
-                Appearance::Button
-            },
-        )
-    })
-    .collect()
-}
-
 pub(crate) const BOARD_TEXT_INSET: f32 = 9.;
 /// How long "Board refreshed." stays before it gives its row back.
 pub const ROUTINE_NOTICE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
 /// Extra space above a section heading in the board body, so sections read as groups.
 const BOARD_SECTION_SPACE: f32 = 10.;
-/// Outer margin of the board on desktop-width layouts, in logical pixels.
-pub(crate) const BOARD_WIDE_MARGIN: f32 = 24.;
-/// Widest the board grows before it centres, in logical pixels.
-pub(crate) const BOARD_MAX_WIDTH: f32 = 1680.;
 /// Room for a list scrollbar, which sits in the margin when there is one.
 pub(crate) const BOARD_SCROLLBAR_GUTTER: f32 = 10.;
 pub(crate) const ACTIVITY_REFRESH_LABEL: &str = "Check for new events";
@@ -580,11 +619,6 @@ pub fn has_activity_participant(panel: &AgentBoard, name: &str) -> bool {
             .as_ref()
             .is_some_and(|board| board.participants.iter().any(|member| member.name == name))
 }
-
-pub(crate) const COMPACT_NAVIGATION_WIDTH: f32 = 400.;
-pub(crate) const COMPACT_CONTEXT_WIDTH: f32 = 630.;
-// Keep the tab strip’s compact layout in step with the browser’s 460 px breakpoint.
-pub(crate) const COMPACT_TAB_STRIP_WIDTH: f32 = 460.;
 
 pub fn feedback(state: &AppState) -> Option<(&str, bool)> {
     let panel = &state.agent_board;

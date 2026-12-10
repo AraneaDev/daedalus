@@ -54,17 +54,9 @@ pub(super) fn compact_rows(panel: &AgentBoard, width: usize) -> Rows {
     let plans = &panel.plans;
     let active = plans.board.as_ref().and_then(|board| board.active.as_ref());
     let mut rows = Vec::new();
-    // The goals entry is a section heading with its own button, so it does not read as a bar
-    // dividing the task list.
-    let view_goals = button(
-        "View goals",
-        Action::Plan(PlanAction::Open(PlanView::Overview)),
-    );
+    // The goal line in the header opens the goals; the work column shows what comes next.
     if let Some(plan) = active {
-        rows.push(vec![
-            label(goal_summary(plan), Appearance::Section),
-            view_goals.clone(),
-        ]);
+        rows.push(vec![label(goal_summary(plan), Appearance::Section)]);
         if let Some(next) = next_goal_action(plan) {
             append_wrapped(&mut rows, &format!("Next · {next}"), width);
         }
@@ -87,9 +79,6 @@ pub(super) fn compact_rows(panel: &AgentBoard, width: usize) -> Rows {
             format!("Goal plans · {error}"),
             Appearance::SectionStatus { failed: true },
         )]);
-    }
-    if active.is_none() {
-        rows.insert(0, vec![label("Goals", Appearance::Section), view_goals]);
     }
     rows
 }
