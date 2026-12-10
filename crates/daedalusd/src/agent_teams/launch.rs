@@ -12,6 +12,9 @@ pub(crate) enum PromptArg {
     Positional,
     /// The argument after this flag.
     Flag(&'static str),
+    /// Not on the command line: the brief is typed into the pane once the client is up. Agy's
+    /// `--prompt-interactive` was never seen to keep the session open after its answer.
+    Typed,
 }
 
 /// The flags one client understands, confirmed against the installed clients.
@@ -37,7 +40,7 @@ pub(crate) fn client_flags(client: AgentClient) -> ClientFlags {
         AgentClient::Agy => ClientFlags {
             model: "--model",
             auto_approve: &["--mode", "auto"],
-            prompt: PromptArg::Flag("--prompt-interactive"),
+            prompt: PromptArg::Typed,
         },
     }
 }
@@ -84,14 +87,18 @@ pub(crate) fn launch(
     if spec.permissions == Permissions::AutoApprove {
         argv.extend(flags.auto_approve.iter().map(|arg| (*arg).to_owned()));
     }
-    let typed_brief = if brief_on_command_line {
-        if let PromptArg::Flag(flag) = flags.prompt {
-            argv.push(flag.to_owned());
+    let typed_brief = match flags.prompt {
+        PromptArg::Typed => Some(brief),
+        _ if !brief_on_command_line => Some(brief),
+        PromptArg::Positional => {
+            argv.push(brief);
+            None
         }
-        argv.push(brief);
-        None
-    } else {
-        Some(brief)
+        PromptArg::Flag(flag) => {
+            argv.push(flag.to_owned());
+            argv.push(brief);
+            None
+        }
     };
     Launch {
         argv,
@@ -180,21 +187,11 @@ mod tests {
             Some("gemini-4-neon-high"),
             Permissions::ClientDefault,
         );
-        assert_eq!(
-            argv(&agy),
-            [
-                "agy",
-                "--model",
-                "gemini-4-neon-high",
-                "--prompt-interactive",
-                BRIEF
-            ]
-        );
+        assert_eq!(argv(&agy), ["agy", "--model", "gemini-4-neon-high"]);
+        let typed = launch(&agy, None, BRIEF.into(), true);
+        assert_eq!(typed.typed_brief.as_deref(), Some(BRIEF));
         let agy_auto = spec(AgentClient::Agy, None, Permissions::AutoApprove);
-        assert_eq!(
-            argv(&agy_auto),
-            ["agy", "--mode", "auto", "--prompt-interactive", BRIEF]
-        );
+        assert_eq!(argv(&agy_auto), ["agy", "--mode", "auto"]);
         let codex_auto = spec(AgentClient::Codex, None, Permissions::AutoApprove);
         assert_eq!(argv(&codex_auto), ["codex", "--approve-for-me", BRIEF]);
         let plain = spec(AgentClient::Claude, Some("  "), Permissions::ClientDefault);
@@ -207,7 +204,9 @@ mod tests {
                 true,
             );
             assert_eq!(launched.preset, client.id());
-            assert_eq!(launched.typed_brief, None);
+            // Agy's brief is typed into its terminal, the others take it as an argument.
+            let typed = (client == AgentClient::Agy).then(|| BRIEF.to_owned());
+            assert_eq!(launched.typed_brief, typed);
         }
     }
 
@@ -221,14 +220,7 @@ mod tests {
         let agy = spec(AgentClient::Agy, Some("m"), Permissions::ClientDefault);
         assert_eq!(
             launch(&agy, Some(&manifest), BRIEF.into(), true).argv,
-            [
-                "agy",
-                "--fast",
-                "--model",
-                "m",
-                "--prompt-interactive",
-                BRIEF
-            ]
+            ["agy", "--fast", "--model", "m"]
         );
         let claude = spec(
             AgentClient::Claude,
