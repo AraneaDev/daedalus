@@ -1,5 +1,5 @@
 import {
-  boardActions, boardDestination, currentBoardView, renderDispatchEntry, writeBoard,
+  boardActions, boardRegionFocus, currentBoardView, renderDispatchEntry, writeBoard,
 } from "./workbench-agent-board.js";
 import { readNonEmpty, requiredSelect, requiredText, updateRequiredOptions } from "./workbench-agent-forms.js";
 import { focusAttention } from "./workbench-agent-attention.js";
@@ -41,6 +41,7 @@ function openBoardOperation(view, title, label, action, build, submit, success, 
   fields.replaceChildren();
   build(fields);
   view.operation = { action, submit, success, refreshOptions, origin: document.activeElement, ...behavior };
+  view.drawerFront = "operation";
   const operation = byId("board-operation");
   const isGoalDraft = action === "agent.plan.apply" && Boolean(behavior.goalDraft);
   operation.toggleAttribute("data-goal-draft", isGoalDraft);
@@ -86,7 +87,7 @@ function closeBoardOperation(view, focus = true) {
   else if (focus) {
     const origin = operation.returnFocus?.() ?? operation.origin;
     const fallback = view.planOverview ? byId("board-plan-overview") :
-      view.resultDetail !== null ? byId("board-result-heading") : boardDestination(view);
+      view.resultDetail !== null ? byId("board-result-heading") : boardRegionFocus();
     (origin?.isConnected && origin.getClientRects().length && !origin.disabled ? origin : fallback)?.focus();
   }
 }

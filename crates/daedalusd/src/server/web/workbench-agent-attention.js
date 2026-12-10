@@ -1,4 +1,4 @@
-import { boardActions, boardDestination, isCurrentBoard, leaveAgentBoard } from "./workbench-agent-board.js";
+import { boardActions, boardRegionFocus, isCurrentBoard, leaveAgentBoard } from "./workbench-agent-board.js";
 import { boardParticipants, member } from "./workbench-agent-model.js";
 import { button, byId, element, stableList } from "./workbench-ui.js";
 
@@ -47,7 +47,20 @@ function focusAttention(view, origin) {
   const controls = new Map(rows.map((row) => [row.dataset.focusGroup, row.querySelector("button:enabled")]));
   const control = origin.keys.map((key) => controls.get(key)).find(Boolean) ??
     [...controls.values()].find(Boolean);
-  (control ?? boardDestination(view))?.focus();
+  (control ?? boardRegionFocus())?.focus();
+}
+
+// The Needs you band shows three decisions; the rest scroll inside it, so the work under it
+// keeps its room. The band is as tall as the items it shows.
+const ATTENTION_VISIBLE = 3;
+function sizeAttentionBand(list) {
+  const rows = list.children;
+  if (rows.length <= ATTENTION_VISIBLE || !list.getClientRects().length) {
+    list.style.removeProperty("max-block-size");
+    return;
+  }
+  const last = rows[ATTENTION_VISIBLE - 1].getBoundingClientRect();
+  list.style.maxBlockSize = Math.ceil(last.bottom - rows[0].getBoundingClientRect().top) + "px";
 }
 
 function renderAttention(view, actions) {
@@ -74,6 +87,7 @@ function renderAttention(view, actions) {
     row.append(title, reason, action);
     return row;
   }));
+  sizeAttentionBand(list);
   if (origin && !list.contains(document.activeElement.closest("button:enabled"))) {
     focusAttention(view, origin);
   }
@@ -83,7 +97,7 @@ function renderAttention(view, actions) {
 }
 
 function openAttention(view, key, origin) {
-  if (!isCurrentBoard(view) || view.section !== "tasks" || !origin) return;
+  if (!isCurrentBoard(view) || !origin) return;
   const target = attentionItems(view).find((item) => item.key === key);
   if (!target || target.disabled) return;
   if (target.kind === "task") {

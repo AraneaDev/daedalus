@@ -402,8 +402,7 @@ test("Agent Board registration is above the roster and opens a compact editor on
   await page.setViewportSize({ width: 320, height: 640 });
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  const participants = board.getByRole("region", { name: "Participants", exact: true });
-  await board.getByRole("button", { name: "Participants", exact: true }).click();
+  const participants = board.getByRole("region", { name: "Team", exact: true });
   const entry = participants.getByRole("button", { name: "Register participant · Agent 2", exact: true });
   const reviewer = participants.getByRole("heading", { name: "reviewer-01", exact: true });
   await reviewer.waitFor();
@@ -421,7 +420,7 @@ test("Agent Board registration is above the roster and opens a compact editor on
   const editor = board.getByRole("region", { name: "Register participant", exact: true });
   assert.equal(await editor.getByLabel("Agent terminal").inputValue(), secondPane);
   const confirm = await editor.getByRole("button", { name: "Register participant", exact: true }).boundingBox();
-  assert(confirm.y + confirm.height >= 608 && confirm.y + confirm.height <= 640);
+  assert(confirm.y + confirm.height >= 608 && confirm.y + confirm.height <= 640, JSON.stringify(confirm));
   await editor.getByLabel("Participant name").fill("review-worker");
   if (capture) {
     await page.setViewportSize({ width: 480, height: 640 });
@@ -437,7 +436,6 @@ test("participant registration keeps an Agent unavailable after another particip
   const { page, calls, state } = await start(t, workspace);
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  await board.getByRole("button", { name: "Participants", exact: true }).click();
   await board.getByRole("button", { name: "Register participant · Agent 2", exact: true }).click();
   const editor = board.getByRole("region", { name: "Register participant", exact: true });
   const picker = editor.getByLabel("Agent terminal");
@@ -464,7 +462,6 @@ test("Agent Board registration ignores a preflight error after Cancel opens a ne
   const { page, calls } = await start(t, workspace);
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  await board.getByRole("button", { name: "Participants", exact: true }).click();
   const entry = (pane) => board.locator(`#board-registration button[data-focus-key="${pane}"]`);
   await entry(fixture.pane).click();
   const editor = board.getByRole("region", { name: "Register participant", exact: true });

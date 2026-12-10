@@ -2107,7 +2107,7 @@ fn browser_agent_event_text_matches_the_desktop() {
         ("outcomeLabel", browser_label_table(module, "outcomeLabels")),
         (
             "agentClientLabel",
-            browser_label_table("/workbench-agent-model.js", "clientLabels"),
+            browser_label_table("/workbench-agent-board-copy.js", "clientLabels"),
         ),
     ]);
     assert_eq!(

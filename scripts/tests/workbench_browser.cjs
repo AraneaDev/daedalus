@@ -410,7 +410,6 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   const control = (name, parent = board) => parent.getByRole("button", { name, exact: true });
   const readBoard = async () => (await read("agent.board", { workspace_id: workspace })).AgentBus;
-  await control("Participants").click();
   const registration = board.getByRole("region", { name: "Register participant", exact: true });
   for (const [name, pane] of [["browser-lead", lead], ["browser-worker", worker]]) {
     await board.locator(`#board-registration button[data-focus-key="${pane}"]`).click();
@@ -421,7 +420,6 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
   }
   await control("Set orchestrator · browser-lead").click();
   await board.getByText("Orchestrator selected.").waitFor();
-  await control("Tasks").click();
 
   const completion = "Smoke passes";
   const artifact = "reports/browser.txt";
@@ -443,7 +441,6 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
   assert.equal(proposed.mode, "require_approval");
   assert.equal(proposed.proposals.length, 2);
   assert.equal(proposed.tasks.length, 0);
-  await control("Participants").click();
   const participantTasks = control("Tasks · 0 for browser-worker");
   const participantsImage = screenshotPath("browser-agent-board-participants.png");
   if (participantsImage) {
@@ -457,7 +454,7 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
   await details.getByText("Check terminal output", { exact: true }).waitFor();
   await details.getByText(completion, { exact: true }).waitFor();
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  await control("Back to Tasks", details).click();
+  await control("Close", details).click();
   await details.waitFor({ state: "hidden" });
   assert(await review.evaluate((button) => button === document.activeElement));
   await review.press("Enter");
@@ -485,7 +482,6 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
   await control("Save task outcome", report).click();
   await report.waitFor({ state: "hidden" });
   assert(!(await readBoard()).tasks.some((task) => task.id === claimed.id));
-  await control("Activity").click();
   await control("Results").click();
   await control(`Completed · browser-worker · ${claimed.goal}`).click();
   const resultDetails = board.getByRole("region", { name: "Result details" });
@@ -504,7 +500,6 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
 }
 
 async function fillGoalDraft(board, title, reviewerPane) {
-  await board.getByRole("button", { name: "Tasks", exact: true }).click();
   await board.getByRole("button", { name: "New goal", exact: true }).click();
   const goal = board.getByRole("region", { name: "New goal", exact: true });
   await goal.getByLabel("Goal", { exact: true }).fill(title);

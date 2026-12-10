@@ -1,11 +1,11 @@
 import {
-  boardActions, boardDestination, boardListAnchor, currentBoardView, isCurrentBoard, restoreBoardListAnchor,
+  boardActions, boardListAnchor, boardRegionFocus, currentBoardView, isCurrentBoard, openDrawer, restoreBoardListAnchor,
 } from "./workbench-agent-board.js";
 import { focusAttention, renderAttention } from "./workbench-agent-attention.js";
 import { member, onlineMembers, orchestrator, proposalById, requireBoard, taskById } from "./workbench-agent-model.js";
 import { button, byId, element, on, stableList } from "./workbench-ui.js";
 
-// The Tasks tab: standalone task lists, claim controls and the task inspector.
+// The Work region: standalone task lists, claim controls and the task drawer.
 let operationActions;
 let paneSummary;
 
@@ -31,9 +31,9 @@ function renderTasks(view, actions) {
   const filter = byId("board-task-filter");
   const hadFilterFocus = document.activeElement === filter;
   filter.parentElement.hidden = heading.hidden || !view.state.participants.length;
-  if (hadFilterFocus && filter.parentElement.hidden) boardDestination(view).focus({ preventScroll: true });
+  if (hadFilterFocus && filter.parentElement.hidden) boardRegionFocus().focus({ preventScroll: true });
   const approvals = byId("board-approval-summary");
-  if (!proposals.length && document.activeElement === approvals) boardDestination(view).focus({ preventScroll: true });
+  if (!proposals.length && document.activeElement === approvals) boardRegionFocus().focus({ preventScroll: true });
   approvals.hidden = !proposals.length;
   approvals.textContent = "Needs approval · " + proposals.length;
   const groups = [
@@ -80,7 +80,7 @@ function renderTasks(view, actions) {
       }
       return group;
     });
-  }, "button", filter.parentElement.hidden ? boardDestination(view) : filter);
+  }, "button", filter.parentElement.hidden ? boardRegionFocus() : filter);
   const claims = onlineMembers(view).map(({ name }) => name).filter((name) =>
     (!view.filter || view.filter === name) && hasStandaloneWorkToClaim(view, name))
     .map((name) => [name, managedClaimBlocker(view, name)]);
@@ -145,61 +145,44 @@ on("board-draft-controls", "click", (event) => {
   setBoardDraftControls(event.currentTarget.getAttribute("aria-expanded") !== "true");
 });
 
+// Shows the drawer while one of its panels or the goals is open, and names what it shows.
 function updateBoardPanel() {
   const boardView = currentBoardView();
   const content = byId("board-content");
-  if (!byId("board-operation").hidden) {
+  const drawer = !byId("board-operation").hidden ? "operation"
+    : !byId("board-detail").hidden ? "task"
+      : !byId("board-result-detail").hidden ? "result"
+        : boardView?.planOverview ? "goal" : "";
+  if (drawer === "operation") {
     const action = boardView.operation.action;
     content.dataset.panel = ["agent.dispatch", "agent.finish", "agent.join", "agent.send"].includes(action) ? "editor" : "inspector";
-  } else if (!byId("board-detail").hidden || !byId("board-result-detail").hidden) {
+  } else if (drawer === "task" || drawer === "result") {
     content.dataset.panel = "inspector";
   } else {
     delete content.dataset.panel;
   }
+  if (drawer) content.dataset.drawer = drawer;
+  else delete content.dataset.drawer;
+  // With an editor and the goals both open, the one opened last is in front.
+  const goalInFront = Boolean(boardView?.planOverview) && (boardView.drawerFront === "goal" || !boardView.operation);
+  content.toggleAttribute("data-goal-front", goalInFront);
+  byId("board-drawer").hidden = !drawer;
   byId("board-draft-controls").hidden = content.dataset.panel !== "editor" || Boolean(boardView.operation?.goalDraft);
-  const overview = boardView.planOverview && !boardView.operation;
+  const overview = Boolean(boardView?.planOverview) && !boardView.operation;
   byId("agent-board").toggleAttribute("data-plan-overview", overview);
-  placeBoardRefresh();
-}
-
-const wideBoardHeader = matchMedia("(min-width: 631px)");
-// On a wide board Propose task and New goal end the tabs' row. On a phone that row is full,
-// so they join Refresh in the context row rather than adding a row of their own.
-function placeBoardTaskActions() {
-  const taskActions = byId("board-task-actions");
-  const focused = taskActions.contains(document.activeElement) ? document.activeElement : null;
-  const target = wideBoardHeader.matches ? byId("board-nav-row") : byId("board-header-actions");
-  if (taskActions.parentElement === target) return;
-  target.append(taskActions);
-  focused?.focus({ preventScroll: true });
-}
-wideBoardHeader.addEventListener("change", placeBoardRefresh);
-function placeBoardRefresh() {
-  placeBoardTaskActions();
-  const refresh = byId("reload-board");
-  const heading = byId("board-heading");
-  const actions = byId("board-header-actions");
-  const focused = document.activeElement === refresh;
-  if (wideBoardHeader.matches || byId("agent-board").hasAttribute("data-plan-overview")) {
-    if (heading.nextElementSibling === refresh) return;
-    heading.after(refresh);
-  } else {
-    if (refresh.parentElement === actions) return;
-    actions.prepend(refresh);
-  }
-  if (focused) refresh.focus({ preventScroll: true });
 }
 
 function showTaskDetails(view, id, attentionOrigin = null) {
   if (!isCurrentBoard(view) || !taskById(view, id)) return;
   operationActions.closeBoardOperation(view, false);
+  openDrawer(view, "task");
   if (!view.details) view.detailsAnchor = boardListAnchor();
   view.details = id;
   view.detailsAttentionOrigin = attentionOrigin;
   renderAttention(view, boardActions);
   renderTasks(view, boardActions);
   renderTaskDetails(view, boardActions);
-  byId("board-detail").scrollTop = 0;
+  byId("board-drawer").scrollTop = 0;
   byId("board-task-heading").focus();
 }
 function closeTaskDetails(view, focus = true) {
@@ -220,7 +203,7 @@ function closeTaskDetails(view, focus = true) {
   if (focus && origin) focusAttention(view, origin);
   else if (focus) {
     const card = [...byId("board-task-list").querySelectorAll("[data-focus-group]")].find((item) => item.dataset.focusGroup === id);
-    (card?.querySelector("button") ?? boardDestination(view))?.focus();
+    (card?.querySelector("button") ?? boardRegionFocus())?.focus();
   }
 }
 on("board-detail-back", "click", () => closeTaskDetails(currentBoardView()));

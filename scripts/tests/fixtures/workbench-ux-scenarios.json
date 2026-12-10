@@ -1,16 +1,4 @@
 {
-  "board_destination_baseline": {
-    "id": "board_destination_baseline",
-    "seed": { "participants": ["lead", "worker"] },
-    "expected": {
-      "destinations": ["Tasks", "Participants", "Inbox", "Activity"],
-      "requiredReads": ["agent.board", "agent.list", "agent.timeline"]
-    },
-    "viewport": {
-      "compact": { "width": 390, "height": 780 },
-      "wide": { "boardWidth": 980, "height": 850 }
-    }
-  },
   "board_mission_regions": {
     "id": "board_mission_regions",
     "seed": { "participants": ["lead", "worker"] },
@@ -34,8 +22,7 @@
     "expected": {
       "decisionSection": "Needs you",
       "standaloneSection": "Standalone tasks",
-      "recipientLabel": "Standalone tasks for",
-      "goalsEntry": "View goals"
+      "recipientLabel": "Standalone tasks for"
     }
   },
   "board_participants_and_inbox": {

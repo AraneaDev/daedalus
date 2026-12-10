@@ -1,5 +1,6 @@
 
 .plan-board:not(:empty) { display: grid; gap: var(--space-1); }
+.plan-board:empty { display: none; }
 .plan-board > button { justify-self: stretch; }
 .plan-overview {
   min-width: 0; padding: var(--space-3);
@@ -95,7 +96,7 @@
   }
   :is(#agent-board, #settings, #widget-editor, #create-workspace, #setup-review, .dialog-actions) button:focus-visible::after { border-block-end-color: Highlight; }
 }
-.board-header, #board-destinations > section { display: grid; gap: var(--space-2); }
+.board-header, .board-region, #board-conversation > section { display: grid; gap: var(--space-2); }
 .board-heading-row { display: flex; align-items: center; gap: 8px; min-height: var(--button-height); }
 .board-heading-row > h2 { flex: 1; margin: 0; }
 #agent-board #board-draft-controls {
@@ -107,7 +108,7 @@
     inset-inline: 3px;
   }
 }
-#agent-board:has(#board-draft-controls:not([hidden])[aria-expanded="false"]) :is(#board-context, #board-guidance, #board-sections, #board-task-actions) {
+#agent-board:has(#board-draft-controls:not([hidden])[aria-expanded="false"]) :is(#board-context, #board-guidance) {
   display: none;
 }
 
@@ -116,19 +117,17 @@
   align-items: center; gap: var(--space-2) var(--space-4); min-height: 29px;
 }
 #board-context:has(> #board-lead:empty):not(:has(#reload-board)) { display: none; }
-#board-context > :is(#board-lead, #board-approval):empty { display: none; }
+#board-context > #board-lead:empty { display: none; }
 #board-lead { font-size: 14px; }
-#board-approval, .board-meta { color: var(--muted); }
-#board-header-actions { gap: var(--space-1); }
-/* Tabs and the Propose task / New goal actions share one row; the actions wrap above the
-   tabs' row end when the board is narrow. */
-#board-nav-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-/* The board content below reserves a scrollbar gutter; the row reserves the same one so the
-   actions end on the content's right edge. Focus rings are inset, so the clip hides nothing. */
-@media (min-width: 781px) {
-  #board-nav-row { overflow: hidden; scrollbar-gutter: stable; }
+.board-meta { color: var(--muted); }
+/* The goal line and the policy chip read as the header's state; each opens what it names. */
+#agent-board :is(#board-goal-line, #board-policy-chip) {
+  min-inline-size: 0; max-inline-size: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-#board-task-actions { display: flex; gap: var(--space-1); margin-inline-start: auto; }
+#agent-board #board-goal-line { flex: 0 1 auto; max-inline-size: 40%; }
+#agent-board #board-policy-chip { flex: none; color: var(--muted); border-radius: 999px; }
+#board-header-actions { gap: var(--space-1); margin-inline-start: auto; }
+#board-task-actions { display: flex; gap: var(--space-1); }
 #board-task-actions:not(:has(> :not([hidden]))) { display: none; }
 #board-task-actions > button {
   inline-size: 130px; min-inline-size: 0; padding-inline: var(--space-1);
@@ -148,44 +147,18 @@
   padding: var(--space-1) var(--space-2); white-space: nowrap; pointer-events: none;
   color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
 }
-#board-destinations .board-refresh:focus-visible > .board-refresh-tooltip {
+.board-region .board-refresh:focus-visible > .board-refresh-tooltip {
   inset-block-start: 50%; inset-inline-start: calc(100% + var(--space-1)); transform: translateY(-50%);
 }
-@media (min-width: 631px) {
-  #board-heading:has(+ #reload-board) { flex: 0 1 auto; }
-  .board-heading-row > #reload-board { margin-inline-end: auto; }
-}
+/* Refresh board ends the header row, so its tooltip opens toward the board. */
+#board-header-actions .board-refresh:focus-visible > .board-refresh-tooltip { inset-inline: auto 0; }
 @media (max-width: 630px), (pointer: coarse) {
   #agent-board .board-refresh { inline-size: 44px; }
-}
-@media (max-width: 630px) {
-  .board-heading-row .board-refresh:focus-visible > .board-refresh-tooltip { inset-inline: auto 0; }
 }
 #participants-status { padding-inline: 9px; }
 #participants-status:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 #board-guidance { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1) var(--space-2); color: var(--muted); }
-#board-sections {
-  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
-  width: min(504px, 100%); gap: var(--space-1);
-}
-#board-sections button[data-board-section] {
-  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  min-width: 0; padding-inline: 4px; font-family: inherit; white-space: nowrap;
-}
-#board-sections button[data-board-section]::before {
-  content: ""; flex: 0 0 12px; height: 12px;
-  background: var(--muted);
-  -webkit-mask: var(--board-icon) center / contain no-repeat;
-  mask: var(--board-icon) center / contain no-repeat;
-}
-@media (forced-colors: active) {
-  #board-sections button[data-board-section]::before { forced-color-adjust: none; background-color: ButtonText; }
-}
-#board-sections [data-board-section="tasks"] { --board-icon: url("/workbench-icons/tasks.svg"); }
-#board-sections [data-board-section="participants"] { --board-icon: url("/workbench-icons/participants.svg"); }
-#board-sections [data-board-section="inbox"] { --board-icon: url("/workbench-icons/inbox.svg"); }
-#board-sections [data-board-section="activity"] { --board-icon: url("/workbench-icons/activity.svg"); }
-#agent-board[data-switching-workspace] :is(#reload-board, #board-draft-controls, #board-context, #board-guidance, #board-sections, #board-task-actions, #board-content) {
+#agent-board[data-switching-workspace] :is(#reload-board, #board-draft-controls, #board-context, #board-guidance, #board-content) {
   display: none;
 }
 #board-status:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -202,12 +175,25 @@
 }
 #board-operation-submit[aria-disabled="true"] { opacity: .7; cursor: default; }
 :is(#inbox-status, #timeline-status, #participants-status)[data-error] { color: var(--danger); }
-#board-content { display: grid; align-items: start; gap: 24px; min-inline-size: 0; }
-#board-content[data-panel="inspector"] {
-  /* Let the workbench scroll when the Board header would otherwise collapse the inspector. */
-  min-block-size: min(8rem, 72dvh);
+/* Mission control: Needs you, Team, Work and Conversation on one screen. The breakpoints and
+   widths are the native board's (`agent_board::mission`), measured on the board's width. */
+#board-content {
+  position: relative; display: grid; gap: 16px; min-inline-size: 0;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
 }
-#board-destinations { min-width: 0; }
+.board-region { min-inline-size: 0; align-content: start; }
+#board-flow { display: contents; }
+.board-region-heading { margin: 0; }
+#board-needs:has(> #board-attention[hidden]) { display: none; }
+#board-drawer {
+  z-index: 2; display: flex; flex-direction: column; min-inline-size: 0; min-block-size: 0;
+  background: var(--board-panel); border: 1px solid var(--line); border-radius: var(--radius);
+}
+#board-drawer[hidden] { display: none; }
+#board-content:not([data-goal-front]) > #board-drawer > #board-plan,
+#board-content[data-goal-front] > #board-drawer > #board-operation { display: none; }
+#board-drawer > #board-plan { padding: var(--space-2); }
 #board-start-agent { justify-self: start; }
 .board-task-filter { position: relative; width: min(316px, 100%); }
 .board-task-filter label {
@@ -225,9 +211,7 @@
     background: var(--muted); mask: url("/workbench-icons/chevron-down.svg") center / contain no-repeat;
   }
 }
-#board-tasks > :is(#board-new-goal-status, #board-claim-controls):empty { display: none; }
-.board-task-overview { display: grid; align-items: start; gap: var(--space-3); }
-.board-task-overview:not(:has(> :not([hidden], :empty))) { display: none; }
+#board-work > :is(#board-new-goal-status, #board-claim-controls):empty { display: none; }
 #board-attention {
   padding: var(--space-2); border: 1px solid var(--line); border-radius: var(--radius); background: var(--board-panel);
 }
@@ -241,14 +225,9 @@
 #board-attention-list article > button { grid-column: 2; grid-row: 1 / span 2; }
 #board-attention-list article > p { font-size: 12px; }
 #agent-board .plan-overview { padding: 8px; background: var(--board-panel); }
-.board-task-overview:has(.plan-overview[data-expanded]) ~ :is(#board-standalone-bar, .board-task-filter, #board-claim-controls, #board-task-list) { display: none; }
-.board-task-overview:has(> #board-plan[data-overview]) ~ :is(#board-standalone-bar, .board-task-filter, #board-claim-controls, #board-task-list),
-.board-task-overview:has(> #board-plan[data-overview]) > #board-attention { display: none; }
+#board-plan:has(.plan-overview[data-expanded]) ~ :is(#board-standalone-bar, .board-task-filter, #board-claim-controls, #board-task-list) { display: none; }
 #board-plan[data-overview] > :is(h2, p) { padding-inline: 9px; }
 #board-plan-overview { justify-content: center; }
-#agent-board[data-plan-overview] :is(#board-context, #board-guidance, #board-new-goal-status) {
-  display: none;
-}
 #agent-board[data-plan-overview] #board-plan[data-overview] > .plan-detail-bar h2 { font-size: 16px; }
 @media (max-width: 400px) {
   #agent-board[data-plan-overview] .board-heading-row { flex-wrap: wrap; gap: 4px; }
@@ -259,7 +238,7 @@
   grid-template-columns: minmax(0, 1fr) min(88px, 50%);
   margin: 0; border: 0; padding: 0 0 0 9px;
 }
-#board-destinations:has(#board-plan[data-overview]) { scroll-padding-block-start: 38px; }
+#board-drawer:has(> #board-plan[data-overview]) { scroll-padding-block-start: 38px; }
 
 
 #agent-board .plan-overview[data-expanded] {
@@ -272,16 +251,7 @@
 
 #agent-board[data-revision-review] #board-task-actions,
 #agent-board[data-revision-review] #board-attention { display: none; }
-#agent-board[data-revision-review] #board-plan { grid-column: 1 / -1; }
-#agent-board[data-revision-review]:not(:has(#board-operation:not([hidden]))) {
-  flex: 1 1 0; min-block-size: 0;
-}
-#agent-board[data-revision-review] #board-content:not([data-panel]) {
-  flex: 1 1 0; min-block-size: 0; grid-template-rows: minmax(0, 1fr); align-items: stretch;
-}
-#agent-board[data-revision-review] #board-content:not([data-panel]) > #board-destinations {
-  max-block-size: none; min-block-size: 0; scroll-padding-block-end: 60px;
-}
+#agent-board[data-revision-review] #board-work { scroll-padding-block-end: 60px; }
 .plan-revision-review, .plan-revision-review .plan-task-row { display: grid; min-width: 0; gap: var(--space-2); }
 .plan-review-actions {
   position: sticky; inset-block-end: 0; z-index: 1; background: var(--well);
@@ -304,10 +274,6 @@
    heading, at its end. */
 .board-section-heading:not(:has(> :not([hidden]))) { display: none; }
 #board-standalone-bar > #board-approval-summary { margin-inline-start: auto; }
-.plan-entry-bar {
-  display: flex; align-items: center; justify-content: space-between; gap: var(--space-2);
-}
-.plan-entry-bar > h3 { margin: 0; }
 #board-task-list { display: grid; gap: var(--space-2); }
 .board-task-group {
   display: grid; align-content: start; gap: var(--space-2);
@@ -341,9 +307,26 @@
   min-width: 0; padding: 0 var(--space-2) var(--space-2); background: var(--board-panel);
   border: 1px solid var(--line); border-radius: var(--radius);
 }
-#board-content > :is(#board-destinations, #board-detail, #board-result-detail) {
-  max-block-size: min(72dvh, max(180px, calc(100dvh - 9rem)));
-  overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable;
+#board-drawer > .board-panel { flex: 1 0 auto; border: 0; }
+/* Where the board fits the window, the drawer scrolls on its own; an editor fills it, its
+   fields scroll and its footer stays in view. */
+@media (min-width: 781px) {
+  /* An editor keeps the board to the window however short it is, so its footer stays in view. */
+  #agent-board:has(#board-operation:not([hidden])) { min-block-size: 0; }
+  /* In a very short window an editor takes the whole board: its own heading and Back lead it. */
+  @media (max-height: 360px) {
+    #agent-board:has(#board-operation:not([hidden])) > .board-header { display: none; }
+  }
+  #board-drawer { overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+  #board-content:not([data-goal-front]) > #board-drawer:has(> #board-operation:not([hidden])) { overflow: hidden; }
+  #board-drawer > #board-operation:not([hidden]) {
+    flex: 1 1 0; min-block-size: 0; display: flex; flex-direction: column;
+  }
+  #board-drawer > #board-operation > #board-operation-form {
+    flex: 1 1 0; min-block-size: 0; display: flex; flex-direction: column;
+  }
+  #board-drawer > #board-operation #board-operation-fields { flex: 1 1 auto; min-block-size: 0; overflow: auto; }
+  #board-drawer > #board-operation .board-operation-footer { flex: none; }
 }
 .board-inspector-header {
   position: sticky; inset-block-start: 0; z-index: 1;
@@ -394,7 +377,6 @@ body:has(#agent-board:not([hidden]) #board-operation[data-goal-draft]:not([hidde
 
 @media (max-width: 780px) {
   html:has(#board-operation:not([hidden])) { scroll-padding-block-end: 88px; }
-  #board-content > #board-destinations:has(> #board-inbox:not([hidden])) { overscroll-behavior-y: auto; }
 }
 #agent-board button.approve-action { min-height: var(--control-touch-height); }
 button:is([data-agent-action="agent.approve"], .approve-action, #client-local-approve) {
@@ -436,15 +418,6 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 
 }
 @container workbench (min-width: 680px) {
-  #agent-board:has(> #board-content > #board-operation[data-goal-draft]:not([hidden])) {
-    min-block-size: 0;
-  }
-  #board-content:has(> #board-operation[data-goal-draft]:not([hidden])) {
-    flex: 1 1 0; min-block-size: 0;
-  }
-  #board-content:has(> #board-operation[data-goal-draft]:not([hidden])) > #board-destinations {
-    max-block-size: none;
-  }
   #board-operation[data-goal-draft], #board-operation[data-goal-draft] #board-operation-form {
     display: flex; flex-direction: column; min-block-size: 0;
   }
@@ -470,10 +443,6 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 }
 
 @container workbench (min-width: 680px) {
-  #agent-board:has(> #board-content[data-panel="editor"]) {
-    min-block-size: 0;
-  }
-  #board-content[data-panel="editor"] { flex: 1 0 auto; align-items: stretch; }
   #board-content[data-panel="editor"] :is(#board-operation, #board-operation-form) {
     display: flex; flex-direction: column;
   }
@@ -494,9 +463,24 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 @media (max-width: 780px) {
   body:has(#agent-board:not([hidden])) { height: 100dvh; overflow: hidden; }
   main:has(#agent-board:not([hidden])) { overflow: auto; }
-  #agent-board:has(> #board-content[data-panel="inspector"]) { flex: 1 0 0; min-block-size: min(100%, 16rem); }
-  #board-content[data-panel="inspector"] { flex: 1 1 0; }
-  #board-content[data-panel="inspector"] > :is(#board-detail, #board-result-detail) { max-block-size: none; }
+  /* A task, result or goal drawer fits the window and scrolls under its fixed Close. In a
+     window too short for the header and a useful drawer, the page scrolls to the drawer. */
+  #agent-board:has(> #board-content:is([data-drawer="task"], [data-drawer="result"], [data-drawer="goal"])) {
+    flex: 1 0 0; min-block-size: auto;
+  }
+  #board-content:is([data-drawer="task"], [data-drawer="result"], [data-drawer="goal"]) {
+    flex: 1 1 0; min-block-size: 10rem; grid-template-rows: minmax(0, 1fr);
+  }
+  #board-content:is([data-drawer="task"], [data-drawer="result"], [data-drawer="goal"]) > #board-drawer {
+    overflow: auto; overscroll-behavior: contain;
+  }
+  /* An editor fills the window so its actions rest at the bottom edge however short its form. */
+  #agent-board:has(> #board-content[data-drawer="operation"]) { flex: 1 0 auto; }
+  #board-content[data-drawer="operation"] { flex: 1 0 auto; grid-template-rows: 1fr; align-content: stretch; }
+  #board-content[data-drawer="operation"] > #board-drawer { align-self: stretch; }
+  #board-content[data-drawer="operation"] > #board-drawer > #board-operation:not([hidden]),
+  #board-content[data-drawer="operation"] #board-operation-form { display: flex; flex-direction: column; flex: 1 0 auto; }
+  #board-content[data-drawer="operation"] #board-operation-form > .board-operation-footer { margin-block-start: auto; }
 }
 @media (min-width: 781px) {
   body:has(#agent-board:not([hidden]) > #board-content[data-panel="editor"]) #workbench-notices,
@@ -505,9 +489,6 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   }
 }
 @container workbench (width < 860px) {
-  #board-content:has(> #board-operation[data-registration]:not([hidden])) {
-    flex: 1 0 auto; align-items: stretch;
-  }
   #board-operation[data-registration]:not([hidden]), #board-operation[data-registration] #board-operation-form {
     display: flex; flex-direction: column;
   }
@@ -536,20 +517,6 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 #agent-board #inbox-recipient { inline-size: 100%; min-block-size: 34px; }
 #inbox-chooser { display: none; }
 #inbox-thread { scroll-margin-block-start: 48px; }
-@container workbench (min-width: 860px) {
-  #board-inbox:not([hidden]) {
-    display: grid; grid-template-columns: minmax(180px, 30%) minmax(0, 1fr);
-    gap: var(--space-3); align-items: start;
-  }
-  #board-inbox-thread-pane { grid-column: 2; grid-row: 1; }
-  #board-inbox:has(> #inbox-chooser:empty) > #board-inbox-thread-pane { grid-column: 1 / -1; }
-  #inbox-chooser:not(:empty) {
-    display: grid; grid-column: 1; grid-row: 1; overflow: auto;
-    position: sticky; inset-block-start: 0; max-block-size: min(65vh, 32rem);
-    border-inline-end: 1px solid var(--line); padding-inline-end: var(--space-2);
-  }
-  #inbox-recipient-control { display: none; }
-}
 @media (pointer: coarse) {
   #agent-board #inbox-recipient { min-block-size: 44px; }
 }
@@ -558,7 +525,8 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 .board-policy-choices, #inbox-chooser li, #board-registration li, .board-thread-heading {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: var(--space-1);
 }
-.board-policy-choices { grid-template-columns: repeat(2, minmax(0, 136px)); }
+/* Label-sized choices; in a narrow Team column they stack. */
+.board-policy-choices { grid-template-columns: repeat(auto-fit, 136px); max-inline-size: 100%; }
 #agent-board :is(.board-policy-choices button, #save-approval-mode) { white-space: nowrap; padding-inline: var(--space-1); }
 #inbox-chooser li { grid-template-columns: minmax(0, 1fr) min(144px, 50%); }
 #inbox-chooser, #board-registration { row-gap: 3px; }
@@ -662,36 +630,65 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 .board-timeline-result p {
   padding: 4px 9px 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
-#board-content[data-panel="editor"] #board-destinations { display: none; }
 #board-content[data-panel="editor"] #board-operation { border-inline-start: 0; }
 @media (min-width: 781px) {
   #agent-board { flex: 1 0 0; min-block-size: min(100%, 22rem); }
-  #board-content { flex: 1 1 0; min-block-size: 0; align-items: stretch; }
-  #board-content > :is(#board-destinations, #board-detail, #board-result-detail) { min-block-size: 0; max-block-size: none; }
+  #board-content { flex: 1 1 0; min-block-size: 0; }
 }
-@container workbench (min-width: 680px) {
-  #board-content:not([data-panel]) #board-tasks {
-    display: flex; flex-direction: column; min-block-size: 100%;
+#board-attention-list { overflow: auto; overscroll-behavior: contain; }
+#board-task-list:has(> section + section) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.board-task-group { min-block-size: 120px; }
+/* Compact (a board under 860 px): one column that scrolls as one, and a drawer takes the board. */
+@media (min-width: 781px) {
+  #board-content { overflow-y: auto; overscroll-behavior: contain; }
+  @container workbench (width < 860px) {
+    #board-content:has(> #board-drawer:not([hidden])) { grid-template-rows: minmax(0, 1fr); overflow: hidden; }
   }
-  #board-content:not([data-panel]) #board-task-list:has(> section + section) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  #board-content:not([data-panel]) #board-task-list:not(:empty) { flex: 1 0 auto; }
-  #board-content:not([data-panel]) .board-task-group { min-block-size: 120px; }
-  #board-content:not([data-panel]) .board-task-overview:has(#board-attention:not([hidden]) + #board-plan:not(:empty)) {
-    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-  }
-  .board-task-overview:has(#board-plan[data-overview]) > #board-plan { grid-column: 1 / -1; }
-}
-@container workbench (min-width: 860px) {
-  #board-content[data-panel="inspector"] { grid-template-columns: minmax(0, 53fr) minmax(0, 47fr); align-items: stretch; }
 }
 @container workbench (width < 860px) {
-  #board-content[data-panel] #board-destinations { display: none; }
-  #board-content[data-panel="inspector"] {
-    grid-template-rows: minmax(0, 1fr);
+  #board-content:has(> #board-drawer:not([hidden])) > :not(#board-drawer) { display: none; }
+}
+/* Medium: Team beside the work, the conversation under the work in the same scroll. */
+@container workbench (min-width: 860px) {
+  #agent-board { padding: 23px; }
+  #board-content {
+    overflow: visible; align-content: stretch;
+    grid-template-columns: 260px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
+    grid-template-areas: "team needs" "team flow";
   }
-  #board-content[data-panel="inspector"] > :is(#board-detail, #board-result-detail) {
-    align-self: stretch; min-block-size: 0;
+  #board-content:has(> #board-needs > #board-attention[hidden]) { grid-template-areas: "team flow" "team flow"; }
+  #board-team { grid-area: team; }
+  #board-needs { grid-area: needs; display: flex; flex-direction: column; min-block-size: 0; }
+  #board-needs > #board-attention { display: flex; flex-direction: column; min-block-size: 0; }
+  #board-flow {
+    grid-area: flow; display: grid; gap: 16px; align-content: start;
+    min-block-size: 0; overflow: auto; overscroll-behavior: contain;
   }
+  #board-team { min-block-size: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+  /* The drawer slides over Work and Conversation, 58% of the board. */
+  #board-content > #board-drawer { position: absolute; inset-block: 0; inset-inline-end: 0; inline-size: 58%; }
+}
+/* Wide: Team, Work and Conversation side by side. */
+@container workbench (min-width: 1100px) {
+  #board-content {
+    grid-template-columns: 260px minmax(0, 1fr) 340px;
+    grid-template-areas: "team needs conversation" "team work conversation";
+  }
+  #board-content:has(> #board-needs > #board-attention[hidden]) {
+    grid-template-areas: "team work conversation" "team work conversation";
+  }
+  #board-flow { display: contents; }
+  #board-work { grid-area: work; }
+  #board-conversation { grid-area: conversation; }
+  :is(#board-work, #board-conversation) {
+    min-block-size: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable;
+  }
+}
+@container workbench (min-width: 1300px) {
+  #board-content { grid-template-columns: 300px minmax(0, 1fr) 380px; }
+}
+@container workbench (min-width: 2000px) {
+  #board-content { grid-template-columns: 300px minmax(0, 1fr) 440px; }
 }
 @media (max-width: 630px) {
   #agent-board { padding: var(--space-2); }
@@ -709,9 +706,6 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   #agent-board:has(> #board-content[data-panel="inspector"]) #board-header-actions button {
     padding-inline: var(--space-1);
   }
-  #board-sections { grid-template-columns: 1fr 1.3fr 1fr 1fr; }
-  #board-sections button[data-board-section] { padding-inline: 1px; gap: 2px; font-size: 12px; }
-  #board-sections button[data-board-section]::before { flex-basis: 10px; height: 10px; }
 }
 @media (320px <= width <= 400px) {
   .board-participant .controls button { flex: 1 1 auto; column-gap: 3px; font-size: 12px; }

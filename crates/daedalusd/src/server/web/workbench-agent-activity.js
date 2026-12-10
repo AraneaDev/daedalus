@@ -1,5 +1,5 @@
 import {
-  agentRead, boardDestination, boardStatus, clearBoardStatus, currentBoardView, isCurrentBoard, selectBoardSection,
+  agentRead, boardRegionFocus, boardStatus, clearBoardStatus, currentBoardView, isCurrentBoard, openDrawer,
 } from "./workbench-agent-board.js";
 import { agentClientLabel, boardParticipants, emptyEventPage, member, policyLabel } from "./workbench-agent-model.js";
 import { openDispatch } from "./workbench-agent-operations.js";
@@ -39,20 +39,19 @@ function describeAgentEvent(event) {
     default: return "Agent Board updated";
   }
 }
-function inboxOpener(view, name, actions, { fromParticipants = false } = {}) {
-  const open = button("Open inbox", () => actions.openInbox(view, name, { fromParticipants }), "agent.inbox", "chevron-right");
+function inboxOpener(view, name, actions) {
+  const open = button("Open inbox", () => actions.openInbox(view, name), "agent.inbox", "chevron-right");
   open.setAttribute("aria-label", "Open inbox · " + name);
   return open;
 }
 
-function openInbox(view, name, { fromParticipants = false, focusThread = true } = {}) {
+function openInbox(view, name, { focusThread = true } = {}) {
   if (!isCurrentBoard(view) || !member(view, name)) return;
   if (view.inboxSelection !== name) {
     view.inboxSelection = name;
     view.inboxRequest = null;
   }
   writeBrowserPreference("inbox." + view.workspace, name);
-  if (fromParticipants) selectBoardSection(view, "inbox", false);
   renderInboxChooser(view, inboxActions);
   void readInbox(view);
   if (focusThread) byId("inbox-thread-heading").focus({ preventScroll: true });
@@ -60,7 +59,7 @@ function openInbox(view, name, { fromParticipants = false, focusThread = true } 
 }
 on("inbox-recipient", "change", (event) => {
   const view = currentBoardView();
-  if (view?.section === "inbox") openInbox(view, event.currentTarget.value, { focusThread: false });
+  if (view) openInbox(view, event.currentTarget.value, { focusThread: false });
 });
 
 // What the inbox views may do. Views call these; they never name the controller directly.
@@ -168,10 +167,11 @@ function resultLabel(event) {
 }
 
 function openResultDetails(view, sequence) {
-  if (!isCurrentBoard(view) || view.section !== "activity" || view.operation || !view.timelineResults.has(sequence)) return;
+  if (!isCurrentBoard(view) || view.operation || !view.timelineResults.has(sequence)) return;
+  openDrawer(view, "result");
   view.resultDetail = sequence;
   renderResultDetails(view);
-  byId("board-result-detail").scrollTop = 0;
+  byId("board-drawer").scrollTop = 0;
   byId("board-result-heading").focus();
 }
 
@@ -183,7 +183,7 @@ function closeResultDetails(view, focus = true) {
   if (focus) {
     const result = [...byId("board-timeline-list").querySelectorAll("[data-result-sequence]")]
       .find((button) => button.dataset.resultSequence === String(sequence));
-    (result ?? boardDestination(view))?.focus();
+    (result ?? boardRegionFocus())?.focus();
   }
 }
 on("board-result-back", "click", () => closeResultDetails(currentBoardView()));
@@ -209,7 +209,7 @@ function renderResultDetails(view) {
       text.className = "board-result";
       const followup = button("Create follow-up", () => {
         const selected = view.timelineResults.get(event.sequence);
-        if (isCurrentBoard(view) && view.section === "activity" && !view.operation &&
+        if (isCurrentBoard(view) && !view.operation &&
             view.resultDetail === event.sequence && selected) {
           openDispatch(view, selected.brief, selected.event.result);
         }
@@ -374,5 +374,5 @@ on("board-activity-participant", "change", (event) => {
 on("refresh-timeline", "click", () => void readTimeline(currentBoardView()));
 
 export {
-  closeResultDetails, inboxOpener, openInbox, readInbox, readTimeline, renderInboxChooser, renderResultDetails,
+  closeResultDetails, describeAgentEvent, inboxOpener, openInbox, readInbox, readTimeline, renderInboxChooser, renderResultDetails,
 };

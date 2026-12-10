@@ -1,6 +1,7 @@
 import { closeResultDetails } from "./workbench-agent-activity.js";
 import {
-  boardActions, boardSetupStep, boardStatus, clearBoardStatus, isCurrentBoard, leaveAgentBoard, openBoardSetup, writeBoard,
+  boardActions, boardSetupStep, boardStatus, clearBoardStatus, closeDrawer, isCurrentBoard, leaveAgentBoard, openBoardSetup,
+  renderGoalLine, writeBoard,
 } from "./workbench-agent-board.js";
 import { requiredSelect, requiredText } from "./workbench-agent-forms.js";
 import { focusAttention, renderAttention } from "./workbench-agent-attention.js";
@@ -33,7 +34,7 @@ function planSelection(workspace) {
 
 function renderPlanSurfaces(view) {
   updatePlanBoard(view);
-  if (view.state && view.section === "participants") renderMembers(view, boardActions);
+  if (view.state) renderMembers(view, boardActions);
 }
 
 function applyPlanWriteReply(view, board) {
@@ -541,9 +542,13 @@ function renderPlanBoard(view, actions) {
   const { plans, planError, planOverview } = view;
   const { expandedPlan, expandedTask, showPlanHistory } = view.planSelection;
   renderGoalEntry(view);
+  renderGoalLine(view);
   updateBoardOperationOptions(view);
   const panel = byId("board-plan");
   panel.toggleAttribute("data-overview", planOverview);
+  // The goal drawer shows the goals over Work and Conversation; otherwise the plan sits in Work.
+  if (planOverview && panel.parentElement.id !== "board-drawer") byId("board-drawer").prepend(panel);
+  else if (!planOverview && panel.parentElement.id !== "board-work") byId("board-new-goal-status").after(panel);
   const reviewing = plans?.active?.id === expandedPlan && plans?.active?.status === "awaiting_approval";
   panel.toggleAttribute("data-review", reviewing);
   byId("agent-board").toggleAttribute("data-revision-review", reviewing);
@@ -552,22 +557,15 @@ function renderPlanBoard(view, actions) {
   stableList(panel, JSON.stringify([plans, planError, planOverview, expandedPlan, expandedTask, showPlanHistory, view.goalHandoff,
     Boolean(view.state), session.activeWorkspace?.panes.map(({ id }) => id), goalSetup]), () => {
     if (!plans) return [element("p", planError ? "Goal plans unavailable · " + planError : "Loading goal plan…")];
-    const overview = button(planOverview ? "Back to tasks" : "View goals",
-      () => actions.setPlanOverview(view, !planOverview), null, planOverview ? "chevron-left" : "board");
-    overview.id = "board-plan-overview";
-    overview.dataset.focusKey = "plan-overview";
     const nodes = [];
     if (planOverview) {
+      // The goal drawer's header: the goal line opened it, and Close returns there.
+      const close = button("Close", () => closeDrawer(view), null, "close");
+      close.id = "board-plan-overview";
+      close.dataset.focusKey = "plan-overview";
       const header = element("header");
       header.className = "plan-detail-bar";
-      overview.setAttribute("aria-label", "Back to tasks");
-      header.append(element("h2", "Goals"), overview);
-      nodes.push(header);
-    } else {
-      // A heading with its own button, so the goals entry does not read as a bar across the board.
-      const header = element("header");
-      header.className = "plan-entry-bar";
-      header.append(element("h3", "Goals"), overview);
+      header.append(element("h2", "Goals"), close);
       nodes.push(header);
     }
     if (planError) nodes.push(element("p", "Could not refresh goal plans · " + planError));
@@ -608,10 +606,6 @@ function renderPlanBoard(view, actions) {
     }
     return nodes;
   }, 'button, summary, [data-focus-key="goal-heading"]');
-  const attention = byId("board-attention");
-  if (panel.querySelector(".plan-overview[data-expanded]")) {
-    if (panel.nextElementSibling !== attention) panel.after(attention);
-  } else if (panel.previousElementSibling !== attention) panel.before(attention);
 }
 
 function planOnlineMembers(view) {

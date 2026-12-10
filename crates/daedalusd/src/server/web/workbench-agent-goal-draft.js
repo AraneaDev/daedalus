@@ -1,4 +1,4 @@
-import { boardDestination, boardStatus, currentBoardView, isCurrentBoard } from "./workbench-agent-board.js";
+import { boardRegionFocus, boardStatus, currentBoardView, isCurrentBoard } from "./workbench-agent-board.js";
 import { readNonEmpty, requiredSelect, requiredText, updateRequiredOptions } from "./workbench-agent-forms.js";
 import { requireBoard } from "./workbench-agent-model.js";
 import { closeBoardOperation, openBoardOperation } from "./workbench-agent-operations.js";
@@ -24,9 +24,9 @@ function renderGoalEntry(view) {
   const entry = byId("board-new-goal");
   const hadFocus = document.activeElement === entry;
   const drafting = Boolean(view.operation?.goalDraft);
-  entry.hidden = view.section !== "tasks" || (!drafting && !canCreateGoal(view));
+  entry.hidden = !drafting && !canCreateGoal(view);
   entry.disabled = entry.hidden || drafting;
-  if (hadFocus && entry.hidden) boardDestination(view)?.focus({ preventScroll: true });
+  if (hadFocus && entry.hidden) boardRegionFocus(view)?.focus({ preventScroll: true });
   byId("board-new-goal-status").textContent = view.planError ? "Goal plans are unavailable." : "";
 }
 
@@ -135,7 +135,7 @@ function showGoalHandoff(view, planId) {
 
 function focusGoalHeading(view, planId) {
   queueMicrotask(() => {
-    if (isCurrentBoard(view) && view.section === "tasks" && !view.operation) {
+    if (isCurrentBoard(view) && !view.operation) {
       byId("board-plan").querySelector('.plan-overview[data-focus-group="' + CSS.escape(planId) + '"] > h3')?.focus();
     }
   });

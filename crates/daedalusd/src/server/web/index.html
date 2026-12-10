@@ -177,13 +177,18 @@
             <h2 id="board-heading" tabindex="-1">Agent Board</h2>
             <button id="board-draft-controls" class="dialog-icon dialog-icon-only" type="button" data-icon="chevron-down"
               title="Board controls" aria-label="Board controls" aria-expanded="false"
-              aria-controls="board-context board-guidance board-sections" hidden></button>
+              aria-controls="board-context board-guidance" hidden></button>
           </div>
           <p id="board-status" role="status" aria-live="polite"></p>
           <div id="board-context" class="board-context-row">
             <p id="board-lead"></p>
-            <p id="board-approval"></p>
+            <button id="board-goal-line" type="button" aria-controls="board-drawer" hidden></button>
+            <button id="board-policy-chip" type="button" aria-controls="board-policy" hidden></button>
             <div id="board-header-actions" class="controls">
+              <div id="board-task-actions">
+                <button id="dispatch-task" class="primary dialog-icon" data-icon="forward" type="button" data-agent-action="agent.dispatch" hidden disabled>Propose task</button>
+                <button id="board-new-goal" class="primary dialog-icon" data-icon="add" type="button" data-agent-action="agent.plan.apply" hidden disabled>New goal</button>
+              </div>
               <button id="reload-board" class="dialog-icon board-refresh" data-icon="refresh" type="button"
                 aria-label="Refresh board" title="Refresh board" data-agent-action="agent.board">
                 <span class="board-refresh-tooltip" aria-hidden="true">Refresh board</span>
@@ -195,29 +200,41 @@
             <button id="board-setup" class="dialog-icon" data-icon="participants" type="button">Go to Participants</button>
           </p>
         </header>
-        <div id="board-nav-row">
-          <nav id="board-sections" class="controls" aria-label="Agent Board destinations">
-            <button type="button" data-board-section="tasks">Tasks</button>
-            <button type="button" data-board-section="participants" data-agent-action="agent.list">Participants</button>
-            <button type="button" data-board-section="inbox" data-agent-action="agent.inbox">Inbox</button>
-            <button type="button" data-board-section="activity" data-agent-action="agent.timeline">Activity</button>
-          </nav>
-          <div id="board-task-actions">
-            <button id="dispatch-task" class="primary dialog-icon" data-icon="forward" type="button" data-agent-action="agent.dispatch" hidden disabled>Propose task</button>
-            <button id="board-new-goal" class="primary dialog-icon" data-icon="add" type="button" data-agent-action="agent.plan.apply" hidden disabled>New goal</button>
-          </div>
-        </div>
         <div id="board-content">
-          <div id="board-destinations">
-            <section id="board-tasks" aria-label="Tasks">
-              <p id="board-new-goal-status" class="plan-meta"></p>
-              <div class="board-task-overview">
-                <section id="board-attention" aria-labelledby="board-attention-heading" hidden>
-                  <h3 id="board-attention-heading">Needs you</h3>
-                  <div id="board-attention-list" class="product-list"></div>
-                </section>
-                <section id="board-plan" class="plan-board" aria-label="Goal plan" data-agent-action="agent.plan.get"></section>
+          <section id="board-needs" class="board-region" aria-labelledby="board-attention-heading">
+            <div id="board-attention" hidden>
+              <h3 id="board-attention-heading" class="board-region-heading"></h3>
+              <div id="board-attention-list" class="product-list"></div>
+            </div>
+          </section>
+          <section id="board-team" class="board-region" aria-labelledby="board-team-heading">
+            <header class="board-section-heading">
+              <h3 id="board-team-heading" class="board-region-heading"></h3>
+              <button id="refresh-participants" class="dialog-icon board-refresh" data-icon="refresh"
+                type="button" aria-label="Refresh participants" title="Refresh participants" data-agent-action="agent.list">
+                <span class="board-refresh-tooltip" aria-hidden="true">Refresh participants</span>
+              </button>
+            </header>
+            <div id="board-policy" class="board-policy" role="group" aria-labelledby="board-policy-heading" hidden>
+              <h2 id="board-policy-heading">Approval policy</h2>
+              <div class="board-policy-choices">
+                <button type="button" data-board-policy="require_approval" aria-pressed="false" disabled>Require approval</button>
+                <button type="button" data-board-policy="auto_start" aria-pressed="false" disabled>Direct dispatch</button>
               </div>
+              <p id="board-policy-draft" hidden></p>
+              <button id="save-approval-mode" class="dialog-icon" data-icon="save" type="button" data-agent-action="agent.set_approval_mode" hidden>Save approval mode</button>
+            </div>
+            <p id="participants-status" class="board-meta" role="status" aria-live="polite"></p>
+            <ul id="board-registration" aria-label="Unregistered Agent terminals" hidden></ul>
+            <p id="board-registration-empty" class="board-meta" hidden></p>
+            <button id="board-start-agent" class="dialog-icon" data-icon="add" type="button" data-agent-action="terminal.spawn" hidden>Start Agent terminal</button>
+            <div id="board-agent-list"></div>
+          </section>
+          <div id="board-flow">
+            <section id="board-work" class="board-region" aria-labelledby="board-work-heading">
+              <h3 id="board-work-heading" class="board-region-heading"></h3>
+              <p id="board-new-goal-status" class="plan-meta"></p>
+              <section id="board-plan" class="plan-board" aria-label="Goal plan" data-agent-action="agent.plan.get"></section>
               <header id="board-standalone-bar" class="board-section-heading">
                 <h3 id="board-standalone-heading" hidden>Standalone tasks</h3>
                 <button id="board-approval-summary" type="button" aria-controls="board-attention" hidden></button>
@@ -229,100 +246,82 @@
               <div id="board-claim-controls" class="controls"></div>
               <div id="board-task-list" role="region" aria-labelledby="board-standalone-heading"></div>
             </section>
-            <section id="board-participants" aria-label="Participants" hidden>
-              <div id="board-policy" class="board-policy" role="group" aria-labelledby="board-policy-heading" hidden>
-                <h2 id="board-policy-heading">Approval policy</h2>
-                <div class="board-policy-choices">
-                  <button type="button" data-board-policy="require_approval" aria-pressed="false" disabled>Require approval</button>
-                  <button type="button" data-board-policy="auto_start" aria-pressed="false" disabled>Direct dispatch</button>
-                </div>
-                <p id="board-policy-draft" hidden></p>
-                <button id="save-approval-mode" class="dialog-icon" data-icon="save" type="button" data-agent-action="agent.set_approval_mode" hidden>Save approval mode</button>
-              </div>
-              <header class="board-section-heading">
-                <h3 id="board-participants-heading">Participants</h3>
-                <button id="refresh-participants" class="dialog-icon board-refresh" data-icon="refresh"
-                  type="button" aria-label="Refresh participants" title="Refresh participants" data-agent-action="agent.list">
-                  <span class="board-refresh-tooltip" aria-hidden="true">Refresh participants</span>
-                </button>
-              </header>
-              <p id="participants-status" class="board-meta" role="status" aria-live="polite"></p>
-              <ul id="board-registration" aria-label="Unregistered Agent terminals" hidden></ul>
-              <p id="board-registration-empty" class="board-meta" hidden></p>
-              <button id="board-start-agent" class="dialog-icon" data-icon="add" type="button" data-agent-action="terminal.spawn" hidden>Start Agent terminal</button>
-              <div id="board-agent-list"></div>
-            </section>
-            <section id="board-inbox" aria-label="Inbox" hidden>
-              <div id="board-inbox-thread-pane">
-                <div id="board-inbox-toolbar">
-                  <div id="inbox-recipient-control" hidden>
-                    <label class="sr-only" for="inbox-recipient">Inbox recipient</label>
-                    <select id="inbox-recipient"></select>
+            <section id="board-conversation" class="board-region" aria-labelledby="board-conversation-heading">
+              <h3 id="board-conversation-heading" class="board-region-heading"></h3>
+              <section id="board-activity" aria-label="Activity">
+                <header class="board-section-heading">
+                  <h3 id="board-events-heading">Events</h3>
+                  <button id="refresh-timeline" class="dialog-icon board-refresh" data-icon="refresh" type="button"
+                    aria-label="Check for new events" title="Check for new events" data-agent-action="agent.timeline">
+                    <span class="board-refresh-tooltip" aria-hidden="true">Check for new events</span>
+                  </button>
+                </header>
+                <div id="board-activity-filters" hidden>
+                  <div role="group" aria-label="Activity type">
+                    <button type="button" data-activity-type="all" aria-pressed="true">All</button>
+                    <button type="button" data-activity-type="results" aria-pressed="false">Results</button>
+                    <button type="button" data-activity-type="messages" aria-pressed="false">Messages</button>
                   </div>
-                  <button id="send-agent-message" class="dialog-icon" data-icon="forward" type="button" data-agent-action="agent.send" hidden>Send a message</button>
+                  <label for="board-activity-participant">Activity participant</label>
+                  <select id="board-activity-participant"></select>
                 </div>
-                <div id="inbox-thread" class="board-thread-heading" hidden>
-                  <h2 id="inbox-thread-heading" tabindex="-1"></h2>
-                  <button id="refresh-inbox" class="dialog-icon" data-icon="refresh" type="button" data-agent-action="agent.inbox">Refresh inbox</button>
+                <p id="timeline-status" role="status"></p>
+                <p id="timeline-next" class="board-meta" hidden></p>
+                <ol id="board-timeline-list"></ol>
+              </section>
+              <section id="board-inbox" aria-label="Inbox">
+                <div id="board-inbox-thread-pane">
+                  <div id="board-inbox-toolbar">
+                    <div id="inbox-recipient-control" hidden>
+                      <label class="sr-only" for="inbox-recipient">Inbox recipient</label>
+                      <select id="inbox-recipient"></select>
+                    </div>
+                    <button id="send-agent-message" class="dialog-icon" data-icon="forward" type="button" data-agent-action="agent.send" hidden>Send a message</button>
+                  </div>
+                  <div id="inbox-thread" class="board-thread-heading" hidden>
+                    <h2 id="inbox-thread-heading" tabindex="-1"></h2>
+                    <button id="refresh-inbox" class="dialog-icon" data-icon="refresh" type="button" data-agent-action="agent.inbox">Refresh inbox</button>
+                  </div>
+                  <p id="inbox-status" class="board-meta" role="status"></p>
+                  <p id="inbox-next" class="board-meta" hidden></p>
+                  <ul id="inbox-tasks" aria-label="Inbox tasks"></ul>
+                  <ol id="inbox-list" aria-label="Inbox messages"></ol>
                 </div>
-                <p id="inbox-status" class="board-meta" role="status"></p>
-                <p id="inbox-next" class="board-meta" hidden></p>
-                <ul id="inbox-tasks" aria-label="Inbox tasks"></ul>
-                <ol id="inbox-list" aria-label="Inbox messages"></ol>
-              </div>
-              <ul id="inbox-chooser" aria-label="Inbox participants"></ul>
-            </section>
-            <section id="board-activity" aria-label="Activity" hidden>
-              <header class="board-section-heading">
-                <h3 id="board-events-heading">Events</h3>
-                <button id="refresh-timeline" class="dialog-icon board-refresh" data-icon="refresh" type="button"
-                  aria-label="Check for new events" title="Check for new events" data-agent-action="agent.timeline">
-                  <span class="board-refresh-tooltip" aria-hidden="true">Check for new events</span>
-                </button>
-              </header>
-              <div id="board-activity-filters" hidden>
-                <div role="group" aria-label="Activity type">
-                  <button type="button" data-activity-type="all" aria-pressed="true">All</button>
-                  <button type="button" data-activity-type="results" aria-pressed="false">Results</button>
-                  <button type="button" data-activity-type="messages" aria-pressed="false">Messages</button>
-                </div>
-                <label for="board-activity-participant">Activity participant</label>
-                <select id="board-activity-participant"></select>
-              </div>
-              <p id="timeline-status" role="status"></p>
-              <p id="timeline-next" class="board-meta" hidden></p>
-              <ol id="board-timeline-list"></ol>
+                <ul id="inbox-chooser" aria-label="Inbox participants"></ul>
+              </section>
             </section>
           </div>
-          <section id="board-detail" aria-label="Task details" class="board-panel" hidden>
-            <header class="board-inspector-header">
-              <h2>Task details</h2>
-              <button id="board-detail-back" type="button" class="dialog-icon" data-icon="chevron-left" aria-label="Back to Tasks">Back</button>
-            </header>
-            <div id="board-detail-content"></div>
-          </section>
-          <section id="board-result-detail" aria-labelledby="board-result-heading" class="board-panel" hidden>
-            <header class="board-inspector-header">
-              <h2 id="board-result-heading" tabindex="-1">Result details</h2>
-              <button id="board-result-back" type="button" class="dialog-icon" data-icon="chevron-left" aria-label="Back to Activity">Back</button>
-            </header>
-            <div id="board-result-content"></div>
-          </section>
-          <section id="board-operation" aria-labelledby="board-operation-heading" class="board-panel" hidden>
-            <header id="board-operation-header">
-              <h2 id="board-operation-heading" tabindex="-1"></h2>
-            </header>
-            <form id="board-operation-form">
-              <div id="board-operation-fields"></div>
-              <footer class="board-operation-footer">
-                <p id="board-operation-status" role="status"></p>
-                <div class="controls">
-                  <button id="board-operation-back" type="button">Back</button>
-                  <button id="board-operation-submit" type="submit" class="primary"></button>
-                </div>
-              </footer>
-            </form>
-          </section>
+          <div id="board-drawer" role="dialog" hidden>
+            <section id="board-detail" aria-label="Task details" class="board-panel" hidden>
+              <header class="board-inspector-header">
+                <h2>Task details</h2>
+                <button id="board-detail-back" type="button" class="dialog-icon" data-icon="close">Close</button>
+              </header>
+              <div id="board-detail-content"></div>
+            </section>
+            <section id="board-result-detail" aria-labelledby="board-result-heading" class="board-panel" hidden>
+              <header class="board-inspector-header">
+                <h2 id="board-result-heading" tabindex="-1">Result details</h2>
+                <button id="board-result-back" type="button" class="dialog-icon" data-icon="close">Close</button>
+              </header>
+              <div id="board-result-content"></div>
+            </section>
+            <section id="board-operation" aria-labelledby="board-operation-heading" class="board-panel" hidden>
+              <header id="board-operation-header">
+                <h2 id="board-operation-heading" tabindex="-1"></h2>
+              </header>
+              <form id="board-operation-form">
+                <div id="board-operation-fields"></div>
+                <footer class="board-operation-footer">
+                  <p id="board-operation-status" role="status"></p>
+                  <div class="controls">
+                    <button id="board-operation-back" type="button">Back</button>
+                    <button id="board-operation-submit" type="submit" class="primary"></button>
+                  </div>
+                </footer>
+              </form>
+            </section>
+          </div>
         </div>
       </section>
     </main>

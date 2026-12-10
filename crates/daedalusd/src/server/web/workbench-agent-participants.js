@@ -1,4 +1,4 @@
-import { boardDestination, boardStatus, currentBoardView, isCurrentBoard, writeBoard } from "./workbench-agent-board.js";
+import { boardRegionFocus, boardStatus, currentBoardView, isCurrentBoard, writeBoard } from "./workbench-agent-board.js";
 import { requiredSelect } from "./workbench-agent-forms.js";
 import { member, onlineMembers, participantDetail, policyLabel, requireBoard } from "./workbench-agent-model.js";
 import { eligibleAgentPanes, paneOptions, updateAgentPicker } from "./workbench-agent-picker.js";
@@ -27,7 +27,7 @@ function registrationOptions(view, workspace = session.activeWorkspace) {
 function renderRegistrationEntries(view, workspace, actions) {
   const list = byId("board-registration");
   const entries = registrationOptions(view, workspace);
-  const fallback = view.section === "participants" ? byId("refresh-participants") : boardDestination(view);
+  const fallback = byId("refresh-participants");
   stableList(list, JSON.stringify(entries), () => entries.map(([pane, name]) => {
     const row = element("li");
     const control = button("Register participant", () => actions.openRegistration(view, pane), "agent.join", "add");
@@ -79,7 +79,7 @@ function renderParticipantCards(view, { participants, orchestrator }, actions) {
       const tasks = button("Tasks · " + assigned.length, () => actions.showParticipantTasks(view, name), null, "tasks");
       tasks.setAttribute("aria-label", tasks.textContent + " for " + name);
       tasks.dataset.focusKey = "participant-tasks";
-      controls.append(tasks, activityActions.inboxOpener(view, name, actions, { fromParticipants: true }));
+      controls.append(tasks, activityActions.inboxOpener(view, name, actions));
       // Orchestrator and removal changes are board administration: a quieter group at the row's end.
       const admin = element("div");
       admin.className = "participant-admin-group";
@@ -130,7 +130,7 @@ function renderParticipantCards(view, { participants, orchestrator }, actions) {
         card.append(reason);
       }
       return card;
-    }), "button", boardDestination(view));
+    }), "button", boardRegionFocus());
 }
 function removalConfirmation(view, name, actions) {
   const confirm = element("div");
@@ -187,13 +187,11 @@ function renderMembers(view, actions) {
     view.inboxRequest = null;
   }
   activityActions.renderInboxChooser(view, actions);
-  if (view.section === "inbox") {
-    if (previousInbox !== view.inboxSelection) void activityActions.readInbox(view);
-    if ((focusedCompose && compose.hidden) || (focusedChoice && document.activeElement === chooser) ||
-        (focusedThread && !view.inboxSelection)) {
-      const currentChoice = picker.getClientRects().length ? picker : chooser.querySelector('[aria-current="true"]');
-      (currentChoice ?? boardDestination(view)).focus();
-    }
+  if (previousInbox !== view.inboxSelection) void activityActions.readInbox(view);
+  if ((focusedCompose && compose.hidden) || (focusedChoice && document.activeElement === chooser) ||
+      (focusedThread && !view.inboxSelection)) {
+    const currentChoice = picker.getClientRects().length ? picker : chooser.querySelector('[aria-current="true"]');
+    (currentChoice ?? boardRegionFocus()).focus();
   }
 }
 function participantRemovalBlocker(view, name) {
@@ -268,7 +266,7 @@ async function registrationFields(view, name, pane, updatePicker) {
   return { name, pane, deliver_brief: true };
 }
 function openRegistration(view, pane) {
-  if (!isCurrentBoard(view) || view.operation || !view.state || view.section !== "participants") return;
+  if (!isCurrentBoard(view) || view.operation || !view.state) return;
   const entries = registrationOptions(view);
   if (!entries.some(([id]) => id === pane)) return;
   let submitted;

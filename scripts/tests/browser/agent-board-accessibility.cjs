@@ -37,7 +37,7 @@ test("Agent Board control boundaries meet contrast in both themes", async (t) =>
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   const filter = board.getByLabel("Standalone tasks for");
   const task = board.getByRole("button", { name: "Review output", exact: true });
-  const participants = board.getByRole("button", { name: "Participants", exact: true });
+  const policyChip = board.getByRole("button", { name: "Approval required", exact: true });
   const assertContrast = async (control) => {
     const ratio = await control.evaluate((node) => {
       const luminance = (color) => {
@@ -57,7 +57,7 @@ test("Agent Board control boundaries meet contrast in both themes", async (t) =>
   for (const colorScheme of ["dark", "light"]) {
     await page.emulateMedia({ colorScheme });
     await page.waitForFunction((theme) => document.documentElement.dataset.theme === theme, colorScheme);
-    for (const control of [filter, task, participants]) await assertContrast(control);
+    for (const control of [filter, task, policyChip]) await assertContrast(control);
   }
   await task.click();
   await board.getByRole("button", { name: "Report result", exact: true }).click();
@@ -78,9 +78,7 @@ test("Agent Board keeps current and draft selections distinct in forced colors",
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  const participants = board.getByRole("button", { name: "Participants", exact: true });
-  const tasks = board.getByRole("button", { name: "Tasks", exact: true });
-  await participants.click();
+  const plain = board.getByRole("button", { name: "Approval required", exact: true });
   const policy = board.getByRole("group", { name: "Approval policy", exact: true });
   const current = policy.getByRole("button", { name: "Require approval", exact: true });
   const draft = policy.getByRole("button", { name: "Direct dispatch", exact: true });
@@ -95,14 +93,11 @@ test("Agent Board keeps current and draft selections distinct in forced colors",
         getComputedStyle(node, face);
       return { borderInlineStartColor, borderInlineStartStyle, width: parseFloat(borderInlineStartWidth) };
     }, coarse ? "::after" : null);
-    const [active, inactive, saved, unsaved] = await Promise.all(
-      [participants, tasks, current, draft].map(border),
-    );
-    assert.notEqual(active.borderInlineStartColor, inactive.borderInlineStartColor);
-    assert(active.width > inactive.width);
-    assert.equal(saved.borderInlineStartColor, active.borderInlineStartColor);
+    const [inactive, saved, unsaved] = await Promise.all([plain, current, draft].map(border));
+    assert.notEqual(saved.borderInlineStartColor, inactive.borderInlineStartColor);
+    assert(saved.width > inactive.width);
     assert.equal(saved.borderInlineStartStyle, "solid");
-    assert.equal(unsaved.borderInlineStartColor, active.borderInlineStartColor);
+    assert.equal(unsaved.borderInlineStartColor, saved.borderInlineStartColor);
     assert.equal(unsaved.borderInlineStartStyle, "dashed");
   }
   await cdp.detach();
@@ -118,7 +113,6 @@ test("Agent Board buttons look compact with mouse and touch", async (t) => {
   await page.setViewportSize({ width: 480, height: 640 });
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  await board.getByRole("button", { name: "Participants", exact: true }).click();
   const policy = board.getByRole("group", { name: "Approval policy", exact: true });
   const required = policy.getByRole("button", { name: "Require approval", exact: true });
   const direct = policy.getByRole("button", { name: "Direct dispatch", exact: true });
@@ -225,7 +219,6 @@ test("Agent Board keeps a long participant name and presence readable at phone w
   await page.emulateMedia({ colorScheme: "dark" });
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  await board.getByRole("button", { name: "Participants", exact: true }).click();
   const lead = await board.getByRole("heading", { name: "lead", exact: true }).boundingBox();
   const heading = board.getByRole("heading", { name, exact: true });
   assert(await heading.evaluate((node, leadHeight) => {
@@ -258,7 +251,6 @@ test("Agent Board recognizes an approval policy already saved by another client"
   ];
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  await board.getByRole("button", { name: "Participants", exact: true }).click();
   const policy = board.getByRole("group", { name: "Approval policy" });
   const direct = policy.getByRole("button", { name: "Direct dispatch", exact: true });
   const required = policy.getByRole("button", { name: "Require approval", exact: true });
@@ -307,7 +299,6 @@ test("Agent Board starts messages with an online sender and preserves stale choi
   ];
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  await board.getByRole("button", { name: "Inbox", exact: true }).click();
   await board.getByRole("button", { name: "Send a message", exact: true }).click();
   const draft = board.getByRole("region", { name: "Send a message", exact: true });
   const sender = draft.getByLabel("From", { exact: true });
@@ -337,7 +328,6 @@ test("Agent Board permits custom registration and reads persisted inbox and time
   const { page, calls, state } = await start(t, workspace);
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  await board.getByRole("button", { name: "Participants", exact: true }).click();
   const register = board.getByRole("region", { name: "Register participant", exact: true });
   for (const [pane, name] of [[fixture.pane, "custom-lead"], [secondPane, "reviewer"]]) {
     await board.locator(`#board-registration button[data-focus-key="${pane}"]`).click();
@@ -410,7 +400,6 @@ test("Agent Board permits custom registration and reads persisted inbox and time
   assert.equal(lineHeight, "18px");
   assert(Math.abs(lineDistance - 36) < 0.3);
   assert(await entry.evaluate((node) => node.scrollWidth <= node.clientWidth));
-  await board.getByRole("button", { name: "Activity", exact: true }).click();
   await board.getByText("Orchestrator selected · custom-lead").waitFor();
   await board.getByRole("button", { name: "Check for new events", exact: true }).click();
   await poll(() => calls.filter(({ request }) => request.action === "agent.timeline").length >= 2);
@@ -418,12 +407,11 @@ test("Agent Board permits custom registration and reads persisted inbox and time
   await page.locator("#workspace-views").getByRole("button", { name: "Terminals", exact: true }).click();
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   await board.getByText("Orchestrator selected · custom-lead").waitFor();
-  await board.getByRole("button", { name: "Participants", exact: true }).click();
-  await board.getByRole("heading", { name: "reviewer" }).waitFor();
+  await board.getByRole("heading", { name: "reviewer", exact: true }).waitFor();
   await page.locator("#workspace-views").getByRole("button", { name: "Terminals", exact: true }).click();
   assert.equal(await page.evaluate(() => document.activeElement.id), "terminal-capture");
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
-  await board.getByRole("heading", { name: "reviewer" }).waitFor();
+  await board.getByRole("heading", { name: "reviewer", exact: true }).waitFor();
 });
 
 for (const outcome of ["success", "failure"]) {
