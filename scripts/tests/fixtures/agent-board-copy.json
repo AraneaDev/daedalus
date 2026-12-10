@@ -693,8 +693,16 @@
    "text": "Reason: zerowidth joiner"
   },
   {
-   "reason": "",
+   "reason": "\u200b",
    "text": ""
+  },
+  {
+   "reason": "\u00ad\u034f\u180e\u2028\u2029",
+   "text": ""
+  },
+  {
+   "reason": "soft\u00adhy\u034fph\u180een\u2028a\u2029b",
+   "text": "Reason: softhyphenab"
   }
  ],
  "goal_line": [
@@ -1758,6 +1766,97 @@
    ],
    "label": "Thinking",
    "tone": "working"
+  },
+  {
+   "participant": {
+    "name": "a",
+    "pane": "00000000-0000-0000-0000-000000000001",
+    "online": true,
+    "agent_state": "thinking"
+   },
+   "board": {
+    "participants": [
+     {
+      "name": "a",
+      "pane": "00000000-0000-0000-0000-000000000001",
+      "online": true
+     }
+    ],
+    "mode": "require_approval",
+    "proposals": [],
+    "tasks": [
+     {
+      "id": "9d4e55aa-0000-0000-0000-000000000002",
+      "from": "lead",
+      "to": "a",
+      "goal": "Held",
+      "done_when": "ok",
+      "artifacts": [],
+      "claimed": true,
+      "created_at_ms": 1764999999000,
+      "claimed_at_ms": 1764999999500
+     }
+    ],
+    "recent": []
+   },
+   "timeline": [
+    {
+     "sequence": 1,
+     "at_ms": 1765053000000,
+     "kind": "task_finished",
+     "name": "a",
+     "task": "7f3a12bc-0000-0000-0000-000000000001",
+     "outcome": "blocked",
+     "result": "r"
+    }
+   ],
+   "label": "Thinking",
+   "tone": "working"
+  },
+  {
+   "participant": {
+    "name": "a",
+    "pane": "00000000-0000-0000-0000-000000000001",
+    "online": true
+   },
+   "board": {
+    "participants": [
+     {
+      "name": "a",
+      "pane": "00000000-0000-0000-0000-000000000001",
+      "online": true
+     }
+    ],
+    "mode": "require_approval",
+    "proposals": [],
+    "tasks": [
+     {
+      "id": "9d4e55aa-0000-0000-0000-000000000002",
+      "from": "lead",
+      "to": "a",
+      "goal": "Held",
+      "done_when": "ok",
+      "artifacts": [],
+      "claimed": true,
+      "created_at_ms": 1764999999000,
+      "claimed_at_ms": 1764999999500
+     }
+    ],
+    "recent": []
+   },
+   "timeline": [
+    {
+     "sequence": 1,
+     "at_ms": 1765053000000,
+     "kind": "task_finished",
+     "name": "a",
+     "task": "7f3a12bc-0000-0000-0000-000000000001",
+     "outcome": "blocked",
+     "result": "r"
+    }
+   ],
+   "label": "Idle",
+   "tone": "muted"
   },
   {
    "participant": {

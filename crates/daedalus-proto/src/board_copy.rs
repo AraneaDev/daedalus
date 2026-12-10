@@ -113,8 +113,8 @@ pub fn client_mark(client: Option<&str>) -> (char, &'static str) {
 
 /// "Claude · Opus 5.5", "Codex · default model", "Agy · model unknown".
 pub fn identity(participant: &Participant) -> String {
-    let (_, label) = client_mark(participant.client.as_deref());
-    if label == "Client unknown" {
+    let (mark, label) = client_mark(participant.client.as_deref());
+    if mark == '?' {
         return label.to_string();
     }
     let model = match (&participant.model, &participant.role) {
@@ -358,9 +358,14 @@ pub fn needs_heading(count: usize) -> String {
 fn hidden(c: char) -> bool {
     matches!(
         c,
-        '\u{061C}'
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{180E}'
             | '\u{200B}'..='\u{200F}'
             | '\u{202A}'..='\u{202E}'
+            | '\u{2028}'
+            | '\u{2029}'
             | '\u{2060}'..='\u{2064}'
             | '\u{2066}'..='\u{2069}'
             | '\u{FEFF}'
