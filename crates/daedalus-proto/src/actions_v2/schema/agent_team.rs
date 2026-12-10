@@ -46,7 +46,8 @@ shape!(Reply, {
             "started",
             json!({
                 "team": Option::<Team>::shape(), "outcomes": Vec::<AgentOutcome>::shape(),
-                "goal_error": Option::<String>::shape()
+                "goal_error": Option::<String>::shape(),
+                "team_error": Option::<String>::shape()
             }),
         ),
         tagged("stopped", json!({"outcomes": Vec::<StopOutcome>::shape()})),

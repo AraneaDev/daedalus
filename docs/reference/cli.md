@@ -91,7 +91,11 @@ optionally a `model`, a `place` (`shared` or `worktree`), `permissions` (`client
 Agent names come from the role in lowercase with dashes: `lead`, `builder-1`, `builder-2`.
 A name already on the board, or one whose `team/NAME` branch a kept worktree holds, is skipped.
 `start` and `add` print one line per agent, `NAME  started` or `NAME  failed  REASON`, and
-`The goal was not sent  REASON` when the lead could not receive the goal.
+`The goal was not sent  REASON` when you gave a goal and the lead could not receive it. A lead
+that started but could not be made the lead shows as `lead  failed  lead started but is not the
+lead: REASON`, since its requests for agents would be refused. When the agents started but the
+team could not be recorded, `start` adds `The agents started, but the team was not recorded:
+REASON`.
 
 ### JSON output
 

@@ -59,6 +59,7 @@ fn started(reply: TeamReply) -> Option<Team> {
         team,
         outcomes,
         goal_error,
+        team_error,
     } = reply
     else {
         panic!("expected a start reply, got {reply:?}");
@@ -67,6 +68,7 @@ fn started(reply: TeamReply) -> Option<Team> {
         assert_eq!(outcome.error, None, "{} started", outcome.spec.name);
     }
     assert_eq!(goal_error, None);
+    assert_eq!(team_error, None);
     team
 }
 

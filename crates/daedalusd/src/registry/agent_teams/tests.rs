@@ -198,11 +198,19 @@ fn started(reply: &Reply) -> (Option<agent_team::Team>, &[AgentOutcome], Option<
         team,
         outcomes,
         goal_error,
+        ..
     } = reply
     else {
         panic!("expected a start reply, got {reply:?}");
     };
     (team.clone(), outcomes, goal_error.as_deref())
+}
+
+fn team_error(reply: &Reply) -> Option<&str> {
+    let Reply::Started { team_error, .. } = reply else {
+        panic!("expected a start reply, got {reply:?}");
+    };
+    team_error.as_deref()
 }
 
 fn errors(outcomes: &[AgentOutcome]) -> Vec<Option<&str>> {
@@ -1368,11 +1376,36 @@ async fn a_team_whose_record_cannot_be_written_still_reports_its_agents() {
     let (team, outcomes, goal_error) = started(&reply);
     assert_eq!(team, None);
     assert_eq!(errors(outcomes), [None, None]);
-    let goal_error = goal_error.expect("the failure is reported");
+    assert_eq!(
+        goal_error,
+        Some("The team was not recorded, so the lead did not get the goal.")
+    );
+    let team_error = team_error(&reply).expect("the failure is reported");
     assert!(
-        goal_error.starts_with("The agents started, but the team was not recorded: "),
-        "{goal_error}"
+        team_error.starts_with("The agents started, but the team was not recorded: "),
+        "{team_error}"
     );
     assert_eq!(fixture.agent_panes().await.len(), 2);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn a_team_not_recorded_without_a_goal_says_nothing_about_a_goal() {
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    fixture.fail_team_op(|op| matches!(op, TeamOp::Begin(_)));
+    let reply = fixture
+        .registry
+        .team_start(
+            fixture.workspace,
+            "Crew".into(),
+            vec![lead()],
+            None,
+            0,
+            SIZE,
+        )
+        .await
+        .unwrap();
+    assert_eq!(started(&reply).2, None);
+    assert!(team_error(&reply).is_some());
     fixture.close().await;
 }

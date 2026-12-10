@@ -748,4 +748,18 @@ mod tests {
         assert!(same_path(&gone, Path::new("no-such-worktree/")));
         assert!(!same_path(&listed, Path::new("tests")));
     }
+
+    #[test]
+    fn a_team_that_was_not_recorded_does_not_blame_a_goal() {
+        let reply = Reply::Started {
+            team: None,
+            outcomes: Vec::new(),
+            goal_error: None,
+            team_error: Some("The agents started, but the team was not recorded: disk full".into()),
+        };
+        assert_eq!(
+            text::started(&reply),
+            "The agents started, but the team was not recorded: disk full"
+        );
+    }
 }

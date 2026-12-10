@@ -95,6 +95,7 @@ impl Registry {
                 team: None,
                 outcomes,
                 goal_error: goal.map(|_| goal_not_created(lead.as_deref())),
+                team_error: None,
             });
         }
         let team = Team {
@@ -111,7 +112,10 @@ impl Registry {
             return Ok(agent_team::Reply::Started {
                 team: None,
                 outcomes,
-                goal_error: Some(format!(
+                goal_error: goal.map(|_| {
+                    "The team was not recorded, so the lead did not get the goal.".to_owned()
+                }),
+                team_error: Some(format!(
                     "The agents started, but the team was not recorded: {}",
                     message(error)
                 )),
@@ -125,7 +129,16 @@ impl Registry {
                 .await
         {
             tracing::warn!(workspace = %id, %lead, %error, "Could not make the team's lead the orchestrator");
-            goal_error = goal.is_some().then(|| message(error));
+            let reason = message(error);
+            // Without a goal this is the only place the person learns that the lead's agent
+            // requests will be refused.
+            if let Some(outcome) = outcomes
+                .iter_mut()
+                .find(|outcome| outcome.spec.name == *lead)
+            {
+                outcome.error = Some(format!("{lead} started but is not the lead: {reason}"));
+            }
+            goal_error = goal.is_some().then_some(reason);
         }
         if let Some(goal) = goal
             && goal_error.is_none()
@@ -154,6 +167,7 @@ impl Registry {
             team: Some(team),
             outcomes,
             goal_error,
+            team_error: None,
         })
     }
 
@@ -197,6 +211,7 @@ impl Registry {
             team: self.running_team(id).await,
             outcomes,
             goal_error: None,
+            team_error: None,
         })
     }
 
@@ -272,6 +287,7 @@ impl Registry {
             team: self.running_team(id).await,
             outcomes: vec![AgentOutcome { spec, error }],
             goal_error: None,
+            team_error: None,
         })
     }
 

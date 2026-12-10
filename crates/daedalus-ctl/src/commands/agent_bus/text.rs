@@ -158,6 +158,7 @@ pub(super) fn started(reply: &Reply) -> String {
     let Reply::Started {
         outcomes,
         goal_error,
+        team_error,
         ..
     } = reply
     else {
@@ -170,6 +171,9 @@ pub(super) fn started(reply: &Reply) -> String {
             None => format!("{}  started", outcome.spec.name),
         })
         .collect();
+    if let Some(error) = team_error {
+        lines.push(error.clone());
+    }
     if let Some(error) = goal_error {
         lines.push(format!("The goal was not sent  {error}"));
     }

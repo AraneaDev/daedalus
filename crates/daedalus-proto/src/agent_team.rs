@@ -176,7 +176,11 @@ pub enum Reply {
     Started {
         team: Option<Team>,
         outcomes: Vec<AgentOutcome>,
+        /// Why the lead did not get the goal. Only set when a goal was given.
         goal_error: Option<String>,
+        /// Why the agents that started are not a recorded team.
+        #[serde(default)]
+        team_error: Option<String>,
     },
     Stopped {
         outcomes: Vec<StopOutcome>,
@@ -754,10 +758,12 @@ mod tests {
             team: None,
             outcomes: vec![],
             goal_error: None,
+            team_error: None,
         };
         let json = serde_json::to_value(&started).unwrap();
         assert_eq!(
-            json!({"kind": "started", "team": null, "outcomes": [], "goal_error": null}),
+            json!({"kind": "started", "team": null, "outcomes": [], "goal_error": null,
+                "team_error": null}),
             json
         );
         assert_eq!(serde_json::from_value::<Reply>(json).unwrap(), started);
@@ -783,6 +789,7 @@ mod tests {
                 error: Some("No terminal".into()),
             }],
             goal_error: None,
+            team_error: None,
         };
         let value = wrap("AgentTeam", serde_json::to_value(&started).unwrap());
         assert!(crate::actions_v2::reply_matches_schema(
