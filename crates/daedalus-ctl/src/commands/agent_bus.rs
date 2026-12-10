@@ -4,6 +4,7 @@ use crate::unexpected_response;
 use clap::{Args, Subcommand, ValueEnum};
 use daedalus_proto::agent_bus::{ApprovalMode, Outcome, Reply, Request};
 use daedalus_proto::agent_plan::{Artifact, ArtifactKind, TaskResult};
+use daedalus_proto::agent_team::AgentClient;
 use daedalus_proto::{ClientMessage, PaneId, ResponsePayload, WorkspaceId};
 pub(crate) use me::pane_from_env;
 use me::{Claimed, NOTHING_CLAIMED, claimed, me};
@@ -16,6 +17,7 @@ use uuid::Uuid;
 
 mod me;
 mod plan;
+mod team;
 mod text;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
@@ -196,8 +198,30 @@ enum Action {
         #[command(flatten)]
         target: Target,
     },
-    /// Show who is on the board, with client, model, state and last activity.
-    Team(Target),
+    /// Show who is on the board, or manage agent teams with a subcommand.
+    Team {
+        #[command(subcommand)]
+        action: Option<team::TeamAction>,
+        #[command(flatten)]
+        target: Target,
+    },
+    /// Ask the person to start another agent. You get a message when they answer.
+    RequestAgent {
+        /// What the new agent is for, for example "Docs".
+        #[arg(long)]
+        role: String,
+        /// The agent client: claude, codex or agy.
+        #[arg(long, value_parser = team::parse_client)]
+        client: AgentClient,
+        /// The model to run, for example "opus".
+        #[arg(long)]
+        model: Option<String>,
+        /// Why the team needs this agent.
+        #[arg(long)]
+        reason: String,
+        #[command(flatten)]
+        target: Target,
+    },
     /// Switch nudges on or off for this pane's participant.
     Nudges {
         #[arg(value_enum)]
@@ -444,7 +468,32 @@ impl Agent {
                     _ => print_reply(&reply),
                 };
             }
-            Action::Team(target) => {
+            Action::Team {
+                action: Some(action),
+                target,
+            } => return team::run(client, action, target, json, caller.agent_token).await,
+            Action::RequestAgent {
+                role,
+                client: agent_client,
+                model,
+                reason,
+                target,
+            } => {
+                return team::request_agent_from_pane(
+                    client,
+                    target,
+                    role,
+                    agent_client,
+                    model,
+                    reason,
+                    json,
+                )
+                .await;
+            }
+            Action::Team {
+                action: None,
+                target,
+            } => {
                 let workspace = target.resolve_in_pane(client).await?;
                 let reply = request_bus(client, workspace, Request::List).await?;
                 return match (&reply, json) {
@@ -893,6 +942,18 @@ mod tests {
         assert_eq!(
             text::team(&[unknown], now),
             "lead  Claude · model unknown  offline  activity unknown  nudges off"
+        );
+    }
+
+    #[test]
+    fn team_shows_role_branch_and_auto_approve_when_set() {
+        let mut member = participant("builder-1", Some("Sonnet 5.5"), None);
+        member.role = Some("Builder".into());
+        member.branch = Some("team/builder-1".into());
+        member.auto_approve = true;
+        assert_eq!(
+            text::team(&[member], 0),
+            "builder-1  Claude · Sonnet 5.5  online  activity unknown  nudges on  role Builder  branch team/builder-1  auto-approve"
         );
     }
 

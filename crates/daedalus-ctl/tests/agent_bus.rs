@@ -846,3 +846,153 @@ async fn dae_short_forms_resolve_the_workspace_and_participant_from_the_pane() {
     shutdown.send(()).unwrap();
     daemon.await.unwrap().unwrap();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_person_starts_a_team_from_the_cli_and_the_lead_requests_an_agent() {
+    use daedalus_proto::agent_bus::Board;
+    use daedalus_proto::{WorkspaceId, agent_team::Team};
+    use daedalusd::agent_token::AgentKey;
+    use std::os::unix::fs::PermissionsExt;
+
+    const SHARED: &str = "shared-cli-teams-fixture";
+    let directory = tempfile::tempdir().unwrap();
+    let socket = directory.path().join("daemon.sock");
+    let server = DaemonServer::bind_with_auth(
+        socket.clone(),
+        directory.path().join("runtime"),
+        None,
+        Some(directory.path().join("state.json")),
+        Supervisor::with_mode(IsolationMode::PgidFallback),
+        Some(SHARED.to_owned()),
+    )
+    .await
+    .unwrap();
+    let (shutdown, done) = oneshot::channel();
+    let daemon = tokio::spawn(server.serve(async {
+        let _ = done.await;
+    }));
+
+    // A fake `claude` on the workspace's PATH, which the team's lead runs.
+    let bin = directory.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let claude = bin.join("claude");
+    std::fs::write(&claude, "#!/bin/sh\nexec sleep 60\n").unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let person = |args: &[&str]| {
+        let mut command = ctl(&socket);
+        command.args(["--auth-token", SHARED]).args(args);
+        command
+    };
+    let workspace = stdout(
+        person(&["workspace", "create", "Team", "--dir"])
+            .arg(directory.path())
+            .arg("--env")
+            .arg(format!("PATH={}:/usr/bin:/bin", bin.display()))
+            .output()
+            .await
+            .unwrap(),
+    );
+
+    let started = stdout(
+        person(&[
+            "agent", "team", "start", "--shape", "Solo", "--goal", "Ship it",
+        ])
+        .args(["--workspace", &workspace])
+        .output()
+        .await
+        .unwrap(),
+    );
+    assert_eq!(started, "lead  started");
+    let Reply::Board(board) = serde_json::from_str::<Reply>(&stdout(
+        person(&["agent", "board", "--workspace", &workspace])
+            .output()
+            .await
+            .unwrap(),
+    ))
+    .unwrap() else {
+        panic!("expected the board");
+    };
+    let Board {
+        team, participants, ..
+    } = board;
+    let Some(Team { members, .. }) = team else {
+        panic!("the team should be on the board");
+    };
+    assert_eq!(members, ["lead"]);
+    let lead = participants
+        .iter()
+        .find(|member| member.name == "lead")
+        .unwrap();
+
+    // The lead, with the token and the pane its terminal gets.
+    let token = AgentKey::from_daemon_token(Some(SHARED))
+        .unwrap()
+        .token(WorkspaceId(workspace.parse().unwrap()));
+    let as_lead = |args: &[&str]| {
+        let mut command = ctl(&socket);
+        command
+            .args(["--auth-token", &token])
+            .env("DAEDALUS_PANE_ID", lead.pane.0.to_string())
+            .env("DAEDALUS_WORKSPACE_ID", &workspace)
+            .arg("agent")
+            .args(args);
+        command
+    };
+    let asked = stdout(
+        as_lead(&[
+            "request-agent",
+            "--role",
+            "Docs",
+            "--client",
+            "claude",
+            "--reason",
+            "Needs docs.",
+        ])
+        .output()
+        .await
+        .unwrap(),
+    );
+    assert_eq!(
+        asked,
+        "Asked the person for Docs (Claude). You will get a message when they answer."
+    );
+    let requests = stdout(
+        person(&["agent", "team", "requests", "--workspace", &workspace])
+            .output()
+            .await
+            .unwrap(),
+    );
+    assert!(
+        requests.contains("lead wants another agent: Claude as Docs (1 of 2 extra)")
+            && requests.contains("Reason: Needs docs."),
+        "{requests}"
+    );
+
+    // Starting a team is the person's.
+    let refused = as_lead(&["team", "start", "--shape", "Solo"])
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&refused.stderr)
+            .contains("Only the person can start, stop or change agent teams."),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+
+    let stopped = stdout(
+        person(&["agent", "team", "stop", "--yes", "--workspace", &workspace])
+            .output()
+            .await
+            .unwrap(),
+    );
+    // The goal made a plan, and the lead stays on the board until the plan is cancelled.
+    assert_eq!(
+        stopped,
+        "lead  kept on the board  Close the active plan before removing one of its participants"
+    );
+    let _ = shutdown.send(());
+    daemon.await.unwrap().unwrap();
+}
