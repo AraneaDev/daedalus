@@ -662,7 +662,42 @@ mod tests {
                 reason: None,
             },
             ActionRequest::TeamStop { workspace_id },
+            ActionRequest::TeamWorktreeRemove {
+                workspace_id,
+                path: directory.path().join("worktree"),
+                confirmed_changes: Vec::new(),
+                close_agent: false,
+                delete_branch: false,
+                confirm_unmerged: false,
+            },
+            ActionRequest::TeamWorktreeRemoveClean { workspace_id },
+            ActionRequest::TeamShapeSave {
+                shape: daedalus_proto::agent_team::TeamShape {
+                    name: "Mine".into(),
+                    rows: Vec::new(),
+                },
+            },
+            ActionRequest::TeamShapeDelete {
+                name: "Mine".into(),
+            },
         ];
+        // Every person-only team action, so dropping a check from one of them fails here.
+        let mut ids: Vec<_> = requests.iter().map(ActionRequest::id).collect();
+        ids.sort_unstable();
+        assert_eq!(
+            ids,
+            [
+                "agent.request.decline",
+                "agent.request.start",
+                "agent.start",
+                "team.shape.delete",
+                "team.shape.save",
+                "team.start",
+                "team.stop",
+                "team.worktree.remove",
+                "team.worktree.remove_clean",
+            ]
+        );
         for request in requests {
             let id = request.id();
             for origin in [
