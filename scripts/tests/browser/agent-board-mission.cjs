@@ -369,6 +369,16 @@ test("Agent Board cards show client, model, role, state and last line", async (t
   assert(routine.length >= 2 && routine.every((y) => y === routine[0]), "routine actions on one row: " + JSON.stringify(routine));
   const remove = await card("builder-1").getByRole("button", { name: "Remove participant builder-1", exact: true }).boundingBox();
   const cardBox = await card("builder-1").boundingBox();
+  // Every action fits inside its card in the 260 px Team column beside the sidebar.
+  for (const name of ["lead", "builder-1", "reviewer"]) {
+    const box = await card(name).boundingBox();
+    const rights = await card(name).locator(".controls button").evaluateAll((nodes) =>
+      nodes.map((node) => node.getBoundingClientRect().right));
+    assert(rights.every((right) => right <= box.x + box.width), name + ": " + JSON.stringify([rights, box]));
+  }
+  // The card surface carries no button chevron.
+  assert.equal(await card("lead").locator(".board-card-body").evaluate((node) => getComputedStyle(node, "::before").content),
+    "none");
   assert(Math.abs(cardBox.x + cardBox.width - remove.x - remove.width) <= 13, "Remove ends the card's last row");
 });
 
@@ -527,9 +537,96 @@ test("Agent Board work columns split standalone and goal tasks by stage with age
   }
   assert.equal(await work.locator("[data-work-column] [data-pill]").filter({ hasText: /^Goal$/ }).count(), 3);
   await work.getByText(copyFixture.column_empty.find(({ column }) => column === "done").text, { exact: true }).waitFor();
+  // A title wraps to a second line in a narrow column instead of being cut short.
+  const title = work.getByRole("button", { name: "Write release notes", exact: true });
+  assert(await title.evaluate((node) => {
+    const text = node.querySelector(".board-work-title-text");
+    const range = document.createRange();
+    range.selectNodeContents(text.firstChild);
+    return new Set([...range.getClientRects()].map(({ top }) => Math.round(top))).size === 2 &&
+      text.scrollHeight <= text.clientHeight + 1 && getComputedStyle(node, "::before").content === "none";
+  }), "the title reads in full on two lines");
+  // Below 400 px of Work the columns stack, each the full width of the work.
+  const page = work.page();
+  await page.setViewportSize(mission.viewport.compact);
+  await page.waitForFunction(() => {
+    const [first, second] = document.querySelectorAll("[data-work-column]");
+    return second.getBoundingClientRect().top >= first.getBoundingClientRect().bottom;
+  });
+  const stacked = await headings.evaluateAll((nodes) => nodes.map((node) => node.parentElement.getBoundingClientRect())
+    .map(({ x, y, width }) => ({ x, y, width })));
+  assert(stacked.every(({ x, width }) => x === stacked[0].x && width === stacked[0].width), JSON.stringify(stacked));
+  assert(stacked[0].y < stacked[1].y && stacked[1].y < stacked[2].y);
+  await page.setViewportSize(mission.viewport.wide);
   // Each standalone card opens the task drawer.
   await work.getByRole("button", { name: "Collect evidence", exact: true }).click();
-  await work.page().locator("#board-task-heading").getByText("Collect evidence", { exact: true }).waitFor();
+  await page.locator("#board-task-heading").getByText("Collect evidence", { exact: true }).waitFor();
+});
+
+test("Agent Board Done shows results with outcomes, opens them and links to the conversation", async (t) => {
+  const { board, work, page } = await openTeamBoard(t, (state) => {
+    state.board.participants = [agent("lead", 0), agent("builder", 1)];
+    const dispatched = (sequence, id, goal) => ({ sequence, at_ms: minutesAgo(30), kind: "task_dispatched",
+      task: standalone(id, goal, "builder") });
+    state.board.recent = [
+      dispatched(1, 1, "Collect evidence"),
+      dispatched(2, 2, "Write the patch"),
+      { sequence: 3, at_ms: minutesAgo(12), kind: "task_finished", name: "builder",
+        task: standalone(1, "", "").id, outcome: "completed", result: "Evidence collected" },
+      { sequence: 4, at_ms: minutesAgo(3), kind: "task_finished", name: "builder",
+        task: standalone(2, "", "").id, outcome: "blocked", result: "Waiting for review" },
+      { sequence: 5, at_ms: minutesAgo(1), kind: "plan_task_reported", plan: "60800000-0000-4000-8000-0000000000aa",
+        task_id: "gone", assignee: "lead", lead: "lead", outcome: "completed" },
+    ];
+  });
+  const done = work.locator('[data-work-column="done"]');
+  await done.getByText("Collect evidence", { exact: true }).waitFor();
+  assert.equal(await done.locator("h4").textContent(), "Done · 3");
+  // Newest first, each with the agent, its age and the outcome.
+  assert.deepEqual(await done.locator(".board-work-card .board-work-title").allTextContents(),
+    ["gone", "Write the patch", "Collect evidence"]);
+  const card = (key) => done.locator(`[data-focus-group="${key}"]`);
+  assert.deepEqual(await card("result-4").locator(".board-meta, [data-state-pill]").allTextContents(),
+    ["builder · 3m ago", "Blocked"]);
+  assert.equal(await card("result-4").locator("[data-state-pill]").getAttribute("data-tone"), "bad");
+  assert.equal(await card("result-3").locator("[data-state-pill]").textContent(), "Completed");
+  // A report from a goal the board no longer holds is text, not a control.
+  assert.equal(await card("report-5").getByRole("button").count(), 0);
+  assert.deepEqual(await card("report-5").locator("[data-pill]").allTextContents(), ["Goal"]);
+  // A result opens in the drawer; closing it returns focus to its card.
+  const open = done.getByRole("button", { name: "Write the patch", exact: true });
+  await open.click();
+  const drawer = board.locator("#board-result-detail");
+  await drawer.getByText("Waiting for review", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await drawer.waitFor({ state: "hidden" });
+  assert(await open.evaluate((node) => node === document.activeElement));
+  // Show all in Conversation filters the conversation to results.
+  await done.getByRole("button", { name: copyFixture.team_and_work_labels.show_all_in_conversation, exact: true }).click();
+  const results = board.locator('#board-activity-filters [data-activity-type="results"]');
+  assert.equal(await results.getAttribute("aria-pressed"), "true");
+  assert(await results.evaluate((node) => node === document.activeElement));
+});
+
+test("Agent Board hides the setup step while a drawer is open, as the native board does", async (t) => {
+  const { board, team, needs, state } = await openTeamBoard(t, (state) => {
+    state.board.participants = [agent("lead", null)];
+    state.board.proposals = [standalone(1, "Review release notes", "lead", { created_at_ms: minutesAgo(2) })];
+  });
+  const heading = needs.locator("#board-attention-heading");
+  const setup = needs.locator('#board-attention-list > [data-attention-kind="setup"]');
+  await setup.waitFor();
+  assert.equal(await heading.textContent(), "Needs you · 2");
+  await team.getByRole("button", { name: "Add an open terminal", exact: true }).click();
+  const editor = board.getByRole("region", { name: "Add an open terminal", exact: true });
+  await editor.waitFor();
+  await setup.waitFor({ state: "detached" });
+  assert.equal(await heading.textContent(), "Needs you · 1");
+  assert.equal(await needs.locator("#board-attention-list > article").count(), 1);
+  await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+  await setup.waitFor();
+  assert.equal(await heading.textContent(), "Needs you · 2");
+  assert.equal(state.board.proposals.length, 1);
 });
 
 test("Agent Board asks clear after a reply and Dismiss hides them in this browser", async (t) => {
@@ -567,6 +664,42 @@ test("Agent Board asks clear after a reply and Dismiss hides them in this browse
   await board.getByText("Board refreshed.", { exact: true }).waitFor();
   assert.equal(await row("builder asks").count(), 0);
   assert.equal(state.board.recent.length, 3);
+});
+
+test("Agent Board Dismiss moves focus to the next row, then the previous one, and keeps 200 per workspace", async (t) => {
+  const { board, needs, page } = await openTeamBoard(t, (state) => {
+    state.board.participants = [agent("lead", 0), agent("docs", 1), agent("builder", 2), agent("reviewer", 3)];
+    state.board.recent = ["docs", "builder", "reviewer"].map((from, index) => ({
+      sequence: index + 1, at_ms: minutesAgo(5 - index), kind: "message", from, to: "the person", text: "Ready?" }));
+  });
+  const earlier = Array.from({ length: 200 }, (_, index) => 1000 + index);
+  await page.evaluate(([workspace, list]) => localStorage.setItem("daedalus.board.dismissedAsks",
+    JSON.stringify({ [workspace]: list, other: [7] })), [fixture.workspace, earlier]);
+  const dismiss = (title) => needs.locator("#board-attention-list article").filter({
+    has: page.getByRole("heading", { name: title, exact: true }) }).getByRole("button", { name: "Dismiss", exact: true });
+  const focused = (control) => control.evaluate((node) => node === document.activeElement);
+  await dismiss("reviewer asks").waitFor();
+  // The next row takes focus.
+  await dismiss("builder asks").click();
+  assert(await focused(dismiss("reviewer asks")));
+  // With no next row, the one before it does.
+  await dismiss("reviewer asks").click();
+  assert(await focused(dismiss("docs asks")));
+  // With no row left, the board's region focus does.
+  await dismiss("docs asks").click();
+  await needs.getByText(copyFixture.nothing_needs_you, { exact: true }).waitFor();
+  assert(await page.evaluate(() => {
+    const goal = document.getElementById("board-goal-line");
+    return document.activeElement === (goal.hidden ? document.getElementById("reload-board") : goal);
+  }));
+  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem("daedalus.board.dismissedAsks")));
+  assert.equal(stored[fixture.workspace].length, 200);
+  assert.deepEqual(stored[fixture.workspace].slice(-3), [2, 3, 1]);
+  assert.equal(stored[fixture.workspace][0], 1003);
+  assert.deepEqual(stored.other, [7]);
+  await board.getByRole("button", { name: "Refresh board", exact: true }).click();
+  await board.getByText("Board refreshed.", { exact: true }).waitFor();
+  assert.equal(await needs.locator("#board-attention-list article").count(), 0);
 });
 
 test("Agent Board adds an open terminal to the board with its brief", async (t) => {

@@ -368,6 +368,12 @@ function renderBoardRegions(view) {
   workActions.renderWork(view, boardActions);
 }
 
+// The ages on cards and rows read in minutes, so the regions redraw once a minute while the
+// board is on screen, as the native board recomputes them on every frame.
+setInterval(() => {
+  if (boardView && !byId("agent-board").hidden && !document.hidden) renderBoardRegions(boardView);
+}, 60_000);
+
 // What the board views may do. Views call these; they never name the controller directly.
 const boardActions = {
   boardRegionFocus, filterWork, leaveAgentBoard, writeBoard,
@@ -572,8 +578,10 @@ async function refreshAfterWrite(view, action, reply, message, sameSelection) {
 }
 
 function restoreWriteControls(view, operation, progress, showBoardProgress) {
+  const planWrite = view.writing === "plan";
   view.writing = false;
   if (isCurrentBoard(view)) {
+    if (planWrite && view.state) attentionActions.renderAttention(view, boardActions);
     if (showBoardProgress && byId("board-status").textContent === progress) boardStatus("");
     if (!showBoardProgress && view.operation === operation && byId("board-operation-status").textContent === progress) {
       boardWriteStatus(view, operation)("");
@@ -603,7 +611,9 @@ async function writeBoard(view, action, fields, success, operation = null) {
   const showBoardProgress = action === "agent.cancel" || !operation;
   const progress = action === "agent.cancel" ? "Canceling task…" :
     showBoardProgress ? "Applying change…" : "Submitting…";
-  view.writing = true;
+  // A pending plan write withdraws "Approve revision" from Needs you, as on the native board.
+  view.writing = planAction ? "plan" : true;
+  if (planAction && view.state) attentionActions.renderAttention(view, boardActions);
   submit.setAttribute("aria-disabled", "true");
   if (showBoardProgress) {
     if (operation) status("");

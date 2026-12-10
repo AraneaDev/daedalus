@@ -178,6 +178,8 @@ function renderTeamColumn(view, actions, roster = view.state) {
   const signature = JSON.stringify([
     participants, orchestrator, Boolean(view.state), view.state?.tasks, view.state?.proposals, view.state?.team,
     view.plans?.active, view.filter, view.confirmLeave, events.at(-1)?.sequence,
+    // The ages on the cards ("· 14m", "active 1m ago") move on once a minute.
+    Math.floor(nowMs / 60_000),
   ]);
   stableList(byId("board-agent-cards"), signature, () => cardOrder(participants, orchestrator).map((entry) => {
     const { name } = entry;

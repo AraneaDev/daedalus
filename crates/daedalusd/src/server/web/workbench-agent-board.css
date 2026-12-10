@@ -206,6 +206,10 @@
 .board-attention-text { flex: 1 1 10rem; min-inline-size: 0; }
 .board-attention-text > :is(h3, p) { margin: 0; overflow-wrap: break-word; }
 .board-attention-text > p { font-size: 12px; }
+/* Every decision on a row is framed alike, Approve task included. */
+#agent-board #board-attention-list button[data-agent-action="agent.approve"] {
+  background: var(--button-fill); border-color: var(--button-stroke);
+}
 #board-attention-list article > .controls { flex: none; flex-wrap: nowrap; gap: var(--space-1); margin-inline-start: auto; }
 /* The setup step reads as guidance: its detail, then the action under it. */
 #board-attention-list article[data-attention-kind="setup"] > .board-attention-text { flex-basis: 100%; }
@@ -279,11 +283,18 @@
 .board-column-empty { margin: 0; padding-block: var(--space-1); }
 .board-work-card {
   display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--space-1); min-inline-size: 0;
-  padding: var(--space-1); background: var(--header); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: var(--space-1); background: var(--header); border: 1px solid var(--control-line); border-radius: var(--radius);
 }
+/* The title reads as the card's heading, not as a framed button, and keeps two lines. */
 #agent-board .board-work-card > .board-work-title {
-  flex: 1 1 100%; justify-content: flex-start; min-inline-size: 0; text-align: start; font-weight: 500;
-  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  display: block; flex: 1 1 100%; min-inline-size: 0; margin: 0; padding: 2px var(--space-1);
+  text-align: start; font-weight: 500; background: transparent; border-color: transparent;
+}
+#agent-board .board-work-card > button.board-work-title:hover { color: var(--accent); }
+.board-work-title::before, .board-card-body::before { content: none; }
+.board-work-title-text {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
+  overflow: hidden; overflow-wrap: break-word;
 }
 #agent-board .board-work-card > .board-work-title[aria-current="true"] { color: var(--accent); }
 .board-work-card > p { margin: 0; padding-inline: var(--space-1); font-size: 12px; overflow-wrap: anywhere; }
@@ -296,7 +307,6 @@
 .board-state-pill[data-tone="working"] { color: var(--success); border-color: currentColor; }
 .board-state-pill[data-tone="waiting"] { color: var(--warning); border-color: currentColor; }
 .board-state-pill[data-tone="bad"] { color: var(--danger); border-color: currentColor; }
-.board-state-pill[data-tone="offline"] { color: var(--muted); border-style: dashed; }
 .board-column-more { justify-self: start; }
 /* Team: one card per agent. The body filters the work; the routine actions share one row with
    Remove apart at its end. */
@@ -328,7 +338,9 @@
   .board-client-mark { border: 1px solid CanvasText; }
 }
 .board-agent-card > .controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
+/* Two label-sized routine actions share one row in the narrowest Team column (260 px). */
 .board-agent-card > .board-card-actions { flex-wrap: nowrap; }
+#agent-board .board-card-actions > button { column-gap: 4px; padding-inline: 6px; }
 .board-agent-card .controls button { flex: none; min-inline-size: 0; justify-content: center; padding-inline: var(--space-3); }
 #board-team-empty, #board-team-next { margin: 0; padding-inline: 9px; color: var(--muted); }
 #board-add-terminal { justify-self: start; }
@@ -533,7 +545,7 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   display: grid; gap: var(--space-1);
 }
 .board-policy {
-  width: fit-content; max-width: 100%; padding-block: var(--space-1);
+  max-width: 100%; padding-block: var(--space-1);
   border-radius: var(--radius); box-shadow: inset 0 0 0 1px var(--line); background: var(--board-panel);
 }
 #board-inbox-thread-pane, #inbox-recipient-control { min-width: 0; }
@@ -718,8 +730,4 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   #agent-board:has(> #board-content[data-panel="inspector"]) #board-header-actions button {
     padding-inline: var(--space-1);
   }
-}
-@media (320px <= width <= 400px) {
-  .board-agent-card .controls button { flex: 1 1 auto; column-gap: 3px; font-size: 12px; }
-  .participant-admin-group { flex: 1 1 100%; }
 }

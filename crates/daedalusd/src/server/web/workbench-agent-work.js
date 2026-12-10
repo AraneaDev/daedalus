@@ -41,19 +41,23 @@ function meta(text, className = "board-meta") {
   return node;
 }
 
-// One card: its title opens the task, the result or the goal drawer.
+// One card: its title opens the task, the result or the goal drawer. A title with nothing to
+// open is plain text. The title keeps two lines, like the native card's.
 function workCard(key, title, open, selected, ...details) {
   const card = element("article");
   card.className = "board-work-card";
   card.dataset.focusGroup = key;
-  const control = button(title, open);
+  const text = element("span", title);
+  text.className = "board-work-title-text";
+  const control = open ? button(null, open) : element("p");
   control.className = "board-work-title";
-  control.dataset.focusKey = "work-card";
+  control.append(text);
+  if (open) control.dataset.focusKey = "work-card";
   if (selected) control.setAttribute("aria-current", "true");
   card.append(control);
   const lines = details.filter(Boolean);
   const described = lines.find((node) => node.classList.contains("board-meta"));
-  if (described) {
+  if (described && open) {
     described.id = "work-meta-" + encodeURIComponent(key);
     control.setAttribute("aria-describedby", described.id);
   }
@@ -132,13 +136,11 @@ function columns(view, actions, nowMs) {
     } else if (event.kind === "plan_task_reported" && wanted(event.assignee)) {
       const outcome = outcomeOf(event.outcome);
       const goal = planGoal(view, event.plan, event.task_id);
-      const card = workCard("report-" + event.sequence, goal ?? event.task_id,
-        (click) => actions.openPlanTask(view, event.plan, event.task_id, click.currentTarget), false,
-        meta(doneMeta(event.assignee, event.at_ms ?? 0, nowMs)), pill(GOAL_PILL),
-        pill(outcomeLabels[outcome], outcomeTones[outcome]));
       // A report from a goal the board no longer holds has nothing to open.
-      if (goal === null) card.querySelector("button").disabled = true;
-      done.push(card);
+      done.push(workCard("report-" + event.sequence, goal ?? event.task_id,
+        goal === null ? null : (click) => actions.openPlanTask(view, event.plan, event.task_id, click.currentTarget), false,
+        meta(doneMeta(event.assignee, event.at_ms ?? 0, nowMs)), pill(GOAL_PILL),
+        pill(outcomeLabels[outcome], outcomeTones[outcome])));
     }
   }
   return [["queued", queued], ["in_progress", running], ["done", done]];

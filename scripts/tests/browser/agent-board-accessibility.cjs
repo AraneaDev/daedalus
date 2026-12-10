@@ -36,7 +36,9 @@ test("Agent Board control boundaries meet contrast in both themes", async (t) =>
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   const inbox = board.getByRole("button", { name: "Open inbox · lead", exact: true });
-  const task = board.getByRole("button", { name: "Review output", exact: true });
+  const taskTitle = board.getByRole("button", { name: "Review output", exact: true });
+  // A work card's frame is the boundary of the control its title opens.
+  const task = board.locator(".board-work-card").filter({ hasText: "Review output" });
   const policyChip = board.getByRole("button", { name: "Approval required", exact: true });
   const assertContrast = async (control) => {
     const ratio = await control.evaluate((node) => {
@@ -59,7 +61,7 @@ test("Agent Board control boundaries meet contrast in both themes", async (t) =>
     await page.waitForFunction((theme) => document.documentElement.dataset.theme === theme, colorScheme);
     for (const control of [inbox, task, policyChip]) await assertContrast(control);
   }
-  await task.click();
+  await taskTitle.click();
   await board.getByRole("button", { name: "Report result", exact: true }).click();
   const outcome = board.locator(".board-outcome input:not(:checked) + span");
   await outcome.waitFor();

@@ -217,7 +217,8 @@ function planAttentionItems(view, item) {
     revisions.push(item("revision", [active.id, active.revision],
       revisionTitle(active.revision, active.tasks.length, active.lead), active.goal, REVIEW, {
         planId: active.id,
-        more: [[approveRevision(active.revision), () => approvePlanRevision(view, active), "agent.plan.apply"]],
+        more: view.writing === "plan" ? []
+          : [[approveRevision(active.revision), () => approvePlanRevision(view, active), "agent.plan.apply"]],
       }));
   }
 

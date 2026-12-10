@@ -1,7 +1,7 @@
 import {
   boardActions, boardListAnchor, boardRegionFocus, currentBoardView, isCurrentBoard, openDrawer, restoreBoardListAnchor,
 } from "./workbench-agent-board.js";
-import { focusAttention, renderAttention } from "./workbench-agent-attention.js";
+import { focusAttention, renderAttention, syncSetupStep } from "./workbench-agent-attention.js";
 import { member, orchestrator, proposalById, requireBoard, taskById } from "./workbench-agent-model.js";
 import { renderWork } from "./workbench-agent-work.js";
 import { button, byId, element, on, stableList } from "./workbench-ui.js";
@@ -84,6 +84,7 @@ function updateBoardPanel() {
   byId("board-draft-controls").hidden = content.dataset.panel !== "editor" || Boolean(boardView.operation?.goalDraft);
   const overview = Boolean(boardView?.planOverview) && !boardView.operation;
   byId("agent-board").toggleAttribute("data-plan-overview", overview);
+  if (boardView) syncSetupStep(boardView);
 }
 
 function showTaskDetails(view, id, attentionOrigin = null) {

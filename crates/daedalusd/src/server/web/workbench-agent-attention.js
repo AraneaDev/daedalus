@@ -143,9 +143,17 @@ new ResizeObserver(([entry]) => {
   sizeAttentionBand(entry.target);
 }).observe(byId("board-attention-list"));
 
-// The setup step leads the band while no orchestrator is online.
+// The setup step leads the band while no orchestrator is online and no drawer is open, like the
+// native board's.
 function setupStep(view) {
-  return view.state && !orchestrator(view)?.online ? boardSetupStep(view) : null;
+  const drawer = view.operation || view.details || view.resultDetail != null;
+  return view.state && !drawer && !orchestrator(view)?.online ? boardSetupStep(view) : null;
+}
+
+// Opening or closing a drawer shows or hides the setup step, so the band follows it.
+function syncSetupStep(view) {
+  const shown = Boolean(byId("board-attention-list").querySelector('[data-attention-kind="setup"]'));
+  if (view.state && shown !== Boolean(setupStep(view))) renderAttention(view, boardActions);
 }
 
 // A row's title and detail, kept together so its actions wrap under them when the row is narrow.
@@ -278,4 +286,4 @@ function openAttention(view, key, origin) {
   }
 }
 
-export { focusAttention, openAttention, renderAttention, startAgentAttention };
+export { focusAttention, openAttention, renderAttention, startAgentAttention, syncSetupStep };
