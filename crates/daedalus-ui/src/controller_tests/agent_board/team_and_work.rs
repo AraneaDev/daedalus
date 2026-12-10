@@ -806,8 +806,6 @@ fn empty_columns_name_the_next_step() {
 
 #[test]
 fn asks_clear_after_a_reply_and_dismiss_hides_them_on_this_device() {
-    use daedalus_ui::agent_board::{EditorKind, Field};
-
     let mut w = board_workbench();
     let ws = workspace("Asks");
     let id = ws.id;
@@ -851,16 +849,15 @@ fn asks_clear_after_a_reply_and_dismiss_hides_them_on_this_device() {
     ));
     assert_eq!(titles(&rendered_board(&w)), ["lead asks"]);
 
-    // Reply addresses the agent, from the person.
+    // Reply addresses the agent in the conversation box, which takes focus.
     let board = rendered_board(&w);
     let reply = find(&board, "Reply").unwrap().action.clone().unwrap();
     assert_eq!(reply, Action::ReplyTo("lead".into()));
     w.app.activate_agent_board(reply);
-    let editor = w.app.state.agent_board.editor.as_ref().unwrap();
-    assert_eq!(editor.kind, EditorKind::Message);
-    assert_eq!(editor.value(Field::To), "lead");
-    assert_eq!(editor.value(Field::From), PERSON);
-    w.app.activate_agent_board(Action::CancelEdit);
+    assert!(w.app.state.agent_board.editor.is_none());
+    assert_eq!(w.app.state.agent_board.conversation_draft, "@lead ");
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::ComposeField));
+    w.app.state.agent_board.set_compose(String::new());
 
     // Dismiss hides it here and remembers that for this workspace.
     let board = rendered_board(&w);
@@ -986,7 +983,7 @@ fn an_open_drawer_keeps_covered_regions_out_of_the_tab_order() {
         },
     );
     let open = rendered_board(&w);
-    let compose = Action::Edit(daedalus_ui::agent_board::EditorKind::Message);
+    let compose = Action::ComposeField;
     assert!(
         open.items
             .iter()

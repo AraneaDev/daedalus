@@ -12,7 +12,7 @@ use daedalus_proto::board_copy::{self, StageColumn, Tone};
 /// How many results the Done column shows.
 const DONE_SHOWN: usize = 20;
 
-fn outcome_tone(outcome: Outcome) -> Tone {
+pub(super) fn outcome_tone(outcome: Outcome) -> Tone {
     match outcome {
         Outcome::Completed => Tone::Working,
         Outcome::Blocked => Tone::Bad,

@@ -1,10 +1,10 @@
 use super::{
     Action, AgentBoard, Appearance, BOARD_EXPLANATION_LINE_HEIGHT, BOARD_ITEM_GAP,
     BOARD_META_LINE_HEIGHT, BOARD_RESULT_LINE_HEIGHT, BOARD_SCROLLBAR_GUTTER, BOARD_SECTION_SPACE,
-    BOARD_TEXT_INSET, Board, Cell, Details, Drawer, EditorKind, GoalView,
-    INBOX_MESSAGE_LINE_HEIGHT, PlanAction, PlanView, Popover, Rows, active_plan, activity_rows,
-    attention, board_events, button, control, details_header, details_rows, editor_rows, feedback,
-    inbox_compose, inbox_header, inbox_openers, inbox_rows, label,
+    BOARD_TEXT_INSET, Board, Cell, Details, Drawer, EditorKind, GoalView, MESSAGE_BODY_LINE_HEIGHT,
+    PlanAction, PlanView, Popover, Rows, active_plan, attention, board_events, button,
+    compose_rows, control, conversation_feed_rows, details_header, details_rows, editor_rows,
+    feedback, label,
     label_layout::{finish_layout, measure_board_label, wrapped_label_lines},
     mission::{self, FrameMode, Region, Regions},
     plans, roster_rows, setup_step, team_heading_row, team_rows, work_rows,
@@ -224,6 +224,9 @@ fn board_body_row_height(line: &[Cell], standard: f32, scale: f32, width: f32) -
     if cards::is_attention(line) {
         return cards::attention(line, 0., 0., card, scale).1 + 3. * scale;
     }
+    if cards::is_result_card(line) {
+        return cards::result_card(line, 0., 0., card, scale).1 + 6. * scale;
+    }
     match line {
         [
             (_, Appearance::Input | Appearance::DisabledPicker, _)
@@ -240,8 +243,15 @@ fn board_body_row_height(line: &[Cell], standard: f32, scale: f32, width: f32) -
             standard.max((lines as f32 * BOARD_EXPLANATION_LINE_HEIGHT + 8.) * scale)
         }
         [(_, Appearance::ResultBody, None)] => standard.min(BOARD_RESULT_LINE_HEIGHT * scale),
-        [(_, Appearance::MessageBody, None)] => standard.min(INBOX_MESSAGE_LINE_HEIGHT * scale),
-        [(_, Appearance::BoardMeta, None)] => standard.min((BOARD_META_LINE_HEIGHT + 8.) * scale),
+        [(_, Appearance::MessageBody, None)] => standard.min(MESSAGE_BODY_LINE_HEIGHT * scale),
+        [(_, Appearance::BoardMeta | Appearance::MessageMeta, None)] => {
+            standard.min((BOARD_META_LINE_HEIGHT + 8.) * scale)
+        }
+        [(text, Appearance::FoldLine, None)] => {
+            let available = width - (2. * BOARD_TEXT_INSET + BOARD_ITEM_GAP) * scale;
+            let lines = wrapped_label_lines(text, available, scale, Appearance::BoardMeta);
+            (lines as f32 * BOARD_META_LINE_HEIGHT + 8.) * scale
+        }
         [(_, Appearance::BriefLine, None)] => standard.min(21. * scale),
         [
             (
@@ -326,6 +336,8 @@ impl LayoutBuilder {
             Some(cards::agent_card(&line, left, y, card_width, scale).0)
         } else if cards::is_work_card(&line) {
             Some(cards::work_card(&line, left, y, card_width, scale).0)
+        } else if cards::is_result_card(&line) {
+            Some(cards::result_card(&line, left, y, card_width, scale).0)
         } else if cards::is_attention(&line) {
             let (mut placed, card_height) = cards::attention(&line, left, y, card_width, scale);
             // The decision row sits on a surface of its own.
@@ -385,18 +397,6 @@ impl LayoutBuilder {
             return;
         }
         let gap = BOARD_ITEM_GAP * scale;
-        let inbox_header_widths = match line.as_slice() {
-            [
-                _,
-                (_, _, Some(Action::RefreshInbox(_))),
-                (_, _, Some(Action::Edit(EditorKind::Message))),
-            ] => {
-                let refresh = (132. * scale).min(span / 3.);
-                let compose = (156. * scale).min(span / 3.);
-                Some([span - refresh - compose, refresh, compose])
-            }
-            _ => None,
-        };
         let trailing_width = match line.as_slice() {
             [_, (_, _, Some(Action::SetupNext))] => Some(setup_button_width(span, scale)),
             [_, (_, _, Some(Action::CloseDetails))] => Some(112. * scale),
@@ -421,9 +421,9 @@ impl LayoutBuilder {
                 } * scale,
             ),
             [_, (_, _, Some(Action::CancelEdit))] if self.goal_editor => Some(88. * scale),
-            [_, (_, _, Some(Action::RefreshInbox(_)))] => Some(132. * scale),
-            [_, (_, _, Some(Action::Inbox(_)))] if self.region == Region::Conversation => {
-                Some(148. * scale)
+            // Send message keeps its label's width; the box takes the rest of the row.
+            [_, (text, _, Some(Action::SendConversation))] => {
+                Some(label_span(text, scale, f32::INFINITY) + 40. * scale)
             }
             // A section heading with one control keeps the control at the end of the row,
             // sized to the control rather than stretched across the board.
@@ -467,7 +467,6 @@ impl LayoutBuilder {
         let standalone_setup = matches!(line.as_slice(), [(_, _, Some(Action::SetupNext))]);
         let other_columns = line.len().saturating_sub(usize::from(refresh_column > 0.));
         let cell_width = match line.as_slice() {
-            [(_, _, Some(Action::Edit(EditorKind::Message)))] => span.min(156. * scale),
             // Links under a list are sized to their labels.
             [
                 (
@@ -476,7 +475,9 @@ impl LayoutBuilder {
                     Some(
                         Action::Edit(EditorKind::Join(_))
                         | Action::ExpandNeedsYou
-                        | Action::Conversation(_),
+                        | Action::Conversation(_)
+                        | Action::CopyBrief(_)
+                        | Action::ToggleFold(_),
                     ),
                 ),
             ] => (label_span(text, scale, f32::INFINITY) + 40. * scale).min(span),
@@ -485,15 +486,11 @@ impl LayoutBuilder {
         };
         let mut offset: f32 = 0.;
         for (index, (label, appearance, action)) in line.into_iter().enumerate() {
-            let width = if let Some(widths) = inbox_header_widths {
-                widths[index]
-            } else {
-                match trailing_width {
-                    Some(trailing) if index == 0 => span - trailing,
-                    Some(trailing) => trailing,
-                    None if index == 0 && refresh_column > 0. => refresh_column,
-                    None => cell_width,
-                }
+            let width = match trailing_width {
+                Some(trailing) if index == 0 => span - trailing,
+                Some(trailing) => trailing,
+                None if index == 0 && refresh_column > 0. => refresh_column,
+                None => cell_width,
             };
             let mut rect = Rect::new(
                 left + offset,
@@ -1004,7 +1001,7 @@ fn layout_scroll(
         if matches!(line, [(_, _, Some(Action::SaveMode))]) {
             return span.min((160. + BOARD_ITEM_GAP) * scale);
         }
-        if matches!(line, [(_, _, Some(Action::ActivityParticipantPicker))]) {
+        if matches!(line, [(_, _, Some(Action::ConversationAgentPicker))]) {
             return span.min(320. * scale);
         }
         span
@@ -1034,7 +1031,8 @@ fn layout_scroll(
         leads.push(lead);
         // A card scrolls through whole, so its buttons stay reachable in a short view;
         // other rows are capped at the view.
-        let card = cards::is_agent_card(line) || cards::is_attention(line);
+        let card =
+            cards::is_agent_card(line) || cards::is_attention(line) || cards::is_result_card(line);
         let extent = if card {
             lead + height
         } else {
@@ -1171,33 +1169,22 @@ fn work_region_rows(state: &AppState, span: f32, scale: f32, columns: bool) -> R
     rows
 }
 
-/// Today's Activity feed, then the inbox threads. Returns the rows and the compose
-/// control that sits under them.
-fn conversation_rows(panel: &AgentBoard, span: f32, scale: f32) -> (Rows, Option<Cell>) {
+/// The conversation's heading, with its refresh at the end of the row.
+fn conversation_heading() -> Vec<Cell> {
+    vec![
+        label(Region::Conversation.label(), Appearance::Section),
+        button(super::ACTIVITY_REFRESH_LABEL, Action::RefreshActivity),
+    ]
+}
+
+/// The conversation's filters, its feed, and the box that sits under it.
+fn conversation_rows(panel: &AgentBoard, span: f32, scale: f32) -> (Rows, Rows, Rows) {
     let Some(snapshot) = panel.snapshot.as_ref() else {
-        return (Vec::new(), None);
+        return (Vec::new(), Vec::new(), Vec::new());
     };
     let text = (span - 10. * scale).max(0.);
-    let mut rows = activity_rows(panel, snapshot, text, scale);
-    if let Some(name) = &panel.inbox_member {
-        rows.push(vec![control(
-            format!("Inbox recipient · {name}"),
-            Action::InboxPicker,
-            Appearance::Input,
-        )]);
-        if panel.inbox_picker_open {
-            rows.extend(inbox_openers(panel, snapshot, true));
-        }
-        rows.push(inbox_header(panel));
-        rows.extend(inbox_rows(panel, snapshot, text, scale));
-    } else {
-        if !snapshot.participants.is_empty() {
-            rows.push(vec![label("Inbox participants", Appearance::Section)]);
-            rows.extend(inbox_openers(panel, snapshot, false));
-        }
-        rows.extend(inbox_rows(panel, snapshot, text, scale));
-    }
-    (rows, inbox_compose(snapshot))
+    let (filters, feed) = conversation_feed_rows(panel, snapshot, text, scale);
+    (filters, feed, compose_rows(panel))
 }
 
 /// Whether `label` is the region's heading: its name, or its name with a count ("Needs you
@@ -1253,13 +1240,15 @@ fn layout_compact_column(
         section(&mut rows, Region::Work, heading(Region::Work), work);
     }
     if shows_regions {
-        let (conversation, compose) = conversation_rows(panel, span, scale);
-        let conversation = conversation
-            .into_iter()
-            .chain(compose.map(|cell| vec![cell]))
-            .collect();
-        let title = heading(Region::Conversation);
-        section(&mut rows, Region::Conversation, title, conversation);
+        let (mut conversation, feed, compose) = conversation_rows(panel, span, scale);
+        conversation.extend(feed);
+        conversation.extend(compose);
+        section(
+            &mut rows,
+            Region::Conversation,
+            conversation_heading(),
+            conversation,
+        );
     }
     let first = b.items.len();
     b.region = Region::Work;
@@ -1617,21 +1606,22 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         let columns = work.width >= WORK_COLUMNS_MIN * scale;
         rows.extend(work_region_rows(state, work.width, scale, columns));
         let stacked = frame.conversation.is_none() && frame.drawer.is_none();
-        let mut pinned = None;
+        let mut pinned = Vec::new();
         if stacked {
-            let (conversation, compose) = conversation_rows(panel, work.width, scale);
-            if !conversation.is_empty() || compose.is_some() {
-                rows.push(heading(Region::Conversation));
-                rows.extend(conversation);
-                // The compose control stays pinned under the column, as beside it.
-                if compose.is_some() && work.height >= 4. * row_height {
+            let (filters, feed, compose) = conversation_rows(panel, work.width, scale);
+            if !filters.is_empty() || !compose.is_empty() {
+                rows.push(conversation_heading());
+                rows.extend(filters);
+                rows.extend(feed);
+                // The box stays pinned under the column, as beside it.
+                if work.height >= (compose.len() + 3) as f32 * row_height {
                     pinned = compose;
                 } else {
-                    rows.extend(compose.map(|cell| vec![cell]));
+                    rows.extend(compose);
                 }
             }
         }
-        let footer = if pinned.is_some() { row_height } else { 0. };
+        let footer = pinned.len() as f32 * row_height;
         let reveal = inspected_entry(panel);
         let first = b.items.len();
         layout.work_scroll = layout_region(
@@ -1645,16 +1635,10 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             gutter_outside,
             reveal.as_ref(),
         );
-        if let Some(cell) = pinned {
-            let span = work.width.min(156. * scale);
-            b.push(
-                vec![cell],
-                work.bottom() - footer,
-                footer,
-                work.x,
-                span,
-                None,
-            );
+        b.region = Region::Conversation;
+        for (index, line) in pinned.into_iter().enumerate() {
+            let y = work.bottom() - footer + index as f32 * row_height;
+            b.push(line, y, row_height, work.x, work.width, None);
         }
         if stacked {
             // The stacked conversation is still its own region below its heading.
@@ -1677,41 +1661,60 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         .conversation
         .filter(|_| frame.drawer.is_none() && shows_regions)
     {
-        let (rows, compose) = conversation_rows(panel, rect.width, scale);
-        let footer = if compose.is_some() && rect.height >= 3. * row_height {
-            row_height
+        let (mut filters, feed, compose) = conversation_rows(panel, rect.width, scale);
+        // The filters stay pinned above the feed and the box under it while the column
+        // has room for all three; a short column scrolls them with the feed.
+        let pinned = rect.height >= (filters.len() + compose.len() + 3) as f32 * row_height;
+        let (header, footer) = if pinned {
+            (
+                filters.len() as f32 * row_height,
+                compose.len() as f32 * row_height,
+            )
         } else {
-            0.
+            (0., 0.)
         };
+        let (rows, footer_rows) = if pinned {
+            (feed, compose)
+        } else {
+            filters.extend(feed);
+            filters.extend(compose);
+            (std::mem::take(&mut filters), Vec::new())
+        };
+        b.region = Region::Conversation;
+        let heading_height = row_height.min(rect.height);
+        b.push(
+            conversation_heading(),
+            rect.y,
+            heading_height,
+            rect.x,
+            rect.width,
+            None,
+        );
+        for (index, line) in filters.into_iter().enumerate() {
+            let y = rect.y + heading_height + index as f32 * row_height;
+            b.push(line, y, row_height, rect.x, rect.width, None);
+        }
+        // The heading row is already placed; the region lays out under the filters.
         layout.conversation_scroll = layout_region(
             &mut b,
             panel,
             Region::Conversation,
-            heading(Region::Conversation),
-            if footer > 0. {
-                rows
-            } else {
-                rows.into_iter()
-                    .chain(compose.clone().map(|cell| vec![cell]))
-                    .collect()
-            },
-            Rect::new(rect.x, rect.y, rect.width, rect.height - footer),
+            Vec::new(),
+            rows,
+            Rect::new(
+                rect.x,
+                rect.y + header,
+                rect.width,
+                rect.height - header - footer,
+            ),
             panel.conversation_offset,
             gutter_outside,
             None,
         );
-        if footer > 0.
-            && let Some(cell) = compose
-        {
-            let span = rect.width.min(156. * scale);
-            b.push(
-                vec![cell],
-                rect.bottom() - footer,
-                footer,
-                rect.x,
-                span,
-                None,
-            );
+        b.region = Region::Conversation;
+        for (index, line) in footer_rows.into_iter().enumerate() {
+            let y = rect.bottom() - footer + index as f32 * row_height;
+            b.push(line, y, row_height, rect.x, rect.width, None);
         }
     }
     if let (Some(mut content), Some(rect)) = (drawer, frame.drawer) {

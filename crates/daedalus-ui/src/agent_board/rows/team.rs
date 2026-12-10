@@ -149,8 +149,15 @@ fn agent_card(
             Action::Edit(EditorKind::Reconnect(name.clone())),
         )
     });
-    // The agent's inbox, until the conversation box takes it over.
-    card.push(button("Open inbox", Action::Inbox(name.clone())));
+    // Until the agent drawer opens here, Details shows the agent's thread: the
+    // conversation narrowed to its messages both ways and its results.
+    card.push(button(
+        board_copy::DETAILS,
+        Action::Conversation(crate::agent_board::ConversationFilter {
+            kind: panel.conversation.kind,
+            agent: Some(name.clone()),
+        }),
+    ));
     if member.online && board.orchestrator.as_ref() != Some(name) {
         card.push(button("Set orchestrator", Action::Lead(name.clone())));
     }

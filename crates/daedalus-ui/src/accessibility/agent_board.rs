@@ -4,7 +4,7 @@ use accesskit::{
     Action as AccessAction, ActionData, ActionRequest, HasPopup, Live, Node, NodeId, Orientation,
     Role, TreeId,
 };
-use daedalus_proto::{WorkspaceId, agent_bus::Request};
+use daedalus_proto::{WorkspaceId, agent_bus::Request, board_copy};
 use daedalus_ui::{
     agent_board::{
         self, Action, Appearance, BoardLayout, BoardScroll, EditorKind, Item, PlanAction, Region,
@@ -47,8 +47,8 @@ fn item_id(
     editor_session.hash(&mut hash);
     if let Some(action) = &item.action {
         format!("{action:?}").hash(&mut hash);
-        // The same action can show in two regions, such as Open inbox in Team and in
-        // Conversation; later copies get their own node.
+        // The same action can show in two regions, such as an agent's Details in Team and
+        // the matching filter in Conversation; later copies get their own node.
         if occurrence > 0 {
             occurrence.hash(&mut hash);
         }
@@ -95,7 +95,7 @@ fn scrollbars<'a>(
         &panel.plans.view,
         panel.details,
         &panel.work_filter,
-        &panel.inbox_member,
+        &panel.conversation.agent,
     );
     BoardScrollRegion::ALL
         .into_iter()
@@ -219,24 +219,15 @@ fn describe_action(
         Action::Edit(EditorKind::Dispatch) => {
             child.set_description("Send a standalone task to one participant.");
         }
-        Action::ActivityParticipantPicker => {
-            child.set_label("Activity participant");
+        Action::ConversationAgentPicker => {
+            child.set_label(board_copy::AGENT_PICKER);
             child.set_value(
                 item.label
-                    .strip_prefix("Activity participant · ")
+                    .strip_prefix(&format!("{} · ", board_copy::AGENT_PICKER))
                     .unwrap_or(&item.label),
             );
             child.set_has_popup(HasPopup::Listbox);
-            let expanded = state.agent_board.activity_participant_open;
-            set_disclosure(child, expanded);
-        }
-        Action::InboxPicker => {
-            child.set_label("Inbox recipient");
-            if let Some(name) = &state.agent_board.inbox_member {
-                child.set_value(name);
-            }
-            child.set_has_popup(HasPopup::Listbox);
-            let expanded = state.agent_board.inbox_picker_open;
+            let expanded = state.agent_board.agent_picker_open;
             set_disclosure(child, expanded);
         }
         Action::Plan(PlanAction::GoalLeadPicker(session)) => {
@@ -267,11 +258,19 @@ fn describe_action(
         }
         Action::Lead(name)
         | Action::SetNudges { name, .. }
-        | Action::Inbox(name)
         | Action::Edit(EditorKind::Reconnect(name))
         | Action::ConfirmLeave(Some(name))
         | Action::Request(Request::Claim { name } | Request::Leave { name }) => {
             child.set_description(name.clone());
+        }
+        // A result card's buttons name the result they act on.
+        Action::ResultDetails(sequence) | Action::FollowUp(sequence) => {
+            if let Some(daedalus_proto::agent_bus::EventKind::TaskFinished {
+                name, outcome, ..
+            }) = agent_board::result_event(&state.agent_board, *sequence)
+            {
+                child.set_description(format!("{} · {name}", outcome.label()));
+            }
         }
         Action::Focus(pane)
         | Action::Edit(EditorKind::Join(pane) | EditorKind::Rebind { pane, .. }) => {
@@ -279,6 +278,45 @@ fn describe_action(
         }
         _ => {}
     }
+}
+
+/// What the conversation box reads as; the placeholder says what to write.
+const COMPOSE_LABEL: &str = "Message";
+
+/// Whether a conversation item is part of the feed rather than its filters or the box.
+fn is_feed_entry(item: &Item) -> bool {
+    matches!(
+        item.appearance,
+        Appearance::MessageMeta
+            | Appearance::MessageBody
+            | Appearance::FoldLine
+            | Appearance::BoardMeta
+    ) || matches!(
+        item.action,
+        Some(Action::ToggleFold(_) | Action::CopyBrief(_))
+    )
+}
+
+/// The feed's log node, made when the first entry joins it. New entries are announced
+/// politely, so they wait for the person to finish what they are reading.
+fn feed_log<'a>(
+    feed: &'a mut Option<(NodeId, Node)>,
+    board: &mut Node,
+    groups: &mut [(Region, NodeId, Node)],
+    workspace: WorkspaceId,
+) -> &'a mut Node {
+    &mut feed
+        .get_or_insert_with(|| {
+            let mut hash = DefaultHasher::new();
+            workspace.hash(&mut hash);
+            "conversation feed".hash(&mut hash);
+            let id = NodeId(0x5c00_0000_0000_0000 | (hash.finish() & 0x00ff_ffff_ffff_ffff));
+            parent(board, groups, Region::Conversation).push_child(id);
+            let mut log = named(Role::Log, Region::Conversation.label());
+            log.set_live(Live::Polite);
+            (id, log)
+        })
+        .1
 }
 
 fn feedback_node(message: &str, failed: bool) -> Node {
@@ -301,7 +339,7 @@ fn item_role(item: &Item, is_outcome: bool, is_lead_option: bool) -> Role {
     } else if item.appearance == Appearance::DisabledPicker
         || matches!(
             item.action,
-            Some(Action::Plan(PlanAction::GoalLeadPicker(_)) | Action::InboxPicker)
+            Some(Action::Plan(PlanAction::GoalLeadPicker(_)) | Action::ConversationAgentPicker)
         )
     {
         Role::ComboBox
@@ -489,6 +527,7 @@ pub(super) fn append(
             })
             .collect();
         let ids = item_ids(workspace, board);
+        let mut feed: Option<(NodeId, Node)> = None;
         // Each agent card reads as a group named for the agent, holding the card's controls.
         let mut cards: Vec<(Rect, NodeId, Node)> = Vec::new();
         for (index, item) in board.items.iter().enumerate() {
@@ -517,11 +556,36 @@ pub(super) fn append(
                 nodes.push((id, child));
                 continue;
             }
+            if item.action == Some(Action::ComposeField) {
+                let panel = &state.agent_board;
+                let run = NodeId(id.0 ^ 0x0100_0000_0000_0000);
+                let mut child = editable_field(
+                    COMPOSE_LABEL,
+                    &panel.conversation_draft,
+                    run,
+                    panel.compose_selection(),
+                    nodes,
+                );
+                child.set_placeholder(board_copy::COMPOSE_PLACEHOLDER);
+                child.set_bounds(bounds(item.visible_rect()));
+                child.add_action(AccessAction::Focus);
+                if item.action == panel.focused {
+                    focus = Some(id);
+                }
+                parent(&mut node, &mut groups, board.region_of(item)).push_child(id);
+                nodes.push((id, child));
+                continue;
+            }
             let is_outcome = matches!(item.action, Some(Action::SetOutcome(_)));
             let is_lead_option =
                 matches!(item.action, Some(Action::Plan(PlanAction::SelectLead(..))));
+            let result_card = matches!(item.appearance, Appearance::ResultCard { .. });
             let mut child = named(
-                item_role(item, is_outcome, is_lead_option),
+                if result_card {
+                    Role::Group
+                } else {
+                    item_role(item, is_outcome, is_lead_option)
+                },
                 item.label.clone(),
             );
             child.set_bounds(bounds(item.visible_rect()));
@@ -557,7 +621,20 @@ pub(super) fn append(
                 }
             }
             let region = board.region_of(item);
-            if is_outcome {
+            let in_card = cards.iter_mut().rev().find(|(rect, _, _)| {
+                rect.contains(item.rect.x + 0.5, item.rect.y + 0.5)
+                    && matches!(region, Region::Team | Region::Conversation)
+            });
+            if let Some((_, _, card)) = in_card {
+                card.push_child(id);
+            } else if result_card {
+                // A result reads as a group holding its pill, goal, lines and buttons.
+                feed_log(&mut feed, &mut node, &mut groups, workspace).push_child(id);
+                cards.push((item.rect, id, child));
+                continue;
+            } else if region == Region::Conversation && is_feed_entry(item) {
+                feed_log(&mut feed, &mut node, &mut groups, workspace).push_child(id);
+            } else if is_outcome {
                 let group = outcome_group.get_or_insert_with(|| {
                     parent(&mut node, &mut groups, region).push_child(OUTCOME_GROUP);
                     named(Role::RadioGroup, "Outcome")
@@ -581,10 +658,6 @@ pub(super) fn append(
                 group.push_child(id);
                 parent(&mut node, &mut groups, region).push_child(group_id);
                 cards.push((item.rect, group_id, group));
-            } else if let Some((_, _, card)) = cards.iter_mut().rev().find(|(rect, _, _)| {
-                rect.contains(item.rect.x + 0.5, item.rect.y + 0.5) && region == Region::Team
-            }) {
-                card.push_child(id);
             } else {
                 parent(&mut node, &mut groups, region).push_child(id);
             }
@@ -592,6 +665,9 @@ pub(super) fn append(
         }
         for (_, id, card) in cards {
             nodes.push((id, card));
+        }
+        if let Some((id, log)) = feed {
+            nodes.push((id, log));
         }
         for (_, id, group) in groups {
             node.push_child(id);
@@ -684,18 +760,15 @@ pub(super) fn action(
         ) => (state.agent_board.workspace_picker_return.is_some()
             == (desired == AccessAction::Collapse))
             .then_some(Action::WorkspacePicker),
+        (Some(Action::ComposeField), AccessAction::SetValue, Some(ActionData::Value(text))) => {
+            Some(Action::SetCompose(text.to_string()))
+        }
         (
-            Some(Action::InboxPicker),
+            Some(Action::ConversationAgentPicker),
             desired @ (AccessAction::Expand | AccessAction::Collapse),
             _,
-        ) => (state.agent_board.inbox_picker_open == (desired == AccessAction::Collapse))
-            .then_some(Action::InboxPicker),
-        (
-            Some(Action::ActivityParticipantPicker),
-            desired @ (AccessAction::Expand | AccessAction::Collapse),
-            _,
-        ) => (state.agent_board.activity_participant_open == (desired == AccessAction::Collapse))
-            .then_some(Action::ActivityParticipantPicker),
+        ) => (state.agent_board.agent_picker_open == (desired == AccessAction::Collapse))
+            .then_some(Action::ConversationAgentPicker),
         (action, AccessAction::Click | AccessAction::Focus, _) => action.clone(),
         _ => None,
     }

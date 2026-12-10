@@ -10,6 +10,7 @@ mod attention;
 mod editor;
 mod geometry;
 mod label_layout;
+mod local_time;
 mod mission;
 pub(crate) mod model;
 mod plan_editor;
@@ -28,15 +29,15 @@ pub use geometry::{
 };
 pub use mission::{FrameMode, Region, Regions, regions};
 pub use model::{
-    Action, ActivityType, AgentBoard, ApprovalDraft, ConversationFilter, Details, Drawer, GoalView,
-    Inbox, InboxReceipt, ParticipantRoster, Popover, TerminalVisit,
+    Action, ActivityType, AgentBoard, ApprovalDraft, ComposeCursor, ConversationFilter, Details,
+    Drawer, GoalView, ParticipantRoster, Popover, TerminalVisit,
 };
 pub use plans::{PlanAction, PlanView};
 pub use requests::{BeginOutcome, Dispatch, RequestFollowup};
 use rows::{
-    active_plan, activity_rows, append_wrapped, board_events, details_header, details_rows,
-    editor_rows, event_participants, inbox_compose, inbox_header, inbox_openers, inbox_rows,
-    roster_rows, team_heading_row, team_rows, wall_clock_ms, work_rows,
+    active_plan, append_wrapped, board_events, compose_rows, conversation_feed_rows,
+    details_header, details_rows, editor_rows, roster_rows, team_heading_row, team_rows,
+    wall_clock_ms, work_rows,
 };
 
 impl ActivityType {
@@ -49,10 +50,11 @@ impl ActivityType {
     }
 
     fn label(self) -> &'static str {
+        use daedalus_proto::board_copy::{FILTER_ALL, FILTER_MESSAGES, FILTER_RESULTS};
         match self {
-            Self::All => "All",
-            Self::Results => "Results",
-            Self::Messages => "Messages",
+            Self::All => FILTER_ALL,
+            Self::Results => FILTER_RESULTS,
+            Self::Messages => FILTER_MESSAGES,
         }
     }
 }
@@ -111,50 +113,96 @@ impl AgentBoard {
             && (self.supported || self.plans.pending.is_none())
     }
 
-    pub fn select_default_inbox(&mut self) -> bool {
-        if self.inbox_member.is_some() {
-            return false;
+    /// The UTC offset, in minutes, the conversation shows `at_ms` in.
+    pub fn utc_offset_at(&self, at_ms: u64) -> i32 {
+        self.utc_offset
+            .unwrap_or_else(|| local_time::utc_offset_minutes(at_ms))
+    }
+
+    /// Where the conversation box's selection runs, in bytes of the draft.
+    pub fn compose_selection(&self) -> std::ops::Range<usize> {
+        self.conversation_cursor
+            .0
+            .selection_endpoints(&self.conversation_draft)
+    }
+
+    /// Replaces the draft, with the caret at its end.
+    pub fn set_compose(&mut self, text: String) {
+        self.conversation_cursor =
+            model::ComposeCursor(crate::state::line_cursor::LineCursor::at_end(&text));
+        self.conversation_draft = text;
+        self.conversation_error = None;
+    }
+
+    /// Types into the conversation box, replacing its selection. The box holds one line.
+    pub fn compose_insert(&mut self, text: &str) {
+        // Pasted lines join with a space rather than running together.
+        let text = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
+        if let Some(text) = crate::text_edit::filter_modal_text(&text, true) {
+            self.conversation_cursor
+                .0
+                .push_text(&mut self.conversation_draft, &text);
+            self.conversation_error = None;
         }
-        self.inbox_member = self
-            .snapshot
-            .as_ref()
-            .and_then(|board| board.participants.first())
-            .map(|member| member.name.clone());
-        self.inbox_member.is_some()
     }
 
-    pub fn inbox_request(&self) -> Option<Request> {
-        let name = self.inbox_member.as_ref()?;
-        Some(Request::Inbox {
-            name: name.clone(),
-            after: self.inboxes.get(name).map_or(0, |inbox| inbox.cursor),
-        })
-    }
-
-    pub fn schedule_inbox_read(&mut self) -> Option<Request> {
-        let request = self.inbox_request()?;
+    pub fn compose_backspace(&mut self) {
         if self
-            .inbox_member
-            .as_ref()
-            .is_some_and(|name| self.reading_inbox(name))
+            .conversation_cursor
+            .0
+            .pop_char(&mut self.conversation_draft)
         {
-            self.inbox_load_pending = false;
-            return None;
+            self.conversation_error = None;
         }
-        self.inbox_load_pending = true;
-        self.pending.is_none().then_some(request)
     }
 
-    fn reading_inbox(&self, name: &str) -> bool {
-        self.inbox_receipt.is_none()
-            && matches!(&self.active_request, Some(Request::Inbox { name: pending, .. }) if pending == name)
+    pub fn compose_delete(&mut self) {
+        if self
+            .conversation_cursor
+            .0
+            .delete_char(&mut self.conversation_draft)
+        {
+            self.conversation_error = None;
+        }
     }
 
-    pub fn fail_inbox(&mut self, name: &str, error: &str) {
-        self.inbox_load_pending = false;
-        self.inbox_roster_refresh = true;
-        self.inboxes.entry(name.into()).or_default().error =
-            Some(format!("Could not refresh inbox. {error}"));
+    pub fn compose_move(&mut self, movement: crate::text_edit::SearchMove, select: bool) {
+        self.conversation_cursor
+            .0
+            .move_cursor(&self.conversation_draft, movement, select);
+    }
+
+    pub fn compose_select_all(&mut self) {
+        self.conversation_cursor
+            .0
+            .select_all(&self.conversation_draft);
+    }
+
+    /// The selected text of the conversation box.
+    pub fn compose_selected(&self) -> &str {
+        &self.conversation_draft[self
+            .conversation_cursor
+            .0
+            .selection(&self.conversation_draft)]
+    }
+
+    /// The message the box would send: from the person, to the agent a leading `@name`
+    /// names or to the team. An unknown name is refused with the reason.
+    pub fn compose_request(&self) -> Option<Result<Request, String>> {
+        let (to, text) = daedalus_proto::board_copy::compose_address(&self.conversation_draft)?;
+        if to != daedalus_proto::agent_bus::TEAM
+            && !self
+                .snapshot
+                .as_ref()
+                .is_some_and(|board| board.participants.iter().any(|member| member.name == to))
+        {
+            return Some(Err(daedalus_proto::board_copy::unknown_agent(to)));
+        }
+        Some(Ok(Request::Send {
+            from: daedalus_proto::agent_bus::PERSON.into(),
+            to: to.into(),
+            text: text.into(),
+        }))
     }
 
     pub fn participant_removal_blocker(&self, name: &str) -> Option<ParticipantRemovalBlocker> {
@@ -291,7 +339,6 @@ impl AgentBoard {
             EditorKind::Reconnect(name) => Action::FilterWork(Some(name.clone())),
             EditorKind::Rebind { name, .. } => Action::FilterWork(Some(name.clone())),
             EditorKind::Join(_) => Action::CheckBoard,
-            EditorKind::Message => Action::Edit(EditorKind::Message),
             _ => self.region_focus(),
         }
     }
@@ -321,10 +368,8 @@ impl AgentBoard {
             Action::WorkspacePicker
         } else if self.popover.is_some() {
             Action::Popover(None)
-        } else if self.activity_participant_open {
-            Action::ActivityParticipantPicker
-        } else if self.inbox_picker_open {
-            Action::InboxPicker
+        } else if self.agent_picker_open {
+            Action::ConversationAgentPicker
         } else if let Some(editor) = self.editor.as_ref() {
             if editor.plan_lead_open {
                 Action::Plan(PlanAction::GoalLeadPicker(editor.session))
@@ -424,6 +469,14 @@ pub enum Appearance {
     BriefLine,
     ResultBody,
     MessageBody,
+    /// A message's "{HH:MM} · {from} → {to}" line over its text.
+    MessageMeta,
+    /// A result in the conversation: a card edged in its outcome's tone.
+    ResultCard {
+        tone: daedalus_proto::board_copy::Tone,
+    },
+    /// The quiet line a run of routine events folds into.
+    FoldLine,
     Card,
     AttentionSurface,
     AttentionTitle,
@@ -480,6 +533,8 @@ impl Appearance {
                 | Self::BriefLine
                 | Self::ResultBody
                 | Self::MessageBody
+                | Self::MessageMeta
+                | Self::FoldLine
                 | Self::ColumnHeading
                 | Self::LastLine
         )
@@ -625,7 +680,7 @@ pub const ROUTINE_NOTICE_TTL: std::time::Duration = std::time::Duration::from_se
 const BOARD_SECTION_SPACE: f32 = 10.;
 /// Room for a list scrollbar, which sits in the margin when there is one.
 pub(crate) const BOARD_SCROLLBAR_GUTTER: f32 = 10.;
-pub(crate) const ACTIVITY_REFRESH_LABEL: &str = "Check for new events";
+pub(crate) const ACTIVITY_REFRESH_LABEL: &str = daedalus_proto::board_copy::CHECK_FOR_NEW_EVENTS;
 pub(crate) const BOARD_CONTEXT_FONT_SIZE: f32 = 14.;
 pub(crate) const BOARD_CONTEXT_LINE_HEIGHT: f32 = 19.6;
 pub(crate) const BOARD_CONTEXT_POLICY_FONT_SIZE: f32 = 13.;
@@ -636,21 +691,9 @@ pub(crate) const BOARD_META_SIZE: f32 = 12.;
 pub(crate) const BOARD_META_LINE_HEIGHT: f32 = 16.;
 pub(crate) const BOARD_RESULT_SIZE: f32 = 13.;
 pub(crate) const BOARD_RESULT_LINE_HEIGHT: f32 = 18.;
-pub(crate) const INBOX_MESSAGE_SIZE: f32 = 13.;
-pub(crate) const INBOX_MESSAGE_LINE_HEIGHT: f32 = 18.;
+pub(crate) const MESSAGE_BODY_SIZE: f32 = 13.;
+pub(crate) const MESSAGE_BODY_LINE_HEIGHT: f32 = 18.;
 const BOARD_ITEM_GAP: f32 = 4.;
-
-pub fn has_activity_participant(panel: &AgentBoard, name: &str) -> bool {
-    panel
-        .timeline
-        .iter()
-        .chain(panel.snapshot.iter().flat_map(|board| &board.recent))
-        .any(|event| event_participants(&event.kind).contains(&Some(name)))
-        || panel
-            .snapshot
-            .as_ref()
-            .is_some_and(|board| board.participants.iter().any(|member| member.name == name))
-}
 
 pub fn feedback(state: &AppState) -> Option<(&str, bool)> {
     let panel = &state.agent_board;

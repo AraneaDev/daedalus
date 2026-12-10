@@ -47,6 +47,21 @@ impl BoardScrollRegion {
         board.scroll(self.region())
     }
 
+    /// Stores the offset a region was drawn or scrolled to. The conversation scrolled to
+    /// its end keeps following it, so new entries arrive in view.
+    pub(super) fn keep(
+        self,
+        panel: &mut daedalus_ui::agent_board::AgentBoard,
+        offset: f32,
+        max_offset: f32,
+    ) {
+        *self.offset(panel) = if self == Self::Conversation && offset >= max_offset {
+            f32::INFINITY
+        } else {
+            offset
+        };
+    }
+
     /// The region's scroll offset, in logical pixels.
     pub(super) fn offset(self, panel: &mut daedalus_ui::agent_board::AgentBoard) -> &mut f32 {
         match self {

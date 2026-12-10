@@ -78,6 +78,10 @@ impl DaedalusApp {
         board: Option<&BoardLayout>,
         current: &Action,
     ) -> bool {
+        if *current == Action::ComposeField {
+            self.compose_key(key, text, repeat, board);
+            return true;
+        }
         if let Action::Field(field, session) = *current
             && let Some(editor) = self
                 .state
@@ -154,6 +158,74 @@ impl DaedalusApp {
         false
     }
 
+    /// Keys typed while the conversation box has focus. Enter sends; the box holds one line.
+    fn compose_key(
+        &mut self,
+        key: &Key,
+        text: Option<&str>,
+        repeat: bool,
+        board: Option<&BoardLayout>,
+    ) {
+        let primary = (self.modifiers.control_key() || self.modifiers.super_key())
+            && !self.modifiers.alt_key();
+        let panel = &mut self.state.agent_board;
+        match key {
+            Key::Character(ch) if primary && ch.eq_ignore_ascii_case("a") => {
+                panel.compose_select_all()
+            }
+            Key::Character(ch) if primary && ch.eq_ignore_ascii_case("v") => {
+                if let Some(text) = self.form_clipboard() {
+                    self.agent_board_text(&text);
+                }
+            }
+            Key::Character(ch)
+                if primary && (ch.eq_ignore_ascii_case("c") || ch.eq_ignore_ascii_case("x")) =>
+            {
+                let selected = panel.compose_selected().to_owned();
+                if !selected.is_empty() {
+                    let cut = ch.eq_ignore_ascii_case("x");
+                    match self.write_clipboard_text(selected) {
+                        Ok(()) if cut => self.state.agent_board.compose_delete(),
+                        Ok(()) => {}
+                        Err(error) => self.state.agent_board.conversation_error = Some(error),
+                    }
+                }
+            }
+            Key::Named(NamedKey::Backspace) if !primary => panel.compose_backspace(),
+            Key::Named(NamedKey::Delete) if !primary => panel.compose_delete(),
+            Key::Named(
+                direction @ (NamedKey::ArrowLeft
+                | NamedKey::ArrowRight
+                | NamedKey::Home
+                | NamedKey::End),
+            ) if !self.modifiers.alt_key() => {
+                let movement = match direction {
+                    NamedKey::ArrowLeft => SearchMove::Left,
+                    NamedKey::ArrowRight => SearchMove::Right,
+                    NamedKey::Home => SearchMove::Home,
+                    _ => SearchMove::End,
+                };
+                panel.compose_move(movement, self.modifiers.shift_key());
+            }
+            Key::Named(NamedKey::Enter) if repeat => {}
+            Key::Named(NamedKey::Enter) => self.activate_agent_board(Action::SendConversation),
+            Key::Named(NamedKey::Tab | NamedKey::ArrowUp | NamedKey::ArrowDown) => {
+                self.move_agent_board_focus(
+                    board,
+                    Action::ComposeField,
+                    self.modifiers.shift_key() || *key == Key::Named(NamedKey::ArrowUp),
+                );
+            }
+            _ if !primary && !self.modifiers.alt_key() => {
+                if let Some(text) = text.or_else(|| key.to_text()) {
+                    self.agent_board_text(text);
+                }
+            }
+            _ => {}
+        }
+        self.request_redraw();
+    }
+
     /// Scrolling, outcome toggles, picker navigation, activation and focus
     /// movement for every focus target that is not an editor field.
     fn agent_board_nav_key(
@@ -187,8 +259,7 @@ impl DaedalusApp {
             return;
         }
         if let Key::Named(direction @ (NamedKey::ArrowUp | NamedKey::ArrowDown)) = key
-            && (self.move_inbox_picker_focus(&current, *direction == NamedKey::ArrowDown)
-                || self.move_participant_focus(&current, *direction == NamedKey::ArrowDown)
+            && (self.move_participant_focus(&current, *direction == NamedKey::ArrowDown)
                 || self.move_goal_lead_focus(&current, *direction == NamedKey::ArrowDown))
         {
             return;
@@ -203,42 +274,6 @@ impl DaedalusApp {
             }
             _ => {}
         }
-    }
-
-    fn move_inbox_picker_focus(&mut self, current: &Action, forward: bool) -> bool {
-        let panel = &self.state.agent_board;
-        if !matches!(current, Action::InboxPicker | Action::Inbox(_)) {
-            return false;
-        }
-        if !panel.inbox_picker_open {
-            if forward && *current == Action::InboxPicker {
-                self.activate_agent_board(Action::InboxPicker);
-                return true;
-            }
-            return false;
-        }
-        let Some(board) = &panel.snapshot else {
-            return false;
-        };
-        let choices = std::iter::once(Action::InboxPicker)
-            .chain(
-                board
-                    .participants
-                    .iter()
-                    .map(|member| Action::Inbox(member.name.clone())),
-            )
-            .collect::<Vec<_>>();
-        let current = choices
-            .iter()
-            .position(|choice| choice == current)
-            .unwrap_or_default();
-        let next = if forward {
-            (current + 1).min(choices.len() - 1)
-        } else {
-            current.saturating_sub(1)
-        };
-        self.focus_agent_board(choices[next].clone());
-        true
     }
 
     fn move_participant_focus(&mut self, current: &Action, forward: bool) -> bool {
@@ -405,7 +440,11 @@ impl DaedalusApp {
     fn keep_board_offsets(&mut self, board: &BoardLayout) {
         for region in BoardScrollRegion::ALL {
             if let Some(scroll) = region.scroll(board) {
-                *region.offset(&mut self.state.agent_board) = scroll.offset;
+                region.keep(
+                    &mut self.state.agent_board,
+                    scroll.offset,
+                    scroll.max_offset,
+                );
                 if region == BoardScrollRegion::Work {
                     self.state.agent_board.reveal_inspected_entry = false;
                 }
@@ -464,7 +503,7 @@ impl DaedalusApp {
             return;
         }
         let panel = &mut self.state.agent_board;
-        *region.offset(panel) = offset;
+        region.keep(panel, offset, scroll.max_offset);
         let fallback = match region {
             BoardScrollRegion::Drawer => {
                 if panel.editor.is_some() {
@@ -512,11 +551,6 @@ impl DaedalusApp {
 
     fn focus_agent_board_with_anchor(&mut self, action: Action) {
         close_goal_lead_picker_unless(&mut self.state.agent_board.editor, &action);
-        if !matches!(action, Action::InboxPicker | Action::Inbox(_))
-            && std::mem::take(&mut self.state.agent_board.inbox_picker_open)
-        {
-            self.state.agent_board.conversation_offset = 0.;
-        }
         if let Action::Field(field, session) = action {
             self.activate_editor_field(field, session);
         } else {
@@ -530,6 +564,11 @@ impl DaedalusApp {
             return false;
         }
         let panel = &mut self.state.agent_board;
+        if panel.focused == Some(Action::ComposeField) {
+            panel.compose_insert(text);
+            self.request_redraw();
+            return true;
+        }
         if panel.editor_submitting() {
             return true;
         }

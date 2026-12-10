@@ -462,6 +462,26 @@ fn paint_board_item(
         return;
     }
 
+    // A result card: the plain card surface, edged on the left in its outcome's tone.
+    if let Appearance::ResultCard { tone } = item.appearance {
+        push_control(
+            quads,
+            item.rect,
+            theme.bg_header,
+            theme.border_unfocused,
+            border_w,
+            6. * s,
+        );
+        quads.push(QuadInstance::from_xywh(
+            item.rect.x,
+            item.rect.y + 6. * s,
+            (3. * s).min(item.rect.width),
+            (item.rect.height - 12. * s).max(0.),
+            super::tone_color(theme, tone),
+        ));
+        return;
+    }
+
     if let Appearance::BoardFeedback { failed } = item.appearance {
         quads.push(QuadInstance::new(item.rect, theme.bg_header));
         quads.push(QuadInstance::from_xywh(

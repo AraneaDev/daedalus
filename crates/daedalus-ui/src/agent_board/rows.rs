@@ -1,17 +1,15 @@
-//! View-model row builders for the Agent Board tabs, plus the helpers they share.
+//! View-model row builders for the Agent Board regions, plus the helpers they share.
 
-mod activity;
+mod conversation;
 mod details;
 mod editor;
-mod inbox;
 mod participants;
 mod team;
 mod work;
 
-pub(super) use activity::{activity_rows, event_participants};
+pub(super) use conversation::{compose_rows, conversation_feed_rows};
 pub(super) use details::{details_header, details_rows};
 pub(super) use editor::editor_rows;
-pub(super) use inbox::{inbox_compose, inbox_header, inbox_openers, inbox_rows};
 pub(super) use team::{roster_rows, team_heading_row, team_rows};
 pub(super) use work::work_rows;
 

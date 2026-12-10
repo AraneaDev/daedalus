@@ -1,5 +1,5 @@
 use daedalus_proto::actions_v2::ActionRequest;
-use daedalus_proto::agent_bus::{ApprovalMode, Board, PERSON, Reply, Request, TaskStage};
+use daedalus_proto::agent_bus::{ApprovalMode, Board, PERSON, Reply, Request, TEAM, TaskStage};
 use daedalus_proto::{ClientMessage, ResponsePayload, WorkspaceId};
 use std::{
     path::{Path, PathBuf},
@@ -218,9 +218,11 @@ fn validate(board: &Board, request: &Request, check: AgentBoardCheck) -> Result<
         {
             return Err("Finish or cancel the participant’s assignments before removing them.");
         }
-        // The person sends from outside the board; an agent sender must be online.
+        // The person sends from outside the board; an agent sender must be online. A
+        // message to the team needs no participant of that name.
         Request::Send { from, to, .. }
-            if from != PERSON && !board.participant_online(from) || participant(to).is_none() =>
+            if from != PERSON && !board.participant_online(from)
+                || to != TEAM && participant(to).is_none() =>
         {
             return Err("Check the sender and recipient in Team.");
         }
@@ -431,6 +433,21 @@ mod tests {
                 check
             ),
             Err("The approval policy changed. Review the current policy before saving.")
+        );
+    }
+
+    #[test]
+    fn the_person_may_message_the_team_but_not_an_unknown_agent() {
+        let send = |to: &str| Request::Send {
+            from: PERSON.into(),
+            to: to.into(),
+            text: "Ship it".into(),
+        };
+        let check = AgentBoardCheck::default();
+        assert_eq!(validate(&Board::default(), &send(TEAM), check), Ok(()));
+        assert_eq!(
+            validate(&Board::default(), &send("builder"), check),
+            Err("Check the sender and recipient in Team.")
         );
     }
 

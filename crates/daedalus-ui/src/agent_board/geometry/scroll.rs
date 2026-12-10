@@ -37,12 +37,11 @@ pub(super) fn focused_extent<'a>(
     let row = rows
         .iter()
         .position(|line| line.iter().any(|cell| cell.2.as_ref() == Some(action)))?;
-    let show_next_row = matches!(action, Action::RefreshInbox(_))
-        || panel.editor.as_ref().is_some_and(|editor| match action {
-            Action::Plan(PlanAction::GoalLeadPicker(_)) => editor.plan_lead_open,
-            Action::ParticipantPicker(field, _) => editor.open_participant_picker == Some(*field),
-            _ => false,
-        });
+    let show_next_row = panel.editor.as_ref().is_some_and(|editor| match action {
+        Action::Plan(PlanAction::GoalLeadPicker(_)) => editor.plan_lead_open,
+        Action::ParticipantPicker(field, _) => editor.open_participant_picker == Some(*field),
+        _ => false,
+    });
     let mut start = offsets[row];
     let end = offsets
         .get(row + 2)

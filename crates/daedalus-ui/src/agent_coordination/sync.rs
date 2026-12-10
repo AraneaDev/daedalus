@@ -5,9 +5,7 @@ use daedalus_ui::agent_board::reply::{
     ReplyContext, apply_board_error, apply_board_snapshot, apply_success_follow_ups, merge_events,
     take_reply_context,
 };
-use daedalus_ui::agent_board::{
-    self, Action, BeginOutcome, Details, Dispatch, InboxReceipt, ParticipantRoster,
-};
+use daedalus_ui::agent_board::{self, Action, BeginOutcome, Details, Dispatch, ParticipantRoster};
 use daedalus_ui::bridge::UiCommand;
 use daedalus_ui::state::ConnectionState;
 use std::time::Instant;
@@ -39,16 +37,13 @@ impl DaedalusApp {
             } else {
                 None
             });
-            let inbox_selections = std::mem::take(&mut panel.inbox_selections);
-            let inbox_member = id
-                .and_then(|id| inbox_selections.get(&id).cloned())
-                .or(saved.board_inbox);
             *panel = agent_board::AgentBoard {
                 workspace: id,
-                inbox_member,
                 dismissed_asks: saved.dismissed_asks,
                 clock: panel.clock,
-                inbox_selections,
+                utc_offset: panel.utc_offset,
+                // The conversation opens on its newest entry.
+                conversation_offset: f32::INFINITY,
                 supported: panel.supported,
                 plans_supported: panel.plans_supported,
                 visible: if initial { panel.visible } else { None },
@@ -84,30 +79,16 @@ impl DaedalusApp {
                 self.poll_agent_plan(now);
                 return;
             }
-            // Every region is on screen, so polling takes turns between the conversation
-            // once it has loaded and the open inbox thread. Both replies carry the board, so
-            // a plain board read is only needed when neither is open.
-            let mut reads = Vec::new();
-            if panel.terminal_visit.is_none() {
-                if panel.timeline_loaded {
-                    reads.push(Request::Timeline {
-                        after: panel.timeline_cursor,
-                    });
+            // The conversation is always on screen, so polling reads the timeline once it
+            // has loaded. Its reply carries the board, so a plain board read is only needed
+            // before then.
+            let request = if panel.terminal_visit.is_none() && panel.timeline_loaded {
+                Request::Timeline {
+                    after: panel.timeline_cursor,
                 }
-                if panel.snapshot.is_some()
-                    && panel.error.is_none()
-                    && !panel.inbox_roster_refresh
-                    && let Some(inbox) = panel.inbox_request()
-                {
-                    reads.push(inbox);
-                }
-            }
-            if reads.is_empty() {
-                reads.push(Request::Board);
-            }
-            let request = reads.swap_remove(panel.poll_turn % reads.len());
-            let panel = &mut self.state.agent_board;
-            panel.poll_turn = panel.poll_turn.wrapping_add(1);
+            } else {
+                Request::Board
+            };
             self.request_agent_board(request);
         }
         self.poll_agent_plan(now);
@@ -210,22 +191,6 @@ impl DaedalusApp {
                 self.complete_agent_board(workspace, ticket, Ok(snapshot));
                 return;
             }
-            Reply::Inbox {
-                tasks, messages, ..
-            } => {
-                if let Some(Request::Inbox { name, .. }) = &panel.active_request {
-                    panel.inbox_receipt = Some(if panel.inbox_member.as_ref() == Some(name) {
-                        let inbox = panel.inboxes.entry(name.clone()).or_default();
-                        inbox.tasks = tasks;
-                        inbox.gap |= messages.gap;
-                        inbox.cursor = merge_events(&mut inbox.events, messages);
-                        inbox.error = None;
-                        InboxReceipt::Applied
-                    } else {
-                        InboxReceipt::Discarded
-                    });
-                }
-            }
             Reply::Timeline { page }
                 if matches!(panel.active_request, Some(Request::Timeline { .. })) =>
             {
@@ -278,12 +243,8 @@ impl DaedalusApp {
             return;
         }
         let context = take_reply_context(panel, &result);
-        let mut removed_inbox = None;
         match result {
-            Ok(Some(board)) => {
-                removed_inbox =
-                    apply_board_snapshot(panel, board, &context, workspace, ticket, visible);
-            }
+            Ok(Some(board)) => apply_board_snapshot(panel, board, &context, ticket, visible),
             Ok(None) => {}
             Err(error) => apply_board_error(panel, error, &context),
         }
@@ -303,13 +264,6 @@ impl DaedalusApp {
             panel.refresh_at = None;
         }
         self.dispatch_follow_up(context, visible);
-        if let Some(name) = removed_inbox {
-            self.save_workspace_view(|view| {
-                if view.board_inbox.as_ref() == Some(&name) {
-                    view.board_inbox = None;
-                }
-            });
-        }
         self.state.sync_agent_board_attention_focus();
         self.request_redraw();
     }
@@ -326,22 +280,11 @@ impl DaedalusApp {
         let queued_refresh = visible && panel.refresh_queued;
         let next = next
             .filter(|_| !queued_policy || visible && panel.approval_draft.is_some())
-            .filter(|request| {
-                !matches!(request, Request::Inbox { name, .. }
-                if panel.inbox_member.as_ref() != Some(name))
-            })
             .or_else(|| {
-                if queued_refresh || !visible || !roster_ready {
-                    None
-                } else if panel.inbox_load_pending {
-                    panel.inbox_request()
-                } else if panel.activity_refresh_pending {
-                    Some(Request::Timeline {
+                (!queued_refresh && visible && roster_ready && panel.activity_refresh_pending)
+                    .then_some(Request::Timeline {
                         after: panel.timeline_cursor,
                     })
-                } else {
-                    None
-                }
             });
         if let Some(request) = next {
             if !panel.needs_review || !request.is_write() {

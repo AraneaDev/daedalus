@@ -6,6 +6,7 @@ mod activity_inbox;
 
 mod approvals;
 mod board_navigation;
+mod conversation;
 
 mod dispatch;
 mod managed_goals;
@@ -78,7 +79,7 @@ fn show_board(w: &mut Workbench, id: WorkspaceId, snapshot: Board) {
     w.app.poll_agent_board(Instant::now());
     let ticket = board_request(w, id, Request::Board);
     board_reply(w, id, ticket, Ok(snapshot.clone()));
-    // A restored inbox thread loads first; its test answers the conversation after it.
+    // The conversation loads with the first snapshot.
     if w.app.state.agent_board.timeline_loading {
         load_timeline(w, id, snapshot);
     }

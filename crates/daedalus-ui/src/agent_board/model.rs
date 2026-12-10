@@ -3,12 +3,13 @@
 //! board's rendering and input code.
 
 use super::editor::{Editor, EditorKind, Field};
+use crate::state::line_cursor::LineCursor;
 use crate::ui_commands::WorkspaceScope;
 use daedalus_proto::agent_bus::TaskStage as Stage;
 use daedalus_proto::agent_bus::{ApprovalMode, Board, Event, Outcome, Participant, Request, Task};
 use daedalus_proto::agent_plan;
 use daedalus_proto::{PaneId, WorkspaceId};
-use std::{collections::HashMap, time::Instant};
+use std::{collections::HashSet, time::Instant};
 use uuid::Uuid;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -81,12 +82,19 @@ pub enum Action {
     SelectParticipant(Field, Uuid, String),
     Submit,
     CancelEdit,
-    InboxPicker,
-    Inbox(String),
-    RefreshInbox(String),
     RefreshActivity,
     Conversation(ConversationFilter),
-    ActivityParticipantPicker,
+    /// Opens or closes the conversation's Agent picker.
+    ConversationAgentPicker,
+    /// The conversation box, always under the feed.
+    ComposeField,
+    /// Replaces what the box holds, as assistive technology sets it.
+    SetCompose(String),
+    /// Sends what the box holds, as the person: to the team, or to the agent a leading
+    /// `@name` names.
+    SendConversation,
+    /// Opens or folds a run of routine events, by the run's first event sequence.
+    ToggleFold(u64),
     CheckBoard,
     /// Shows one agent's work, or everyone's with `None`. A card's own filter toggles.
     FilterWork(Option<String>),
@@ -139,21 +147,6 @@ pub enum Details {
     },
 }
 
-#[derive(Debug, Default)]
-pub struct Inbox {
-    pub tasks: Vec<Task>,
-    pub events: Vec<Event>,
-    pub cursor: u64,
-    pub gap: bool,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InboxReceipt {
-    Applied,
-    Discarded,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ApprovalDraft {
     pub mode: ApprovalMode,
@@ -165,6 +158,10 @@ pub struct ParticipantRoster {
     pub orchestrator: Option<String>,
     pub participants: Vec<Participant>,
 }
+
+/// Where the caret and selection sit in the conversation box.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ComposeCursor(pub(crate) LineCursor);
 
 #[derive(Debug, Default)]
 pub struct AgentBoard {
@@ -205,20 +202,21 @@ pub struct AgentBoard {
     pub notice_expires: Option<Instant>,
     pub editor: Option<Editor>,
     pub suspended_goal: Option<Editor>,
-    pub inbox_picker_open: bool,
-    pub inbox_member: Option<String>,
-    pub inbox_load_pending: bool,
-    pub inbox_receipt: Option<InboxReceipt>,
-    pub inbox_roster_refresh: bool,
-    pub inbox_selections: HashMap<WorkspaceId, String>,
-    pub inboxes: HashMap<String, Inbox>,
     pub timeline: Vec<Event>,
     pub timeline_cursor: u64,
     pub timeline_gap: bool,
     pub timeline_loaded: bool,
     pub timeline_loading: bool,
     pub timeline_error: Option<String>,
-    pub activity_participant_open: bool,
+    /// The conversation's Agent picker is open.
+    pub agent_picker_open: bool,
+    /// Folded runs of routine events the person opened, by the run's first sequence.
+    pub folded_open: HashSet<u64>,
+    /// What the person is writing in the conversation box, and where its caret is.
+    pub conversation_draft: String,
+    pub conversation_cursor: ComposeCursor,
+    /// Why the box refused to send, until the draft changes.
+    pub conversation_error: Option<String>,
     pub active_request: Option<Request>,
     pub write_view: Option<Option<Details>>,
     pub submitted_editor: Option<Uuid>,
@@ -228,8 +226,6 @@ pub struct AgentBoard {
     pub needs_review: bool,
     pub checking: bool,
     pub refresh_queued: bool,
-    /// Which read the next poll makes, in turn.
-    pub poll_turn: usize,
     pub activity_refresh_pending: bool,
     pub details: Option<Details>,
     pub reveal_inspected_entry: bool,
@@ -242,6 +238,9 @@ pub struct AgentBoard {
     /// A fixed now, in Unix milliseconds, for the board's ages. `None` reads the wall
     /// clock; tests set it so ages do not drift.
     pub clock: Option<u64>,
+    /// A fixed UTC offset, in minutes, for the conversation's times. `None` reads the
+    /// local time zone; tests set it so times do not depend on the machine.
+    pub utc_offset: Option<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

@@ -27,7 +27,6 @@ pub struct ViewPreferences {
 pub struct WorkspaceViewPreferences {
     pub sidebar: Option<bool>,
     pub board: Option<bool>,
-    pub board_inbox: Option<String>,
     pub search_case: bool,
     /// Questions to the person dismissed on this device, by event sequence, newest last.
     pub dismissed_asks: Vec<u64>,
@@ -143,7 +142,6 @@ mod tests {
         let view = WorkspaceViewPreferences {
             sidebar: Some(false),
             board: Some(true),
-            board_inbox: Some("reviewer".into()),
             search_case: true,
             dismissed_asks: vec![7],
         };

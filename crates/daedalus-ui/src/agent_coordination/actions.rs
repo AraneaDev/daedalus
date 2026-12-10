@@ -60,12 +60,6 @@ impl DaedalusApp {
                     return;
                 }
             }
-            Action::InboxPicker => toggle_inbox_picker(panel, visible),
-            Action::Inbox(name) => {
-                if !self.select_inbox(name) {
-                    return;
-                }
-            }
             Action::Attention(target) => {
                 let Some(route) = target.resolve(&self.state) else {
                     return;
@@ -79,10 +73,28 @@ impl DaedalusApp {
             Action::AttentionBack => attention_back(panel),
             Action::Plan(action) => self.activate_plan(action),
             Action::Edit(kind) if kind.is_plan() => self.open_plan_editor(kind),
-            Action::RefreshInbox(name) => self.refresh_inbox(name),
             Action::Conversation(filter) => select_conversation(panel, visible, filter),
-            Action::ActivityParticipantPicker => {
-                toggle_activity_participant_picker(panel, visible);
+            Action::ConversationAgentPicker => toggle_agent_picker(panel, visible),
+            Action::ComposeField => {
+                if visible {
+                    panel.focused = Some(Action::ComposeField);
+                }
+            }
+            Action::SetCompose(text) => {
+                if visible {
+                    panel.set_compose(String::new());
+                    panel.compose_insert(&text);
+                    panel.focused = Some(Action::ComposeField);
+                }
+            }
+            Action::SendConversation => self.send_conversation(visible),
+            Action::ToggleFold(sequence) => {
+                if visible {
+                    if !panel.folded_open.remove(&sequence) {
+                        panel.folded_open.insert(sequence);
+                    }
+                    panel.focused = Some(Action::ToggleFold(sequence));
+                }
             }
             Action::RefreshActivity => {
                 let after = panel.timeline_cursor;
@@ -389,51 +401,27 @@ impl DaedalusApp {
         self.save_workspace_view(|view| view.dismissed_asks = dismissed);
     }
 
-    /// Opens a message from the person to the agent that asked.
+    /// Starts a message to the agent that asked: the box names it, and takes focus.
     fn reply_to(&mut self, name: String) {
-        self.open_editor(EditorKind::Message);
         let panel = &mut self.state.agent_board;
-        if let Some(editor) = panel
-            .editor
-            .as_mut()
-            .filter(|editor| editor.kind == EditorKind::Message)
-        {
-            editor.set_value(Field::From, daedalus_proto::agent_bus::PERSON.into());
-            editor.set_value(Field::To, name);
-            panel.focused = Some(Action::Field(Field::Message, editor.session));
-        }
+        panel.set_compose(format!("@{name} "));
+        panel.focused = Some(Action::ComposeField);
     }
 
-    fn select_inbox(&mut self, name: String) -> bool {
+    /// Sends what the box holds: to the agent it names first, or to the whole team.
+    fn send_conversation(&mut self, visible: bool) {
         let panel = &mut self.state.agent_board;
-        if !panel
-            .snapshot
-            .as_ref()
-            .is_some_and(|board| board.participants.iter().any(|member| member.name == name))
-        {
-            return false;
+        if !visible {
+            return;
         }
-        panel.attention_return = None;
-        panel.inbox_picker_open = false;
-        panel.focused = Some(Action::RefreshInbox(name.clone()));
-        panel.inbox_member = Some(name.clone());
-        if let Some(workspace) = panel.workspace {
-            panel.inbox_selections.insert(workspace, name.clone());
-        }
-        if let Some(request) = panel.schedule_inbox_read() {
-            self.request_agent_board(request);
-        }
-        let selection = self.state.agent_board.inbox_member.clone();
-        self.save_workspace_view(|view| view.board_inbox = selection);
-        true
-    }
-
-    fn refresh_inbox(&mut self, name: String) {
-        let panel = &mut self.state.agent_board;
-        if panel.inbox_member.as_ref() == Some(&name)
-            && let Some(request) = panel.schedule_inbox_read()
-        {
-            self.request_agent_board(request);
+        panel.focused = Some(Action::ComposeField);
+        match panel.compose_request() {
+            None => {}
+            Some(Err(refusal)) => panel.conversation_error = Some(refusal),
+            Some(Ok(request)) => {
+                panel.conversation_error = None;
+                self.request_agent_board(request);
+            }
         }
     }
 
@@ -471,20 +459,9 @@ impl DaedalusApp {
         if let Some(snapshot) = panel.snapshot.as_ref() {
             // The control that opened the drawer takes focus back when it closes.
             panel.drawer_return = Some(Action::Edit(kind.clone()));
-            let mut editor = Editor::new(kind, snapshot);
-            if editor.kind == EditorKind::Message
-                && let Some(name) = panel.inbox_member.as_ref()
-                && editor
-                    .kind
-                    .participants(Field::To, snapshot)
-                    .any(|member| &member.name == name)
-            {
-                editor.set_value(Field::To, name.clone());
-                editor.select_all(Field::To);
-            }
+            let editor = Editor::new(kind, snapshot);
             panel.focused = match editor.kind {
                 EditorKind::Dispatch => Some(Action::ParticipantPicker(Field::To, editor.session)),
-                EditorKind::Message => Some(Action::ParticipantPicker(Field::From, editor.session)),
                 _ => editor
                     .fields()
                     .first()
@@ -662,13 +639,6 @@ fn toggle_popover(panel: &mut AgentBoard, visible: bool, popover: Option<Popover
     true
 }
 
-fn toggle_inbox_picker(panel: &mut AgentBoard, visible: bool) {
-    if visible && panel.inbox_member.is_some() {
-        panel.inbox_picker_open = !panel.inbox_picker_open;
-        panel.focused = Some(Action::InboxPicker);
-    }
-}
-
 fn attention_back(panel: &mut AgentBoard) {
     if panel.editor.is_none()
         && back_action(panel) == Action::AttentionBack
@@ -678,33 +648,37 @@ fn attention_back(panel: &mut AgentBoard) {
     }
 }
 
-/// Applies a conversation filter: a kind from the filter buttons, or an agent from the
-/// open picker.
+/// Applies a conversation filter: a kind from the filter buttons, an agent from the open
+/// picker, or an agent's thread from its card. A choice from the picker closes it and
+/// returns focus to it; any other keeps focus where it was chosen.
 fn select_conversation(panel: &mut AgentBoard, visible: bool, filter: ConversationFilter) {
     if !visible {
         return;
     }
-    if filter.kind != panel.conversation.kind {
-        panel.focused = Some(Action::Conversation(filter.clone()));
+    let from_picker = std::mem::take(&mut panel.agent_picker_open);
+    panel.focused = Some(if from_picker {
+        Action::ConversationAgentPicker
+    } else {
+        Action::Conversation(filter.clone())
+    });
+    if from_picker || filter != panel.conversation {
         panel.conversation = filter;
-        panel.conversation_offset = 0.;
-    } else if panel.activity_participant_open
-        && filter
-            .agent
-            .as_deref()
-            .is_none_or(|name| agent_board::has_activity_participant(panel, name))
-    {
-        panel.activity_participant_open = false;
-        panel.conversation = filter;
-        panel.focused = Some(Action::ActivityParticipantPicker);
-        panel.conversation_offset = 0.;
+        // The feed opens on its newest entry again.
+        panel.conversation_offset = f32::INFINITY;
     }
 }
 
-fn toggle_activity_participant_picker(panel: &mut AgentBoard, visible: bool) {
+/// Opens or closes the Agent picker. Its list heads the feed, so the feed shows its top
+/// while the list is open and its newest entry again once it closes.
+fn toggle_agent_picker(panel: &mut AgentBoard, visible: bool) {
     if visible {
-        panel.activity_participant_open = !panel.activity_participant_open;
-        panel.focused = Some(Action::ActivityParticipantPicker);
+        panel.agent_picker_open = !panel.agent_picker_open;
+        panel.focused = Some(Action::ConversationAgentPicker);
+        panel.conversation_offset = if panel.agent_picker_open {
+            0.
+        } else {
+            f32::INFINITY
+        };
     }
 }
 
@@ -828,12 +802,10 @@ fn close_transient_pickers(panel: &mut AgentBoard, action: &Action) {
     }
     if !matches!(
         action,
-        Action::ActivityParticipantPicker | Action::Conversation(_)
-    ) {
-        panel.activity_participant_open = false;
-    }
-    if !matches!(action, Action::InboxPicker | Action::Inbox(_)) {
-        panel.inbox_picker_open = false;
+        Action::ConversationAgentPicker | Action::Conversation(_)
+    ) && std::mem::take(&mut panel.agent_picker_open)
+    {
+        panel.conversation_offset = f32::INFINITY;
     }
     if !matches!(
         action,
@@ -847,7 +819,6 @@ fn close_transient_pickers(panel: &mut AgentBoard, action: &Action) {
             | Action::TaskDetails(_)
             | Action::FilterWork(_)
             | Action::ResultDetails(_)
-            | Action::Inbox(_)
     ) {
         panel.terminal_visit = None;
     }

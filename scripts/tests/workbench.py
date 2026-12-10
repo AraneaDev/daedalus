@@ -98,11 +98,14 @@ class Accessibility:
         match = re.search(r'string "([^"]*)"', reply)
         return match[1] if match else ""
 
-    def find_all(self, root, label, *, prefix=False, description=None):
+    def find_all(self, root, label, *, prefix=False, description=None, timed=False):
         nodes = deque(self.children(root))
         while nodes:
             node = nodes.popleft()
             name = self.property(node, "Name")
+            # A conversation entry starts with the time it happened.
+            if timed:
+                name = re.sub(r"^\d\d:\d\d · ", "", name)
             matches = name.startswith(label) if prefix else name == label
             # A description is the exact text, or a test for text that carries an age.
             actual = self.property(node, "Description")
@@ -113,9 +116,12 @@ class Accessibility:
                 yield node
             nodes.extend(self.children(node))
 
-    def find(self, root, label, *, prefix=False, description=None):
+    def find(self, root, label, *, prefix=False, description=None, timed=False):
         return next(
-            self.find_all(root, label, prefix=prefix, description=description), None
+            self.find_all(
+                root, label, prefix=prefix, description=description, timed=timed
+            ),
+            None,
         )
 
     def window(self):
@@ -191,9 +197,18 @@ class Workbench:
     def shortcut(self, name):
         self.key("Control_L", "Shift_L", name)
 
+    # Characters whose key needs a name, and Shift on a US layout.
+    TYPED_KEYS = {
+        " ": ("space",),
+        "@": ("Shift_L", "at"),
+        "-": ("minus",),
+        "_": ("Shift_L", "underscore"),
+        ".": ("period",),
+    }
+
     def type_text(self, text):
         for char in text:
-            self.key("space" if char == " " else char)
+            self.key(*self.TYPED_KEYS.get(char, (char,)))
 
     def click(self, x, y):
         xtest.fake_input(self.screen, X.MotionNotify, x=x, y=y)
@@ -201,11 +216,13 @@ class Workbench:
             xtest.fake_input(self.screen, event, 1)
         self.screen.sync()
 
-    def find(self, label, *, prefix=False, description=None):
-        return self.a11y.find(self.tree, label, prefix=prefix, description=description)
+    def find(self, label, *, prefix=False, description=None, timed=False):
+        return self.a11y.find(
+            self.tree, label, prefix=prefix, description=description, timed=timed
+        )
 
-    def wait_control(self, label, *, prefix=False):
-        return until(label, lambda: self.find(label, prefix=prefix))
+    def wait_control(self, label, *, prefix=False, timed=False):
+        return until(label, lambda: self.find(label, prefix=prefix, timed=timed))
 
     def wait_absent(self, label, *, prefix=False):
         until(f"{label} to close", lambda: not self.find(label, prefix=prefix))
@@ -1016,6 +1033,25 @@ def exercise_agent_board(ui, cli, desktop_captures):
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)
 
+    def timeline_events():
+        # The timeline comes in pages; read them all.
+        events, after = [], 0
+        while True:
+            page = agent("timeline", "--after", str(after))["page"]
+            events.extend(page["events"])
+            if not page["events"] or page["cursor"] <= after:
+                return events
+            after = page["cursor"]
+
+    def person_sent(to, text):
+        return any(
+            event["kind"] == "message"
+            and event["from"] == "the person"
+            and event["to"] == to
+            and event["text"] == text
+            for event in timeline_events()
+        )
+
     def spawn_agent():
         result = cli(
             "pane", "spawn", workspace, "--role", "agent", "--shell", "/bin/sh"
@@ -1226,10 +1262,11 @@ def exercise_agent_board(ui, cli, desktop_captures):
     claim(first)
     report(first, "checks blocked", "Blocked")
     ui.click_control("Results")
-    ui.click_control("Activity participant")
+    ui.click_control("Agent")
     ui.click_control(worker["name"])
     ui.wait_control("checks blocked")
-    ui.click_control(f"Blocked · {worker['name']} · review workspace checks")
+    ui.wait_control(f"Blocked · {worker['name']} · review workspace checks")
+    ui.click_control("Details", description=f"Blocked · {worker['name']}")
     ui.wait_control("Close")
     if desktop_captures:
         capture_window(ui, desktop_captures, "desktop-agent-board-result-details.png")
@@ -1266,7 +1303,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.click_control("Reject task")
     until("proposal removed after rejection", lambda: not agent("board")["proposals"])
     ui.click_control("All")
-    ui.wait_control("Proposal rejected", prefix=True)
+    ui.wait_control("Proposal rejected", prefix=True, timed=True)
     ui.click_control("Direct dispatch")
     ui.wait_control("Save approval mode")
     ui.wait_control("Unsaved: Direct dispatch")
@@ -1282,24 +1319,21 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.click_control("Cancel task")
     ui.click_control("Confirm cancellation")
     until("queued task removed after cancellation", lambda: not agent("board")["tasks"])
-    ui.wait_control("Task cancelled", prefix=True)
+    ui.wait_control("Task cancelled", prefix=True, timed=True)
 
-    # Each agent card offers Open inbox; the orchestrator's card leads the Team column.
-    ui.click_control("Open inbox", index=1)
-    ui.wait_control(f"Inbox for {worker['name']}")
-    ui.click_control("Send a message")
-    ui.click_control(f"Recipient · {worker['name']}")
-    ui.click_control(worker["name"])
-    edit("Message", "check the release notes")
+    # The person writes to one agent from the box under the conversation.
+    edit("Message", f"@{worker['name']} check the release notes")
     ui.click_control("Send message")
-    ui.wait_control(f"Inbox for {worker['name']}")
-    ui.click_control("Refresh inbox")
-    ui.wait_absent("Loading inbox…")
-    # The conversation column sits beside Work; the thread ends it, under a long
-    # timeline, so End scrolls that column to it.
-    ui.key("End")
-    ui.wait_control(f"{lead} → {worker['name']}")
+    until(
+        "the person's message to the worker",
+        lambda: person_sent(worker["name"], "check the release notes"),
+    )
+    # The feed follows its newest entry, so the message shows without scrolling.
     ui.wait_control("check the release notes")
+    # Back to everyone's messages, which the team message below joins.
+    ui.click_control("Agent")
+    ui.click_control("Everyone")
+    ui.wait_absent("Everyone")
     # The header's Refresh board reads the board, team included.
     ui.click_control("Refresh board")
     ui.wait_control("Board refreshed.")
@@ -1312,12 +1346,12 @@ def exercise_agent_board(ui, cli, desktop_captures):
     until(
         "participant left the board", lambda: len(agent("board")["participants"]) == 1
     )
-    ui.wait_control("Task cancelled", prefix=True)
+    ui.wait_control("Task cancelled", prefix=True, timed=True)
 
     ui.activate_button("Terminals")
     ui.wait_focus(terminal)
     ui.shortcut("g")
-    ui.wait_control("Task cancelled", prefix=True)
+    ui.wait_control("Task cancelled", prefix=True, timed=True)
     ui.click_control("New goal")
     edit("Goal", "review the workspace rollout")
     ui.click_control("Lead")
@@ -1409,16 +1443,15 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.wait_control("Open goal")
     ui.key("Escape")
     wait_goal_line_focus(ui)
-    # The phone column ends with the conversation and its inbox.
+    # The phone column ends with the conversation and its box; a plain message goes to
+    # the whole team.
     ui.key("End")
-    ui.click_control("Inbox recipient")
-    ui.click_control("reviewer", description="reviewer")
-    ui.wait_control("Inbox for reviewer")
-    ui.click_control("Send a message")
-    ui.click_control(f"From · {lead}")
-    ui.click_control("reviewer")
     edit("Message", "the approved revision is ready")
     ui.click_control("Send message")
+    until(
+        "the person's message to the team",
+        lambda: person_sent("the team", "the approved revision is ready"),
+    )
     ui.wait_control("the approved revision is ready")
     ui.key("Escape")
     ui.window.configure(width=original.width, height=original.height)

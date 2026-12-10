@@ -198,13 +198,11 @@ fn a_medium_board_stacks_the_conversation_under_the_work() {
     let region = frame.conversation.unwrap();
     assert_eq!(region.y, conversation.y);
     assert_eq!(frame.work.bottom(), region.y);
-    // The compose control stays pinned at the foot of the column.
+    // The conversation box stays pinned at the foot of the column.
     let compose = board
         .items
         .iter()
-        .find(|item| {
-            item.action == Some(Action::Edit(daedalus_ui::agent_board::EditorKind::Message))
-        })
+        .find(|item| item.action == Some(Action::ComposeField))
         .unwrap();
     let foot = bounds.bottom() - 24.;
     assert!(compose.rect.y >= foot - 32. && compose.rect.bottom() <= foot);
@@ -340,7 +338,7 @@ fn regions_are_named_groups_for_assistive_tech() {
         None,
         Some(&layout),
     );
-    // Open inbox shows in Team and in Conversation; each copy is its own node.
+    // An agent's Details shows in Team and its filter in Conversation; each copy is its own node.
     let mut ids = tree.nodes.iter().map(|(id, _)| *id).collect::<Vec<_>>();
     let count = ids.len();
     ids.sort();
@@ -441,7 +439,6 @@ fn an_old_preferences_file_with_a_board_tab_still_loads() {
         WorkspaceViewPreferences {
             sidebar: Some(true),
             board: Some(true),
-            board_inbox: Some("reviewer".into()),
             search_case: false,
             dismissed_asks: Vec::new(),
         }

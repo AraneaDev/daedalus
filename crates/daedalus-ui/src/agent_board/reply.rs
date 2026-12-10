@@ -1,8 +1,8 @@
 //! Pure reducers that apply an agent board reply to the panel state.
 
-use crate::agent_board::{self, Action, AgentBoard, Editor, EditorKind, Field, InboxReceipt};
+use crate::agent_board::{self, Action, AgentBoard, Editor, EditorKind, Field};
 use daedalus_proto::WorkspaceId;
-use daedalus_proto::agent_bus::{ApprovalMode, Board, Event, EventPage, Request, Task};
+use daedalus_proto::agent_bus::{ApprovalMode, Board, Event, EventPage, PERSON, Request, Task};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -26,7 +26,6 @@ pub fn merge_events(events: &mut Vec<Event>, page: EventPage) -> u64 {
 /// What `complete_agent_board` reads and clears from the panel before applying a reply.
 pub struct ReplyContext {
     pub active: Option<Request>,
-    pub inbox_receipt: Option<InboxReceipt>,
     pub listing: bool,
     pub listing_succeeded: bool,
     pub timeline_missing: bool,
@@ -42,22 +41,12 @@ pub struct ReplyContext {
     pub succeeded: bool,
 }
 
-impl ReplyContext {
-    pub fn active_inbox(&self) -> Option<&String> {
-        match &self.active {
-            Some(Request::Inbox { name, .. }) => Some(name),
-            _ => None,
-        }
-    }
-}
-
 pub fn take_reply_context(
     panel: &mut AgentBoard,
     result: &Result<Option<Board>, String>,
 ) -> ReplyContext {
     panel.pending = None;
     let active = panel.active_request.take();
-    let inbox_receipt = panel.inbox_receipt.take();
     let listing = active == Some(Request::List);
     let listing_succeeded = listing && result.is_ok();
     // A timeline reply arrives before its accompanying board snapshot.
@@ -78,7 +67,6 @@ pub fn take_reply_context(
     let succeeded = confirmed || result.is_ok() && active.as_ref().is_some_and(Request::is_write);
     ReplyContext {
         active,
-        inbox_receipt,
         listing,
         listing_succeeded,
         timeline_missing,
@@ -95,18 +83,15 @@ pub fn take_reply_context(
     }
 }
 
-/// Applies a fresh board snapshot and returns the inbox it removed, if any.
+/// Applies a fresh board snapshot.
 pub fn apply_board_snapshot(
     panel: &mut AgentBoard,
     board: Board,
     context: &ReplyContext,
-    workspace: WorkspaceId,
     ticket: Uuid,
     visible: bool,
-) -> Option<String> {
-    let mut removed_inbox = None;
+) {
     panel.participant_roster = None;
-    panel.inbox_roster_refresh = false;
     let policy_matches = panel
         .approval_draft
         .is_some_and(|draft| draft.mode == board.mode);
@@ -119,23 +104,10 @@ pub fn apply_board_snapshot(
     if context.timeline_missing {
         panel.timeline_error = Some("Unexpected Activity response.".into());
     }
-    let inbox_focus_removed = matches!(&panel.focused, Some(Action::Inbox(name) | Action::RefreshInbox(name))
-        if !board.participants.iter().any(|member| member.name == *name))
-        || (panel.focused == Some(Action::InboxPicker) && board.participants.is_empty());
-    if board.participants.is_empty() {
-        panel.inbox_picker_open = false;
-    }
     if let Some(editor) = &mut panel.editor
         && let Err(error) = editor.refresh_policy(&board)
     {
         editor.error = Some(error);
-    }
-    if let Some(name) = &panel.inbox_member
-        && !board.participants.iter().any(|member| member.name == *name)
-    {
-        panel.inboxes.remove(name);
-        removed_inbox = panel.inbox_member.take();
-        panel.inbox_selections.remove(&workspace);
     }
     if panel
         .work_filter
@@ -150,15 +122,6 @@ pub fn apply_board_snapshot(
         Some(Request::Timeline { after }) => {
             *after < panel.timeline_cursor && panel.timeline_cursor < latest
         }
-        Some(Request::Inbox { name, after })
-            if context.inbox_receipt == Some(InboxReceipt::Applied)
-                && panel.inbox_member.as_ref() == Some(name) =>
-        {
-            panel
-                .inboxes
-                .get(name)
-                .is_some_and(|inbox| *after < inbox.cursor && inbox.cursor < latest)
-        }
         _ => false,
     };
     if more_history {
@@ -166,31 +129,10 @@ pub fn apply_board_snapshot(
     }
     let first_snapshot = panel.snapshot.is_none();
     panel.snapshot = Some(board);
-    if context.inbox_receipt.is_none()
-        && let Some(name) = context.active_inbox()
-        && panel.inbox_member.as_ref() == Some(name)
-    {
-        panel.fail_inbox(name, "Unexpected inbox response.");
-    }
     panel.sync_participant_removal_focus();
-    // A thread restored with the workspace loads with the first snapshot; one whose
-    // participant left falls back to the first participant's.
-    if removed_inbox.is_some() && panel.select_default_inbox()
-        || first_snapshot && panel.inbox_member.is_some()
-    {
-        panel.inbox_load_pending = true;
-    }
     // The conversation is on screen from the start, so its events follow the first board.
     if first_snapshot && !panel.timeline_loaded && !panel.timeline_loading {
         panel.activity_refresh_pending = true;
-    }
-    if inbox_focus_removed {
-        panel.focused = Some(match (&panel.focused, &panel.inbox_member) {
-            (Some(Action::Inbox(_)), Some(name)) => Action::Inbox(name.clone()),
-            (Some(Action::RefreshInbox(_)), Some(name)) => Action::RefreshInbox(name.clone()),
-            _ => panel.region_focus(),
-        });
-        panel.conversation_offset = 0.;
     }
     restore_terminal_visit(panel, visible, ticket);
     if context.checked {
@@ -206,7 +148,6 @@ pub fn apply_board_snapshot(
                 (!panel.needs_review).then(|| Instant::now() + agent_board::ROUTINE_NOTICE_TTL);
         }
         // The conversation is on screen, so a refresh reads it too.
-        panel.inbox_load_pending = panel.inbox_member.is_some();
         panel.activity_refresh_pending |= panel.timeline_loaded;
     }
     if visible && context.queued_policy && policy_matches {
@@ -216,7 +157,6 @@ pub fn apply_board_snapshot(
         panel.error = None;
         panel.needs_review = false;
     }
-    removed_inbox
 }
 
 /// Moves focus off actions that the incoming snapshot no longer offers.
@@ -348,6 +288,16 @@ pub fn apply_success_follow_ups(
             panel.notice = Some((notice, false));
         }
     }
+    // A sent message leaves the box empty, unless the person already wrote something else.
+    if let Some(sent @ Request::Send { from, .. }) = &context.active
+        && from == PERSON
+        && panel.compose_request().and_then(Result::ok).as_ref() == Some(sent)
+    {
+        panel.set_compose(String::new());
+        if panel.focused.is_none() {
+            panel.focused = Some(Action::ComposeField);
+        }
+    }
     if matches!(context.active, Some(Request::Join { .. })) && panel.plans_supported {
         panel.plans.refresh_at = Some(Instant::now());
     }
@@ -411,23 +361,6 @@ pub fn apply_board_error(panel: &mut AgentBoard, error: String, context: &ReplyC
         ));
     } else if context.timeline_missing {
         panel.timeline_error = Some(error);
-    } else if let Some(name) = context.active_inbox() {
-        if panel.inbox_member.as_ref() == Some(name) {
-            match context.inbox_receipt {
-                Some(InboxReceipt::Applied) => {
-                    panel.error =
-                        Some(format!("Inbox refreshed. Could not refresh board. {error}"));
-                }
-                Some(InboxReceipt::Discarded) => {
-                    panel.error = Some(format!("Could not refresh board. {error}"));
-                }
-                None => {
-                    // The participant may have left since the last roster read.
-                    panel.fail_inbox(name, &error);
-                    panel.refresh_at = Some(Instant::now());
-                }
-            }
-        }
     } else {
         panel.error = Some(if context.confirmed {
             format!("Operation succeeded. Refresh the board to see the latest state. {error}")

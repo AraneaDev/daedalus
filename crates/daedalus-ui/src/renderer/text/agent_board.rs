@@ -3,8 +3,8 @@ use crate::agent_board::{
     Action, Appearance, BOARD_CONTEXT_FONT_SIZE, BOARD_CONTEXT_LINE_HEIGHT,
     BOARD_CONTEXT_POLICY_FONT_SIZE, BOARD_CONTEXT_POLICY_LINE_HEIGHT, BOARD_EXPLANATION_FONT_SIZE,
     BOARD_EXPLANATION_LINE_HEIGHT, BOARD_META_LINE_HEIGHT, BOARD_META_SIZE,
-    BOARD_RESULT_LINE_HEIGHT, BOARD_RESULT_SIZE, BOARD_TEXT_INSET, Editor, EditorKind, Field,
-    INBOX_MESSAGE_LINE_HEIGHT, INBOX_MESSAGE_SIZE, Item, PlanAction,
+    BOARD_RESULT_LINE_HEIGHT, BOARD_RESULT_SIZE, BOARD_TEXT_INSET, Editor, EditorKind, Field, Item,
+    MESSAGE_BODY_LINE_HEIGHT, MESSAGE_BODY_SIZE, PlanAction,
 };
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::renderer::{BOARD_ACTION_ICON_GAP, BOARD_ACTION_ICON_SIZE, approval_style, tone_color};
@@ -21,7 +21,7 @@ const COMPACT_ACTION_WIDTH: f32 = 400.;
 fn editor_icons(kind: &EditorKind) -> Option<(WorkbenchIcon, WorkbenchIcon)> {
     use WorkbenchIcon::{Add, Forward, Output, Refresh, Save};
     match kind {
-        EditorKind::Dispatch | EditorKind::Message => Some((Forward, Forward)),
+        EditorKind::Dispatch => Some((Forward, Forward)),
         EditorKind::Finish { .. } => Some((Output, Save)),
         EditorKind::Join(_) | EditorKind::NewGoal => Some((Add, Add)),
         EditorKind::Reconnect(_) | EditorKind::Rebind { .. } => Some((Refresh, Refresh)),
@@ -62,9 +62,12 @@ fn label_style(item: &Item, theme: &Theme, s: f32, approval_hovered: bool) -> La
         Appearance::DisabledRemove(_)
         | Appearance::DisabledAttention
         | Appearance::DisabledPicker => (13., theme.text_primary.with_alpha(0.64), false),
-        Appearance::BoardMeta | Appearance::BriefLine => (BOARD_META_SIZE, theme.text_muted, false),
+        Appearance::BoardMeta
+        | Appearance::BriefLine
+        | Appearance::MessageMeta
+        | Appearance::FoldLine => (BOARD_META_SIZE, theme.text_muted, false),
         Appearance::ResultBody => (BOARD_RESULT_SIZE, theme.text_primary, false),
-        Appearance::MessageBody => (INBOX_MESSAGE_SIZE, theme.text_primary, false),
+        Appearance::MessageBody => (MESSAGE_BODY_SIZE, theme.text_primary, false),
         Appearance::Button if item.refresh_icon_only(s) => (13., theme.text_muted, false),
         Appearance::Muted | Appearance::EditorFeedback => (12., theme.text_muted, false),
         Appearance::Primary | Appearance::Selected | Appearance::Task { selected: true } => {
@@ -85,8 +88,11 @@ fn label_style(item: &Item, theme: &Theme, s: f32, approval_hovered: bool) -> La
     };
     let line = match item.appearance {
         Appearance::ResultBody => BOARD_RESULT_LINE_HEIGHT,
-        Appearance::MessageBody => INBOX_MESSAGE_LINE_HEIGHT,
-        Appearance::BoardMeta | Appearance::BriefLine => BOARD_META_LINE_HEIGHT,
+        Appearance::MessageBody => MESSAGE_BODY_LINE_HEIGHT,
+        Appearance::BoardMeta
+        | Appearance::BriefLine
+        | Appearance::MessageMeta
+        | Appearance::FoldLine => BOARD_META_LINE_HEIGHT,
         Appearance::Context | Appearance::AttentionTitle => BOARD_CONTEXT_LINE_HEIGHT,
         Appearance::LastLine => BOARD_META_LINE_HEIGHT,
         Appearance::ContextPolicy => BOARD_CONTEXT_POLICY_LINE_HEIGHT,
@@ -127,8 +133,7 @@ fn label_padding(
             || matches!(
                 item.action,
                 Some(
-                    Action::Inbox(_)
-                        | Action::Lead(_)
+                    Action::Lead(_)
                         | Action::SetNudges { .. }
                         | Action::Focus(_)
                         | Action::Edit(EditorKind::Reconnect(_))
@@ -172,13 +177,18 @@ fn action_icon(item: &Item) -> Option<(WorkbenchIcon, bool)> {
         }
         Some(Action::Focus(_)) => (WorkbenchIcon::Launch, true),
         Some(Action::CheckBoard | Action::Request(Request::List)) => (WorkbenchIcon::Refresh, true),
-        Some(Action::FollowUp(_) | Action::Edit(EditorKind::Dispatch | EditorKind::Message)) => {
-            (WorkbenchIcon::Forward, true)
-        }
+        Some(
+            Action::FollowUp(_) | Action::Edit(EditorKind::Dispatch) | Action::SendConversation,
+        ) => (WorkbenchIcon::Forward, true),
         Some(Action::Edit(EditorKind::Join(_)) | Action::Plan(PlanAction::NewGoal)) => {
             (WorkbenchIcon::Add, true)
         }
-        Some(Action::Inbox(_)) => (WorkbenchIcon::ChevronRight, true),
+        Some(Action::Conversation(crate::agent_board::ConversationFilter {
+            agent: Some(_),
+            ..
+        })) if item.label == daedalus_proto::board_copy::DETAILS => {
+            (WorkbenchIcon::ChevronRight, true)
+        }
         Some(Action::ResultDetails(_)) => (WorkbenchIcon::ChevronRight, false),
         Some(Action::Mode(daedalus_proto::agent_bus::ApprovalMode::RequireApproval)) => {
             (WorkbenchIcon::Check, true)
@@ -188,7 +198,7 @@ fn action_icon(item: &Item) -> Option<(WorkbenchIcon, bool)> {
         }
         Some(Action::SaveMode) => (WorkbenchIcon::Save, true),
         Some(Action::Toggle) => (WorkbenchIcon::ChevronLeft, true),
-        Some(Action::RefreshInbox(_) | Action::RefreshActivity) => (WorkbenchIcon::Refresh, true),
+        Some(Action::RefreshActivity) => (WorkbenchIcon::Refresh, true),
         _ => return None,
     };
     Some(icon)
@@ -233,7 +243,10 @@ impl TextRenderer {
     fn board_label(&mut self, item: &Item, state: &AppState, theme: &Theme, board_width: f32) {
         if matches!(
             item.appearance,
-            Appearance::AttentionSurface | Appearance::AgentCard { .. } | Appearance::ColumnBreak
+            Appearance::AttentionSurface
+                | Appearance::AgentCard { .. }
+                | Appearance::ResultCard { .. }
+                | Appearance::ColumnBreak
         ) {
             return;
         }
@@ -342,6 +355,7 @@ impl TextRenderer {
                     | Appearance::Explanation
                     | Appearance::SectionStatus { .. }
                     | Appearance::BoardFeedback { .. }
+                    | Appearance::FoldLine
             ) =>
             {
                 let spec = ChromeLineSpec {
@@ -369,18 +383,14 @@ impl TextRenderer {
                 self.board_field_text(spec, "Lead", value, trailing, theme);
             }
             Some(
-                Action::ActivityParticipantPicker
+                Action::ConversationAgentPicker
                 | Action::ParticipantPicker(..)
                 | Action::Plan(PlanAction::GoalLeadPicker(_)),
             ) => {
                 self.board_picker_field_label(item, state, theme, spec, rect, padding);
             }
-            Some(Action::InboxPicker | Action::WorkspacePicker) => {
-                let expanded = if matches!(item.action, Some(Action::InboxPicker)) {
-                    state.agent_board.inbox_picker_open
-                } else {
-                    state.agent_board.workspace_picker_return.is_some()
-                };
+            Some(Action::WorkspacePicker) => {
+                let expanded = state.agent_board.workspace_picker_return.is_some();
                 let trailing =
                     self.board_picker_indicator(rect, padding, expanded, theme.text_muted);
                 self.push_chrome_line(ChromeLineSpec {
@@ -409,6 +419,7 @@ impl TextRenderer {
                     self.push_chrome_line(spec);
                 }
             }
+            Some(Action::ComposeField) => self.board_compose_field(state, theme, spec),
             Some(Action::TaskDetails(_)) => {
                 self.board_task_details_label(item, state, theme, spec, rect, padding);
             }
@@ -454,9 +465,9 @@ impl TextRenderer {
                     .as_ref()
                     .is_some_and(|editor| editor.plan_lead_open),
             ),
-            Some(Action::ActivityParticipantPicker) => (
-                "Activity participant",
-                state.agent_board.activity_participant_open,
+            Some(Action::ConversationAgentPicker) => (
+                daedalus_proto::board_copy::AGENT_PICKER,
+                state.agent_board.agent_picker_open,
             ),
             _ => ("", false),
         };
@@ -466,6 +477,23 @@ impl TextRenderer {
             .split_once(" · ")
             .unwrap_or((caption, &item.label));
         self.board_field_text(spec, caption, value, trailing, theme);
+    }
+
+    /// The conversation box: what the person wrote, with its caret while focused, or the
+    /// placeholder while it is empty.
+    fn board_compose_field(&mut self, state: &AppState, theme: &Theme, spec: ChromeLineSpec<'_>) {
+        let panel = &state.agent_board;
+        let value = panel.conversation_draft.as_str();
+        let focused = panel.focused == Some(Action::ComposeField);
+        if value.is_empty() && !focused {
+            self.push_chrome_line(ChromeLineSpec {
+                color: theme.text_muted,
+                ..spec
+            });
+            return;
+        }
+        let selection = focused.then(|| panel.compose_selection());
+        self.board_editable_line(spec, value, selection, 0..value.len(), theme);
     }
 
     fn board_task_details_label(

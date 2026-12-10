@@ -16,7 +16,6 @@ pub enum EditorKind {
         pane: PaneId,
     },
     Dispatch,
-    Message,
     Finish {
         name: String,
         task: Uuid,
@@ -62,10 +61,7 @@ impl EditorKind {
     }
 
     pub fn has_participant_picker(&self, field: Field) -> bool {
-        matches!(
-            (self, field),
-            (Self::Dispatch, Field::To) | (Self::Message, Field::From | Field::To)
-        )
+        matches!((self, field), (Self::Dispatch, Field::To))
     }
 
     pub fn participants<'a>(
@@ -77,8 +73,7 @@ impl EditorKind {
             .participants
             .iter()
             .filter(move |member| match (self, field) {
-                (Self::Dispatch, Field::To) | (Self::Message, Field::From) => member.online,
-                (Self::Message, Field::To) => true,
+                (Self::Dispatch, Field::To) => member.online,
                 _ => false,
             })
     }
@@ -88,7 +83,6 @@ impl EditorKind {
             Self::Join(_) => daedalus_proto::board_copy::ADD_AN_OPEN_TERMINAL,
             Self::Reconnect(_) | Self::Rebind { .. } => "Reconnect participant",
             Self::Dispatch => "Dispatch task",
-            Self::Message => "Send a message",
             Self::Finish { .. } => "Report result",
             Self::NewGoal => "New goal",
             Self::SendPlanBack { .. } => "Send back",
@@ -107,7 +101,6 @@ pub enum Field {
     Goal,
     DoneWhen,
     Artifacts,
-    Message,
     Result,
     Note,
     Reason,
@@ -122,7 +115,6 @@ impl Field {
             Self::Goal => "Goal",
             Self::DoneWhen => "Done when",
             Self::Artifacts => "Artifact references, one per line",
-            Self::Message => "Message",
             Self::Result => "Result",
             Self::Note => "Revision note",
             Self::Reason => "Cancellation reason",
@@ -143,7 +135,6 @@ impl Field {
             Self::Goal
                 | Self::DoneWhen
                 | Self::Artifacts
-                | Self::Message
                 | Self::Result
                 | Self::Note
                 | Self::Reason
@@ -169,10 +160,9 @@ impl Field {
             Self::Goal => 3,
             Self::DoneWhen => 4,
             Self::Artifacts => 5,
-            Self::Message => 6,
-            Self::Result => 7,
-            Self::Note => 8,
-            Self::Reason => 9,
+            Self::Result => 6,
+            Self::Note => 7,
+            Self::Reason => 8,
         }
     }
 }
@@ -183,7 +173,7 @@ pub struct Editor {
     pub kind: EditorKind,
     pub goal_parent: Option<Uuid>,
     pub goal_submitted: bool,
-    values: [String; 10],
+    values: [String; 9],
     pub plan_lead: String,
     pub plan_lead_open: bool,
     pub plan_team: Vec<String>,
@@ -195,8 +185,8 @@ pub struct Editor {
     pub context: Option<String>,
     pub open_participant_picker: Option<Field>,
     original_artifacts: Option<Vec<String>>,
-    preview_lines_from_end: [usize; 10],
-    cursors: [LineCursor; 10],
+    preview_lines_from_end: [usize; 9],
+    cursors: [LineCursor; 9],
     pub error: Option<String>,
 }
 
@@ -206,14 +196,7 @@ impl Editor {
         if kind.has_participant_picker(Field::To) {
             values[Field::From.slot()] = board
                 .orchestrator
-                .as_ref()
-                .filter(|name| {
-                    kind != EditorKind::Message
-                        || kind
-                            .participants(Field::From, board)
-                            .any(|member| &member.name == *name)
-                })
-                .cloned()
+                .clone()
                 .or_else(|| {
                     board
                         .participants
@@ -254,7 +237,7 @@ impl Editor {
             context: None,
             open_participant_picker: None,
             original_artifacts: None,
-            preview_lines_from_end: [0; 10],
+            preview_lines_from_end: [0; 9],
             cursors,
             error: None,
         }
@@ -321,7 +304,6 @@ impl Editor {
             EditorKind::Join(_) => &[Name],
             EditorKind::Reconnect(_) | EditorKind::Rebind { .. } => &[],
             EditorKind::Dispatch => &[To, Goal, DoneWhen, Artifacts],
-            EditorKind::Message => &[From, To, Message],
             EditorKind::Finish { .. } => &[Result],
             EditorKind::NewGoal => &[Goal],
             EditorKind::SendPlanBack { .. } => &[Note],
@@ -485,11 +467,6 @@ impl Editor {
                 goal: self.required(Field::Goal)?,
                 done_when: self.required(Field::DoneWhen)?,
                 artifacts: self.artifact_references(),
-            },
-            EditorKind::Message => Request::Send {
-                from: self.required(Field::From)?,
-                to: self.required(Field::To)?,
-                text: self.required(Field::Message)?,
             },
             EditorKind::Finish { name, task } => Request::Finish {
                 name: name.clone(),

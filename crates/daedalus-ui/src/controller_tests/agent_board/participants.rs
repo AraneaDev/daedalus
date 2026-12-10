@@ -3,6 +3,7 @@ use super::*;
 #[test]
 fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
     use daedalus_proto::agent_bus::{Event, EventKind, EventPage, Participant, Reply, Task};
+    use daedalus_ui::agent_board::{ActivityType, ConversationFilter};
 
     let mut w = Workbench::new();
     let ws = workspace("Board with participants");
@@ -141,33 +142,29 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
     assert!(!task_visible("Review the plan"));
     assert!(w.idle(), "filtering the current board needs no RPC");
 
-    click(&mut w.app, "Open inbox");
+    // The builder's thread: the conversation narrowed to its messages both ways.
+    w.app
+        .activate_agent_board(Action::Conversation(ConversationFilter {
+            kind: ActivityType::All,
+            agent: Some("builder".into()),
+        }));
+    assert!(w.idle(), "narrowing the feed needs no RPC");
+    click(&mut w.app, "Check for new events");
     let UiCommand::AgentBoard {
         workspace_id,
         ticket,
-        request: Request::Inbox { name, after },
+        request: Request::Timeline { after },
         ..
     } = w.command()
     else {
-        panic!("opening the builder's inbox did not request its messages");
+        panic!("checking for new events did not read the timeline");
     };
-    assert_eq!((workspace_id, name.as_str(), after), (id, "builder", 0));
+    assert_eq!((workspace_id, after), (id, 0));
     w.app.receive_agent_detail(
         id,
         ticket,
-        Reply::Inbox {
-            tasks: vec![Task {
-                id: uuid::Uuid::new_v4(),
-                from: "lead".into(),
-                to: "builder".into(),
-                goal: "Review the build".into(),
-                done_when: "Build reviewed".into(),
-                artifacts: Vec::new(),
-                claimed: true,
-                claimed_at_ms: None,
-                created_at_ms: 0,
-            }],
-            messages: EventPage {
+        Reply::Timeline {
+            page: EventPage {
                 events: vec![Event {
                     sequence: 12,
                     kind: EventKind::Message {
@@ -178,20 +175,17 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
                     at_ms: 0,
                 }],
                 cursor: 12,
-                gap: true,
+                gap: false,
             },
-            unread: None,
         },
     );
     w.app.receive_agent_board(id, ticket, Ok(board));
     let items = w.app.layout_for(metrics).agent_board.unwrap().items;
     let refresh = items
         .iter()
-        .find(|item| item.label == "Refresh inbox")
+        .find(|item| item.action == Some(Action::RefreshActivity))
         .unwrap();
-    assert_eq!(refresh.rect.width, 128.);
     let position = |label: &str| items.iter().position(|item| item.label == label).unwrap();
-    assert!(position("In progress · Review the build") < position("lead → builder"));
     assert!(position("lead → builder") < position("Build is ready"));
     assert!(position("Build is ready") < position("  Read the log"));
     let message_stride =
@@ -219,7 +213,7 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
         compact
             .items
             .iter()
-            .any(|item| item.label == "In progress · Review the build")
+            .any(|item| item.label == "Build is ready")
     );
     let mut fonts = glyphon::FontSystem::new();
     let mut line = glyphon::Buffer::new(&mut fonts, glyphon::Metrics::new(13., 18.));
@@ -274,7 +268,7 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
             .expect("visible message ending")
     };
     assert_eq!(last_line(&end.items), last_line(&full_view.items));
-    w.app.state.agent_board.focused = Some(Action::RefreshInbox("builder".into()));
+    w.app.state.agent_board.focused = Some(Action::RefreshActivity);
     assert!(
         short(&w)
             .items
@@ -282,11 +276,11 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
             .any(|item| item.action == w.app.state.agent_board.focused)
     );
     w.app.state.agent_board.work_offset = 0.;
-    click(&mut w.app, "Refresh inbox");
+    click(&mut w.app, "Check for new events");
     assert!(matches!(
         w.command(),
-        UiCommand::AgentBoard { workspace_id, request: Request::Inbox { name, after: 12 }, .. }
-            if workspace_id == id && name == "builder"
+        UiCommand::AgentBoard { workspace_id, request: Request::Timeline { after: 12 }, .. }
+            if workspace_id == id
     ));
 }
 
@@ -527,7 +521,7 @@ fn desktop_roster_refresh_works_without_a_board_snapshot() {
     assert!(shown(&w, "lead"));
     assert!(shown(&w, "Lead"));
     assert!(!shown(&w, "Direct dispatch"));
-    assert!(!shown(&w, "Open inbox"));
+    assert!(!shown(&w, daedalus_proto::board_copy::DETAILS));
     assert!(w.idle(), "the roster read must not start another fetch");
     w.app.activate_agent_board(Action::CheckBoard);
     let restored = board_request(&w, id, Request::Board);
@@ -579,7 +573,13 @@ fn card_buttons_wrap_without_stretching_or_squeezing() {
             ..Default::default()
         },
     );
-    let routine = [Action::Focus(pane), Action::Inbox("builder".into())];
+    let routine = [
+        Action::Focus(pane),
+        Action::Conversation(daedalus_ui::agent_board::ConversationFilter {
+            kind: daedalus_ui::agent_board::ActivityType::All,
+            agent: Some("builder".into()),
+        }),
+    ];
     let admin = [
         Action::Lead("builder".into()),
         Action::SetNudges {
@@ -605,10 +605,10 @@ fn card_buttons_wrap_without_stretching_or_squeezing() {
             .find(|item| matches!(item.appearance, Appearance::AgentCard { .. }))
             .unwrap();
         let open = button(&routine[0]);
-        let inbox = button(&routine[1]);
+        let details = button(&routine[1]);
         // The routine actions share the first row.
-        assert_eq!(inbox.rect.y, open.rect.y);
-        assert!(inbox.rect.x > open.rect.right());
+        assert_eq!(details.rect.y, open.rect.y);
+        assert!(details.rect.x > open.rect.right());
         let admin: Vec<_> = admin.iter().map(button).collect();
         let remove = button(&remove);
         // Open terminal leads at the card's inner edge; the routine row is theirs alone.
@@ -630,11 +630,11 @@ fn card_buttons_wrap_without_stretching_or_squeezing() {
         );
         assert!(remove.rect.bottom() <= card.rect.bottom());
         // Buttons are sized to their labels at any width, neither stretched nor squeezed.
-        let widths: Vec<f32> = [open, inbox, admin[0], admin[1], remove]
+        let widths: Vec<f32> = [open, details, admin[0], admin[1], remove]
             .iter()
             .map(|item| item.rect.width)
             .collect();
-        for (item, width) in [open, inbox, admin[0], admin[1], remove]
+        for (item, width) in [open, details, admin[0], admin[1], remove]
             .iter()
             .zip(&widths)
         {
@@ -1032,197 +1032,6 @@ fn participant_removal_returns_focus_to_the_team_region_after_live_updates() {
                 .any(|item| item.action.as_ref() == Some(&remove))
         );
     }
-}
-
-#[test]
-fn message_pickers_offer_online_senders_and_registered_recipients() {
-    use daedalus_proto::agent_bus::Participant;
-    use daedalus_ui::agent_board::{EditorKind, Field};
-
-    let mut w = Workbench::new();
-    let ws = workspace("Message recipient");
-    let id = ws.id;
-    w.app.state.set_workspaces(vec![ws]);
-    show_board(
-        &mut w,
-        id,
-        Board {
-            orchestrator: Some("away".into()),
-            participants: [
-                ("away", false),
-                ("lead", true),
-                ("builder", true),
-                ("worker", false),
-            ]
-            .into_iter()
-            .map(|(name, online)| Participant {
-                name: name.into(),
-                pane: PaneId::new(),
-                online,
-                client: None,
-                model: None,
-                nudges: true,
-                last_output_at: None,
-                role: None,
-                auto_approve: false,
-                branch: None,
-                agent_state: None,
-                last_line: None,
-            })
-            .collect(),
-            ..Default::default()
-        },
-    );
-    w.app.state.agent_board.inbox_member = Some("worker".into());
-    w.app
-        .activate_agent_board(Action::Edit(EditorKind::Message));
-    let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
-    assert_eq!(
-        w.app
-            .state
-            .agent_board
-            .editor
-            .as_ref()
-            .unwrap()
-            .value(Field::To),
-        "worker"
-    );
-    assert_eq!(
-        w.app
-            .state
-            .agent_board
-            .editor
-            .as_ref()
-            .unwrap()
-            .value(Field::From),
-        "lead"
-    );
-    let from = Action::ParticipantPicker(Field::From, session);
-    let picker = Action::ParticipantPicker(Field::To, session);
-    let builder = Action::SelectParticipant(Field::From, session, "builder".into());
-    let worker = Action::SelectParticipant(Field::To, session, "worker".into());
-    assert_eq!(w.app.state.agent_board.focused, Some(from.clone()));
-    w.app.activate_agent_board(from.clone());
-    let manual_from = Action::Field(Field::From, session);
-    let compact = |w: &Workbench| {
-        daedalus_ui::agent_board::layout(
-            &w.app.state,
-            daedalus_ui::layout::Rect::new(0., 0., 440., 176.),
-            1.,
-        )
-    };
-    assert!(
-        compact(&w)
-            .items
-            .iter()
-            .any(|item| item.action.as_ref() == Some(&manual_from))
-    );
-    w.app.activate_agent_board(manual_from.clone());
-    assert!(
-        compact(&w)
-            .items
-            .iter()
-            .any(|item| item.action.as_ref() == Some(&manual_from))
-    );
-    assert!(w.app.agent_board_text("lead"));
-    assert_eq!(
-        w.app
-            .state
-            .agent_board
-            .editor
-            .as_ref()
-            .unwrap()
-            .value(Field::From),
-        "lead"
-    );
-    let board = rendered_board(&w);
-    assert!(
-        board
-            .items
-            .iter()
-            .any(|item| item.action == Some(builder.clone()))
-    );
-    assert!(
-        board
-            .items
-            .iter()
-            .any(|item| item.action == Some(Action::Field(Field::From, session)))
-    );
-    assert!(!board.items.iter().any(|item| matches!(
-        &item.action, Some(Action::SelectParticipant(Field::From, _, name)) if name == "away" || name == "worker"
-    )));
-    w.app.activate_agent_board(builder);
-    assert_eq!(w.app.state.agent_board.focused, Some(from.clone()));
-    w.app
-        .state
-        .agent_board
-        .snapshot
-        .as_mut()
-        .unwrap()
-        .participants[2]
-        .online = false;
-    assert!(
-        rendered_board(&w)
-            .items
-            .iter()
-            .any(|item| item.label == "From · builder · unavailable")
-    );
-    w.app.activate_agent_board(from);
-    w.app.activate_agent_board(Action::SelectParticipant(
-        Field::From,
-        session,
-        "lead".into(),
-    ));
-    assert!(
-        rendered_board(&w)
-            .items
-            .iter()
-            .any(|item| item.action == Some(picker.clone()))
-    );
-    w.app.activate_agent_board(picker.clone());
-    w.app.activate_agent_board(Action::SelectParticipant(
-        Field::From,
-        session,
-        "lead".into(),
-    ));
-    assert_eq!(
-        w.app
-            .state
-            .agent_board
-            .editor
-            .as_ref()
-            .unwrap()
-            .open_participant_picker,
-        Some(Field::To)
-    );
-    let board = rendered_board(&w);
-    assert!(
-        board
-            .items
-            .iter()
-            .any(|item| item.action == Some(worker.clone()))
-    );
-    assert!(
-        board
-            .items
-            .iter()
-            .any(|item| item.action == Some(Action::Field(Field::To, session)))
-    );
-    w.app
-        .activate_agent_board(Action::SetField(Field::To, session, "builder".into()));
-    w.app.activate_agent_board(worker);
-    assert_eq!(w.app.state.agent_board.focused, Some(picker));
-    w.app.activate_agent_board(Action::SetField(
-        Field::Message,
-        session,
-        "Check the logs".into(),
-    ));
-    w.app.activate_agent_board(Action::Submit);
-    assert!(matches!(
-        w.command(),
-        UiCommand::AgentBoard { request: Request::Send { from, to, text }, .. }
-        if from == "lead" && to == "worker" && text == "Check the logs"
-    ));
 }
 
 #[test]

@@ -2,8 +2,7 @@ use super::{
     Appearance, BOARD_CONTEXT_FONT_SIZE, BOARD_CONTEXT_LINE_HEIGHT, BOARD_CONTEXT_POLICY_FONT_SIZE,
     BOARD_CONTEXT_POLICY_LINE_HEIGHT, BOARD_EXPLANATION_FONT_SIZE, BOARD_EXPLANATION_LINE_HEIGHT,
     BOARD_ITEM_GAP, BOARD_META_LINE_HEIGHT, BOARD_META_SIZE, BOARD_RESULT_LINE_HEIGHT,
-    BOARD_RESULT_SIZE, BOARD_TEXT_INSET, INBOX_MESSAGE_LINE_HEIGHT, INBOX_MESSAGE_SIZE, Rows,
-    label,
+    BOARD_RESULT_SIZE, BOARD_TEXT_INSET, MESSAGE_BODY_LINE_HEIGHT, MESSAGE_BODY_SIZE, Rows, label,
 };
 use crate::text_measure::{TextMeasure, with_text_measure};
 use glyphon::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping};
@@ -164,8 +163,8 @@ fn board_label_lines(
 
     let (size, line, family) = match appearance {
         Appearance::MessageBody => (
-            INBOX_MESSAGE_SIZE,
-            INBOX_MESSAGE_LINE_HEIGHT,
+            MESSAGE_BODY_SIZE,
+            MESSAGE_BODY_LINE_HEIGHT,
             Family::Monospace,
         ),
         Appearance::ResultBody => (
@@ -469,7 +468,7 @@ mod label_cache_tests {
 
 #[cfg(test)]
 #[test]
-fn inbox_label_wrap_keeps_all_source_characters() {
+fn message_label_wrap_keeps_all_source_characters() {
     let mut fonts = FontSystem::new();
     let width = 112.;
     let text = format!(

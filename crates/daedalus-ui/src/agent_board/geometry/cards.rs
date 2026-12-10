@@ -6,7 +6,7 @@
 use crate::agent_board::label_layout::{measure_board_label, wrapped_label_lines};
 use crate::agent_board::{
     Action, Appearance, BOARD_CONTEXT_LINE_HEIGHT, BOARD_EXPLANATION_LINE_HEIGHT, BOARD_ITEM_GAP,
-    BOARD_META_LINE_HEIGHT, BOARD_TEXT_INSET, Cell, EditorKind,
+    BOARD_META_LINE_HEIGHT, BOARD_RESULT_LINE_HEIGHT, BOARD_TEXT_INSET, Cell, EditorKind,
 };
 use crate::geometry::Rect;
 use daedalus_proto::agent_bus::Request;
@@ -50,6 +50,10 @@ pub(super) fn is_work_card(line: &[Cell]) -> bool {
     line.len() > 1 && matches!(line.first(), Some((_, Appearance::Task { .. }, _)))
 }
 
+pub(super) fn is_result_card(line: &[Cell]) -> bool {
+    matches!(line.first(), Some((_, Appearance::ResultCard { .. }, _)))
+}
+
 pub(super) fn is_attention(line: &[Cell]) -> bool {
     matches!(
         line,
@@ -80,7 +84,9 @@ fn button_group(cell: &Cell) -> ButtonGroup {
         (
             _,
             _,
-            Some(Action::Focus(_) | Action::Edit(EditorKind::Reconnect(_)) | Action::Inbox(_)),
+            Some(
+                Action::Focus(_) | Action::Edit(EditorKind::Reconnect(_)) | Action::Conversation(_),
+            ),
         ) => ButtonGroup::Routine,
         _ => ButtonGroup::Admin,
     }
@@ -303,6 +309,82 @@ pub(super) fn work_card(
             placed.push((index, Rect::new(x, y, inner, line_height)));
             y += line_height;
         }
+    }
+    let height = y + pad - top;
+    placed[0].1.height = height;
+    (placed, height)
+}
+
+/// Places a result card in the conversation: the outcome pill with the time at the end of
+/// its line, the task's goal, the first lines of the result, then the buttons.
+pub(super) fn result_card(
+    line: &[Cell],
+    left: f32,
+    top: f32,
+    width: f32,
+    scale: f32,
+) -> (Placement, f32) {
+    let s = scale;
+    let pad = PAD * s;
+    let gap = BOARD_ITEM_GAP * s;
+    let inner = (width - 2. * pad).max(1.);
+    let x = left + pad;
+    let mut placed = vec![(0, Rect::new(left, top, width, 0.))];
+    let mut y = top + pad;
+    let line_height = LINE * s;
+    let mut first_line = false;
+    for (index, cell) in line.iter().enumerate().skip(1) {
+        match cell.1 {
+            Appearance::StatePill(_) => {
+                let pill = pill_width(&cell.0, s).min(inner);
+                let pill_y = y + (line_height - PILL_HEIGHT * s) / 2.;
+                placed.push((index, Rect::new(x, pill_y, pill, PILL_HEIGHT * s)));
+                first_line = true;
+            }
+            Appearance::BoardMeta => {
+                let time = (natural(&cell.0, s) + 2. * BOARD_TEXT_INSET * s).min(inner / 2.);
+                placed.push((index, Rect::new(x + inner - time, y, time, line_height)));
+                first_line = true;
+            }
+            _ => {}
+        }
+    }
+    if first_line {
+        y += line_height + gap;
+    }
+    let mut buttons = Vec::new();
+    for (index, cell) in line.iter().enumerate().skip(1) {
+        match cell.1 {
+            Appearance::Section => {
+                let lines =
+                    wrapped_label_lines(&cell.0, inner, s, Appearance::AttentionTitle).min(2);
+                let height = lines as f32 * BOARD_CONTEXT_LINE_HEIGHT * s;
+                placed.push((index, Rect::new(x, y, inner, height)));
+                y += height;
+            }
+            Appearance::ResultBody => {
+                let height = BOARD_RESULT_LINE_HEIGHT * s;
+                placed.push((index, Rect::new(x, y, inner, height)));
+                y += height;
+            }
+            _ if is_button(cell) => buttons.push(index),
+            _ => {}
+        }
+    }
+    if !buttons.is_empty() {
+        y += gap;
+        let button = BUTTON * s;
+        let mut row_x = x;
+        for index in buttons {
+            let width = button_width(&line[index].0, inner, s);
+            if row_x > x && row_x + width > x + inner {
+                row_x = x;
+                y += button + gap;
+            }
+            placed.push((index, Rect::new(row_x, y, width, button)));
+            row_x += width + gap;
+        }
+        y += button;
     }
     let height = y + pad - top;
     placed[0].1.height = height;

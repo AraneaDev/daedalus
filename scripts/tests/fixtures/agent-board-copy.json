@@ -2129,5 +2129,118 @@
    "assignments": 3,
    "text": "Offline · 3 active assignments"
   }
+ ],
+ "conversation_labels": {
+  "filter_all": "All",
+  "filter_messages": "Messages",
+  "filter_results": "Results",
+  "agent_picker": "Agent",
+  "everyone": "Everyone",
+  "compose_placeholder": "Message the team or @agent…",
+  "send_message": "Send message",
+  "details": "Details",
+  "follow_up_task": "Follow-up task",
+  "copy_brief": "Copy brief",
+  "check_for_new_events": "Check for new events",
+  "empty": "No messages or results yet. Agents' messages to each other appear here.",
+  "loading": "Loading activity…",
+  "gap": "Earlier events have expired. Showing retained activity.",
+  "no_match": "No events match these filters.",
+  "show_everything": "Choose All and Everyone to see every event."
+ },
+ "event_line": [
+  {
+   "at_ms": 1765053240000,
+   "text_in": "Agent left · docs",
+   "utc_offset_minutes": 0,
+   "text": "20:34 · Agent left · docs"
+  },
+  {
+   "at_ms": 1765053240000,
+   "text_in": "Task claimed · builder · Write the patch",
+   "utc_offset_minutes": 60,
+   "text": "21:34 · Task claimed · builder · Write the patch"
+  },
+  {
+   "at_ms": 0,
+   "text_in": "Agent joined · docs",
+   "utc_offset_minutes": 0,
+   "text": "Agent joined · docs"
+  }
+ ],
+ "fold_toggle": [
+  {
+   "more": 2,
+   "open": false,
+   "text": "Show 2 more events"
+  },
+  {
+   "more": 1,
+   "open": false,
+   "text": "Show 1 more event"
+  },
+  {
+   "more": 2,
+   "open": true,
+   "text": "Hide 2 events"
+  },
+  {
+   "more": 1,
+   "open": true,
+   "text": "Hide 1 event"
+  }
+ ],
+ "compose_address": [
+  {
+   "draft": "Rerun the suite",
+   "to": "the team",
+   "text": "Rerun the suite"
+  },
+  {
+   "draft": "@builder-1 rerun",
+   "to": "builder-1",
+   "text": "rerun"
+  },
+  {
+   "draft": "  @lead   ship it tonight  ",
+   "to": "lead",
+   "text": "ship it tonight"
+  },
+  {
+   "draft": "@lead\nShip it",
+   "to": "lead",
+   "text": "Ship it"
+  },
+  {
+   "draft": "Mail me@example.org",
+   "to": "the team",
+   "text": "Mail me@example.org"
+  },
+  {
+   "draft": "@ everyone look",
+   "to": "the team",
+   "text": "@ everyone look"
+  },
+  {
+   "draft": "@lead",
+   "to": null,
+   "text": null
+  },
+  {
+   "draft": "   ",
+   "to": null,
+   "text": null
+  },
+  {
+   "draft": "",
+   "to": null,
+   "text": null
+  }
+ ],
+ "unknown_agent": [
+  {
+   "name": "builder-9",
+   "text": "No agent named builder-9 is on the board."
+  }
  ]
 }
