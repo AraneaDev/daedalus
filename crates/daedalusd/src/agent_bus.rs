@@ -196,10 +196,6 @@ impl Store {
         .map_err(|error| ProtoError::Internal(error.to_string()))?
     }
 
-    #[allow(
-        dead_code,
-        reason = "team start, stop and requests use this in the next task"
-    )]
     /// Changes the team record. Like `request`, the guard comes back with the feed so the
     /// nudger notes it before the next write on the workspace.
     pub(crate) async fn team(
@@ -218,10 +214,6 @@ impl Store {
         .map_err(|error| ProtoError::Internal(error.to_string()))?
     }
 
-    #[allow(
-        dead_code,
-        reason = "team start, stop and requests use this in the next task"
-    )]
     fn transact_team(
         &self,
         id: WorkspaceId,

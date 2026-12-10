@@ -2,6 +2,7 @@ mod action_calls;
 mod action_log;
 mod actions;
 mod agent_bridge;
+mod agent_teams;
 pub(crate) mod client_local;
 mod inspection;
 mod panes;
@@ -211,8 +212,10 @@ pub struct Registry {
     state_store: Option<StateStore>,
     agent_bus: crate::agent_bus::Store,
     /// Saved team shapes and the worktrees teams left behind.
-    #[allow(dead_code)] // Task 5 starts teams through this store.
     team_store: crate::agent_teams::store::TeamsStore,
+    /// One lock per workspace for starting, growing and stopping its team. Always taken before
+    /// the workspace lifecycle lock, never while holding it.
+    team_locks: std::sync::Mutex<HashMap<WorkspaceId, Arc<tokio::sync::Mutex<()>>>>,
     /// What the nudger still has to type into agent panes.
     agent_nudges: std::sync::Mutex<crate::agent_nudge::Nudges>,
     workbench_store: WorkbenchStore,
@@ -265,6 +268,7 @@ impl Registry {
             state_store,
             agent_bus,
             team_store: crate::agent_teams::store::TeamsStore::new(teams_path),
+            team_locks: Default::default(),
             agent_nudges: Default::default(),
             workbench_store: WorkbenchStore::new(workbench_directory),
             runner_completions: Default::default(),

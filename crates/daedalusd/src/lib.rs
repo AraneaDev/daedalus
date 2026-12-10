@@ -2,8 +2,6 @@ mod accept_backoff;
 mod agent_bus;
 pub mod agent_detector;
 mod agent_nudge;
-// Task 5 of the agent teams work starts teams through this module.
-#[allow(dead_code)]
 mod agent_teams;
 pub mod agent_token;
 mod event_broadcast;

@@ -484,6 +484,19 @@ impl Nudges {
     fn agent(&mut self, workspace: WorkspaceId, name: &str) -> &mut Agent {
         self.agents.entry((workspace, name.to_owned())).or_default()
     }
+
+    /// The brief waiting to be typed for `name`, and the pane it goes to.
+    #[cfg(all(test, unix))]
+    pub(crate) fn queued_brief(
+        &self,
+        workspace: WorkspaceId,
+        name: &str,
+    ) -> Option<(PaneId, &str)> {
+        self.agents
+            .get(&(workspace, name.to_owned()))
+            .and_then(|agent| agent.brief.as_ref())
+            .map(|brief| (brief.pane, brief.text.as_str()))
+    }
 }
 
 #[cfg(test)]

@@ -1,8 +1,4 @@
 mod plans;
-#[allow(
-    dead_code,
-    reason = "team start, stop and requests use this in the next task"
-)]
 mod team;
 
 pub(crate) use team::{TeamOp, TeamOpReply};

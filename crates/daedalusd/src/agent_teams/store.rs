@@ -38,6 +38,7 @@ fn key(root: &Path) -> String {
     root.to_string_lossy().into_owned()
 }
 
+#[allow(dead_code, reason = "the worktree and shape actions use this next")]
 fn invalid(message: &str) -> ProtoError {
     ProtoError::InvalidRequest(message.into())
 }
@@ -92,10 +93,12 @@ impl TeamsStore {
     }
 
     /// The shapes the person saved, not the built-in ones.
+    #[allow(dead_code, reason = "the worktree and shape actions use this next")]
     pub(crate) fn shapes(&self) -> Vec<TeamShape> {
         self.data().shapes.clone()
     }
 
+    #[allow(dead_code, reason = "the worktree and shape actions use this next")]
     pub(crate) fn save_shape(&self, shape: TeamShape) -> Result<(), ProtoError> {
         let name = shape.name.trim().to_string();
         if name.is_empty() {
@@ -124,6 +127,7 @@ impl TeamsStore {
         })
     }
 
+    #[allow(dead_code, reason = "the worktree and shape actions use this next")]
     pub(crate) fn delete_shape(&self, name: &str) -> Result<(), ProtoError> {
         self.update(|data| {
             let before = data.shapes.len();

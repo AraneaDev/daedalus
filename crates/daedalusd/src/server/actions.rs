@@ -255,13 +255,64 @@ async fn execute_domain(
                 committed,
             ))
         }
-        // Until the team registry exists, every team action is refused the same way.
-        ActionRequest::TeamStart { .. }
-        | ActionRequest::TeamStop { .. }
-        | ActionRequest::AgentStart { .. }
-        | ActionRequest::AgentRequestStart { .. }
-        | ActionRequest::AgentRequestDecline { .. }
-        | ActionRequest::TeamWorktrees { .. }
+        ActionRequest::TeamStart {
+            workspace_id,
+            name,
+            agents,
+            goal,
+            extra_agents,
+            cols,
+            rows,
+        } => {
+            require_person(origin)?;
+            let reply = registry
+                .team_start(workspace_id, name, agents, goal, extra_agents, (cols, rows))
+                .await?;
+            Ok(team_reply(reply, workspace_id))
+        }
+        ActionRequest::AgentStart {
+            workspace_id,
+            agents,
+            cols,
+            rows,
+        } => {
+            require_person(origin)?;
+            let reply = registry
+                .agents_start(workspace_id, agents, (cols, rows))
+                .await?;
+            Ok(team_reply(reply, workspace_id))
+        }
+        ActionRequest::AgentRequestStart {
+            workspace_id,
+            request,
+            agent,
+            cols,
+            rows,
+        } => {
+            require_person(origin)?;
+            let reply = registry
+                .agent_request_start(workspace_id, request, agent, (cols, rows))
+                .await?;
+            Ok(team_reply(reply, workspace_id))
+        }
+        ActionRequest::AgentRequestDecline {
+            workspace_id,
+            request,
+            reason,
+        } => {
+            require_person(origin)?;
+            let reply = registry
+                .agent_request_decline(workspace_id, request, reason)
+                .await?;
+            Ok(team_reply(reply, workspace_id))
+        }
+        ActionRequest::TeamStop { workspace_id } => {
+            require_person(origin)?;
+            let reply = registry.team_stop(workspace_id).await?;
+            Ok(team_reply(reply, workspace_id))
+        }
+        // Until the worktree and shape actions exist, they are refused the same way.
+        ActionRequest::TeamWorktrees { .. }
         | ActionRequest::TeamWorktreeRemove { .. }
         | ActionRequest::TeamWorktreeRemoveClean { .. }
         | ActionRequest::TeamShapes {}
@@ -279,6 +330,32 @@ async fn execute_domain(
         }
         request => registry.execute_workspace_action(request, session).await,
     }
+}
+
+/// Team actions are the person's: an agent or an automation never starts, stops or changes a
+/// team. The origins are the ones plan approval accepts.
+fn require_person(origin: ActionOrigin) -> Result<(), ProtoError> {
+    if matches!(
+        origin,
+        ActionOrigin::DaemonRpc | ActionOrigin::Http | ActionOrigin::HumanAuthenticated
+    ) {
+        Ok(())
+    } else {
+        Err(ProtoError::Unauthorized(
+            "Only the person can start, stop or change agent teams.".into(),
+        ))
+    }
+}
+
+fn team_reply(
+    reply: daedalus_proto::agent_team::Reply,
+    workspace_id: WorkspaceId,
+) -> (ActionValue, Option<WorkspaceId>, bool) {
+    (
+        ResponsePayload::AgentTeam(reply).into(),
+        Some(workspace_id),
+        true,
+    )
 }
 
 #[cfg(all(test, unix))]
@@ -480,5 +557,88 @@ mod tests {
             .unwrap_err();
         assert!(revoked.to_string().contains("no longer active"));
         registry.close_pane(lead).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn person_actions_are_refused_for_automation() {
+        let directory = tempfile::tempdir().unwrap();
+        let (events, _) = tokio::sync::broadcast::channel(8);
+        let registry = Registry::new(
+            Supervisor::with_mode(IsolationMode::PgidFallback),
+            ShellIntegration::prepare(directory.path()).unwrap(),
+            events,
+        );
+        let workspace_id = registry
+            .create_workspace("Team".into(), directory.path().into(), Default::default())
+            .await
+            .unwrap()
+            .id;
+        let requests = [
+            ActionRequest::TeamStart {
+                workspace_id,
+                name: "Team".into(),
+                agents: Vec::new(),
+                goal: None,
+                extra_agents: 2,
+                cols: 80,
+                rows: 24,
+            },
+            ActionRequest::AgentStart {
+                workspace_id,
+                agents: Vec::new(),
+                cols: 80,
+                rows: 24,
+            },
+            ActionRequest::AgentRequestStart {
+                workspace_id,
+                request: Uuid::new_v4(),
+                agent: None,
+                cols: 80,
+                rows: 24,
+            },
+            ActionRequest::AgentRequestDecline {
+                workspace_id,
+                request: Uuid::new_v4(),
+                reason: None,
+            },
+            ActionRequest::TeamStop { workspace_id },
+        ];
+        for request in requests {
+            let id = request.id();
+            for origin in [
+                ActionOrigin::AutomationAuthenticated,
+                ActionOrigin::DesktopDeclared,
+                ActionOrigin::CliDeclared,
+                ActionOrigin::DaemonBackground,
+                ActionOrigin::LocalHook,
+            ] {
+                let call = ActionCall {
+                    request_id: Some(Uuid::new_v4()),
+                    session_id: None,
+                    request: request.clone(),
+                };
+                assert_eq!(
+                    execute(&registry, call, origin).await,
+                    Err(ProtoError::Unauthorized(
+                        "Only the person can start, stop or change agent teams.".into()
+                    )),
+                    "{id} from {origin:?}"
+                );
+            }
+            // The person gets past the check to the action's own answer.
+            let call = ActionCall {
+                request_id: Some(Uuid::new_v4()),
+                session_id: None,
+                request,
+            };
+            assert!(
+                !matches!(
+                    execute(&registry, call, ActionOrigin::HumanAuthenticated).await,
+                    Err(ProtoError::Unauthorized(_))
+                ),
+                "{id} from the person"
+            );
+        }
+        registry.close_all().await;
     }
 }

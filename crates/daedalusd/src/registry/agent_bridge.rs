@@ -117,10 +117,6 @@ impl Registry {
         Ok((reply, changed))
     }
 
-    #[allow(
-        dead_code,
-        reason = "team start, stop and requests use this in the next task"
-    )]
     /// Changes the team record of workspace `id` and lets the nudger see what it recorded.
     pub(crate) async fn agent_team_op(
         &self,

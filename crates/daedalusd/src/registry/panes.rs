@@ -425,8 +425,6 @@ impl Registry {
     /// Starts one agent pane for a team: `launch.argv` run in `cwd`, with the client as its
     /// launch preset. Only team code reaches this, so no caller of `terminal.spawn` can pick a
     /// working directory or a preset.
-    // Task 5 of the agent teams work is the first caller outside the tests.
-    #[allow(dead_code)]
     pub(crate) async fn spawn_agent_pane(
         &self,
         workspace_id: WorkspaceId,

@@ -10,8 +10,6 @@ use std::path::Path;
 pub(crate) enum PromptArg {
     /// The last positional argument.
     Positional,
-    /// The argument after this flag.
-    Flag(&'static str),
     /// Not on the command line: the brief is typed into the pane once the client is up. Agy's
     /// `--prompt-interactive` was never seen to keep the session open after its answer.
     Typed,
@@ -91,11 +89,6 @@ pub(crate) fn launch(
         PromptArg::Typed => Some(brief),
         _ if !brief_on_command_line => Some(brief),
         PromptArg::Positional => {
-            argv.push(brief);
-            None
-        }
-        PromptArg::Flag(flag) => {
-            argv.push(flag.to_owned());
             argv.push(brief);
             None
         }

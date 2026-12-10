@@ -22,6 +22,8 @@ mod ipc_endpoints;
 mod process_terminals;
 #[path = "daemon_integration/state_persistence.rs"]
 mod state_persistence;
+#[path = "daemon_integration/typed_teams.rs"]
+mod typed_teams;
 #[path = "daemon_integration/typed_workbench.rs"]
 mod typed_workbench;
 #[path = "daemon_integration/workbench_sessions.rs"]

@@ -81,7 +81,6 @@ impl Plans {
             .collect()
     }
 
-    #[allow(dead_code, reason = "team joins use this in the next task")]
     /// Puts `name` on the team of the plan that is waiting, awaiting approval or running.
     pub(super) fn add_to_team(&mut self, name: &str) {
         if let Some(plan) = &mut self.active
