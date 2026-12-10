@@ -262,6 +262,8 @@ Removing one worktree follows these rules:
   `--confirm-unmerged`.
 - The branch is kept unless you pass `--delete-branch`. It is deleted only when it is merged
   into its base branch, or when you also pass `--confirm-unmerged`.
+- Ignored files in the worktree, such as `.env` files or build output, are deleted with it and
+  are not listed as changes.
 
 Remove all clean (`remove-clean`) is stricter. It removes only worktrees whose agent is off
 the board and that have no uncommitted changes and no commits beyond the base branch, and it
@@ -272,9 +274,9 @@ keeps their branches. Every other worktree stays, with the reason.
 Stop team (`agent team stop`) closes the terminal of every member and takes it off the board,
 then clears the team record and its waiting requests. Worktrees are kept. A member the active
 goal plan or a task still needs stays on the board, offline, and its outcome says why
-(`NAME  kept on the board  REASON`). A member whose terminal would not close also stays, with the error. The
-confirmation names the members and, with an active plan, says `Agents on the active goal plan
-stay on the board, offline, until you cancel the plan.`
+(`NAME  kept on the board  REASON`). A member whose terminal would not close also stays, with
+the error. The confirmation names the members and, with an active plan, says `Agents on the
+active goal plan stay on the board, offline, until you cancel the plan.`
 
 Closing a workspace stops its team first, but only once the close is allowed: a close the daemon
 would refuse leaves the team running. A close can also remove the clean worktrees of the folder

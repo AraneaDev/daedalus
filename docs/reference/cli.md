@@ -37,8 +37,8 @@ a workspace by directory. Commands that accept a workspace ID can use it without
 [Agent Board contract](agent-board.md#agent-teams) describes the rules behind these commands.
 Only you can start, stop or change a team: an agent token gets `Only the person can start, stop or
 change agent teams.` and may only list requests. Every subcommand takes `--workspace ID` or
-`--dir PATH`, and `--json` prints the daemon's reply instead of short text. Inside an agent
-terminal, the workspace is the terminal's own.
+`--dir PATH`, and `--json` prints the daemon's reply instead of short text (see
+[JSON output](#json-output)). Inside an agent terminal, the workspace is the terminal's own.
 
 ```bash
 # See the shapes, then start a team with a goal for its lead
@@ -63,13 +63,13 @@ daedalus-ctl agent team remove-clean
 | --- | --- |
 | `start --shape NAME \| --file PATH [--goal TEXT] [--extra N]` | Start a team from a built-in or saved shape, or from a JSON shape file. `--goal` hands a goal to the lead and needs a lead role. `--extra` is how many extra agents the lead may request, 0–4, default 2. Refused while a team is running. |
 | `add --role ROLE --client C [--model M] [--count N] [--worktree] [--auto-approve]` | Start more agents next to the running team. `--client` is `claude`, `codex` or `agy`, `--count` is 1–8 (default 1), `--worktree` gives each agent its own `team/NAME` branch and `--auto-approve` starts the agents with their client's approval prompts off. These agents never count against the lead's allowance. |
-| `stop [--yes]` | Close every member's terminal and take it off the board. Worktrees are kept. It asks `Stop team?` first unless you pass `--yes`. |
+| `stop [--yes]` | Close every member's terminal and take it off the board, then clear the team and its waiting requests. A member the active goal plan or a task still needs stays on the board, offline, until you cancel the plan. Worktrees are kept. It asks `Stop team?` first unless you pass `--yes`. |
 | `requests` | List the requests waiting for you, each with its ID, the headline and the reason. Agents may run this too. |
 | `start-request ID` | Start the agent a request asks for. |
 | `decline-request ID [--reason TEXT]` | Decline a request. The lead gets a message with your reason. |
 | `worktrees` | List the worktrees the team left behind, with branch, agent, uncommitted changes and commits ahead of the base branch. |
-| `remove-worktree PATH [--confirm-changes] [--close-agent] [--delete-branch] [--confirm-unmerged]` | Remove one team worktree. See the [removal rules](agent-board.md#team-worktrees). |
-| `remove-clean` | Remove every team worktree with no uncommitted changes and no commits beyond its base. Branches stay. |
+| `remove-worktree PATH [--confirm-changes] [--close-agent] [--delete-branch] [--confirm-unmerged]` | Remove one team worktree. `PATH` may be relative or end in a slash; it has to name a worktree `worktrees` lists. Ignored files in it, such as `.env` or build output, are deleted with it. See the [removal rules](agent-board.md#team-worktrees). |
+| `remove-clean` | Remove every team worktree whose agent is off the board and that has no uncommitted changes and no commits beyond its base. Branches stay. |
 | `shapes` | List the built-in shapes (`Solo`, `Lead + 2 builders`, `Build + review`) and your saved ones. |
 | `save-shape --file PATH` | Save a shape from a JSON file. |
 | `delete-shape NAME` | Delete a saved shape. |
@@ -92,6 +92,23 @@ Agent names come from the role in lowercase with dashes: `lead`, `builder-1`, `b
 A name already on the board, or one whose `team/NAME` branch a kept worktree holds, is skipped.
 `start` and `add` print one line per agent, `NAME  started` or `NAME  failed  REASON`, and
 `The goal was not sent  REASON` when the lead could not receive the goal.
+
+### JSON output
+
+With `--json`, standard output carries one JSON object and nothing else:
+
+- `start`, `add`, `start-request`, `decline-request`, `stop`, `worktrees`, `remove-worktree`,
+  `remove-clean`, `shapes`, `save-shape` and `delete-shape` print the daemon's team reply. Its
+  `kind` is `started`, `declined`, `stopped`, `worktrees`, `removed` or `shapes`; `save-shape`
+  and `delete-shape` reply with the shapes as they are after the change.
+- `requests` prints `{"kind": "agent_requests", "team": TEAM, "agent_requests": [...]}`, read
+  from the board. `team` is `null` when no team is running.
+- `request-agent` prints the agent bus reply, `{"kind": "updated", "sequence": N}`, like the
+  other agent commands.
+
+There is no prompt to answer under `--json`, so `stop` without `--yes` is refused with `With
+--json there is no prompt to answer. Pass --yes to stop the team.` The list of changes
+`remove-worktree --confirm-changes` removes goes to standard error.
 
 ### Request an agent
 

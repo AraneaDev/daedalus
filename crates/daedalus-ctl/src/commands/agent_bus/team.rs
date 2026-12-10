@@ -171,7 +171,9 @@ async fn send(
         client.request(ClientMessage::ExecuteActionV2(Box::new(call))),
     )
     .await
-    .map_err(|_| "The daemon did not answer. Read agent team before retrying.")??;
+    .map_err(|_| {
+        "The daemon did not answer in time. Run agent team to see what changed before retrying."
+    })??;
     match response {
         ResponsePayload::ActionV2(reply) => match reply.result {
             ActionValue::Rpc(value) => Ok(*value),
@@ -222,6 +224,40 @@ async fn shapes(
         Reply::Shapes { builtin, saved } => Ok((builtin, saved)),
         _ => Err("The daemon did not return the shapes.".into()),
     }
+}
+
+/// The `--json` form of `agent team requests`: the board's team and its waiting requests,
+/// labeled like the daemon's team replies.
+fn requests_json(board: &Board) -> serde_json::Value {
+    serde_json::json!({
+        "kind": "agent_requests",
+        "team": board.team,
+        "agent_requests": board.agent_requests,
+    })
+}
+
+/// Under `--json` nobody is there to answer a prompt.
+fn stop_needs_yes(json: bool, yes: bool) -> Result<(), ClientError> {
+    if json && !yes {
+        return Err(
+            "With --json there is no prompt to answer. Pass --yes to stop the team.".into(),
+        );
+    }
+    Ok(())
+}
+
+/// The changes a `--confirm-changes` removal takes with it. Under `--json` the list goes to
+/// stderr, so stdout carries only the daemon's reply.
+fn changes_notice(changes: &[String]) -> Option<String> {
+    if changes.is_empty() {
+        return None;
+    }
+    let mut notice = String::from("Removing these changes with the worktree:");
+    for change in changes {
+        notice.push_str("\n  ");
+        notice.push_str(change);
+    }
+    Some(notice)
 }
 
 fn confirmed(question: &str) -> Result<bool, ClientError> {
@@ -345,6 +381,7 @@ pub(super) async fn run(
             show(&reply, json, || text::started(&reply))
         }
         TeamAction::Stop { yes } => {
+            stop_needs_yes(json, yes)?;
             if !yes {
                 let board = board(client, workspace_id).await?;
                 let Some(team) = board.team else {
@@ -368,7 +405,7 @@ pub(super) async fn run(
         TeamAction::Requests => {
             let board = board(client, workspace_id).await?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&board.agent_requests)?);
+                println!("{}", serde_json::to_string_pretty(&requests_json(&board))?);
                 return Ok(());
             }
             println!("{}", text::requests(&board));
@@ -403,13 +440,9 @@ pub(super) async fn run(
             show(&reply, json, || "Declined the request.".into())
         }
         TeamAction::Worktrees => {
-            let listed = worktrees(client, workspace_id).await?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&listed)?);
-                return Ok(());
-            }
-            println!("{}", text::worktrees(&listed));
-            Ok(())
+            let worktrees = worktrees(client, workspace_id).await?;
+            let lines = text::worktrees(&worktrees);
+            show(&Reply::Worktrees { worktrees }, json, || lines)
         }
         TeamAction::RemoveWorktree {
             path,
@@ -418,16 +451,21 @@ pub(super) async fn run(
             delete_branch,
             confirm_unmerged,
         } => {
+            // The daemon matches its own records exactly, so send the path it listed rather
+            // than the one typed, which may be relative or end in a slash.
+            let status = worktrees(client, workspace_id)
+                .await?
+                .into_iter()
+                .find(|status| same_path(&status.path, &path))
+                .ok_or(
+                    "This workspace has no team worktree at that path. Run: agent team worktrees",
+                )?;
             let confirmed_changes = if confirm_changes {
-                let status = worktrees(client, workspace_id)
-                    .await?
-                    .into_iter()
-                    .find(|status| same_path(&status.path, &path))
-                    .ok_or("This workspace has no team worktree at that path.")?;
-                if !status.changes.is_empty() {
-                    println!("Removing these changes with the worktree:");
-                    for change in &status.changes {
-                        println!("  {change}");
+                if let Some(notice) = changes_notice(&status.changes) {
+                    if json {
+                        eprintln!("{notice}");
+                    } else {
+                        println!("{notice}");
                     }
                 }
                 status.changes
@@ -438,7 +476,7 @@ pub(super) async fn run(
                 client,
                 ActionRequest::TeamWorktreeRemove {
                     workspace_id,
-                    path,
+                    path: status.path,
                     confirmed_changes,
                     close_agent,
                     delete_branch,
@@ -460,12 +498,8 @@ pub(super) async fn run(
         }
         TeamAction::Shapes => {
             let (builtin, saved) = shapes(client).await?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&(builtin, saved))?);
-                return Ok(());
-            }
-            println!("{}", text::shapes(&builtin, &saved));
-            Ok(())
+            let lines = text::shapes(&builtin, &saved);
+            show(&Reply::Shapes { builtin, saved }, json, || lines)
         }
         TeamAction::SaveShape { file } => {
             let shape = shape_from_json(&super::super::document_io::read_input(&file)?)?;
@@ -490,11 +524,15 @@ pub(super) async fn run(
     }
 }
 
-fn same_path(left: &Path, right: &Path) -> bool {
-    left == right
+/// Whether a listed worktree path and a typed one name the same folder. The typed one may be
+/// relative, end in a slash, or no longer exist on disk.
+fn same_path(listed: &Path, typed: &Path) -> bool {
+    let typed_absolute = std::path::absolute(typed).ok();
+    listed == typed
+        || typed_absolute.as_deref() == Some(listed)
         || matches!(
-            (left.canonicalize(), right.canonicalize()),
-            (Ok(left), Ok(right)) if left == right
+            (listed.canonicalize(), typed.canonicalize()),
+            (Ok(listed), Ok(typed)) if listed == typed
         )
 }
 
@@ -514,12 +552,16 @@ pub(super) async fn request_agent_from_pane(
         Some(model) => format!("{} · {model}", agent_client.label()),
         None => agent_client.label().to_owned(),
     };
-    let reply = send(
+    let reply = match send(
         client,
         request_agent(workspace, from, role.clone(), agent_client, model, reason),
         REQUEST_TIMEOUT,
     )
-    .await?;
+    .await?
+    {
+        ResponsePayload::AgentBus(reply) => reply,
+        other => return Err(crate::unexpected_response(other)),
+    };
     if json {
         println!("{}", serde_json::to_string_pretty(&reply)?);
     } else {
@@ -674,5 +716,36 @@ mod tests {
             (from.as_str(), client.as_str(), sent_model.as_deref()),
             ("lead", "codex", Some("gpt-6.2-sol"))
         );
+    }
+
+    #[test]
+    fn json_output_is_one_labeled_object_and_prompts_stay_off_stdout() {
+        assert_eq!(
+            requests_json(&Board::default()),
+            serde_json::json!({"kind": "agent_requests", "team": null, "agent_requests": []})
+        );
+        assert_eq!(
+            stop_needs_yes(true, false).unwrap_err().to_string(),
+            "With --json there is no prompt to answer. Pass --yes to stop the team."
+        );
+        assert!(stop_needs_yes(true, true).is_ok() && stop_needs_yes(false, false).is_ok());
+        assert_eq!(changes_notice(&[]), None);
+        assert_eq!(
+            changes_notice(&["M src/lib.rs".into(), "?? notes.txt".into()]).unwrap(),
+            "Removing these changes with the worktree:\n  M src/lib.rs\n  ?? notes.txt"
+        );
+    }
+
+    #[test]
+    fn a_typed_worktree_path_matches_its_listed_path() {
+        let here = std::env::current_dir().unwrap();
+        let listed = here.join("src");
+        assert!(same_path(&listed, Path::new("src")));
+        assert!(same_path(&listed, Path::new("src/")));
+        assert!(same_path(&listed, Path::new("./src/../src")));
+        // A worktree folder that is already gone still matches the path that was typed.
+        let gone = here.join("no-such-worktree");
+        assert!(same_path(&gone, Path::new("no-such-worktree/")));
+        assert!(!same_path(&listed, Path::new("tests")));
     }
 }

@@ -850,8 +850,9 @@ async fn dae_short_forms_resolve_the_workspace_and_participant_from_the_pane() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_person_starts_a_team_from_the_cli_and_the_lead_requests_an_agent() {
+    use daedalus_proto::WorkspaceId;
     use daedalus_proto::agent_bus::Board;
-    use daedalus_proto::{WorkspaceId, agent_team::Team};
+    use daedalus_proto::agent_team::{Reply as TeamReply, Team};
     use daedalusd::agent_token::AgentKey;
     use std::os::unix::fs::PermissionsExt;
 
@@ -957,6 +958,31 @@ async fn a_person_starts_a_team_from_the_cli_and_the_lead_requests_an_agent() {
         asked,
         "Asked the person for Docs (Claude). You will get a message when they answer."
     );
+    // Under --json the lead gets the daemon's bus reply, like every other agent command.
+    let asked = stdout(
+        as_lead(&[
+            "request-agent",
+            "--role",
+            "Tests",
+            "--client",
+            "codex",
+            "--model",
+            "gpt-6.2-sol",
+            "--reason",
+            "Needs tests.",
+            "--json",
+        ])
+        .output()
+        .await
+        .unwrap(),
+    );
+    assert!(
+        matches!(
+            serde_json::from_str::<Reply>(&asked),
+            Ok(Reply::Updated { .. })
+        ),
+        "{asked}"
+    );
     let requests = stdout(
         person(&["agent", "team", "requests", "--workspace", &workspace])
             .output()
@@ -967,6 +993,46 @@ async fn a_person_starts_a_team_from_the_cli_and_the_lead_requests_an_agent() {
         requests.contains("lead wants another agent: Claude as Docs (1 of 2 extra)")
             && requests.contains("Reason: Needs docs."),
         "{requests}"
+    );
+
+    // Every --json team listing is one labeled object on stdout.
+    let json = |args: &[&str]| {
+        let mut command = person(&["agent", "team"]);
+        command
+            .args(args)
+            .args(["--workspace", &workspace, "--json"]);
+        command
+    };
+    let listed: serde_json::Value =
+        serde_json::from_str(&stdout(json(&["requests"]).output().await.unwrap())).unwrap();
+    assert_eq!(listed["kind"], "agent_requests");
+    assert_eq!(listed["team"]["name"], "Solo");
+    assert_eq!(listed["agent_requests"].as_array().unwrap().len(), 2);
+    assert_eq!(listed["agent_requests"][1]["model"], "gpt-6.2-sol");
+    let shapes = stdout(json(&["shapes"]).output().await.unwrap());
+    assert!(
+        matches!(
+            serde_json::from_str::<TeamReply>(&shapes),
+            Ok(TeamReply::Shapes { ref builtin, .. }) if builtin.len() == 3
+        ),
+        "{shapes}"
+    );
+    let worktrees = stdout(json(&["worktrees"]).output().await.unwrap());
+    assert_eq!(
+        serde_json::from_str::<TeamReply>(&worktrees).unwrap(),
+        TeamReply::Worktrees {
+            worktrees: Vec::new()
+        }
+    );
+    // There is no prompt to answer under --json, so stop asks for --yes and prints nothing.
+    let unconfirmed = json(&["stop"]).output().await.unwrap();
+    assert_eq!(unconfirmed.status.code(), Some(1));
+    assert!(unconfirmed.stdout.is_empty(), "{:?}", unconfirmed.stdout);
+    assert!(
+        String::from_utf8_lossy(&unconfirmed.stderr)
+            .contains("With --json there is no prompt to answer. Pass --yes to stop the team."),
+        "{}",
+        String::from_utf8_lossy(&unconfirmed.stderr)
     );
 
     // Starting a team is the person's.
