@@ -32,6 +32,9 @@ struct Data {
 pub(crate) struct TeamsStore {
     path: Option<PathBuf>,
     data: Mutex<Data>,
+    /// Set when the file exists but could not be read: every write is refused with this
+    /// message, so the person's shapes and records are never replaced by an empty store.
+    unreadable: Option<String>,
 }
 
 fn key(root: &Path) -> String {
@@ -42,26 +45,58 @@ fn invalid(message: &str) -> ProtoError {
     ProtoError::InvalidRequest(message.into())
 }
 
+fn unix_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis())
+}
+
+/// What loading the file found: the data, or why writes must be refused.
+fn load(path: &Path) -> Result<Data, String> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Data::default()),
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "cannot read agent-teams.json; agent teams are not saved until it can be read");
+            return Err(format!(
+                "Agent teams are not saved because agent-teams.json could not be read ({error}). Fix {} and restart the daemon.",
+                path.display()
+            ));
+        }
+    };
+    let error = match serde_json::from_slice(&bytes) {
+        Ok(data) => return Ok(data),
+        Err(error) => error,
+    };
+    let mut aside = path.as_os_str().to_owned();
+    aside.push(format!(".corrupt-{}", unix_ms()));
+    let aside = PathBuf::from(aside);
+    match std::fs::rename(path, &aside) {
+        Ok(()) => {
+            tracing::warn!(path = %path.display(), aside = %aside.display(), %error, "agent-teams.json is not valid; moved it aside and started with no saved shapes or worktree records");
+            Ok(Data::default())
+        }
+        Err(rename_error) => {
+            tracing::warn!(path = %path.display(), %error, %rename_error, "agent-teams.json is not valid and could not be moved aside; agent teams are not saved");
+            Err(format!(
+                "Agent teams are not saved because agent-teams.json could not be read ({error}). Fix {} and restart the daemon.",
+                path.display()
+            ))
+        }
+    }
+}
+
 impl TeamsStore {
     pub(crate) fn new(path: Option<PathBuf>) -> Self {
-        let data = path
-            .as_deref()
-            .and_then(|path| match std::fs::read(path) {
-                Ok(bytes) => serde_json::from_slice(&bytes)
-                    .map_err(|error| {
-                        tracing::warn!(path = %path.display(), %error, "ignoring unreadable agent-teams.json");
-                    })
-                    .ok(),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => {
-                    tracing::warn!(path = %path.display(), %error, "cannot read agent-teams.json");
-                    None
-                }
-            })
-            .unwrap_or_default();
+        let (data, unreadable) = match path.as_deref().map(load) {
+            None => (Data::default(), None),
+            Some(Ok(data)) => (data, None),
+            Some(Err(message)) => (Data::default(), Some(message)),
+        };
         Self {
             path,
             data: Mutex::new(data),
+            unreadable,
         }
     }
 
@@ -76,6 +111,9 @@ impl TeamsStore {
         &self,
         change: impl FnOnce(&mut Data) -> Result<(), ProtoError>,
     ) -> Result<(), ProtoError> {
+        if let Some(message) = &self.unreadable {
+            return Err(ProtoError::IoError(message.clone()));
+        }
         let mut guard = self.data();
         let mut next = Data {
             shapes: guard.shapes.clone(),
@@ -248,5 +286,57 @@ mod tests {
         empty.rows.clear();
         assert!(store.save_shape(empty).is_err());
         assert!(store.shapes().is_empty());
+    }
+
+    #[test]
+    fn a_corrupt_file_is_moved_aside_before_anything_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("agent-teams.json");
+        std::fs::write(&file, b"{ not json").unwrap();
+        let store = TeamsStore::new(Some(file.clone()));
+        assert!(store.shapes().is_empty());
+        let aside: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("agent-teams.json.corrupt-"))
+            .collect();
+        assert_eq!(aside.len(), 1, "{aside:?}");
+        assert_eq!(
+            std::fs::read(dir.path().join(&aside[0])).unwrap(),
+            b"{ not json"
+        );
+        store.save_shape(shape("Mine")).unwrap();
+        assert_eq!(TeamsStore::new(Some(file)).shapes(), vec![shape("Mine")]);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory in place of the file fails to read with an error other than NotFound.
+        let file = dir.path().join("agent-teams.json");
+        std::fs::create_dir(&file).unwrap();
+        let store = TeamsStore::new(Some(file.clone()));
+        let error = store.save_shape(shape("Mine")).unwrap_err();
+        let ProtoError::IoError(message) = error else {
+            panic!("expected an I/O refusal, got {error:?}");
+        };
+        assert!(
+            message.starts_with(
+                "Agent teams are not saved because agent-teams.json could not be read"
+            ),
+            "{message}"
+        );
+        assert!(
+            store
+                .record_worktree(Path::new("/r"), record("/wt/a"))
+                .is_err()
+        );
+        assert!(
+            store
+                .forget_worktree(Path::new("/r"), Path::new("/wt/a"))
+                .is_err()
+        );
+        assert!(store.shapes().is_empty());
+        assert!(file.is_dir());
     }
 }
