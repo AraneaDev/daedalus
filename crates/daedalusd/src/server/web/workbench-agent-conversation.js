@@ -246,7 +246,10 @@ function feedItems(view, visible, briefs) {
   return entries(visible).flatMap((entry) => {
     if (entry.run) {
       const [first, ...rest] = entry.run;
-      const open = state.open.has(first.sequence);
+      const sequences = entry.run.map((event) => event.sequence);
+      // A run stays open by any of its events, so it stays open as it grows and as the
+      // window drops its oldest events.
+      const open = sequences.some((sequence) => state.open.has(sequence));
       const key = "run-" + first.sequence;
       const texts = entry.run.map((event) => line(event, briefs));
       const render = () => {
@@ -254,9 +257,16 @@ function feedItems(view, visible, briefs) {
         item.className = "board-fold";
         item.dataset.focusGroup = key;
         const summary = open ? texts[0] : foldLine(first.at_ms ?? 0, first, rest.length, undefined, describeAgentEvent);
+        // The row is updated in place as the run grows, so the toggle reads the run it is in
+        // when pressed rather than the one it was drawn for.
         const toggle = button(foldToggle(rest.length, open), () => {
-          if (open) state.open.delete(first.sequence);
-          else state.open.add(first.sequence);
+          const row = toggle.closest("li");
+          const members = JSON.parse(row?.dataset.entrySequences ?? "[]");
+          if (members.some((sequence) => state.open.has(sequence))) {
+            for (const sequence of members) state.open.delete(sequence);
+          } else {
+            for (const sequence of members) state.open.add(sequence);
+          }
           renderConversation(view);
         });
         toggle.dataset.focusKey = "fold";
@@ -264,9 +274,9 @@ function feedItems(view, visible, briefs) {
         item.append(Object.assign(element("span", summary), { className: "board-fold-line" }), toggle);
         return item;
       };
-      const items = [[key, JSON.stringify([open, texts[0], rest.length]), render]];
+      const items = [[key, JSON.stringify([open, texts[0], rest.length]), render, sequences]];
       if (open) {
-        rest.forEach((event, index) => items.push(["run-" + first.sequence + "-" + event.sequence,
+        rest.forEach((event, index) => items.push(["row-" + event.sequence,
           JSON.stringify(texts[index + 1]), () => eventRow(quiet(texts[index + 1]))]));
       }
       return items;
@@ -299,36 +309,70 @@ function feedItems(view, visible, briefs) {
         return item;
       }]];
     }
-    return [[key, JSON.stringify(text), () => eventRow(quiet(text))]];
+    const sequences = isRoutine(event) ? [event.sequence] : undefined;
+    return [[key, JSON.stringify(text), () => eventRow(quiet(text)), sequences]];
   });
 }
 
-// Brings the feed up to date. New entries after the ones already shown are appended, so the
-// log announces only them; any other change draws the feed again and keeps focus on the
-// control it was on.
+// Brings the feed up to date in place, so the log announces only what is new. A shown entry
+// keeps its row: a changed one is updated where it stands, a routine event that a run absorbs
+// or that loses its oldest events keeps the run's row, and entries that left the window or the
+// filter are removed. Only entries not shown before are inserted.
 function renderFeed(feed, items) {
-  const current = [...feed.children];
-  const appendOnly = current.length <= items.length && current.every((node, index) =>
-    node.dataset.entryKey === items[index][0] && node.dataset.entrySignature === items[index][1]);
-  const build = ([key, signature, render]) => {
-    const node = render();
-    node.dataset.entryKey = key;
-    node.dataset.entrySignature = signature;
-    return node;
+  const byKey = new Map([...feed.children].map((node) => [node.dataset.entryKey, node]));
+  const used = new Set();
+  const claim = ([key, , , sequences]) => {
+    const exact = byKey.get(key);
+    if (exact && !used.has(exact)) return exact;
+    if (!sequences) return null;
+    // A run keyed by an event the window dropped, or a lone event that became a run.
+    return [...feed.children].find((node) => !used.has(node) && !items.some(([other]) => other === node.dataset.entryKey) &&
+      node.dataset.entrySequences && JSON.parse(node.dataset.entrySequences).some((sequence) => sequences.includes(sequence))) ?? null;
   };
-  if (appendOnly) {
-    feed.append(...items.slice(current.length).map(build));
+  const active = document.activeElement;
+  const hadFocus = feed.contains(active);
+  const nodes = items.map((item) => {
+    const [key, signature, render, sequences] = item;
+    let node = claim(item);
+    if (!node) node = render();
+    else if (node.dataset.entrySignature !== signature) patch(node, render());
+    used.add(node);
+    // Only differing values are written: rewriting an equal one still counts as a change.
+    const marks = { entryKey: key, entrySignature: signature, entrySequences: sequences && JSON.stringify(sequences) };
+    for (const [name, value] of Object.entries(marks)) {
+      if (value === undefined) delete node.dataset[name];
+      else if (node.dataset[name] !== value) node.dataset[name] = value;
+    }
+    return node;
+  });
+  for (const node of [...feed.children]) if (!used.has(node)) node.remove();
+  let cursor = feed.firstChild;
+  for (const node of nodes) {
+    if (node === cursor) cursor = cursor.nextSibling;
+    else feed.insertBefore(node, cursor);
+  }
+  if (hadFocus && !feed.contains(active)) boardRegionFocus().focus({ preventScroll: true });
+}
+
+// Makes a shown row read like a freshly drawn one while keeping its nodes, so a screen reader
+// hears only the text that changed. Rows whose shape changed take the fresh children.
+function patch(target, source) {
+  if (target.nodeType === Node.TEXT_NODE) {
+    if (target.nodeValue !== source.nodeValue) target.nodeValue = source.nodeValue;
     return;
   }
-  const active = document.activeElement;
-  const focusKey = feed.contains(active) && active.matches("button")
-    ? [active.closest("[data-focus-group]")?.dataset.focusGroup, active.dataset.focusKey] : null;
-  feed.replaceChildren(...items.map(build));
-  if (focusKey) {
-    const replacement = [...feed.querySelectorAll("button")].find((control) =>
-      control.closest("[data-focus-group]")?.dataset.focusGroup === focusKey[0] &&
-      control.dataset.focusKey === focusKey[1]);
-    (replacement ?? boardRegionFocus()).focus({ preventScroll: true });
+  for (const { name } of [...target.attributes]) {
+    if (!source.hasAttribute(name) && !name.startsWith("data-entry-")) target.removeAttribute(name);
+  }
+  for (const { name, value } of source.attributes) {
+    if (target.getAttribute(name) !== value) target.setAttribute(name, value);
+  }
+  const from = [...target.childNodes];
+  const to = [...source.childNodes];
+  if (from.length === to.length && from.every((node, index) => node.nodeName === to[index].nodeName)) {
+    from.forEach((node, index) => patch(node, to[index]));
+  } else {
+    target.replaceChildren(...to);
   }
 }
 

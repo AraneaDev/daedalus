@@ -853,6 +853,83 @@ test("Agent Board conversation folds routine events and never folds blocked resu
   await page.locator("#board-result-detail").getByText(/Waiting for review/).waitFor();
 });
 
+test("Agent Board conversation updates shown rows in place as runs grow and the window drops old events", async (t) => {
+  // A run of three at the top, 506 messages, then one lone routine event: 510 events, near the
+  // 512 the browser keeps.
+  const routine = (sequence) => ({ sequence, kind: "orchestrator_selected", name: "lead" });
+  const message = (sequence) => ({ sequence, kind: "message", from: "lead", to: "builder", text: "Note " + sequence });
+  const { page, feed, state } = await openConversation(t, (state) => {
+    state.board.participants = [agent("lead", 0), agent("builder", 1)];
+    state.board.recent = [1, 2, 3].map(routine);
+    for (let sequence = 4; sequence <= 509; sequence++) state.board.recent.push(message(sequence));
+    state.board.recent.push(routine(510));
+  });
+  await feed.getByText("Note 509", { exact: true }).waitFor();
+  await page.waitForFunction(() => !boardView.timelineRead);
+  assert.equal(await feed.locator(":scope > li").count(), 508);
+  // Marks every shown row, then records which top-level rows a refresh inserts or removes and
+  // which rows it touches inside.
+  const step = async (event, change) => {
+    await page.evaluate(() => {
+      const list = document.getElementById("board-feed");
+      [...list.children].forEach((node, index) => { node.mark ??= "row-" + index; });
+      window.feedChanges = { added: [], removed: [], touched: new Set() };
+      window.feedObserver?.disconnect();
+      window.feedObserver = new MutationObserver((records) => {
+        for (const record of records) {
+          if (record.target === list) {
+            for (const node of record.addedNodes) window.feedChanges.added.push(node.textContent);
+            for (const node of record.removedNodes) window.feedChanges.removed.push(node.mark ?? node.textContent);
+          } else {
+            const row = (record.target.nodeType === Node.TEXT_NODE ? record.target.parentElement : record.target).closest("#board-feed > li");
+            window.feedChanges.touched.add(row?.mark ?? "new");
+          }
+        }
+      });
+      window.feedObserver.observe(list, { childList: true, subtree: true, characterData: true, attributes: true });
+      window.feedMarks = [...list.children].map((node) => node.mark);
+    });
+    state.board.recent.push(event);
+    await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
+    await page.waitForFunction((sequence) => !boardView.timelineRead &&
+      boardView.timeline?.events.at(-1)?.sequence === sequence, event.sequence);
+    await change();
+    const result = await page.evaluate(() => {
+      const list = document.getElementById("board-feed");
+      return { ...window.feedChanges, touched: [...window.feedChanges.touched],
+        kept: window.feedMarks.filter((mark) => [...list.children].some((node) => node.mark === mark)).length,
+        marks: window.feedMarks.length };
+    });
+    return result;
+  };
+  const fold = feed.locator(".board-fold");
+  // The lone event becomes a run: its row turns into the fold, nothing is inserted.
+  let changes = await step(routine(511), () => fold.nth(1).waitFor());
+  assert.deepEqual(changes.added, []);
+  assert.deepEqual(changes.removed, []);
+  assert.equal(changes.kept, changes.marks);
+  assert.deepEqual(changes.touched, ["row-507"]);
+  // The run grows: only its fold line and toggle change.
+  changes = await step(routine(512), () => fold.nth(1).getByRole("button", { name: copyFixture.fold_toggle[0].text, exact: true }).waitFor());
+  assert.deepEqual([changes.added, changes.removed, changes.touched], [[], [], ["row-507"]]);
+  assert.equal(changes.kept, changes.marks);
+  // A new message pushes the oldest event out of the 512 the browser keeps: the top run keeps its
+  // row with one event fewer, and only the message is inserted.
+  changes = await step(message(513), () => feed.getByText("Note 513", { exact: true }).waitFor());
+  assert.deepEqual(changes.added, [await feed.locator(":scope > li").last().textContent()]);
+  assert.deepEqual(changes.removed, []);
+  assert.deepEqual(changes.touched, ["row-0"]);
+  assert.equal(changes.kept, changes.marks);
+  assert.equal(await page.evaluate(() => boardView.timeline.events[0].sequence), 2);
+  // Once the run is down to one event its row reads as that event; nothing else is redrawn.
+  changes = await step(message(514), () =>
+    page.waitForFunction(() => document.querySelectorAll("#board-feed .board-fold").length === 1));
+  assert.deepEqual(changes.removed, []);
+  assert.equal(changes.added.length, 1);
+  assert.deepEqual(changes.touched, ["row-0"]);
+  assert.equal(changes.kept, changes.marks);
+});
+
 test("Agent Board sends a plain message to the team and an @name message to one agent as the person", async (t) => {
   const { page, feed, compose, calls, conversation } = await openConversation(t, (state) => {
     state.board.participants = [agent("lead", 0), agent("builder", 1)];
@@ -966,4 +1043,37 @@ test("Agent Board conversation agent filter shows both directions and results", 
   assert.deepEqual(await shown(), ["From docs"]);
   await filters.getByRole("button", { name: labels.filter_all, exact: true }).click();
   assert.deepEqual(await shown(), ["From docs", "Completed · docs · Check release notes"]);
+});
+
+test("Agent Board conversation box shows its whole placeholder on a wide board and fits a phone", async (t) => {
+  const { page, board } = await openMissionBoard(t, mission.viewport.wide);
+  const measure = () => page.evaluate(() => {
+    const field = document.getElementById("board-compose-text");
+    const form = document.getElementById("board-compose");
+    const send = document.getElementById("board-compose-send");
+    const column = document.getElementById("board-conversation");
+    const style = getComputedStyle(field);
+    const probe = document.createElement("span");
+    probe.style.font = style.font;
+    Object.assign(probe.style, { whiteSpace: "pre", display: "inline-block", position: "absolute" });
+    probe.textContent = field.placeholder;
+    document.body.append(probe);
+    const placeholder = probe.getBoundingClientRect().width;
+    probe.remove();
+    const room = field.clientWidth - parseFloat(style.paddingInlineStart) - parseFloat(style.paddingInlineEnd);
+    const rect = (node) => node.getBoundingClientRect();
+    return { placeholder, room, field: rect(field).width, column: column.clientWidth,
+      formRight: rect(form).right, sendRight: rect(send).right, columnRight: rect(column).right,
+      overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth };
+  });
+  await board.locator("#board-compose-text").waitFor();
+  const wide = await measure();
+  assert(wide.room >= wide.placeholder, `the placeholder fits: ${JSON.stringify(wide)}`);
+  assert(wide.sendRight <= wide.columnRight + 0.5, `Send stays in the column: ${JSON.stringify(wide)}`);
+  await page.setViewportSize(mission.viewport.compact);
+  await page.waitForFunction(() => document.documentElement.clientWidth === 390);
+  const phone = await measure();
+  assert.equal(phone.overflow, 0, `the page does not scroll sideways: ${JSON.stringify(phone)}`);
+  assert(phone.sendRight <= phone.columnRight + 0.5, `Send stays in the column: ${JSON.stringify(phone)}`);
+  assert(phone.room >= phone.placeholder, `the placeholder fits on a phone: ${JSON.stringify(phone)}`);
 });

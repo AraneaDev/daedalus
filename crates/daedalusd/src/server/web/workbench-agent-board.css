@@ -644,9 +644,11 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 #board-compose { inset-block-end: 0; display: grid; gap: var(--space-1); padding-block: var(--space-1); }
 #board-compose-error { margin: 0; padding-inline: 9px; }
 #board-compose-error[hidden] { display: none; }
-.board-compose-row { display: flex; gap: var(--space-1); min-inline-size: 0; }
-#agent-board #board-compose-text { flex: 1 1 auto; min-inline-size: 0; }
-#board-compose-send { flex: none; white-space: nowrap; }
+/* The box keeps room for its whole placeholder; when the column cannot also fit Send beside
+   it, Send wraps under the box at its end. */
+.board-compose-row { display: flex; flex-wrap: wrap; gap: var(--space-1); min-inline-size: 0; }
+#agent-board #board-compose-text { flex: 1 1 16rem; min-inline-size: 0; }
+#board-compose-send { flex: none; margin-inline-start: auto; white-space: nowrap; }
 #board-content[data-panel="editor"] #board-operation { border-inline-start: 0; }
 @media (min-width: 781px) {
   #agent-board { flex: 1 0 0; min-block-size: min(100%, 22rem); }
