@@ -528,6 +528,25 @@ pub fn unknown_agent(name: &str) -> String {
     format!("No agent named {name} is on the board.")
 }
 
+/// What the conversation box reads as to assistive technology; its placeholder says what
+/// to write.
+pub const COMPOSE_LABEL: &str = "Message";
+
+/// The Agent picker as it shows: "Agent · Everyone", or "Agent · builder-1".
+pub fn agent_picker_label(agent: Option<&str>) -> String {
+    format!("{AGENT_PICKER} · {}", agent.unwrap_or(EVERYONE))
+}
+
+/// A result card's name: "Completed · builder-1 · Write the patch".
+pub fn result_card_label(outcome: Outcome, name: &str, goal: &str) -> String {
+    format!("{} · {goal}", result_owner(outcome, name))
+}
+
+/// Whose result a card's buttons act on: "Completed · builder-1".
+pub fn result_owner(outcome: Outcome, name: &str) -> String {
+    format!("{} · {name}", outcome.label())
+}
+
 /// The next setup step the Needs you band offers while no orchestrator is online.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SetupStep {
@@ -1149,6 +1168,7 @@ mod tests {
             ("gap", CONVERSATION_GAP),
             ("no_match", CONVERSATION_NO_MATCH),
             ("show_everything", CONVERSATION_SHOW_EVERYTHING),
+            ("compose_label", COMPOSE_LABEL),
         ] {
             assert_eq!(labels[key].as_str(), Some(value), "{key}");
         }
@@ -1178,6 +1198,16 @@ mod tests {
         for case in cases("unknown_agent") {
             let name = case["name"].as_str().unwrap();
             assert_eq!(unknown_agent(name), text(&case));
+        }
+        for case in cases("agent_picker_label") {
+            assert_eq!(agent_picker_label(case["agent"].as_str()), text(&case));
+        }
+        for case in cases("result_card") {
+            let outcome: Outcome = serde_json::from_value(case["outcome"].clone()).unwrap();
+            let name = case["name"].as_str().unwrap();
+            let goal = case["goal"].as_str().unwrap();
+            assert_eq!(result_card_label(outcome, name, goal), case["label"]);
+            assert_eq!(result_owner(outcome, name), case["owner"]);
         }
     }
 

@@ -16,6 +16,29 @@ from Xlib import XK, X, display, protocol
 from Xlib.ext import xtest
 
 
+# The Agent Board copy native and browser share, so these steps follow it.
+BOARD_COPY = json.loads(
+    (Path(__file__).resolve().parent / "fixtures" / "agent-board-copy.json").read_text(
+        encoding="utf-8"
+    )
+)
+CONVERSATION = BOARD_COPY["conversation_labels"]
+
+
+def result_owner(outcome, name):
+    return f"{outcome} · {name}"
+
+
+def result_card(outcome, name, goal):
+    return f"{result_owner(outcome, name)} · {goal}"
+
+
+for _case in BOARD_COPY["result_card"]:
+    _outcome = _case["outcome"].capitalize()
+    assert result_owner(_outcome, _case["name"]) == _case["owner"], _case
+    assert result_card(_outcome, _case["name"], _case["goal"]) == _case["label"], _case
+
+
 def until(description, check):
     deadline = time.monotonic() + 25
     while time.monotonic() < deadline:
@@ -1262,11 +1285,13 @@ def exercise_agent_board(ui, cli, desktop_captures):
     claim(first)
     report(first, "checks blocked", "Blocked")
     ui.click_control("Results")
-    ui.click_control("Agent")
+    ui.click_control(CONVERSATION["agent_picker"])
     ui.click_control(worker["name"])
     ui.wait_control("checks blocked")
-    ui.wait_control(f"Blocked · {worker['name']} · review workspace checks")
-    ui.click_control("Details", description=f"Blocked · {worker['name']}")
+    ui.wait_control(result_card("Blocked", worker["name"], "review workspace checks"))
+    ui.click_control(
+        CONVERSATION["details"], description=result_owner("Blocked", worker["name"])
+    )
     ui.wait_control("Close")
     if desktop_captures:
         capture_window(ui, desktop_captures, "desktop-agent-board-result-details.png")
@@ -1322,8 +1347,8 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.wait_control("Task cancelled", prefix=True, timed=True)
 
     # The person writes to one agent from the box under the conversation.
-    edit("Message", f"@{worker['name']} check the release notes")
-    ui.click_control("Send message")
+    edit(CONVERSATION["compose_label"], f"@{worker['name']} check the release notes")
+    ui.click_control(CONVERSATION["send_message"])
     until(
         "the person's message to the worker",
         lambda: person_sent(worker["name"], "check the release notes"),
@@ -1331,9 +1356,9 @@ def exercise_agent_board(ui, cli, desktop_captures):
     # The feed follows its newest entry, so the message shows without scrolling.
     ui.wait_control("check the release notes")
     # Back to everyone's messages, which the team message below joins.
-    ui.click_control("Agent")
-    ui.click_control("Everyone")
-    ui.wait_absent("Everyone")
+    ui.click_control(CONVERSATION["agent_picker"])
+    ui.click_control(CONVERSATION["everyone"])
+    ui.wait_absent(CONVERSATION["everyone"])
     # The header's Refresh board reads the board, team included.
     ui.click_control("Refresh board")
     ui.wait_control("Board refreshed.")
@@ -1446,8 +1471,8 @@ def exercise_agent_board(ui, cli, desktop_captures):
     # The phone column ends with the conversation and its box; a plain message goes to
     # the whole team.
     ui.key("End")
-    edit("Message", "the approved revision is ready")
-    ui.click_control("Send message")
+    edit(CONVERSATION["compose_label"], "the approved revision is ready")
+    ui.click_control(CONVERSATION["send_message"])
     until(
         "the person's message to the team",
         lambda: person_sent("the team", "the approved revision is ready"),

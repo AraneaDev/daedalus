@@ -1,5 +1,5 @@
 use super::{DaedalusApp, close_goal_lead_picker_unless};
-use daedalus_proto::agent_bus::{ApprovalMode, Request};
+use daedalus_proto::agent_bus::{ApprovalMode, PERSON, Request};
 use daedalus_proto::{PaneId, WorkspaceId};
 use daedalus_ui::agent_board::plans::back_action;
 use daedalus_ui::agent_board::{
@@ -415,6 +415,12 @@ impl DaedalusApp {
             return;
         }
         panel.focused = Some(Action::ComposeField);
+        // One message at a time: a second Enter or click while the first is on its way, or
+        // waiting behind another read, sends nothing.
+        let in_flight = |request: &Option<Request>| matches!(request, Some(Request::Send { from, .. }) if from == PERSON);
+        if in_flight(&panel.active_request) || in_flight(&panel.deferred) {
+            return;
+        }
         match panel.compose_request() {
             None => {}
             Some(Err(refusal)) => panel.conversation_error = Some(refusal),

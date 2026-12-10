@@ -334,6 +334,40 @@ fn a_plain_message_goes_to_the_whole_team_from_the_person() {
 }
 
 #[test]
+fn a_second_send_while_the_first_is_in_flight_sends_nothing() {
+    let (mut w, id) = conversation_board();
+    type_and_send(&mut w, "Rerun the suite");
+    let send = Request::Send {
+        from: PERSON.into(),
+        to: TEAM.into(),
+        text: "Rerun the suite".into(),
+    };
+    let ticket = board_request(&w, id, send.clone());
+    // A double Enter, then a click on Send message, while the first is on its way.
+    assert!(
+        w.app
+            .agent_board_key(&Key::Named(NamedKey::Enter), None, false)
+    );
+    w.app.activate_agent_board(Action::SendConversation);
+    assert_eq!(w.app.state.agent_board.deferred, None);
+    board_reply(&mut w, id, ticket, Ok(Board::default()));
+    assert!(w.app.state.agent_board.conversation_draft.is_empty());
+    // Whatever follows the reply, the team hears the message once.
+    while let Ok(command) = w.commands.try_recv() {
+        assert!(
+            !matches!(
+                command,
+                UiCommand::AgentBoard {
+                    request: Request::Send { .. },
+                    ..
+                }
+            ),
+            "the message was sent twice"
+        );
+    }
+}
+
+#[test]
 fn an_at_name_message_goes_to_that_agent_only() {
     let (mut w, id) = conversation_board();
     w.app.activate_agent_board(Action::ComposeField);

@@ -269,7 +269,7 @@ fn describe_action(
                 name, outcome, ..
             }) = agent_board::result_event(&state.agent_board, *sequence)
             {
-                child.set_description(format!("{} · {name}", outcome.label()));
+                child.set_description(board_copy::result_owner(*outcome, name));
             }
         }
         Action::Focus(pane)
@@ -279,9 +279,6 @@ fn describe_action(
         _ => {}
     }
 }
-
-/// What the conversation box reads as; the placeholder says what to write.
-const COMPOSE_LABEL: &str = "Message";
 
 /// Whether a conversation item is part of the feed rather than its filters or the box.
 fn is_feed_entry(item: &Item) -> bool {
@@ -560,7 +557,7 @@ pub(super) fn append(
                 let panel = &state.agent_board;
                 let run = NodeId(id.0 ^ 0x0100_0000_0000_0000);
                 let mut child = editable_field(
-                    COMPOSE_LABEL,
+                    board_copy::COMPOSE_LABEL,
                     &panel.conversation_draft,
                     run,
                     panel.compose_selection(),

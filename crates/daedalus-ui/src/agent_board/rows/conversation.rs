@@ -131,11 +131,7 @@ fn filter_rows(panel: &AgentBoard, names: &[&str], rows: &mut Rows) -> Option<St
         .as_deref()
         .filter(|name| names.contains(name));
     rows.push(vec![control(
-        format!(
-            "{} · {}",
-            board_copy::AGENT_PICKER,
-            selected.unwrap_or(board_copy::EVERYONE)
-        ),
+        board_copy::agent_picker_label(selected),
         Action::ConversationAgentPicker,
         Appearance::Input,
     )]);
@@ -183,7 +179,7 @@ fn result_card(
     // The card reads as the result it shows.
     let mut card = vec![
         label(
-            format!("{} · {name} · {goal}", outcome.label()),
+            board_copy::result_card_label(*outcome, name, &goal),
             Appearance::ResultCard { tone },
         ),
         label(outcome.label(), Appearance::StatePill(tone)),

@@ -2146,7 +2146,8 @@
   "loading": "Loading activity…",
   "gap": "Earlier events have expired. Showing retained activity.",
   "no_match": "No events match these filters.",
-  "show_everything": "Choose All and Everyone to see every event."
+  "show_everything": "Choose All and Everyone to see every event.",
+  "compose_label": "Message"
  },
  "event_line": [
   {
@@ -2241,6 +2242,32 @@
   {
    "name": "builder-9",
    "text": "No agent named builder-9 is on the board."
+  }
+ ],
+ "agent_picker_label": [
+  {
+   "agent": null,
+   "text": "Agent · Everyone"
+  },
+  {
+   "agent": "builder-1",
+   "text": "Agent · builder-1"
+  }
+ ],
+ "result_card": [
+  {
+   "outcome": "completed",
+   "name": "builder-1",
+   "goal": "Write the patch",
+   "label": "Completed · builder-1 · Write the patch",
+   "owner": "Completed · builder-1"
+  },
+  {
+   "outcome": "blocked",
+   "name": "reviewer",
+   "goal": "Check release notes",
+   "label": "Blocked · reviewer · Check release notes",
+   "owner": "Blocked · reviewer"
   }
  ]
 }
